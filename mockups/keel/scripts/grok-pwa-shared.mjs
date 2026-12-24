@@ -28,23 +28,30 @@ const SHARE_META_KEYS = new Set([
   "x:game:image:height",
 ]);
 
+const HTML_AMP = String.fromCharCode(38);
+const ENT_AMP = HTML_AMP + "amp;";
+const ENT_LT = HTML_AMP + "lt;";
+const ENT_GT = HTML_AMP + "gt;";
+const ENT_QUOT = HTML_AMP + "quot;";
+const ENT_APOS = HTML_AMP + "#39;";
+
 export function escapeHtml(value) {
   return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', """)
-    .replaceAll("'", "&#39;");
+    .replaceAll(HTML_AMP, ENT_AMP)
+    .replaceAll("<", ENT_LT)
+    .replaceAll(">", ENT_GT)
+    .replaceAll('"', ENT_QUOT)
+    .replaceAll("'", ENT_APOS);
 }
 
-/** Inverse of escapeHtml. Decode &amp; last so a single pass undoes one encode. */
+/** Inverse of escapeHtml. Decode amp last so a single pass undoes one encode. */
 function unescapeHtml(value) {
   return String(value)
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll(""", '"')
-    .replaceAll("&#39;", "'")
-    .replaceAll("&amp;", "&");
+    .replaceAll(ENT_LT, "<")
+    .replaceAll(ENT_GT, ">")
+    .replaceAll(ENT_QUOT, '"')
+    .replaceAll(ENT_APOS, "'")
+    .replaceAll(ENT_AMP, HTML_AMP);
 }
 
 /** 6-digit hex for the og.grok.me placeholder, or "" if site.color is missing/invalid. */
