@@ -1,5 +1,5 @@
-A:"
-B:&amp;quot;
-C:"
-D:"
-E:&amp;quot;
+LINE1:&amp;
+LINE2:"
+LINE3:<
+LINE4:plain-amp-&
+LINE5:concat-style
