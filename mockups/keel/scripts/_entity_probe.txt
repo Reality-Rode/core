@@ -1,5 +1,0 @@
-LINE1:&amp;
-LINE2:"
-LINE3:<
-LINE4:plain-amp-&
-LINE5:concat-style
