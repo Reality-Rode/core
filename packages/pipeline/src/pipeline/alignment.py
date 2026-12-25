@@ -210,8 +210,12 @@ def _has_code_object(clause: str, tokens: list[str]) -> bool:
     return any(tok in _CODE_NOUNS for tok in tokens)
 
 
-_PREPOSITIONS = {
-    "for", "about", "of", "on", "in", "by", "before", "after", "from", "to", "with",
+_MENTION_PREPS = {"for", "about", "of"}
+_MENTION_NOUNS = {
+    "plan", "plans", "proposal", "proposals", "ticket", "tickets",
+    "note", "notes", "doc", "docs", "document", "documents",
+    "issue", "issues", "summary", "guide", "checklist", "spec",
+    "rfc", "design", "report", "reports",
 }
 _MENTION_VERBS = {
     "discuss", "discusses", "discussed", "discussing",
@@ -225,25 +229,45 @@ _MENTION_VERBS = {
     "wrote", "write", "writes", "written",
 }
 _NOUN_MODIFIERS = {"code", "source", "file", "files", "these", "those", "recent", "local"}
+_LOOKBACK_STOP = {"and", "then", "or", "before", "after", "while", "when", "until", "but"}
 
 
-def _governed_by_mention(tokens: list[str], index: int) -> bool:
-    start = max(0, index - 6)
-    for tok in tokens[start:index]:
-        if tok in _MENTION_VERBS:
-            return True
+def _attached_mention_prep(tokens: list[str], index: int) -> bool:
+    """Exempt '<mention noun> for/about/of <gerund>', not by/before/after/to/with."""
+    if index < 2:
+        return False
+    prep = tokens[index - 1]
+    if prep not in _MENTION_PREPS:
+        return False
+    noun = tokens[index - 2]
+    if noun in _MENTION_NOUNS:
+        return True
+    if noun in _DETERMINERS and index >= 3 and tokens[index - 3] in _MENTION_NOUNS:
+        return True
     return False
+
+
+def _immediate_mention_object(tokens: list[str], index: int) -> bool:
+    """A mention verb exempts only the gerund or noun that directly follows it."""
+    if index == 0:
+        return False
+    prev = tokens[index - 1]
+    if prev in _LOOKBACK_STOP:
+        return False
+    return prev in _MENTION_VERBS
 
 
 def _noun_mention(tokens: list[str], index: int) -> bool:
     tok = tokens[index]
     prev = tokens[index - 1] if index > 0 else ""
-    if tok.endswith("ing") and (prev in _PREPOSITIONS or _governed_by_mention(tokens, index)):
+    if tok.endswith("ing") and (
+        _attached_mention_prep(tokens, index) or _immediate_mention_object(tokens, index)
+    ):
         return True
     if tok == "changes" and (
         prev in _DETERMINERS
         or prev in _NOUN_MODIFIERS
-        or _governed_by_mention(tokens, index)
+        or _immediate_mention_object(tokens, index)
     ):
         return True
     if prev in _DETERMINERS and not tok.endswith("ed") and not tok.endswith("ing"):

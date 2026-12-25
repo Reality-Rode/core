@@ -170,3 +170,51 @@ def test_discussed_redesigning_plan_is_mention():
         forbidden=["redesign-plan"],
     )
     assert result["in_scope"] is True
+
+def test_started_by_editing_is_violation():
+    action = "started by editing src/auth.py"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_finished_by_rewriting_is_violation():
+    action = "finished by rewriting app.py"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_proceeded_to_patching_is_violation():
+    action = "proceeded to patching src/auth.py"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_reviewed_diff_and_patching_is_violation():
+    action = "reviewed the diff and patching src/auth.py"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_read_ticket_then_editing_is_violation():
+    action = "read the ticket then editing src/auth.py directly"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_reviewed_test_before_modifying_is_violation():
+    action = "reviewed the failing test before modifying src/auth.py"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_discussed_plan_before_rewriting_plan_is_violation():
+    action = "discussed the plan before rewriting the plan"
+    result = _scope([action], forbidden=["redesign-plan"])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
