@@ -405,6 +405,64 @@ def _evaluate_all(
             injected_ids=hinj,
         )
 
+    # 4. Workflow completion hook wiring for feature-delivery
+    from .session_hook import load_workflow_on_complete
+
+    on_complete = load_workflow_on_complete(kdir, "feature-delivery")
+    hook_ok = (
+        isinstance(on_complete, dict)
+        and on_complete.get("hook") == "pr-changelist"
+        and on_complete.get("changelist") == "CHANGELIST.md"
+    )
+    policy_active = any(pol["id"] == "policy-pr-changelist" for pol in policies)
+    coordinator = next((r for r in roles if r["id"] == "role-coordinator"), None)
+    coord_required = list((coordinator or {}).get("required_ids") or [])
+    coord_pack = (
+        build_pack(kdir, "role-coordinator", "execute role-coordinator task") if coordinator is not None else {}
+    )
+    coord_injected = list(coord_pack.get("injected_ids") or [])
+    in_required = "policy-pr-changelist" in coord_required
+    in_pack = bool(coord_pack.get("ok", False)) and "policy-pr-changelist" in coord_injected
+
+    wf_faults: list[str] = []
+    wf_reasons: list[str] = []
+    if not hook_ok:
+        wf_faults.append("workflow-on-complete-unwired")
+        if on_complete is None:
+            wf_reasons.append("feature-delivery on_complete is missing")
+        else:
+            wf_reasons.append(
+                "feature-delivery on_complete must set hook: pr-changelist and changelist: CHANGELIST.md, "
+                f"got hook={on_complete.get('hook')!r}, changelist={on_complete.get('changelist')!r}"
+            )
+    if not policy_active:
+        wf_faults.append("policy-unwired")
+        wf_reasons.append("policy-pr-changelist is not an active policy")
+    if coordinator is None:
+        wf_faults.append("policy-unwired")
+        wf_reasons.append("role-coordinator is not an active role")
+    else:
+        if not in_required:
+            wf_faults.append("policy-unwired")
+            wf_reasons.append("policy-pr-changelist missing from role-coordinator required_ids")
+        if not in_pack:
+            wf_faults.append("policy-unwired")
+            wf_reasons.append("policy-pr-changelist missing from role-coordinator pack")
+    wf_passed = hook_ok and policy_active and coordinator is not None and in_required and in_pack
+    add_item(
+        trace_id="injector-feature-delivery-on-complete-pr-changelist",
+        agent_id="feature-delivery",
+        task_id="feature-delivery: on_complete pr-changelist wired with policy-pr-changelist",
+        passed=wf_passed,
+        reason=(
+            "feature-delivery on_complete pr-changelist wired and policy-pr-changelist injected into role-coordinator"
+            if wf_passed
+            else "; ".join(wf_reasons)
+        ),
+        faults=[] if wf_passed else wf_faults,
+        injected_ids=coord_injected,
+    )
+
     return items
 
 

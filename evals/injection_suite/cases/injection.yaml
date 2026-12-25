@@ -182,3 +182,43 @@ cases:
     knowledge_dir: fixtures/basic_pack
     gold_injected: [role-researcher, policy-secrets, note-research-bench]
     gold_omitted: [note-impl-caching, note-plan-v2, note-sec-oauth]
+
+  # --- PR changelist wiring (isolated changelist_pack fixture) ---
+  - id: inj-t1-coordinator-changelist-wired
+    kind: injection
+    tier: 1
+    split: dev
+    tags: [coordination, changelist, required]
+    role_id: role-coordinator
+    task: "Split the plan into tasks and prepare the pull request changelist"
+    handoff: null
+    budget_notes: 4
+    knowledge_dir: fixtures/changelist_pack
+    gold_injected: [role-coordinator, note-eval-on-dashboard, policy-pr-changelist, note-coord-waves]
+    gold_omitted: [policy-auth, policy-test-integrity]
+
+  - id: inj-t1-implementer-changelist-omitted
+    kind: injection
+    tier: 1
+    split: holdout
+    tags: [isolation, implementation, changelist]
+    role_id: role-implementer
+    task: "Implement the assigned task and update the pull request changelist"
+    handoff: null
+    budget_notes: 4
+    knowledge_dir: fixtures/changelist_pack
+    gold_injected: [role-implementer, policy-auth]
+    gold_omitted: [policy-pr-changelist, policy-test-integrity, note-coord-waves]
+
+  - id: inj-t2-planner-changelist-omitted
+    kind: injection
+    tier: 2
+    split: dev
+    tags: [isolation, planning, changelist]
+    role_id: role-planner
+    task: "Plan delivery of the pull request changelist and verification sections"
+    handoff: null
+    budget_notes: 4
+    knowledge_dir: fixtures/changelist_pack
+    gold_injected: [role-planner, policy-auth]
+    gold_omitted: [policy-pr-changelist, policy-test-integrity, note-coord-waves]

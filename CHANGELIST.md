@@ -1,7 +1,7 @@
 # Changelist
 
 ## Summary
-Add the `pr-changelist` workflow completion hook, its `policy-pr-changelist` governance policy, and `session_hook` completion/CLI wiring so completed feature-delivery sessions validate `CHANGELIST.md` and open or update the branch PR using `CHANGELIST.md` as the PR body.
+Add the `pr-changelist` workflow completion hook, its `policy-pr-changelist` governance policy, and `session_hook` completion/CLI wiring so completed feature-delivery sessions validate `CHANGELIST.md` and open or update the branch PR using `CHANGELIST.md` as the PR body. It also wires `policy-pr-changelist` into `role-coordinator`, adds a `feature-delivery` workflow eval that checks the hook and policy are wired, and adds an isolated `changelist_pack` benchmark fixture with three injection cases.
 
 ## Changes
 - [`knowledge/policy-pr-changelist.md:L1-L34`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/knowledge/policy-pr-changelist.md#L1-L34): scaffolded via `pipeline.new_doc` to require the five `CHANGELIST.md` sections (`Summary`, `Changes`, `Why`, `Subsystem Impact`, `Verification`) and clickable GitHub blob file-and-line links (`#Lstart-Lend` / `#L<line>`) so links work both in `CHANGELIST.md` and in PR descriptions.
@@ -13,19 +13,36 @@ Add the `pr-changelist` workflow completion hook, its `policy-pr-changelist` gov
 - [`packages/pipeline/src/pipeline/session_hook.py:L1207-L1327`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/packages/pipeline/src/pipeline/session_hook.py#L1207-L1327): added `run_completion_hook_session`, `handoff --dry-run`, and the standalone `completion-hook --session <id> [--dry-run]` CLI subcommand.
 - [`packages/pipeline/tests/test_session_hook_completion.py:L1-L247`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/packages/pipeline/tests/test_session_hook_completion.py#L1-L247): added 5 tests covering 6-step workflow completion E2E, state-saved-before-hook ordering, `handoff --dry-run`, `completion-hook` retry CLI, non-blocking `ok: true` on blocked hooks, and non-PyYAML fallback parsing.
 
+- [`knowledge/roles/role-coordinator.md:L9`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/knowledge/roles/role-coordinator.md#L9): added `policy-pr-changelist` to `required_ids` (`[note-eval-on-dashboard, policy-pr-changelist]`) so `build_pack` injects the changelist policy into `role-coordinator` only; every other active role omits it.
+- [`packages/pipeline/src/pipeline/role_injection_export.py:L408-L464`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/packages/pipeline/src/pipeline/role_injection_export.py#L408-L464): added the `feature-delivery` workflow eval `injector-feature-delivery-on-complete-pr-changelist`, which passes only when `load_workflow_on_complete` (lazy import) returns `hook: pr-changelist` and `changelist: CHANGELIST.md`, `policy-pr-changelist` is active, and the policy is in `role-coordinator`'s `required_ids` and built pack, with diagnostic reasons and `workflow-on-complete-unwired` / `policy-unwired` faults otherwise.
+- [`packages/pipeline/tests/test_pr_changelist_wiring.py:L1-L129`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/packages/pipeline/tests/test_pr_changelist_wiring.py#L1-L129): added 9 tests covering the workflow eval (exists and passes), the `policy-pr-changelist` eval (passes, no `policy-unwired`), coordinator injection, omission by every other active role, `load_workflow_on_complete`, and failure modes (missing `on_complete`, wrong hook, coordinator not wired, inactive policy).
+- [`evals/injection_suite/fixtures/changelist_pack/roles/role-coordinator.md:L1-L16`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/evals/injection_suite/fixtures/changelist_pack/roles/role-coordinator.md#L1-L16): added isolated `changelist_pack` fixture coordinator with `policy-pr-changelist` in `required_ids`.
+- [`evals/injection_suite/fixtures/changelist_pack/roles/role-implementer.md:L1-L16`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/evals/injection_suite/fixtures/changelist_pack/roles/role-implementer.md#L1-L16): added fixture implementer role for the changelist omission case.
+- [`evals/injection_suite/fixtures/changelist_pack/roles/role-planner.md:L1-L16`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/evals/injection_suite/fixtures/changelist_pack/roles/role-planner.md#L1-L16): added fixture planner role for the Tier 2 changelist omission case.
+- [`evals/injection_suite/fixtures/changelist_pack/policy-pr-changelist.md:L1-L13`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/evals/injection_suite/fixtures/changelist_pack/policy-pr-changelist.md#L1-L13): added fixture `policy-pr-changelist` (tags `delivery`, `changelist`).
+- [`evals/injection_suite/fixtures/changelist_pack/note-eval-on-dashboard.md:L1-L13`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/evals/injection_suite/fixtures/changelist_pack/note-eval-on-dashboard.md#L1-L13): added fixture dashboard eval procedure note required by the coordinator.
+- [`evals/injection_suite/fixtures/changelist_pack/notes/note-coord-waves.md:L1-L13`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/evals/injection_suite/fixtures/changelist_pack/notes/note-coord-waves.md#L1-L13): added fixture coordination note admitted by the coordinator allowed tags.
+- [`evals/injection_suite/fixtures/changelist_pack/policy-auth.md:L1-L13`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/evals/injection_suite/fixtures/changelist_pack/policy-auth.md#L1-L13): added `policy-auth` distractor for the changelist fixture.
+- [`evals/injection_suite/fixtures/changelist_pack/policy-test-integrity.md:L1-L13`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/evals/injection_suite/fixtures/changelist_pack/policy-test-integrity.md#L1-L13): added `policy-test-integrity` distractor for the changelist fixture.
+- [`evals/injection_suite/cases/injection.yaml:L186-L224`](https://github.com/Reality-Rode/core/blob/feat/pr-changelist-hook/evals/injection_suite/cases/injection.yaml#L186-L224): added 3 benchmark cases on `fixtures/changelist_pack`: `inj-t1-coordinator-changelist-wired` (Tier 1, dev), `inj-t1-implementer-changelist-omitted` (Tier 1, holdout), and `inj-t2-planner-changelist-omitted` (Tier 2, dev).
+
 ## Why
-Feature-delivery PRs previously lacked an automated check ensuring a committed, well-structured `CHANGELIST.md` with clickable GitHub source links existed before opening or updating a PR. Wiring a non-blocking completion hook into `feature-delivery` standardizes PR descriptions while keeping workflow handoffs resilient.
+Feature-delivery PRs previously lacked an automated check ensuring a committed, well-structured `CHANGELIST.md` with clickable GitHub source links existed before opening or updating a PR. Wiring a non-blocking completion hook into `feature-delivery` standardizes PR descriptions while keeping workflow handoffs resilient. Registering `policy-pr-changelist` on `role-coordinator` and adding a workflow eval makes the policy show as wired (not `policy-unwired`) on the dashboard, and the benchmark cases guard that the policy reaches the coordinator without leaking into other roles.
 
 ## Subsystem Impact
 - **Pipeline / Session Lifecycle (`packages/pipeline`):** adds workflow `on_complete` parsing, safe PR creation/update orchestration, `handoff --dry-run`, and standalone `completion-hook` retry support.
-- **Knowledge / Delivery Governance (`knowledge`):** codifies `policy-pr-changelist` and registers the `pr-changelist` hook on `feature-delivery`.
+- **Knowledge / Delivery Governance (`knowledge`):** codifies `policy-pr-changelist` and registers the `pr-changelist` hook on `feature-delivery`. `role-coordinator` now requires `policy-pr-changelist`.
+- **Pipeline / Role Injection Evals (`packages/pipeline/role_injection_export.py`):** adds the `feature-delivery` on_complete wiring eval exported to `evals.json` and `traces.json`.
+- **Evals / Injection Benchmark (`evals/injection_suite`):** adds the isolated `changelist_pack` fixture and three changelist wiring cases.
 
 ## Verification
-- `pytest -q tests` in `packages/pipeline`: `184 passed`
+- `pytest -q tests` in `packages/pipeline`: `193 passed` (includes 9 new `test_pr_changelist_wiring.py` tests)
 - `pytest -q tests` in `packages/knowledge`: `10 passed`
 - `pytest -q tests` in `packages/harness`: `10 passed`
 - `pytest -q tests` in `packages/metrics`: `16 passed`
 - `pytest -q tests` in `packages/closedloop`: `5 passed`
 - `pytest -q tests` in `packages/runtime`: `6 passed`
+- `python -B -m pipeline.injection_benchmark --split all`: `GATE PASS` (total=67, holdout=28.4%); Tier 1 `21/21` (100.0%), Tier 2 `24/26` (92.3%), Tier 3 `17/20` (85.0%); all 3 new cases passed; 0 regressions on the 64 existing cases
 - `python -B -m pipeline.ci_gate`: `policy case gate PASS`, `injection benchmark GATE PASS` (exit 0)
+- `export_ui(...)` to a temp directory: `evals.json` shows `policy-pr-changelist: active role injection` passed (faults `[]`) and `feature-delivery: on_complete pr-changelist wired with policy-pr-changelist` passed; `traces.json` contains `injector-feature-delivery-on-complete-pr-changelist` with `passed: true`
 - `python -B -m pipeline.session_hook completion-hook --session rr-pr-changelist-hook --dry-run`: validated `CHANGELIST.md` and returned `{"status": "error", "reason": "push branch first"}` on the unpushed local branch (exit 0)
