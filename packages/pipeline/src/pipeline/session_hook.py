@@ -139,8 +139,17 @@ def _normalize_actions(raw_actions: list[Any]) -> tuple[list[str], bool]:
     return mapped, shell_ran
 
 
+def _resolve_session_data_dir(
+    data_dir: Path | None = None,
+    worktree: Path | None = None,
+) -> Path:
+    if worktree is not None:
+        return Path(worktree).resolve() / "data" / "experiments" / "sessions"
+    return data_dir or (find_core_root() / "data")
+
+
 def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
-    return {
+    resp = {
         "ok": True,
         "workflow_id": state.get("workflow_id", DEFAULT_WORKFLOW_ID),
         "completed": bool(state.get("completed", False)),
@@ -157,6 +166,9 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         "suggestion_confidence": state.get("suggestion_confidence"),
         "suggestion_signals": list(state.get("suggestion_signals") or []),
     }
+    if state.get("experiment_id"):
+        resp["experiment_id"] = state["experiment_id"]
+    return resp
 
 
 def _load_state(data_dir: Path, session_id: str) -> dict[str, Any] | None:
@@ -166,10 +178,18 @@ def _load_state(data_dir: Path, session_id: str) -> dict[str, Any] | None:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
-def _save_state(data_dir: Path, session_id: str, state: dict[str, Any]) -> Path:
+def _save_state(
+    data_dir: Path,
+    session_id: str,
+    state: dict[str, Any],
+    *,
+    experiment_id: str | None = None,
+) -> Path:
+    if experiment_id:
+        state["experiment_id"] = experiment_id
     p = _session_path(data_dir, session_id)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    p.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
     return p
 
 
@@ -490,10 +510,12 @@ def admit_session(
     data_dir: Path | None = None,
     workflow_id: str = DEFAULT_WORKFLOW_ID,
     auto_role: bool = False,
+    worktree: Path | None = None,
+    experiment_id: str | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
-    ddir = data_dir or (core_root / "data")
+    ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
     steps = load_workflow_steps(kdir, workflow_id)
 
     state = _load_state(ddir, session_id)
@@ -517,7 +539,7 @@ def admit_session(
         state["task"] = task
         state["updated_at"] = _utc_now()
         _remember_suggestion(state, suggestion)
-        _save_state(ddir, session_id, state)
+        _save_state(ddir, session_id, state, experiment_id=experiment_id)
         return _attach_suggestion(_pack_response(state), suggestion, state.get("role_id"))
 
     if state.get("completed"):
@@ -568,7 +590,7 @@ def admit_session(
         }
     )
     _remember_suggestion(state, suggestion)
-    _save_state(ddir, session_id, state)
+    _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _attach_suggestion(_pack_response(state), suggestion, role_id)
 
 
@@ -586,13 +608,17 @@ def switch_session(
     data_dir: Path | None = None,
     sessions_dir: Path | None = None,
     workflow_id: str = DEFAULT_WORKFLOW_ID,
+    worktree: Path | None = None,
+    experiment_id: str | None = None,
 ) -> dict[str, Any]:
     """Switch a session to an active role without advancing the workflow via /handoff."""
     from .role_injection_export import discover_roles
 
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
-    if sessions_dir is not None:
+    if worktree is not None:
+        ddir = _resolve_session_data_dir(worktree=worktree)
+    elif sessions_dir is not None:
         sd = Path(sessions_dir)
         ddir = sd.parent if sd.name == "role-sessions" else sd
         if sd.name != "role-sessions" and (sd / "role-sessions").is_dir():
@@ -660,7 +686,7 @@ def switch_session(
             "updated_at": _utc_now(),
         }
     )
-    _save_state(ddir, session_id, state)
+    _save_state(ddir, session_id, state, experiment_id=experiment_id)
     resp = _pack_response(state)
     resp["switched_to"] = target
     return resp
@@ -673,10 +699,12 @@ def handoff_session(
     knowledge_dir: Path | None = None,
     data_dir: Path | None = None,
     workflow_id: str = DEFAULT_WORKFLOW_ID,
+    worktree: Path | None = None,
+    experiment_id: str | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
-    ddir = data_dir or (core_root / "data")
+    ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
     steps = load_workflow_steps(kdir, workflow_id)
 
     state = _load_state(ddir, session_id)
@@ -713,7 +741,7 @@ def handoff_session(
                 "updated_at": _utc_now(),
             }
         )
-        _save_state(ddir, session_id, state)
+        _save_state(ddir, session_id, state, experiment_id=experiment_id)
         return _pack_response(state)
 
     next_role = steps[next_step]
@@ -749,7 +777,7 @@ def handoff_session(
             "updated_at": _utc_now(),
         }
     )
-    _save_state(ddir, session_id, state)
+    _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _pack_response(state)
 
 
@@ -760,9 +788,10 @@ def record_session(
     shell_ran: bool = False,
     pack_unavailable: bool = False,
     data_dir: Path | None = None,
+    worktree: Path | None = None,
+    experiment_id: str | None = None,
 ) -> dict[str, Any]:
-    core_root = find_core_root()
-    ddir = data_dir or (core_root / "data")
+    ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
 
     state = _load_state(ddir, session_id)
     if state is None:
@@ -808,7 +837,7 @@ def record_session(
     state["turn"] = turn
     state["last_alignment"] = alignment
     state["updated_at"] = _utc_now()
-    _save_state(ddir, session_id, state)
+    _save_state(ddir, session_id, state, experiment_id=experiment_id)
 
     role_id = state.get("role_id") or "workflow-complete"
     task_id = str(state.get("task") or "")[:80]
@@ -840,10 +869,14 @@ def record_session(
         ],
     }
 
+    exp_tag = experiment_id or state.get("experiment_id")
+    if exp_tag:
+        row["experiment_id"] = exp_tag
+
     rpath = _runs_path(ddir)
     rpath.parent.mkdir(parents=True, exist_ok=True)
     with rpath.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row) + "\n")
+        fh.write(json.dumps(row, sort_keys=True) + "\n")
 
     return row
 
@@ -852,9 +885,9 @@ def show_session(
     session_id: str,
     *,
     data_dir: Path | None = None,
+    worktree: Path | None = None,
 ) -> dict[str, Any]:
-    core_root = find_core_root()
-    ddir = data_dir or (core_root / "data")
+    ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
     state = _load_state(ddir, session_id)
     if state is None:
         return {"ok": False, "error": "missing session"}
@@ -865,6 +898,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.session_hook")
     parser.add_argument("--knowledge-dir", type=Path, default=None)
     parser.add_argument("--data-dir", type=Path, default=None)
+    parser.add_argument("--worktree", type=Path, default=None)
+    parser.add_argument("--experiment-id", type=str, default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_admit = sub.add_parser("admit")
@@ -904,6 +939,8 @@ def main(argv: list[str] | None = None) -> int:
             knowledge_dir=args.knowledge_dir,
             data_dir=args.data_dir,
             auto_role=bool(getattr(args, "auto_role", False)),
+            worktree=args.worktree,
+            experiment_id=args.experiment_id,
         )
     elif args.cmd == "suggest-role":
         out = suggest_role(args.task, knowledge_dir=args.knowledge_dir or args.knowledge_dir)
@@ -916,6 +953,8 @@ def main(argv: list[str] | None = None) -> int:
             knowledge_dir=args.knowledge_dir,
             data_dir=args.data_dir,
             sessions_dir=args.sessions_dir,
+            worktree=args.worktree,
+            experiment_id=args.experiment_id,
         )
     elif args.cmd == "handoff":
         out = handoff_session(
@@ -923,6 +962,8 @@ def main(argv: list[str] | None = None) -> int:
             args.text,
             knowledge_dir=args.knowledge_dir,
             data_dir=args.data_dir,
+            worktree=args.worktree,
+            experiment_id=args.experiment_id,
         )
     elif args.cmd == "record":
         try:
@@ -937,9 +978,15 @@ def main(argv: list[str] | None = None) -> int:
             shell_ran=args.shell_ran,
             pack_unavailable=args.pack_unavailable,
             data_dir=args.data_dir,
+            worktree=args.worktree,
+            experiment_id=args.experiment_id,
         )
     elif args.cmd == "show":
-        out = show_session(args.session, data_dir=args.data_dir)
+        out = show_session(
+            args.session,
+            data_dir=args.data_dir,
+            worktree=args.worktree,
+        )
     else:
         return 2
 
@@ -949,3 +996,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

@@ -37,6 +37,7 @@ dashboard/dist/
 node_modules/
 
 # Data (local generation)
+data/experiments/
 data/sor.json
 data/production/*
 !data/production/.gitkeep
@@ -45,3 +46,4 @@ data/production/*
 .idea/
 .vscode/
 *.swp
+

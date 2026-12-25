@@ -366,15 +366,23 @@ def _compute_risk_coverage(pairs: list[tuple[float, float]]) -> list[dict[str, A
     return curve
 
 
+VALID_SPLITS = ("all", "dev", "holdout")
+
+
 def run_benchmark(
     suite_dir: Path | None = None,
     *,
     knowledge_dir: Path | None = None,
+    split: str = "all",
 ) -> dict[str, Any]:
-    """Execute the full benchmark suite and return the structured report dict."""
+    """Execute the benchmark suite (or a single split) and return the structured report dict."""
+    if split not in VALID_SPLITS:
+        raise ValueError(f"Invalid split {split!r}; expected one of {VALID_SPLITS}")
     sdir = Path(suite_dir) if suite_dir is not None else default_suite_dir()
     default_kdir = Path(knowledge_dir) if knowledge_dir is not None else default_knowledge_dir()
     cases = load_suite(sdir)
+    if split != "all":
+        cases = [c for c in cases if c["split"] == split]
 
     threshold = float(session_hook.SUGGESTION_THRESHOLD)
 
@@ -790,10 +798,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--suite", type=Path, default=None, help="Path to injection_suite directory")
     parser.add_argument("--out", type=Path, default=None, help="Optional output JSON file path")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Print JSON report to stdout")
+    parser.add_argument(
+        "--split",
+        choices=VALID_SPLITS,
+        default="all",
+        help="Which split to evaluate: all, dev, or holdout (default: all)",
+    )
     args = parser.parse_args(argv)
 
     try:
-        report = run_benchmark(suite_dir=args.suite)
+        report = run_benchmark(suite_dir=args.suite, split=args.split)
     except SuiteLoadError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -820,3 +834,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
