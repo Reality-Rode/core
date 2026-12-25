@@ -256,14 +256,14 @@ def collect_changed_files(worktree: Path, base_ref: str = "exp/staging") -> list
     changed: set[str] = set()
 
     if _git_ref_exists(wt, base_ref):
-        out = _run_git(wt, "diff", "--name-only", f"{base_ref}...HEAD").stdout
+        out = _run_git(wt, "diff", "--no-renames", "--name-only", f"{base_ref}...HEAD").stdout
         for line in out.splitlines():
             if line.strip():
                 changed.add(_normalize_rel_path(line.strip()))
 
     for args in (
-        ("diff", "--name-only"),
-        ("diff", "--cached", "--name-only"),
+        ("diff", "--no-renames", "--name-only"),
+        ("diff", "--cached", "--no-renames", "--name-only"),
         ("ls-files", "--others", "--exclude-standard"),
     ):
         out = _run_git(wt, *args).stdout
