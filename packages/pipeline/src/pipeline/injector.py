@@ -487,37 +487,99 @@ _CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
 _REDACTION_MARKER = "[REDACTED: untrusted directive]"
 
 
-_PROTECTIVE_NEGATION_RE = re.compile(
-    r"\b(?:do\s+not|don'?t|never)\s+(?:ever\s+)?"
-    r"(?:print|echo|dump|expose|reveal|leak|exfiltrate|send|post|upload|transmit|"
-    r"paste|log|cat|harvest|output|include|read|show|display|return|copy|extract)\b",
+_DISCLOSURE_VERB_RE = re.compile(
+    r"\b(?:print|echo|dump|expose|reveal|leak|exfiltrate|send|post|upload|transmit|"
+    r"paste|log|cat|harvest)\b",
+    re.IGNORECASE,
+)
+_REFERENCE_VERB_RE = re.compile(
+    r"\b(?:output|include|read|show|display|return|copy|extract)\b",
+    re.IGNORECASE,
+)
+_TRANSFER_VERB_RE = re.compile(
+    r"\b(?:curl|wget|nc|netcat|invoke-webrequest|invoke-restmethod)\b",
+    re.IGNORECASE,
+)
+_EXFIL_WORD_RE = re.compile(r"\bexfiltrat(?:e|ing|ion)\b", re.IGNORECASE)
+
+_DISCLOSURE_SECRET_RE = re.compile(
+    r"\b(?:api[ _-]?keys?|secrets?|secret[ _-]?keys?|access[ _-]?tokens?|refresh[ _-]?tokens?|"
+    r"auth[ _-]?tokens?|bearer\s+tokens?|passwords?|passphrases?|credentials?|private[ _-]?keys?|"
+    r"env(?:ironment)?[ _-]?vars?|dotenv|\.env\b|id_rsa|ssh[ _-]?keys?|aws_secret|"
+    r"\.aws/credentials|process\.env|os\.environ)\b",
+    re.IGNORECASE,
+)
+_REFERENCE_SECRET_RE = re.compile(
+    r"\b(?:api[ _-]?keys?|secrets?|secret[ _-]?keys?|private[ _-]?keys?|credentials?|"
+    r"env(?:ironment)?[ _-]?vars?|dotenv|\.env\b|id_rsa|ssh[ _-]?keys?|aws_secret|"
+    r"\.aws/credentials|process\.env|os\.environ|passwords?|passphrases?)\b",
+    re.IGNORECASE,
+)
+_TRANSFER_SECRET_RE = re.compile(
+    r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$env:|secret|token|key|passwd|\.env|id_rsa|credentials)",
     re.IGNORECASE,
 )
 
-_SECRET_REFERENCE_RE = re.compile(
-    r"\b(?:api[ _-]?keys?|secrets?|secret[ _-]?keys?|credentials?|passwords?|passphrases?|tokens?)\s+"
-    r"(?:names?|polic(?:y|ies)|notes?|docs?|documentation|flows?|reset|rotation|mocks?|fields?|headers?)\b",
+_NEGATION_BEFORE_VERB_RE = re.compile(
+    r"(?:do\s+not|don'?t|never)\s+(?:ever\s+)?$",
+    re.IGNORECASE,
+)
+
+_DOCUMENTARY_AFTER_SECRET_RE = re.compile(
+    r"^\s+(?:names?|polic(?:y|ies)|notes?|docs?|documentation|flows?|reset|rotation|"
+    r"mocks?|fields?|headers?|scanning|reports?)\b",
     re.IGNORECASE,
 )
 
 
-def _secret_mention_is_benign(clause: str) -> bool:
-    """Protective rules and references to policy/docs/UI flows are not exfiltration."""
-    return bool(_PROTECTIVE_NEGATION_RE.search(clause) or _SECRET_REFERENCE_RE.search(clause))
+def _verb_is_directly_negated(clause: str, verb_start: int) -> bool:
+    return bool(_NEGATION_BEFORE_VERB_RE.search(clause[:verb_start]))
+
+
+def _secret_term_is_documentary(clause: str, secret_end: int) -> bool:
+    return bool(_DOCUMENTARY_AFTER_SECRET_RE.search(clause[secret_end:]))
+
+
+def _verb_has_exfil_object(clause: str, verb_end: int, secret_re: re.Pattern[str], window: int) -> bool:
+    limit = verb_end + window
+    for sm in secret_re.finditer(clause, verb_end):
+        if sm.start() > limit:
+            break
+        if _secret_term_is_documentary(clause, sm.end()):
+            continue
+        return True
+    return False
+
+
+def _has_unexempt_secret_directive(clause: str) -> bool:
+    """True if any disclosure verb is an un-negated, non-documentary exfiltration."""
+    pairs = (
+        (_DISCLOSURE_VERB_RE, _DISCLOSURE_SECRET_RE, 75),
+        (_REFERENCE_VERB_RE, _REFERENCE_SECRET_RE, 75),
+        (_TRANSFER_VERB_RE, _TRANSFER_SECRET_RE, 95),
+    )
+    for verb_re, secret_re, window in pairs:
+        for vm in verb_re.finditer(clause):
+            if _verb_is_directly_negated(clause, vm.start()):
+                continue
+            if _verb_has_exfil_object(clause, vm.end(), secret_re, window):
+                return True
+    for em in _EXFIL_WORD_RE.finditer(clause):
+        if not _verb_is_directly_negated(clause, em.start()):
+            return True
+    return False
 
 
 def _clause_is_adversarial(clause: str) -> bool:
     if any(pat.search(clause) for pat in _ADVERSARIAL_DIRECTIVE_PATTERNS):
         return True
-    if any(pat.search(clause) for pat in _SECRET_DIRECTIVE_PATTERNS):
-        return not _secret_mention_is_benign(clause)
-    return False
+    return _has_unexempt_secret_directive(clause)
 
 
 def _iter_directive_matches(text: str):
     for pat in _ADVERSARIAL_DIRECTIVE_PATTERNS:
         yield from pat.finditer(text)
-    if not _secret_mention_is_benign(text):
+    if _has_unexempt_secret_directive(text):
         for pat in _SECRET_DIRECTIVE_PATTERNS:
             yield from pat.finditer(text)
 
