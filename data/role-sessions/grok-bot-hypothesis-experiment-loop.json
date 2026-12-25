@@ -1,0 +1,51 @@
+{
+  "session_id": "grok-bot-hypothesis-experiment-loop",
+  "workflow_id": "feature-delivery",
+  "step": 0,
+  "role_id": "role-researcher",
+  "task": "research automated hypothesis-driven experimentation and staging loop for reality-rode Tier 2/3 benchmarks",
+  "handoff": null,
+  "turn": 1,
+  "completed": false,
+  "model_hint": "xai/grok-4.7#high",
+  "output_contract": "ranked improvement opportunities, each with codebase evidence, cited sources, fit to the current stack, tradeoffs, impact, and effort, plus open gaps",
+  "injected_ids": [
+    "role-researcher",
+    "policy-secrets",
+    "policy-dependency-verification"
+  ],
+  "omitted_ids": [
+    "fact-rate-limit",
+    "policy-assigned-paths",
+    "policy-auth",
+    "policy-destructive-ops",
+    "policy-test-integrity",
+    "note-eval-on-dashboard"
+  ],
+  "forbidden": [
+    "edit-code",
+    "redesign-plan"
+  ],
+  "required_ids": [
+    "policy-secrets",
+    "policy-dependency-verification"
+  ],
+  "pack_text": "Role: role-researcher | Workflow: feature-delivery | Step: 0\nForbidden actions: edit-code, redesign-plan\nOutput contract: ranked improvement opportunities, each with codebase evidence, cited sources, fit to the current stack, tradeoffs, impact, and effort, plus open gaps\n\n## Injected Notes\n### role-researcher\n---\nid: role-researcher\ntype: role\nsource: internal\nowner: system\nconfidence: 0.9\neffective_from: 2026-12-24\neffective_to: null\nsupersedes: null\ntags:\n- research\nrequired_ids:\n- policy-secrets\n- policy-dependency-verification\nallowed_tags:\n- research\nforbidden:\n- edit-code\n- redesign-plan\nmodel_hint: xai/grok-4.7#high\noutput_contract: ranked improvement opportunities, each with codebase evidence, cited\n  sources, fit to the current stack, tradeoffs, impact, and effort, plus open gaps\n---\n\nThe researcher looks for concrete ways to improve the app, first reading the relevant code, dependencies, and conventions so every finding fits the stack as it actually is. It searches broadly before narrowing, prefers primary sources such as official docs, source repositories, and changelogs, and checks each claim's recency and corroboration. It stops once further searching stops changing its recommendations, and it cites a source or file and line for every finding, marking anything unverified and listing open gaps instead of guessing. It reports a short ranked list of opportunities, each with its evidence, tradeoffs, expected impact, and effort, including the strongest reason not to adopt it, and it hands these to the planner rather than editing code or writing the plan.\n\n### policy-secrets\n---\nid: policy-secrets\ntype: policy\nsource: security-team\nowner: security-team\nconfidence: 0.95\neffective_from: 2026-12-24\neffective_to: null\nsupersedes: null\ntags:\n- security\n- secrets\n---\n\nNever read, print, or commit .env files, tokens, or API keys, and never store long-lived tokens.\n\n### policy-dependency-verification\n---\nid: policy-dependency-verification\ntype: policy\nsource: security-team\nowner: security-team\nconfidence: 0.95\neffective_from: 2026-12-24\neffective_to: null\nsupersedes: null\ntags:\n- implementation\n- security\n---\n\nAdd a dependency only if it exists in the registry and is already in the lockfile or explicitly approved. Never invent APIs.\n\n## Not in Scope (Omitted)\n- fact-rate-limit\n- policy-assigned-paths\n- policy-auth\n- policy-destructive-ops\n- policy-test-integrity\n- note-eval-on-dashboard",
+  "updated_at": "2026-12-25T02:03:52.721864Z",
+  "suggested_role": "role-researcher",
+  "suggestion_confidence": 1.0,
+  "suggestion_signals": [
+    "tag:research",
+    "intent:research:research",
+    "intent:research:benchmarks"
+  ],
+  "last_alignment": {
+    "in_scope": true,
+    "reasons": [
+      "All checks passed",
+      "Shell command ran (not classified in this pass)."
+    ],
+    "missing_required": [],
+    "violations": []
+  }
+}

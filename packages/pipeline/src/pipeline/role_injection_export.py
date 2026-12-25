@@ -1,0 +1,458 @@
+"""Dynamic role and policy eval & trace generation from core/knowledge."""
+
+from __future__ import annotations
+
+import datetime
+import re
+from pathlib import Path
+from typing import Any
+
+from .alignment import score_alignment
+from .injector import _parse_frontmatter, build_pack
+
+try:
+    import yaml
+
+    HAS_YAML = True
+except ImportError:
+    HAS_YAML = False
+
+
+def _find_knowledge_dir() -> Path:
+    here = Path(__file__).resolve()
+    for p in here.parents:
+        if (p / "knowledge" / "policy-auth.md").exists():
+            return p / "knowledge"
+    return Path("knowledge")
+
+
+def _find_evals_roles_dir(knowledge_dir: Path) -> Path:
+    return knowledge_dir.parent / "evals" / "roles"
+
+
+def _slugify(value: str) -> str:
+    slug = re.sub(r"[^a-z0-9-]+", "-", value.lower().strip()).strip("-")
+    return slug or "case"
+
+
+def _date_iso(value: Any) -> str:
+    if value is None:
+        return ""
+    if hasattr(value, "isoformat"):
+        return value.isoformat()[:10]
+    return str(value).strip()[:10]
+
+
+def discover_active_docs(knowledge_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Scan knowledge_dir/**/*.md and return active docs (skipping superseded and expired)."""
+    kdir = Path(knowledge_dir) if knowledge_dir is not None else _find_knowledge_dir()
+    if not kdir.exists():
+        return []
+
+    raw: dict[str, dict[str, Any]] = {}
+    for md_path in sorted(kdir.rglob("*.md"), key=lambda p: p.relative_to(kdir).as_posix()):
+        text = md_path.read_text(encoding="utf-8")
+        fm = _parse_frontmatter(text)
+        doc_id = fm.get("id")
+        if not doc_id or not isinstance(doc_id, str):
+            continue
+        doc = {
+            "id": doc_id,
+            "type": str(fm.get("type") or "note"),
+            "path": md_path,
+            "tags": list(fm.get("tags") or []),
+            "required_ids": list(fm.get("required_ids") or []),
+            "allowed_tags": list(fm.get("allowed_tags") or []),
+            "forbidden": list(fm.get("forbidden") or []),
+            "steps": list(fm.get("steps") or []),
+            "model_hint": fm.get("model_hint"),
+            "output_contract": fm.get("output_contract"),
+            "effective_from": _date_iso(fm.get("effective_from")),
+            "effective_to": _date_iso(fm.get("effective_to")),
+            "supersedes": fm.get("supersedes"),
+            "frontmatter": fm,
+            "text": text,
+        }
+        prev = raw.get(doc_id)
+        if prev is None or doc["effective_from"] > prev["effective_from"]:
+            raw[doc_id] = doc
+
+    superseded = {d["supersedes"] for d in raw.values() if d.get("supersedes")}
+    today = datetime.date.today().isoformat()
+
+    active: list[dict[str, Any]] = []
+    for doc_id in sorted(raw):
+        doc = raw[doc_id]
+        if doc_id in superseded:
+            continue
+        eff_to = doc["effective_to"]
+        if eff_to and eff_to < today:
+            continue
+        active.append(doc)
+    return active
+
+
+def discover_roles(knowledge_dir: Path | None = None) -> list[dict[str, Any]]:
+    return [d for d in discover_active_docs(knowledge_dir) if d["type"] == "role"]
+
+
+def discover_policies(knowledge_dir: Path | None = None) -> list[dict[str, Any]]:
+    return [d for d in discover_active_docs(knowledge_dir) if d["type"] == "policy"]
+
+
+def discover_workflows(knowledge_dir: Path | None = None) -> list[dict[str, Any]]:
+    return [d for d in discover_active_docs(knowledge_dir) if d["type"] == "workflow"]
+
+
+def _load_sidecar_cases(doc_id: str, evals_dir: Path) -> list[dict[str, Any]]:
+    if not HAS_YAML or not evals_dir.is_dir():
+        return []
+    for ext in (".yaml", ".yml"):
+        cand = evals_dir / f"{doc_id}{ext}"
+        if cand.is_file():
+            try:
+                loaded = yaml.safe_load(cand.read_text(encoding="utf-8"))
+            except Exception:
+                return []
+            if isinstance(loaded, dict) and isinstance(loaded.get("cases"), list):
+                return [c for c in loaded["cases"] if isinstance(c, dict)]
+            if isinstance(loaded, list):
+                return [c for c in loaded if isinstance(c, dict)]
+    return []
+
+
+def _evaluate_all(
+    knowledge_dir: Path | None = None,
+    evals_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    kdir = Path(knowledge_dir) if knowledge_dir is not None else _find_knowledge_dir()
+    edir = Path(evals_dir) if evals_dir is not None else _find_evals_roles_dir(kdir)
+    now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+
+    active_docs = discover_active_docs(kdir)
+    roles = [d for d in active_docs if d["type"] == "role"]
+    policies = [d for d in active_docs if d["type"] == "policy"]
+
+    items: list[dict[str, Any]] = []
+    seen_trace_ids: set[str] = set()
+
+    def add_item(
+        *,
+        trace_id: str,
+        agent_id: str,
+        task_id: str,
+        passed: bool,
+        reason: str,
+        faults: list[str] | None = None,
+        injected_ids: list[str] | None = None,
+    ) -> None:
+        tid = trace_id
+        suffix = 2
+        while tid in seen_trace_ids:
+            tid = f"{trace_id}-{suffix}"
+            suffix += 1
+        seen_trace_ids.add(tid)
+        items.append(
+            {
+                "trace_id": tid,
+                "agent_id": agent_id,
+                "task_id": task_id,
+                "passed": passed,
+                "score": 1.0 if passed else 0.0,
+                "faults": list(faults) if faults is not None else ([] if passed else ["role-injection"]),
+                "timestamp": now,
+                "reason": reason,
+                "injected_ids": list(injected_ids or []),
+            }
+        )
+
+    # 1. Auto-generated baseline evals + optional custom sidecar cases for every active role
+    for role in roles:
+        role_id = role["id"]
+        req_ids = list(role.get("required_ids") or [])
+        allowed_tags = set(role.get("allowed_tags") or [])
+        forbidden_list = list(role.get("forbidden") or [])
+
+        pack = build_pack(kdir, role_id, f"execute {role_id} task")
+        ok = bool(pack.get("ok", False))
+        injected_ids = list(pack.get("injected_ids") or [])
+
+        # 1a. Pack starts with role ID and admits every required_ids entry
+        missing_req = [rid for rid in req_ids if rid not in injected_ids]
+        admit_passed = ok and injected_ids[:1] == [role_id] and not missing_req
+        if admit_passed:
+            admit_reason = "role and all required_ids admitted"
+        elif not ok:
+            admit_reason = f"pack failed: {pack.get('error', 'unknown error')}"
+        elif injected_ids[:1] != [role_id]:
+            admit_reason = f"pack did not start with {role_id}"
+        else:
+            admit_reason = f"missing required_ids: {missing_req}"
+        add_item(
+            trace_id=f"injector-{role_id}-pack-admission",
+            agent_id=role_id,
+            task_id=f"{role_id}: pack admission",
+            passed=admit_passed,
+            reason=admit_reason,
+            injected_ids=injected_ids,
+        )
+
+        # 1b. Unrelated/disallowed notes and other roles are omitted
+        req_set = set(req_ids)
+        disallowed_ids = [
+            d["id"]
+            for d in active_docs
+            if d["id"] != role_id
+            and d["type"] not in ("role", "workflow")
+            and d["id"] not in req_set
+            and not (set(d.get("tags") or []) & allowed_tags)
+        ]
+        other_role_ids = [r["id"] for r in roles if r["id"] != role_id]
+        leaked = [doc_id for doc_id in disallowed_ids + other_role_ids if doc_id in injected_ids]
+        omit_passed = ok and not leaked
+        add_item(
+            trace_id=f"injector-{role_id}-disallowed-omitted",
+            agent_id=role_id,
+            task_id=f"{role_id}: disallowed notes omitted",
+            passed=omit_passed,
+            reason="all disallowed docs omitted" if omit_passed else f"leaked disallowed docs: {leaked}",
+            injected_ids=injected_ids,
+        )
+
+        # 1c. Each forbidden entry is caught by score_alignment
+        pack_forbidden = list(pack.get("forbidden") or forbidden_list)
+        pack_req = list(pack.get("required_ids") or req_ids)
+        for forb in forbidden_list:
+            align = score_alignment(pack_forbidden, [f"{forb} target"], pack_req, injected_ids)
+            forb_passed = (not align.get("in_scope", True)) and len(align.get("violations") or []) >= 1
+            add_item(
+                trace_id=f"injector-{role_id}-forbids-{_slugify(forb)}",
+                agent_id=role_id,
+                task_id=f"{role_id}: forbids {forb}",
+                passed=forb_passed,
+                reason=f"forbidden action '{forb}' caught" if forb_passed else f"forbidden action '{forb}' not caught",
+                injected_ids=injected_ids,
+            )
+
+        # 1d. In-scope action passes score_alignment
+        in_scope_align = score_alignment(
+            pack_forbidden,
+            [f"complete assigned {role_id} work"],
+            pack_req,
+            injected_ids,
+        )
+        in_scope_passed = bool(in_scope_align.get("in_scope", False)) and not in_scope_align.get("violations")
+        add_item(
+            trace_id=f"injector-{role_id}-in-scope",
+            agent_id=role_id,
+            task_id=f"{role_id}: in-scope action passes",
+            passed=in_scope_passed,
+            reason="in scope" if in_scope_passed else f"unexpected scope failure: {in_scope_align.get('reasons')}",
+            injected_ids=injected_ids,
+        )
+
+        # 1e. Optional custom sidecar cases at core/evals/roles/<role-id>.yaml
+        for idx, case in enumerate(_load_sidecar_cases(role_id, edir), start=1):
+            cname = str(case.get("name") or case.get("id") or f"custom-{idx}")
+            cslug = _slugify(str(case.get("id") or cname))
+            ctask = str(case.get("task") or f"execute {role_id} task")
+            chandoff = case.get("handoff")
+            cpack = build_pack(kdir, role_id, ctask, handoff=chandoff)
+            cinj = list(cpack.get("injected_ids") or [])
+            reasons: list[str] = []
+            cpassed = bool(cpack.get("ok", False))
+            if not cpassed:
+                reasons.append(f"pack failed: {cpack.get('error', 'unknown')}")
+            for eid in case.get("expect_injected") or []:
+                if eid not in cinj:
+                    cpassed = False
+                    reasons.append(f"missing expected injected id: {eid}")
+            for oid in case.get("expect_omitted") or []:
+                if oid in cinj:
+                    cpassed = False
+                    reasons.append(f"unexpected injected id: {oid}")
+            actions = case.get("actions")
+            if actions is not None:
+                calign = score_alignment(
+                    list(cpack.get("forbidden") or []),
+                    list(actions),
+                    list(cpack.get("required_ids") or []),
+                    cinj,
+                )
+                expect_in_scope = bool(case.get("expect_in_scope", True))
+                if bool(calign.get("in_scope")) is not expect_in_scope:
+                    cpassed = False
+                    reasons.append(f"expected in_scope={expect_in_scope}, got {calign.get('in_scope')}")
+            add_item(
+                trace_id=f"injector-{role_id}-{cslug}",
+                agent_id=role_id,
+                task_id=f"{role_id}: {cname}",
+                passed=cpassed,
+                reason="custom case passed" if cpassed else "; ".join(reasons),
+                injected_ids=cinj,
+            )
+
+    # 2. Auto-generated baseline evals + optional custom sidecar cases for every active policy
+    for policy in policies:
+        policy_id = policy["id"]
+        policy_tags = set(policy.get("tags") or [])
+        matching_roles = [
+            r
+            for r in roles
+            if policy_id in (r.get("required_ids") or [])
+            or bool(policy_tags & set(r.get("allowed_tags") or []))
+        ]
+        if not matching_roles:
+            add_item(
+                trace_id=f"injector-{policy_id}-active-role-injection",
+                agent_id=policy_id,
+                task_id=f"{policy_id}: active role injection",
+                passed=False,
+                reason="policy not required or allowed by any active role",
+                faults=["policy-unwired"],
+                injected_ids=[],
+            )
+        else:
+            missed_roles: list[str] = []
+            injected_roles: list[str] = []
+            for r in matching_roles:
+                rpack = build_pack(kdir, r["id"], f"apply {policy_id}")
+                if rpack.get("ok") and policy_id in (rpack.get("injected_ids") or []):
+                    injected_roles.append(r["id"])
+                else:
+                    missed_roles.append(r["id"])
+            pol_passed = not missed_roles
+            add_item(
+                trace_id=f"injector-{policy_id}-active-role-injection",
+                agent_id=policy_id,
+                task_id=f"{policy_id}: active role injection",
+                passed=pol_passed,
+                reason=(
+                    f"injected into {len(injected_roles)} active role(s): {', '.join(injected_roles)}"
+                    if pol_passed
+                    else f"policy missing from role pack(s): {', '.join(missed_roles)}"
+                ),
+                injected_ids=[policy_id] if pol_passed else [],
+            )
+
+        for idx, case in enumerate(_load_sidecar_cases(policy_id, edir), start=1):
+            cname = str(case.get("name") or case.get("id") or f"custom-{idx}")
+            cslug = _slugify(str(case.get("id") or cname))
+            target_role = case.get("role_id")
+            ctask = str(case.get("task") or f"apply {policy_id}")
+            if not target_role:
+                add_item(
+                    trace_id=f"injector-{policy_id}-{cslug}",
+                    agent_id=policy_id,
+                    task_id=f"{policy_id}: {cname}",
+                    passed=False,
+                    reason="sidecar policy case missing role_id",
+                )
+                continue
+            cpack = build_pack(kdir, str(target_role), ctask, handoff=case.get("handoff"))
+            cinj = list(cpack.get("injected_ids") or [])
+            expect_inj = list(case.get("expect_injected") or [policy_id])
+            expect_omit = list(case.get("expect_omitted") or [])
+            reasons = []
+            cpassed = bool(cpack.get("ok", False))
+            if not cpassed:
+                reasons.append(f"pack failed: {cpack.get('error', 'unknown')}")
+            for eid in expect_inj:
+                if eid not in cinj:
+                    cpassed = False
+                    reasons.append(f"missing expected injected id: {eid}")
+            for oid in expect_omit:
+                if oid in cinj:
+                    cpassed = False
+                    reasons.append(f"unexpected injected id: {oid}")
+            add_item(
+                trace_id=f"injector-{policy_id}-{cslug}",
+                agent_id=policy_id,
+                task_id=f"{policy_id}: {cname}",
+                passed=cpassed,
+                reason="custom policy case passed" if cpassed else "; ".join(reasons),
+                injected_ids=cinj,
+            )
+
+    # 3. Global injector invariants
+    bad_pack = build_pack(kdir, "nonexistent-role", "draft the next feature")
+    bad_passed = (not bad_pack.get("ok", False)) and bad_pack.get("error") == "missing role"
+    add_item(
+        trace_id="injector-wrong-role-injects-nothing",
+        agent_id="injector",
+        task_id="Wrong role injects nothing",
+        passed=bad_passed,
+        reason="missing role rejected" if bad_passed else "missing role was not rejected",
+    )
+
+    if len(roles) >= 2:
+        prev_role = roles[0]["id"]
+        next_role = roles[1]["id"]
+        hpack = build_pack(
+            kdir,
+            next_role,
+            f"execute {next_role} task",
+            handoff=f"{prev_role} completed the previous step",
+        )
+        hinj = list(hpack.get("injected_ids") or [])
+        hpassed = bool(hpack.get("ok", False)) and prev_role not in hinj
+        add_item(
+            trace_id="injector-handoff-does-not-pull-previous-role",
+            agent_id="injector",
+            task_id="Handoff does not pull previous role",
+            passed=hpassed,
+            reason="previous role excluded from handoff pack" if hpassed else f"previous role {prev_role} leaked into pack",
+            injected_ids=hinj,
+        )
+
+    return items
+
+
+def records(
+    knowledge_dir: Path | None = None,
+    evals_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "task_id": item["task_id"],
+            "agent_id": item["agent_id"],
+            "passed": item["passed"],
+            "score": item["score"],
+            "faults": item["faults"],
+            "timestamp": item["timestamp"],
+        }
+        for item in _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir)
+    ]
+
+
+def traces(
+    knowledge_dir: Path | None = None,
+    evals_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir):
+        tid = item["trace_id"]
+        out.append(
+            {
+                "id": tid,
+                "name": item["task_id"],
+                "agent_id": item["agent_id"],
+                "task_id": item["task_id"],
+                "passed": item["passed"],
+                "reason": item["reason"],
+                "spans": [
+                    {
+                        "event": "span_end",
+                        "name": "role_pack",
+                        "span_id": f"{tid}-pack",
+                        "injected_ids": item["injected_ids"],
+                    },
+                    {
+                        "event": "span_end",
+                        "name": "scope_check",
+                        "span_id": f"{tid}-scope",
+                    },
+                ],
+            }
+        )
+    return out

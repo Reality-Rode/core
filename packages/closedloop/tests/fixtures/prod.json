@@ -1,0 +1,5 @@
+[
+  {"task_id":"t1","agent_id":"a1","verified_success":true,"silent_failure":false,"timestamp":"2026-01-10T00:00:00Z"},
+  {"task_id":"t2","agent_id":"a1","verified_success":false,"silent_failure":true,"timestamp":"2026-01-10T00:01:00Z"},
+  {"task_id":"t3","agent_id":"a2","verified_success":true,"silent_failure":false,"timestamp":"2026-01-11T00:00:00Z"}
+]

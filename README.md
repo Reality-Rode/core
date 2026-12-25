@@ -38,7 +38,24 @@ We prioritize metrics that correlate with production reality:
 
 ## Status
 
-Early design and implementation planning. Using OpenAI Agents SDK as the initial runtime. Architecture, metrics definitions, and UI direction are being refined.
+First slices of runtime, knowledge MCP, eval harness, metrics, closedloop, and pipeline exist under `packages/`. The product UI is `dashboard/` (data from `python -m pipeline.export_ui`). Policy-agent eval cases live in `evals/cases/`. The next-work plan is [docs/product-roadmap.md](docs/product-roadmap.md). The product UI is `dashboard/` only.
+
+## Run
+
+From `core` with Node 22 and the venv at `.venv`:
+
+```bash
+# export UI data
+set PYTHONPATH=packages/pipeline/src;packages/knowledge/src;packages/harness/src;packages/metrics/src;packages/closedloop/src
+.venv\Scripts\python.exe -m pipeline.export_ui
+
+# dashboard
+cd dashboard
+npm install
+npm run dev
+```
+
+Open http://localhost:5173. See also [docs/product-roadmap.md](docs/product-roadmap.md).
 
 ## License
 

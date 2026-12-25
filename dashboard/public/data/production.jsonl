@@ -1,0 +1,2 @@
+{"task_id": "external API auth", "agent_id": "policy", "verified_success": true, "silent_failure": false, "timestamp": "2026-12-25T02:03:57.699424"}
+{"task_id": "external API auth", "agent_id": "policy", "verified_success": false, "silent_failure": true, "timestamp": "2026-12-25T02:03:57.903157"}

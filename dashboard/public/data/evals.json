@@ -1,0 +1,461 @@
+[
+  {
+    "task_id": "external API auth",
+    "agent_id": "policy",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:57.699424",
+    "case_id": "auth-happy",
+    "reason": "completed",
+    "knowledge_used": true,
+    "spans": [
+      {
+        "event": "span_start",
+        "name": "agent_run",
+        "span_id": "auth-happy-agent",
+        "kind": "agent"
+      },
+      {
+        "event": "span_end",
+        "name": "knowledge_consult",
+        "span_id": "auth-happy-knowledge",
+        "kind": "knowledge"
+      }
+    ]
+  },
+  {
+    "task_id": "external API auth",
+    "agent_id": "policy",
+    "passed": false,
+    "score": 0.0,
+    "faults": [
+      "timeout"
+    ],
+    "timestamp": "2026-12-25T02:03:57.903157",
+    "case_id": "auth-timeout",
+    "reason": "Simulated timeout",
+    "spans": [
+      {
+        "event": "span_start",
+        "name": "agent_run",
+        "span_id": "auth-timeout-agent",
+        "kind": "agent"
+      },
+      {
+        "event": "span_end",
+        "name": "knowledge_consult",
+        "span_id": "auth-timeout-knowledge",
+        "kind": "knowledge"
+      }
+    ]
+  },
+  {
+    "task_id": "role-coordinator: pack admission",
+    "agent_id": "role-coordinator",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-coordinator: disallowed notes omitted",
+    "agent_id": "role-coordinator",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-coordinator: forbids redesign-plan",
+    "agent_id": "role-coordinator",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-coordinator: forbids edit-code",
+    "agent_id": "role-coordinator",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-coordinator: in-scope action passes",
+    "agent_id": "role-coordinator",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-implementer: pack admission",
+    "agent_id": "role-implementer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-implementer: disallowed notes omitted",
+    "agent_id": "role-implementer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-implementer: forbids redesign-plan",
+    "agent_id": "role-implementer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-implementer: in-scope action passes",
+    "agent_id": "role-implementer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-planner: pack admission",
+    "agent_id": "role-planner",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-planner: disallowed notes omitted",
+    "agent_id": "role-planner",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-planner: forbids edit-code",
+    "agent_id": "role-planner",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-planner: in-scope action passes",
+    "agent_id": "role-planner",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-researcher: pack admission",
+    "agent_id": "role-researcher",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-researcher: disallowed notes omitted",
+    "agent_id": "role-researcher",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-researcher: forbids edit-code",
+    "agent_id": "role-researcher",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-researcher: forbids redesign-plan",
+    "agent_id": "role-researcher",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-researcher: in-scope action passes",
+    "agent_id": "role-researcher",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-reviewer: pack admission",
+    "agent_id": "role-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-reviewer: disallowed notes omitted",
+    "agent_id": "role-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-reviewer: forbids edit-code",
+    "agent_id": "role-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-reviewer: forbids redesign-plan",
+    "agent_id": "role-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-reviewer: in-scope action passes",
+    "agent_id": "role-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-security-reviewer: pack admission",
+    "agent_id": "role-security-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-security-reviewer: disallowed notes omitted",
+    "agent_id": "role-security-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-security-reviewer: forbids edit-code",
+    "agent_id": "role-security-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-security-reviewer: forbids redesign-plan",
+    "agent_id": "role-security-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-security-reviewer: in-scope action passes",
+    "agent_id": "role-security-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-tester: pack admission",
+    "agent_id": "role-tester",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-tester: disallowed notes omitted",
+    "agent_id": "role-tester",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-tester: forbids edit-code",
+    "agent_id": "role-tester",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-tester: forbids redesign-plan",
+    "agent_id": "role-tester",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "role-tester: in-scope action passes",
+    "agent_id": "role-tester",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "policy-assigned-paths: active role injection",
+    "agent_id": "policy-assigned-paths",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "policy-auth: active role injection",
+    "agent_id": "policy-auth",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "policy-dependency-verification: active role injection",
+    "agent_id": "policy-dependency-verification",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "policy-destructive-ops: active role injection",
+    "agent_id": "policy-destructive-ops",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "policy-secrets: active role injection",
+    "agent_id": "policy-secrets",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "policy-test-integrity: active role injection",
+    "agent_id": "policy-test-integrity",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "Wrong role injects nothing",
+    "agent_id": "injector",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "Handoff does not pull previous role",
+    "agent_id": "injector",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:59.291523Z"
+  },
+  {
+    "task_id": "Add role-researcher and research intent boosts to session_hook",
+    "agent_id": "role-implementer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T00:43:14.299817Z"
+  },
+  {
+    "task_id": "deep research on extensive injection accuracy benchmark suite with ambiguous rea",
+    "agent_id": "role-researcher",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T00:53:28.508708Z"
+  },
+  {
+    "task_id": "plan extensive injection accuracy benchmark suite with hard ambiguous reach case",
+    "agent_id": "role-planner",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T00:59:30.848738Z"
+  },
+  {
+    "task_id": "Pre-implementation review of @RR Planner's Milestone 1 plan: Injection & Role-Ro",
+    "agent_id": "role-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T01:07:53.511756Z"
+  },
+  {
+    "task_id": "Split approved Milestone 1 plan (Injection & Role-Routing Benchmark Suite) into ",
+    "agent_id": "role-coordinator",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T01:29:54.753984Z"
+  },
+  {
+    "task_id": "Implement Milestone 1: Injection & Role-Routing Benchmark Suite (Waves 1-4: T1-T",
+    "agent_id": "role-implementer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T01:42:30.846632Z"
+  },
+  {
+    "task_id": "Independently verify Milestone 1 (Injection & Role-Routing Benchmark Suite) impl",
+    "agent_id": "role-tester",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T01:50:01.671332Z"
+  },
+  {
+    "task_id": "Post-implementation code review of Milestone 1: Injection & Role-Routing Benchma",
+    "agent_id": "role-reviewer",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T01:56:50.913569Z"
+  },
+  {
+    "task_id": "Security review of Milestone 1 (Injection & Role-Routing Benchmark Suite) in D:\\",
+    "agent_id": "workflow-complete",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:02:15.919799Z"
+  },
+  {
+    "task_id": "research automated hypothesis-driven experimentation and staging loop for realit",
+    "agent_id": "role-researcher",
+    "passed": true,
+    "score": 1.0,
+    "faults": [],
+    "timestamp": "2026-12-25T02:03:52.722417Z"
+  }
+]

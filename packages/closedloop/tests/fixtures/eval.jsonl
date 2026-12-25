@@ -1,0 +1,3 @@
+{"task_id":"t1","agent_id":"a1","passed":true,"score":0.9,"faults":[],"timestamp":"2026-01-01T00:00:00Z"}
+{"task_id":"t2","agent_id":"a1","passed":false,"score":0.3,"faults":["timeout"],"timestamp":"2026-01-01T00:01:00Z"}
+{"task_id":"t1","agent_id":"a2","passed":true,"score":0.85,"faults":[],"timestamp":"2026-01-02T00:00:00Z"}

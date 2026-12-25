@@ -1,0 +1,17 @@
+[project]
+name = "realityrode"
+version = "0.1.0"
+description = "RealityRode workspace"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+realityrode-runtime = { workspace = true }
+realityrode-knowledge = { workspace = true }
+realityrode-harness = { workspace = true }
+realityrode-metrics = { workspace = true }
+realityrode-closedloop = { workspace = true }
+realityrode-pipeline = { workspace = true }

@@ -1,0 +1,97 @@
+import type { ReactNode } from "react";
+import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import {
+  Boxes,
+  Crosshair,
+  Gauge,
+  Library,
+  ListChecks,
+  ListTree,
+  Settings,
+} from "lucide-react";
+import { cn } from "@/lib/cn";
+
+const NAV = [
+  { to: "/", label: "Overview", icon: Gauge, end: true },
+  { to: "/agents", label: "Agents", icon: Boxes },
+  { to: "/traces", label: "Traces", icon: ListTree },
+  { to: "/knowledge", label: "Company notes", icon: Library },
+  { to: "/workflow", label: "Workflow", icon: ListChecks },
+  { to: "/evals", label: "Evals", icon: ListChecks },
+  { to: "/correlation", label: "Correlation", icon: Crosshair },
+  { to: "/settings", label: "Settings", icon: Settings },
+];
+
+export function Shell() {
+  return (
+    <div className="flex min-h-screen bg-page text-fg">
+      <aside className="hidden w-56 shrink-0 border-r border-border bg-sidebar md:flex md:flex-col">
+        <div className="flex items-center gap-2 px-4 py-4">
+          <span className="size-6 rounded-md bg-accent" aria-hidden />
+          <span className="text-sm font-semibold">RealityRode</span>
+        </div>
+        <nav className="flex flex-col gap-0.5 px-2">
+          {NAV.map((item) => (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              end={item.end}
+              className={({ isActive }) =>
+                cn(
+                  "flex items-center gap-2 rounded-control px-3 py-2 text-sm",
+                  isActive ? "bg-accent-tint text-accent-mid" : "text-secondary hover:bg-surface",
+                )
+              }
+            >
+              <item.icon className="size-4" aria-hidden />
+              {item.label}
+            </NavLink>
+          ))}
+        </nav>
+      </aside>
+      <main className="min-w-0 flex-1">
+        <div className="flex items-center gap-4 border-b border-border bg-surface px-6 py-3">
+          <span className="rounded bg-accent-tint px-2 py-0.5 text-xs text-accent-mid">local</span>
+          <SearchInput />
+        </div>
+        <Outlet />
+      </main>
+    </div>
+  );
+}
+
+export function EmptyState({ title, hint }: { title: string; hint: string }) {
+  return (
+    <div className="rounded-control border border-dashed border-border bg-surface px-6 py-12 text-center">
+      <p className="text-sm font-medium">{title}</p>
+      <p className="mt-2 text-sm text-muted">{hint}</p>
+    </div>
+  );
+}
+
+export function Page({ title, lede, children }: { title: string; lede?: string; children: ReactNode }) {
+  return (
+    <div className="mx-auto w-full max-w-screen-2xl px-6 py-6 md:px-8 md:py-8">
+      <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+      {lede ? <p className="mt-1 max-w-2xl text-sm text-secondary">{lede}</p> : null}
+      <div className="mt-6">{children}</div>
+    </div>
+  );
+}
+
+function SearchInput() {
+  const navigate = useNavigate();
+  return (
+    <input
+      type="text"
+      placeholder="Search evals…"
+      className="w-64 rounded-control border border-border bg-page px-3 py-1 text-sm"
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          const q = (e.target as HTMLInputElement).value.trim();
+          if (q) navigate(`/evals?q=${encodeURIComponent(q)}`);
+        }
+      }}
+    />
+  );
+}

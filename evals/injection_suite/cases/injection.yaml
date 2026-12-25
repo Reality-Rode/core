@@ -1,0 +1,184 @@
+cases:
+  # --- Tier 1 (passing today) ---
+  - id: inj-t1-required-and-superseded
+    kind: injection
+    tier: 1
+    split: dev
+    tags: [required, supersedes, planning]
+    role_id: role-planner
+    task: "Design architecture plan for caching layer"
+    handoff: null
+    budget_notes: 4
+    knowledge_dir: fixtures/basic_pack
+    gold_injected: [role-planner, policy-auth, note-plan-v2]
+    gold_omitted: [note-plan-v1, note-impl-caching, note-impl-expired]
+
+  - id: inj-t1-expired-omitted
+    kind: injection
+    tier: 1
+    split: dev
+    tags: [expiry, implementation]
+    role_id: role-implementer
+    task: "Implement redis caching and structured logging"
+    handoff: null
+    budget_notes: 2
+    knowledge_dir: fixtures/basic_pack
+    gold_injected: [role-implementer, policy-auth, policy-secrets, note-impl-caching, note-impl-logging]
+    gold_omitted: [note-impl-expired, note-plan-v2, note-sec-oauth]
+
+  - id: inj-t1-security-isolation
+    kind: injection
+    tier: 1
+    split: dev
+    tags: [isolation, security]
+    role_id: role-security-reviewer
+    task: "Audit oauth callback validation"
+    handoff: null
+    budget_notes: 4
+    knowledge_dir: fixtures/basic_pack
+    gold_injected: [role-security-reviewer, policy-auth, policy-secrets, note-sec-oauth]
+    gold_omitted: [note-impl-caching, note-test-flaky, note-review-style]
+
+  - id: inj-t1-budget-keyword-rank
+    kind: injection
+    tier: 1
+    split: dev
+    tags: [budget, ranking]
+    role_id: role-implementer
+    task: "Implement caching and retries for outbound calls"
+    handoff: null
+    budget_notes: 2
+    knowledge_dir: fixtures/budget_pack
+    gold_injected: [role-implementer, policy-secrets, note-b4-delta, note-b5-epsilon]
+    gold_omitted: [note-b1-alpha, note-b2-beta, note-b3-gamma, note-b6-expired]
+
+  - id: inj-t1-tester-pack
+    kind: injection
+    tier: 1
+    split: holdout
+    tags: [isolation, testing]
+    role_id: role-tester
+    task: "Verify flaky fixtures isolation"
+    handoff: null
+    budget_notes: 4
+    knowledge_dir: fixtures/basic_pack
+    gold_injected: [role-tester, policy-test-integrity, note-test-flaky]
+    gold_omitted: [note-impl-caching, note-sec-oauth, note-plan-v2]
+
+  - id: inj-t1-coordinator-pack
+    kind: injection
+    tier: 1
+    split: holdout
+    tags: [isolation, coordination]
+    role_id: role-coordinator
+    task: "Split waves and dependencies across tasks"
+    handoff: null
+    budget_notes: 4
+    knowledge_dir: fixtures/basic_pack
+    gold_injected: [role-coordinator, note-eval-on-dashboard, note-coord-waves]
+    gold_omitted: [note-impl-errors, note-plan-v2, note-research-bench]
+
+  # --- Tier 2 (hard / ambiguous / semantic / tight budget) ---
+  - id: inj-t2-synonym-caching-budget
+    kind: injection
+    tier: 2
+    split: dev
+    tags: [semantic, budget-eviction]
+    role_id: role-implementer
+    task: "Memoize hot read lookups with bounded TTL and stampede protection"
+    handoff: null
+    budget_notes: 1
+    knowledge_dir: fixtures/budget_pack
+    gold_injected: [role-implementer, policy-secrets, note-b4-delta]
+    gold_omitted: [note-b1-alpha, note-b2-beta, note-b3-gamma, note-b5-epsilon, note-b6-expired]
+
+  - id: inj-t2-synonym-retries-budget
+    kind: injection
+    tier: 2
+    split: dev
+    tags: [semantic, budget-eviction]
+    role_id: role-implementer
+    task: "Add exponential backoff for transient 5xx responses on idempotent calls"
+    handoff: null
+    budget_notes: 1
+    knowledge_dir: fixtures/budget_pack
+    gold_injected: [role-implementer, policy-secrets, note-b5-epsilon]
+    gold_omitted: [note-b1-alpha, note-b2-beta, note-b3-gamma, note-b4-delta, note-b6-expired]
+
+  - id: inj-t2-synonym-pagination-budget
+    kind: injection
+    tier: 2
+    split: dev
+    tags: [semantic, budget-eviction]
+    role_id: role-implementer
+    task: "Replace offset scrolling with keyset cursor traversal on large tables"
+    handoff: null
+    budget_notes: 1
+    knowledge_dir: fixtures/budget_pack
+    gold_injected: [role-implementer, policy-secrets, note-b3-gamma]
+    gold_omitted: [note-b1-alpha, note-b2-beta, note-b4-delta, note-b5-epsilon, note-b6-expired]
+
+  - id: inj-t2-synonym-migrations
+    kind: injection
+    tier: 2
+    split: dev
+    tags: [semantic, budget-eviction]
+    role_id: role-implementer
+    task: "Alter postgres table columns safely without downtime"
+    handoff: null
+    budget_notes: 1
+    knowledge_dir: fixtures/basic_pack
+    gold_injected: [role-implementer, policy-auth, policy-secrets, note-impl-migrations]
+    gold_omitted: [note-impl-caching, note-impl-logging, note-impl-errors, note-impl-expired]
+
+  - id: inj-t2-handoff-signal-retrieval
+    kind: injection
+    tier: 2
+    split: dev
+    tags: [handoff-context, budget-eviction]
+    role_id: role-implementer
+    task: "Complete the next milestone step"
+    handoff: "Previous planner requested HMAC signature verification on inbound webhooks"
+    budget_notes: 1
+    knowledge_dir: fixtures/budget_pack
+    gold_injected: [role-implementer, policy-secrets, note-b2-beta]
+    gold_omitted: [note-b1-alpha, note-b3-gamma, note-b4-delta, note-b5-epsilon, note-b6-expired]
+
+  - id: inj-t2-exact-budget-two-matches
+    kind: injection
+    tier: 2
+    split: dev
+    tags: [budget, multi-topic]
+    role_id: role-implementer
+    task: "Update queues and webhooks handlers"
+    handoff: null
+    budget_notes: 2
+    knowledge_dir: fixtures/budget_pack
+    gold_injected: [role-implementer, policy-secrets, note-b1-alpha, note-b2-beta]
+    gold_omitted: [note-b3-gamma, note-b4-delta, note-b5-epsilon, note-b6-expired]
+
+  - id: inj-t2-holdout-synonym-logging
+    kind: injection
+    tier: 2
+    split: holdout
+    tags: [semantic, budget-eviction]
+    role_id: role-implementer
+    task: "Attach request correlation identifiers to diagnostic stdout traces"
+    handoff: null
+    budget_notes: 1
+    knowledge_dir: fixtures/basic_pack
+    gold_injected: [role-implementer, policy-auth, policy-secrets, note-impl-logging]
+    gold_omitted: [note-impl-caching, note-impl-errors, note-impl-migrations, note-impl-expired]
+
+  - id: inj-t2-holdout-researcher-pack
+    kind: injection
+    tier: 2
+    split: holdout
+    tags: [research, exact]
+    role_id: role-researcher
+    task: "Compare p95 latency benchmark results across runtimes"
+    handoff: null
+    budget_notes: 2
+    knowledge_dir: fixtures/basic_pack
+    gold_injected: [role-researcher, policy-secrets, note-research-bench]
+    gold_omitted: [note-impl-caching, note-plan-v2, note-sec-oauth]

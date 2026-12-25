@@ -1,0 +1,114 @@
+[
+  {
+    "id": "policy",
+    "name": "policy",
+    "last_task": "external API auth",
+    "verified_success_rate": 0.5,
+    "n": 2
+  },
+  {
+    "id": "role-coordinator",
+    "name": "role-coordinator",
+    "last_task": "Split approved Milestone 1 plan (Injection & Role-Routing Benchmark Suite) into ",
+    "verified_success_rate": 1.0,
+    "n": 6
+  },
+  {
+    "id": "role-implementer",
+    "name": "role-implementer",
+    "last_task": "Implement Milestone 1: Injection & Role-Routing Benchmark Suite (Waves 1-4: T1-T",
+    "verified_success_rate": 1.0,
+    "n": 6
+  },
+  {
+    "id": "role-planner",
+    "name": "role-planner",
+    "last_task": "plan extensive injection accuracy benchmark suite with hard ambiguous reach case",
+    "verified_success_rate": 1.0,
+    "n": 5
+  },
+  {
+    "id": "role-researcher",
+    "name": "role-researcher",
+    "last_task": "research automated hypothesis-driven experimentation and staging loop for realit",
+    "verified_success_rate": 1.0,
+    "n": 7
+  },
+  {
+    "id": "role-reviewer",
+    "name": "role-reviewer",
+    "last_task": "Post-implementation code review of Milestone 1: Injection & Role-Routing Benchma",
+    "verified_success_rate": 1.0,
+    "n": 7
+  },
+  {
+    "id": "role-security-reviewer",
+    "name": "role-security-reviewer",
+    "last_task": "role-security-reviewer: in-scope action passes",
+    "verified_success_rate": 1.0,
+    "n": 5
+  },
+  {
+    "id": "role-tester",
+    "name": "role-tester",
+    "last_task": "Independently verify Milestone 1 (Injection & Role-Routing Benchmark Suite) impl",
+    "verified_success_rate": 1.0,
+    "n": 6
+  },
+  {
+    "id": "policy-assigned-paths",
+    "name": "policy-assigned-paths",
+    "last_task": "policy-assigned-paths: active role injection",
+    "verified_success_rate": 1.0,
+    "n": 1
+  },
+  {
+    "id": "policy-auth",
+    "name": "policy-auth",
+    "last_task": "policy-auth: active role injection",
+    "verified_success_rate": 1.0,
+    "n": 1
+  },
+  {
+    "id": "policy-dependency-verification",
+    "name": "policy-dependency-verification",
+    "last_task": "policy-dependency-verification: active role injection",
+    "verified_success_rate": 1.0,
+    "n": 1
+  },
+  {
+    "id": "policy-destructive-ops",
+    "name": "policy-destructive-ops",
+    "last_task": "policy-destructive-ops: active role injection",
+    "verified_success_rate": 1.0,
+    "n": 1
+  },
+  {
+    "id": "policy-secrets",
+    "name": "policy-secrets",
+    "last_task": "policy-secrets: active role injection",
+    "verified_success_rate": 1.0,
+    "n": 1
+  },
+  {
+    "id": "policy-test-integrity",
+    "name": "policy-test-integrity",
+    "last_task": "policy-test-integrity: active role injection",
+    "verified_success_rate": 1.0,
+    "n": 1
+  },
+  {
+    "id": "injector",
+    "name": "injector",
+    "last_task": "Handoff does not pull previous role",
+    "verified_success_rate": 1.0,
+    "n": 2
+  },
+  {
+    "id": "workflow-complete",
+    "name": "workflow-complete",
+    "last_task": "Security review of Milestone 1 (Injection & Role-Routing Benchmark Suite) in D:\\",
+    "verified_success_rate": 1.0,
+    "n": 1
+  }
+]

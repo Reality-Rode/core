@@ -1,0 +1,11 @@
+import path from "node:path";
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import notesPlugin from "./server/notesPlugin";
+
+export default defineConfig({
+  plugins: [react(), tailwindcss(), notesPlugin()],
+  resolve: { alias: { "@": path.resolve(__dirname, "src") } },
+  server: { host: "0.0.0.0", port: 5173, strictPort: true },
+});

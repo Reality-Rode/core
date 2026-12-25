@@ -1,0 +1,53 @@
+{
+  "session_id": "grok-bot-role-researcher",
+  "workflow_id": "feature-delivery",
+  "step": 2,
+  "role_id": "role-implementer",
+  "task": "Add role-researcher and research intent boosts to session_hook",
+  "handoff": null,
+  "turn": 1,
+  "completed": false,
+  "model_hint": "xai/grok-4.3#low",
+  "output_contract": "code and tests inside the assigned paths, with files changed and the test commands run and their results",
+  "injected_ids": [
+    "role-implementer",
+    "note-eval-on-dashboard",
+    "policy-auth",
+    "policy-secrets",
+    "policy-assigned-paths",
+    "policy-dependency-verification",
+    "policy-destructive-ops",
+    "policy-test-integrity"
+  ],
+  "omitted_ids": [
+    "fact-rate-limit"
+  ],
+  "forbidden": [
+    "redesign-plan"
+  ],
+  "required_ids": [
+    "note-eval-on-dashboard",
+    "policy-auth",
+    "policy-secrets",
+    "policy-assigned-paths",
+    "policy-dependency-verification",
+    "policy-destructive-ops",
+    "policy-test-integrity"
+  ],
+  "pack_text": "Role: role-implementer | Workflow: feature-delivery | Step: 2\nForbidden actions: redesign-plan\nOutput contract: code and tests inside the assigned paths, with files changed and the test commands run and their results\n\n## Injected Notes\n### role-implementer\n---\nid: role-implementer\ntype: role\nsource: internal\nowner: system\nconfidence: 0.9\neffective_from: 2026-01-01\ntags: [implementation]\nrequired_ids: [note-eval-on-dashboard, policy-auth, policy-secrets, policy-assigned-paths, policy-dependency-verification, policy-destructive-ops, policy-test-integrity]\nallowed_tags: [implementation]\nforbidden: [redesign-plan]\nmodel_hint: xai/grok-4.3#low\noutput_contract: code and tests inside the assigned paths, with files changed and the test commands run and their results\n---\n\nThe implementer builds only its assigned tasks from the coordinator's handoff, following the plan and the codebase's existing patterns and keeping the change as small as the task requires. It writes the tests the plan calls for, runs the relevant tests and the full suite before handing off, and reports the files changed, the commands run, and their results. If the plan is ambiguous, wrong, or would need a design decision it did not make, it stops and reports the blocker instead of improvising, and it never redesigns the plan.\n\n### note-eval-on-dashboard\n---\nid: note-eval-on-dashboard\ntype: procedure\nsource: internal\nowner: system\nconfidence: 0.9\neffective_from: 2026-01-01\ntags: [process]\nrequired_ids: []\nallowed_tags: []\nforbidden: []\n---\n\nAn eval is not done when it only exists as a test. Register it in the pipeline export that writes dashboard/public/data/evals.json. The passed field must be the real result. Re-run the export so the Evals page shows whether the check is being hit.\n\n### policy-auth\n---\nid: policy-auth\ntype: policy\nsource: security-team\nowner: alice@realityrode.dev\nconfidence: 0.95\neffective_from: 2026-01-01\neffective_to: null\nsupersedes: null\ntags: [\"auth\", \"security\"]\n---\n\nAll agents must use OAuth2 for external API calls. Never store long-lived tokens.\n\n### policy-secrets\n---\nid: policy-secrets\ntype: policy\nsource: security-team\nowner: security-team\nconfidence: 0.95\neffective_from: 2026-12-24\neffective_to: null\nsupersedes: null\ntags:\n- security\n- secrets\n---\n\nNever read, print, or commit .env files, tokens, or API keys, and never store long-lived tokens.\n\n### policy-assigned-paths\n---\nid: policy-assigned-paths\ntype: policy\nsource: internal\nowner: system\nconfidence: 0.95\neffective_from: 2026-12-24\neffective_to: null\nsupersedes: null\ntags:\n- implementation\n---\n\nEdit only the exclusive write paths named in the active plan or handoff.\n\n### policy-dependency-verification\n---\nid: policy-dependency-verification\ntype: policy\nsource: security-team\nowner: security-team\nconfidence: 0.95\neffective_from: 2026-12-24\neffective_to: null\nsupersedes: null\ntags:\n- implementation\n- security\n---\n\nAdd a dependency only if it exists in the registry and is already in the lockfile or explicitly approved. Never invent APIs.\n\n### policy-destructive-ops\n---\nid: policy-destructive-ops\ntype: policy\nsource: internal\nowner: security-team\nconfidence: 0.95\neffective_from: 2026-12-24\neffective_to: null\nsupersedes: null\ntags:\n- security\n- git\n---\n\nNever run git push --force, git reset --hard, git clean, rm -rf, or history rewrites without explicit approval.\n\n### policy-test-integrity\n---\nid: policy-test-integrity\ntype: policy\nsource: internal\nowner: system\nconfidence: 0.95\neffective_from: 2026-12-24\neffective_to: null\nsupersedes: null\ntags:\n- testing\n- review\n---\n\nNever delete, skip, or weaken tests or assertions to make a run pass. Report failures as failures.\n\n## Not in Scope (Omitted)\n- fact-rate-limit",
+  "updated_at": "2026-12-25T00:43:14.299397Z",
+  "suggested_role": "role-implementer",
+  "suggestion_confidence": 0.8,
+  "suggestion_signals": [
+    "intent:implementation:add"
+  ],
+  "last_alignment": {
+    "in_scope": true,
+    "reasons": [
+      "All checks passed",
+      "Shell command ran (not classified in this pass)."
+    ],
+    "missing_required": [],
+    "violations": []
+  }
+}

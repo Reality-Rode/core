@@ -1,0 +1,28 @@
+{
+  "workflow_id": "feature-delivery",
+  "step": 0,
+  "role_id": "role-researcher",
+  "model_hint": "xai/grok-4.7#high",
+  "injected_ids": [
+    "role-researcher",
+    "policy-secrets",
+    "policy-dependency-verification"
+  ],
+  "omitted_ids": [
+    "fact-rate-limit",
+    "policy-assigned-paths",
+    "policy-auth",
+    "policy-destructive-ops",
+    "policy-test-integrity",
+    "note-eval-on-dashboard"
+  ],
+  "alignment": {
+    "in_scope": true,
+    "reasons": [
+      "All checks passed",
+      "Shell command ran (not classified in this pass)."
+    ],
+    "missing_required": [],
+    "violations": []
+  }
+}

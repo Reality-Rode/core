@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtualenvs
+.venv/
+venv/
+ENV/
+
+# Traces (except fixtures)
+traces/
+!traces/.gitkeep
+
+# Results
+results/
+
+# Dashboard
+dashboard/dist/
+node_modules/
+
+# Data (local generation)
+data/sor.json
+data/production/*
+!data/production/.gitkeep
+
+# IDE
+.idea/
+.vscode/
+*.swp

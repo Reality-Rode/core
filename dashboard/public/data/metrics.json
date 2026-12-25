@@ -1,0 +1,45 @@
+{
+  "retrospective_catch_rate": {
+    "value": 1.0,
+    "n": 1
+  },
+  "replay_catch_rate": {
+    "value": 1.0,
+    "n": 1
+  },
+  "eval_to_prod_correlation": {
+    "value": 0.0,
+    "n": 2
+  },
+  "knowledge_consultation_rate": {
+    "value": 1.0,
+    "n": 1
+  },
+  "verified_task_success_rate": {
+    "value": 0.5,
+    "n": 2
+  },
+  "silent_failure_rate": {
+    "value": 0.5,
+    "n": 2
+  },
+  "judge_calibration": {
+    "accuracy": 0.0,
+    "mean_bias": 0.0,
+    "variance": 0.0,
+    "n": 0
+  },
+  "correlation_scatter": [
+    {
+      "task_id": "external API auth",
+      "eval_score": 0.0,
+      "production_success": true
+    },
+    {
+      "task_id": "external API auth",
+      "eval_score": 0.0,
+      "production_success": false
+    }
+  ],
+  "generated_at": "2026-12-25T02:03:57.904658Z"
+}

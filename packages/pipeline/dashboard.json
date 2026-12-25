@@ -1,0 +1,40 @@
+{
+  "retrospective_catch_rate": {
+    "value": 0.0,
+    "n": 0
+  },
+  "eval_to_prod_correlation": {
+    "value": 0.0,
+    "n": 2
+  },
+  "knowledge_consultation_rate": {
+    "value": 0.5,
+    "n": 2
+  },
+  "verified_task_success_rate": {
+    "value": 1.0,
+    "n": 2
+  },
+  "silent_failure_rate": {
+    "value": 0.0,
+    "n": 2
+  },
+  "judge_calibration": {
+    "accuracy": 0.0,
+    "mean_bias": 0.0,
+    "n": 0
+  },
+  "correlation_scatter": [
+    {
+      "task_id": "oauth auth",
+      "eval_score": 1.0,
+      "production_success": true
+    },
+    {
+      "task_id": "zzzz-unknown-topic",
+      "eval_score": 1.0,
+      "production_success": true
+    }
+  ],
+  "generated_at": "2026-12-24T19:33:10.924156Z"
+}

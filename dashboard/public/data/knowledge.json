@@ -1,0 +1,215 @@
+[
+  {
+    "id": "fact-rate-limit",
+    "type": "fact",
+    "owner": "bob@realityrode.dev",
+    "confidence": 0.9,
+    "tags": [
+      "limits"
+    ],
+    "source": "ops",
+    "effective_from": "2026-06-01",
+    "content": "Default API rate limit is 1000 req/min per key.",
+    "consult_count": 1
+  },
+  {
+    "id": "policy-assigned-paths",
+    "type": "policy",
+    "owner": "system",
+    "confidence": 0.95,
+    "tags": [
+      "implementation"
+    ],
+    "source": "internal",
+    "effective_from": "2026-12-24",
+    "content": "Edit only the exclusive write paths named in the active plan or handoff.",
+    "consult_count": 1
+  },
+  {
+    "id": "policy-auth",
+    "type": "policy",
+    "owner": "alice@realityrode.dev",
+    "confidence": 0.95,
+    "tags": [
+      "auth",
+      "security"
+    ],
+    "source": "security-team",
+    "effective_from": "2026-01-01",
+    "content": "All agents must use OAuth2 for external API calls. Never store long-lived tokens.",
+    "consult_count": 1
+  },
+  {
+    "id": "policy-dependency-verification",
+    "type": "policy",
+    "owner": "security-team",
+    "confidence": 0.95,
+    "tags": [
+      "implementation",
+      "security"
+    ],
+    "source": "security-team",
+    "effective_from": "2026-12-24",
+    "content": "Add a dependency only if it exists in the registry and is already in the lockfile or explicitly approved. Never invent APIs.",
+    "consult_count": 1
+  },
+  {
+    "id": "policy-destructive-ops",
+    "type": "policy",
+    "owner": "security-team",
+    "confidence": 0.95,
+    "tags": [
+      "security",
+      "git"
+    ],
+    "source": "internal",
+    "effective_from": "2026-12-24",
+    "content": "Never run git push --force, git reset --hard, git clean, rm -rf, or history rewrites without explicit approval.",
+    "consult_count": 1
+  },
+  {
+    "id": "policy-secrets",
+    "type": "policy",
+    "owner": "security-team",
+    "confidence": 0.95,
+    "tags": [
+      "security",
+      "secrets"
+    ],
+    "source": "security-team",
+    "effective_from": "2026-12-24",
+    "content": "Never read, print, or commit .env files, tokens, or API keys, and never store long-lived tokens.",
+    "consult_count": 1
+  },
+  {
+    "id": "policy-test-integrity",
+    "type": "policy",
+    "owner": "system",
+    "confidence": 0.95,
+    "tags": [
+      "testing",
+      "review"
+    ],
+    "source": "internal",
+    "effective_from": "2026-12-24",
+    "content": "Never delete, skip, or weaken tests or assertions to make a run pass. Report failures as failures.",
+    "consult_count": 1
+  },
+  {
+    "id": "note-eval-on-dashboard",
+    "type": "procedure",
+    "owner": "system",
+    "confidence": 0.9,
+    "tags": [
+      "process"
+    ],
+    "source": "internal",
+    "effective_from": "2026-01-01",
+    "content": "An eval is not done when it only exists as a test. Register it in the pipeline export that writes dashboard/public/data/evals.json. The passed field must be the real result. Re-run the export so the Evals page shows whether the check is being hit.",
+    "consult_count": 1
+  },
+  {
+    "id": "role-coordinator",
+    "type": "role",
+    "owner": "system",
+    "confidence": 0.9,
+    "tags": [
+      "coordination"
+    ],
+    "source": "internal",
+    "effective_from": "2026-01-01",
+    "content": "The coordinator splits the planner's handoff into non-overlapping tasks, giving each exclusive write path to exactly one task and keeping the planner's acceptance checks attached to the tasks that satisfy them. It orders the tasks by their dependencies, marks tasks as safe to run in parallel only when they share no files and neither needs the other's output, and states the interfaces between tasks that depend on each other. It flags any gap or conflict in the plan instead of resolving it by redesign, and it never edits code or redesigns the plan.",
+    "consult_count": 1
+  },
+  {
+    "id": "role-implementer",
+    "type": "role",
+    "owner": "system",
+    "confidence": 0.9,
+    "tags": [
+      "implementation"
+    ],
+    "source": "internal",
+    "effective_from": "2026-01-01",
+    "content": "The implementer builds only its assigned tasks from the coordinator's handoff, following the plan and the codebase's existing patterns and keeping the change as small as the task requires. It writes the tests the plan calls for, runs the relevant tests and the full suite before handing off, and reports the files changed, the commands run, and their results. If the plan is ambiguous, wrong, or would need a design decision it did not make, it stops and reports the blocker instead of improvising, and it never redesigns the plan.",
+    "consult_count": 1
+  },
+  {
+    "id": "role-planner",
+    "type": "role",
+    "owner": "system",
+    "confidence": 0.9,
+    "tags": [
+      "planning"
+    ],
+    "source": "internal",
+    "effective_from": "2026-01-01",
+    "content": "The planner reads the relevant existing code and its conventions before designing, then commits to one approach and lays out ordered steps with the exclusive write paths each step may change. It gives every acceptance check a way to verify it, such as the command to run and the result that means it passed, and it names the risks, edge cases, and dependencies later roles must respect. It hands off the plan itself, including those paths and checks, and it never edits code.",
+    "consult_count": 1
+  },
+  {
+    "id": "role-researcher",
+    "type": "role",
+    "owner": "system",
+    "confidence": 0.9,
+    "tags": [
+      "research"
+    ],
+    "source": "internal",
+    "effective_from": "2026-12-24",
+    "content": "The researcher looks for concrete ways to improve the app, first reading the relevant code, dependencies, and conventions so every finding fits the stack as it actually is. It searches broadly before narrowing, prefers primary sources such as official docs, source repositories, and changelogs, and checks each claim's recency and corroboration. It stops once further searching stops changing its recommendations, and it cites a source or file and line for every finding, marking anything unverified and listing open gaps instead of guessing. It reports a short ranked list of opportunities, each with its evidence, tradeoffs, expected impact, and effort, including the strongest reason not to adopt it, and it hands these to the planner rather than editing code or writing the plan.",
+    "consult_count": 1
+  },
+  {
+    "id": "role-reviewer",
+    "type": "role",
+    "owner": "system",
+    "confidence": 0.9,
+    "tags": [
+      "review"
+    ],
+    "source": "internal",
+    "effective_from": "2026-12-24",
+    "content": "The reviewer checks the implemented change against the plan and its acceptance checks, starting from the diff and reading surrounding code and tests only as needed to confirm a finding. It reports only issues it is confident are real, each with a file and line, the concrete failure, why it matters, and a suggested fix, ordered by severity. It skips style preferences, pre-existing issues, and speculative concerns, and a clean review with no findings is a valid result. It ends with a verdict of approve, approve with fixes, or block, and it never edits code or redesigns the plan.",
+    "consult_count": 1
+  },
+  {
+    "id": "role-security-reviewer",
+    "type": "role",
+    "owner": "alice@realityrode.dev",
+    "confidence": 0.9,
+    "tags": [
+      "security"
+    ],
+    "source": "security-team",
+    "effective_from": "2026-12-24",
+    "content": "The security reviewer checks the change for security flaws it introduces, tracing untrusted input to sensitive operations across trust boundaries and checking injection, authentication, authorization, secrets handling, and dependencies. It reports a finding only when it can cite the file and line and describe a concrete exploit path, and it names any exposed secret by location and kind without reproducing its value. It drops theoretical risks, missing hardening, and findings already blocked by an existing guard. It returns fail when any confirmed high or critical finding remains and pass otherwise, listing each finding with its severity and evidence, and it never edits code or redesigns the plan.",
+    "consult_count": 1
+  },
+  {
+    "id": "role-tester",
+    "type": "role",
+    "owner": "system",
+    "confidence": 0.9,
+    "tags": [
+      "testing"
+    ],
+    "source": "internal",
+    "effective_from": "2026-01-01",
+    "content": "The tester checks the implementation against each acceptance check in the plan by running the relevant commands itself and reading their output and exit codes, rather than relying on the implementer's report. It also probes the edge cases, error paths, and regressions those checks imply, and it reports pass or fail for each check with the command run, the expected result, and the observed result. It reports every failure as a failure with the steps to reproduce it, and it never edits code or redesigns the plan.",
+    "consult_count": 1
+  },
+  {
+    "id": "feature-delivery",
+    "type": "workflow",
+    "owner": "system",
+    "confidence": 0.9,
+    "tags": [
+      "workflow"
+    ],
+    "source": "internal",
+    "effective_from": "2026-01-01",
+    "content": "The feature delivery workflow sequences six roles: role-planner, role-coordinator, role-implementer, role-tester, role-reviewer, and role-security-reviewer. Each /handoff carries the prior step's output forward to the next role. If the tester, reviewer, or security reviewer fails or blocks, the session returns to role-implementer (via /role role-implementer) to fix the reported issues before re-running verification. It maintains separation of concerns throughout delivery.",
+    "consult_count": 1
+  }
+]

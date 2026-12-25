@@ -1,0 +1,159 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-runtime:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/runtime
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install package
+        run: |
+          pip install -e ".[dev]"
+      - name: Run tests
+        run: |
+          pytest -q --tb=line
+
+  test-knowledge:
+    runs-on: ubuntu-latest
+    continue-on-error: false
+    defaults:
+      run:
+        working-directory: packages/knowledge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          pip install -e ".[test]"
+      - name: Run tests
+        run: |
+          pytest -q --tb=line
+
+  test-harness:
+    runs-on: ubuntu-latest
+    continue-on-error: false
+    defaults:
+      run:
+        working-directory: packages/harness
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install package
+        run: |
+          pip install -e ".[test]"
+      - name: Run tests
+        run: |
+          pytest -q --tb=line
+      - name: Run CI gate
+        run: |
+          python -m harness.ci_gate
+
+  test-metrics:
+    runs-on: ubuntu-latest
+    continue-on-error: false
+    defaults:
+      run:
+        working-directory: packages/metrics
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install package
+        run: |
+          pip install -e ".[test]"
+      - name: Run tests
+        run: |
+          pytest -q --tb=line
+      - name: Metrics baseline gate
+        run: |
+          python -m metrics.ci_gate
+
+  test-closedloop:
+    runs-on: ubuntu-latest
+    continue-on-error: false
+    defaults:
+      run:
+        working-directory: packages/closedloop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install package + metrics path dep
+        run: |
+          pip install -e ".[test]"
+          pip install -e ../metrics
+      - name: Run tests
+        run: |
+          PYTHONPATH=../metrics/src:$PYTHONPATH pytest -q --tb=line
+
+  test-pipeline:
+    runs-on: ubuntu-latest
+    continue-on-error: false
+    defaults:
+      run:
+        working-directory: packages/pipeline
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install sibling packages
+        run: |
+          pip install -e ".[test]"
+          pip install -e "../knowledge[test]"
+          pip install -e "../harness[test]"
+          pip install -e "../metrics[test]"
+          pip install -e "../closedloop[test]"
+          pip install -e "../runtime[dev]"
+      - name: Run tests
+        run: |
+          PYTHONPATH=src:../knowledge/src:../harness/src:../metrics/src:../closedloop/src:../runtime/src pytest -q --tb=line
+      - name: Policy case gate
+        working-directory: .
+        run: |
+          PYTHONPATH=packages/pipeline/src:packages/knowledge/src:packages/harness/src:packages/metrics/src:packages/closedloop/src:packages/runtime/src python -m pipeline.ci_gate
+      - name: Export UI data
+        working-directory: .
+        run: |
+          PYTHONPATH=packages/pipeline/src:packages/knowledge/src:packages/harness/src:packages/metrics/src:packages/closedloop/src:packages/runtime/src python -m pipeline.export_ui
+
+  test-dashboard:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: dashboard/package-lock.json
+      - name: Install and build
+        run: |
+          npm ci
+          npm run build

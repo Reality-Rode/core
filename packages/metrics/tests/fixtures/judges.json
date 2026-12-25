@@ -1,0 +1,5 @@
+[
+  {"run_id":"r1","judge_score":0.8,"ground_truth":1.0},
+  {"run_id":"r2","judge_score":0.4,"ground_truth":0.0},
+  {"run_id":"r3","judge_score":0.6,"ground_truth":1.0}
+]
