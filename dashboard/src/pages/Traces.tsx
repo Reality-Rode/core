@@ -65,7 +65,7 @@ export function TracesPage() {
   const updateParams = (updates: Record<string, string | null>, resetPage = false) => {
     const next = new URLSearchParams(searchParams);
     for (const [k, v] of Object.entries(updates)) {
-      if (v == null || v === "" || v === "all" || (k === "group" && v === "none")) {
+      if (v == null || v === "" || ((k === "agent" || k === "status") && v === "all") || (k === "group" && v === "none")) {
         next.delete(k);
       } else {
         next.set(k, v);
