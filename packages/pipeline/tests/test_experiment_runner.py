@@ -244,3 +244,37 @@ def test_dev_report_written_before_nonzero_exit_is_still_read(
     report = runner.eval_dev(wt, out_path=dest)
     assert report["gate"]["passed"] is False
     assert "stale" not in report
+
+
+def test_collect_changed_files_catches_git_mv_from_outside_write_paths(tmp_path: Path) -> None:
+    from pipeline.experiment_runner import _path_allowed, collect_changed_files
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+
+    protected = repo / "protected" / "injector.py"
+    protected.parent.mkdir(parents=True)
+    protected.write_text("def build_pack():\n    return {}\n" * 10, encoding="utf-8")
+    (repo / "allowed").mkdir()
+    (repo / "allowed" / "keep.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "branch", "exp/staging"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "checkout", "-b", "exp/rename-test"], cwd=repo, check=True, capture_output=True)
+
+    # Staged rename from out-of-scope path into allowed write_path must report both paths.
+    subprocess.run(["git", "mv", "protected/injector.py", "allowed/injector.py"], cwd=repo, check=True, capture_output=True)
+    staged_changed = collect_changed_files(repo, base_ref="exp/staging")
+    assert "protected/injector.py" in staged_changed
+    assert "allowed/injector.py" in staged_changed
+    assert [p for p in staged_changed if not _path_allowed(p, ["allowed/"])] == ["protected/injector.py"]
+
+    # Committed rename must also report both paths against exp/staging.
+    subprocess.run(["git", "commit", "-m", "rename protected into allowed"], cwd=repo, check=True, capture_output=True)
+    committed_changed = collect_changed_files(repo, base_ref="exp/staging")
+    assert "protected/injector.py" in committed_changed
+    assert "allowed/injector.py" in committed_changed
+    assert [p for p in committed_changed if not _path_allowed(p, ["allowed/"])] == ["protected/injector.py"]
