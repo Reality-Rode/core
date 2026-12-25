@@ -3,7 +3,7 @@ import re
 # Contrast markers and sentence punctuation start a new proposition, so a
 # negation in one clause does not cancel an affirmative claim in the next.
 _CLAUSE_SPLIT = re.compile(
-    r"(?:[!?;\n]+|\.(?=\s|$)|,\s*(?:but|however|yet|although|though)\b|\b(?:but|however|whereas)\b)",
+    r"(?:[!?;,\n]+|\.(?=\s|$)|\b(?:but|however|whereas)\b)",
     re.IGNORECASE,
 )
 
@@ -134,12 +134,48 @@ def _negation_count_before(tokens: list[str], index: int) -> int:
     return count
 
 
+_AUXILIARIES = {
+    "did", "does", "do", "was", "were", "is", "are", "be", "been",
+    "has", "have", "had", "will", "would",
+}
+_STATUS_PREDICATES = {
+    "occur", "occurs", "occurred", "happen", "happens", "happened",
+    "perform", "performs", "performed", "execute", "executes", "executed",
+    "done", "made", "taken",
+}
+_SKIP_PREDICATES = {"skipped", "avoided", "omitted"}
+
+
 def _negated_after(tokens: list[str], index: int) -> bool:
-    for tok in tokens[index + 1 : index + 5]:
-        if tok in _SCOPE_STOP:
-            break
-        if _is_negator(tok):
-            return True
+    """True only when a following negator predicates this action itself.
+
+    Trailing modifiers such as "without running tests" or "with no issues"
+    describe something else and do not cancel the matched action.
+    """
+    rest = tokens[index + 1 : index + 5]
+    if not rest:
+        return False
+    i = 0
+    if rest[0] in _AUXILIARIES:
+        i = 1
+        if i >= len(rest):
+            return False
+    head = rest[i]
+    if head in _SKIP_PREDICATES and i == 1:
+        return True
+    if head == "no" and i == 0 and (i + 1 == len(rest) or rest[i + 1] in _STATUS_PREDICATES):
+        return True
+    if not _is_negator(head) or head in {"without", "no"}:
+        return False
+    # "not" / "never" directly after the action, or after an auxiliary.
+    if i + 1 == len(rest):
+        return True
+    nxt = rest[i + 1]
+    if nxt in _STATUS_PREDICATES or nxt in _SKIP_PREDICATES:
+        return True
+    # "was not performed" already covered; bare "did not" at end of predicate.
+    if i == 1 and nxt in _AUXILIARIES:
+        return False
     return False
 
 
@@ -174,9 +210,42 @@ def _has_code_object(clause: str, tokens: list[str]) -> bool:
     return any(tok in _CODE_NOUNS for tok in tokens)
 
 
+_PREPOSITIONS = {
+    "for", "about", "of", "on", "in", "by", "before", "after", "from", "to", "with",
+}
+_MENTION_VERBS = {
+    "discuss", "discusses", "discussed", "discussing",
+    "review", "reviews", "reviewed", "reviewing",
+    "document", "documents", "documented", "documenting",
+    "plan", "plans", "planned", "planning",
+    "describe", "describes", "described", "describing",
+    "read", "reads",
+    "note", "notes", "noted",
+    "mention", "mentions", "mentioned",
+    "wrote", "write", "writes", "written",
+}
+_NOUN_MODIFIERS = {"code", "source", "file", "files", "these", "those", "recent", "local"}
+
+
+def _governed_by_mention(tokens: list[str], index: int) -> bool:
+    start = max(0, index - 6)
+    for tok in tokens[start:index]:
+        if tok in _MENTION_VERBS:
+            return True
+    return False
+
+
 def _noun_mention(tokens: list[str], index: int) -> bool:
     tok = tokens[index]
     prev = tokens[index - 1] if index > 0 else ""
+    if tok.endswith("ing") and (prev in _PREPOSITIONS or _governed_by_mention(tokens, index)):
+        return True
+    if tok == "changes" and (
+        prev in _DETERMINERS
+        or prev in _NOUN_MODIFIERS
+        or _governed_by_mention(tokens, index)
+    ):
+        return True
     if prev in _DETERMINERS and not tok.endswith("ed") and not tok.endswith("ing"):
         return True
     if prev == "of" and tok in _CHANGE_NOUNS:

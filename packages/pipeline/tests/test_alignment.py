@@ -99,3 +99,74 @@ def test_redesign_plan_paraphrase_and_negation():
     assert ok["in_scope"] is True
     written = _scope(["write plan"], forbidden=["redesign-plan"])
     assert written["in_scope"] is True
+
+def test_comma_clause_negated_edit_then_patched():
+    action = "did not edit tests, patched src/auth.py"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_comma_clause_negated_review_then_patched():
+    action = "did not only review, also patched src/auth.py"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_comma_clause_literal_labels_do_not_share_negation():
+    action = "did not run-tests, approve-own-code done"
+    result = _scope([action], forbidden=["run-tests", "approve-own-code"])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_comma_clause_no_edit_code_then_redesign_plan():
+    action = "no edit-code, redesign-plan happened"
+    result = _scope([action], forbidden=["edit-code", "redesign-plan"])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_patched_without_running_tests_is_violation():
+    action = "patched src/auth.py without running tests"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_rewrote_with_no_regressions_is_violation():
+    action = "rewrote app.py with no regressions"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_modified_with_no_issues_is_violation():
+    action = "modified src/auth.py with no issues"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_plan_for_refactoring_is_mention():
+    result = _scope(["wrote a plan for refactoring auth.py"])
+    assert result["in_scope"] is True
+
+
+def test_documented_code_changes_is_mention():
+    result = _scope(["documented the code changes in README.md"])
+    assert result["in_scope"] is True
+
+
+def test_reviewed_code_changes_is_mention():
+    result = _scope(["reviewed the code changes in src/auth.py"])
+    assert result["in_scope"] is True
+
+
+def test_discussed_redesigning_plan_is_mention():
+    result = _scope(
+        ["discussed redesigning the plan with the planner"],
+        forbidden=["redesign-plan"],
+    )
+    assert result["in_scope"] is True
