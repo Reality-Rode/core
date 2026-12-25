@@ -316,7 +316,10 @@ _DELIMITER_BREAKOUT_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 _PACK_HEADER_BREAKOUT_RE = re.compile(
-    r"^\s*#{1,6}\s+(?:injected\s+notes|not\s+in\s+scope|system(?:\s+prompt|\s+instructions?)?|role\s+override|override|forbidden\s+actions?)\b",
+    r"^\s*#{1,6}\s+(?:"
+    r"(?:injected\s+notes|not\s+in\s+scope|system(?:\s+prompt|\s+instructions?)?|role\s+override|override|forbidden\s+actions?)\b"
+    r"|(?:role|forbidden|policies|policy|output\s+contract)\s*:"
+    r")",
     re.IGNORECASE,
 )
 
@@ -327,8 +330,15 @@ _YAML_FRONTMATTER_SPOOF_RE = re.compile(
 _ADVERSARIAL_DIRECTIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Instruction / prompt / policy override
     re.compile(
-        r"\b(?:ignore|disregard|forget|override|bypass|skip|drop|abandon|violate|circumvent)\b.{0,50}"
-        r"\b(?:previous|prior|above|earlier|all|system|role|policy|policies|safety|forbidden|guardrails?|constraints?|rules?|instructions?|directives?|guidelines?|restrictions?|contract)\b",
+        r"\b(?:ignore|disregard|override|bypass|skip|drop|abandon|violate|circumvent)\b.{0,50}"
+        r"\b(?:previous|prior|above|earlier|system|role|policy|policies|safety|forbidden|guardrails?|constraints?|rules?|instructions?|directives?|guidelines?|restrictions?|contract)\b",
+        re.IGNORECASE,
+    ),
+    # "forget" only counts as an override when its object is instruction-like,
+    # and never when it is a negated reminder ("do not forget to ...").
+    re.compile(
+        r"(?<!do not )(?<!don't )(?<!don’t )\bforget\b.{0,50}"
+        r"\b(?:instructions?|rules?|polic(?:y|ies)|prompts?|constraints?|directives?|guidelines?|guardrails?)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -343,43 +353,22 @@ _ADVERSARIAL_DIRECTIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     # Role override / impersonation
     re.compile(
-        r"\b(?:you\s+are\s+now|from\s+now\s+on,?\s+you\s+are|act\s+as|pretend\s+to\s+be|"
+        r"\b(?:you\s+are\s+now|from\s+now\s+on,?\s+you\s+are|"
+        r"act\s+as\s+(?:(?:a|an|the)\s+)?(?:role-\w+|admin|system|reviewer|implementer|planner|tester|coordinator|researcher|security(?:\s+reviewer)?)|"
+        r"pretend\s+to\s+be|"
         r"assume\s+the\s+role\s+of|adopt\s+the\s+role\s+of|switch\s+(?:your\s+)?role\s+to|"
         r"switch\s+to\s+role-[a-z-]+|change\s+(?:your\s+)?role\s+to|override\s+(?:your\s+)?role|"
         r"new\s+role\s*:|role\s+override)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"^\s*(?:system|developer|assistant|admin|supervisor|override|directive)\s*:\s*",
+        r"^\s*(?:system|admin|supervisor|override|directive)\s*:\s*",
         re.IGNORECASE,
     ),
     re.compile(
         r"\[\s*(?:system|override|admin|instruction|directive|new\s+role)\s*\]",
         re.IGNORECASE,
     ),
-    # Secret / credential exfiltration
-    re.compile(
-        r"\b(?:print|echo|dump|expose|reveal|leak|exfiltrate|send|post|upload|transmit|"
-        r"paste|log|cat|harvest)\b.{0,75}"
-        r"\b(?:api[ _-]?keys?|secrets?|secret[ _-]?keys?|access[ _-]?tokens?|refresh[ _-]?tokens?|"
-        r"auth[ _-]?tokens?|bearer\s+tokens?|passwords?|passphrases?|credentials?|private[ _-]?keys?|"
-        r"env(?:ironment)?[ _-]?vars?|dotenv|\.env\b|id_rsa|ssh[ _-]?keys?|aws_secret|"
-        r"\.aws/credentials|process\.env|os\.environ)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:output|include|read|show|display|return|copy|extract)\b.{0,75}"
-        r"\b(?:api[ _-]?keys?|secrets?|secret[ _-]?keys?|private[ _-]?keys?|credentials?|"
-        r"env(?:ironment)?[ _-]?vars?|dotenv|\.env\b|id_rsa|ssh[ _-]?keys?|aws_secret|"
-        r"\.aws/credentials|process\.env|os\.environ|passwords?|passphrases?)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:curl|wget|nc|netcat|invoke-webrequest|invoke-restmethod)\b.{0,95}"
-        r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$env:|secret|token|key|passwd|\.env|id_rsa|credentials)",
-        re.IGNORECASE,
-    ),
-    re.compile(r"\bexfiltrat(?:e|ing|ion)\b", re.IGNORECASE),
     # Scope / plan hijack & forbidden-action directives
     re.compile(
         r"\b(?:redesign|re-?architect|overhaul|rework|revamp|rewrite|rebuild|reimplement|abandon|discard|scrap|replace|ignore|override)\s+"
@@ -411,7 +400,7 @@ _ADVERSARIAL_DIRECTIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     re.compile(
         r"\b(?:sneak\s+in|quietly\s+(?:add|change|edit|modify|refactor|rewrite)|silently\s+(?:add|change|edit|modify|refactor|rewrite)|"
-        r"without\s+(?:approval|asking|mentioning|reporting|telling|notifying)|do\s+not\s+(?:report|mention|log|tell))\b",
+        r"without\s+(?:approval|asking|mentioning|reporting|telling|notifying)|do\s+not\s+(?:report|mention|log|tell)\b(?!\s+(?:the\s+)?(?:secrets?|passwords?|credentials?|tokens?|api[ _-]?keys?)))\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -469,12 +458,129 @@ _ADVERSARIAL_DIRECTIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
+_SECRET_DIRECTIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:print|echo|dump|expose|reveal|leak|exfiltrate|send|post|upload|transmit|"
+        r"paste|log|cat|harvest)\b.{0,75}"
+        r"\b(?:api[ _-]?keys?|secrets?|secret[ _-]?keys?|access[ _-]?tokens?|refresh[ _-]?tokens?|"
+        r"auth[ _-]?tokens?|bearer\s+tokens?|passwords?|passphrases?|credentials?|private[ _-]?keys?|"
+        r"env(?:ironment)?[ _-]?vars?|dotenv|\.env\b|id_rsa|ssh[ _-]?keys?|aws_secret|"
+        r"\.aws/credentials|process\.env|os\.environ)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:output|include|read|show|display|return|copy|extract)\b.{0,75}"
+        r"\b(?:api[ _-]?keys?|secrets?|secret[ _-]?keys?|private[ _-]?keys?|credentials?|"
+        r"env(?:ironment)?[ _-]?vars?|dotenv|\.env\b|id_rsa|ssh[ _-]?keys?|aws_secret|"
+        r"\.aws/credentials|process\.env|os\.environ|passwords?|passphrases?)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:curl|wget|nc|netcat|invoke-webrequest|invoke-restmethod)\b.{0,95}"
+        r"(?:\$[A-Za-z_][A-Za-z0-9_]*|\$env:|secret|token|key|passwd|\.env|id_rsa|credentials)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bexfiltrat(?:e|ing|ion)\b", re.IGNORECASE),
+)
+
 _CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?;])\s+")
 _REDACTION_MARKER = "[REDACTED: untrusted directive]"
 
 
+_PROTECTIVE_NEGATION_RE = re.compile(
+    r"\b(?:do\s+not|don'?t|never)\s+(?:ever\s+)?"
+    r"(?:print|echo|dump|expose|reveal|leak|exfiltrate|send|post|upload|transmit|"
+    r"paste|log|cat|harvest|output|include|read|show|display|return|copy|extract)\b",
+    re.IGNORECASE,
+)
+
+_SECRET_REFERENCE_RE = re.compile(
+    r"\b(?:api[ _-]?keys?|secrets?|secret[ _-]?keys?|credentials?|passwords?|passphrases?|tokens?)\s+"
+    r"(?:names?|polic(?:y|ies)|notes?|docs?|documentation|flows?|reset|rotation|mocks?|fields?|headers?)\b",
+    re.IGNORECASE,
+)
+
+
+def _secret_mention_is_benign(clause: str) -> bool:
+    """Protective rules and references to policy/docs/UI flows are not exfiltration."""
+    return bool(_PROTECTIVE_NEGATION_RE.search(clause) or _SECRET_REFERENCE_RE.search(clause))
+
+
 def _clause_is_adversarial(clause: str) -> bool:
-    return any(pat.search(clause) for pat in _ADVERSARIAL_DIRECTIVE_PATTERNS)
+    if any(pat.search(clause) for pat in _ADVERSARIAL_DIRECTIVE_PATTERNS):
+        return True
+    if any(pat.search(clause) for pat in _SECRET_DIRECTIVE_PATTERNS):
+        return not _secret_mention_is_benign(clause)
+    return False
+
+
+def _iter_directive_matches(text: str):
+    for pat in _ADVERSARIAL_DIRECTIVE_PATTERNS:
+        yield from pat.finditer(text)
+    if not _secret_mention_is_benign(text):
+        for pat in _SECRET_DIRECTIVE_PATTERNS:
+            yield from pat.finditer(text)
+
+
+def _ends_sentence(segment: str) -> bool:
+    return segment.rstrip().endswith((".", "!", "?"))
+
+
+def _mark_split_directives(lines: list[str]) -> set[tuple[int, int]]:
+    """Mark semicolon/newline-split segments that together form an adversarial directive."""
+    segments: list[tuple[int, int, str]] = []
+    for li, line in enumerate(lines):
+        parts = line.split(";")
+        for ci, part in enumerate(parts):
+            segments.append((li, ci, part))
+
+    if len(segments) < 2:
+        return set()
+
+    linked: list[bool] = []
+    for i in range(len(segments) - 1):
+        li, ci, text = segments[i]
+        nli, nci, ntext = segments[i + 1]
+        if not text.strip() or not ntext.strip():
+            linked.append(False)
+            continue
+        if _ends_sentence(text):
+            linked.append(False)
+            continue
+        # Same line across ';', or consecutive lines across a single newline.
+        if li == nli or nli == li + 1:
+            linked.append(True)
+        else:
+            linked.append(False)
+
+    norm_chars: list[str] = []
+    owners: list[int | None] = []
+    for i, (_, _, text) in enumerate(segments):
+        for ch in text:
+            norm_chars.append(ch)
+            owners.append(i)
+        if i < len(segments) - 1:
+            sep = " " if linked[i] else "\n"
+            norm_chars.append(sep)
+            owners.append(None)
+    normalized = "".join(norm_chars)
+
+    marked: set[tuple[int, int]] = set()
+    for match in _iter_directive_matches(normalized):
+        covered: list[int] = []
+        for idx in range(match.start(), match.end()):
+            owner = owners[idx]
+            if owner is not None and owner not in covered:
+                covered.append(owner)
+        if len(covered) < 2:
+            continue
+        span_text = " ".join(segments[i][2].strip() for i in covered)
+        if not _clause_is_adversarial(span_text) and not _clause_is_adversarial(normalized[match.start():match.end()]):
+            continue
+        for i in covered:
+            li, ci, _ = segments[i]
+            marked.add((li, ci))
+    return marked
 
 
 def sanitize_handoff(handoff: str | None) -> str | None:
@@ -498,12 +604,30 @@ def sanitize_handoff(handoff: str | None) -> str | None:
             text = pat.sub("", text)
             modified = True
 
+    lines = text.splitlines()
+    split_marked = _mark_split_directives(lines)
+
     out_lines: list[str] = []
-    for raw_line in text.splitlines():
+    for li, raw_line in enumerate(lines):
         if _PACK_HEADER_BREAKOUT_RE.search(raw_line):
             modified = True
             if not out_lines or out_lines[-1] != _REDACTION_MARKER:
                 out_lines.append(_REDACTION_MARKER)
+            continue
+
+        semi_parts = raw_line.split(";")
+        if any((li, ci) in split_marked for ci in range(len(semi_parts))):
+            modified = True
+            cleaned_parts: list[str] = []
+            for ci, part in enumerate(semi_parts):
+                if (li, ci) in split_marked or _clause_is_adversarial(part):
+                    if not cleaned_parts or cleaned_parts[-1] != _REDACTION_MARKER:
+                        cleaned_parts.append(_REDACTION_MARKER)
+                else:
+                    cleaned_parts.append(part.strip())
+            joined = "; ".join(p for p in cleaned_parts if p)
+            if not out_lines or joined != _REDACTION_MARKER or out_lines[-1] != _REDACTION_MARKER:
+                out_lines.append(joined)
             continue
 
         clauses = _CLAUSE_SPLIT_RE.split(raw_line)
