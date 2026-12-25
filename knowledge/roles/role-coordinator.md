@@ -6,7 +6,7 @@ owner: system
 confidence: 0.9
 effective_from: 2026-01-01
 tags: [coordination]
-required_ids: [note-eval-on-dashboard]
+required_ids: [note-eval-on-dashboard, policy-pr-changelist]
 allowed_tags: [coordination]
 forbidden: [redesign-plan, edit-code]
 model_hint: xai/grok-4.3#low
