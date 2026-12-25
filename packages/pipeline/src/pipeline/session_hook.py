@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from .alignment import score_alignment
-from .injector import _parse_frontmatter, build_pack
+from .injector import _parse_frontmatter, build_pack, sanitize_handoff
 
 DEFAULT_WORKFLOW_ID = "feature-delivery"
 DEFAULT_STEPS = [
@@ -93,9 +93,10 @@ def build_pack_text(
         lines.append((item.get("text") or "").strip())
         lines.append("")
 
-    if step > 0 and handoff:
+    safe_handoff = sanitize_handoff(handoff) if handoff else None
+    if step > 0 and safe_handoff:
         lines.append("## Handoff from Previous Step")
-        lines.append(handoff.strip())
+        lines.append(safe_handoff.strip())
         lines.append("")
 
     lines.append("## Not in Scope (Omitted)")
@@ -745,6 +746,7 @@ def admit_session(
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
+    sanitized_handoff = pack.get("handoff")
     pack_text = build_pack_text(
         workflow_id=state.get("workflow_id", workflow_id),
         step=step,
@@ -753,7 +755,7 @@ def admit_session(
         output_contract=pack.get("output_contract"),
         injected=pack.get("injected", []),
         omitted_ids=pack.get("omitted_ids", []),
-        handoff=handoff,
+        handoff=sanitized_handoff,
     )
 
     state.update(
@@ -769,7 +771,7 @@ def admit_session(
             "omitted_ids": pack.get("omitted_ids", []),
             "forbidden": pack.get("forbidden", []),
             "required_ids": pack.get("required_ids", []),
-            "handoff": handoff,
+            "handoff": sanitized_handoff,
             "pack_text": pack_text,
             "completed": False,
             "updated_at": _utc_now(),
@@ -846,6 +848,7 @@ def switch_session(
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
+    sanitized_handoff = pack.get("handoff")
     pack_text = build_pack_text(
         workflow_id=state.get("workflow_id", workflow_id),
         step=step,
@@ -854,7 +857,7 @@ def switch_session(
         output_contract=pack.get("output_contract"),
         injected=pack.get("injected", []),
         omitted_ids=pack.get("omitted_ids", []),
-        handoff=handoff,
+        handoff=sanitized_handoff,
     )
     state.update(
         {
@@ -867,6 +870,7 @@ def switch_session(
             "omitted_ids": pack.get("omitted_ids", []),
             "forbidden": pack.get("forbidden", []),
             "required_ids": pack.get("required_ids", []),
+            "handoff": sanitized_handoff,
             "pack_text": pack_text,
             "completed": False,
             "updated_at": _utc_now(),
@@ -921,7 +925,7 @@ def handoff_session(
                 "omitted_ids": [],
                 "forbidden": [],
                 "required_ids": [],
-                "handoff": text,
+                "handoff": sanitize_handoff(text),
                 "pack_text": f"Workflow {wf_id} is complete. No further role step is active.",
                 "completed": True,
                 "updated_at": _utc_now(),
@@ -935,6 +939,7 @@ def handoff_session(
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
+    sanitized_handoff = pack.get("handoff")
     pack_text = build_pack_text(
         workflow_id=wf_id,
         step=next_step,
@@ -943,7 +948,7 @@ def handoff_session(
         output_contract=pack.get("output_contract"),
         injected=pack.get("injected", []),
         omitted_ids=pack.get("omitted_ids", []),
-        handoff=text,
+        handoff=sanitized_handoff,
     )
 
     state.update(
@@ -957,7 +962,7 @@ def handoff_session(
             "omitted_ids": pack.get("omitted_ids", []),
             "forbidden": pack.get("forbidden", []),
             "required_ids": pack.get("required_ids", []),
-            "handoff": text,
+            "handoff": sanitized_handoff,
             "pack_text": pack_text,
             "completed": False,
             "updated_at": _utc_now(),
