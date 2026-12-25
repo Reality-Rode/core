@@ -450,3 +450,44 @@ def test_only_invalid_anchor_is_not_counted_as_valid_link() -> None:
     reasons = validate_changelist_content(_doc_with_changes(changes))
     assert any("reversed line range" in r for r in reasons)
     assert any("must include at least one clickable" in r for r in reasons)
+
+
+@pytest.mark.parametrize(
+    "bad_entry",
+    [
+        "- [b.py](b.py#L1-L20): relative link only",
+        "- b.py#L1-L20: bare hash",
+        "- [b.py](https://github.com/Reality-Rode/core/blob/feat/test/b.py): no anchor",
+        "- [b.py](/Reality-Rode/core/blob/feat/test/b.py#L1)",
+    ],
+)
+def test_mixed_valid_link_and_invalid_link_or_bare_hash_is_rejected(bad_entry: str) -> None:
+    reasons = validate_changelist_content(_doc_with_changes(_VALID_LINK + "\n" + bad_entry))
+    assert reasons, bad_entry
+    assert any(
+        "markdown link(s) that are not clickable GitHub blob links" in r
+        or "bare file-and-line reference" in r
+        for r in reasons
+    ), reasons
+
+
+def test_mixed_valid_link_and_relative_markdown_link_reports_invalid_link() -> None:
+    reasons = validate_changelist_content(
+        _doc_with_changes(_VALID_LINK + "\n- [b.py](b.py#L1-L20): relative link only")
+    )
+    assert any("markdown link(s) that are not clickable GitHub blob links" in r for r in reasons)
+
+
+def test_mixed_valid_link_and_bare_hash_reports_bare_reference() -> None:
+    reasons = validate_changelist_content(
+        _doc_with_changes(_VALID_LINK + "\n- b.py#L1-L20: bare hash")
+    )
+    assert any("bare file-and-line reference" in r for r in reasons)
+    assert any("b.py#L1-L20" in r for r in reasons)
+
+
+def test_backticked_bare_hash_reference_is_rejected() -> None:
+    reasons = validate_changelist_content(
+        _doc_with_changes(_VALID_LINK + "\n- `src/app.py#L4-L9`: backticked bare hash")
+    )
+    assert any("bare file-and-line reference" in r for r in reasons)

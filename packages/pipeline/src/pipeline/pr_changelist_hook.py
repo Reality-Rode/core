@@ -35,11 +35,8 @@ _GITHUB_BLOB_LINE_LINK_RE = re.compile(
     r"\[[^\]]+\]\(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/blob/[^\s)#]+/[^\s)#]+#L(\d+)(?:-L(\d+))?\)"
 )
 
-# Any markdown link whose target is on github.com (valid or not). Used to strip
-# link spans before looking for bare file-and-line references in ## Changes.
-_GITHUB_MARKDOWN_LINK_RE = re.compile(
-    r"\[[^\]]*\]\(https://github\.com/[^\s)]+\)"
-)
+# Any remaining markdown link after valid GitHub blob line links are removed.
+_ANY_MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\([^)]*\)")
 
 # Bare file-and-line references outside clickable links, e.g.
 # path/to/file.py:L56-L162, path/to/file.py:15-26, CHANGELIST.md:L1-L5, path:L1-L2.
@@ -50,7 +47,7 @@ _BARE_FILE_LINE_RE = re.compile(
     r"|[A-Za-z0-9_-]+\.[A-Za-z0-9]+"
     r"|path"
     r")"
-    r":L?\d+(?:-L?\d+)?"
+    r"(?::L?\d+(?:-L?\d+)?|#L\d+(?:-L\d+)?)"
     r"(?!\d)"
 )
 
@@ -138,7 +135,32 @@ def validate_changelist_content(markdown_text: str) -> list[str]:
                 "([`path:Lstart-Lend`](https://github.com/<owner>/<repo>/blob/<ref>/<path>#Lstart-Lend))"
             )
 
-        non_link_text = _GITHUB_MARKDOWN_LINK_RE.sub(" ", changes_body)
+        pieces: list[str] = []
+        cursor = 0
+        for match in _GITHUB_BLOB_LINE_LINK_RE.finditer(changes_body):
+            if _line_anchor_problem(match.group(1), match.group(2)) is not None:
+                continue
+            pieces.append(changes_body[cursor:match.start()])
+            pieces.append(" ")
+            cursor = match.end()
+        pieces.append(changes_body[cursor:])
+        non_link_text = "".join(pieces)
+
+        leftover_links: list[str] = []
+        for link in _ANY_MARKDOWN_LINK_RE.finditer(non_link_text):
+            token = link.group(0)
+            if token not in leftover_links:
+                leftover_links.append(token)
+        if leftover_links:
+            reasons.append(
+                "## Changes contains markdown link(s) that are not clickable GitHub blob links "
+                "with a valid line anchor: "
+                + ", ".join(leftover_links)
+            )
+
+        # Drop leftover markdown links before scanning bare references so a link
+        # target is reported once, as an invalid link, rather than also as a bare ref.
+        non_link_text = _ANY_MARKDOWN_LINK_RE.sub(" ", non_link_text)
         bare_refs: list[str] = []
         for bare in _BARE_FILE_LINE_RE.finditer(non_link_text):
             token = bare.group(0)
