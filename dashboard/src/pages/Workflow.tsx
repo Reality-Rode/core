@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import { CheckCircle2, CircleDot, MinusCircle } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
+import { ChipList, LegendBar, PaginationBar, StatusBadge } from "@/components/ui";
 import {
   loadWorkflow,
   pct,
@@ -8,16 +10,14 @@ import {
   type WorkflowSession,
 } from "@/lib/api";
 
-function stepBadgeClass(status: string): string {
-  if (status === "done") return "border-pass/30 bg-pass-tint text-pass";
-  if (status === "current") return "border-accent/40 bg-accent-tint text-accent-mid font-semibold";
-  return "border-border bg-page text-muted";
-}
+const TURNS_PAGE_SIZE = 15;
 
 export function WorkflowPage() {
   const [payload, setPayload] = useState<WorkflowPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [handoffExpanded, setHandoffExpanded] = useState(false);
+  const [turnsPage, setTurnsPage] = useState(1);
   const [searchParams, setSearchParams] = useSearchParams();
 
   useEffect(() => {
@@ -81,7 +81,32 @@ export function WorkflowPage() {
     const next = new URLSearchParams(searchParams);
     next.set("session", sessionId);
     setSearchParams(next);
+    setHandoffExpanded(false);
+    setTurnsPage(1);
   };
+
+  const stepCounts = useMemo(() => {
+    const counts = { done: 0, current: 0, pending: 0 };
+    if (!activeSession) return counts;
+    for (const st of activeSession.steps) {
+      if (st.status === "done") counts.done += 1;
+      else if (st.status === "current") counts.current += 1;
+      else counts.pending += 1;
+    }
+    return counts;
+  }, [activeSession]);
+
+  const turns = activeSession?.turns ?? [];
+  const totalTurnPages = Math.max(1, Math.ceil(turns.length / TURNS_PAGE_SIZE));
+  const safeTurnsPage = Math.min(turnsPage, totalTurnPages);
+  const pagedTurns = useMemo(() => {
+    if (turns.length <= TURNS_PAGE_SIZE) return turns;
+    const start = (safeTurnsPage - 1) * TURNS_PAGE_SIZE;
+    return turns.slice(start, start + TURNS_PAGE_SIZE);
+  }, [turns, safeTurnsPage]);
+
+  const handoffText = activeSession?.handoff ?? "";
+  const handoffIsLong = handoffText.length > 260 || handoffText.split("\n").length > 4;
 
   return (
     <Page
@@ -116,15 +141,10 @@ export function WorkflowPage() {
                 </option>
               ))}
             </select>
-            <span
-              className={`rounded px-2 py-0.5 text-xs font-medium ${
-                activeSession.completed
-                  ? "bg-pass-tint text-pass"
-                  : "bg-accent-tint text-accent-mid"
-              }`}
-            >
-              {activeSession.completed ? "completed" : "in progress"}
-            </span>
+            <StatusBadge
+              status={activeSession.completed ? "done" : "current"}
+              label={activeSession.completed ? "completed" : "in progress"}
+            />
             {activeSession.source ? (
               <span className="num text-xs text-muted">source: {activeSession.source}</span>
             ) : null}
@@ -136,18 +156,29 @@ export function WorkflowPage() {
           {/* 6-step Feature Delivery Stepper */}
           {activeSession.steps.length > 0 && (
             <section className="rounded-control border border-border bg-surface p-4">
-              <h2 className="mb-3 text-xs font-semibold uppercase tracking-wide text-muted">
-                {activeSession.workflow_id} steps
-              </h2>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-muted">
+                  {activeSession.workflow_id} steps
+                </h2>
+                <LegendBar
+                  items={[
+                    { label: "Done", icon: CheckCircle2, colorVar: "var(--color-pass)", count: stepCounts.done },
+                    { label: "Current", icon: CircleDot, colorVar: "var(--color-accent)", count: stepCounts.current },
+                    { label: "Pending", icon: MinusCircle, colorVar: "var(--color-secondary)", count: stepCounts.pending },
+                  ]}
+                />
+              </div>
               <div className="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-6">
                 {activeSession.steps.map((st) => (
                   <div
                     key={`${st.index}-${st.role_id}`}
-                    className={`rounded-control border px-3 py-2 text-xs ${stepBadgeClass(st.status)}`}
+                    className="rounded-control border border-border bg-page px-3 py-2 text-xs"
                   >
-                    <div className="num opacity-75">Step {st.index}</div>
-                    <div className="mt-0.5 truncate">{st.role_id}</div>
-                    <div className="mt-1 text-[11px] uppercase tracking-wide">{st.status}</div>
+                    <div className="num text-muted">Step {st.index}</div>
+                    <div className="mt-0.5 truncate font-medium text-fg">{st.role_id}</div>
+                    <div className="mt-1.5">
+                      <StatusBadge status={st.status} />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -225,33 +256,34 @@ export function WorkflowPage() {
             <div className="space-y-3 rounded-control border border-border bg-surface p-4">
               <div>
                 <span className="text-xs text-muted">Handoff</span>
-                <p className="mt-1 whitespace-pre-wrap text-xs text-secondary">
-                  {activeSession.handoff || "No handoff recorded yet."}
+                <p
+                  className={`mt-1 whitespace-pre-wrap text-xs text-secondary ${
+                    handoffExpanded ? "" : "line-clamp-4"
+                  }`}
+                >
+                  {handoffText || "No handoff recorded yet."}
                 </p>
+                {handoffIsLong ? (
+                  <button
+                    type="button"
+                    onClick={() => setHandoffExpanded((v) => !v)}
+                    className="mt-1 text-xs font-medium text-accent-mid hover:underline"
+                  >
+                    {handoffExpanded ? "Collapse handoff" : "Expand handoff"}
+                  </button>
+                ) : null}
               </div>
               <div>
-                <span className="text-xs text-muted">Injected notes</span>
-                {activeSession.injected_ids.length > 0 ? (
-                  <ul className="mt-1 list-disc pl-5 text-xs">
-                    {activeSession.injected_ids.map((id) => (
-                      <li key={id}>{id}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div className="text-xs text-muted">None</div>
-                )}
+                <span className="text-xs text-muted">Injected notes ({activeSession.injected_ids.length})</span>
+                <div className="mt-1">
+                  <ChipList items={activeSession.injected_ids} limit={5} emptyLabel="None" />
+                </div>
               </div>
               <div>
-                <span className="text-xs text-muted">Left out</span>
-                {activeSession.omitted_ids.length > 0 ? (
-                  <ul className="mt-1 list-disc pl-5 text-xs">
-                    {activeSession.omitted_ids.map((id) => (
-                      <li key={id}>{id}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <div className="text-xs text-muted">None</div>
-                )}
+                <span className="text-xs text-muted">Left out ({activeSession.omitted_ids.length})</span>
+                <div className="mt-1">
+                  <ChipList items={activeSession.omitted_ids} limit={5} emptyLabel="None" />
+                </div>
               </div>
             </div>
           </section>
@@ -259,39 +291,49 @@ export function WorkflowPage() {
           {/* Turns History */}
           <section className="rounded-control border border-border bg-surface p-4">
             <h2 className="mb-3 text-sm font-semibold">
-              Recorded turns ({activeSession.turns.length})
+              Recorded turns ({turns.length})
             </h2>
-            {activeSession.turns.length === 0 ? (
+            {turns.length === 0 ? (
               <p className="text-xs text-muted">No live turns matched for this session yet.</p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="table-mid w-full text-xs">
-                  <thead>
-                    <tr className="border-b border-border text-left text-muted">
-                      <th className="py-2 pr-3 font-medium">Turn</th>
-                      <th className="py-2 pr-3 font-medium">Role</th>
-                      <th className="py-2 pr-3 font-medium">Status</th>
-                      <th className="py-2 pr-3 font-medium">Score</th>
-                      <th className="py-2 pr-3 font-medium">Reason</th>
-                      <th className="py-2 font-medium">Timestamp</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {activeSession.turns.map((t) => (
-                      <tr key={t.id} className="border-b border-border">
-                        <td className="num py-2 pr-3">{t.turn ?? t.id}</td>
-                        <td className="py-2 pr-3 font-medium">{t.agent_id}</td>
-                        <td className={`py-2 pr-3 ${t.passed ? "text-pass" : "text-fail"}`}>
-                          {t.passed ? "pass" : "fail"}
-                        </td>
-                        <td className="num py-2 pr-3">{pct(t.score, 0)}</td>
-                        <td className="py-2 pr-3 text-secondary">{t.reason || "—"}</td>
-                        <td className="num py-2 text-muted">{t.timestamp ?? "—"}</td>
+              <>
+                <div className="overflow-x-auto">
+                  <table className="table-mid w-full text-xs">
+                    <thead className="sticky top-0 bg-surface">
+                      <tr className="border-b border-border text-left text-muted">
+                        <th className="py-2 pr-3 font-medium">Turn</th>
+                        <th className="py-2 pr-3 font-medium">Role</th>
+                        <th className="py-2 pr-3 font-medium">Status</th>
+                        <th className="py-2 pr-3 font-medium">Score</th>
+                        <th className="py-2 pr-3 font-medium">Reason</th>
+                        <th className="py-2 font-medium">Timestamp</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {pagedTurns.map((t) => (
+                        <tr key={t.id} className="border-b border-border">
+                          <td className="num py-2 pr-3">{t.turn ?? t.id}</td>
+                          <td className="py-2 pr-3 font-medium">{t.agent_id}</td>
+                          <td className="py-2 pr-3">
+                            <StatusBadge status={t.passed ? "passed" : "failed"} label={t.passed ? "pass" : "fail"} />
+                          </td>
+                          <td className="num py-2 pr-3">{pct(t.score, 0)}</td>
+                          <td className="py-2 pr-3 text-secondary">{t.reason || "—"}</td>
+                          <td className="num py-2 text-muted">{t.timestamp ?? "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {turns.length > TURNS_PAGE_SIZE ? (
+                  <PaginationBar
+                    total={turns.length}
+                    page={safeTurnsPage}
+                    pageSize={TURNS_PAGE_SIZE}
+                    onPageChange={setTurnsPage}
+                  />
+                ) : null}
+              </>
             )}
           </section>
         </div>
