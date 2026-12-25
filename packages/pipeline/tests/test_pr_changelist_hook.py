@@ -366,3 +366,87 @@ def test_live_mode_edits_existing_pr(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert res["action"] == "edit"
     assert res["url"] == "https://github.com/Reality-Rode/core/pull/7"
     assert any(c[:3] == ["gh", "pr", "edit"] and "--body-file" in c for c in gh_calls)
+
+
+def _doc_with_changes(changes: str) -> str:
+    return (
+        "## Summary\nSummary text.\n\n"
+        "## Changes\n"
+        + changes
+        + "\n\n## Why\nReason.\n\n## Subsystem Impact\nPipeline.\n\n## Verification\npytest.\n"
+    )
+
+
+_VALID_LINK = (
+    "- [`packages/pipeline/src/pipeline/pr_changelist_hook.py:L1-L40`]"
+    "(https://github.com/Reality-Rode/core/blob/feat/pr-hook/packages/pipeline/src/pipeline/pr_changelist_hook.py#L1-L40): valid link."
+)
+
+
+def test_mixed_valid_link_and_bare_l_prefixed_reference_is_rejected() -> None:
+    changes = (
+        _VALID_LINK
+        + "\n- packages/pipeline/src/pipeline/session_hook.py:L56-L162: bare reference entry"
+    )
+    reasons = validate_changelist_content(_doc_with_changes(changes))
+    assert any("bare file-and-line reference" in r for r in reasons)
+    assert any("session_hook.py:L56-L162" in r for r in reasons)
+
+
+def test_mixed_valid_link_and_bare_numeric_range_reference_is_rejected() -> None:
+    changes = _VALID_LINK + "\n- path/to/file.py:15-26: bare numeric range"
+    reasons = validate_changelist_content(_doc_with_changes(changes))
+    assert any("bare file-and-line reference" in r for r in reasons)
+    assert any("path/to/file.py:15-26" in r for r in reasons)
+
+
+def test_mixed_valid_link_and_backticked_bare_reference_is_rejected() -> None:
+    changes = _VALID_LINK + "\n- `path/to/file.py:L1-L2`: backticked bare reference"
+    reasons = validate_changelist_content(_doc_with_changes(changes))
+    assert any("bare file-and-line reference" in r for r in reasons)
+
+
+def test_prose_colons_and_timestamps_are_not_bare_references() -> None:
+    changes = (
+        _VALID_LINK
+        + "\n- recorded at 14:51:53 with hook: pr-changelist and ok: true; anchors #Lstart-Lend and #L<line>."
+    )
+    assert validate_changelist_content(_doc_with_changes(changes)) == []
+
+
+@pytest.mark.parametrize("anchor", ["#L0", "#L1-L0", "#L0-L4"])
+def test_zero_line_anchor_is_rejected(anchor: str) -> None:
+    changes = (
+        "- [`a.py:L1`](https://github.com/Reality-Rode/core/blob/feat/test/a.py"
+        + anchor
+        + "): zero line."
+    )
+    reasons = validate_changelist_content(_doc_with_changes(changes))
+    assert any("line numbers must be >= 1" in r for r in reasons)
+
+
+def test_reversed_line_range_is_rejected() -> None:
+    changes = (
+        "- [`a.py:L25-L10`](https://github.com/Reality-Rode/core/blob/feat/test/a.py#L25-L10): reversed."
+    )
+    reasons = validate_changelist_content(_doc_with_changes(changes))
+    assert any("reversed line range #L25-L10" in r for r in reasons)
+
+
+def test_invalid_anchor_does_not_count_as_valid_link_beside_bare_reference() -> None:
+    changes = (
+        "- [`a.py:L0`](https://github.com/Reality-Rode/core/blob/feat/test/a.py#L0): zero.\n"
+        + _VALID_LINK
+    )
+    reasons = validate_changelist_content(_doc_with_changes(changes))
+    assert any("line numbers must be >= 1" in r for r in reasons)
+    assert not any("must include at least one clickable" in r for r in reasons)
+
+
+def test_only_invalid_anchor_is_not_counted_as_valid_link() -> None:
+    changes = (
+        "- [`a.py:L25-L10`](https://github.com/Reality-Rode/core/blob/feat/test/a.py#L25-L10): reversed."
+    )
+    reasons = validate_changelist_content(_doc_with_changes(changes))
+    assert any("reversed line range" in r for r in reasons)
+    assert any("must include at least one clickable" in r for r in reasons)

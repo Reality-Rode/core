@@ -32,7 +32,26 @@ _SECTION_HEADING_RE = re.compile(r"^(##\s+.+?)\s*$", re.MULTILINE)
 # [label](https://github.com/<owner>/<repo>/blob/<ref>/<path>#L<n>)
 # or [label](https://github.com/<owner>/<repo>/blob/<ref>/<path>#L<n>-L<m>)
 _GITHUB_BLOB_LINE_LINK_RE = re.compile(
-    r"\[[^\]]+\]\(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/blob/[^\s)#]+/[^\s)#]+#L\d+(?:-L\d+)?\)"
+    r"\[[^\]]+\]\(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/blob/[^\s)#]+/[^\s)#]+#L(\d+)(?:-L(\d+))?\)"
+)
+
+# Any markdown link whose target is on github.com (valid or not). Used to strip
+# link spans before looking for bare file-and-line references in ## Changes.
+_GITHUB_MARKDOWN_LINK_RE = re.compile(
+    r"\[[^\]]*\]\(https://github\.com/[^\s)]+\)"
+)
+
+# Bare file-and-line references outside clickable links, e.g.
+# path/to/file.py:L56-L162, path/to/file.py:15-26, CHANGELIST.md:L1-L5, path:L1-L2.
+_BARE_FILE_LINE_RE = re.compile(
+    r"(?<![\w./\\-])"
+    r"(?:"
+    r"(?:[A-Za-z0-9_.-]+[\\/])+[A-Za-z0-9_.-]+"
+    r"|[A-Za-z0-9_-]+\.[A-Za-z0-9]+"
+    r"|path"
+    r")"
+    r":L?\d+(?:-L?\d+)?"
+    r"(?!\d)"
 )
 
 
@@ -80,6 +99,18 @@ def _extract_pr_title(sections: dict[str, str], branch: str) -> str:
     return branch
 
 
+def _line_anchor_problem(start_text: str, end_text: str | None) -> str | None:
+    """Return a reason if a GitHub blob line anchor is invalid, else None."""
+    start = int(start_text)
+    end = int(end_text) if end_text is not None else None
+    if start < 1 or (end is not None and end < 1):
+        anchor = f"#L{start}" if end is None else f"#L{start}-L{end}"
+        return f"invalid line anchor {anchor}: line numbers must be >= 1"
+    if end is not None and end < start:
+        return f"reversed line range #L{start}-L{end}: end line must be >= start line"
+    return None
+
+
 def validate_changelist_content(markdown_text: str) -> list[str]:
     """Validate required sections and clickable GitHub blob line links."""
     reasons: list[str] = []
@@ -92,11 +123,33 @@ def validate_changelist_content(markdown_text: str) -> list[str]:
             reasons.append(f"empty required section: {heading}")
 
     changes_body = sections.get("## Changes", "")
-    if changes_body and not _GITHUB_BLOB_LINE_LINK_RE.search(changes_body):
-        reasons.append(
-            "## Changes must include at least one clickable GitHub blob link with line anchor "
-            "([`path:Lstart-Lend`](https://github.com/<owner>/<repo>/blob/<ref>/<path>#Lstart-Lend))"
-        )
+    valid_links = 0
+    if changes_body:
+        for match in _GITHUB_BLOB_LINE_LINK_RE.finditer(changes_body):
+            problem = _line_anchor_problem(match.group(1), match.group(2))
+            if problem is None:
+                valid_links += 1
+            elif problem not in reasons:
+                reasons.append(problem)
+
+        if valid_links == 0:
+            reasons.append(
+                "## Changes must include at least one clickable GitHub blob link with line anchor "
+                "([`path:Lstart-Lend`](https://github.com/<owner>/<repo>/blob/<ref>/<path>#Lstart-Lend))"
+            )
+
+        non_link_text = _GITHUB_MARKDOWN_LINK_RE.sub(" ", changes_body)
+        bare_refs: list[str] = []
+        for bare in _BARE_FILE_LINE_RE.finditer(non_link_text):
+            token = bare.group(0)
+            if token not in bare_refs:
+                bare_refs.append(token)
+        if bare_refs:
+            reasons.append(
+                "## Changes contains bare file-and-line reference(s) outside a clickable GitHub blob link: "
+                + ", ".join(bare_refs)
+                + ". Use [`path:Lstart-Lend`](https://github.com/<owner>/<repo>/blob/<ref>/<path>#Lstart-Lend) instead."
+            )
 
     return reasons
 
