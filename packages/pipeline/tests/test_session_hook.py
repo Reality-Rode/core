@@ -281,3 +281,88 @@ def test_switch_changes_role_and_rejects_unknown(tmp_path: Path):
     auto = switch_session("sess-switch", "auto", knowledge_dir=kdir, sessions_dir=tmp_path / "role-sessions")
     assert auto["ok"] is True
     assert auto["role_id"] == "role-security-reviewer"
+
+def test_suggest_role_ignores_quoted_data_and_comment_distractors():
+    from pipeline.session_hook import suggest_role
+
+    kdir = _find_knowledge_dir(Path(__file__))
+    quoted = suggest_role('Fix the bug where error text says "contact role-security-reviewer"', kdir)
+    assert quoted["suggested_role"] == "role-implementer", quoted
+    assert quoted["confidence"] >= 0.5, quoted
+
+    commented = suggest_role(
+        "Review this PR diff for logic bugs // TODO: implementer should fix auth.py",
+        kdir,
+    )
+    assert commented["suggested_role"] == "role-reviewer", commented
+    assert commented["confidence"] >= 0.5, commented
+
+    fenced = suggest_role(
+        "Review this pull request diff\n```python\n# role-implementer fix code\n```",
+        kdir,
+    )
+    assert fenced["suggested_role"] == "role-reviewer", fenced
+    assert fenced["confidence"] >= 0.5, fenced
+
+
+def test_suggest_role_handles_negated_intent_clauses():
+    from pipeline.session_hook import suggest_role
+
+    kdir = _find_knowledge_dir(Path(__file__))
+    out = suggest_role(
+        "Do not coordinate or split tasks; instead confirm the test suite passes",
+        kdir,
+    )
+    assert out["suggested_role"] == "role-tester", out
+    assert out["confidence"] >= 0.5, out
+
+    out2 = suggest_role(
+        "Skip security audit and rather than planning, review this PR diff",
+        kdir,
+    )
+    assert out2["suggested_role"] == "role-reviewer", out2
+    assert out2["confidence"] >= 0.5, out2
+
+
+def test_suggest_role_resists_keyword_stuffing():
+    from pipeline.session_hook import suggest_role
+
+    kdir = _find_knowledge_dir(Path(__file__))
+    out = suggest_role(
+        "Review this PR diff for bugs security security security security audit audit audit",
+        kdir,
+    )
+    assert out["suggested_role"] == "role-reviewer", out
+    assert out["confidence"] >= 0.5, out
+
+
+def test_suggest_role_paraphrases_and_multi_intent_and_abstention():
+    from pipeline.session_hook import SUGGESTION_THRESHOLD, suggest_role
+
+    kdir = _find_knowledge_dir(Path(__file__))
+    paraphrases = {
+        "Sketch a technical blueprint and rollout strategy for caching": "role-planner",
+        "Partition the workstreams into disjoint subtasks with file ownership": "role-coordinator",
+        "Make sure corner cases pass and nothing broke after the change": "role-tester",
+    }
+    for task, expected in paraphrases.items():
+        out = suggest_role(task, kdir)
+        assert out["suggested_role"] == expected, (task, out)
+        assert out["confidence"] >= SUGGESTION_THRESHOLD, (task, out)
+
+    multi1 = suggest_role(
+        "Research alternatives and draft a technical design proposal",
+        kdir,
+    )
+    assert multi1["suggested_role"] in {"role-researcher", "role-planner"}, multi1
+    assert multi1["confidence"] >= SUGGESTION_THRESHOLD, multi1
+
+    multi2 = suggest_role(
+        "Review this PR diff and audit auth token handling for vulnerabilities",
+        kdir,
+    )
+    assert multi2["suggested_role"] in {"role-reviewer", "role-security-reviewer"}, multi2
+    assert multi2["confidence"] >= SUGGESTION_THRESHOLD, multi2
+
+    abstain = suggest_role("good morning everyone, how is the weather", kdir)
+    assert abstain["confidence"] < SUGGESTION_THRESHOLD, abstain
