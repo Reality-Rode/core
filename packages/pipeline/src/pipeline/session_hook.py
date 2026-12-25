@@ -10,6 +10,7 @@ import argparse
 import datetime
 import json
 import re
+from collections import Counter
 import sys
 from pathlib import Path
 from typing import Any
@@ -216,13 +217,84 @@ _STOPWORDS = {
 # family tag pick these up automatically. Roles with custom tags still match
 # through dynamic token overlap below.
 INTENT_BOOSTS: dict[str, list[str]] = {
-    "planning": ["plan", "plans", "planning", "design", "designs", "architect", "architecture", "spec", "specs", "proposal", "propose", "roadmap"],
-    "coordination": ["split", "splits", "coordinate", "coordination", "break down", "breakdown", "break the plan", "break up", "dependencies", "assign", "assigns", "tasks", "non overlapping", "nonoverlapping", "parallel"],
-    "implementation": ["implement", "implements", "implementation", "build", "builds", "code", "coding", "fix", "fixes", "add", "adds", "refactor", "patch", "create", "write code"],
-    "testing": ["test", "tests", "testing", "pytest", "verify", "verifies", "verification", "reproduce", "qa", "regression", "regressions", "assert", "asserts", "acceptance checks"],
-    "review": ["review", "reviews", "reviewing", "pr", "pull request", "diff", "critique", "approve", "approval"],
-    "research": ["research", "researches", "investigate", "investigates", "investigation", "improve", "improvement", "improvements", "explore", "explores", "compare", "compares", "alternatives", "benchmark", "benchmarks", "opportunities", "evaluate", "evaluates"],
-    "security": ["security", "secure", "auth", "authentication", "authorization", "oauth", "secret", "secrets", "token", "tokens", "vulnerability", "vulnerabilities", "cve", "owasp", "injection", "ssrf", "audit", "audits", "dependency", "dependencies", "credentials"],
+    "planning": [
+        "plan", "plans", "planning", "design", "designs", "designing",
+        "architect", "architecture", "architectural", "spec", "specs", "specification",
+        "proposal", "propose", "roadmap", "blueprint", "outline", "sketch",
+        "map out", "lay out", "strategy", "technical design", "design doc", "rfc",
+        "milestones", "scope out", "define the steps", "system design", "schema design",
+        "migration plan", "rollout plan", "implementation plan", "approach",
+    ],
+    "coordination": [
+        "split", "splits", "splitting", "coordinate", "coordinates", "coordinating", "coordination",
+        "break down", "breakdown", "break the plan", "break up", "break into", "split into",
+        "dependencies", "dependency graph", "assign", "assigns", "assigning", "assignment",
+        "tasks", "subtasks", "subtask", "task breakdown", "workstreams", "workstream",
+        "work packages", "non overlapping", "nonoverlapping", "disjoint", "parallel", "parallelize",
+        "decompose", "decomposition", "partition", "divide", "slice", "chunk", "carve up",
+        "sequence", "sequencing", "schedule", "order the tasks", "ordering",
+        "ownership", "file ownership", "exclusive write paths", "write paths",
+        "delegate", "delegation", "dispatch", "orchestrate", "orchestration", "allocate", "allocation",
+        "waves", "wave",
+    ],
+    "implementation": [
+        "implement", "implements", "implementing", "implementation",
+        "build", "builds", "building", "code", "coding", "fix", "fixes", "fixing",
+        "add", "adds", "adding", "refactor", "refactoring", "patch", "patching",
+        "create", "write code", "develop", "wire up", "hook up", "integrate", "migrate",
+        "modify", "edit", "resolve", "repair", "bugfix", "hotfix", "debug",
+        "ship", "complete the task", "execute the task",
+    ],
+    "testing": [
+        "test", "tests", "testing", "pytest", "unittest", "jest", "vitest",
+        "verify", "verifies", "verifying", "verification", "validate", "validation",
+        "reproduce", "repro", "qa", "regression", "regressions", "assert", "asserts",
+        "acceptance checks", "acceptance criteria", "check acceptance",
+        "unit test", "unit tests", "integration test", "integration tests",
+        "e2e", "end to end", "smoke test", "sanity check", "test suite", "run the suite",
+        "test coverage", "coverage", "edge cases", "edge case", "error paths",
+        "confirm it works", "confirm the fix", "probe", "exercise", "ci check",
+        "pass or fail", "exit code", "flaky", "failing test", "run checks",
+        "make sure it works", "ensure it works", "ensure everything passes",
+        "confirm", "confirm that", "confirm whether", "make sure", "ensure",
+        "check if", "check whether", "check that", "check behavior", "check behaviour",
+        "corner cases", "corner case", "boundary cases", "boundary case",
+        "failure paths", "failure modes", "error cases", "happy path",
+        "still works", "nothing broke", "break anything", "did anything break",
+        "run the commands", "run commands", "check output", "check the output",
+        "exit status", "all green", "rerun", "re run", "sanity",
+        "expected result", "observed result", "prove it works", "passes", "stress",
+    ],
+    "review": [
+        "review", "reviews", "reviewing", "pr", "pull request", "diff", "critique",
+        "approve", "approval", "code review", "peer review", "inspect the diff",
+        "inspect changes", "check the diff", "check the pr", "look over the pr",
+        "look over the diff", "look over the changes", "feedback on", "findings",
+        "severity", "lgtm", "merge readiness", "ready to merge", "sign off",
+        "sanity review", "second pair of eyes", "spot bugs", "check for bugs",
+        "check for issues", "review changes", "patch review",
+    ],
+    "research": [
+        "research", "researches", "researching", "investigate", "investigates",
+        "investigating", "investigation", "improve", "improvement", "improvements",
+        "explore", "explores", "exploring", "compare", "compares", "comparing",
+        "alternatives", "benchmark", "benchmarks", "opportunities", "evaluate", "evaluates",
+        "survey", "study", "options", "tradeoffs", "pros and cons", "state of the art",
+        "best practices", "landscape", "spike", "discovery", "deep dive", "look into",
+        "find out", "ways to", "recommendations", "recommend", "prior art",
+        "ecosystems", "libraries", "frameworks", "assess", "assessment", "feasibility",
+    ],
+    "security": [
+        "security", "secure", "auth", "authentication", "authorization", "oauth",
+        "secret", "secrets", "token", "tokens", "vulnerability", "vulnerabilities",
+        "cve", "owasp", "injection", "ssrf", "xss", "csrf", "sqli", "sql injection",
+        "rce", "privilege escalation", "audit", "audits", "auditing",
+        "dependency", "dependencies", "credentials", "exploit", "exploits",
+        "threat model", "pentest", "hardening", "trust boundary", "trust boundaries",
+        "untrusted input", "sanitize", "sanitization", "leak", "leaks", "exposure",
+        "exposed secret", "api key", "api keys", "password", "passwords",
+        "encryption", "tls", "rbac", "permissions", "access control", "supply chain",
+    ],
 }
 
 _FAMILY_ALIASES: dict[str, set[str]] = {
@@ -237,6 +309,43 @@ _FAMILY_ALIASES: dict[str, set[str]] = {
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
+_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/|<!--[\s\S]*?-->")
+_LINE_COMMENT_RE = re.compile(r"(?m)(?:^|(?<=\s))(?://[^\n]*|#(?:\s|#)[^\n]*)")
+_QUOTED_SPAN_RE = re.compile(
+    r'"[^"\n]*"|\u201c[^\u201d\n]*\u201d|`[^`\n]*`|' + r"(?<!\w)'[^'\n]{2,}'(?!\w)"
+)
+_NEGATED_CLAUSE_RE = re.compile(
+    r"(?i)(?<!\bit\s)(?<!\bthey\s)(?<!\bthis\s)"
+    r"\b(?:do\s+not|don't|dont|does\s+not|doesn't|did\s+not|didn't|"
+    r"should\s+not|shouldn't|must\s+not|mustn't|cannot|can't|cant|"
+    r"won't|will\s+not|never|avoid|skip|skipping|without|instead\s+of|rather\s+than|"
+    r"no\s+need\s+(?:to|for)|"
+    r"not\s+(?:asking\s+(?:to|for)|trying\s+to|looking\s+to|to|for|a|an|the)|"
+    r"not\s+(?:planning|coordinating|coordination|implementing|implementation|testing|"
+    r"reviewing|review|auditing|researching|research|security|splitting|coding|editing|designing|verifying)|"
+    r"no\s+(?:planning|coordination|coordinating|implementation|implementing|testing|"
+    r"review|reviewing|security|research|auditing|splitting|coding|editing))\b"
+    r"[^.,;:\n!?]*?(?=\b(?:but|instead|just|only|actually|please|however)\b|[.,;:\n!?]|$)"
+)
+
+
+def _sanitize_task_for_routing(task: str) -> str:
+    """Strip code blocks, comments, quoted data, and negated intent clauses."""
+    raw = task or ""
+    cleaned = _FENCED_CODE_RE.sub(" ", raw)
+    cleaned = _BLOCK_COMMENT_RE.sub(" ", cleaned)
+    cleaned = _LINE_COMMENT_RE.sub(" ", cleaned)
+    cleaned = _QUOTED_SPAN_RE.sub(" ", cleaned)
+    # Quotes, comments, or fences can be the entire prompt; keep the raw text then.
+    if not _TOKEN_RE.search(cleaned):
+        return raw
+    cleaned = _NEGATED_CLAUSE_RE.sub(" ", cleaned)
+    # If negation removed every remaining token, abstain instead of restoring the negated role.
+    if not _TOKEN_RE.search(cleaned):
+        return ""
+    return cleaned
+
 
 def _norm_text(text: str) -> str:
     return " ".join(_TOKEN_RE.findall((text or "").lower().replace("-", " ").replace("_", " ")))
@@ -245,7 +354,7 @@ def _norm_text(text: str) -> str:
 def _stem(tok: str) -> str:
     if len(tok) > 4 and tok.endswith("ies"):
         return tok[:-3] + "y"
-    if len(tok) > 3 and tok.endswith("s") and not tok.endswith("ss"):
+    if len(tok) > 3 and tok.endswith("s") and not tok.endswith(("ss", "us", "is")):
         return tok[:-1]
     return tok
 
@@ -257,6 +366,35 @@ def _content_tokens(text: str) -> set[str]:
             continue
         out.add(_stem(tok))
     return out
+
+
+def _detect_stuffed_tokens(norm_task: str) -> set[str]:
+    """Identify tokens repeated excessively as keyword-stuffing noise."""
+    raw_toks = norm_task.split()
+    if not raw_toks:
+        return set()
+    stemmed = [_stem(t) for t in raw_toks if len(t) >= 3 and t not in _STOPWORDS]
+    counts = Counter(stemmed)
+    stuffed: set[str] = set()
+    run_tok = ""
+    run_len = 0
+    for st in stemmed:
+        if st == run_tok:
+            run_len += 1
+            if run_len >= 3:
+                stuffed.add(st)
+        else:
+            run_tok = st
+            run_len = 1
+    # Ordinary topic repetition (3-4 mentions spread through a sentence) is not stuffing.
+    # Flag only adversarial patterns: a consecutive run, a heavy concentration, or 5+ repeats.
+    n_content = len(stemmed)
+    for st, cnt in counts.items():
+        if cnt >= 5:
+            stuffed.add(st)
+        elif cnt >= 4 and n_content and (cnt / n_content) >= 0.60:
+            stuffed.add(st)
+    return stuffed
 
 
 def _phrase_in(norm_task: str, phrase: str) -> bool:
@@ -290,11 +428,9 @@ def _role_families(role: dict[str, Any]) -> set[str]:
         if labels & aliases:
             families.add(fam)
     if not families:
-        # Fall back to the role id only when tags do not name a family.
         for fam, aliases in _FAMILY_ALIASES.items():
             if id_tokens & aliases:
                 families.add(fam)
-    # A security role named "...-reviewer" is a security role, not a general reviewer.
     if "security" in families and "security" in labels | id_tokens:
         families.discard("review")
     return families
@@ -321,8 +457,10 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
     role_ids = {r["id"] for r in roles}
     fallback = next((s for s in steps if s in role_ids), None) or (roles[0]["id"] if roles else "role-planner")
 
-    norm_task = _norm_text(task)
-    task_tokens = _content_tokens(norm_task)
+    active_task = _sanitize_task_for_routing(task)
+    norm_task = _norm_text(active_task)
+    stuffed_tokens = _detect_stuffed_tokens(norm_task)
+    task_tokens = _content_tokens(norm_task) - stuffed_tokens
 
     if not roles:
         return {
@@ -334,8 +472,6 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
             "candidates": [],
         }
 
-    # Direct role-name mentions, longest phrase first so "security reviewer"
-    # does not also credit the plain "reviewer".
     mention_phrases: list[tuple[str, str]] = []
     for r in roles:
         for ph in _name_phrases(r["id"]):
@@ -344,14 +480,18 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
     claimed: list[tuple[int, int]] = []
     direct: dict[str, list[str]] = {}
     for ph, rid in mention_phrases:
+        ph_stems = _content_tokens(ph)
+        if ph_stems and ph_stems.issubset(stuffed_tokens):
+            continue
         for m in re.finditer(r"(?<![a-z0-9])" + re.escape(ph) + r"(?![a-z0-9])", norm_task):
             span = m.span()
             if any(not (span[1] <= a or span[0] >= b) for a, b in claimed):
                 continue
             claimed.append(span)
-            direct.setdefault(rid, []).append(ph)
+            if rid not in direct:
+                direct[rid] = [ph]
+            break
 
-    # Build per-role vocabularies.
     vocab: dict[str, dict[str, set[str]]] = {}
     for r in roles:
         tag_tokens = _content_tokens(" ".join(_as_list(r.get("tags")) + _as_list(r.get("allowed_tags"))))
@@ -378,7 +518,6 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
     def df(kind: str, tok: str) -> int:
         return sum(1 for v in vocab.values() if tok in v[kind])
 
-    n_roles = len(roles)
     scored: list[dict[str, Any]] = []
     order = {rid: i for i, rid in enumerate(steps)}
     for r in roles:
@@ -388,42 +527,69 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
         signals: list[str] = []
 
         for ph in direct.get(rid, []):
-            score += 12.0
+            score += 8.0
             signals.append(f"name:{ph}")
 
+        tag_score = 0.0
+        policy_score = 0.0
+        contract_score = 0.0
+        body_score = 0.0
         for tok in sorted(task_tokens):
             if tok in v["tags"]:
-                score += 4.0 / max(1, df("tags", tok)) ** 0.5
+                tag_score += 4.0 / max(1, df("tags", tok)) ** 0.5
                 signals.append(f"tag:{tok}")
             if tok in v["policy"]:
-                # Policies shared by several roles are weaker evidence.
-                score += 2.0 / max(1, df("policy", tok))
+                policy_score += 2.0 / max(1, df("policy", tok))
                 signals.append(f"policy:{r['_policy_labels'].get(tok, tok)}")
             if tok in v["contract"] and tok not in v["tags"]:
-                score += 1.0 / max(1, df("contract", tok))
+                contract_score += 1.0 / max(1, df("contract", tok))
                 signals.append(f"contract:{tok}")
             if tok in v["body"] and tok not in v["tags"] and tok not in v["contract"]:
-                score += 0.6 / max(1, df("body", tok))
+                body_score += 0.6 / max(1, df("body", tok))
                 signals.append(f"body:{tok}")
 
+        score += min(4.0, tag_score) + min(2.0, policy_score) + min(1.5, contract_score) + min(1.2, body_score)
+
+        seen_intent_keys: set[tuple[str, ...]] = set()
+        intent_hits = 0
         for fam in sorted(_role_families(r)):
             for phrase in INTENT_BOOSTS.get(fam, []):
-                if _phrase_in(norm_task, phrase):
-                    score += 3.0
-                    signals.append(f"intent:{fam}:{phrase}")
+                if not _phrase_in(norm_task, phrase):
+                    continue
+                p_stems = tuple(sorted(_content_tokens(phrase))) or (_norm_text(phrase),)
+                if any(st in stuffed_tokens for st in p_stems):
+                    continue
+                if p_stems in seen_intent_keys:
+                    continue
+                seen_intent_keys.add(p_stems)
+                intent_hits += 1
+                signals.append(f"intent:{fam}:{phrase}")
+        if intent_hits > 0:
+            intent_score = 3.0 + sum(0.6 / k for k in range(1, intent_hits))
+            score += min(4.5, intent_score)
 
-        # Custom-tag roles: a tag that is itself a task word already scores via tags.
         scored.append({"role_id": rid, "score": round(score, 3), "matched_signals": signals})
 
-    # Topic words such as "auth" or "token" name the subject, not the job.
-    # When the task asks for another kind of work (fix, plan, test, review, split)
-    # and has no security-review action, do not let the subject pick the security role.
-    security_actions = ["security", "secure", "audit", "audits", "vulnerability", "vulnerabilities", "cve", "owasp", "injection", "ssrf", "secret leak", "secret leaks", "leak", "leaks"]
-    other_actions = []
+    security_actions = [
+        "security", "secure", "audit", "audits", "auditing",
+        "vulnerability", "vulnerabilities", "cve", "owasp",
+        "injection", "sql injection", "sqli", "ssrf", "xss", "csrf", "rce",
+        "secret leak", "secret leaks", "leak", "leaks", "exposed secret",
+        "exploit", "exploits", "pentest", "threat model", "hardening",
+        "trust boundary", "trust boundaries", "privilege escalation",
+    ]
+    other_actions: list[str] = []
     for fam in ("planning", "coordination", "implementation", "testing", "review"):
         other_actions.extend(INTENT_BOOSTS[fam])
-    has_security_action = any(_phrase_in(norm_task, p) for p in security_actions)
-    has_other_action = any(_phrase_in(norm_task, p) for p in other_actions)
+
+    def _active_phrase(p: str) -> bool:
+        if not _phrase_in(norm_task, p):
+            return False
+        p_stems = _content_tokens(p)
+        return not (p_stems and p_stems.issubset(stuffed_tokens))
+
+    has_security_action = any(_active_phrase(p) for p in security_actions)
+    has_other_action = any(_active_phrase(p) for p in other_actions)
     if has_other_action and not has_security_action:
         for c in scored:
             role = next(r for r in roles if r["id"] == c["role_id"])
@@ -434,15 +600,36 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
     top = scored[0]
     second = scored[1]["score"] if len(scored) > 1 else 0.0
 
+    def _intent_cues(signals: list[str]) -> set[str]:
+        cues: set[str] = set()
+        for sig in signals:
+            if sig.startswith("intent:"):
+                cues.add(sig.split(":", 2)[-1])
+        return cues
+
+    top_intents = _intent_cues(top.get("matched_signals") or [])
+    second_intents = _intent_cues(scored[1].get("matched_signals") or []) if len(scored) > 1 else set()
+    coordinated = bool(re.search(r"(?<![a-z0-9])(?:and|or)(?![a-z0-9])", norm_task))
+    distinct_multi_intent = (
+        coordinated
+        and bool(top_intents)
+        and bool(second_intents)
+        and top_intents != second_intents
+    )
+    # Exact ties and near-ties from one ambiguous cue must stay below the suggestion threshold.
+    allow_multi_floor = (top["score"] - second >= 0.5) or distinct_multi_intent
+
     def conf_for(score: float, runner_up: float) -> float:
         if score <= 0:
             return 0.0
         margin = (score - runner_up) / score
-        strength = min(1.0, score / 5.0)
-        c = margin * (0.5 + 0.5 * strength)
-        # A clear absolute lead also counts even when the runner-up is non-zero.
+        strength = min(1.0, score / 4.5)
+        c = margin * min(1.0, score / 2.5) * (0.5 + 0.5 * strength)
         if score - runner_up >= 1.5:
             c = max(c, 0.6 + 0.3 * strength)
+        if score >= 2.8 and allow_multi_floor:
+            multi_floor = 0.55 + 0.15 * min(1.0, (score - 2.8) / 3.0)
+            c = max(c, multi_floor)
         return round(max(0.0, min(1.0, c)), 3)
 
     if top["score"] <= 0:
@@ -479,7 +666,6 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
         "matched_signals": top["matched_signals"],
         "candidates": candidates,
     }
-
 
 def _suggestion_note(suggestion: dict[str, Any], active_role: str | None) -> str | None:
     suggested = suggestion.get("suggested_role")
