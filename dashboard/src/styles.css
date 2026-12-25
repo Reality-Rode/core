@@ -138,25 +138,10 @@
       width: 4rem;
     }
   }
-
-  .live-dot {
-    animation: keel-pulse 1.6s ease-out infinite;
-  }
-}
-
-@keyframes keel-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sidebar,
-  .live-dot {
+  .sidebar {
     transition: none;
     animation: none;
   }

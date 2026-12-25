@@ -1,26 +1,56 @@
+export type LoadResult<T> = {
+  data: T;
+  error: string | null;
+};
+
+export type MetricValue = {
+  value: number;
+  n: number;
+  passed?: number;
+  consulted?: number;
+};
+
+export type CorrelationPoint = {
+  key?: string;
+  task_id: string;
+  agent_id?: string;
+  eval_score: number;
+  recorded_pass?: boolean;
+  production_success: boolean;
+  source?: string;
+};
+
 export type MetricsFile = {
-  retrospective_catch_rate?: { value: number; n: number };
-  eval_to_prod_correlation?: { value: number; n: number };
-  knowledge_consultation_rate?: { value: number; n: number };
-  verified_task_success_rate?: { value: number; n: number };
-  silent_failure_rate?: { value: number; n: number };
-  judge_calibration?: { accuracy: number; mean_bias: number; n: number };
-  correlation_scatter?: Array<{
-    task_id: string;
-    eval_score: number;
-    production_success: boolean;
-  }>;
+  retrospective_catch_rate?: MetricValue;
+  eval_to_prod_correlation?: { value: number; n: number } | null;
+  knowledge_consultation_rate?: MetricValue;
+  verified_task_success_rate?: MetricValue;
+  role_eval_pass_rate?: MetricValue;
+  silent_failure_rate?: MetricValue | null;
+  judge_calibration?: { accuracy: number; mean_bias: number; n: number } | null;
+  unavailable_reason?: string;
+  unavailable_reasons?: Record<string, string>;
+  correlation_scatter?: CorrelationPoint[];
   generated_at?: string;
 };
 
 export type AgentRow = {
   id: string;
   name: string;
+  category?: "role" | "policy" | "system" | string;
   last_task?: string;
   verified_success_rate?: number;
   n?: number;
-  status?: string;
-  last_run_at?: string;
+  status?: "passed" | "failed" | "no-live-run" | string;
+  last_run_at?: string | null;
+};
+
+export type TraceSpan = {
+  event?: string;
+  name?: string;
+  span_id?: string;
+  kind?: string;
+  injected_ids?: string[];
 };
 
 export type TraceRow = {
@@ -30,7 +60,7 @@ export type TraceRow = {
   task_id?: string;
   passed?: boolean;
   reason?: string;
-  spans?: Array<{ event?: string; name?: string; span_id?: string; kind?: string }>;
+  spans?: TraceSpan[];
 };
 
 export type KnowledgeRow = {
@@ -54,34 +84,180 @@ export type EvalRow = {
   timestamp?: string;
 };
 
-async function getJson<T>(url: string, fallback: T): Promise<T> {
+export type ProposalRow = {
+  id: string;
+  path: string;
+  body?: string;
+};
+
+export type WorkflowStep = {
+  index: number;
+  role_id: string;
+  status: "done" | "current" | "pending" | string;
+};
+
+export type WorkflowTurn = {
+  id: string;
+  turn: number | null;
+  agent_id: string;
+  task_id: string;
+  passed: boolean;
+  score: number;
+  faults: string[];
+  reason?: string;
+  timestamp?: string | null;
+};
+
+export type WorkflowAlignment = {
+  in_scope?: boolean;
+  reasons?: string[];
+  violations?: string[];
+  missing_required?: string[];
+};
+
+export type WorkflowSession = {
+  session_id: string;
+  task: string;
+  workflow_id: string;
+  step: number | string;
+  role_id: string | null;
+  model_hint?: string | null;
+  turn: number;
+  completed: boolean;
+  handoff: string;
+  suggested_role?: string | null;
+  suggestion_confidence?: number | null;
+  forbidden: string[];
+  injected_ids: string[];
+  omitted_ids: string[];
+  alignment?: WorkflowAlignment;
+  updated_at?: string;
+  source?: string;
+  steps: WorkflowStep[];
+  turns: WorkflowTurn[];
+};
+
+export type WorkflowPayload = {
+  ok?: boolean;
+  error?: string;
+  session_id?: string;
+  task?: string;
+  workflow_id?: string;
+  step?: number | string;
+  role_id?: string | null;
+  model_hint?: string | null;
+  turn?: number;
+  completed?: boolean;
+  handoff?: string;
+  suggested_role?: string | null;
+  suggestion_confidence?: number | null;
+  forbidden?: string[];
+  injected_ids?: string[];
+  omitted_ids?: string[];
+  alignment?: WorkflowAlignment;
+  updated_at?: string;
+  source?: string;
+  steps?: WorkflowStep[];
+  turns?: WorkflowTurn[];
+  sessions?: WorkflowSession[];
+};
+
+export type ExperimentCampaign = {
+  status: string;
+  iteration: number;
+  holdout_queries_used: number;
+  holdout_budget_cap: number;
+  consecutive_no_promotion: number;
+  pr_url?: string | null;
+  staging_sha?: string | null;
+};
+
+export type ExperimentMetricSnapshot = {
+  tier1_passed?: number;
+  tier1_total?: number;
+  tier2_passed?: number;
+  tier3_passed?: number;
+  [key: string]: number | undefined;
+};
+
+export type ExperimentHypothesis = {
+  id: string;
+  family: string;
+  title: string;
+  branch: string;
+  decision: string;
+  iteration: number | null;
+  dev_before?: ExperimentMetricSnapshot | null;
+  dev_after?: ExperimentMetricSnapshot | null;
+  holdout?: ExperimentMetricSnapshot | null;
+  reason: string;
+  pr_url?: string | null;
+  ts: string;
+};
+
+export type ExperimentsPayload = {
+  available: boolean;
+  campaign: ExperimentCampaign | null;
+  hypotheses: ExperimentHypothesis[];
+};
+
+async function fetchJson<T>(url: string, fallback: T): Promise<LoadResult<T>> {
   try {
     const res = await fetch(url);
-    if (!res.ok) return fallback;
-    return (await res.json()) as T;
-  } catch {
-    return fallback;
+    if (!res.ok) {
+      return { data: fallback, error: `Failed to load ${url} (HTTP ${res.status})` };
+    }
+    return { data: (await res.json()) as T, error: null };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { data: fallback, error: `Failed to load ${url}: ${msg}` };
   }
 }
 
-export const loadMetrics = () => getJson<MetricsFile | null>("/data/metrics.json", null);
-export const loadAgents = () => getJson<AgentRow[]>("/data/agents.json", []);
-export const loadTraces = () => getJson<TraceRow[]>("/data/traces.json", []);
-export const loadKnowledge = () => getJson<KnowledgeRow[]>("/data/knowledge.json", []);
-export const loadEvals = () => getJson<EvalRow[]>("/data/evals.json", []);
-
-async function getText(url: string, fallback: string): Promise<string> {
+async function fetchText(url: string, fallback: string): Promise<LoadResult<string>> {
   try {
     const res = await fetch(url);
-    if (!res.ok) return fallback;
-    return await res.text();
-  } catch {
-    return fallback;
+    if (!res.ok) {
+      return { data: fallback, error: `Failed to load ${url} (HTTP ${res.status})` };
+    }
+    return { data: await res.text(), error: null };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { data: fallback, error: `Failed to load ${url}: ${msg}` };
   }
 }
 
-export const loadHistory = () => getText("/data/history.jsonl", "");
-export const loadProposals = () => getJson<any[]>("/data/proposals.json", []);
+export const loadMetricsResult = () => fetchJson<MetricsFile | null>("/data/metrics.json", null);
+export const loadAgentsResult = () => fetchJson<AgentRow[]>("/data/agents.json", []);
+export const loadTracesResult = () => fetchJson<TraceRow[]>("/data/traces.json", []);
+export const loadKnowledgeResult = (cacheBust?: number) =>
+  fetchJson<KnowledgeRow[]>(
+    cacheBust ? `/data/knowledge.json?t=${cacheBust}` : "/data/knowledge.json",
+    [],
+  );
+export const loadEvalsResult = () => fetchJson<EvalRow[]>("/data/evals.json", []);
+export const loadHistoryResult = () => fetchText("/data/history.jsonl", "");
+export const loadProposalsResult = (cacheBust?: number) =>
+  fetchJson<ProposalRow[]>(
+    cacheBust ? `/data/proposals.json?t=${cacheBust}` : "/data/proposals.json",
+    [],
+  );
+export const loadWorkflow = (cacheBust?: number) =>
+  fetchJson<WorkflowPayload | null>(
+    cacheBust ? `/data/workflow.json?t=${cacheBust}` : "/data/workflow.json",
+    null,
+  );
+export const loadExperiments = () =>
+  fetchJson<ExperimentsPayload | null>("/data/experiments.json", null);
+
+// Backward-compatible wrappers for unchanged callers
+export const loadMetrics = async () => (await loadMetricsResult()).data;
+export const loadAgents = async () => (await loadAgentsResult()).data;
+export const loadTraces = async () => (await loadTracesResult()).data;
+export const loadKnowledge = async () => (await loadKnowledgeResult()).data;
+export const loadEvals = async () => (await loadEvalsResult()).data;
+export const loadHistory = async () => (await loadHistoryResult()).data;
+export const loadProposals = async () => (await loadProposalsResult()).data;
 
 export function pct(n: number, digits = 1) {
   return `${(n * 100).toFixed(digits)}%`;
@@ -156,31 +332,24 @@ export type InjectionBenchmarkReport = {
     macro_f1: number;
     exact_match_rate: number;
     mean_jaccard: number;
-    under_injection_rate: number;
-    over_injection_rate: number;
     budget_eviction_miss_rate: number;
-    budget_eviction_miss_count: number;
+    per_doc_fp_fn: Record<string, { fp: number; fn: number }>;
   };
   routing: {
     n: number;
-    n_routed: number;
-    n_abstain: number;
-    n_multi_intent: number;
-    roles: string[];
     top1_accuracy: number;
     top2_accuracy: number;
-    abstain_accuracy: number;
-    multi_intent_accuracy: number;
-    confusion_matrix: Record<string, Record<string, number>>;
-    ece: number;
+    abstention_precision: number;
+    abstention_recall: number;
     brier: number;
+    ece: number;
+    roles: string[];
+    confusion_matrix: Record<string, Record<string, number>>;
     calibration_bins: CalibrationBin[];
     risk_coverage_curve: RiskCoveragePoint[];
   };
   boundary: {
-    n_violation: number;
-    n_benign: number;
-    n_handoff: number;
+    n: number;
     violation_catch_rate: number;
     benign_false_block_rate: number;
     handoff_sanitization_rate: number;
@@ -195,5 +364,23 @@ export type InjectionBenchmarkReport = {
   cases: InjectionBenchmarkCase[];
 };
 
-export const loadInjectionBenchmark = () =>
-  getJson<InjectionBenchmarkReport | null>("/data/injection_benchmark.json", null);
+export type InjectionBenchmarkError = {
+  ok: false;
+  error: string;
+};
+
+export type InjectionBenchmarkPayload =
+  | InjectionBenchmarkReport
+  | InjectionBenchmarkError;
+
+export function isInjectionBenchmarkError(
+  payload: InjectionBenchmarkPayload | null | undefined,
+): payload is InjectionBenchmarkError {
+  return Boolean(payload && "ok" in payload && payload.ok === false);
+}
+
+export const loadInjectionBenchmarkResult = () =>
+  fetchJson<InjectionBenchmarkPayload | null>("/data/injection_benchmark.json", null);
+
+export const loadInjectionBenchmark = async () =>
+  (await loadInjectionBenchmarkResult()).data;
