@@ -88,19 +88,39 @@ def discover_worktree_roots(repo_root: Path | None) -> list[Path]:
     return roots
 
 
+def _data_source_name(ddir: Path) -> str:
+    """Label a data directory by its checkout root name."""
+    parts = [part.lower() for part in ddir.parts]
+    if len(parts) >= 3 and parts[-3:] == ["data", "experiments", "sessions"]:
+        return ddir.parents[2].name
+    return ddir.parent.name
+
+
 def discover_data_dirs(repo_root: Path | None, data_dir: Path | None = None) -> list[Path]:
-    """Return data directories to read. Explicit data_dir isolates to that single dir."""
+    """Return data directories to read. Explicit data_dir isolates to that single dir.
+
+    When data_dir is omitted, include both <root>/data and
+    <root>/data/experiments/sessions for the primary checkout and each linked worktree.
+    """
     if data_dir is not None:
         return [Path(data_dir)]
     dirs: list[Path] = []
     seen: set[str] = set()
-    for root in discover_worktree_roots(repo_root):
-        cand = root / "data"
-        if cand.is_dir():
+
+    def _add(cand: Path) -> None:
+        if not cand.is_dir():
+            return
+        try:
             key = str(cand.resolve()).lower()
-            if key not in seen:
-                seen.add(key)
-                dirs.append(cand)
+        except OSError:
+            return
+        if key not in seen:
+            seen.add(key)
+            dirs.append(cand)
+
+    for root in discover_worktree_roots(repo_root):
+        _add(root / "data")
+        _add(root / "data" / "experiments" / "sessions")
     return dirs
 
 
@@ -147,7 +167,7 @@ def load_live_runs(data_dirs: list[Path]) -> list[dict[str, Any]]:
         runs_path = ddir / "role-runs.jsonl"
         if not runs_path.is_file():
             continue
-        source_name = ddir.parent.name
+        source_name = _data_source_name(ddir)
         try:
             lines = runs_path.read_text(encoding="utf-8").splitlines()
         except OSError:
@@ -236,6 +256,26 @@ def _match_session_turns(session_id: str, live_runs: list[dict[str, Any]]) -> li
     return turns
 
 
+def _session_rank(record: dict[str, Any]) -> tuple[str, int, int, int]:
+    """Rank duplicate sessions: newer updated_at, then higher turn/step, then non-empty task."""
+    step = record.get("step")
+    if isinstance(step, bool):
+        step_num = -1
+    elif isinstance(step, int):
+        step_num = step
+    else:
+        try:
+            step_num = int(step)
+        except (TypeError, ValueError):
+            step_num = -1
+    try:
+        turn = int(record.get("turn") or 0)
+    except (TypeError, ValueError):
+        turn = 0
+    task_flag = 1 if str(record.get("task") or "").strip() else 0
+    return (str(record.get("updated_at") or ""), turn, step_num, task_flag)
+
+
 def load_sessions(
     data_dirs: list[Path],
     live_runs: list[dict[str, Any]],
@@ -247,7 +287,7 @@ def load_sessions(
         sess_dir = ddir / "role-sessions"
         if not sess_dir.is_dir():
             continue
-        source_name = ddir.parent.name
+        source_name = _data_source_name(ddir)
         for path in sorted(sess_dir.glob("*.json")):
             if not path.is_file():
                 continue
@@ -289,7 +329,7 @@ def load_sessions(
                 "turns": _match_session_turns(sid, live_runs),
             }
             prev = by_id.get(sid)
-            if prev is None or updated_at >= prev[0]:
+            if prev is None or _session_rank(record) >= _session_rank(prev[1]):
                 by_id[sid] = (updated_at, record)
 
     sessions = [entry[1] for entry in by_id.values()]
@@ -563,15 +603,28 @@ def load_experiments_payload(
     }
 
 
+def _derive_span_kind(span: dict[str, Any]) -> str:
+    """Return a non-empty span kind, deriving one when producers omit it."""
+    explicit = span.get("kind")
+    if explicit is not None and str(explicit).strip():
+        return str(explicit).strip()
+    name = str(span.get("name") or "").strip()
+    if name:
+        return name
+    event = str(span.get("event") or "").strip()
+    if event:
+        return event
+    return "span"
+
+
 def sanitize_span(span: dict[str, Any]) -> dict[str, Any]:
-    """Preserve span event, name, span_id, kind, and injected_ids."""
+    """Preserve span event, name, span_id, and injected_ids, and always set kind."""
     out: dict[str, Any] = {
         "event": str(span.get("event") or "span_end"),
         "name": str(span.get("name") or ""),
         "span_id": str(span.get("span_id") or ""),
+        "kind": _derive_span_kind(span),
     }
-    if "kind" in span and span["kind"] is not None:
-        out["kind"] = str(span["kind"])
     if "injected_ids" in span and span["injected_ids"] is not None:
         out["injected_ids"] = list(span["injected_ids"])
     return out

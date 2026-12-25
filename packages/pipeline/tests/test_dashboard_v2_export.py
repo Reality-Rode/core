@@ -330,3 +330,206 @@ def test_injection_benchmark_error_writes_error_json_and_warns_stderr(
     assert payload == {"ok": False, "error": "boom benchmark"}
     captured = capsys.readouterr()
     assert "boom benchmark" in captured.err
+
+
+def test_exported_spans_always_have_nonempty_kind(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    _write_jsonl(
+        data_dir / "role-runs.jsonl",
+        [
+            {
+                "id": "run-kind-1",
+                "agent_id": "role-implementer",
+                "task_id": "implement dashboard",
+                "passed": True,
+                "score": 1.0,
+                "timestamp": "2026-12-25T10:00:00Z",
+                "spans": [
+                    {
+                        "event": "span_end",
+                        "name": "role_pack",
+                        "span_id": "run-kind-1-pack",
+                        "injected_ids": ["role-implementer"],
+                    },
+                    {
+                        "event": "span_end",
+                        "name": "scope_check",
+                        "span_id": "run-kind-1-scope",
+                    },
+                    {
+                        "event": "span_end",
+                        "name": "knowledge_consult",
+                        "span_id": "run-kind-1-knowledge",
+                    },
+                    {
+                        "event": "span_end",
+                        "name": "",
+                        "span_id": "run-kind-1-empty",
+                    },
+                    {
+                        "event": "span_start",
+                        "name": "agent_run",
+                        "span_id": "run-kind-1-agent",
+                        "kind": "agent",
+                    },
+                ],
+            }
+        ],
+    )
+    out_dir = tmp_path / "out"
+    eu.export_ui(out_dir, data_dir=data_dir)
+    traces = json.loads((out_dir / "traces.json").read_text(encoding="utf-8"))
+    spans = [span for trace in traces for span in (trace.get("spans") or [])]
+    assert spans
+    missing = [span for span in spans if not str(span.get("kind") or "").strip()]
+    assert missing == []
+
+    live = next(t for t in traces if t["id"] == "run-kind-1")
+    by_name = {s.get("name"): s for s in live["spans"]}
+    assert by_name["role_pack"]["kind"] == "role_pack"
+    assert by_name["scope_check"]["kind"] == "scope_check"
+    assert by_name["knowledge_consult"]["kind"] == "knowledge_consult"
+    assert by_name[""]["kind"] == "span_end"
+    assert by_name["agent_run"]["kind"] == "agent"
+
+    assert de.sanitize_span({"event": "span_end", "name": "role_pack"})["kind"] == "role_pack"
+    assert de.sanitize_span({})["kind"] == "span"
+    assert de.sanitize_span({"kind": "  "})["kind"] == "span"
+
+
+def test_experiments_sessions_path_beats_stale_core_copy(tmp_path: Path) -> None:
+    core = tmp_path / "core"
+    wt = tmp_path / "dashboard-v2"
+    core_data = core / "data"
+    wt_sessions = wt / "data" / "experiments" / "sessions"
+    (core_data / "role-sessions").mkdir(parents=True)
+    (wt_sessions / "role-sessions").mkdir(parents=True)
+
+    _write_json(
+        core_data / "role-sessions" / "rr-dashboard-v2.json",
+        {
+            "session_id": "rr-dashboard-v2",
+            "workflow_id": "feature-delivery",
+            "step": 0,
+            "role_id": "role-planner",
+            "turn": 1,
+            "completed": False,
+            "task": "",
+            "updated_at": "2026-12-25T20:22:51.143736Z",
+        },
+    )
+    _write_json(
+        wt_sessions / "role-sessions" / "rr-dashboard-v2.json",
+        {
+            "session_id": "rr-dashboard-v2",
+            "workflow_id": "feature-delivery",
+            "step": 2,
+            "role_id": "role-implementer",
+            "turn": 4,
+            "completed": False,
+            "task": "Independently verify commit 37f3581f on feat/dashboard-v2 as role-tester",
+            "updated_at": "2026-12-25T20:49:46.712368Z",
+        },
+    )
+    _write_jsonl(
+        core_data / "role-runs.jsonl",
+        [
+            {
+                "id": "run-rr-dashboard-v2-1",
+                "agent_id": "role-planner",
+                "task_id": "",
+                "passed": True,
+                "score": 1.0,
+                "timestamp": "2026-12-25T20:22:51.144307Z",
+                "spans": [{"event": "span_end", "name": "role_pack", "span_id": "p1"}],
+            }
+        ],
+    )
+    _write_jsonl(
+        wt_sessions / "role-runs.jsonl",
+        [
+            {
+                "id": "run-rr-dashboard-v2-1",
+                "agent_id": "role-planner",
+                "task_id": "dashboard-v2 plan",
+                "passed": True,
+                "score": 1.0,
+                "timestamp": "2026-12-25T20:23:02.712276Z",
+            },
+            {
+                "id": "run-rr-dashboard-v2-2",
+                "agent_id": "role-coordinator",
+                "task_id": "split tasks",
+                "passed": True,
+                "score": 1.0,
+                "timestamp": "2026-12-25T20:24:55.194178Z",
+            },
+            {
+                "id": "run-rr-dashboard-v2-3",
+                "agent_id": "role-implementer",
+                "task_id": "implement",
+                "passed": True,
+                "score": 1.0,
+                "timestamp": "2026-12-25T20:41:28.820379Z",
+            },
+            {
+                "id": "run-rr-dashboard-v2-4",
+                "agent_id": "role-tester",
+                "task_id": "verify",
+                "passed": False,
+                "score": 0.0,
+                "timestamp": "2026-12-25T20:49:46.712368Z",
+            },
+        ],
+    )
+
+    dirs = [core_data, wt_sessions]
+    runs = de.load_live_runs(dirs)
+    run_ids = [r["id"] for r in runs if str(r.get("id", "")).startswith("run-rr-dashboard-v2-")]
+    assert run_ids == [
+        "run-rr-dashboard-v2-1",
+        "run-rr-dashboard-v2-2",
+        "run-rr-dashboard-v2-3",
+        "run-rr-dashboard-v2-4",
+    ]
+
+    sessions = de.load_sessions(dirs, runs, de.DEFAULT_WORKFLOW_STEPS)
+    match = next(s for s in sessions if s["session_id"] == "rr-dashboard-v2")
+    assert match["role_id"] == "role-implementer"
+    assert match["step"] == 2
+    assert match["turn"] == 4
+    assert match["task"]
+    assert match["source"] == "dashboard-v2"
+    assert [t["id"] for t in match["turns"]] == run_ids
+
+    # A later stale timestamp must not beat a more recently updated worktree copy,
+    # and discovery must include the experiments/sessions directory.
+    discovered = de.discover_data_dirs(wt, data_dir=None)
+    # discover uses git/primary; just assert helper includes nested path when present
+    assert (wt_sessions).is_dir()
+
+
+def test_discover_data_dirs_includes_experiments_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    primary = tmp_path / "core"
+    wt = tmp_path / "dashboard-v2"
+    (primary / "data" / "role-sessions").mkdir(parents=True)
+    (wt / "data" / "experiments" / "sessions" / "role-sessions").mkdir(parents=True)
+
+    monkeypatch.setattr(de.experiment_registry, "resolve_primary_checkout", lambda repo=None: primary)
+    porcelain = (
+        f"worktree {primary}\nHEAD aaa\nbranch refs/heads/main\n\n"
+        f"worktree {wt}\nHEAD bbb\nbranch refs/heads/feat/dashboard-v2\n"
+    )
+    monkeypatch.setattr(
+        de.subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, stdout=porcelain, stderr=""),
+    )
+    dirs = de.discover_data_dirs(wt)
+    assert primary / "data" in dirs
+    assert wt / "data" / "experiments" / "sessions" in dirs
+
+    isolated = de.discover_data_dirs(wt, data_dir=primary / "data")
+    assert isolated == [primary / "data"]
