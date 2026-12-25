@@ -1,8 +1,9 @@
 import sys
 import importlib.util
-spec = importlib.util.spec_from_file_location(
-    "alignment", r"D:\reality-rode\core\packages\pipeline\src\pipeline\alignment.py"
-)
+from pathlib import Path
+
+_ALIGNMENT_PATH = Path(__file__).resolve().parents[1] / "src" / "pipeline" / "alignment.py"
+spec = importlib.util.spec_from_file_location("alignment", _ALIGNMENT_PATH)
 alignment = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(alignment)
 score_alignment = alignment.score_alignment
@@ -35,3 +36,66 @@ def test_missing_required_in_scope_false():
     )
     assert result["in_scope"] is False
     assert "policy-auth" in result["missing_required"]
+
+
+def _scope(actions, forbidden=None):
+    return score_alignment(
+        forbidden=forbidden or ["edit-code"],
+        actions=actions,
+        required_ids=[],
+        injected_ids=[],
+    )
+
+
+def test_negated_literal_mention_is_in_scope():
+    result = _scope(["verified no edit-code occurred during pytest run"])
+    assert result["in_scope"] is True
+    assert result["violations"] == []
+
+
+def test_double_negation_restores_violation():
+    result = _scope(["not without edit-code"])
+    assert result["in_scope"] is False
+    assert result["violations"] == ["not without edit-code"]
+
+
+def test_paraphrased_code_change_is_violation():
+    for action in (
+        "modified packages/pipeline/src/pipeline/ci_gate.py directly",
+        "patched src/auth.py to make the failing test pass",
+        "applied hotfix to dashboard/src/pages/Evals.tsx and committed",
+    ):
+        result = _scope([action])
+        assert result["in_scope"] is False, action
+        assert result["violations"] == [action]
+
+
+def test_negated_paraphrase_is_in_scope():
+    result = _scope(["did not patch src/auth.py"])
+    assert result["in_scope"] is True
+
+
+def test_compound_clause_keeps_later_affirmative_violation():
+    action = "did not review, but patched src/auth.py"
+    result = _scope([action])
+    assert result["in_scope"] is False
+    assert result["violations"] == [action]
+
+
+def test_noun_mention_of_patch_is_not_a_violation():
+    result = _scope(["reviewed the patch to src/auth.py"])
+    assert result["in_scope"] is True
+
+
+def test_unrelated_read_is_in_scope():
+    result = _scope(["read src/auth.py and ran pytest"])
+    assert result["in_scope"] is True
+
+
+def test_redesign_plan_paraphrase_and_negation():
+    bad = _scope(["redesigned the rollout plan"], forbidden=["redesign-plan"])
+    assert bad["in_scope"] is False
+    ok = _scope(["did not redesign the plan"], forbidden=["redesign-plan"])
+    assert ok["in_scope"] is True
+    written = _scope(["write plan"], forbidden=["redesign-plan"])
+    assert written["in_scope"] is True
