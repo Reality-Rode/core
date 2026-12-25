@@ -328,11 +328,35 @@ def build_pack(
 
     now = datetime.date.today().isoformat()
     role_ids = {d["id"] for d in all_docs if d["type"] == "role"}
+    docs_by_id: dict[str, dict] = {}
+    for d in all_docs:
+        if d["id"] and d["id"] not in docs_by_id:
+            docs_by_id[d["id"]] = d
+
+    # Seed supersession only from temporally active docs, then follow each
+    # marked doc's own supersedes links onward even through inactive
+    # intermediate docs (cycle-safe via a visited set).
     superseded: set[str] = set()
+    pending: list[str] = []
     for d in all_docs:
         if _is_temporally_active(d, now):
             for target in _superseded_targets(d.get("supersedes")):
-                superseded.add(target)
+                if target not in superseded:
+                    superseded.add(target)
+                    pending.append(target)
+    visited: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+        intermediate = docs_by_id.get(current)
+        if intermediate is None:
+            continue
+        for target in _superseded_targets(intermediate.get("supersedes")):
+            superseded.add(target)
+            if target not in visited:
+                pending.append(target)
 
     injected = [{"id": role_doc["id"], "type": role_doc["type"], "text": role_doc["text"]}]
     injected_ids = [role_doc["id"]]
@@ -344,7 +368,8 @@ def build_pack(
         found = next((d for d in all_docs if d["id"] == rid), None)
         if found and found["id"] not in injected_ids:
             if found["id"] in superseded or not _is_temporally_active(found, now):
-                omitted_ids.append(found["id"])
+                if found["id"] not in omitted_ids:
+                    omitted_ids.append(found["id"])
             else:
                 injected.append({"id": found["id"], "type": found["type"], "text": found["text"]})
                 injected_ids.append(found["id"])
@@ -361,12 +386,13 @@ def build_pack(
         if d["type"] in ("role", "workflow"):
             continue
         if d["id"] in superseded or not _is_temporally_active(d, now):
-            omitted_ids.append(d["id"])
+            if d["id"] not in omitted_ids:
+                omitted_ids.append(d["id"])
             continue
         tags = set(d.get("tags", []))
         if tags & allowed_tags:
             candidate_docs.append(d)
-        else:
+        elif d["id"] not in omitted_ids:
             omitted_ids.append(d["id"])
 
     # Rank allowed candidates by task+handoff lexical/stem overlap, then apply budget
@@ -378,7 +404,11 @@ def build_pack(
         if d["id"] not in omitted_ids:
             omitted_ids.append(d["id"])
 
-    omitted_ids = [x for x in omitted_ids if x and x not in injected_ids]
+    deduped_omitted: list[str] = []
+    for x in omitted_ids:
+        if x and x not in injected_ids and x not in deduped_omitted:
+            deduped_omitted.append(x)
+    omitted_ids = deduped_omitted
 
     forbidden = list(role_doc.get("forbidden", []) or [])
     return {

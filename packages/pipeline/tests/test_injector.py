@@ -316,3 +316,135 @@ Safe zero-downtime migration checklist.
     )
     assert pack["injected_ids"] == ["role-impl", "note-migrations"]
     assert "note-caching" in pack["omitted_ids"]
+def test_transitive_supersession_through_expired_intermediate(tmp_path: Path):
+    (tmp_path / "role-r.md").write_text("""---
+id: r
+type: role
+allowed_tags: [x]
+---
+""")
+    (tmp_path / "v1.md").write_text("""---
+id: v1
+type: note
+effective_from: 2020-01-01
+tags: [x]
+---
+original guidance
+""")
+    (tmp_path / "v2.md").write_text("""---
+id: v2
+type: note
+effective_from: 2020-01-01
+effective_to: 2020-06-01
+supersedes: v1
+tags: [x]
+---
+expired intermediate
+""")
+    (tmp_path / "v3.md").write_text("""---
+id: v3
+type: note
+effective_from: 2020-01-01
+supersedes: v2
+tags: [x]
+---
+current guidance
+""")
+    pack = build_pack(tmp_path, "r", "task")
+    assert "v3" in pack["injected_ids"]
+    assert "v2" not in pack["injected_ids"]
+    assert "v1" not in pack["injected_ids"]
+    assert "v1" in pack["omitted_ids"]
+    assert "v2" in pack["omitted_ids"]
+
+
+def test_supersession_cycle_is_safe_and_future_doc_does_not_hide_active(tmp_path: Path):
+    (tmp_path / "role-r.md").write_text("""---
+id: r
+type: role
+allowed_tags: [x]
+---
+""")
+    (tmp_path / "v1.md").write_text("""---
+id: v1
+type: note
+effective_from: 2020-01-01
+supersedes: v2
+tags: [x]
+---
+older
+""")
+    (tmp_path / "v2.md").write_text("""---
+id: v2
+type: note
+effective_from: 2020-01-01
+effective_to: 2020-06-01
+supersedes: v1
+tags: [x]
+---
+expired cycle partner
+""")
+    (tmp_path / "v3.md").write_text("""---
+id: v3
+type: note
+effective_from: 2020-01-01
+supersedes: v2
+tags: [x]
+---
+active replacement
+""")
+    (tmp_path / "v4.md").write_text("""---
+id: v4
+type: note
+effective_from: 2099-01-01
+supersedes: v3
+tags: [x]
+---
+future replacement
+""")
+    pack = build_pack(tmp_path, "r", "task")
+    assert "v3" in pack["injected_ids"]
+    assert "v4" not in pack["injected_ids"]
+    assert "v1" not in pack["injected_ids"]
+    assert "v2" not in pack["injected_ids"]
+
+
+def test_filtered_required_ids_are_not_duplicated_in_omitted(tmp_path: Path):
+    (tmp_path / "role-r.md").write_text("""---
+id: r
+type: role
+required_ids: [req-expired, req-superseded]
+allowed_tags: [x]
+---
+""")
+    (tmp_path / "req-expired.md").write_text("""---
+id: req-expired
+type: policy
+effective_to: 2020-01-01
+tags: [x]
+---
+expired required
+""")
+    (tmp_path / "req-superseded.md").write_text("""---
+id: req-superseded
+type: policy
+effective_from: 2020-01-01
+tags: [x]
+---
+superseded required
+""")
+    (tmp_path / "req-new.md").write_text("""---
+id: req-new
+type: policy
+effective_from: 2020-01-01
+supersedes: req-superseded
+tags: [x]
+---
+replacement required
+""")
+    pack = build_pack(tmp_path, "r", "task")
+    assert "req-expired" not in pack["injected_ids"]
+    assert "req-superseded" not in pack["injected_ids"]
+    assert "req-expired" in pack["omitted_ids"]
+    assert "req-superseded" in pack["omitted_ids"]
+    assert len(pack["omitted_ids"]) == len(set(pack["omitted_ids"]))
