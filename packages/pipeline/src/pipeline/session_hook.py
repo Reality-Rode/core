@@ -16,6 +16,7 @@ from typing import Any
 
 from .alignment import score_alignment
 from .injector import _parse_frontmatter, build_pack
+from .pr_changelist_hook import run_on_complete
 
 DEFAULT_WORKFLOW_ID = "feature-delivery"
 DEFAULT_STEPS = [
@@ -50,6 +51,113 @@ def load_workflow_steps(knowledge_dir: Path, workflow_id: str = DEFAULT_WORKFLOW
         if isinstance(steps, list) and steps:
             return [str(s) for s in steps]
     return list(DEFAULT_STEPS)
+
+
+def _strip_yaml_quotes(value: str) -> str:
+    val = value.strip()
+    if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+        return val[1:-1]
+    return val
+
+
+def _parse_on_complete_fallback(frontmatter_text: str) -> dict[str, Any] | None:
+    """Parse an indented top-level on_complete: mapping without PyYAML."""
+    lines = frontmatter_text.splitlines()
+    result: dict[str, Any] = {}
+    in_block = False
+    block_indent: int | None = None
+    active_list_key: str | None = None
+
+    for raw in lines:
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        if not in_block:
+            if indent == 0 and re.match(r"^on_complete\s*:\s*$", stripped):
+                in_block = True
+            continue
+
+        if indent == 0:
+            break
+
+        if block_indent is None:
+            block_indent = indent
+
+        if active_list_key is not None and indent > block_indent and stripped.startswith("- "):
+            result[active_list_key].append(_strip_yaml_quotes(stripped[2:]))
+            continue
+
+        active_list_key = None
+        if indent == block_indent and ":" in stripped:
+            key, val = stripped.split(":", 1)
+            key = key.strip()
+            val = val.strip()
+            if not key:
+                continue
+            if not val:
+                result[key] = []
+                active_list_key = key
+            elif val.startswith("[") and val.endswith("]"):
+                inner = val[1:-1].strip()
+                if inner:
+                    result[key] = [_strip_yaml_quotes(item) for item in inner.split(",") if item.strip()]
+                else:
+                    result[key] = []
+            else:
+                result[key] = _strip_yaml_quotes(val)
+
+    return result or None
+
+
+def load_workflow_on_complete(
+    knowledge_dir: Path,
+    workflow_id: str = DEFAULT_WORKFLOW_ID,
+) -> dict[str, Any] | None:
+    """Load optional on_complete mapping from a workflow document's frontmatter."""
+    wf_path = knowledge_dir / "workflows" / f"{workflow_id}.md"
+    if not wf_path.exists():
+        return None
+    content = wf_path.read_text(encoding="utf-8")
+    match = re.match(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", content, re.DOTALL)
+    if not match:
+        return None
+    fm_text = match.group(1)
+
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        yaml = None
+
+    if yaml is not None:
+        try:
+            parsed = yaml.safe_load(fm_text)
+            if isinstance(parsed, dict):
+                on_complete = parsed.get("on_complete")
+                if isinstance(on_complete, dict) and on_complete:
+                    return dict(on_complete)
+                return None
+        except Exception:
+            pass
+
+    return _parse_on_complete_fallback(fm_text)
+
+
+def _execute_completion_hook(
+    knowledge_dir: Path,
+    workflow_id: str,
+    *,
+    repo: Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any] | None:
+    on_complete_cfg = load_workflow_on_complete(knowledge_dir, workflow_id)
+    if not on_complete_cfg:
+        return None
+    mode = "dry_run" if dry_run else "auto"
+    try:
+        return run_on_complete(on_complete_cfg, repo=repo, mode=mode)
+    except Exception as exc:  # pragma: no cover - defensive guard
+        return {"status": "error", "reason": str(exc)}
 
 
 def _safe_session_filename(session_id: str) -> str:
@@ -701,6 +809,8 @@ def handoff_session(
     workflow_id: str = DEFAULT_WORKFLOW_ID,
     worktree: Path | None = None,
     experiment_id: str | None = None,
+    dry_run: bool = False,
+    repo: Path | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -742,7 +852,16 @@ def handoff_session(
             }
         )
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
-        return _pack_response(state)
+        resp = _pack_response(state)
+        hook_result = _execute_completion_hook(
+            kdir,
+            wf_id,
+            repo=repo or worktree,
+            dry_run=dry_run,
+        )
+        if hook_result is not None:
+            resp["completion_hook"] = hook_result
+        return resp
 
     next_role = steps[next_step]
     pack = build_pack(kdir, next_role, "", budget_notes=4, handoff=text)
@@ -894,6 +1013,40 @@ def show_session(
     return _pack_response(state)
 
 
+def run_completion_hook_session(
+    session_id: str,
+    *,
+    knowledge_dir: Path | None = None,
+    data_dir: Path | None = None,
+    workflow_id: str = DEFAULT_WORKFLOW_ID,
+    worktree: Path | None = None,
+    repo: Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Run the configured workflow on_complete hook for a session."""
+    core_root = find_core_root()
+    kdir = knowledge_dir or (core_root / "knowledge")
+    ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
+    state = _load_state(ddir, session_id)
+    wf_id = str((state or {}).get("workflow_id") or workflow_id)
+
+    hook_result = _execute_completion_hook(
+        kdir,
+        wf_id,
+        repo=repo or worktree,
+        dry_run=dry_run,
+    )
+    if hook_result is None:
+        hook_result = {"status": "skipped", "reason": "no on_complete hook configured"}
+
+    return {
+        "ok": True,
+        "session_id": session_id,
+        "workflow_id": wf_id,
+        "completion_hook": hook_result,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.session_hook")
     parser.add_argument("--knowledge-dir", type=Path, default=None)
@@ -920,6 +1073,12 @@ def main(argv: list[str] | None = None) -> int:
     p_handoff = sub.add_parser("handoff")
     p_handoff.add_argument("--session", required=True)
     p_handoff.add_argument("--text", required=True)
+    p_handoff.add_argument("--dry-run", action="store_true")
+
+    p_completion = sub.add_parser("completion-hook")
+    p_completion.add_argument("--session", required=True)
+    p_completion.add_argument("--dry-run", action="store_true")
+    p_completion.add_argument("--repo", type=Path, default=None)
 
     p_record = sub.add_parser("record")
     p_record.add_argument("--session", required=True)
@@ -964,6 +1123,16 @@ def main(argv: list[str] | None = None) -> int:
             data_dir=args.data_dir,
             worktree=args.worktree,
             experiment_id=args.experiment_id,
+            dry_run=bool(getattr(args, "dry_run", False)),
+        )
+    elif args.cmd == "completion-hook":
+        out = run_completion_hook_session(
+            args.session,
+            knowledge_dir=args.knowledge_dir,
+            data_dir=args.data_dir,
+            worktree=args.worktree,
+            repo=args.repo,
+            dry_run=bool(getattr(args, "dry_run", False)),
         )
     elif args.cmd == "record":
         try:
