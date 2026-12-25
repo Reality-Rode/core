@@ -366,3 +366,65 @@ def test_suggest_role_paraphrases_and_multi_intent_and_abstention():
 
     abstain = suggest_role("good morning everyone, how is the weather", kdir)
     assert abstain["confidence"] < SUGGESTION_THRESHOLD, abstain
+
+
+def test_suggest_role_keeps_ordinary_topic_repetition():
+    from pipeline.session_hook import _detect_stuffed_tokens, _norm_text, suggest_role
+
+    kdir = _find_knowledge_dir(Path(__file__))
+    cases = {
+        "write tests for the test helper and the test fixtures used by the test suite": ("test", "role-tester"),
+        "review the review comments on the review thread": ("review", "role-reviewer"),
+        "security review: check security headers and security config": ("security", None),
+        "plan the migration plan and the rollout plan": ("plan", "role-planner"),
+    }
+    for task, (keyword, expected) in cases.items():
+        assert keyword not in _detect_stuffed_tokens(_norm_text(task)), task
+        out = suggest_role(task, kdir)
+        if expected is not None:
+            assert out["suggested_role"] == expected, (task, out)
+            assert out["confidence"] >= 0.5, (task, out)
+        else:
+            # "security review" may be review or security, but the repeated topic must still score.
+            assert out["suggested_role"] in {"role-reviewer", "role-security-reviewer"}, (task, out)
+            assert out["confidence"] >= 0.5, (task, out)
+            assert any("security" in sig for c in out["candidates"] for sig in c["matched_signals"]), (task, out)
+
+
+def test_suggest_role_fully_negated_prompt_abstains():
+    from pipeline.session_hook import SUGGESTION_THRESHOLD, suggest_role
+
+    kdir = _find_knowledge_dir(Path(__file__))
+    for task in (
+        "do not implement this feature",
+        "skip testing",
+        "without planning",
+        "avoid reviewing",
+    ):
+        out = suggest_role(task, kdir)
+        assert out["confidence"] < SUGGESTION_THRESHOLD, (task, out)
+        assert out["confidence"] == 0.0, (task, out)
+
+
+def test_suggest_role_exact_ties_stay_below_threshold():
+    from pipeline.session_hook import SUGGESTION_THRESHOLD, suggest_role
+
+    kdir = _find_knowledge_dir(Path(__file__))
+    for task in (
+        "verify the fix",
+        "validate the patch",
+        "make sure the design is sound",
+    ):
+        out = suggest_role(task, kdir)
+        assert out["confidence"] < SUGGESTION_THRESHOLD, (task, out)
+
+
+def test_suggest_role_standalone_prove_is_not_tester():
+    from pipeline.session_hook import SUGGESTION_THRESHOLD, suggest_role
+
+    kdir = _find_knowledge_dir(Path(__file__))
+    out = suggest_role("prove the theorem", kdir)
+    assert not (out["suggested_role"] == "role-tester" and out["confidence"] >= SUGGESTION_THRESHOLD), out
+    kept = suggest_role("prove it works", kdir)
+    assert kept["suggested_role"] == "role-tester", kept
+    assert kept["confidence"] >= SUGGESTION_THRESHOLD, kept

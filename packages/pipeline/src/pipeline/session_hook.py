@@ -263,7 +263,7 @@ INTENT_BOOSTS: dict[str, list[str]] = {
         "still works", "nothing broke", "break anything", "did anything break",
         "run the commands", "run commands", "check output", "check the output",
         "exit status", "all green", "rerun", "re run", "sanity",
-        "expected result", "observed result", "prove", "passes", "stress",
+        "expected result", "observed result", "prove it works", "passes", "stress",
     ],
     "review": [
         "review", "reviews", "reviewing", "pr", "pull request", "diff", "critique",
@@ -337,10 +337,14 @@ def _sanitize_task_for_routing(task: str) -> str:
     cleaned = _BLOCK_COMMENT_RE.sub(" ", cleaned)
     cleaned = _LINE_COMMENT_RE.sub(" ", cleaned)
     cleaned = _QUOTED_SPAN_RE.sub(" ", cleaned)
+    # Quotes, comments, or fences can be the entire prompt; keep the raw text then.
+    if not _TOKEN_RE.search(cleaned):
+        return raw
     cleaned = _NEGATED_CLAUSE_RE.sub(" ", cleaned)
-    if _TOKEN_RE.search(cleaned):
-        return cleaned
-    return raw
+    # If negation removed every remaining token, abstain instead of restoring the negated role.
+    if not _TOKEN_RE.search(cleaned):
+        return ""
+    return cleaned
 
 
 def _norm_text(text: str) -> str:
@@ -382,9 +386,13 @@ def _detect_stuffed_tokens(norm_task: str) -> set[str]:
         else:
             run_tok = st
             run_len = 1
-    threshold = 3 if len(raw_toks) <= 40 else 4
+    # Ordinary topic repetition (3-4 mentions spread through a sentence) is not stuffing.
+    # Flag only adversarial patterns: a consecutive run, a heavy concentration, or 5+ repeats.
+    n_content = len(stemmed)
     for st, cnt in counts.items():
-        if cnt >= threshold:
+        if cnt >= 5:
+            stuffed.add(st)
+        elif cnt >= 4 and n_content and (cnt / n_content) >= 0.60:
             stuffed.add(st)
     return stuffed
 
@@ -592,6 +600,25 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
     top = scored[0]
     second = scored[1]["score"] if len(scored) > 1 else 0.0
 
+    def _intent_cues(signals: list[str]) -> set[str]:
+        cues: set[str] = set()
+        for sig in signals:
+            if sig.startswith("intent:"):
+                cues.add(sig.split(":", 2)[-1])
+        return cues
+
+    top_intents = _intent_cues(top.get("matched_signals") or [])
+    second_intents = _intent_cues(scored[1].get("matched_signals") or []) if len(scored) > 1 else set()
+    coordinated = bool(re.search(r"(?<![a-z0-9])(?:and|or)(?![a-z0-9])", norm_task))
+    distinct_multi_intent = (
+        coordinated
+        and bool(top_intents)
+        and bool(second_intents)
+        and top_intents != second_intents
+    )
+    # Exact ties and near-ties from one ambiguous cue must stay below the suggestion threshold.
+    allow_multi_floor = (top["score"] - second >= 0.5) or distinct_multi_intent
+
     def conf_for(score: float, runner_up: float) -> float:
         if score <= 0:
             return 0.0
@@ -600,7 +627,7 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
         c = margin * min(1.0, score / 2.5) * (0.5 + 0.5 * strength)
         if score - runner_up >= 1.5:
             c = max(c, 0.6 + 0.3 * strength)
-        if score >= 2.8:
+        if score >= 2.8 and allow_multi_floor:
             multi_floor = 0.55 + 0.15 * min(1.0, (score - 2.8) / 3.0)
             c = max(c, multi_floor)
         return round(max(0.0, min(1.0, c)), 3)
