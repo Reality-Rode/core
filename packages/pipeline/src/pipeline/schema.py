@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict
 
@@ -66,3 +66,4 @@ class EvalRow(BaseModel):
     score: float
     faults: list
     timestamp: Optional[str] = None
+

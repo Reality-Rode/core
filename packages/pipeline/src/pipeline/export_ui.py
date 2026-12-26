@@ -14,16 +14,20 @@ from metrics.metrics import append_history
 
 from .alignment import score_alignment
 from .dashboard_export import (
+    DEMO_SPAN_NAMES,
     build_agents,
     compute_consult_counts,
     compute_dashboard_metrics,
     discover_data_dirs,
+    epoch_to_iso,
     is_demo_trace,
     load_experiments_payload,
     load_live_runs,
     load_sessions,
     load_workflow_steps,
+    pattern_key,
     sanitize_span,
+    split_run_id,
 )
 from .injection_benchmark import (
     run_benchmark as run_injection_benchmark,
@@ -44,6 +48,22 @@ def _find_core_root() -> Path | None:
 
 def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def _dedupe_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate spans per trace by (span_id, event) preserving first-seen order; keep empty span_id."""
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for sp in spans:
+        sid = str(sp.get("span_id") or "").strip()
+        ev = str(sp.get("event") or "")
+        if sid:
+            key = (sid, ev)
+            if key in seen:
+                continue
+            seen.add(key)
+        out.append(sp)
+    return out
 
 
 def export_ui(
@@ -169,7 +189,7 @@ def export_ui(
                 traces_path = cand
                 break
     if traces_path:
-        by_trace: dict[str, dict[str, Any]] = defaultdict(lambda: {"id": "", "name": "", "spans": []})
+        raw_records: list[dict[str, Any]] = []
         for line in traces_path.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
@@ -177,48 +197,167 @@ def export_ui(
                 rec = json.loads(line)
             except Exception:
                 continue
+            if isinstance(rec, dict):
+                raw_records.append(rec)
+
+        # Pass 1: collect demo trace_ids from trace_start/trace_end or DEMO_SPAN_NAMES
+        demo_trace_ids: set[str] = set()
+        for rec in raw_records:
             tid = str(rec.get("trace_id") or "")
             tname = str(rec.get("name") or "")
-            if not tid or is_demo_trace(tid, tname):
+            ev = str(rec.get("event") or "")
+            if not tid:
+                continue
+            if ev in ("trace_start", "trace_end") and is_demo_trace(tid, tname):
+                demo_trace_ids.add(tid)
+            elif tid in DEMO_SPAN_NAMES or tname in DEMO_SPAN_NAMES:
+                demo_trace_ids.add(tid)
+
+        # Pass 2: group non-demo runtime traces, prefer trace_start/trace_end name, dedupe spans
+        by_trace: dict[str, dict[str, Any]] = {}
+        trace_order: list[str] = []
+        for rec in raw_records:
+            tid = str(rec.get("trace_id") or "")
+            tname = str(rec.get("name") or "")
+            ev = str(rec.get("event") or "")
+            if not tid or tid in demo_trace_ids or is_demo_trace(tid, tname):
                 continue
             if tid not in by_trace:
-                by_trace[tid]["id"] = tid
-                by_trace[tid]["name"] = tname
-            if rec.get("event") in ("span_start", "span_end"):
-                by_trace[tid]["spans"].append(sanitize_span(rec))
-        traces_out.extend(by_trace.values())
+                by_trace[tid] = {
+                    "id": tid,
+                    "name": "",
+                    "has_trace_name": False,
+                    "trace_start_time": None,
+                    "min_span_start": None,
+                    "spans": [],
+                }
+                trace_order.append(tid)
+            entry = by_trace[tid]
+            if ev in ("trace_start", "trace_end") and tname:
+                if not entry["has_trace_name"]:
+                    entry["name"] = tname
+                    entry["has_trace_name"] = True
+            elif tname and not entry["name"]:
+                entry["name"] = tname
+            if ev == "trace_start":
+                st = rec.get("start_time")
+                if isinstance(st, (int, float)) and not isinstance(st, bool) and entry["trace_start_time"] is None:
+                    entry["trace_start_time"] = float(st)
+            if ev in ("span_start", "span_end"):
+                sp = sanitize_span(rec)
+                entry["spans"].append(sp)
+                st = sp.get("start_time")
+                if isinstance(st, (int, float)) and not isinstance(st, bool):
+                    if entry["min_span_start"] is None or float(st) < entry["min_span_start"]:
+                        entry["min_span_start"] = float(st)
+
+        for tid in trace_order:
+            entry = by_trace[tid]
+            deduped = _dedupe_spans(entry["spans"])
+            ts_val = entry["trace_start_time"] if entry["trace_start_time"] is not None else entry["min_span_start"]
+            row: dict[str, Any] = {
+                "id": tid,
+                "name": entry["name"],
+                "agent_id": None,
+                "task_id": None,
+                "passed": None,
+                "reason": None,
+                "spans": deduped,
+                "source": "runtime_span",
+                "session_id": None,
+                "turn": None,
+                "timestamp": epoch_to_iso(ts_val),
+                "score": None,
+            }
+            row["pattern_key"] = pattern_key(
+                row["source"], row["agent_id"], row["name"], row["spans"], row["passed"]
+            )
+            traces_out.append(row)
+
+    eval_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for ev_rec in role_evals:
+        key = (str(ev_rec.get("agent_id") or ""), str(ev_rec.get("task_id") or ""))
+        if key not in eval_by_key:
+            eval_by_key[key] = ev_rec
 
     for tr in role_traces:
         if is_demo_trace(str(tr.get("id") or ""), str(tr.get("name") or "")):
             continue
-        traces_out.append(
-            {
-                "id": str(tr.get("id") or ""),
-                "name": str(tr.get("name") or ""),
-                "agent_id": tr.get("agent_id"),
-                "task_id": tr.get("task_id"),
-                "passed": tr.get("passed"),
-                "reason": tr.get("reason"),
-                "spans": [sanitize_span(s) for s in (tr.get("spans") or []) if not is_demo_trace("", str(s.get("name") or ""))],
-            }
+        agent_id = tr.get("agent_id")
+        task_id = tr.get("task_id")
+        passed = tr.get("passed")
+        ev_rec = eval_by_key.get((str(agent_id or ""), str(task_id or "")))
+        raw_score = ev_rec.get("score") if ev_rec else None
+        if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+            score = float(raw_score)
+        else:
+            score = 1.0 if passed else 0.0
+        ts = str(ev_rec.get("timestamp")) if (ev_rec and ev_rec.get("timestamp")) else None
+        spans = _dedupe_spans(
+            [sanitize_span(s) for s in (tr.get("spans") or []) if not is_demo_trace("", str(s.get("name") or ""))]
         )
+        row = {
+            "id": str(tr.get("id") or ""),
+            "name": str(tr.get("name") or ""),
+            "agent_id": agent_id,
+            "task_id": task_id,
+            "passed": passed,
+            "reason": tr.get("reason"),
+            "spans": spans,
+            "source": "injector_eval",
+            "session_id": None,
+            "turn": None,
+            "timestamp": ts,
+            "score": score,
+        }
+        row["pattern_key"] = pattern_key(
+            row["source"], agent_id, task_id or row["name"], spans, passed
+        )
+        traces_out.append(row)
 
     for r in live_runs:
         rid = str(r.get("id") or "")
         rname = str(r.get("name") or r.get("task_id") or "")
         if is_demo_trace(rid, rname):
             continue
-        traces_out.append(
-            {
-                "id": rid,
-                "name": rname,
-                "agent_id": str(r.get("agent_id") or "unknown-role"),
-                "task_id": str(r.get("task_id") or ""),
-                "passed": bool(r.get("passed", False)),
-                "reason": r.get("reason"),
-                "spans": [sanitize_span(s) for s in (r.get("spans") or []) if not is_demo_trace("", str(s.get("name") or ""))],
-            }
+        agent_id = str(r.get("agent_id") or "unknown-role")
+        task_id = str(r.get("task_id") or "")
+        passed = bool(r.get("passed", False))
+        parsed_sid, parsed_turn = split_run_id(rid)
+        raw_sid = r.get("session_id")
+        session_id = str(raw_sid).strip() if raw_sid is not None and str(raw_sid).strip() else parsed_sid
+        raw_turn = r.get("turn")
+        if isinstance(raw_turn, int) and not isinstance(raw_turn, bool):
+            turn = raw_turn
+        else:
+            turn = parsed_turn
+        raw_score = r.get("score")
+        if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
+            score = float(raw_score)
+        else:
+            score = 1.0 if passed else 0.0
+        ts = str(r.get("timestamp")) if r.get("timestamp") else None
+        spans = _dedupe_spans(
+            [sanitize_span(s) for s in (r.get("spans") or []) if not is_demo_trace("", str(s.get("name") or ""))]
         )
+        row = {
+            "id": rid,
+            "name": rname,
+            "agent_id": agent_id,
+            "task_id": task_id,
+            "passed": passed,
+            "reason": r.get("reason"),
+            "spans": spans,
+            "source": "live_session",
+            "session_id": session_id,
+            "turn": turn,
+            "timestamp": ts,
+            "score": score,
+        }
+        row["pattern_key"] = pattern_key(
+            row["source"], agent_id, task_id or rname, spans, passed
+        )
+        traces_out.append(row)
 
     proposals: list[dict[str, Any]] = []
     try:
@@ -317,3 +456,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

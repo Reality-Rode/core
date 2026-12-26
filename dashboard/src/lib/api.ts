@@ -45,12 +45,16 @@ export type AgentRow = {
   last_run_at?: string | null;
 };
 
+export type TraceSource = "live_session" | "injector_eval" | "runtime_span";
+
 export type TraceSpan = {
   event?: string;
   name?: string;
   span_id?: string;
   kind?: string;
   injected_ids?: string[];
+  start_time?: number;
+  end_time?: number;
 };
 
 export type TraceRow = {
@@ -61,6 +65,12 @@ export type TraceRow = {
   passed?: boolean;
   reason?: string;
   spans?: TraceSpan[];
+  source?: TraceSource;
+  session_id?: string | null;
+  turn?: number | null;
+  timestamp?: string | null;
+  score?: number | null;
+  pattern_key?: string | null;
 };
 
 export type KnowledgeRow = {
@@ -384,3 +394,4 @@ export const loadInjectionBenchmarkResult = () =>
 
 export const loadInjectionBenchmark = async () =>
   (await loadInjectionBenchmarkResult()).data;
+
