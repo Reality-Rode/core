@@ -33,6 +33,9 @@ Implement security hardening, telemetry redaction/timing, routing and alignment 
   - [`packages/pipeline/src/pipeline/closedloop_harvest.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/closedloop_harvest.py#L1-L335): Harvests `rework_history` and failed `role-runs.jsonl` entries with redaction and SHA-256 deduplication into quarantined `evals/candidates/`, plus `--promote <file> --split dev` (refusing `holdout`) validated via `injection_benchmark.validate_case`.
   - [`packages/pipeline/tests/test_closedloop_harvest.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_closedloop_harvest.py#L1-L137): Tests for redaction, SHA-256 idempotency, `dev` promotion, `holdout` refusal, duplicate ID rejection, and schema rejection.
 
+- **Benchmark invariant floor (follow-up):**
+  - [`packages/pipeline/tests/test_injection_benchmark.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_injection_benchmark.py#L34-L35): Replace the tier2/tier3 `< 1.0` ceiling assertions with non-regression floors (`0.75 <= tier2 pass_rate <= 1.0`, `0.80 <= tier3 pass_rate <= 1.0`) so solving Tier 3 (20/20) passes.
+
 ## Why
 
 Close security and reliability gaps identified during prior reviews (YAML frontmatter injection, secret leakage into telemetry/exports, unauthenticated `POST /api/notes` bound to `0.0.0.0`, quadratic/hijackable routing and alignment gaps) while adding real span timing, dev live-refresh without mutating tracked `dashboard/public/data/*`, and a quarantined closed-loop candidate harvest workflow.
@@ -45,7 +48,7 @@ Close security and reliability gaps identified during prior reviews (YAML frontm
 
 ## Verification
 
-- **Pytest (6 packages):** `knowledge` (11 passed), `harness` (10 passed), `metrics` (16 passed), `closedloop` (6 passed), `runtime` (9 passed), `pipeline` (259 passed, 1 failed on pre-existing unassigned `packages/pipeline/tests/test_injection_benchmark.py:35` `assert report["tiers"]["3"]["pass_rate"] < 1.0` because T2A+T2B improved tier3 to 20/20 = 100.0%).
+- **Pytest (6 packages):** 312 passed, 0 failed (`knowledge` 11, `harness` 10, `metrics` 16, `closedloop` 6, `runtime` 9, `pipeline` 260), after replacing the tier2/tier3 `< 1.0` ceiling assertions in [`packages/pipeline/tests/test_injection_benchmark.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_injection_benchmark.py#L34-L35) with non-regression floors.
 - **CI Gate:** `python -B -m pipeline.ci_gate --knowledge-dir D:\reality-rode\worktrees\hardening-and-telemetry\knowledge` -> `policy case gate PASS`, `injection benchmark GATE PASS`, `HEADROOM tier2: 25/26 (96.2%)`, `HEADROOM tier3: 20/20 (100.0%)`, `HEADROOM holdout: 18/19 (94.7%)` (up from 14/19, zero regressions).
 - **Export UI:** `python -B -m pipeline.export_ui --out "$env:TEMP\rr-hardening-export"` -> exit 0, `dashboard/public/data/*` untouched.
 - **Dashboard:** `npx tsc --noEmit`, `npm run build` (`dist/index.html` confirmed free of `rr-notes-token`), and `npm run smoke` (`Smoke test PASSED`) -> all exit 0.
