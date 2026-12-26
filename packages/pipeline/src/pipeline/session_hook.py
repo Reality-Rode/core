@@ -935,7 +935,10 @@ def admit_session(
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
     repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
-    state["git_baseline"] = git_enforcement.snapshot(repo_root)
+    # Preserve an existing baseline so re-admit cannot launder edits made during this step.
+    # Reset happens only on step transitions (handoff and rework).
+    if state.get("git_baseline") is None:
+        state["git_baseline"] = git_enforcement.snapshot(repo_root)
     _remember_suggestion(state, suggestion)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _attach_suggestion(_pack_response(state), suggestion, role_id)
@@ -1037,7 +1040,10 @@ def switch_session(
         }
     )
     repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir or sessions_dir)
-    state["git_baseline"] = git_enforcement.snapshot(repo_root)
+    # Preserve an existing baseline so re-switch cannot launder edits made during this step.
+    # Reset happens only on step transitions (handoff and rework).
+    if state.get("git_baseline") is None:
+        state["git_baseline"] = git_enforcement.snapshot(repo_root)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     resp = _pack_response(state)
     resp["switched_to"] = target

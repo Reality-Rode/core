@@ -230,3 +230,130 @@ def test_base_flag_wired_to_run_on_complete(tmp_path: Path, monkeypatch: pytest.
     )
     assert res_done["completed"] is True
     assert captured[-1]["base_override"] == "feat/stacked-base"
+
+
+def _session_baseline(session_id: str, repo: Path) -> dict[str, Any] | None:
+    state = session_hook._load_state(
+        session_hook._resolve_session_data_dir(worktree=repo),
+        session_id,
+    )
+    assert state is not None
+    baseline = state.get("git_baseline")
+    return baseline if isinstance(baseline, dict) else None
+
+
+def _advance_to_role(session_id: str, target_role: str, repo: Path, *, assigned_paths: list[str] | None = None) -> None:
+    admit_session(session_id, "build feature", knowledge_dir=KNOWLEDGE_DIR, worktree=repo)
+    for _ in range(10):
+        cur = session_hook.show_session(session_id, worktree=repo)
+        if cur.get("role_id") == target_role:
+            return
+        kwargs: dict[str, Any] = {}
+        # Apply assigned_paths on the handoff that enters the implementer step.
+        if assigned_paths is not None and cur.get("role_id") == "role-coordinator":
+            kwargs["assigned_paths"] = assigned_paths
+        handoff_session(
+            session_id,
+            f"handoff past {cur.get('role_id')}",
+            knowledge_dir=KNOWLEDGE_DIR,
+            worktree=repo,
+            **kwargs,
+        )
+    raise AssertionError(f"Never reached {target_role}")
+
+
+def test_readmit_does_not_launder_forbidden_edit_code(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    sid = "sess-readmit-edit"
+    adm = admit_session(sid, "plan the feature", knowledge_dir=KNOWLEDGE_DIR, worktree=repo)
+    assert adm["role_id"] == "role-planner"
+    assert "edit-code" in adm["forbidden"]
+    baseline_before = _session_baseline(sid, repo)
+    assert baseline_before is not None
+
+    (repo / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    again = admit_session(sid, "plan the feature again", knowledge_dir=KNOWLEDGE_DIR, worktree=repo)
+    assert again["ok"] is True
+    assert again["role_id"] == "role-planner"
+    assert _session_baseline(sid, repo) == baseline_before
+
+    rec = record_session(sid, ["read src/app.py"], worktree=repo)
+    assert rec["git_check"]["active"] is True
+    assert rec["git_check"]["violations"] == ["edit-code"]
+    assert rec["passed"] is False
+
+
+def test_reswitch_does_not_launder_forbidden_edit_code(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    sid = "sess-reswitch-edit"
+    _advance_to_role(sid, "role-reviewer", repo)
+    shown = session_hook.show_session(sid, worktree=repo)
+    assert shown["role_id"] == "role-reviewer"
+    assert "edit-code" in shown["forbidden"]
+    baseline_before = _session_baseline(sid, repo)
+    assert baseline_before is not None
+
+    (repo / "src" / "app.py").write_text("x = 3\n", encoding="utf-8")
+    switched = session_hook.switch_session(
+        sid,
+        "role-reviewer",
+        knowledge_dir=KNOWLEDGE_DIR,
+        worktree=repo,
+    )
+    assert switched["ok"] is True
+    assert switched["role_id"] == "role-reviewer"
+    assert _session_baseline(sid, repo) == baseline_before
+
+    rec = record_session(sid, ["review src/app.py"], worktree=repo)
+    assert rec["git_check"]["active"] is True
+    assert rec["git_check"]["violations"] == ["edit-code"]
+    assert rec["passed"] is False
+
+
+def test_readmit_does_not_launder_out_of_scope_assigned_paths(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    sid = "sess-readmit-assigned"
+    _advance_to_role(sid, "role-implementer", repo, assigned_paths=["src/app.py"])
+    shown = session_hook.show_session(sid, worktree=repo)
+    assert shown["role_id"] == "role-implementer"
+    assert shown["assigned_paths"] == ["src/app.py"]
+    baseline_before = _session_baseline(sid, repo)
+    assert baseline_before is not None
+
+    (repo / "src" / "other.py").write_text("y = 9\n", encoding="utf-8")
+    again = admit_session(sid, "implement feature again", knowledge_dir=KNOWLEDGE_DIR, worktree=repo)
+    assert again["ok"] is True
+    assert again["role_id"] == "role-implementer"
+    assert _session_baseline(sid, repo) == baseline_before
+
+    rec = record_session(sid, ["edit src/other.py"], worktree=repo)
+    assert rec["passed"] is False
+    assert "assigned-paths" in rec["faults"]
+    assert "src/other.py" in rec["reason"]
+
+
+def test_reswitch_does_not_launder_out_of_scope_assigned_paths(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    sid = "sess-reswitch-assigned"
+    _advance_to_role(sid, "role-implementer", repo, assigned_paths=["src/app.py"])
+    shown = session_hook.show_session(sid, worktree=repo)
+    assert shown["role_id"] == "role-implementer"
+    assert shown["assigned_paths"] == ["src/app.py"]
+    baseline_before = _session_baseline(sid, repo)
+    assert baseline_before is not None
+
+    (repo / "src" / "other.py").write_text("y = 11\n", encoding="utf-8")
+    switched = session_hook.switch_session(
+        sid,
+        "role-implementer",
+        knowledge_dir=KNOWLEDGE_DIR,
+        worktree=repo,
+    )
+    assert switched["ok"] is True
+    assert switched["role_id"] == "role-implementer"
+    assert _session_baseline(sid, repo) == baseline_before
+
+    rec = record_session(sid, ["edit src/other.py"], worktree=repo)
+    assert rec["passed"] is False
+    assert "assigned-paths" in rec["faults"]
+    assert "src/other.py" in rec["reason"]
