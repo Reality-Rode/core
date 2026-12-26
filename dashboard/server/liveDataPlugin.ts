@@ -47,6 +47,28 @@ function resolvePythonExe(repoRoot: string): string {
   return "python";
 }
 
+function extractHostname(hostHeader: string): string {
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (trimmed.startsWith("[")) {
+    const close = trimmed.indexOf("]");
+    return close > 0 ? trimmed.slice(1, close) : trimmed;
+  }
+  const colon = trimmed.indexOf(":");
+  return colon > 0 ? trimmed.slice(0, colon) : trimmed;
+}
+
+function isAllowedHost(hostname: string): boolean {
+  const norm = hostname.trim().toLowerCase();
+  if (norm === "127.0.0.1" || norm === "localhost" || norm === "::1") {
+    return true;
+  }
+  const configured = process.env.RR_DASHBOARD_HOST?.trim().toLowerCase();
+  if (configured && norm === configured) {
+    return true;
+  }
+  return false;
+}
+
 function buildPythonPath(repoRoot: string): string {
   const srcDirs = [
     path.join("packages", "pipeline", "src"),
@@ -161,6 +183,31 @@ export default function liveDataPlugin(): Plugin {
         if (!pathname.startsWith("/data/")) {
           return next();
         }
+
+        const hostHeader = typeof req.headers.host === "string" ? req.headers.host : "";
+        if (!hostHeader || !isAllowedHost(extractHostname(hostHeader))) {
+          res.statusCode = 403;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ error: "Forbidden host" }));
+          return;
+        }
+
+        const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
+        if (originHeader) {
+          let originHost = "";
+          try {
+            originHost = new URL(originHeader).hostname;
+          } catch {
+            originHost = "";
+          }
+          if (!originHost || !isAllowedHost(originHost)) {
+            res.statusCode = 403;
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ error: "Forbidden origin" }));
+            return;
+          }
+        }
+
         const rel = pathname.slice("/data/".length);
         if (!SAFE_JSON_NAME.test(rel)) {
           return next();

@@ -23,7 +23,7 @@ _PROVIDER_KEY_RE = re.compile(
 )
 
 _ENV_ASSIGN_RE = re.compile(
-    r"(?i)(?<![A-Za-z0-9_])"
+    r"(?i)(?<![A-Za-z0-9_-])"
     r"([A-Za-z0-9_.-]{0,64}(?:SECRET|TOKEN|API_KEY|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY|CLIENT_SECRET)[A-Za-z0-9_.-]{0,32})"
     r"([ \t]*[:=][ \t]*)"
     r"([\x22']?)"
@@ -72,6 +72,9 @@ def _env_repl(match: re.Match[str]) -> str:
     key, sep, quote, val, end_quote = match.groups()
     low = val.strip().lower()
     if low in _PLACEHOLDER_VALUES or set(val) <= {"*", ".", "x", "X"}:
+        return match.group(0)
+    # Hyphenated prose labels such as policy-secrets: active ... are not env assignments.
+    if "-" in key and ":" in sep and not quote:
         return match.group(0)
     return f"{key}{sep}{quote}[REDACTED]{end_quote}"
 

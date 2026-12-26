@@ -86,3 +86,26 @@ def test_redact_text_linear_time_adversarial() -> None:
     elapsed = time.perf_counter() - t0
     assert elapsed < 0.5
     assert "[REDACTED_PEM_KEY]" in out
+
+
+def test_policy_secrets_prose_is_not_redacted() -> None:
+    prose = "policy-secrets: active role injection"
+    assert redact_text(prose) == prose
+    nl = chr(10)
+    sample = nl.join([
+        "API_KEY=supersecretvalue123",
+        "DB_PASSWORD=p4ssw0rd!99",
+        "SECRET_KEY=anothersecret99",
+        'token: "ghp_1234567890abcdefghij123456"',
+        "api_key: live-secret-value-42",
+    ])
+    out = redact_text(sample)
+    assert "API_KEY=[REDACTED]" in out
+    assert "DB_PASSWORD=[REDACTED]" in out
+    assert "SECRET_KEY=[REDACTED]" in out
+    assert 'token: "[REDACTED]"' in out
+    assert "api_key: [REDACTED]" in out
+    assert "supersecretvalue123" not in out
+    assert "p4ssw0rd!99" not in out
+    assert "anothersecret99" not in out
+    assert "live-secret-value-42" not in out

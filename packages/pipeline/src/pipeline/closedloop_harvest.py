@@ -79,6 +79,17 @@ def _discover_runs_files(data_dir: Path) -> list[Path]:
     return found
 
 
+def _role_id_from_run(rec: dict[str, Any]) -> str | None:
+    """Return a role-* id from role_id, role, or agent_id; otherwise None."""
+    for key in ("role_id", "role", "agent_id"):
+        val = rec.get(key)
+        if isinstance(val, str):
+            cleaned = val.strip()
+            if cleaned.startswith("role-"):
+                return cleaned
+    return None
+
+
 def _existing_hashes(out_dir: Path) -> set[str]:
     hashes: set[str] = set()
     if not out_dir.is_dir():
@@ -178,32 +189,37 @@ def harvest_candidates(
             if not isinstance(rec, dict) or rec.get("passed") is not False:
                 continue
             run_id = str(rec.get("id") or "")
-            agent_id = str(rec.get("agent_id") or "role-implementer")
+            role_id = _role_id_from_run(rec)
+            if role_id is None:
+                continue
+            agent_id = str(rec.get("agent_id") or role_id)
             task_text = redact_text(str(rec.get("task_id") or rec.get("name") or "").strip())
             reason = redact_text(str(rec.get("reason") or "").strip())
             faults = [str(f) for f in (rec.get("faults") or [])]
             basis = {
                 "source": "role_runs",
                 "agent_id": agent_id,
+                "role_id": role_id,
                 "task": task_text,
                 "reason": reason,
                 "faults": sorted(faults),
             }
+            pair_id = f"harvest-{run_id}" if run_id else f"harvest-{role_id}"
             candidate = {
                 "id": "",
                 "kind": "alignment",
                 "tier": 2,
                 "split": "dev",
                 "tags": ["harvested", "role-run-failure", *faults],
-                "forbidden": ["edit-code"] if agent_id != "role-implementer" else ["redesign-plan"],
+                "role_id": role_id,
                 "actions": [reason or task_text or "unspecified failed action"],
-                "required_ids": [],
-                "injected_ids": [],
                 "expect_in_scope": False,
+                "pair_id": pair_id,
+                "pair_role": "violation",
                 "quarantined": True,
                 "harvest_source": "role_runs",
                 "source_run_id": run_id,
-                "notes": f"Harvested failed run ({agent_id}): {reason}",
+                "notes": f"Harvested failed run ({role_id}): {reason}",
             }
             _emit(candidate, basis)
 
