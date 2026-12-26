@@ -17,7 +17,12 @@ from typing import Any
 
 from .alignment import score_alignment
 from .injector import _parse_frontmatter, build_pack, sanitize_handoff
+from . import git_enforcement
 from .pr_changelist_hook import run_on_complete
+
+REWORK_ALLOWED_ROLES: frozenset[str] = frozenset(
+    {"role-tester", "role-reviewer", "role-security-reviewer"}
+)
 
 DEFAULT_WORKFLOW_ID = "feature-delivery"
 DEFAULT_STEPS = [
@@ -150,13 +155,19 @@ def _execute_completion_hook(
     *,
     repo: Path | None = None,
     dry_run: bool = False,
+    base_override: str | None = None,
 ) -> dict[str, Any] | None:
     on_complete_cfg = load_workflow_on_complete(knowledge_dir, workflow_id)
     if not on_complete_cfg:
         return None
     mode = "dry_run" if dry_run else "auto"
     try:
-        return run_on_complete(on_complete_cfg, repo=repo, mode=mode)
+        return run_on_complete(
+            on_complete_cfg,
+            repo=repo,
+            mode=mode,
+            base_override=base_override,
+        )
     except Exception as exc:  # pragma: no cover - defensive guard
         return {"status": "error", "reason": str(exc)}
 
@@ -258,6 +269,31 @@ def _resolve_session_data_dir(
     return data_dir or (find_core_root() / "data")
 
 
+def _parse_assigned_paths(
+    raw: str | list[str] | tuple[str, ...] | None,
+) -> list[str] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return [part.strip() for part in raw.split(",") if part.strip()]
+    return [str(part).strip() for part in raw if str(part).strip()]
+
+
+def _resolve_repo_for_session(
+    *,
+    repo: Path | None = None,
+    worktree: Path | None = None,
+    data_dir: Path | None = None,
+) -> Path:
+    if repo is not None:
+        return Path(repo)
+    if worktree is not None:
+        return Path(worktree)
+    if data_dir is not None:
+        return Path(data_dir)
+    return find_core_root()
+
+
 def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
     resp = {
         "ok": True,
@@ -278,6 +314,14 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
     }
     if state.get("experiment_id"):
         resp["experiment_id"] = state["experiment_id"]
+    if state.get("assigned_paths"):
+        resp["assigned_paths"] = list(state["assigned_paths"])
+    if state.get("rework_count"):
+        resp["rework_count"] = int(state["rework_count"])
+    if state.get("rework_history"):
+        resp["rework_history"] = list(state["rework_history"])
+    if state.get("last_git_check") is not None:
+        resp["last_git_check"] = state["last_git_check"]
     return resp
 
 
@@ -806,6 +850,8 @@ def admit_session(
     workflow_id: str = DEFAULT_WORKFLOW_ID,
     auto_role: bool = False,
     worktree: Path | None = None,
+    repo: Path | None = None,
+    assigned_paths: str | list[str] | tuple[str, ...] | None = None,
     experiment_id: str | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
@@ -885,6 +931,14 @@ def admit_session(
             "updated_at": _utc_now(),
         }
     )
+    parsed_assigned = _parse_assigned_paths(assigned_paths)
+    if parsed_assigned is not None:
+        state["assigned_paths"] = parsed_assigned
+    repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+    # Preserve an existing baseline so re-admit cannot launder edits made during this step.
+    # Reset happens only on step transitions (handoff and rework).
+    if state.get("git_baseline") is None:
+        state["git_baseline"] = git_enforcement.snapshot(repo_root)
     _remember_suggestion(state, suggestion)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _attach_suggestion(_pack_response(state), suggestion, role_id)
@@ -905,6 +959,7 @@ def switch_session(
     sessions_dir: Path | None = None,
     workflow_id: str = DEFAULT_WORKFLOW_ID,
     worktree: Path | None = None,
+    repo: Path | None = None,
     experiment_id: str | None = None,
 ) -> dict[str, Any]:
     """Switch a session to an active role without advancing the workflow via /handoff."""
@@ -984,6 +1039,11 @@ def switch_session(
             "updated_at": _utc_now(),
         }
     )
+    repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir or sessions_dir)
+    # Preserve an existing baseline so re-switch cannot launder edits made during this step.
+    # Reset happens only on step transitions (handoff and rework).
+    if state.get("git_baseline") is None:
+        state["git_baseline"] = git_enforcement.snapshot(repo_root)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     resp = _pack_response(state)
     resp["switched_to"] = target
@@ -1001,6 +1061,9 @@ def handoff_session(
     experiment_id: str | None = None,
     dry_run: bool = False,
     repo: Path | None = None,
+    check_git: bool = False,
+    assigned_paths: str | list[str] | tuple[str, ...] | None = None,
+    base_override: str | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -1019,6 +1082,21 @@ def handoff_session(
             "turn": 0,
             "completed": False,
         }
+
+    repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+    if check_git:
+        git_check = git_enforcement.check_turn(
+            repo_root,
+            state.get("git_baseline"),
+            forbidden=list(state.get("forbidden") or []),
+            assigned_paths=state.get("assigned_paths"),
+        )
+        if git_check.get("violations"):
+            return {
+                "ok": False,
+                "error": "; ".join(git_check.get("reasons") or ["git enforcement violation"]),
+                "git_check": git_check,
+            }
 
     wf_id = state.get("workflow_id", workflow_id)
     next_step = int(state.get("step", 0)) + 1
@@ -1048,6 +1126,7 @@ def handoff_session(
             wf_id,
             repo=repo or worktree,
             dry_run=dry_run,
+            base_override=base_override,
         )
         if hook_result is not None:
             resp["completion_hook"] = hook_result
@@ -1084,9 +1163,118 @@ def handoff_session(
             "handoff": sanitized_handoff,
             "pack_text": pack_text,
             "completed": False,
+            "assigned_paths": _parse_assigned_paths(assigned_paths) or [],
+            "git_baseline": git_enforcement.snapshot(repo_root),
             "updated_at": _utc_now(),
         }
     )
+    _save_state(ddir, session_id, state, experiment_id=experiment_id)
+    return _pack_response(state)
+
+
+def rework_session(
+    session_id: str,
+    reason: str,
+    *,
+    target_role: str = "role-implementer",
+    assigned_paths: str | list[str] | tuple[str, ...] | None = None,
+    knowledge_dir: Path | None = None,
+    data_dir: Path | None = None,
+    workflow_id: str = DEFAULT_WORKFLOW_ID,
+    worktree: Path | None = None,
+    repo: Path | None = None,
+    experiment_id: str | None = None,
+) -> dict[str, Any]:
+    """Send a session back from tester/reviewer/security-reviewer to target_role for rework."""
+    core_root = find_core_root()
+    kdir = knowledge_dir or (core_root / "knowledge")
+    ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
+
+    state = _load_state(ddir, session_id)
+    if state is None:
+        return {"ok": False, "error": "missing session"}
+
+    from_role = str(state.get("role_id") or "")
+    if from_role not in REWORK_ALLOWED_ROLES:
+        allowed_str = ", ".join(sorted(REWORK_ALLOWED_ROLES))
+        return {
+            "ok": False,
+            "error": f"rework is only allowed from {allowed_str}; current role is {from_role or 'none'}",
+            "role_id": from_role or None,
+        }
+
+    wf_id = str(state.get("workflow_id") or workflow_id)
+    steps = load_workflow_steps(kdir, wf_id)
+    target = (target_role or "role-implementer").strip()
+    if target not in steps:
+        return {
+            "ok": False,
+            "error": f"target role {target!r} is not in workflow {wf_id}",
+            "role_id": from_role,
+        }
+
+    from_step = int(state.get("step", 0))
+    to_step = steps.index(target)
+    rework_count = int(state.get("rework_count", 0)) + 1
+    ts = _utc_now()
+    handoff_text = f"Rework #{rework_count} from {from_role} (step {from_step}): {reason}"
+
+    task = str(state.get("task") or "")
+    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff_text)
+    if not pack.get("ok"):
+        return {"ok": False, "error": pack.get("error", "pack failed")}
+
+    sanitized_handoff = pack.get("handoff")
+    pack_text = build_pack_text(
+        workflow_id=wf_id,
+        step=to_step,
+        role_id=target,
+        forbidden=pack.get("forbidden", []),
+        output_contract=pack.get("output_contract"),
+        injected=pack.get("injected", []),
+        omitted_ids=pack.get("omitted_ids", []),
+        handoff=sanitized_handoff,
+    )
+
+    history = list(state.get("rework_history") or [])
+    history.append(
+        {
+            "from_step": from_step,
+            "from_role": from_role,
+            "to_step": to_step,
+            "to_role": target,
+            "reason": reason,
+            "turn": int(state.get("turn", 0)),
+            "ts": ts,
+        }
+    )
+
+    repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+    parsed_assigned = _parse_assigned_paths(assigned_paths)
+
+    state.update(
+        {
+            "workflow_id": wf_id,
+            "step": to_step,
+            "role_id": target,
+            "model_hint": pack.get("model_hint"),
+            "output_contract": pack.get("output_contract"),
+            "injected_ids": pack.get("injected_ids", []),
+            "omitted_ids": pack.get("omitted_ids", []),
+            "forbidden": pack.get("forbidden", []),
+            "required_ids": pack.get("required_ids", []),
+            "handoff": sanitized_handoff,
+            "pack_text": pack_text,
+            "completed": False,
+            "rework_count": rework_count,
+            "rework_history": history,
+            "git_baseline": git_enforcement.snapshot(repo_root),
+            "updated_at": ts,
+        }
+    )
+    if parsed_assigned is not None:
+        state["assigned_paths"] = parsed_assigned
+
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _pack_response(state)
 
@@ -1099,6 +1287,9 @@ def record_session(
     pack_unavailable: bool = False,
     data_dir: Path | None = None,
     worktree: Path | None = None,
+    repo: Path | None = None,
+    assigned_paths: str | list[str] | tuple[str, ...] | None = None,
+    no_git_check: bool = False,
     experiment_id: str | None = None,
 ) -> dict[str, Any]:
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
@@ -1127,6 +1318,28 @@ def record_session(
     required_ids = list(state.get("required_ids") or [])
     injected_ids = list(state.get("injected_ids") or [])
 
+    parsed_assigned = _parse_assigned_paths(assigned_paths)
+    if parsed_assigned is not None:
+        state["assigned_paths"] = parsed_assigned
+    effective_assigned = list(state.get("assigned_paths") or [])
+
+    if no_git_check:
+        git_check: dict[str, Any] = {
+            "active": False,
+            "changed": [],
+            "violations": [],
+            "reasons": [],
+        }
+    else:
+        repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+        git_check = git_enforcement.check_turn(
+            repo_root,
+            state.get("git_baseline"),
+            forbidden=forbidden,
+            assigned_paths=effective_assigned or None,
+        )
+    state["last_git_check"] = git_check
+
     if pack_unavailable:
         alignment = {
             "in_scope": False,
@@ -1135,9 +1348,21 @@ def record_session(
             "violations": [],
         }
     else:
-        alignment = score_alignment(forbidden, mapped_actions, required_ids, injected_ids)
+        if git_check.get("active"):
+            text_forbidden = [
+                f for f in forbidden if str(f).strip().lower() != "edit-code"
+            ]
+        else:
+            text_forbidden = list(forbidden)
+        alignment = score_alignment(text_forbidden, mapped_actions, required_ids, injected_ids)
 
-    reasons = list(alignment.get("reasons") or [])
+    git_violations = list(git_check.get("violations") or [])
+    git_reasons = list(git_check.get("reasons") or [])
+    if git_violations:
+        alignment["in_scope"] = False
+        alignment["violations"] = list(alignment.get("violations") or []) + git_violations
+
+    reasons = list(alignment.get("reasons") or []) + git_reasons
     if any_shell:
         reasons.append("Shell command ran (not classified in this pass).")
     alignment["reasons"] = reasons
@@ -1154,6 +1379,15 @@ def record_session(
     run_id = f"run-{_safe_session_filename(session_id)}-{turn}"
     ts = _utc_now()
 
+    faults: list[str] = []
+    if not passed:
+        if "assigned-paths" in git_violations:
+            faults.append("assigned-paths")
+        non_ap_violations = [v for v in (alignment.get("violations") or []) if v != "assigned-paths"]
+        if non_ap_violations or alignment.get("missing_required") or pack_unavailable or not faults:
+            if "role-injection" not in faults:
+                faults.append("role-injection")
+
     row = {
         "id": run_id,
         "name": task_id,
@@ -1161,9 +1395,10 @@ def record_session(
         "task_id": task_id,
         "passed": passed,
         "score": 1.0 if passed else 0.0,
-        "faults": [] if passed else ["role-injection"],
+        "faults": faults,
         "reason": "; ".join(reasons) if reasons else ("in scope" if passed else "role injection missed"),
         "timestamp": ts,
+        "git_check": git_check,
         "spans": [
             {
                 "event": "span_end",
@@ -1213,6 +1448,7 @@ def run_completion_hook_session(
     worktree: Path | None = None,
     repo: Path | None = None,
     dry_run: bool = False,
+    base_override: str | None = None,
 ) -> dict[str, Any]:
     """Run the configured workflow on_complete hook for a session."""
     core_root = find_core_root()
@@ -1226,6 +1462,7 @@ def run_completion_hook_session(
         wf_id,
         repo=repo or worktree,
         dry_run=dry_run,
+        base_override=base_override,
     )
     if hook_result is None:
         hook_result = {"status": "skipped", "reason": "no on_complete hook configured"}
@@ -1250,6 +1487,7 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--session", required=True)
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--auto-role", action="store_true")
+    p_admit.add_argument("--assigned-paths", default=None)
 
     p_suggest = sub.add_parser("suggest-role")
     p_suggest.add_argument("--task", required=True)
@@ -1265,17 +1503,29 @@ def main(argv: list[str] | None = None) -> int:
     p_handoff.add_argument("--session", required=True)
     p_handoff.add_argument("--text", required=True)
     p_handoff.add_argument("--dry-run", action="store_true")
+    p_handoff.add_argument("--check-git", action="store_true")
+    p_handoff.add_argument("--assigned-paths", default=None)
+    p_handoff.add_argument("--base", default=None)
+
+    p_rework = sub.add_parser("rework")
+    p_rework.add_argument("--session", required=True)
+    p_rework.add_argument("--reason", required=True)
+    p_rework.add_argument("--target-role", default="role-implementer")
+    p_rework.add_argument("--assigned-paths", default=None)
 
     p_completion = sub.add_parser("completion-hook")
     p_completion.add_argument("--session", required=True)
     p_completion.add_argument("--dry-run", action="store_true")
     p_completion.add_argument("--repo", type=Path, default=None)
+    p_completion.add_argument("--base", default=None)
 
     p_record = sub.add_parser("record")
     p_record.add_argument("--session", required=True)
     p_record.add_argument("--actions", required=True)
     p_record.add_argument("--shell-ran", action="store_true")
     p_record.add_argument("--pack-unavailable", action="store_true")
+    p_record.add_argument("--assigned-paths", default=None)
+    p_record.add_argument("--no-git-check", action="store_true")
 
     p_show = sub.add_parser("show")
     p_show.add_argument("--session", required=True)
@@ -1290,6 +1540,7 @@ def main(argv: list[str] | None = None) -> int:
             data_dir=args.data_dir,
             auto_role=bool(getattr(args, "auto_role", False)),
             worktree=args.worktree,
+            assigned_paths=getattr(args, "assigned_paths", None),
             experiment_id=args.experiment_id,
         )
     elif args.cmd == "suggest-role":
@@ -1315,6 +1566,20 @@ def main(argv: list[str] | None = None) -> int:
             worktree=args.worktree,
             experiment_id=args.experiment_id,
             dry_run=bool(getattr(args, "dry_run", False)),
+            check_git=bool(getattr(args, "check_git", False)),
+            assigned_paths=getattr(args, "assigned_paths", None),
+            base_override=getattr(args, "base", None),
+        )
+    elif args.cmd == "rework":
+        out = rework_session(
+            args.session,
+            args.reason,
+            target_role=args.target_role,
+            assigned_paths=getattr(args, "assigned_paths", None),
+            knowledge_dir=args.knowledge_dir,
+            data_dir=args.data_dir,
+            worktree=args.worktree,
+            experiment_id=args.experiment_id,
         )
     elif args.cmd == "completion-hook":
         out = run_completion_hook_session(
@@ -1324,6 +1589,7 @@ def main(argv: list[str] | None = None) -> int:
             worktree=args.worktree,
             repo=args.repo,
             dry_run=bool(getattr(args, "dry_run", False)),
+            base_override=getattr(args, "base", None),
         )
     elif args.cmd == "record":
         try:
@@ -1339,6 +1605,8 @@ def main(argv: list[str] | None = None) -> int:
             pack_unavailable=args.pack_unavailable,
             data_dir=args.data_dir,
             worktree=args.worktree,
+            assigned_paths=getattr(args, "assigned_paths", None),
+            no_git_check=bool(getattr(args, "no_git_check", False)),
             experiment_id=args.experiment_id,
         )
     elif args.cmd == "show":
