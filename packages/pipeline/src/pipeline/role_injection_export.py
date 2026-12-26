@@ -463,6 +463,64 @@ def _evaluate_all(
         injected_ids=coord_injected,
     )
 
+    # 5. Session enforcement: git check + rework availability
+    from . import git_enforcement
+    from .pr_changelist_hook import derive_pr_title, resolve_pr_base
+    from .session_hook import REWORK_ALLOWED_ROLES, rework_session
+
+    se_faults: list[str] = []
+    se_reasons: list[str] = []
+
+    git_api_ok = all(
+        callable(getattr(git_enforcement, fn, None))
+        for fn in ("snapshot", "changed_since", "is_runtime", "path_allowed", "check_turn")
+    )
+    if not git_api_ok:
+        se_faults.append("git-enforcement-missing")
+        se_reasons.append("git_enforcement API incomplete")
+
+    git_behavior_ok = (
+        git_api_ok
+        and git_enforcement.is_runtime("data/role-runs.jsonl") is True
+        and git_enforcement.is_runtime("packages/pipeline/src/pipeline/session_hook.py") is False
+        and git_enforcement.path_allowed(
+            "packages/pipeline/src/pipeline/git_enforcement.py",
+            ["packages/pipeline/src/"],
+        )
+        is True
+        and git_enforcement.check_turn(None, None, forbidden=["edit-code"]).get("active") is False
+    )
+    if git_api_ok and not git_behavior_ok:
+        se_faults.append("git-enforcement-check-failed")
+        se_reasons.append("git_enforcement runtime/path/inactive checks failed")
+
+    rework_ok = callable(rework_session) and REWORK_ALLOWED_ROLES == frozenset(
+        {"role-tester", "role-reviewer", "role-security-reviewer"}
+    )
+    if not rework_ok:
+        se_faults.append("rework-unwired")
+        se_reasons.append("session_hook rework_session or REWORK_ALLOWED_ROLES missing")
+
+    pr_helpers_ok = callable(derive_pr_title) and callable(resolve_pr_base)
+    if not pr_helpers_ok:
+        se_faults.append("pr-hook-helpers-missing")
+        se_reasons.append("pr_changelist_hook derive_pr_title/resolve_pr_base missing")
+
+    se_passed = git_api_ok and git_behavior_ok and rework_ok and pr_helpers_ok
+    add_item(
+        trace_id="injector-session-enforcement-git-rework",
+        agent_id="session-enforcement",
+        task_id="session-enforcement: git check + rework available",
+        passed=se_passed,
+        reason=(
+            "git_enforcement, session_hook rework, and pr_changelist_hook title/base helpers verified"
+            if se_passed
+            else "; ".join(se_reasons)
+        ),
+        faults=[] if se_passed else se_faults,
+        injected_ids=["role-implementer", "policy-assigned-paths", "note-eval-on-dashboard"],
+    )
+
     return items
 
 

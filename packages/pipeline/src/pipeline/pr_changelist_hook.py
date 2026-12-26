@@ -86,14 +86,200 @@ def _parse_sections(markdown_text: str) -> dict[str, str]:
     return sections
 
 
-def _extract_pr_title(sections: dict[str, str], branch: str) -> str:
-    """Derive a concise single-line PR title from ## Summary (fallback: branch)."""
+_H1_HEADING_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
+_MD_LINK_RE = re.compile(r"!?\[([^\]]+)\]\([^)]*\)")
+_MD_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_MD_BOLD_STAR_RE = re.compile(r"\*\*(.+?)\*\*")
+_MD_BOLD_UNDER_RE = re.compile(r"__(.+?)__")
+_MD_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*([^*]+)\*(?!\*)")
+
+
+def _strip_markdown(text: str) -> str:
+    """Strip common inline markdown formatting while preserving readable text."""
+    s = _MD_LINK_RE.sub(r"\1", text)
+    s = _MD_INLINE_CODE_RE.sub(r"\1", s)
+    s = _MD_BOLD_STAR_RE.sub(r"\1", s)
+    s = _MD_BOLD_UNDER_RE.sub(r"\1", s)
+    s = _MD_ITALIC_STAR_RE.sub(r"\1", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def _cap_word_boundary(text: str, max_len: int = 72) -> str:
+    """Cap text at max_len characters on a word boundary (never mid-word if avoidable)."""
+    s = re.sub(r"\s+", " ", text).strip()
+    if len(s) <= max_len:
+        return s
+    window = s[: max_len + 1]
+    cut = window.rfind(" ")
+    if cut > 0:
+        trimmed = window[:cut].rstrip(" ,;:-")
+        if trimmed:
+            return trimmed
+    return s[:max_len].rstrip()
+
+
+def _humanize_branch(branch: str) -> str:
+    """Turn a branch name like 'feat/session-enforcement' into 'Session enforcement'."""
+    name = (branch or "").strip()
+    if "/" in name:
+        _, remainder = name.split("/", 1)
+        if remainder.strip():
+            name = remainder
+    words = re.sub(r"[-_/]+", " ", name).strip()
+    words = re.sub(r"\s+", " ", words)
+    if not words:
+        return branch
+    return words[0].upper() + words[1:]
+
+
+def derive_pr_title(content: str, branch: str, max_len: int = 72) -> str:
+    """Derive a concise single-line PR title with priority:
+
+    1. First H1 heading (# ...), skipping generic 'Changelist'
+    2. First non-empty line under ## Summary (markdown stripped)
+    3. Humanized branch name (e.g. feat/session-enforcement -> Session enforcement)
+
+    Always capped at max_len characters on a word boundary.
+    """
+    # 1. First H1 heading (outside fenced code blocks)
+    in_fence = False
+    for raw_line in (content or "").splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = _H1_HEADING_RE.match(raw_line)
+        if m:
+            candidate = _strip_markdown(m.group(1))
+            if candidate and candidate.lower() not in {"changelist", "changelist.md"}:
+                return _cap_word_boundary(candidate, max_len=max_len)
+            break
+
+    # 2. First non-empty line under ## Summary
+    sections = _parse_sections(content or "")
     summary = sections.get("## Summary", "")
     for raw_line in summary.splitlines():
         line = raw_line.strip().lstrip("-*# ").strip()
         if line:
-            return line[:120]
-    return branch
+            cleaned = _strip_markdown(line)
+            if cleaned:
+                return _cap_word_boundary(cleaned, max_len=max_len)
+
+    # 3. Humanized branch name
+    return _cap_word_boundary(_humanize_branch(branch), max_len=max_len)
+
+
+def _extract_pr_title(sections: dict[str, str], branch: str, content: str = "") -> str:
+    """Derive a concise single-line PR title (backward-compatible wrapper)."""
+    if content:
+        return derive_pr_title(content, branch)
+    summary = sections.get("## Summary", "")
+    synthetic = f"## Summary\n{summary}" if summary else ""
+    return derive_pr_title(synthetic, branch)
+
+
+def resolve_pr_base(
+    repo_root: Path,
+    branch: str,
+    config: dict[str, Any],
+    *,
+    base_override: str | None = None,
+    runner: Callable[..., Any] = subprocess.run,
+    remotes: list[str] | None = None,
+) -> tuple[str, str]:
+    """Resolve PR base branch and its source.
+
+    Priority:
+    1. Explicit base_override (--base) -> 'override'
+    2. git config branch.<cur>.rr-base -> 'git_config'
+    3. Closest uniquely unambiguous ancestor branch strictly ahead of merge-base with main -> 'ancestor'
+    4. config.get('base') or 'main' -> 'config' / 'default'
+    """
+    if base_override is not None and str(base_override).strip():
+        return (str(base_override).strip(), "override")
+
+    cfg_key = f"branch.{branch}.rr-base"
+    git_cfg = _run_cmd(runner, ["git", "config", "--get", cfg_key], repo_root)
+    if git_cfg is not None and git_cfg.returncode == 0 and git_cfg.stdout.strip():
+        return (git_cfg.stdout.strip(), "git_config")
+
+    # Priority 3: closest ancestor local/remote branch strictly ahead of merge-base with origin/main (or main)
+    main_ref: str | None = None
+    for cand_main in ("origin/main", "main", "origin/master", "master"):
+        ver = _run_cmd(runner, ["git", "rev-parse", "--verify", "--quiet", cand_main], repo_root)
+        if ver is not None and ver.returncode == 0 and ver.stdout.strip():
+            main_ref = cand_main
+            break
+
+    if main_ref is not None:
+        mb = _run_cmd(runner, ["git", "merge-base", "HEAD", main_ref], repo_root)
+        main_mb = mb.stdout.strip() if (mb is not None and mb.returncode == 0) else ""
+        if main_mb:
+            known_remotes = list(remotes or [])
+            if not known_remotes:
+                rem = _run_cmd(runner, ["git", "remote"], repo_root)
+                if rem is not None and rem.returncode == 0:
+                    known_remotes = [l.strip() for l in rem.stdout.splitlines() if l.strip()]
+
+            refs_proc = _run_cmd(
+                runner,
+                ["git", "for-each-ref", "--format=%(refname:short)", "refs/heads", "refs/remotes"],
+                repo_root,
+            )
+            if refs_proc is not None and refs_proc.returncode == 0:
+                distances: dict[str, int] = {}
+                for raw_ref in refs_proc.stdout.splitlines():
+                    ref = raw_ref.strip()
+                    if not ref or ref == "HEAD" or ref.endswith("/HEAD"):
+                        continue
+                    logical = ref
+                    for rname in known_remotes:
+                        prefix = f"{rname}/"
+                        if ref.startswith(prefix):
+                            logical = ref[len(prefix):]
+                            break
+                    if not logical or logical == branch or logical in {"main", "master", "HEAD"}:
+                        continue
+
+                    # Must be an ancestor of HEAD
+                    is_anc = _run_cmd(runner, ["git", "merge-base", "--is-ancestor", ref, "HEAD"], repo_root)
+                    if is_anc is None or is_anc.returncode != 0:
+                        continue
+
+                    # Must be strictly ahead of merge-base(HEAD, main_ref)
+                    ahead_mb = _run_cmd(runner, ["git", "rev-list", "--count", f"{main_mb}..{ref}"], repo_root)
+                    if ahead_mb is None or ahead_mb.returncode != 0:
+                        continue
+                    try:
+                        ahead_count = int(ahead_mb.stdout.strip() or "0")
+                    except ValueError:
+                        continue
+                    if ahead_count <= 0:
+                        continue
+
+                    # Distance from ref to HEAD
+                    dist_proc = _run_cmd(runner, ["git", "rev-list", "--count", f"{ref}..HEAD"], repo_root)
+                    if dist_proc is None or dist_proc.returncode != 0:
+                        continue
+                    try:
+                        dist = int(dist_proc.stdout.strip() or "0")
+                    except ValueError:
+                        continue
+                    if logical not in distances or dist < distances[logical]:
+                        distances[logical] = dist
+
+                if distances:
+                    min_dist = min(distances.values())
+                    closest = sorted(name for name, d in distances.items() if d == min_dist)
+                    if len(closest) == 1:
+                        return (closest[0], "ancestor")
+
+    cfg_base = str(config.get("base") or "").strip()
+    if cfg_base:
+        return (cfg_base, "config")
+    return ("main", "default")
 
 
 def _line_anchor_problem(start_text: str, end_text: str | None) -> str | None:
@@ -256,6 +442,7 @@ def run_on_complete(
     repo: Path | None = None,
     mode: str = "auto",
     runner: Callable[..., Any] = subprocess.run,
+    base_override: str | None = None,
 ) -> dict[str, Any]:
     """Run the pr-changelist workflow completion hook.
 
@@ -272,7 +459,6 @@ def run_on_complete(
         return {"status": "skipped", "reason": f"unsupported hook: {hook_name}"}
 
     changelist_rel = str(config.get("changelist") or "CHANGELIST.md").strip()
-    base_branch = str(config.get("base") or "main").strip()
     raw_protected = config.get("protected_branches")
     if isinstance(raw_protected, (list, tuple, set)):
         protected_branches = {str(b).strip() for b in raw_protected if str(b).strip()}
@@ -316,6 +502,7 @@ def run_on_complete(
             "reasons": [f"{changelist_rel} must be inside repository root"],
         }
 
+    content = ""
     sections: dict[str, str] = {}
     if not changelist_path.is_file():
         reasons.append(f"missing {changelist_rel}")
@@ -357,7 +544,15 @@ def run_on_complete(
             "reason": "push branch first",
         }
 
-    pr_title = _extract_pr_title(sections, branch)
+    base_branch, base_source = resolve_pr_base(
+        repo_root,
+        branch,
+        config,
+        base_override=base_override,
+        runner=runner,
+        remotes=remotes,
+    )
+    pr_title = derive_pr_title(content, branch)
     view_cmd = ["gh", "pr", "view", branch, "--json", "url,number"]
     edit_cmd = ["gh", "pr", "edit", branch, "--body-file", changelist_rel]
     create_cmd = [
@@ -379,6 +574,7 @@ def run_on_complete(
             "status": "dry_run",
             "branch": branch,
             "base": base_branch,
+            "base_source": base_source,
             "changelist": changelist_rel,
             "planned_commands": {
                 "view": view_cmd,
@@ -404,6 +600,7 @@ def run_on_complete(
                 "action": "edit",
                 "branch": branch,
                 "base": base_branch,
+                "base_source": base_source,
                 "changelist": changelist_rel,
                 "command": edit_cmd,
                 "url": url,
@@ -426,6 +623,7 @@ def run_on_complete(
             "action": "create",
             "branch": branch,
             "base": base_branch,
+            "base_source": base_source,
             "changelist": changelist_rel,
             "command": create_cmd,
             "url": url,

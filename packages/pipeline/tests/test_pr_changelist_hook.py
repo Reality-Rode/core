@@ -491,3 +491,99 @@ def test_backticked_bare_hash_reference_is_rejected() -> None:
         _doc_with_changes(_VALID_LINK + "\n- `src/app.py#L4-L9`: backticked bare hash")
     )
     assert any("bare file-and-line reference" in r for r in reasons)
+
+
+# --- PR title derivation & word-boundary cap (T3) ---
+
+
+def test_derive_pr_title_priority_h1_summary_branch() -> None:
+    from pipeline.pr_changelist_hook import derive_pr_title
+
+    # 1. Uses non-generic H1 first
+    md_h1 = "# Add git-backed enforcement\n\n## Summary\nSome summary.\n"
+    assert derive_pr_title(md_h1, "feat/session-enforcement") == "Add git-backed enforcement"
+
+    # 2. Skips generic '# Changelist' and falls back to ## Summary with markdown stripped
+    md_generic = (
+        "# Changelist\n\n"
+        "## Summary\n"
+        "- Enforce **real** [git checks](https://example.com) on `session_hook.py` turns.\n"
+    )
+    assert (
+        derive_pr_title(md_generic, "feat/session-enforcement")
+        == "Enforce real git checks on session_hook.py turns."
+    )
+
+    # 3. Falls back to humanized branch name when H1 is generic/absent and Summary is empty
+    assert derive_pr_title("# Changelist\n\n## Summary\n", "feat/session-enforcement") == "Session enforcement"
+    assert derive_pr_title("", "fix/pr_base-detection") == "Pr base detection"
+
+
+def test_derive_pr_title_caps_at_72_chars_on_word_boundary() -> None:
+    from pipeline.pr_changelist_hook import derive_pr_title
+
+    long_summary = (
+        "## Summary\n"
+        "Implement git-backed session enforcement, PR base auto-detection, and bounded rework transitions cleanly."
+    )
+    title = derive_pr_title(long_summary, "feat/session-enforcement")
+    assert len(title) <= 72
+    full_words = long_summary.splitlines()[1].split()
+    for word in title.split():
+        assert any(fw.rstrip(",.") == word.rstrip(",.") for fw in full_words)
+
+
+# --- PR base resolution priority (T3) ---
+
+
+def test_resolve_pr_base_priority_override_config_ancestor_ambiguous(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("RR_PR_HOOK", raising=False)
+    repo = _init_repo(tmp_path, branch="main")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    # Create parent feature branch ahead of main
+    _git(repo, "checkout", "-b", "feat/parent")
+    (repo / "parent.txt").write_text("parent\n", encoding="utf-8")
+    _git(repo, "add", "parent.txt")
+    _git(repo, "commit", "-m", "parent commit")
+
+    # Create child branch ahead of feat/parent
+    _git(repo, "checkout", "-b", "feat/child")
+    (repo / "child.txt").write_text("child\n", encoding="utf-8")
+    _git(repo, "add", "child.txt")
+    _git(repo, "commit", "-m", "child commit")
+    _git(repo, "update-ref", "refs/remotes/origin/feat/child", "HEAD")
+
+    # Level 3: unique closest ancestor strictly ahead of main -> feat/parent
+    res_anc = run_on_complete(BASE_CONFIG, repo=repo, mode="dry_run")
+    assert res_anc["status"] == "dry_run"
+    assert res_anc["base"] == "feat/parent"
+    assert res_anc["base_source"] == "ancestor"
+    assert res_anc["planned_commands"]["create"][:6] == [
+        "gh", "pr", "create", "--base", "feat/parent", "--head"
+    ]
+
+    # Ambiguous sibling branch at same commit as feat/parent -> fall back to config.base ('main')
+    _git(repo, "branch", "feat/sibling", "feat/parent")
+    res_amb = run_on_complete(BASE_CONFIG, repo=repo, mode="dry_run")
+    assert res_amb["status"] == "dry_run"
+    assert res_amb["base"] == "main"
+    assert res_amb["base_source"] == "config"
+
+    # Level 2: git config branch.<cur>.rr-base overrides ancestor & config
+    _git(repo, "config", "branch.feat/child.rr-base", "feat/parent")
+    res_gcfg = run_on_complete(BASE_CONFIG, repo=repo, mode="dry_run")
+    assert res_gcfg["status"] == "dry_run"
+    assert res_gcfg["base"] == "feat/parent"
+    assert res_gcfg["base_source"] == "git_config"
+
+    # Level 1: explicit base_override (--base) wins over git config
+    res_ovr = run_on_complete(BASE_CONFIG, repo=repo, mode="dry_run", base_override="release/v2")
+    assert res_ovr["status"] == "dry_run"
+    assert res_ovr["base"] == "release/v2"
+    assert res_ovr["base_source"] == "override"
+    assert res_ovr["planned_commands"]["create"][:6] == [
+        "gh", "pr", "create", "--base", "release/v2", "--head"
+    ]
