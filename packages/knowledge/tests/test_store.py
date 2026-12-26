@@ -56,3 +56,52 @@ def test_search(sample_store):
 def test_prefers_current(sample_store):
     assert sample_store.prefers_current("doc2")
     assert sample_store.get("doc1") is None
+
+
+def test_proposals_dir_excluded(tmp_path):
+    kdir = tmp_path / "knowledge"
+    kdir.mkdir()
+    (kdir / "active.md").write_text("""---
+id: policy-active
+type: policy
+source: test
+owner: tester
+confidence: 0.9
+effective_from: 2026-01-01
+tags: ["security"]
+---
+
+Active policy.
+""")
+    prop_dir = kdir / "proposals" / "prop-1"
+    prop_dir.mkdir(parents=True)
+    (prop_dir / "artifact.md").write_text("""---
+id: policy-staged
+type: policy
+source: test
+owner: tester
+confidence: 0.9
+effective_from: 2026-01-01
+tags: ["security"]
+---
+
+Staged proposal should never be loaded as active knowledge.
+""")
+    (kdir / "proposals" / "legacy.md").write_text("""---
+id: policy-legacy-proposal
+type: policy
+source: test
+owner: tester
+confidence: 0.9
+effective_from: 2026-01-01
+tags: ["security"]
+---
+
+Legacy flat proposal note.
+""")
+
+    store = KnowledgeStore(kdir)
+    assert store.get("policy-active") is not None
+    assert store.get("policy-staged") is None
+    assert store.get("policy-legacy-proposal") is None
+    assert [d.id for d in store.search(tags=["security"])] == ["policy-active"]

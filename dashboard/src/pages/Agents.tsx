@@ -86,11 +86,19 @@ export function AgentsPage() {
             {st === "all" ? "All status" : st}
           </button>
         ))}
-        {rows ? (
-          <span className="num ml-auto text-xs text-muted">
-            {filteredRows.length} of {rows.length} agents
-          </span>
-        ) : null}
+        <div className="ml-auto flex items-center gap-3">
+          {rows ? (
+            <span className="num text-xs text-muted">
+              {filteredRows.length} of {rows.length} agents
+            </span>
+          ) : null}
+          <Link
+            to="/studio?tab=roles"
+            className="rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium text-accent-mid hover:bg-accent-tint"
+          >
+            Author Roles →
+          </Link>
+        </div>
       </div>
 
       {rows == null ? (

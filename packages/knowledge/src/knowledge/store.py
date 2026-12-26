@@ -27,6 +27,8 @@ class KnowledgeStore:
         # First pass: load all
         raw: dict[str, KnowledgeDoc] = {}
         for md_file in self.knowledge_dir.rglob("*.md"):
+            if "proposals" in md_file.relative_to(self.knowledge_dir).parts:
+                continue
             try:
                 doc = self._parse_file(md_file)
                 if doc.id not in raw or doc.effective_from > raw[doc.id].effective_from:
@@ -72,6 +74,8 @@ class KnowledgeStore:
             # Find the file containing this doc id
             target_file = None
             for md in self.knowledge_dir.rglob("*.md"):
+                if "proposals" in md.relative_to(self.knowledge_dir).parts:
+                    continue
                 if f"id: {doc_id}" in md.read_text(encoding="utf-8", errors="ignore"):
                     target_file = md
                     break

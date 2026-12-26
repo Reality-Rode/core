@@ -215,3 +215,133 @@ def test_new_doc_dry_run_writes_nothing(tmp_path: Path, capsys) -> None:
     assert rc == 0
     assert "[dry-run]" in captured.out
     assert not (kdir / "policy-dry.md").exists()
+
+
+def test_new_doc_workflow_creation(tmp_path: Path, capsys) -> None:
+    kdir = _seed_knowledge(tmp_path)
+    # Also seed a second role so we can have a multi-step workflow
+    (kdir / "roles" / "role-reviewer.md").write_text(
+        """---
+id: role-reviewer
+type: role
+source: internal
+owner: system
+confidence: 0.9
+effective_from: 2026-01-01
+tags: [review]
+required_ids: [policy-auth]
+allowed_tags: [review]
+forbidden: [edit-code]
+---
+
+Reviewer role.
+""",
+        encoding="utf-8",
+    )
+    rc = new_doc_main(
+        [
+            "workflow",
+            "fast-track",
+            "--steps",
+            "role-planner,role-reviewer",
+            "--rework-roles",
+            "role-reviewer",
+            "--rework-target",
+            "role-planner",
+            "--on-complete",
+            '{"hook":"pr-changelist","changelist":"CHANGELIST.md"}',
+            "--knowledge-dir",
+            str(kdir),
+            "--no-export",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err
+    wf_file = kdir / "workflows" / "fast-track.md"
+    assert wf_file.is_file()
+    text = wf_file.read_text(encoding="utf-8")
+    assert "id: fast-track" in text
+    assert "rework_target: role-planner" in text
+    assert "pr-changelist" in text
+
+
+def test_new_doc_policy_attach_roles_idempotent(tmp_path: Path, capsys) -> None:
+    kdir = _seed_knowledge(tmp_path)
+    rc = new_doc_main(
+        [
+            "policy",
+            "policy-audit",
+            "--tags",
+            "security,audit",
+            "--attach-roles",
+            "role-planner",
+            "--knowledge-dir",
+            str(kdir),
+            "--no-export",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err
+    assert (kdir / "policy-audit.md").is_file()
+    role_text = (kdir / "roles" / "role-planner.md").read_text(encoding="utf-8")
+    assert "policy-audit" in role_text
+
+    # Re-run with --force to verify idempotent attachment (no duplicate entry)
+    rc2 = new_doc_main(
+        [
+            "policy",
+            "policy-audit",
+            "--tags",
+            "security,audit",
+            "--attach-roles",
+            "role-planner",
+            "--knowledge-dir",
+            str(kdir),
+            "--no-export",
+            "--force",
+        ]
+    )
+    assert rc2 == 0
+    role_text2 = (kdir / "roles" / "role-planner.md").read_text(encoding="utf-8")
+    assert role_text2.count("policy-audit") == 1
+
+
+def test_new_doc_role_starter_eval_and_opt_out(tmp_path: Path, capsys) -> None:
+    kdir = _seed_knowledge(tmp_path)
+    rc = new_doc_main(
+        [
+            "role",
+            "role-docs",
+            "--tags",
+            "docs",
+            "--required-ids",
+            "policy-auth",
+            "--forbidden",
+            "deploy-prod",
+            "--knowledge-dir",
+            str(kdir),
+            "--no-export",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert rc == 0, captured.err
+    eval_path = tmp_path / "evals" / "roles" / "role-docs.yaml"
+    assert eval_path.is_file()
+    eval_text = eval_path.read_text(encoding="utf-8")
+    assert "starter-in-scope" in eval_text
+    assert "starter-forbids-deploy-prod" in eval_text
+
+    rc2 = new_doc_main(
+        [
+            "role",
+            "role-no-eval",
+            "--tags",
+            "docs",
+            "--no-starter-eval",
+            "--knowledge-dir",
+            str(kdir),
+            "--no-export",
+        ]
+    )
+    assert rc2 == 0
+    assert not (tmp_path / "evals" / "roles" / "role-no-eval.yaml").exists()

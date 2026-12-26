@@ -279,12 +279,49 @@ def _session_rank(record: dict[str, Any]) -> tuple[str, int, int, int]:
     return (str(record.get("updated_at") or ""), turn, step_num, task_flag)
 
 
+def load_workflows_catalog(knowledge_dir: Path) -> list[dict[str, Any]]:
+    """Return catalog rows for all active workflow documents."""
+    from .role_injection_export import discover_workflows
+    from .session_hook import load_workflow_config
+
+    kdir = Path(knowledge_dir)
+    rows: list[dict[str, Any]] = []
+    for wf in discover_workflows(kdir):
+        wid = str(wf["id"])
+        cfg = load_workflow_config(kdir, wid)
+        rows.append(
+            {
+                "id": wid,
+                "steps": list(cfg["steps"]),
+                "rework_roles": list(cfg["rework_roles"]),
+                "rework_target": cfg.get("rework_target"),
+                "on_complete": cfg.get("on_complete"),
+                "tags": list(wf.get("tags") or []),
+                "owner": str((wf.get("frontmatter") or {}).get("owner") or "system"),
+            }
+        )
+    return rows
+
+
 def load_sessions(
     data_dirs: list[Path],
     live_runs: list[dict[str, Any]],
     workflow_steps: list[str],
+    knowledge_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     """Load, deduplicate, and enrich workflow sessions across data directories."""
+    steps_cache: dict[str, list[str]] = {}
+    if knowledge_dir is not None:
+        from .session_hook import load_workflow_steps as _load_wf_steps
+
+        def _steps_for(wf_id: str) -> list[str]:
+            if wf_id not in steps_cache:
+                steps_cache[wf_id] = _load_wf_steps(knowledge_dir, wf_id)
+            return steps_cache[wf_id]
+    else:
+        def _steps_for(wf_id: str) -> list[str]:
+            return workflow_steps
+
     by_id: dict[str, tuple[str, dict[str, Any]]] = {}
     for ddir in data_dirs:
         sess_dir = ddir / "role-sessions"
@@ -310,10 +347,12 @@ def load_sessions(
                 list(raw.get("required_ids") or []),
                 list(raw.get("injected_ids") or []),
             )
+            sess_wf_id = str(raw.get("workflow_id") or "feature-delivery")
+            sess_steps = _steps_for(sess_wf_id)
             record = {
                 "session_id": sid,
                 "task": redact_text(str(raw.get("task") or "")),
-                "workflow_id": str(raw.get("workflow_id") or "feature-delivery"),
+                "workflow_id": sess_wf_id,
                 "step": step,
                 "role_id": raw.get("role_id"),
                 "model_hint": raw.get("model_hint"),
@@ -328,7 +367,7 @@ def load_sessions(
                 "alignment": alignment,
                 "updated_at": updated_at,
                 "source": source_name,
-                "steps": _build_session_steps(workflow_steps, step, completed),
+                "steps": _build_session_steps(sess_steps, step, completed),
                 "turns": _match_session_turns(sid, live_runs),
             }
             prev = by_id.get(sid)

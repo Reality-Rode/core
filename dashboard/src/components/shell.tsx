@@ -12,6 +12,7 @@ import {
   ListTree,
   Search,
   Settings,
+  Sparkles,
 } from "@/components/icons";
 import { cn } from "@/lib/cn";
 
@@ -21,6 +22,7 @@ const NAV = [
   { to: "/traces", label: "Traces", icon: ListTree },
   { to: "/knowledge", label: "Company notes", icon: Library },
   { to: "/workflow", label: "Workflow", icon: GitBranch },
+  { to: "/studio", label: "Studio", icon: Sparkles },
   { to: "/experiments", label: "Experiments", icon: FlaskConical },
   { to: "/evals", label: "Evals", icon: ClipboardCheck },
   { to: "/correlation", label: "Correlation", icon: Crosshair },

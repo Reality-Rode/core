@@ -1,0 +1,104 @@
+"""Unit tests for swappable agent drafter backends (pipeline.drafter)."""
+from __future__ import annotations
+
+import io
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from pipeline.drafter import (
+    CLIDrafterAdapter,
+    DraftProposal,
+    MockDrafterAdapter,
+    OpenAICompatibleDrafterAdapter,
+    WebhookDrafterAdapter,
+    list_providers,
+    main as drafter_main,
+)
+
+
+def test_mock_drafter_draft_and_refine_validates_schema() -> None:
+    adapter = MockDrafterAdapter()
+    draft = adapter.draft({"kind": "role", "target_id": "role-docs", "prompt": "Write release docs"})
+    assert isinstance(draft, DraftProposal)
+    assert draft.kind == "role"
+    assert draft.target_id == "role-docs"
+    assert draft.eval_yaml is not None and "starter-in-scope" in draft.eval_yaml
+
+    refined = adapter.refine(draft.model_dump(), "Add changelog check", {})
+    assert "Add changelog check" in refined.artifact_markdown
+
+
+def test_providers_never_expose_secret_values(tmp_path: Path, monkeypatch) -> None:
+    secret = "sk-proj-supersecretvalue1234567890"
+    monkeypatch.setenv("TEST_DRAFTER_SECRET", secret)
+    monkeypatch.setenv("RR_DRAFTER_OPENAI_BASE_URL", "https://api.example.com/v1")
+    monkeypatch.setenv("RR_DRAFTER_OPENAI_MODEL", "gpt-test")
+    monkeypatch.setenv("RR_DRAFTER_OPENAI_API_KEY_ENV", "TEST_DRAFTER_SECRET")
+
+    providers = list_providers(tmp_path / "knowledge")
+    raw = json.dumps(providers)
+    assert secret not in raw
+    openai_row = next(p for p in providers if p["id"] == "openai")
+    assert openai_row["available"] is True
+    assert openai_row["api_key_env"] == "TEST_DRAFTER_SECRET"
+
+
+def test_webhook_blocks_metadata_ips_and_enforces_allowlist() -> None:
+    with pytest.raises(ValueError, match="metadata"):
+        WebhookDrafterAdapter("wh", "http://169.254.169.254/latest/meta-data")
+    with pytest.raises(ValueError, match="metadata"):
+        WebhookDrafterAdapter("wh", "http://[fd00:ec2::254]/latest")
+    with pytest.raises(ValueError, match="scheme"):
+        WebhookDrafterAdapter("wh", "file:///etc/passwd")
+    with pytest.raises(ValueError, match="allowlist"):
+        WebhookDrafterAdapter("wh", "https://evil.example.com/hook", allowed_hosts={"good.example.com"})
+
+
+def test_openai_adapter_validates_scheme_and_missing_key(monkeypatch) -> None:
+    with pytest.raises(ValueError, match="scheme"):
+        OpenAICompatibleDrafterAdapter("oa", "ftp://example.com", "m")
+    monkeypatch.delenv("MISSING_KEY_VAR", raising=False)
+    adapter = OpenAICompatibleDrafterAdapter("oa", "https://api.example.com/v1", "m", api_key_env="MISSING_KEY_VAR")
+    with pytest.raises(RuntimeError, match="MISSING_KEY_VAR"):
+        adapter.draft({"kind": "policy", "prompt": "test"})
+
+
+def test_cli_adapter_runs_without_shell(tmp_path: Path) -> None:
+    script = tmp_path / "fake_drafter.py"
+    script.write_text(
+        """import json, sys
+data = json.loads(sys.stdin.read())
+md = "---\\nid: policy-cli\\ntype: policy\\nsource: cli\\nowner: team\\nconfidence: 0.95\\neffective_from: 2026-01-01\\ntags: [security]\\n---\\n\\nCLI policy.\\n"
+print(json.dumps({"kind": "policy", "target_id": "policy-cli", "artifact_markdown": md, "summary": "from cli"}))
+""",
+        encoding="utf-8",
+    )
+    adapter = CLIDrafterAdapter("cli", [sys.executable, str(script)])
+    res = adapter.draft({"kind": "policy", "prompt": "cli test"})
+    assert res.target_id == "policy-cli"
+    assert res.provider == "cli"
+
+
+def test_drafter_cli_providers_and_draft_read_only(tmp_path: Path, monkeypatch, capsys) -> None:
+    kdir = tmp_path / "knowledge"
+    kdir.mkdir()
+    rc = drafter_main(["--knowledge-dir", str(kdir), "providers"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert any(p["id"] == "mock" for p in out["providers"])
+
+    monkeypatch.setattr(
+        "sys.stdin",
+        io.StringIO(json.dumps({"kind": "policy", "target_id": "policy-ro", "prompt": "Stay read only"})),
+    )
+    rc2 = drafter_main(["--knowledge-dir", str(kdir), "draft", "--provider", "mock"])
+    assert rc2 == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["ok"] is True
+    assert out2["draft"]["target_id"] == "policy-ro"
+    # Strictly read-only on live knowledge/
+    assert list(kdir.iterdir()) == []

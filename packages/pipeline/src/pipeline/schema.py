@@ -75,3 +75,13 @@ class EvalRow(BaseModel):
     faults: list
     timestamp: Optional[str] = None
 
+
+class WorkflowCatalogRow(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    id: str
+    steps: list[str] = []
+    rework_roles: list[str] = []
+    rework_target: Optional[str] = None
+    on_complete: Optional[dict] = None
+    tags: list[str] = []
+    owner: Optional[str] = None

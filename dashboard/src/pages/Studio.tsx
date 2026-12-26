@@ -1,0 +1,940 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileText,
+  GitBranch,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  XCircle,
+} from "@/components/icons";
+import { EmptyState, ErrorBanner, Page } from "@/components/shell";
+import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
+import {
+  discardAuthorProposal,
+  draftWithAgent,
+  getAuthorProposal,
+  listAuthorProposals,
+  listDrafterProviders,
+  loadKnowledgeResult,
+  loadWorkflow,
+  previewAuthorProposal,
+  promoteAuthorProposal,
+  refineWithAgent,
+  stageAuthorProposal,
+  type AuthoringPreviewResponse,
+  type AuthoringProposal,
+  type AuthoringProposalDetail,
+  type DrafterProvider,
+  type KnowledgeRow,
+  type WorkflowCatalogRow,
+} from "@/lib/api";
+
+type StudioTab = "policies" | "roles" | "workflows" | "proposals";
+type ArtifactKind = "policy" | "role" | "workflow";
+
+function starterTemplate(kind: ArtifactKind, id: string): string {
+  const today = new Date().toISOString().slice(0, 10);
+  if (kind === "role") {
+    return [
+      "---",
+      `id: ${id}`,
+      "type: role",
+      "source: studio",
+      "owner: team",
+      "confidence: 0.9",
+      `effective_from: ${today}`,
+      "tags: [custom]",
+      "required_ids: [policy-auth, policy-secrets]",
+      "allowed_tags: [custom]",
+      "forbidden: [edit-prod-secrets]",
+      `output_contract: Verified output for ${id}`,
+      "---",
+      "",
+      `Role definition for ${id}.`,
+      "",
+    ].join("\n");
+  }
+  if (kind === "workflow") {
+    return [
+      "---",
+      `id: ${id}`,
+      "type: workflow",
+      "source: studio",
+      "owner: team",
+      "confidence: 0.9",
+      `effective_from: ${today}`,
+      "tags: [workflow]",
+      "steps: [role-planner, role-implementer, role-reviewer]",
+      "rework_roles: [role-reviewer]",
+      "rework_target: role-implementer",
+      "---",
+      "",
+      `Workflow definition for ${id}.`,
+      "",
+    ].join("\n");
+  }
+  return [
+    "---",
+    `id: ${id}`,
+    "type: policy",
+    "source: studio",
+    "owner: security-team",
+    "confidence: 0.95",
+    `effective_from: ${today}`,
+    "tags: [security]",
+    "---",
+    "",
+    `Policy requirements for ${id}.`,
+    "",
+  ].join("\n");
+}
+
+function docToMarkdown(doc: KnowledgeRow): string {
+  const fmLines = [
+    "---",
+    `id: ${doc.id}`,
+    `type: ${doc.type}`,
+    `source: ${doc.source || "internal"}`,
+    `owner: ${doc.owner || "system"}`,
+    `confidence: ${doc.confidence ?? 0.9}`,
+    `effective_from: ${doc.effective_from || new Date().toISOString().slice(0, 10)}`,
+    `tags: [${(doc.tags || []).join(", ")}]`,
+    "---",
+    "",
+    (doc.content || `Definition for ${doc.id}.`).trim(),
+    "",
+  ];
+  return fmLines.join("\n");
+}
+
+export function StudioPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const rawTab = searchParams.get("tab") as StudioTab | null;
+  const activeTab: StudioTab =
+    rawTab && ["policies", "roles", "workflows", "proposals"].includes(rawTab)
+      ? rawTab
+      : "policies";
+
+  const setTab = (id: string) => {
+    setSearchParams({ tab: id });
+  };
+
+  const [knowledge, setKnowledge] = useState<KnowledgeRow[]>([]);
+  const [workflows, setWorkflows] = useState<WorkflowCatalogRow[]>([]);
+  const [proposals, setProposals] = useState<AuthoringProposal[]>([]);
+  const [providers, setProviders] = useState<DrafterProvider[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [banner, setBanner] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const [editorKind, setEditorKind] = useState<ArtifactKind>("policy");
+  const [targetId, setTargetId] = useState("policy-new-rule");
+  const [attachRolesRaw, setAttachRolesRaw] = useState("");
+  const [summary, setSummary] = useState("");
+  const [artifactMd, setArtifactMd] = useState(() => starterTemplate("policy", "policy-new-rule"));
+  const [evalYaml, setEvalYaml] = useState("");
+  const [preview, setPreview] = useState<AuthoringPreviewResponse | null>(null);
+
+  const [draftOpen, setDraftOpen] = useState(false);
+  const [draftProvider, setDraftProvider] = useState("mock");
+  const [draftKind, setDraftKind] = useState<ArtifactKind>("policy");
+  const [draftTargetId, setDraftTargetId] = useState("");
+  const [draftPrompt, setDraftPrompt] = useState("");
+
+  const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [proposalDetail, setProposalDetail] = useState<AuthoringProposalDetail | null>(null);
+  const [confirmWeakening, setConfirmWeakening] = useState(false);
+  const [refineFeedback, setRefineFeedback] = useState("");
+  const [refineProvider, setRefineProvider] = useState("mock");
+
+  const refreshAll = useCallback(async () => {
+    setError(null);
+    const [kRes, wRes] = await Promise.all([loadKnowledgeResult(), loadWorkflow(Date.now())]);
+    if (kRes.data) setKnowledge(kRes.data);
+    if (wRes.data?.workflows) setWorkflows(wRes.data.workflows);
+
+    try {
+      const [propRows, provRows] = await Promise.all([listAuthorProposals(), listDrafterProviders()]);
+      setProposals(propRows);
+      setProviders(provRows);
+      const def = provRows.find((p) => p.is_default)?.id || provRows[0]?.id || "mock";
+      setDraftProvider((cur) => cur || def);
+      setRefineProvider((cur) => cur || def);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshAll();
+  }, [refreshAll]);
+
+  const policies = useMemo(() => knowledge.filter((k) => k.type === "policy"), [knowledge]);
+  const roles = useMemo(() => knowledge.filter((k) => k.type === "role"), [knowledge]);
+  const filteredProposals = useMemo(() => {
+    if (statusFilter === "all") return proposals;
+    return proposals.filter((p) => p.status === statusFilter);
+  }, [proposals, statusFilter]);
+
+  const openEditorForKind = (kind: ArtifactKind, id?: string, md?: string) => {
+    const nextId =
+      id || (kind === "policy" ? "policy-custom" : kind === "role" ? "role-custom" : "wf-custom");
+    setEditorKind(kind);
+    setTargetId(nextId);
+    setArtifactMd(md || starterTemplate(kind, nextId));
+    setAttachRolesRaw("");
+    setEvalYaml("");
+    setSummary(`Author ${kind} ${nextId}`);
+    setPreview(null);
+    setBanner(null);
+  };
+
+  const handlePreview = async () => {
+    setBusy(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const attach_roles =
+        editorKind === "policy"
+          ? attachRolesRaw
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
+      const res = await previewAuthorProposal({
+        kind: editorKind,
+        target_id: targetId.trim(),
+        artifact_markdown: artifactMd,
+        attach_roles,
+        eval_yaml: evalYaml.trim() || null,
+      });
+      setPreview(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenProposal = async (id: string) => {
+    setSelectedProposalId(id);
+    setConfirmWeakening(false);
+    setRefineFeedback("");
+    setError(null);
+    try {
+      const detail = await getAuthorProposal(id, true);
+      setProposalDetail(detail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleStage = async () => {
+    setBusy(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const attach_roles =
+        editorKind === "policy"
+          ? attachRolesRaw
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : [];
+      const res = await stageAuthorProposal({
+        kind: editorKind,
+        target_id: targetId.trim(),
+        artifact_markdown: artifactMd,
+        attach_roles,
+        eval_yaml: evalYaml.trim() || null,
+        summary: summary.trim() || `Stage ${editorKind} ${targetId.trim()}`,
+      });
+      setBanner(`Staged proposal ${res.proposal.id}`);
+      await refreshAll();
+      setTab("proposals");
+      await handleOpenProposal(res.proposal.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDraftWithAgent = async () => {
+    if (!draftPrompt.trim()) return;
+    setBusy(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const draft = await draftWithAgent({
+        provider: draftProvider,
+        kind: draftKind,
+        target_id: draftTargetId.trim() || undefined,
+        prompt: draftPrompt.trim(),
+      });
+      setEditorKind(draft.kind);
+      setTargetId(draft.target_id);
+      setArtifactMd(draft.artifact_markdown);
+      setEvalYaml(draft.eval_yaml || "");
+      setAttachRolesRaw((draft.attach_roles || []).join(", "));
+      setSummary(draft.summary || `Drafted ${draft.target_id}`);
+      setPreview(null);
+      setDraftOpen(false);
+      setBanner(`Drafted ${draft.target_id} via ${draft.provider}. Review, preview, and stage below.`);
+      if (draft.kind === "policy") setTab("policies");
+      else if (draft.kind === "role") setTab("roles");
+      else setTab("workflows");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePromote = async () => {
+    if (!proposalDetail) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await promoteAuthorProposal({
+        id: proposalDetail.proposal.id,
+        confirm_security_weakening: confirmWeakening,
+      });
+      setBanner(`Promoted ${proposalDetail.proposal.target_id} to live knowledge.`);
+      await refreshAll();
+      await handleOpenProposal(proposalDetail.proposal.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDiscard = async () => {
+    if (!proposalDetail) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await discardAuthorProposal({
+        id: proposalDetail.proposal.id,
+        reason: "Discarded from Studio",
+      });
+      setBanner(`Discarded proposal ${proposalDetail.proposal.id}.`);
+      await refreshAll();
+      await handleOpenProposal(proposalDetail.proposal.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRefineProposal = async () => {
+    if (!proposalDetail || !refineFeedback.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const refined = await refineWithAgent({
+        provider: refineProvider,
+        proposal: {
+          kind: proposalDetail.proposal.kind,
+          target_id: proposalDetail.proposal.target_id,
+          artifact_markdown: proposalDetail.artifact_markdown,
+          eval_yaml: proposalDetail.eval_yaml,
+          attach_roles: proposalDetail.proposal.attach_roles,
+        },
+        feedback: refineFeedback.trim(),
+      });
+      await stageAuthorProposal({
+        proposal_id: proposalDetail.proposal.id,
+        kind: refined.kind,
+        target_id: refined.target_id,
+        artifact_markdown: refined.artifact_markdown,
+        eval_yaml: refined.eval_yaml || null,
+        attach_roles: refined.attach_roles,
+        summary: refined.summary,
+      });
+      setRefineFeedback("");
+      setBanner(`Refined and re-staged ${proposalDetail.proposal.id}.`);
+      await refreshAll();
+      await handleOpenProposal(proposalDetail.proposal.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const drySummary = proposalDetail?.dry_run_summary || proposalDetail?.proposal.dry_run_summary;
+  const weakeningDetected = Boolean(
+    proposalDetail?.security_weakening_detected ?? proposalDetail?.proposal.security_weakening_detected,
+  );
+  const warnings = proposalDetail?.warnings ?? proposalDetail?.proposal.warnings ?? [];
+
+  return (
+    <Page
+      title="Authoring Studio"
+      lede="Proposal-first authoring for policies, roles, and workflows with dry-run eval impact, anti-weakening guards, and swappable agent drafters."
+    >
+      <ErrorBanner message={error} title="Authoring error" />
+      {banner ? (
+        <div className="mb-4 flex items-center gap-2 rounded-control border border-pass/30 bg-pass-tint px-4 py-2.5 text-sm text-pass">
+          <CheckCircle2 size={16} />
+          <span>{banner}</span>
+        </div>
+      ) : null}
+
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+        <SubTabs
+          ariaLabel="Studio sections"
+          active={activeTab}
+          onChange={setTab}
+          tabs={[
+            { id: "policies", label: "Policies", count: policies.length },
+            { id: "roles", label: "Roles", count: roles.length },
+            { id: "workflows", label: "Workflows", count: workflows.length },
+            {
+              id: "proposals",
+              label: "Proposals Queue",
+              count: proposals.filter((p) => p.status === "staged").length,
+            },
+          ]}
+        />
+        <button
+          type="button"
+          onClick={() => {
+            setDraftKind(
+              activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy",
+            );
+            setDraftOpen((v) => !v);
+          }}
+          className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+        >
+          <Sparkles size={14} />
+          Draft with Agent
+        </button>
+      </div>
+
+      {draftOpen ? (
+        <section className="mb-6 rounded-control border border-accent/40 bg-surface p-4 shadow-sm">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <Sparkles size={15} className="text-accent-mid" />
+              Draft with Agent
+            </h2>
+            <button
+              type="button"
+              onClick={() => setDraftOpen(false)}
+              className="text-xs text-muted hover:text-fg"
+            >
+              Close
+            </button>
+          </div>
+          <div className="grid gap-3 md:grid-cols-3">
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="font-medium text-secondary">Provider</span>
+              <select
+                value={draftProvider}
+                onChange={(e) => setDraftProvider(e.target.value)}
+                className="rounded-control border border-border bg-page px-2.5 py-1.5 text-sm"
+              >
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id} disabled={!p.available}>
+                    {p.label} ({p.adapter}){p.available ? "" : " — unavailable"}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="font-medium text-secondary">Artifact Kind</span>
+              <select
+                value={draftKind}
+                onChange={(e) => setDraftKind(e.target.value as ArtifactKind)}
+                className="rounded-control border border-border bg-page px-2.5 py-1.5 text-sm"
+              >
+                <option value="policy">Policy</option>
+                <option value="role">Role</option>
+                <option value="workflow">Workflow</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="font-medium text-secondary">Target ID (optional slug)</span>
+              <input
+                type="text"
+                value={draftTargetId}
+                onChange={(e) => setDraftTargetId(e.target.value)}
+                placeholder="e.g. policy-audit-log"
+                className="rounded-control border border-border bg-page px-2.5 py-1.5 font-mono text-sm"
+              />
+            </label>
+          </div>
+          <label className="mt-3 flex flex-col gap-1 text-xs">
+            <span className="font-medium text-secondary">Describe what you want to enforce or automate</span>
+            <textarea
+              rows={3}
+              value={draftPrompt}
+              onChange={(e) => setDraftPrompt(e.target.value)}
+              placeholder="e.g. Require all API routes to validate request schemas and redact PII from error logs..."
+              className="rounded-control border border-border bg-page p-2.5 text-sm"
+            />
+          </label>
+          <div className="mt-3 flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={busy || !draftPrompt.trim()}
+              onClick={handleDraftWithAgent}
+              className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+            >
+              <Sparkles size={14} />
+              {busy ? "Drafting…" : "Generate Draft"}
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {activeTab === "proposals" ? (
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-center gap-2">
+            {["all", "staged", "promoted", "discarded"].map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                  statusFilter === st
+                    ? "border-accent bg-accent-tint text-accent-mid"
+                    : "border-border bg-surface text-secondary hover:bg-page"
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
+
+          {filteredProposals.length === 0 ? (
+            <EmptyState
+              title="No proposals in queue"
+              hint="Stage a new policy, role, or workflow from the tabs above or use Draft with Agent."
+            />
+          ) : (
+            <div className="overflow-hidden rounded-control border border-border bg-surface">
+              <table className="w-full text-left text-sm">
+                <thead className="border-b border-border bg-page text-xs text-muted">
+                  <tr>
+                    <th className="px-4 py-2.5">Proposal</th>
+                    <th className="px-4 py-2.5">Kind</th>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5">Eval Delta</th>
+                    <th className="px-4 py-2.5">Updated</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {filteredProposals.map((p) => (
+                    <tr
+                      key={p.id}
+                      onClick={() => handleOpenProposal(p.id)}
+                      className="cursor-pointer hover:bg-page"
+                    >
+                      <td className="px-4 py-3">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs font-semibold">{p.target_id}</span>
+                          {p.security_weakening_detected ? (
+                            <span className="inline-flex items-center gap-1 rounded border border-warn/40 bg-warn-tint px-1.5 py-0.5 text-[11px] text-warn">
+                              <AlertTriangle size={12} />
+                              Weakening
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="mt-0.5 text-xs text-muted">{p.summary}</p>
+                      </td>
+                      <td className="px-4 py-3 font-mono text-xs">{p.kind}</td>
+                      <td className="px-4 py-3">
+                        <StatusBadge status={p.status} />
+                      </td>
+                      <td className="num px-4 py-3 text-xs">
+                        {p.dry_run_summary
+                          ? `${p.dry_run_summary.before_passed}/${p.dry_run_summary.before_total} → ${p.dry_run_summary.after_passed}/${p.dry_run_summary.after_total}`
+                          : "—"}
+                      </td>
+                      <td className="num px-4 py-3 text-xs text-muted">{p.updated_at}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      ) : (
+        <div className="grid gap-6 lg:grid-cols-12">
+          <section className="space-y-3 lg:col-span-5">
+            <div className="flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
+                {activeTab === "policies" ? (
+                  <ShieldCheck size={15} />
+                ) : activeTab === "roles" ? (
+                  <UserCheck size={15} />
+                ) : (
+                  <GitBranch size={15} />
+                )}
+                Active {activeTab}
+              </h2>
+              <button
+                type="button"
+                onClick={() =>
+                  openEditorForKind(
+                    activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy",
+                  )
+                }
+                className="rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-page"
+              >
+                + New {activeTab.slice(0, -1)}
+              </button>
+            </div>
+
+            {activeTab === "workflows" ? (
+              <div className="space-y-2">
+                {workflows.map((wf) => (
+                  <div
+                    key={wf.id}
+                    className="rounded-control border border-border bg-surface p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-fg">{wf.id}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const kdoc = knowledge.find((k) => k.id === wf.id);
+                          openEditorForKind(
+                            "workflow",
+                            wf.id,
+                            kdoc ? docToMarkdown(kdoc) : starterTemplate("workflow", wf.id),
+                          );
+                        }}
+                        className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                    <div className="mt-2">
+                      <ChipList items={wf.steps} limit={6} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {(activeTab === "policies" ? policies : roles).map((doc) => (
+                  <div
+                    key={doc.id}
+                    className="rounded-control border border-border bg-surface p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-semibold text-fg">{doc.id}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openEditorForKind(
+                            activeTab === "roles" ? "role" : "policy",
+                            doc.id,
+                            docToMarkdown(doc),
+                          )
+                        }
+                        className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                    <div className="mt-1.5">
+                      <ChipList items={doc.tags || []} limit={4} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-4 rounded-control border border-border bg-surface p-4 lg:col-span-7">
+            <div className="flex items-center justify-between">
+              <h2 className="flex items-center gap-2 text-sm font-semibold">
+                <FileText size={15} />
+                Proposal Editor ({editorKind})
+              </h2>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handlePreview}
+                  className="rounded-control border border-border bg-page px-3 py-1.5 text-xs font-medium hover:bg-surface disabled:opacity-50"
+                >
+                  Preview Dry-Run
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleStage}
+                  className="rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                >
+                  Stage Proposal
+                </button>
+              </div>
+            </div>
+
+            <div className="grid gap-3 md:grid-cols-2">
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-secondary">Target ID</span>
+                <input
+                  type="text"
+                  value={targetId}
+                  onChange={(e) => setTargetId(e.target.value)}
+                  className="rounded-control border border-border bg-page px-2.5 py-1.5 font-mono text-sm"
+                />
+              </label>
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-secondary">Summary</span>
+                <input
+                  type="text"
+                  value={summary}
+                  onChange={(e) => setSummary(e.target.value)}
+                  placeholder="Short description of this change"
+                  className="rounded-control border border-border bg-page px-2.5 py-1.5 text-sm"
+                />
+              </label>
+            </div>
+
+            {editorKind === "policy" ? (
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-secondary">
+                  Attach to Roles (comma-separated role IDs, optional)
+                </span>
+                <input
+                  type="text"
+                  value={attachRolesRaw}
+                  onChange={(e) => setAttachRolesRaw(e.target.value)}
+                  placeholder="e.g. role-implementer, role-reviewer"
+                  className="rounded-control border border-border bg-page px-2.5 py-1.5 font-mono text-xs"
+                />
+              </label>
+            ) : null}
+
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="font-medium text-secondary">Artifact Markdown (YAML frontmatter + body)</span>
+              <textarea
+                rows={12}
+                value={artifactMd}
+                onChange={(e) => setArtifactMd(e.target.value)}
+                className="rounded-control border border-border bg-page p-2.5 font-mono text-xs"
+              />
+            </label>
+
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="font-medium text-secondary">Optional Sidecar Eval YAML (evals/roles/&lt;id&gt;.yaml)</span>
+              <textarea
+                rows={4}
+                value={evalYaml}
+                onChange={(e) => setEvalYaml(e.target.value)}
+                placeholder="cases: ..."
+                className="rounded-control border border-border bg-page p-2.5 font-mono text-xs"
+              />
+            </label>
+
+            {preview ? (
+              <div className="space-y-3 rounded-control border border-border bg-page p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold">Dry-Run Impact</span>
+                  <span className="num">
+                    {preview.dry_run_summary.before_passed}/{preview.dry_run_summary.before_total} →{" "}
+                    {preview.dry_run_summary.after_passed}/{preview.dry_run_summary.after_total} passing
+                  </span>
+                </div>
+                {preview.security_weakening_detected ? (
+                  <div className="rounded border border-warn/40 bg-warn-tint p-2 text-warn">
+                    <p className="font-semibold">Security weakening detected:</p>
+                    <ul className="mt-1 list-disc pl-4">
+                      {preview.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
+                {Object.entries(preview.diffs).map(([file, diff]) => (
+                  <div key={file}>
+                    <p className="mb-1 font-mono text-[11px] text-muted">{file}</p>
+                    <pre className="max-h-48 overflow-auto rounded border border-border bg-surface p-2 font-mono text-[11px]">
+                      {diff}
+                    </pre>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </section>
+        </div>
+      )}
+
+      <Drawer
+        open={selectedProposalId !== null}
+        onClose={() => {
+          setSelectedProposalId(null);
+          setProposalDetail(null);
+        }}
+        title={proposalDetail?.proposal.target_id || selectedProposalId || "Proposal"}
+        subtitle={proposalDetail ? `${proposalDetail.proposal.id} · ${proposalDetail.proposal.kind}` : undefined}
+        headerActions={
+          proposalDetail ? <StatusBadge status={proposalDetail.proposal.status} /> : undefined
+        }
+      >
+        {!proposalDetail ? (
+          <p className="text-sm text-muted">Loading proposal details…</p>
+        ) : (
+          <div className="space-y-5 text-sm">
+            {drySummary ? (
+              <section className="rounded-control border border-border bg-page p-3 text-xs">
+                <h3 className="font-semibold text-fg">Dry-Run Eval / Trace Impact</h3>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="text-muted">Before:</span>{" "}
+                    <span className="num font-medium">
+                      {drySummary.before_passed}/{drySummary.before_total}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-muted">After:</span>{" "}
+                    <span className="num font-medium">
+                      {drySummary.after_passed}/{drySummary.after_total}
+                    </span>
+                  </div>
+                </div>
+                {drySummary.newly_passing.length > 0 ? (
+                  <div className="mt-2">
+                    <span className="font-medium text-pass">Newly passing ({drySummary.newly_passing.length}):</span>
+                    <div className="mt-1">
+                      <ChipList items={drySummary.newly_passing} limit={5} />
+                    </div>
+                  </div>
+                ) : null}
+                {drySummary.newly_failing.length > 0 ? (
+                  <div className="mt-2">
+                    <span className="font-medium text-fail">Newly failing ({drySummary.newly_failing.length}):</span>
+                    <div className="mt-1">
+                      <ChipList items={drySummary.newly_failing} limit={5} />
+                    </div>
+                  </div>
+                ) : null}
+                {drySummary.affected_roles.length > 0 ? (
+                  <div className="mt-2">
+                    <span className="text-muted">Affected roles:</span>
+                    <div className="mt-1">
+                      <ChipList items={drySummary.affected_roles} limit={6} />
+                    </div>
+                  </div>
+                ) : null}
+              </section>
+            ) : null}
+
+            {weakeningDetected ? (
+              <section className="rounded-control border border-warn/40 bg-warn-tint p-3 text-xs text-warn">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle size={14} />
+                  Anti-weakening Guard Triggered
+                </div>
+                <ul className="mt-1.5 list-disc pl-4">
+                  {warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+                {proposalDetail.proposal.status === "staged" ? (
+                  <label className="mt-2.5 flex items-center gap-2 font-medium text-fg">
+                    <input
+                      type="checkbox"
+                      checked={confirmWeakening}
+                      onChange={(e) => setConfirmWeakening(e.target.checked)}
+                    />
+                    I explicitly confirm weakening security requirements on promote
+                  </label>
+                ) : null}
+              </section>
+            ) : null}
+
+            <section className="space-y-2">
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Unified Diff</h3>
+              {proposalDetail.diffs && Object.keys(proposalDetail.diffs).length > 0 ? (
+                Object.entries(proposalDetail.diffs).map(([file, diff]) => (
+                  <div key={file}>
+                    <p className="mb-1 font-mono text-[11px] text-muted">{file}</p>
+                    <pre className="max-h-60 overflow-auto rounded-control border border-border bg-page p-2.5 font-mono text-[11px]">
+                      {diff}
+                    </pre>
+                  </div>
+                ))
+              ) : (
+                <p className="text-xs text-muted">No diff against current live files.</p>
+              )}
+            </section>
+
+            {proposalDetail.proposal.status === "staged" ? (
+              <section className="space-y-2 rounded-control border border-border bg-page p-3">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold">
+                  <Sparkles size={13} className="text-accent-mid" />
+                  Refine with Agent
+                </h3>
+                <select
+                  value={refineProvider}
+                  onChange={(e) => setRefineProvider(e.target.value)}
+                  className="w-full rounded-control border border-border bg-surface px-2 py-1 text-xs"
+                >
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id} disabled={!p.available}>
+                      {p.label} ({p.adapter})
+                    </option>
+                  ))}
+                </select>
+                <textarea
+                  rows={2}
+                  value={refineFeedback}
+                  onChange={(e) => setRefineFeedback(e.target.value)}
+                  placeholder="Describe refinements for the agent..."
+                  className="w-full rounded-control border border-border bg-surface p-2 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={busy || !refineFeedback.trim()}
+                  onClick={handleRefineProposal}
+                  className="inline-flex items-center gap-1 rounded-control border border-accent bg-accent-tint px-2.5 py-1 text-xs font-medium text-accent-mid disabled:opacity-50"
+                >
+                  <Sparkles size={12} />
+                  Refine & Re-stage
+                </button>
+              </section>
+            ) : null}
+
+            {proposalDetail.proposal.status === "staged" ? (
+              <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={handleDiscard}
+                  className="inline-flex items-center gap-1 rounded-control border border-fail/40 bg-fail-tint px-3 py-1.5 text-xs font-medium text-fail disabled:opacity-50"
+                >
+                  <XCircle size={14} />
+                  Discard
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || (weakeningDetected && !confirmWeakening)}
+                  onClick={handlePromote}
+                  className="inline-flex items-center gap-1 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  <CheckCircle2 size={14} />
+                  Promote to Live
+                </button>
+              </div>
+            ) : null}
+          </div>
+        )}
+      </Drawer>
+    </Page>
+  );
+}

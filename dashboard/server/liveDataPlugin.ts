@@ -144,7 +144,7 @@ export default function liveDataPlugin(): Plugin {
         }, DEBOUNCE_MS);
       };
 
-      for (const relDir of ["data", "traces"]) {
+      for (const relDir of ["data", "traces", "knowledge", "evals"]) {
         const target = path.join(repoRoot, relDir);
         if (!fs.existsSync(target)) continue;
         try {

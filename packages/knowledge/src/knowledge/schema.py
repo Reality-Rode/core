@@ -1,8 +1,11 @@
 """Frontmatter schema validation."""
+import re
 from datetime import date
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
 class KnowledgeDoc(BaseModel):
@@ -26,6 +29,10 @@ class KnowledgeDoc(BaseModel):
     model_hint: Optional[str] = None
     output_contract: Optional[str] = None
     steps: list[str] = Field(default_factory=list)
+    on_complete: Optional[dict[str, Any]] = None
+    rework_roles: Optional[list[str]] = None
+    rework_target: Optional[str] = None
+    routing_keywords: Optional[list[str]] = None
 
     @field_validator("effective_to")
     @classmethod
@@ -33,6 +40,25 @@ class KnowledgeDoc(BaseModel):
         if v and info.data.get("effective_from") and v < info.data["effective_from"]:
             raise ValueError("effective_to must be after effective_from")
         return v
+
+    @field_validator("steps")
+    @classmethod
+    def validate_steps(cls, v: list[str]) -> list[str]:
+        for item in v:
+            if not isinstance(item, str) or not _SLUG_RE.match(item):
+                raise ValueError(f"steps entries must be non-empty slug strings, got {item!r}")
+        return v
+
+    @model_validator(mode="after")
+    def validate_rework_target(self) -> "KnowledgeDoc":
+        if self.rework_target is not None:
+            if not isinstance(self.rework_target, str) or not _SLUG_RE.match(self.rework_target):
+                raise ValueError(f"rework_target must be a non-empty slug string, got {self.rework_target!r}")
+            if self.steps and self.rework_target not in self.steps:
+                raise ValueError(
+                    f"rework_target {self.rework_target!r} must be listed in steps {self.steps!r}"
+                )
+        return self
 
 
 def validate_frontmatter(frontmatter: dict) -> KnowledgeDoc:
