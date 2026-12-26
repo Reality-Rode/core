@@ -665,7 +665,7 @@ def epoch_to_iso(value: Any) -> str | None:
 _QUOTED_RE = re.compile(r'"[^"\n]*"|(?<!\w)\'[^\'\n]*\'(?!\w)')
 _WIN_PATH_RE = re.compile(r"[a-z]:[\\/][^\s,;:\"'()\[\]{}]+")
 _POSIX_PATH_RE = re.compile(
-    r"(?:(?:\.\.?|~)?[\\/][^\s,;:\"'()\[\]{}]+|[a-z0-9._-]+[\\/][a-z0-9._\\/-]+)"
+    r"(?:(?:\.\.?|~)?[\\/][^\s,;:\"'()\[\]{}]+|(?<![a-z0-9._-])[a-z0-9._-]+[\\/][a-z0-9._\\/-]+)"
 )
 _HEX_SHA_RE = re.compile(r"\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
 _ISO_TS_RE = re.compile(
@@ -676,7 +676,7 @@ _INT_RE = re.compile(r"\b\d+\b")
 
 def normalize_task_template(text: str | None) -> str:
     """Normalize a task/trace title into a deterministic clustering template."""
-    s = (text or "").strip().lower()
+    s = (text or "").strip().lower()[:4096]
     if not s:
         return "untitled"
     s = _QUOTED_RE.sub("<str>", s)

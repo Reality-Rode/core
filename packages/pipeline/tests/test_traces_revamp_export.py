@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -206,3 +207,16 @@ def test_trace_schema_declares_additive_fields_and_rejects_invalid_source():
         pass
     else:
         raise AssertionError("invalid source should raise ValidationError")
+
+
+def test_normalize_task_template_bounds_long_slash_free_input_and_keeps_paths():
+    started = time.perf_counter()
+    result = dashboard_export.normalize_task_template('a' * 40000)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5
+    assert result == 'a' * 120
+    assert dashboard_export.normalize_task_template('packages/pipeline/src/foo.py') == '<path>'
+    assert dashboard_export.normalize_task_template('/var/log/app.log') == '<path>'
+    assert '<path>' in dashboard_export.normalize_task_template(
+        r'Fix bug 42 in D:\reality-rode\core\packages\pipeline\src\export_ui.py'
+    )

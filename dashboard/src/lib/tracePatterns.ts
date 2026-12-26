@@ -49,12 +49,12 @@ function deriveSpanKind(span: TraceSpan): string {
 }
 
 function normalizeTaskTemplate(text?: string | null): string {
-  let s = (text ?? "").trim().toLowerCase();
+  let s = (text ?? "").trim().toLowerCase().slice(0, 4096);
   if (!s) return "untitled";
   s = s.replace(/"[^"\n]*"|(?<!\w)'[^'\n]*'(?!\w)/g, "<str>");
   s = s.replace(/[a-z]:[\\/][^\s,;:"'()\[\]{}]+/g, "<path>");
   s = s.replace(
-    /(?:(?:\.\.?|~)?[\\/][^\s,;:"'()\[\]{}]+|[a-z0-9._-]+[\\/][a-z0-9._\\/-]+)/g,
+    /(?:(?:\.\.?|~)?[\\/][^\s,;:"'()\[\]{}]+|(?<![a-z0-9._-])[a-z0-9._-]+[\\/][a-z0-9._\\/-]+)/g,
     "<path>",
   );
   s = s.replace(/\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/g, "<sha>");

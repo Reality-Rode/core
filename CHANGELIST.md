@@ -10,9 +10,9 @@ Deduplicate `LocalJSONLTracingProcessor` registrations by resolved sink path, fi
 - **Additive trace schema fields (T2):**
   - Added optional `start_time`/`end_time` to `TraceSpan` and `source`, `session_id`, `turn`, `timestamp`, `score`, `pattern_key` to `TraceRow` in [`packages/pipeline/src/pipeline/schema.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/schema.py#L31-L54).
 - **Export leak fix, span deduplication, and trace enrichment (T3):**
-  - Extended `sanitize_span()` to preserve finite numeric `start_time`/`end_time` and added `split_run_id()`, `epoch_to_iso()`, `normalize_task_template()`, `span_kind_signature()`, and `pattern_key()` in [`packages/pipeline/src/pipeline/dashboard_export.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/dashboard_export.py#L621-L739).
+  - Extended `sanitize_span()` to preserve finite numeric `start_time`/`end_time` and added `split_run_id()`, `epoch_to_iso()`, `normalize_task_template()`, `span_kind_signature()`, and `pattern_key()`; anchored the second `_POSIX_PATH_RE` alternation with `(?<![a-z0-9._-])` and capped raw template input at 4096 characters to bound quadratic ReDoS backtracking in [`packages/pipeline/src/pipeline/dashboard_export.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/dashboard_export.py#L621-L739).
   - Implemented two-pass demo trace filtering, per-trace `(span_id, event)` deduplication preserving empty `span_id` spans, and per-source metadata/pattern enrichment in [`packages/pipeline/src/pipeline/export_ui.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/export_ui.py#L53-L66) and [`packages/pipeline/src/pipeline/export_ui.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/export_ui.py#L190-L347).
-  - Added 6 export unit tests in [`packages/pipeline/tests/test_traces_revamp_export.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/tests/test_traces_revamp_export.py#L1-L208).
+  - Added 7 export unit tests in [`packages/pipeline/tests/test_traces_revamp_export.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/tests/test_traces_revamp_export.py#L1-L222).
 - **Frontend types and fallback helpers (T4):**
   - Mirrored additive `TraceSource`, `TraceSpan`, and `TraceRow` fields in [`dashboard/src/lib/api.ts`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/dashboard/src/lib/api.ts#L48-L74).
   - Added backwards-compatible `traceSource()`, `traceSessionId()`, `traceTurn()`, `patternKeyOf()`, `parsePatternKey()`, and `formatLocalTimestamp()` in [`dashboard/src/lib/tracePatterns.ts`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/dashboard/src/lib/tracePatterns.ts#L1-L150).
@@ -27,10 +27,10 @@ Repeated `register_processor()` calls previously multiplied JSONL span writes pe
 ## Subsystem Impact
 - **Runtime tracing (`packages/runtime`):** Deduplicates global processor registration per canonical resolved path while preserving distinct sinks.
 - **Pipeline export & schema (`packages/pipeline`):** Additive, backwards-compatible Pydantic fields; clean two-pass filtering and span deduplication without modifying checked-in `dashboard/public/data/*`.
-- **Dashboard UI (`dashboard`):** Zero new npm dependencies; fallback helpers in `tracePatterns.ts` keep legacy `traces.json` snapshots rendering cleanly.
+- **Dashboard UI (`dashboard`):** Zero new npm dependencies; fallback helpers in `tracePatterns.ts` keep legacy `traces.json` snapshots rendering cleanly. `normalizeTaskTemplate` uses the same `(?<![a-z0-9._-])` anchor and 4096-character input cap.
 
 ## Verification
-- `pytest packages/pipeline/tests --import-mode=importlib -q -p no:cacheprovider`: 241 passed (including `test_traces_revamp_export.py`: 6 passed)
+- `pytest packages/pipeline/tests --import-mode=importlib -q -p no:cacheprovider`: 242 passed (including `test_traces_revamp_export.py`: 7 passed)
 - `pytest packages/knowledge/tests --import-mode=importlib -q -p no:cacheprovider`: 10 passed
 - `pytest packages/harness/tests --import-mode=importlib -q -p no:cacheprovider`: 10 passed
 - `pytest packages/metrics/tests --import-mode=importlib -q -p no:cacheprovider`: 16 passed
