@@ -150,14 +150,14 @@ def changed_since(repo: Path | None, baseline: dict[str, Any] | None) -> list[st
         verify = _run_git(root, ["rev-parse", "--verify", "--quiet", f"{base_head}^{{commit}}"])
         if verify is not None and verify.returncode == 0:
             # Committed diff between baseline HEAD and current HEAD (catches commits, rebases, resets)
-            diff_head = _run_git(root, ["diff", "--name-only", "-z", base_head, "HEAD"])
+            diff_head = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head, "HEAD"])
             if diff_head is not None and diff_head.returncode == 0:
                 for p in diff_head.stdout.split("\0"):
                     norm = _norm_path(p)
                     if norm:
                         changed.add(norm)
             # Working tree vs baseline HEAD, excluding files already dirty with identical hash at baseline
-            diff_wt = _run_git(root, ["diff", "--name-only", "-z", base_head])
+            diff_wt = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head])
             if diff_wt is not None and diff_wt.returncode == 0:
                 for p in diff_wt.stdout.split("\0"):
                     norm = _norm_path(p)

@@ -172,3 +172,55 @@ def test_check_turn_inactive_for_non_git_or_missing_baseline(tmp_path: Path) -> 
     assert res2 == {"active": False, "changed": [], "violations": [], "reasons": []}
     res3 = check_turn(repo, {}, forbidden=["edit-code"])
     assert res3 == {"active": False, "changed": [], "violations": [], "reasons": []}
+
+
+def _commit_injector(repo: Path) -> None:
+    src = repo / "packages" / "pipeline" / "src"
+    src.mkdir(parents=True)
+    (src / "injector.py").write_text("VALUE = 1\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "add injector")
+    # Force rename detection so a committed git mv would otherwise report only the destination.
+    _git(repo, "config", "diff.renames", "true")
+
+
+def test_committed_rename_into_runtime_data_is_edit_code_violation(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    _commit_injector(repo)
+    base = snapshot(repo)
+    assert base is not None
+
+    (repo / "data").mkdir()
+    _git(repo, "mv", "packages/pipeline/src/injector.py", "data/injector.py")
+    _git(repo, "commit", "-m", "move injector into runtime data")
+
+    changed = changed_since(repo, base)
+    assert "packages/pipeline/src/injector.py" in changed
+    assert "data/injector.py" in changed
+
+    res = check_turn(repo, base, forbidden=["edit-code"])
+    assert res["active"] is True
+    assert "packages/pipeline/src/injector.py" in res["changed"]
+    assert "data/injector.py" not in res["changed"]
+    assert res["violations"] == ["edit-code"]
+
+
+def test_committed_rename_outside_assigned_paths_is_violation(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    _commit_injector(repo)
+    base = snapshot(repo)
+    assert base is not None
+
+    (repo / "docs").mkdir()
+    _git(repo, "mv", "packages/pipeline/src/injector.py", "docs/injector.py")
+    _git(repo, "commit", "-m", "move injector into docs")
+
+    changed = changed_since(repo, base)
+    assert "packages/pipeline/src/injector.py" in changed
+    assert "docs/injector.py" in changed
+
+    res = check_turn(repo, base, forbidden=[], assigned_paths=["docs/"])
+    assert res["active"] is True
+    assert "packages/pipeline/src/injector.py" in res["changed"]
+    assert res["violations"] == ["assigned-paths"]
+    assert "packages/pipeline/src/injector.py" in res["reasons"][0]
