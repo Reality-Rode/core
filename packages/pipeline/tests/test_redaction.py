@@ -123,3 +123,14 @@ def test_hyphenated_colon_secret_keys_are_redacted() -> None:
         assert "[REDACTED]" in out, sample
     prose = "policy-secrets: active role injection"
     assert redact_text(prose) == prose
+
+
+def test_policy_token_assignments_are_redacted() -> None:
+    eq = redact_text("policy-token=leakedvalue123")
+    assert "leakedvalue123" not in eq
+    assert "policy-token=[REDACTED]" in eq
+    quoted = redact_text('policy-token: "leakedvalue123"')
+    assert "leakedvalue123" not in quoted
+    assert "[REDACTED]" in quoted
+    prose = "policy-secrets: active role injection"
+    assert redact_text(prose) == prose

@@ -74,7 +74,7 @@ def _env_repl(match: re.Match[str]) -> str:
     if low in _PLACEHOLDER_VALUES or set(val) <= {"*", ".", "x", "X"}:
         return match.group(0)
     # Knowledge doc ids such as policy-secrets: are labels, not secret assignments.
-    if key.lower().startswith("policy-"):
+    if key.lower().startswith("policy-") and sep.strip() == ":" and not quote:
         return match.group(0)
     return f"{key}{sep}{quote}[REDACTED]{end_quote}"
 

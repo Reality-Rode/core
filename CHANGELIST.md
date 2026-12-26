@@ -8,7 +8,7 @@ Implement security hardening, telemetry redaction/timing, routing and alignment 
 
 - **T1A — Shared Redaction Helper:**
   - [`packages/pipeline/src/pipeline/redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/redaction.py#L1-L103): Pure stdlib linear-time `redact_text` and recursive `redact_obj` redacting PEM private keys, Bearer tokens, provider keys (`sk-*`, `gh[pousr]_*`, `github_pat_*`, `AKIA*`), and `.env`-style secret assignments.
-  - [`packages/pipeline/tests/test_redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_redaction.py#L1-L125): Unit and adversarial linear-time tests for all redaction patterns and recursive object traversal.
+  - [`packages/pipeline/tests/test_redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_redaction.py#L1-L136): Unit and adversarial linear-time tests for all redaction patterns and recursive object traversal.
 - **T1B — YAML Frontmatter Hardening:**
   - [`packages/knowledge/src/knowledge/mcp_server.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/knowledge/src/knowledge/mcp_server.py#L18-L78): Build frontmatter dict, validate via `validate_frontmatter`, and serialize via `yaml.safe_dump` with bounded slug sanitization in `_write_proposal`.
   - [`packages/closedloop/src/closedloop/closedloop.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/closedloop/src/closedloop/closedloop.py#L1-L105): Sanitize `doc_id` slug, validate frontmatter via `validate_frontmatter`, serialize via `yaml.safe_dump`, and parse frontmatter safely in `write_proposal`.
@@ -38,7 +38,9 @@ Implement security hardening, telemetry redaction/timing, routing and alignment 
 
 - **Rework #1:** loopback `Host`/`Origin` guard on dev `GET /data/*.json` in [`dashboard/server/liveDataPlugin.ts`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/dashboard/server/liveDataPlugin.ts#L1-L231); alignment harvest candidates now include `role_id`, `pair_id`, and `pair_role` so `--promote --split dev` passes `validate_case`; env-assignment redaction no longer rewrites hyphenated prose such as `policy-secrets: active role injection`.
 
-- **Rework #2:** [`packages/pipeline/src/pipeline/redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/redaction.py#L1-L103) again redacts hyphenated colon-separated secret keys (`client-secret:`, `my-secret:`, `aws-secret-access-key:`) and exempts only keys that start with `policy-`, so `policy-secrets: active role injection` stays intact. Covered by [`packages/pipeline/tests/test_redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_redaction.py#L1-L125).
+- **Rework #2:** [`packages/pipeline/src/pipeline/redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/redaction.py#L1-L103) again redacts hyphenated colon-separated secret keys (`client-secret:`, `my-secret:`, `aws-secret-access-key:`) and exempts only keys that start with `policy-`, so `policy-secrets: active role injection` stays intact. Covered by [`packages/pipeline/tests/test_redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_redaction.py#L1-L136).
+
+- **Rework #3:** [`packages/pipeline/src/pipeline/redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/redaction.py#L1-L103) exempts `policy-*` keys only for unquoted colon assignments, so `policy-token=leakedvalue123` and `policy-token: "leakedvalue123"` are redacted while `policy-secrets: active role injection` stays intact. Covered by [`packages/pipeline/tests/test_redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_redaction.py#L1-L136).
 
 ## Why
 
@@ -52,7 +54,7 @@ Close security and reliability gaps identified during prior reviews (YAML frontm
 
 ## Verification
 
-- **Pytest (6 packages):** 315 passed, 0 failed (`knowledge` 11, `harness` 10, `metrics` 16, `closedloop` 6, `runtime` 9, `pipeline` 263), after replacing the tier2/tier3 `< 1.0` ceiling assertions in [`packages/pipeline/tests/test_injection_benchmark.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_injection_benchmark.py#L34-L35) with non-regression floors.
+- **Pytest (6 packages):** 316 passed, 0 failed (`knowledge` 11, `harness` 10, `metrics` 16, `closedloop` 6, `runtime` 9, `pipeline` 264), after replacing the tier2/tier3 `< 1.0` ceiling assertions in [`packages/pipeline/tests/test_injection_benchmark.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_injection_benchmark.py#L34-L35) with non-regression floors.
 - **CI Gate:** `python -B -m pipeline.ci_gate --knowledge-dir D:\reality-rode\worktrees\hardening-and-telemetry\knowledge` -> `policy case gate PASS`, `injection benchmark GATE PASS`, `HEADROOM tier2: 25/26 (96.2%)`, `HEADROOM tier3: 20/20 (100.0%)`, `HEADROOM holdout: 18/19 (94.7%)` (up from 14/19, zero regressions).
 - **Export UI:** `python -B -m pipeline.export_ui --out "$env:TEMP\rr-hardening-export"` -> exit 0, `dashboard/public/data/*` untouched.
 - **Dashboard:** `npx tsc --noEmit`, `npm run build` (`dist/index.html` confirmed free of `rr-notes-token`), and `npm run smoke` (`Smoke test PASSED`) -> all exit 0.
