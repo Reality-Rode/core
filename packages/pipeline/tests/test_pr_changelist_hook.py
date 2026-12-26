@@ -587,3 +587,32 @@ def test_resolve_pr_base_priority_override_config_ancestor_ambiguous(
     assert res_ovr["planned_commands"]["create"][:6] == [
         "gh", "pr", "create", "--base", "release/v2", "--head"
     ]
+
+
+def test_cap_word_boundary_strips_dangling_stopwords_and_punctuation() -> None:
+    from pipeline.pr_changelist_hook import _cap_word_boundary
+
+    raw = "Add git-backed session enforcement, telemetry redaction, and live dashboard with extra trailing words"
+    capped = _cap_word_boundary(raw, max_len=80)
+    assert len(capped) <= 80
+    assert not capped.lower().endswith((" with", " and", ",", ";", ":", "-", "/"))
+    assert capped == "Add git-backed session enforcement, telemetry redaction, and live dashboard"
+
+    short = _cap_word_boundary("Refactor to something very long indeed", max_len=12)
+    assert short == "Refactor to"
+
+
+def test_run_on_complete_title_override(tmp_path: Path) -> None:
+    from pipeline.pr_changelist_hook import run_on_complete
+
+    repo = _init_repo(tmp_path, branch="feat/title-override", push_branch=True)
+
+    res = run_on_complete(
+        {"hook": "pr-changelist", "changelist": "CHANGELIST.md"},
+        repo=repo,
+        mode="dry_run",
+        title_override="Custom PR title for hardening",
+    )
+    assert res["status"] == "dry_run"
+    create_cmd = res["planned_commands"]["create"]
+    assert create_cmd[create_cmd.index("--title") + 1] == "Custom PR title for hardening"

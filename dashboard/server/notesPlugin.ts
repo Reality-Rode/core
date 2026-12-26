@@ -1,8 +1,11 @@
 import type { Plugin } from "vite";
 import { execFileSync, spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+const MAX_BODY_BYTES = 65536;
 
 function resolveRepoRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -49,20 +52,120 @@ function resolvePythonExe(repoRoot: string): string {
   return "python";
 }
 
+function extractHostname(hostHeader: string): string {
+  const trimmed = hostHeader.trim().toLowerCase();
+  if (trimmed.startsWith("[")) {
+    const close = trimmed.indexOf("]");
+    return close > 0 ? trimmed.slice(1, close) : trimmed;
+  }
+  const colon = trimmed.indexOf(":");
+  return colon > 0 ? trimmed.slice(0, colon) : trimmed;
+}
+
+function isAllowedHost(hostname: string): boolean {
+  const norm = hostname.trim().toLowerCase();
+  if (norm === "127.0.0.1" || norm === "localhost" || norm === "::1") {
+    return true;
+  }
+  const configured = process.env.RR_DASHBOARD_HOST?.trim().toLowerCase();
+  if (configured && norm === configured) {
+    return true;
+  }
+  return false;
+}
+
+function verifyBearerToken(authHeader: string | undefined, expectedToken: string): boolean {
+  if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    return false;
+  }
+  const provided = authHeader.slice("Bearer ".length).trim();
+  const a = Buffer.from(provided, "utf-8");
+  const b = Buffer.from(expectedToken, "utf-8");
+  if (a.length !== b.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(a, b);
+}
+
 export default function notesPlugin(): Plugin {
+  const bootToken = crypto.randomBytes(32).toString("hex");
+
   return {
     name: "notes",
+    apply: "serve",
+    transformIndexHtml(html) {
+      return {
+        html,
+        tags: [
+          {
+            tag: "meta",
+            attrs: { name: "rr-notes-token", content: bootToken },
+            injectTo: "head",
+          },
+        ],
+      };
+    },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         if (req.method !== "POST" || req.url !== "/api/notes") {
           return next();
         }
 
-        let body = "";
-        req.on("data", (chunk) => {
-          body += chunk;
+        const hostHeader = typeof req.headers.host === "string" ? req.headers.host : "";
+        if (!hostHeader || !isAllowedHost(extractHostname(hostHeader))) {
+          res.statusCode = 403;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ ok: false, error: "Forbidden host" }));
+          return;
+        }
+
+        const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
+        if (originHeader) {
+          let originHost = "";
+          try {
+            originHost = new URL(originHeader).hostname;
+          } catch {
+            originHost = "";
+          }
+          if (!originHost || !isAllowedHost(originHost)) {
+            res.statusCode = 403;
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ ok: false, error: "Forbidden origin" }));
+            return;
+          }
+        }
+
+        const authHeader =
+          typeof req.headers.authorization === "string" ? req.headers.authorization : undefined;
+        if (!verifyBearerToken(authHeader, bootToken)) {
+          res.statusCode = 401;
+          res.setHeader("Content-Type", "application/json");
+          res.end(JSON.stringify({ ok: false, error: "Unauthorized" }));
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        let tooLarge = false;
+
+        req.on("data", (chunk: Buffer | string) => {
+          if (tooLarge) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf-8");
+          totalBytes += buf.length;
+          if (totalBytes > MAX_BODY_BYTES) {
+            tooLarge = true;
+            res.statusCode = 413;
+            res.setHeader("Content-Type", "application/json");
+            res.end(JSON.stringify({ ok: false, error: "Payload too large" }));
+            req.resume();
+            return;
+          }
+          chunks.push(buf);
         });
+
         req.on("end", () => {
+          if (tooLarge) return;
+          const body = Buffer.concat(chunks).toString("utf-8");
           const cwd = resolveRepoRoot();
           const pythonExe = resolvePythonExe(cwd);
           const srcDirs = [
@@ -73,13 +176,10 @@ export default function notesPlugin(): Plugin {
             path.join("packages", "closedloop", "src"),
             path.join("packages", "runtime", "src"),
           ];
-          const pythonPath = srcDirs
-            .map((p) => path.join(cwd, p))
-            .join(path.delimiter);
-
+          const pythonPath = srcDirs.map((p) => path.join(cwd, p)).join(path.delimiter);
           const env = { ...process.env, PYTHONPATH: pythonPath };
 
-          const proc = spawn(pythonExe, ["-m", "pipeline.page_notes"], {
+          const proc = spawn(pythonExe, ["-B", "-m", "pipeline.page_notes"], {
             cwd,
             env,
             stdio: ["pipe", "pipe", "pipe"],

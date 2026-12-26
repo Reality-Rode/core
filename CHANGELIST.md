@@ -1,42 +1,52 @@
-# Traces revamp: processor deduplication, enriched trace export, and session/pattern UI
+# Hardening, telemetry redaction, closed-loop harvest, and live dashboard
 
 ## Summary
-Deduplicate `LocalJSONLTracingProcessor` registrations by resolved sink path, fix the two-pass demo trace leak and per-trace span duplication in `export_ui`, enrich exported `TraceRow` and `TraceSpan` records with source/session/turn/timestamp/score/pattern metadata, redesign `/traces` around Sessions, Similar Groups, and All Traces views, and pair `span_start`/`span_end` events with durations in `TraceInspector`.
+
+Implement security hardening, telemetry redaction/timing, routing and alignment improvements, dev-only live dashboard auto-refresh, and gated closed-loop candidate harvesting across Waves 1–4 (T1A–T4A) on `feat/hardening-and-telemetry`.
 
 ## Changes
-- **Runtime processor deduplication (T1):**
-  - Added path-normalized `_REGISTERED` cache, `_path_key()`, `_reset_registered_processors_for_tests()`, and deduplicated `register_processor()` in [`packages/runtime/src/realityrode_runtime/tracing.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/runtime/src/realityrode_runtime/tracing.py#L74-L98).
-  - Added 3 unit tests covering repeated `emit_case_spans`, relative vs. resolved path identity, and distinct paths in [`packages/runtime/tests/test_tracing_dedupe.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/runtime/tests/test_tracing_dedupe.py#L1-L74).
-- **Additive trace schema fields (T2):**
-  - Added optional `start_time`/`end_time` to `TraceSpan` and `source`, `session_id`, `turn`, `timestamp`, `score`, `pattern_key` to `TraceRow` in [`packages/pipeline/src/pipeline/schema.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/schema.py#L31-L54).
-- **Export leak fix, span deduplication, and trace enrichment (T3):**
-  - Extended `sanitize_span()` to preserve finite numeric `start_time`/`end_time` and added `split_run_id()`, `epoch_to_iso()`, `normalize_task_template()`, `span_kind_signature()`, and `pattern_key()`; anchored the second `_POSIX_PATH_RE` alternation with `(?<![a-z0-9._-])` and capped raw template input at 4096 characters to bound quadratic ReDoS backtracking in [`packages/pipeline/src/pipeline/dashboard_export.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/dashboard_export.py#L621-L739).
-  - Implemented two-pass demo trace filtering, per-trace `(span_id, event)` deduplication preserving empty `span_id` spans, and per-source metadata/pattern enrichment in [`packages/pipeline/src/pipeline/export_ui.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/export_ui.py#L53-L66) and [`packages/pipeline/src/pipeline/export_ui.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/export_ui.py#L190-L347).
-  - Added 7 export unit tests in [`packages/pipeline/tests/test_traces_revamp_export.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/tests/test_traces_revamp_export.py#L1-L222).
-- **Frontend types and fallback helpers (T4):**
-  - Mirrored additive `TraceSource`, `TraceSpan`, and `TraceRow` fields in [`dashboard/src/lib/api.ts`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/dashboard/src/lib/api.ts#L48-L74).
-  - Added backwards-compatible `traceSource()`, `traceSessionId()`, `traceTurn()`, `patternKeyOf()`, `parsePatternKey()`, and `formatLocalTimestamp()` in [`dashboard/src/lib/tracePatterns.ts`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/dashboard/src/lib/tracePatterns.ts#L1-L150).
-- **`/traces` page redesign (T5):**
-  - Rebuilt [`dashboard/src/pages/Traces.tsx`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/dashboard/src/pages/Traces.tsx#L1-L813) with a 4-KPI strip (Total traces, Sessions, Similar groups, Failures), `SubTabs` view switcher (`sessions` default, `groups`, `all`), `source` filter without clobbering `q=all`, paginated session timelines with unassigned live runs and non-session source pills, deterministic pattern-group clustering with sample inspection and expandable member lists, and upgraded All Traces table with Source and Time columns.
-- **Span pairing and duration in inspector (T6):**
-  - Updated [`dashboard/src/pages/TraceInspector.tsx`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/dashboard/src/pages/TraceInspector.tsx#L74-L331) to pair `span_start`/`span_end` by non-empty `span_id` (preserving unkeyed spans in order), show phase (`start → end`, `start only`, `end only`), merge payload attributes and error state, and compute formatted span durations.
+
+- **T1A — Shared Redaction Helper:**
+  - [`packages/pipeline/src/pipeline/redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/redaction.py#L1-L100): Pure stdlib linear-time `redact_text` and recursive `redact_obj` redacting PEM private keys, Bearer tokens, provider keys (`sk-*`, `gh[pousr]_*`, `github_pat_*`, `AKIA*`), and `.env`-style secret assignments.
+  - [`packages/pipeline/tests/test_redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_redaction.py#L1-L88): Unit and adversarial linear-time tests for all redaction patterns and recursive object traversal.
+- **T1B — YAML Frontmatter Hardening:**
+  - [`packages/knowledge/src/knowledge/mcp_server.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/knowledge/src/knowledge/mcp_server.py#L18-L78): Build frontmatter dict, validate via `validate_frontmatter`, and serialize via `yaml.safe_dump` with bounded slug sanitization in `_write_proposal`.
+  - [`packages/closedloop/src/closedloop/closedloop.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/closedloop/src/closedloop/closedloop.py#L1-L105): Sanitize `doc_id` slug, validate frontmatter via `validate_frontmatter`, serialize via `yaml.safe_dump`, and parse frontmatter safely in `write_proposal`.
+  - [`packages/knowledge/tests/test_proposal_yaml_hardening.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/knowledge/tests/test_proposal_yaml_hardening.py#L1-L42) & [`packages/closedloop/tests/test_closedloop_yaml_hardening.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/closedloop/tests/test_closedloop_yaml_hardening.py#L1-L40): Regression tests blocking YAML key injection and path traversal.
+- **T1C — PR Title Polish & `--title` Override:**
+  - [`packages/pipeline/src/pipeline/pr_changelist_hook.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/pr_changelist_hook.py#L107-L148) & [`run_on_complete`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/pr_changelist_hook.py#L459-L585): Strip trailing punctuation and dangling stopwords while keeping `>= 2` words in `_cap_word_boundary`; support `title_override` in `run_on_complete`.
+  - [`packages/pipeline/tests/test_pr_changelist_hook.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_pr_changelist_hook.py#L590-L618): Unit tests for dangling stopword stripping, 2-word floor, and `title_override`.
+- **T2A — Alignment Hardening & Plan Nouns:**
+  - [`packages/pipeline/src/pipeline/alignment.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/alignment.py#L1-L379): Top-level `[!?;.\n]` segment splitting skipping constraint-declaration and role-lifecycle metadata while still evaluating real actions, adding `forbidden`/`prohibited`/`disallowed` negators, and expanding `_PLAN_NOUNS`.
+  - [`packages/pipeline/tests/test_alignment.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_alignment.py#L225-L281): Regression tests for metadata segments, trailing violations, expanded plan nouns, and negators.
+- **T2B — `session_hook.py` Unified Updates:**
+  - [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/session_hook.py#L152-L1680): Refresh `git_baseline` on cross-role `switch` while keeping same-role re-switch immutable; wire `title_override` and CLI `--title`; strip parenthetical attribution spans and override/role-hijack clauses in `_sanitize_task_for_routing`; add merge/branch review cues and security leak cues; persist float `admitted_at` and emit numeric `start_time`/`end_time` plus secret redaction in `record_session`.
+  - [`packages/pipeline/tests/test_session_enforcement_hardening.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_session_enforcement_hardening.py#L1-L169): End-to-end tests for cross-role baseline refresh, `admitted_at`/span times, redaction, routing sanitization, and `title_override`.
+- **T2C — Export-Time Redaction:**
+  - [`packages/pipeline/src/pipeline/dashboard_export.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/dashboard_export.py#L625-L645) & [`packages/pipeline/src/pipeline/export_ui.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/export_ui.py#L150-L365): Apply `redact_text`/`redact_obj` to spans, trace names/task_ids/reasons, and eval task_ids before writing `traces.json` and `evals.json`.
+  - [`packages/pipeline/tests/test_export_ui_redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_export_ui_redaction.py#L1-L112): Regression tests confirming secrets never leak into exported JSON.
+- **T2D — Dashboard Security & Dev Live Auto-Refresh:**
+  - [`dashboard/vite.config.ts`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/dashboard/vite.config.ts#L1-L16): Bind dev server to `process.env.RR_DASHBOARD_HOST || "127.0.0.1"` and register `notesPlugin()` and `liveDataPlugin()`.
+  - [`dashboard/server/notesPlugin.ts`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/dashboard/server/notesPlugin.ts#L1-L214) & [`dashboard/src/pages/Knowledge.tsx`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/dashboard/src/pages/Knowledge.tsx#L50-L85): Dev-only (`apply: "serve"`) per-boot Bearer token via `<meta name="rr-notes-token">`, loopback `Host`/`Origin` enforcement (`403`), `timingSafeEqual` auth (`401`), and streaming 64 KB cap (`413`).
+  - [`dashboard/server/liveDataPlugin.ts`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/dashboard/server/liveDataPlugin.ts#L1-L184): Zero-dependency dev-only `fs.watch` on `data/` and `traces/` with 400ms debounce, serialized `export_ui --out <tmpdir>`, `Cache-Control: no-store` serving for `GET /data/*.json`, and watcher cleanup on close.
+- **T3A — `pipeline.closedloop_harvest` CLI:**
+  - [`packages/pipeline/src/pipeline/closedloop_harvest.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/closedloop_harvest.py#L1-L335): Harvests `rework_history` and failed `role-runs.jsonl` entries with redaction and SHA-256 deduplication into quarantined `evals/candidates/`, plus `--promote <file> --split dev` (refusing `holdout`) validated via `injection_benchmark.validate_case`.
+  - [`packages/pipeline/tests/test_closedloop_harvest.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_closedloop_harvest.py#L1-L137): Tests for redaction, SHA-256 idempotency, `dev` promotion, `holdout` refusal, duplicate ID rejection, and schema rejection.
 
 ## Why
-Repeated `register_processor()` calls previously multiplied JSONL span writes per run, and single-pass filtering let `auth-happy`/`auth-timeout` child `knowledge_consult` spans leak into `traces.json`. Enriching trace rows with source, session/turn, timestamps, and deterministic `pattern_key` clustering lets operators triage live session timelines and repeated trace patterns directly from `/traces` and inspect paired span durations in `TraceInspector`.
+
+Close security and reliability gaps identified during prior reviews (YAML frontmatter injection, secret leakage into telemetry/exports, unauthenticated `POST /api/notes` bound to `0.0.0.0`, quadratic/hijackable routing and alignment gaps) while adding real span timing, dev live-refresh without mutating tracked `dashboard/public/data/*`, and a quarantined closed-loop candidate harvest workflow.
 
 ## Subsystem Impact
-- **Runtime tracing (`packages/runtime`):** Deduplicates global processor registration per canonical resolved path while preserving distinct sinks.
-- **Pipeline export & schema (`packages/pipeline`):** Additive, backwards-compatible Pydantic fields; clean two-pass filtering and span deduplication without modifying checked-in `dashboard/public/data/*`.
-- **Dashboard UI (`dashboard`):** Zero new npm dependencies; fallback helpers in `tracePatterns.ts` keep legacy `traces.json` snapshots rendering cleanly. `normalizeTaskTemplate` uses the same `(?<![a-z0-9._-])` anchor and 4096-character input cap.
+
+- **Pipeline & Enforcement (`packages/pipeline`):** Adds shared redaction, strengthens alignment/routing/session baseline enforcement, adds numeric span timing, adds `--title` override, and introduces `pipeline.closedloop_harvest`.
+- **Knowledge & Closed-Loop (`packages/knowledge`, `packages/closedloop`):** Hardens proposal frontmatter serialization via `validate_frontmatter` + `yaml.safe_dump`.
+- **Dashboard (`dashboard/`):** Hardens dev `/api/notes` endpoint (loopback, per-boot Bearer token, 64 KB cap) and adds dev-only live JSON refresh without new npm dependencies or mutations to `dashboard/public/data/*`.
 
 ## Verification
-- `pytest packages/pipeline/tests --import-mode=importlib -q -p no:cacheprovider`: 242 passed (including `test_traces_revamp_export.py`: 7 passed)
-- `pytest packages/knowledge/tests --import-mode=importlib -q -p no:cacheprovider`: 10 passed
-- `pytest packages/harness/tests --import-mode=importlib -q -p no:cacheprovider`: 10 passed
-- `pytest packages/metrics/tests --import-mode=importlib -q -p no:cacheprovider`: 16 passed
-- `pytest packages/closedloop/tests --import-mode=importlib -q -p no:cacheprovider`: 5 passed
-- `pytest packages/runtime/tests --import-mode=importlib -q -p no:cacheprovider`: 9 passed (including `test_tracing_dedupe.py`: 3 passed)
-- `python -B -m pipeline.ci_gate`: `policy case gate PASS`, `injection benchmark GATE PASS`
-- Real-data temp export against `D:\reality-rode\core\traces\policy-spans.jsonl`: 92 rows (`runtime_span`: 1, `injector_eval`: 44, `live_session`: 47), 0 demo rows, `case-123` deduped to 2 spans, 0 missing `source`/`pattern_key`, 0 `run-*` rows missing `session_id`/`turn`
-- Dashboard checks in `dashboard/`: `npx tsc --noEmit` (exit 0), `npm run build` (exit 0), `npm run smoke` (`Smoke test PASSED`, exit 0)
-- `validate_changelist_content(CHANGELIST.md)`: `[]`
+
+- **Pytest (6 packages):** `knowledge` (11 passed), `harness` (10 passed), `metrics` (16 passed), `closedloop` (6 passed), `runtime` (9 passed), `pipeline` (259 passed, 1 failed on pre-existing unassigned `packages/pipeline/tests/test_injection_benchmark.py:35` `assert report["tiers"]["3"]["pass_rate"] < 1.0` because T2A+T2B improved tier3 to 20/20 = 100.0%).
+- **CI Gate:** `python -B -m pipeline.ci_gate --knowledge-dir D:\reality-rode\worktrees\hardening-and-telemetry\knowledge` -> `policy case gate PASS`, `injection benchmark GATE PASS`, `HEADROOM tier2: 25/26 (96.2%)`, `HEADROOM tier3: 20/20 (100.0%)`, `HEADROOM holdout: 18/19 (94.7%)` (up from 14/19, zero regressions).
+- **Export UI:** `python -B -m pipeline.export_ui --out "$env:TEMP\rr-hardening-export"` -> exit 0, `dashboard/public/data/*` untouched.
+- **Dashboard:** `npx tsc --noEmit`, `npm run build` (`dist/index.html` confirmed free of `rr-notes-token`), and `npm run smoke` (`Smoke test PASSED`) -> all exit 0.
+- **Changelist validation:** `validate_changelist_content(Path("CHANGELIST.md").read_text(encoding="utf-8"))` -> `[]`.

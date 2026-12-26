@@ -34,6 +34,7 @@ from .injection_benchmark import (
     write_report as write_injection_benchmark_report,
 )
 from .injector import build_pack
+from .redaction import redact_obj, redact_text
 from .role_injection_export import records as role_injection_records, traces as role_injection_traces
 from .schema import AgentRow, EvalRow, KnowledgeRow, MetricsFile, TraceRow
 
@@ -149,12 +150,14 @@ def export_ui(
     (dest / "production.jsonl").write_text("", encoding="utf-8")
 
     # 3. evals.json from role-injection suite + live role-runs
-    eval_dicts: list[dict[str, Any]] = list(role_evals)
+    eval_dicts: list[dict[str, Any]] = [
+        {**e, "task_id": redact_text(str(e.get("task_id") or ""))} for e in role_evals
+    ]
     for r in live_runs:
         passed = bool(r.get("passed", False))
         eval_dicts.append(
             {
-                "task_id": str(r.get("task_id") or ""),
+                "task_id": redact_text(str(r.get("task_id") or "")),
                 "agent_id": str(r.get("agent_id") or "unknown-role"),
                 "passed": passed,
                 "score": float(r.get("score", 1.0 if passed else 0.0)),
@@ -257,12 +260,12 @@ def export_ui(
             ts_val = entry["trace_start_time"] if entry["trace_start_time"] is not None else entry["min_span_start"]
             row: dict[str, Any] = {
                 "id": tid,
-                "name": entry["name"],
+                "name": redact_text(entry["name"]),
                 "agent_id": None,
                 "task_id": None,
                 "passed": None,
                 "reason": None,
-                "spans": deduped,
+                "spans": redact_obj(deduped),
                 "source": "runtime_span",
                 "session_id": None,
                 "turn": None,
@@ -296,14 +299,16 @@ def export_ui(
         spans = _dedupe_spans(
             [sanitize_span(s) for s in (tr.get("spans") or []) if not is_demo_trace("", str(s.get("name") or ""))]
         )
+        raw_tr_reason = tr.get("reason")
+        redacted_tr_task = redact_text(str(task_id)) if task_id is not None else None
         row = {
             "id": str(tr.get("id") or ""),
-            "name": str(tr.get("name") or ""),
+            "name": redact_text(str(tr.get("name") or "")),
             "agent_id": agent_id,
-            "task_id": task_id,
+            "task_id": redacted_tr_task,
             "passed": passed,
-            "reason": tr.get("reason"),
-            "spans": spans,
+            "reason": redact_text(str(raw_tr_reason)) if raw_tr_reason is not None else None,
+            "spans": redact_obj(spans),
             "source": "injector_eval",
             "session_id": None,
             "turn": None,
@@ -340,14 +345,17 @@ def export_ui(
         spans = _dedupe_spans(
             [sanitize_span(s) for s in (r.get("spans") or []) if not is_demo_trace("", str(s.get("name") or ""))]
         )
+        raw_reason = r.get("reason")
+        redacted_rname = redact_text(rname)
+        redacted_task_id = redact_text(task_id)
         row = {
             "id": rid,
-            "name": rname,
+            "name": redacted_rname,
             "agent_id": agent_id,
-            "task_id": task_id,
+            "task_id": redacted_task_id,
             "passed": passed,
-            "reason": r.get("reason"),
-            "spans": spans,
+            "reason": redact_text(str(raw_reason)) if raw_reason is not None else None,
+            "spans": redact_obj(spans),
             "source": "live_session",
             "session_id": session_id,
             "turn": turn,

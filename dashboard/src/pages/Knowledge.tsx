@@ -48,11 +48,20 @@ export function KnowledgePage() {
     reload();
   }, []);
 
+  const getNotesHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const token = document.querySelector<HTMLMetaElement>('meta[name="rr-notes-token"]')?.content?.trim();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  };
+
   const submitCreate = async () => {
     if (!title.trim() || !body.trim()) return;
     await fetch("/api/notes", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: getNotesHeaders(),
       body: JSON.stringify({ action: "create", title: title.trim(), body: body.trim() }),
     });
     setTitle("");
@@ -63,7 +72,7 @@ export function KnowledgePage() {
   const acceptProposal = async (id: string) => {
     await fetch("/api/notes", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: getNotesHeaders(),
       body: JSON.stringify({ action: "accept", id }),
     });
     reload();

@@ -15,6 +15,9 @@ from mcp.types import (
     CallToolRequestParams,
 )
 
+import yaml
+
+from .schema import validate_frontmatter
 from .store import KnowledgeStore
 
 
@@ -37,7 +40,7 @@ def _proposals_dir() -> Path:
 def _slugify(title: str) -> str:
     s = re.sub(r"[^a-z0-9\s-]", "", title.lower())
     s = re.sub(r"[\s-]+", "-", s).strip("-")
-    return s or "untitled"
+    return (s[:64].strip("-")) or "untitled"
 
 
 def _write_proposal(title: str, body: str, model: str | None = None, task_id: str | None = None, dest: Path | None = None) -> tuple[str, str]:
@@ -50,16 +53,17 @@ def _write_proposal(title: str, body: str, model: str | None = None, task_id: st
     tags = ["auto-generated", "opencode"]
     if task_id:
         tags.append(f"task:{task_id}")
-    tag_lines = "\n".join(f"- {t}" for t in tags)
-    fm = f"""id: {pid}
-type: procedure
-source: opencode/{model_str}
-owner: opencode
-confidence: 0.4
-effective_from: {date.today().isoformat()}
-tags:
-{tag_lines}
-"""
+    frontmatter: dict[str, Any] = {
+        "id": pid,
+        "type": "procedure",
+        "source": f"opencode/{model_str}",
+        "owner": "opencode",
+        "confidence": 0.4,
+        "effective_from": date.today().isoformat(),
+        "tags": tags,
+    }
+    validate_frontmatter(frontmatter)
+    fm = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True)
     content = f"---\n{fm}---\n\n{body}\n"
     path = dest / f"{pid}.md"
     path.write_text(content, encoding="utf-8")

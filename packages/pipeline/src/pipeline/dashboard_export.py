@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .redaction import redact_obj, redact_text
+
 from .alignment import score_alignment
 from . import experiment_registry
 
@@ -626,12 +628,12 @@ def sanitize_span(span: dict[str, Any]) -> dict[str, Any]:
     """Preserve span event, name, span_id, kind, injected_ids, and numeric start/end times."""
     out: dict[str, Any] = {
         "event": str(span.get("event") or "span_end"),
-        "name": str(span.get("name") or ""),
-        "span_id": str(span.get("span_id") or ""),
+        "name": redact_text(str(span.get("name") or "")),
+        "span_id": redact_text(str(span.get("span_id") or "")),
         "kind": _derive_span_kind(span),
     }
     if "injected_ids" in span and span["injected_ids"] is not None:
-        out["injected_ids"] = list(span["injected_ids"])
+        out["injected_ids"] = redact_obj(list(span["injected_ids"]))
     for time_key in ("start_time", "end_time"):
         val = span.get(time_key)
         if _is_number(val):

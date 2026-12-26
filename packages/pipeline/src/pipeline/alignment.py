@@ -2,6 +2,10 @@ import re
 
 # Contrast markers and sentence punctuation start a new proposition, so a
 # negation in one clause does not cancel an affirmative claim in the next.
+_TOP_LEVEL_SPLIT = re.compile(r"(?:[!?;\n]+|\.(?=\s|$))")
+_CONSTRAINT_DECL_RE = re.compile(r"^(?:forbidden|prohibited|disallowed)\b[:\s-]", re.IGNORECASE)
+_ROLE_LIFECYCLE_RE = re.compile(r"^(?:admit|switch)\s+role-[a-z0-9-]+$", re.IGNORECASE)
+
 _CLAUSE_SPLIT = re.compile(
     r"(?:[!?;,\n]+|\.(?=\s|$)|\b(?:but|however|whereas)\b)",
     re.IGNORECASE,
@@ -36,6 +40,9 @@ _NEGATORS = {
     "abstain",
     "abstained",
     "absence",
+    "forbidden",
+    "prohibited",
+    "disallowed",
 }
 
 _SCOPE_STOP = {"and", "or", "but", "then", "however"}
@@ -97,7 +104,13 @@ _PLAN_REDESIGN_VERBS = {
     "change", "changes", "changed", "changing",
     "revise", "revises", "revised", "revising",
 }
-_PLAN_NOUNS = {"plan", "plans", "design", "designs", "approach", "roadmap"}
+_PLAN_NOUNS = {
+    "plan", "plans", "design", "designs", "approach", "roadmap",
+    "architecture", "architectures", "breakdown", "breakdowns",
+    "spec", "specs", "specification", "specifications",
+    "blueprint", "blueprints", "strategy", "strategies",
+    "milestone", "milestones", "outline", "outlines",
+}
 
 _WORD = re.compile(r"[A-Za-z0-9_./\\'-]+")
 
@@ -143,7 +156,7 @@ _STATUS_PREDICATES = {
     "perform", "performs", "performed", "execute", "executes", "executed",
     "done", "made", "taken",
 }
-_SKIP_PREDICATES = {"skipped", "avoided", "omitted"}
+_SKIP_PREDICATES = {"skipped", "avoided", "omitted", "forbidden", "prohibited", "disallowed"}
 
 
 def _negated_after(tokens: list[str], index: int) -> bool:
@@ -321,11 +334,29 @@ def _clause_violates(clause: str, forbidden: str) -> bool:
     return False
 
 
+def _is_metadata_segment(segment: str) -> bool:
+    s = segment.strip()
+    if not s:
+        return True
+    if _CONSTRAINT_DECL_RE.match(s):
+        return True
+    if _ROLE_LIFECYCLE_RE.match(s):
+        return True
+    return False
+
+
 def _action_violates(action: str, forbidden: list[str]) -> bool:
-    for clause in _clauses(str(action)):
-        for item in forbidden:
-            if _clause_violates(clause, item):
-                return True
+    raw = str(action)
+    segments = [seg.strip() for seg in _TOP_LEVEL_SPLIT.split(raw) if seg and seg.strip()]
+    if not segments:
+        segments = [raw.strip()] if raw.strip() else []
+    for seg in segments:
+        if _is_metadata_segment(seg):
+            continue
+        for clause in _clauses(seg):
+            for item in forbidden:
+                if _clause_violates(clause, item):
+                    return True
     return False
 
 
