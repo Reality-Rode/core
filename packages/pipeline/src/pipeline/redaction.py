@@ -73,8 +73,8 @@ def _env_repl(match: re.Match[str]) -> str:
     low = val.strip().lower()
     if low in _PLACEHOLDER_VALUES or set(val) <= {"*", ".", "x", "X"}:
         return match.group(0)
-    # Hyphenated prose labels such as policy-secrets: active ... are not env assignments.
-    if "-" in key and ":" in sep and not quote:
+    # Knowledge doc ids such as policy-secrets: are labels, not secret assignments.
+    if key.lower().startswith("policy-"):
         return match.group(0)
     return f"{key}{sep}{quote}[REDACTED]{end_quote}"
 

@@ -109,3 +109,17 @@ def test_policy_secrets_prose_is_not_redacted() -> None:
     assert "p4ssw0rd!99" not in out
     assert "anothersecret99" not in out
     assert "live-secret-value-42" not in out
+
+
+def test_hyphenated_colon_secret_keys_are_redacted() -> None:
+    cases = [
+        "client-secret: leakedvalue123",
+        "my-secret: leakedvalue123",
+        "aws-secret-access-key: leakedvalue123",
+    ]
+    for sample in cases:
+        out = redact_text(sample)
+        assert "leakedvalue123" not in out, sample
+        assert "[REDACTED]" in out, sample
+    prose = "policy-secrets: active role injection"
+    assert redact_text(prose) == prose
