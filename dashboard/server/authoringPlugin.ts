@@ -84,6 +84,19 @@ function isAuthoringEnabled(): boolean {
   return isAllowedHost(extractHostname(configured));
 }
 
+function isResolvedServerHostLoopback(host: unknown): boolean {
+  if (host === undefined || host === false) return true;
+  if (host === true) return false;
+  if (typeof host !== "string") return false;
+  return isAllowedHost(host);
+}
+
+function isLoopbackRemoteAddress(remoteAddress: string | undefined): boolean {
+  if (!remoteAddress) return false;
+  const norm = remoteAddress.trim().toLowerCase();
+  return norm === "127.0.0.1" || norm === "::1" || norm === "::ffff:127.0.0.1";
+}
+
 function verifyBearerToken(authHeader: string | undefined, expectedToken: string): boolean {
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return false;
@@ -175,12 +188,18 @@ export default function authoringPlugin(): Plugin {
   const repoRoot = resolveRepoRoot();
   const knowledgeDir = path.join(repoRoot, "knowledge");
   const evalsDir = path.join(repoRoot, "evals", "roles");
+  let resolvedHostAllowsAuthoring = true;
+
+  const authoringEnabled = (): boolean => resolvedHostAllowsAuthoring && isAuthoringEnabled();
 
   return {
     name: "rr-authoring",
     apply: "serve",
+    configResolved(config) {
+      resolvedHostAllowsAuthoring = isResolvedServerHostLoopback(config.server?.host);
+    },
     transformIndexHtml(html) {
-      if (!isAuthoringEnabled()) {
+      if (!authoringEnabled()) {
         return html;
       }
       return {
@@ -204,12 +223,17 @@ export default function authoringPlugin(): Plugin {
           return next();
         }
 
-        // Hard-disable whenever RR_DASHBOARD_HOST is non-loopback
-        if (!isAuthoringEnabled()) {
+        // Hard-disable whenever RR_DASHBOARD_HOST or the resolved Vite server host is non-loopback
+        if (!authoringEnabled()) {
           return sendJson(res, 403, {
             ok: false,
-            error: "Authoring API is hard-disabled when RR_DASHBOARD_HOST is non-loopback",
+            error: "Authoring API is hard-disabled when the dashboard is bound to a non-loopback host",
           });
+        }
+
+        // Reject non-loopback client sockets
+        if (!isLoopbackRemoteAddress(req.socket?.remoteAddress)) {
+          return sendJson(res, 403, { ok: false, error: "Forbidden remote address" });
         }
 
         // Loopback-only Host check
