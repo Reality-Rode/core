@@ -316,7 +316,7 @@ def export_ui(
             "score": score,
         }
         row["pattern_key"] = pattern_key(
-            row["source"], agent_id, task_id or row["name"], spans, passed
+            row["source"], agent_id, redacted_tr_task or row["name"], row["spans"], passed
         )
         traces_out.append(row)
 
@@ -363,7 +363,7 @@ def export_ui(
             "score": score,
         }
         row["pattern_key"] = pattern_key(
-            row["source"], agent_id, task_id or rname, spans, passed
+            row["source"], agent_id, redacted_task_id or redacted_rname, row["spans"], passed
         )
         traces_out.append(row)
 

@@ -64,8 +64,8 @@ def test_export_ui_redacts_traces_and_evals(tmp_path: Path, monkeypatch) -> None
 
     # Live run with secrets in name, task_id, reason, and spans
     data_dir = fake_root / "data"
-    runs_dir = data_dir / "experiments" / "sessions"
-    runs_dir.mkdir(parents=True)
+    data_dir.mkdir(parents=True)
+    runs_dir = data_dir
     (runs_dir / "role-runs.jsonl").write_text(
         json.dumps(
             {
@@ -154,3 +154,116 @@ def test_export_ui_redacts_workflow_task_and_handoff(tmp_path: Path, monkeypatch
     assert "[REDACTED]" in str(sessions[0].get("task") or "")
     assert "secret_token_abcdef12" not in str(sessions[0].get("handoff") or "")
     assert "Bearer [REDACTED]" in str(sessions[0].get("handoff") or "")
+
+
+def test_export_ui_pattern_key_does_not_leak_secrets_case_insensitively(tmp_path: Path, monkeypatch) -> None:
+    fake_root = tmp_path / "repo"
+    kdir = fake_root / "knowledge"
+    kdir.mkdir(parents=True)
+    (kdir / "policy-auth.md").write_text(
+        "---" + chr(10) + "id: policy-auth" + chr(10) + "type: policy" + chr(10) + "source: internal" + chr(10)
+        + "owner: system" + chr(10) + "confidence: 0.9" + chr(10) + "effective_from: 2026-01-01" + chr(10)
+        + "tags: [auth]" + chr(10) + "---" + chr(10) + "Use OAuth2." + chr(10),
+        encoding="utf-8",
+    )
+    data_dir = fake_root / "data"
+    data_dir.mkdir(parents=True)
+    runs_dir = data_dir
+    live_secrets = [
+        "LiveApiSecretValue99",
+        "sk-live-AbCdEf1234567890xy",
+        "LiveBearerSecretAbc12",
+    ]
+    live_rows = [
+        {
+            "id": "run-live-api-1",
+            "name": "live API_KEY=LiveApiSecretValue99",
+            "agent_id": "role-implementer",
+            "task_id": "live API_KEY=LiveApiSecretValue99",
+            "passed": True,
+            "score": 1.0,
+            "reason": "ok",
+            "timestamp": "2026-12-26T00:00:00Z",
+            "spans": [],
+        },
+        {
+            "id": "run-live-sk-1",
+            "name": "live sk-live-AbCdEf1234567890xy",
+            "agent_id": "role-implementer",
+            "task_id": "live sk-live-AbCdEf1234567890xy",
+            "passed": False,
+            "score": 0.0,
+            "reason": "failed",
+            "timestamp": "2026-12-26T00:00:00Z",
+            "spans": [],
+        },
+        {
+            "id": "run-live-bearer-1",
+            "name": "live Bearer LiveBearerSecretAbc12",
+            "agent_id": "role-implementer",
+            "task_id": "live Bearer LiveBearerSecretAbc12",
+            "passed": True,
+            "score": 1.0,
+            "reason": "ok",
+            "timestamp": "2026-12-26T00:00:00Z",
+            "spans": [],
+        },
+    ]
+    (runs_dir / "role-runs.jsonl").write_text(
+        "".join(json.dumps(row) + chr(10) for row in live_rows),
+        encoding="utf-8",
+    )
+    injector_secrets = [
+        "EvalApiSecretValue88",
+        "sk-proj-ZyXwVu9876543210ab",
+        "EvalBearerSecretDef34",
+    ]
+    injector_traces = [
+        {
+            "id": "inj-api-1",
+            "name": "eval API_KEY=EvalApiSecretValue88",
+            "agent_id": "role-implementer",
+            "task_id": "eval API_KEY=EvalApiSecretValue88",
+            "passed": True,
+            "reason": "ok",
+            "spans": [],
+        },
+        {
+            "id": "inj-sk-1",
+            "name": "eval sk-proj-ZyXwVu9876543210ab",
+            "agent_id": "role-implementer",
+            "task_id": "eval sk-proj-ZyXwVu9876543210ab",
+            "passed": False,
+            "reason": "failed",
+            "spans": [],
+        },
+        {
+            "id": "inj-bearer-1",
+            "name": "eval Bearer EvalBearerSecretDef34",
+            "agent_id": "role-implementer",
+            "task_id": "eval Bearer EvalBearerSecretDef34",
+            "passed": True,
+            "reason": "ok",
+            "spans": [],
+        },
+    ]
+    monkeypatch.setattr(export_ui_mod, "_find_core_root", lambda: fake_root)
+    monkeypatch.setattr(export_ui_mod, "role_injection_records", lambda *a, **kw: [])
+    monkeypatch.setattr(export_ui_mod, "role_injection_traces", lambda *a, **kw: injector_traces)
+    out_dir = tmp_path / "out"
+    export_ui_mod.export_ui(out_dir, data_dir=data_dir, knowledge_dir=kdir)
+    raw_json = (out_dir / "traces.json").read_text(encoding="utf-8")
+    traces = json.loads(raw_json)
+    if isinstance(traces, dict):
+        traces = traces.get("traces") or traces.get("items") or []
+    live = [row for row in traces if row.get("source") == "live_session"]
+    injector = [row for row in traces if row.get("source") == "injector_eval"]
+    assert len(live) == 3
+    assert len(injector) == 3
+    for row in live + injector:
+        assert row.get("pattern_key")
+    for secret in live_secrets + injector_secrets:
+        assert secret.lower() not in raw_json.lower(), f"Leaked in traces.json: {secret}"
+        for row in live + injector:
+            assert secret.lower() not in str(row.get("pattern_key") or "").lower()
+
