@@ -8,11 +8,11 @@ Deduplicate `LocalJSONLTracingProcessor` registrations by resolved sink path, fi
   - Added path-normalized `_REGISTERED` cache, `_path_key()`, `_reset_registered_processors_for_tests()`, and deduplicated `register_processor()` in [`packages/runtime/src/realityrode_runtime/tracing.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/runtime/src/realityrode_runtime/tracing.py#L74-L98).
   - Added 3 unit tests covering repeated `emit_case_spans`, relative vs. resolved path identity, and distinct paths in [`packages/runtime/tests/test_tracing_dedupe.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/runtime/tests/test_tracing_dedupe.py#L1-L74).
 - **Additive trace schema fields (T2):**
-  - Added optional `start_time`/`end_time` to `TraceSpan` and `source`, `session_id`, `turn`, `timestamp`, `score`, `pattern_key` to `TraceRow` in [`packages/pipeline/src/pipeline/schema.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/schema.py#L31-L55).
+  - Added optional `start_time`/`end_time` to `TraceSpan` and `source`, `session_id`, `turn`, `timestamp`, `score`, `pattern_key` to `TraceRow` in [`packages/pipeline/src/pipeline/schema.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/schema.py#L31-L54).
 - **Export leak fix, span deduplication, and trace enrichment (T3):**
   - Extended `sanitize_span()` to preserve finite numeric `start_time`/`end_time` and added `split_run_id()`, `epoch_to_iso()`, `normalize_task_template()`, `span_kind_signature()`, and `pattern_key()` in [`packages/pipeline/src/pipeline/dashboard_export.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/dashboard_export.py#L621-L739).
   - Implemented two-pass demo trace filtering, per-trace `(span_id, event)` deduplication preserving empty `span_id` spans, and per-source metadata/pattern enrichment in [`packages/pipeline/src/pipeline/export_ui.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/export_ui.py#L53-L66) and [`packages/pipeline/src/pipeline/export_ui.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/src/pipeline/export_ui.py#L190-L347).
-  - Added 5 export unit tests in [`packages/pipeline/tests/test_traces_revamp_export.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/tests/test_traces_revamp_export.py#L1-L188).
+  - Added 6 export unit tests in [`packages/pipeline/tests/test_traces_revamp_export.py`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/packages/pipeline/tests/test_traces_revamp_export.py#L1-L208).
 - **Frontend types and fallback helpers (T4):**
   - Mirrored additive `TraceSource`, `TraceSpan`, and `TraceRow` fields in [`dashboard/src/lib/api.ts`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/dashboard/src/lib/api.ts#L48-L74).
   - Added backwards-compatible `traceSource()`, `traceSessionId()`, `traceTurn()`, `patternKeyOf()`, `parsePatternKey()`, and `formatLocalTimestamp()` in [`dashboard/src/lib/tracePatterns.ts`](https://github.com/Reality-Rode/core/blob/feat/traces-revamp/dashboard/src/lib/tracePatterns.ts#L1-L150).
@@ -30,7 +30,7 @@ Repeated `register_processor()` calls previously multiplied JSONL span writes pe
 - **Dashboard UI (`dashboard`):** Zero new npm dependencies; fallback helpers in `tracePatterns.ts` keep legacy `traces.json` snapshots rendering cleanly.
 
 ## Verification
-- `pytest packages/pipeline/tests --import-mode=importlib -q -p no:cacheprovider`: 240 passed (including `test_traces_revamp_export.py`: 5 passed)
+- `pytest packages/pipeline/tests --import-mode=importlib -q -p no:cacheprovider`: 241 passed (including `test_traces_revamp_export.py`: 6 passed)
 - `pytest packages/knowledge/tests --import-mode=importlib -q -p no:cacheprovider`: 10 passed
 - `pytest packages/harness/tests --import-mode=importlib -q -p no:cacheprovider`: 10 passed
 - `pytest packages/metrics/tests --import-mode=importlib -q -p no:cacheprovider`: 16 passed

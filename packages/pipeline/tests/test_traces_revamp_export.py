@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 from pipeline import dashboard_export, export_ui
-from pipeline.schema import TraceRow
+from pipeline.schema import TraceRow, TraceSpan
+from pydantic import ValidationError
 
 
 def _setup_fake_core(tmp_path: Path, span_records: list[dict], live_runs: list[dict] | None = None) -> tuple[Path, Path]:
@@ -186,3 +187,22 @@ def test_pattern_key_clusters_deterministically_across_numbers_and_paths():
     assert "<sha>" in k1
     assert "<ts>" in k1
     assert k1.endswith("|role_pack:1,scope_check:1|pass")
+
+def test_trace_schema_declares_additive_fields_and_rejects_invalid_source():
+    assert {"start_time", "end_time"} <= set(TraceSpan.model_fields)
+    assert {
+        "source",
+        "session_id",
+        "turn",
+        "timestamp",
+        "score",
+        "pattern_key",
+    } <= set(TraceRow.model_fields)
+    ok = TraceRow.model_validate({"id": "t1", "source": "live_session", "session_id": "rr-x", "turn": 3})
+    assert ok.source == "live_session"
+    try:
+        TraceRow.model_validate({"id": "t1", "source": "bogus"})
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("invalid source should raise ValidationError")

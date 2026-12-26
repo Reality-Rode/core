@@ -33,6 +33,8 @@ class TraceSpan(BaseModel):
     event: str
     name: str
     span_id: Optional[str] = None
+    start_time: Optional[float] = None
+    end_time: Optional[float] = None
 
 
 class TraceRow(BaseModel):
@@ -44,6 +46,12 @@ class TraceRow(BaseModel):
     task_id: Optional[str] = None
     passed: Optional[bool] = None
     reason: Optional[str] = None
+    source: Optional[Literal["live_session", "injector_eval", "runtime_span"]] = None
+    session_id: Optional[str] = None
+    turn: Optional[int] = None
+    timestamp: Optional[str] = None
+    score: Optional[float] = None
+    pattern_key: Optional[str] = None
 
 
 class KnowledgeRow(BaseModel):
