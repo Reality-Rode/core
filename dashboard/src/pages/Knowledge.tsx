@@ -1,19 +1,27 @@
-import { useEffect, useState } from "react";
-import { EmptyState, Page } from "@/components/shell";
-import { loadKnowledge, loadProposals, type KnowledgeRow } from "@/lib/api";
+import { useEffect, useMemo, useState } from "react";
+import { EmptyState, ErrorBanner, Page } from "@/components/shell";
+import {
+  loadKnowledgeResult,
+  loadProposalsResult,
+  type KnowledgeRow,
+  type ProposalRow,
+} from "@/lib/api";
 
 export function KnowledgePage() {
   const [rows, setRows] = useState<KnowledgeRow[] | null>(null);
-  const [proposals, setProposals] = useState<any[]>([]);
+  const [proposals, setProposals] = useState<ProposalRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
 
   const reload = () => {
     const t = Date.now();
-    Promise.all([
-      fetch(`/data/knowledge.json?t=${t}`).then(r => r.json()).catch(() => []),
-      fetch(`/data/proposals.json?t=${t}`).then(r => r.json()).catch(() => []),
-    ]).then(([k, p]) => { setRows(k); setProposals(p); });
+    Promise.all([loadKnowledgeResult(t), loadProposalsResult(t)]).then(([kRes, pRes]) => {
+      setRows(kRes.data);
+      setProposals(pRes.data);
+      const errs = [kRes.error, pRes.error].filter(Boolean);
+      setError(errs.length > 0 ? errs.join("; ") : null);
+    });
   };
 
   useEffect(() => {
@@ -41,39 +49,55 @@ export function KnowledgePage() {
     reload();
   };
 
-  const suggestions = proposals.filter((p: any) => p.id && p.body);
+  const maxCount = useMemo(() => {
+    if (!rows || rows.length === 0) return 0;
+    return rows.reduce((max, r) => Math.max(max, r.consult_count ?? 0), 0);
+  }, [rows]);
+
+  const suggestions = proposals.filter((p) => p.id && p.body);
 
   return (
-    <Page title="Company notes" lede="notes the workers can read">
+    <Page title="Company notes" lede="Notes and policies the workers can read, with real injection counts.">
+      <ErrorBanner message={error} />
+
       {rows == null ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : rows.length === 0 ? (
         <EmptyState title="No documents" hint="Add Markdown under knowledge/ and re-export." />
       ) : (
         <ul className="space-y-3">
-          {rows.map((row) => (
-            <li key={row.id} className="rounded-control border border-border bg-surface p-4">
-              <p className="font-medium">{row.id}</p>
-              <div className="mt-1 h-1.5 bg-border rounded"><div className="h-1.5 bg-accent-mid rounded" style={{width: `${Math.min(100, (row.consult_count||0)*5)}%`}} /></div>
-              <p className="mt-1 text-xs text-muted">
-                {row.type} · {row.owner} · confidence {row.confidence}
-                {row.effective_from ? ` · ${row.effective_from}` : ""}
-                {row.consult_count != null ? ` · consults ${row.consult_count}` : ""}
-              </p>
-              {row.tags?.length ? (
-                <p className="mt-1 text-xs text-secondary">{row.tags.join(", ")}</p>
-              ) : null}
-              {row.content ? (
-                <p className="mt-2 line-clamp-3 text-sm text-secondary">{row.content}</p>
-              ) : null}
-            </li>
-          ))}
+          {rows.map((row) => {
+            const count = row.consult_count ?? 0;
+            const widthPct = maxCount > 0 ? Math.round((count / maxCount) * 100) : 0;
+            return (
+              <li key={row.id} className="rounded-control border border-border bg-surface p-4">
+                <p className="font-medium">{row.id}</p>
+                <div className="mt-1 h-1.5 rounded bg-border">
+                  <div
+                    className="h-1.5 rounded bg-accent-mid"
+                    style={{ width: `${widthPct}%` }}
+                  />
+                </div>
+                <p className="mt-1 text-xs text-muted">
+                  {row.type} · {row.owner} · confidence {row.confidence}
+                  {row.effective_from ? ` · ${row.effective_from}` : ""}
+                  {row.consult_count != null ? ` · consults ${row.consult_count}` : ""}
+                </p>
+                {row.tags?.length ? (
+                  <p className="mt-1 text-xs text-secondary">{row.tags.join(", ")}</p>
+                ) : null}
+                {row.content ? (
+                  <p className="mt-2 line-clamp-3 text-sm text-secondary">{row.content}</p>
+                ) : null}
+              </li>
+            );
+          })}
         </ul>
       )}
 
       <div className="mt-8">
-        <h2 className="text-sm font-medium mb-2">Suggested note</h2>
-        <div className="space-y-2 mb-6">
+        <h2 className="mb-2 text-sm font-medium">Suggested note</h2>
+        <div className="mb-6 space-y-2">
           <input
             className="w-full rounded-control border border-border bg-page px-3 py-2 text-sm"
             placeholder="Title"
@@ -81,7 +105,7 @@ export function KnowledgePage() {
             onChange={(e) => setTitle(e.target.value)}
           />
           <textarea
-            className="w-full rounded-control border border-border bg-page px-3 py-2 text-sm h-24"
+            className="h-24 w-full rounded-control border border-border bg-page px-3 py-2 text-sm"
             placeholder="Note text"
             value={body}
             onChange={(e) => setBody(e.target.value)}
@@ -96,9 +120,9 @@ export function KnowledgePage() {
 
         {suggestions.length > 0 && (
           <ul className="space-y-3">
-            {suggestions.map((p: any) => (
+            {suggestions.map((p) => (
               <li key={p.id} className="rounded-control border border-border bg-surface p-4">
-                {p.body && <p className="text-sm text-secondary whitespace-pre-wrap">{p.body}</p>}
+                {p.body && <p className="whitespace-pre-wrap text-sm text-secondary">{p.body}</p>}
                 <button
                   onClick={() => acceptProposal(p.id)}
                   className="mt-2 rounded-control bg-accent px-3 py-1 text-sm text-accent-fg"

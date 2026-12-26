@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { ScatterChart, Scatter, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
-import { EmptyState, Page } from "@/components/shell";
-import { loadMetrics, pct, type MetricsFile } from "@/lib/api";
+import { EmptyState, ErrorBanner, Page } from "@/components/shell";
+import { loadMetricsResult, pct, type MetricsFile } from "@/lib/api";
 import { useSearchParams } from "react-router-dom";
 
 export function CorrelationPage() {
   const [metrics, setMetrics] = useState<MetricsFile | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [filter, setFilter] = useState("");
   const [searchParams] = useSearchParams();
@@ -13,17 +14,29 @@ export function CorrelationPage() {
   useEffect(() => {
     const q = searchParams.get("q") || "";
     setFilter(q);
-    loadMetrics().then((data) => {
+    loadMetricsResult().then(({ data, error: err }) => {
       setMetrics(data);
+      setError(err);
       setLoaded(true);
     });
   }, [searchParams]);
 
   const scatter = metrics?.correlation_scatter ?? [];
-  const filtered = scatter.filter((r) => r.task_id.toLowerCase().includes(filter.toLowerCase()));
+  const filtered = scatter.filter((r) => {
+    const q = filter.toLowerCase();
+    return (
+      r.task_id.toLowerCase().includes(q) ||
+      (r.agent_id ?? "").toLowerCase().includes(q)
+    );
+  });
 
   return (
-    <Page title="Correlation" lede="Eval score vs verified production outcome from exported metrics.">
+    <Page
+      title="Correlation"
+      lede="Eval score vs recorded pass across role evals and live runs."
+    >
+      <ErrorBanner message={error} />
+
       {!loaded ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : !metrics || scatter.length === 0 ? (
@@ -34,19 +47,27 @@ export function CorrelationPage() {
             Pearson r ={" "}
             {metrics.eval_to_prod_correlation != null
               ? metrics.eval_to_prod_correlation.value.toFixed(2)
-              : "—"}{" "}
+              : "— (unavailable / zero variance)"}{" "}
             · n = {scatter.length}
           </p>
 
-          {filtered.length > 0 && (() => {
-            const gaps = filtered.map(r => ({...r, gap: Math.abs(r.eval_score - (r.production_success ? 1 : 0))}));
-            const maxGap = gaps.reduce((a,b)=> a.gap > b.gap ? a : b);
-            return <div className="text-xs text-amber-600">Largest gap: {maxGap.task_id} (gap {maxGap.gap.toFixed(2)})</div>;
-          })()}
+          {filtered.length > 0 &&
+            (() => {
+              const gaps = filtered.map((r) => {
+                const passed = r.recorded_pass ?? r.production_success;
+                return { ...r, gap: Math.abs(r.eval_score - (passed ? 1 : 0)) };
+              });
+              const maxGap = gaps.reduce((a, b) => (a.gap > b.gap ? a : b));
+              return (
+                <div className="text-xs text-warn">
+                  Largest gap: {maxGap.task_id} (gap {maxGap.gap.toFixed(2)})
+                </div>
+              );
+            })()}
 
           <input
             type="text"
-            placeholder="Filter task_id…"
+            placeholder="Filter task or agent…"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             className="w-full max-w-xs rounded-control border border-border bg-surface px-3 py-1.5 text-sm"
@@ -57,9 +78,21 @@ export function CorrelationPage() {
               <ResponsiveContainer>
                 <ScatterChart>
                   <XAxis type="number" dataKey="eval_score" name="Eval score" />
-                  <YAxis type="number" dataKey="production_success" name="Prod success" domain={[0, 1]} />
+                  <YAxis
+                    type="number"
+                    dataKey="recorded_pass_num"
+                    name="Recorded pass"
+                    domain={[0, 1]}
+                  />
                   <Tooltip cursor={{ strokeDasharray: "3 3" }} />
-                  <Scatter data={filtered.map((r) => ({ ...r, production_success: r.production_success ? 1 : 0 }))} fill="#3b82f6" />
+                  <Scatter
+                    name="Recorded pass"
+                    data={filtered.map((r) => {
+                      const passed = r.recorded_pass ?? r.production_success;
+                      return { ...r, recorded_pass_num: passed ? 1 : 0 };
+                    })}
+                    fill="#3b82f6"
+                  />
                 </ScatterChart>
               </ResponsiveContainer>
             </div>
@@ -69,20 +102,28 @@ export function CorrelationPage() {
             <thead>
               <tr className="border-b border-border text-left text-muted">
                 <th className="py-2 font-medium">Task</th>
+                <th className="py-2 font-medium">Agent</th>
+                <th className="py-2 font-medium">Source</th>
                 <th className="py-2 font-medium">Eval score</th>
-                <th className="py-2 font-medium">Production</th>
+                <th className="py-2 font-medium">Recorded pass</th>
               </tr>
             </thead>
             <tbody>
-              {filtered.map((row) => (
-                <tr key={row.task_id} className="border-b border-border">
-                  <td className="py-2">{row.task_id}</td>
-                  <td className="num py-2">{pct(row.eval_score)}</td>
-                  <td className={row.production_success ? "text-pass" : "text-fail"}>
-                    {row.production_success ? "success" : "fail"}
-                  </td>
-                </tr>
-              ))}
+              {filtered.map((row, idx) => {
+                const passed = row.recorded_pass ?? row.production_success;
+                const rowKey = row.key ?? `${row.task_id}-${row.agent_id ?? ""}-${idx}`;
+                return (
+                  <tr key={rowKey} className="border-b border-border">
+                    <td className="py-2">{row.task_id}</td>
+                    <td className="py-2 text-secondary">{row.agent_id ?? "—"}</td>
+                    <td className="py-2 text-xs text-muted">{row.source ?? "—"}</td>
+                    <td className="num py-2">{pct(row.eval_score)}</td>
+                    <td className={passed ? "text-pass" : "text-fail"}>
+                      {passed ? "recorded pass" : "recorded fail"}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
