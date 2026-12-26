@@ -9,6 +9,7 @@ description = "Closed-loop integration for RealityRode (Track E)"
 requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.0",
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]

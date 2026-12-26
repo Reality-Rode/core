@@ -101,13 +101,14 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - name: Install package + metrics path dep
+      - name: Install package + metrics & knowledge path deps
         run: |
           pip install -e ".[test]"
           pip install -e ../metrics
+          pip install -e ../knowledge
       - name: Run tests
         run: |
-          PYTHONPATH=../metrics/src:$PYTHONPATH pytest -q --tb=line
+          PYTHONPATH=../metrics/src:../knowledge/src:$PYTHONPATH pytest -q --tb=line
 
   test-pipeline:
     runs-on: ubuntu-latest

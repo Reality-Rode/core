@@ -2,7 +2,7 @@
 
 ## Summary
 
-Implement security hardening, telemetry redaction/timing, routing and alignment improvements, dev-only live dashboard auto-refresh, and gated closed-loop candidate harvesting across Waves 1–4 (T1A–T4A) on `feat/hardening-and-telemetry`.
+Implement security hardening, telemetry redaction/timing, routing and alignment improvements, dev-only live dashboard auto-refresh, and gated closed-loop candidate harvesting across Waves 1–4 (T1A–T4A) on `feat/hardening-and-telemetry`, plus a PR #7 CI fix so the `test-closedloop` job installs its `knowledge` dependency and declares `pyyaml`.
 
 ## Changes
 
@@ -46,14 +46,19 @@ Implement security hardening, telemetry redaction/timing, routing and alignment 
 
 - **Rework #5:** [`packages/pipeline/src/pipeline/export_ui.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/src/pipeline/export_ui.py#L318-L367) builds `pattern_key` from redacted task/name values and redacted spans, so lowercased secrets are not copied into `traces.json` for `injector_eval` or `live_session` rows. Covered by [`packages/pipeline/tests/test_export_ui_redaction.py`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/pipeline/tests/test_export_ui_redaction.py#L157-L269).
 
+- **PR #7 CI fix — `test-closedloop` job:**
+  - [`packages/closedloop/pyproject.toml`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/packages/closedloop/pyproject.toml#L10-L13): Declare `"pyyaml>=6.0"` in `[project].dependencies` alongside `"pydantic>=2.0"` (sibling `realityrode-knowledge` stays out of `pyproject.toml` per monorepo convention).
+  - [`.github/workflows/ci.yml`](https://github.com/Reality-Rode/core/blob/feat/hardening-and-telemetry/.github/workflows/ci.yml#L104-L111): In `jobs.test-closedloop`, rename the install step to `Install package + metrics & knowledge path deps` and add `pip install -e ../knowledge`; run tests with `PYTHONPATH=../metrics/src:../knowledge/src:$PYTHONPATH pytest -q --tb=line`.
+
 ## Why
 
-Close security and reliability gaps identified during prior reviews (YAML frontmatter injection, secret leakage into telemetry/exports, unauthenticated `POST /api/notes` bound to `0.0.0.0`, quadratic/hijackable routing and alignment gaps) while adding real span timing, dev live-refresh without mutating tracked `dashboard/public/data/*`, and a quarantined closed-loop candidate harvest workflow.
+Close security and reliability gaps identified during prior reviews (YAML frontmatter injection, secret leakage into telemetry/exports, unauthenticated `POST /api/notes` bound to `0.0.0.0`, quadratic/hijackable routing and alignment gaps) while adding real span timing, dev live-refresh without mutating tracked `dashboard/public/data/*`, and a quarantined closed-loop candidate harvest workflow. The PR #7 CI fix closes the `test-closedloop` failure: `closedloop.closedloop` imports `yaml` and `knowledge.schema`, but the job neither declared `pyyaml` nor installed or exposed `packages/knowledge`.
 
 ## Subsystem Impact
 
 - **Pipeline & Enforcement (`packages/pipeline`):** Adds shared redaction, strengthens alignment/routing/session baseline enforcement, adds numeric span timing, adds `--title` override, and introduces `pipeline.closedloop_harvest`.
-- **Knowledge & Closed-Loop (`packages/knowledge`, `packages/closedloop`):** Hardens proposal frontmatter serialization via `validate_frontmatter` + `yaml.safe_dump`.
+- **Knowledge & Closed-Loop (`packages/knowledge`, `packages/closedloop`):** Hardens proposal frontmatter serialization via `validate_frontmatter` + `yaml.safe_dump`; declares `pyyaml>=6.0` as a closedloop runtime dependency.
+- **CI (`.github/workflows`):** `test-closedloop` installs `../knowledge` and adds `../knowledge/src` to `PYTHONPATH`; other jobs unchanged.
 - **Dashboard (`dashboard/`):** Hardens dev `/api/notes` endpoint (loopback, per-boot Bearer token, 64 KB cap) and adds dev-only live JSON refresh without new npm dependencies or mutations to `dashboard/public/data/*`.
 
 ## Verification
@@ -62,4 +67,5 @@ Close security and reliability gaps identified during prior reviews (YAML frontm
 - **CI Gate:** `python -B -m pipeline.ci_gate --knowledge-dir D:\reality-rode\worktrees\hardening-and-telemetry\knowledge` -> `policy case gate PASS`, `injection benchmark GATE PASS`, `HEADROOM tier2: 25/26 (96.2%)`, `HEADROOM tier3: 20/20 (100.0%)`, `HEADROOM holdout: 18/19 (94.7%)` (up from 14/19, zero regressions).
 - **Export UI:** `python -B -m pipeline.export_ui --out "$env:TEMP\rr-hardening-export"` -> exit 0, `dashboard/public/data/*` untouched.
 - **Dashboard:** `npx tsc --noEmit`, `npm run build` (`dist/index.html` confirmed free of `rr-notes-token`), and `npm run smoke` (`Smoke test PASSED`) -> all exit 0.
+- **PR #7 CI fix:** isolated clean temp venv (Python 3.13.11, online PyPI install) installing `packages\closedloop[test]`, `packages\metrics`, `packages\knowledge` -> `pytest -q --tb=line` in `packages\closedloop` with `PYTHONPATH=..\metrics\src;..\knowledge\src`: 7 passed, 0 failed; installed metadata requires `pydantic>=2.0`, `pyyaml>=6.0`. `yaml.safe_load` on `.github/workflows/ci.yml` succeeds and `jobs["test-closedloop"]` contains both updated steps. Full 6-package `pytest --import-mode=importlib -q -p no:cacheprovider`: 320 passed, 0 failed.
 - **Changelist validation:** `validate_changelist_content(Path("CHANGELIST.md").read_text(encoding="utf-8"))` -> `[]`.
