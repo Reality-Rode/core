@@ -303,6 +303,25 @@ export default function authoringPlugin(): Plugin {
           return forwardPython("pipeline.drafter", [...baseDrafterArgs, "providers"]);
         }
 
+        if (method === "GET" && pathname === "/api/author/doc") {
+          const kindParam = parsed.searchParams.get("kind") || "";
+          const idParam = parsed.searchParams.get("id") || "";
+          if (!["policy", "role", "workflow"].includes(kindParam)) {
+            return sendJson(res, 400, { ok: false, error: "Invalid kind" });
+          }
+          if (!ID_RE.test(idParam)) {
+            return sendJson(res, 400, { ok: false, error: "Invalid doc id" });
+          }
+          return forwardPython("pipeline.authoring", [
+            ...baseAuthorArgs,
+            "get-doc",
+            "--kind",
+            kindParam,
+            "--id",
+            idParam,
+          ]);
+        }
+
         if (method === "POST") {
           const readRes = await readBody(req);
           if (!readRes.ok) {

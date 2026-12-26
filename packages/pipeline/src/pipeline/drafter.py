@@ -109,13 +109,22 @@ def _is_blocked_ip(ip_str: str) -> bool:
         addr = ipaddress.ip_address(cleaned)
     except ValueError:
         return False
+    if addr.version == 6 and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
     if str(addr).lower() in BLOCKED_METADATA_IPS:
         return True
     if addr.version == 4 and addr in ipaddress.ip_network("169.254.0.0/16"):
         return True
+    if addr.is_link_local:
+        return True
     if addr.version == 6 and addr == ipaddress.ip_address("fd00:ec2::254"):
         return True
     return False
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        raise ValueError("HTTP redirects are not allowed for drafter requests")
 
 
 def _check_host_not_metadata(host: str) -> None:
@@ -332,7 +341,8 @@ class OpenAICompatibleDrafterAdapter:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            opener = urllib.request.build_opener(_NoRedirectHandler())
+            with opener.open(req, timeout=self.timeout) as resp:
                 raw = _read_limited_response(resp)
         except urllib.error.HTTPError as exc:
             detail = ""
@@ -341,6 +351,8 @@ class OpenAICompatibleDrafterAdapter:
             except Exception:
                 pass
             raise RuntimeError(redact_text(f"OpenAI-compatible drafter HTTP {exc.code}: {detail}")) from exc
+        except ValueError:
+            raise
         except Exception as exc:
             raise RuntimeError(redact_text(f"OpenAI-compatible drafter request failed: {exc}")) from exc
 
@@ -399,7 +411,8 @@ class WebhookDrafterAdapter:
             headers=headers,
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            opener = urllib.request.build_opener(_NoRedirectHandler())
+            with opener.open(req, timeout=self.timeout) as resp:
                 raw = _read_limited_response(resp)
         except urllib.error.HTTPError as exc:
             detail = ""
@@ -408,6 +421,8 @@ class WebhookDrafterAdapter:
             except Exception:
                 pass
             raise RuntimeError(redact_text(f"Webhook drafter HTTP {exc.code}: {detail}")) from exc
+        except ValueError:
+            raise
         except Exception as exc:
             raise RuntimeError(redact_text(f"Webhook drafter request failed: {exc}")) from exc
 

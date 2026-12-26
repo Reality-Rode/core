@@ -248,6 +248,8 @@ def preview_proposal(
     live_target = _confined_path(kdir, relpath)
     if live_target.suffix.lower() != ".md":
         raise ValueError(f"target_relpath must end with .md, got {relpath!r}")
+    if "proposals" in live_target.relative_to(kdir).parts:
+        raise ValueError("target_relpath cannot target the proposals directory")
 
     norm_artifact = str(artifact_markdown).replace("\r\n", "\n")
     new_fm, _ = _parse_doc(norm_artifact)
@@ -346,6 +348,68 @@ def preview_proposal(
         "security_weakening_detected": weakened,
         "diffs": diffs,
         "dry_run_summary": dry_run_summary,
+    }
+
+
+
+def get_live_doc(
+    knowledge_dir: Path,
+    evals_dir: Path | None,
+    kind: str,
+    doc_id: str,
+) -> dict[str, Any]:
+    """Read the live markdown (and optional sidecar eval) for an existing doc. Read-only."""
+    _validate_kind(kind)
+    _validate_id(doc_id, "doc_id")
+    kdir = Path(knowledge_dir).resolve()
+    edir = Path(evals_dir).resolve() if evals_dir is not None else _find_evals_roles_dir(kdir).resolve()
+
+    relpath = default_target_relpath(kind, doc_id)
+    live_target = _confined_path(kdir, relpath)
+    if "proposals" in live_target.relative_to(kdir).parts:
+        raise ValueError("live doc cannot be read from the proposals directory")
+
+    if not live_target.is_file():
+        found: Path | None = None
+        for md_path in sorted(kdir.rglob("*.md")):
+            rel_parts = md_path.resolve().relative_to(kdir).parts
+            if "proposals" in rel_parts:
+                continue
+            try:
+                fm, _ = _parse_doc(md_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if str(fm.get("id") or "") == doc_id and str(fm.get("type") or "") == kind:
+                found = md_path.resolve()
+                break
+        if found is None:
+            raise FileNotFoundError(f"Live {kind} {doc_id!r} not found under {kdir}")
+        if not found.is_relative_to(kdir) or "proposals" in found.relative_to(kdir).parts:
+            raise ValueError("live doc cannot be read from the proposals directory")
+        live_target = found
+        relpath = found.relative_to(kdir).as_posix()
+
+    markdown = live_target.read_text(encoding="utf-8")
+    fm, _ = _parse_doc(markdown)
+    if str(fm.get("id") or "") != doc_id:
+        raise ValueError(f"Live file id {fm.get('id')!r} does not match {doc_id!r}")
+    if str(fm.get("type") or "") != kind:
+        raise ValueError(f"Live file type {fm.get('type')!r} does not match kind {kind!r}")
+
+    eval_yaml = ""
+    for ext in (".yaml", ".yml"):
+        cand = _confined_path(edir, f"{doc_id}{ext}")
+        if cand.is_file():
+            eval_yaml = cand.read_text(encoding="utf-8")
+            break
+
+    return {
+        "ok": True,
+        "kind": kind,
+        "target_id": doc_id,
+        "target_relpath": relpath,
+        "markdown": markdown,
+        "eval_yaml": eval_yaml,
     }
 
 
@@ -633,6 +697,10 @@ def main(argv: list[str] | None = None) -> int:
     p_get.add_argument("--id", required=True)
     p_get.add_argument("--preview", action="store_true")
 
+    p_get_doc = sub.add_parser("get-doc")
+    p_get_doc.add_argument("--kind", required=True, choices=["policy", "role", "workflow"])
+    p_get_doc.add_argument("--id", required=True)
+
     p_promote = sub.add_parser("promote")
     p_promote.add_argument("--id", default=None)
     p_promote.add_argument("--allow-security-weakening", action="store_true")
@@ -677,6 +745,8 @@ def main(argv: list[str] | None = None) -> int:
             out = {"ok": True, "proposals": list_proposals(kdir, status=args.status)}
         elif args.cmd == "get":
             out = get_proposal(kdir, args.id, evals_dir=edir, include_preview=bool(args.preview))
+        elif args.cmd == "get-doc":
+            out = get_live_doc(kdir, edir, args.kind, args.id)
         elif args.cmd == "promote":
             payload = _read_stdin_json() if not args.id else {}
             pid = args.id or str(payload["id"])

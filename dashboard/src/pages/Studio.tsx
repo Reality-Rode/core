@@ -15,6 +15,7 @@ import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
 import {
   discardAuthorProposal,
   draftWithAgent,
+  fetchAuthorDoc,
   getAuthorProposal,
   listAuthorProposals,
   listDrafterProviders,
@@ -92,24 +93,6 @@ function starterTemplate(kind: ArtifactKind, id: string): string {
   ].join("\n");
 }
 
-function docToMarkdown(doc: KnowledgeRow): string {
-  const fmLines = [
-    "---",
-    `id: ${doc.id}`,
-    `type: ${doc.type}`,
-    `source: ${doc.source || "internal"}`,
-    `owner: ${doc.owner || "system"}`,
-    `confidence: ${doc.confidence ?? 0.9}`,
-    `effective_from: ${doc.effective_from || new Date().toISOString().slice(0, 10)}`,
-    `tags: [${(doc.tags || []).join(", ")}]`,
-    "---",
-    "",
-    (doc.content || `Definition for ${doc.id}.`).trim(),
-    "",
-  ];
-  return fmLines.join("\n");
-}
-
 export function StudioPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get("tab") as StudioTab | null;
@@ -179,6 +162,26 @@ export function StudioPage() {
     if (statusFilter === "all") return proposals;
     return proposals.filter((p) => p.status === statusFilter);
   }, [proposals, statusFilter]);
+
+  const openExistingDoc = async (kind: ArtifactKind, id: string) => {
+    setBusy(true);
+    setError(null);
+    setBanner(null);
+    try {
+      const doc = await fetchAuthorDoc(kind, id);
+      setEditorKind(kind);
+      setTargetId(id);
+      setArtifactMd(doc.markdown);
+      setEvalYaml(doc.eval_yaml || "");
+      setAttachRolesRaw("");
+      setSummary(`Edit ${kind} ${id}`);
+      setPreview(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const openEditorForKind = (kind: ArtifactKind, id?: string, md?: string) => {
     const nextId =
@@ -607,12 +610,7 @@ export function StudioPage() {
                       <button
                         type="button"
                         onClick={() => {
-                          const kdoc = knowledge.find((k) => k.id === wf.id);
-                          openEditorForKind(
-                            "workflow",
-                            wf.id,
-                            kdoc ? docToMarkdown(kdoc) : starterTemplate("workflow", wf.id),
-                          );
+                          void openExistingDoc("workflow", wf.id);
                         }}
                         className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page"
                       >
@@ -636,13 +634,9 @@ export function StudioPage() {
                       <span className="font-mono font-semibold text-fg">{doc.id}</span>
                       <button
                         type="button"
-                        onClick={() =>
-                          openEditorForKind(
-                            activeTab === "roles" ? "role" : "policy",
-                            doc.id,
-                            docToMarkdown(doc),
-                          )
-                        }
+                        onClick={() => {
+                          void openExistingDoc(activeTab === "roles" ? "role" : "policy", doc.id);
+                        }}
                         className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page"
                       >
                         Edit

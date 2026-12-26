@@ -102,3 +102,33 @@ def test_drafter_cli_providers_and_draft_read_only(tmp_path: Path, monkeypatch, 
     assert out2["draft"]["target_id"] == "policy-ro"
     # Strictly read-only on live knowledge/
     assert list(kdir.iterdir()) == []
+
+def test_webhook_blocks_ipv4_mapped_metadata_ip() -> None:
+    with pytest.raises(ValueError, match="metadata"):
+        WebhookDrafterAdapter("wh", "http://[::ffff:169.254.169.254]/latest/meta-data")
+
+
+def test_webhook_rejects_http_302_redirect() -> None:
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/latest/meta-data")
+            self.end_headers()
+
+        def log_message(self, format: str, *args) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        adapter = WebhookDrafterAdapter("wh", f"http://127.0.0.1:{port}/hook")
+        with pytest.raises(ValueError, match="redirect"):
+            adapter.draft({"kind": "policy", "prompt": "redirect check"})
+    finally:
+        server.shutdown()
+        server.server_close()

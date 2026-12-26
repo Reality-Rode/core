@@ -9,6 +9,7 @@ import pytest
 
 from pipeline.authoring import (
     discard_proposal,
+    get_live_doc,
     get_proposal,
     list_proposals,
     main as authoring_main,
@@ -241,3 +242,78 @@ Example secret {secret} should be redacted in CLI output.
     assert rc == 0
     raw_out = capsys.readouterr().out
     assert secret.lower() not in raw_out.lower()
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def test_get_live_doc_returns_full_frontmatter_for_role_and_workflow() -> None:
+    kdir = _repo_root() / "knowledge"
+    edir = _repo_root() / "evals" / "roles"
+    role = get_live_doc(kdir, edir, "role", "role-implementer")
+    assert role["ok"] is True
+    assert role["kind"] == "role"
+    assert role["target_id"] == "role-implementer"
+    assert "required_ids:" in role["markdown"]
+    assert "forbidden:" in role["markdown"]
+    assert role["markdown"].lstrip().startswith("---")
+
+    wf = get_live_doc(kdir, edir, "workflow", "feature-delivery")
+    assert wf["ok"] is True
+    assert wf["kind"] == "workflow"
+    assert "steps:" in wf["markdown"]
+    assert "on_complete:" in wf["markdown"]
+    assert isinstance(wf["eval_yaml"], str)
+
+
+def test_get_live_doc_rejects_invalid_id_and_proposals(tmp_path: Path) -> None:
+    kdir, edir = _seed_kdir(tmp_path)
+    with pytest.raises(ValueError):
+        get_live_doc(kdir, edir, "role", "../role-implementer")
+    with pytest.raises(ValueError):
+        get_live_doc(kdir, edir, "policy", "Bad_ID")
+
+    prop = kdir / "proposals" / "prop-1"
+    prop.mkdir(parents=True)
+    (prop / "artifact.md").write_text(
+        """---
+id: policy-staged-only
+type: policy
+source: internal
+owner: team
+confidence: 0.9
+effective_from: 2026-01-01
+tags: [security]
+---
+
+Staged only.
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises((FileNotFoundError, ValueError)):
+        get_live_doc(kdir, edir, "policy", "policy-staged-only")
+
+
+def test_preview_rejects_proposals_target_relpath(tmp_path: Path) -> None:
+    kdir, edir = _seed_kdir(tmp_path)
+    md = """---
+id: policy-auth
+type: policy
+source: internal
+owner: security
+confidence: 0.95
+effective_from: 2026-01-01
+tags: [security]
+---
+
+Policy text.
+"""
+    with pytest.raises(ValueError, match="proposals"):
+        preview_proposal(
+            kind="policy",
+            target_id="policy-auth",
+            artifact_markdown=md,
+            knowledge_dir=kdir,
+            evals_dir=edir,
+            target_relpath="proposals/prop-1/artifact.md",
+        )

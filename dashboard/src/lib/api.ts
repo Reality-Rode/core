@@ -611,3 +611,21 @@ export async function refineWithAgent(payload: {
   });
   return out.draft;
 }
+
+export type AuthorLiveDoc = {
+  ok: boolean;
+  error?: string;
+  kind: "policy" | "role" | "workflow";
+  target_id: string;
+  target_relpath: string;
+  markdown: string;
+  eval_yaml: string;
+};
+
+export async function fetchAuthorDoc(
+  kind: "policy" | "role" | "workflow",
+  id: string,
+): Promise<AuthorLiveDoc> {
+  const qs = `?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`;
+  return authorFetch<AuthorLiveDoc>(`/api/author/doc${qs}`);
+}
