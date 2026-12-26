@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -70,10 +71,28 @@ class LocalJSONLTracingProcessor(TracingProcessor):
             f.write(json.dumps(record) + "\n")
 
 
+_REGISTERED: dict[str, LocalJSONLTracingProcessor] = {}
+
+
+def _path_key(path: Path | str) -> str:
+    """Return a canonical, case-normalized key for a resolved sink path."""
+    return os.path.normcase(str(Path(path).expanduser().resolve()))
+
+
+def _reset_registered_processors_for_tests() -> None:
+    """Clear cached processor registrations (for unit tests)."""
+    _REGISTERED.clear()
+
+
 def register_processor(path: Path | str = "traces/spans.jsonl") -> LocalJSONLTracingProcessor:
-    """Register the processor globally for live agent runs."""
+    """Register the processor globally for live agent runs, deduplicated by resolved path."""
+    key = _path_key(path)
+    existing = _REGISTERED.get(key)
+    if existing is not None:
+        return existing
     proc = LocalJSONLTracingProcessor(path)
     add_trace_processor(proc)
+    _REGISTERED[key] = proc
     return proc
 
 

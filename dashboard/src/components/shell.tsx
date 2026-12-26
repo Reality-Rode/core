@@ -3,14 +3,16 @@ import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
   Boxes,
+  ClipboardCheck,
   Crosshair,
   FlaskConical,
   Gauge,
+  GitBranch,
   Library,
-  ListChecks,
   ListTree,
+  Search,
   Settings,
-} from "lucide-react";
+} from "@/components/icons";
 import { cn } from "@/lib/cn";
 
 const NAV = [
@@ -18,9 +20,9 @@ const NAV = [
   { to: "/agents", label: "Agents", icon: Boxes },
   { to: "/traces", label: "Traces", icon: ListTree },
   { to: "/knowledge", label: "Company notes", icon: Library },
-  { to: "/workflow", label: "Workflow", icon: ListChecks },
+  { to: "/workflow", label: "Workflow", icon: GitBranch },
   { to: "/experiments", label: "Experiments", icon: FlaskConical },
-  { to: "/evals", label: "Evals", icon: ListChecks },
+  { to: "/evals", label: "Evals", icon: ClipboardCheck },
   { to: "/correlation", label: "Correlation", icon: Crosshair },
   { to: "/settings", label: "Settings", icon: Settings },
 ];
@@ -28,12 +30,12 @@ const NAV = [
 export function Shell() {
   return (
     <div className="flex min-h-screen bg-page text-fg">
-      <aside className="hidden w-56 shrink-0 border-r border-border bg-sidebar md:flex md:flex-col">
-        <div className="flex items-center gap-2 px-4 py-4">
+      <aside className="hidden w-56 shrink-0 border-r border-border bg-sidebar md:sticky md:top-0 md:flex md:h-screen md:flex-col md:overflow-y-auto">
+        <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
           <span className="size-6 rounded-md bg-accent" aria-hidden />
           <span className="text-sm font-semibold">RealityRode</span>
         </div>
-        <nav className="flex flex-col gap-0.5 px-2">
+        <nav className="flex flex-col gap-0.5 px-2 py-3">
           {NAV.map((item) => (
             <NavLink
               key={item.to}
@@ -42,18 +44,20 @@ export function Shell() {
               className={({ isActive }) =>
                 cn(
                   "flex items-center gap-2 rounded-control px-3 py-2 text-sm",
-                  isActive ? "bg-accent-tint text-accent-mid" : "text-secondary hover:bg-surface",
+                  isActive
+                    ? "bg-accent-tint font-medium text-accent-mid"
+                    : "text-secondary hover:bg-surface",
                 )
               }
             >
-              <item.icon className="size-4" aria-hidden />
+              <item.icon size={16} className="shrink-0" />
               {item.label}
             </NavLink>
           ))}
         </nav>
       </aside>
       <main className="min-w-0 flex-1">
-        <div className="flex items-center gap-4 border-b border-border bg-surface px-6 py-3">
+        <div className="sticky top-0 z-20 flex h-14 items-center gap-4 border-b border-border bg-surface/95 px-6 backdrop-blur-sm">
           <SearchInput />
         </div>
         <Outlet />
@@ -75,7 +79,7 @@ export function ErrorBanner({
       role="alert"
       className="mb-4 flex items-start gap-2.5 rounded-control border border-fail/30 bg-fail-tint px-4 py-3 text-sm text-fail"
     >
-      <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <AlertTriangle className="mt-0.5 shrink-0" size={16} />
       <div className="min-w-0">
         <p className="font-medium">{title}</p>
         <p className="mt-0.5 text-xs">{message}</p>
@@ -106,16 +110,19 @@ export function Page({ title, lede, children }: { title: string; lede?: string; 
 function SearchInput() {
   const navigate = useNavigate();
   return (
-    <input
-      type="text"
-      placeholder="Search evals…"
-      className="w-64 rounded-control border border-border bg-page px-3 py-1 text-sm"
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          const q = (e.target as HTMLInputElement).value.trim();
-          if (q) navigate(`/evals?q=${encodeURIComponent(q)}`);
-        }
-      }}
-    />
+    <div className="relative flex items-center">
+      <Search size={14} className="pointer-events-none absolute left-2.5 text-muted" />
+      <input
+        type="text"
+        placeholder="Search evals…"
+        className="w-64 rounded-control border border-border bg-page py-1.5 pr-3 pl-8 text-sm"
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            const q = (e.target as HTMLInputElement).value.trim();
+            if (q) navigate("/evals?q=" + encodeURIComponent(q));
+          }
+        }}
+      />
+    </div>
   );
 }

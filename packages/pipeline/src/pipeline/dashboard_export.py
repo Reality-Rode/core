@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import subprocess
 from datetime import datetime, timezone
@@ -617,8 +618,12 @@ def _derive_span_kind(span: dict[str, Any]) -> str:
     return "span"
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
 def sanitize_span(span: dict[str, Any]) -> dict[str, Any]:
-    """Preserve span event, name, span_id, and injected_ids, and always set kind."""
+    """Preserve span event, name, span_id, kind, injected_ids, and numeric start/end times."""
     out: dict[str, Any] = {
         "event": str(span.get("event") or "span_end"),
         "name": str(span.get("name") or ""),
@@ -627,9 +632,108 @@ def sanitize_span(span: dict[str, Any]) -> dict[str, Any]:
     }
     if "injected_ids" in span and span["injected_ids"] is not None:
         out["injected_ids"] = list(span["injected_ids"])
+    for time_key in ("start_time", "end_time"):
+        val = span.get(time_key)
+        if _is_number(val):
+            out[time_key] = float(val)
     return out
 
 
 def is_demo_trace(trace_id: str, name: str) -> bool:
     """Return True for legacy demo traces/spans (auth-happy / auth-timeout)."""
     return trace_id in DEMO_SPAN_NAMES or name in DEMO_SPAN_NAMES
+
+
+def split_run_id(run_id: str) -> tuple[str | None, int | None]:
+    """Extract (session_id, turn) from a run-<session>-<turn> identifier."""
+    m = _RUN_TURN_RE.match(str(run_id or "").strip())
+    if not m:
+        return None, None
+    return m.group("session"), int(m.group("turn"))
+
+
+def epoch_to_iso(value: Any) -> str | None:
+    """Convert a finite numeric epoch timestamp to an ISO-8601 UTC string ending in Z."""
+    if not _is_number(value):
+        return None
+    try:
+        return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+_QUOTED_RE = re.compile(r'"[^"\n]*"|(?<!\w)\'[^\'\n]*\'(?!\w)')
+_WIN_PATH_RE = re.compile(r"[a-z]:[\\/][^\s,;:\"'()\[\]{}]+")
+_POSIX_PATH_RE = re.compile(
+    r"(?:(?:\.\.?|~)?[\\/][^\s,;:\"'()\[\]{}]+|(?<![a-z0-9._-])[a-z0-9._-]+[\\/][a-z0-9._\\/-]+)"
+)
+_HEX_SHA_RE = re.compile(r"\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b")
+_ISO_TS_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:z|[+-]\d{2}:?\d{2})?)?\b"
+)
+_INT_RE = re.compile(r"\b\d+\b")
+
+
+def normalize_task_template(text: str | None) -> str:
+    """Normalize a task/trace title into a deterministic clustering template."""
+    s = (text or "").strip().lower()[:4096]
+    if not s:
+        return "untitled"
+    s = _QUOTED_RE.sub("<str>", s)
+    s = _WIN_PATH_RE.sub("<path>", s)
+    s = _POSIX_PATH_RE.sub("<path>", s)
+    s = _HEX_SHA_RE.sub("<sha>", s)
+    s = _ISO_TS_RE.sub("<ts>", s)
+    s = _INT_RE.sub("<n>", s)
+    s = " ".join(s.split())
+    if len(s) > 120:
+        s = s[:120].rstrip()
+    return s or "untitled"
+
+
+def span_kind_signature(spans: list[dict[str, Any]] | None) -> str:
+    """Return sorted kind:count signature deduplicated by non-empty span_id."""
+    if not spans:
+        return "none"
+    seen_ids: set[str] = set()
+    counts: dict[str, int] = {}
+    for sp in spans:
+        if not isinstance(sp, dict):
+            continue
+        sid = str(sp.get("span_id") or "").strip()
+        if sid:
+            if sid in seen_ids:
+                continue
+            seen_ids.add(sid)
+        kind = _derive_span_kind(sp)
+        counts[kind] = counts.get(kind, 0) + 1
+    if not counts:
+        return "none"
+    return ",".join(f"{k}:{counts[k]}" for k in sorted(counts))
+
+
+def _escape_pattern_part(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("|", "\\|")
+
+
+def pattern_key(
+    source: str | None,
+    agent_id: str | None,
+    task: str | None,
+    spans: list[dict[str, Any]] | None,
+    passed: bool | None,
+) -> str:
+    """Build deterministic clustering key: source|agent|template|span_sig|status."""
+    src = (source or "").strip() or "unknown"
+    agent = (agent_id or "").strip() or "unassigned"
+    template = normalize_task_template(task)
+    sig = span_kind_signature(spans)
+    if passed is True:
+        status = "pass"
+    elif passed is False:
+        status = "fail"
+    else:
+        status = "unknown"
+    parts = [_escape_pattern_part(p) for p in (src, agent, template, sig, status)]
+    return "|".join(parts)
+
