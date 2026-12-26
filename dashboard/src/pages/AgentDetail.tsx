@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useEffect, useMemo, useState } from "react";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
+import { PaginationBar, StatusBadge, SubTabs } from "@/components/ui";
 import {
   loadAgentsResult,
   loadEvalsResult,
@@ -11,19 +12,29 @@ import {
   type TraceRow,
 } from "@/lib/api";
 
-function statusBadgeClass(status: string | undefined): string {
-  if (status === "passed") return "bg-pass-tint text-pass";
-  if (status === "failed") return "bg-fail-tint text-fail";
-  return "bg-page text-muted border border-border";
-}
+type AgentTab = "evals" | "traces";
 
 export function AgentDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [agent, setAgent] = useState<AgentRow | null>(null);
   const [evals, setEvals] = useState<EvalRow[]>([]);
   const [traces, setTraces] = useState<TraceRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [evalPage, setEvalPage] = useState(1);
+  const [evalPageSize, setEvalPageSize] = useState(25);
+  const [tracePage, setTracePage] = useState(1);
+  const [tracePageSize, setTracePageSize] = useState(25);
+
+  const rawTab = searchParams.get("tab");
+  const activeTab: AgentTab = rawTab === "traces" ? "traces" : "evals";
+
+  const setTab = (tabId: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", tabId);
+    setSearchParams(next);
+  };
 
   useEffect(() => {
     Promise.all([loadAgentsResult(), loadEvalsResult(), loadTracesResult()]).then(
@@ -38,6 +49,18 @@ export function AgentDetailPage() {
       },
     );
   }, [id]);
+
+  const safeEvalPage = Math.min(evalPage, Math.max(1, Math.ceil(evals.length / evalPageSize)));
+  const pagedEvals = useMemo(() => {
+    const start = (safeEvalPage - 1) * evalPageSize;
+    return evals.slice(start, start + evalPageSize);
+  }, [evals, safeEvalPage, evalPageSize]);
+
+  const safeTracePage = Math.min(tracePage, Math.max(1, Math.ceil(traces.length / tracePageSize)));
+  const pagedTraces = useMemo(() => {
+    const start = (safeTracePage - 1) * tracePageSize;
+    return traces.slice(start, start + tracePageSize);
+  }, [traces, safeTracePage, tracePageSize]);
 
   if (!loaded) {
     return (
@@ -59,7 +82,7 @@ export function AgentDetailPage() {
     <Page title={agent.name || agent.id} lede={`Detail for ${agent.id}`}>
       <ErrorBanner message={error} />
 
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <Link to="/agents" className="text-sm text-accent-mid hover:underline">
           ← Back to Agents
         </Link>
@@ -69,62 +92,96 @@ export function AgentDetailPage() {
               category: {agent.category}
             </span>
           ) : null}
-          <span
-            className={`rounded px-2 py-0.5 font-medium ${statusBadgeClass(agent.status)}`}
-          >
-            {agent.status ?? "no-live-run"}
-          </span>
+          <StatusBadge status={agent.status ?? "no-live-run"} />
           {agent.last_run_at ? (
             <span className="num text-muted">last run {agent.last_run_at}</span>
           ) : null}
         </div>
       </div>
 
-      <h2 className="mb-2 text-lg font-medium">Evals</h2>
-      {evals.length === 0 ? (
-        <EmptyState title="No evals for this agent" hint="Run pipeline export." />
-      ) : (
-        <table className="mb-8 w-full text-sm">
-          <thead>
-            <tr className="border-b border-border text-left text-muted">
-              <th className="py-2 font-medium">Task</th>
-              <th className="py-2 font-medium">Passed</th>
-              <th className="py-2 font-medium">Score</th>
-              <th className="py-2 font-medium">Faults</th>
-            </tr>
-          </thead>
-          <tbody>
-            {evals.map((row, i) => (
-              <tr key={`${row.task_id}-${i}`} className="border-b border-border">
-                <td className="py-2">{row.task_id}</td>
-                <td className={row.passed ? "text-pass" : "text-fail"}>
-                  {row.passed ? "pass" : "fail"}
-                </td>
-                <td className="num py-2">{pct(row.score, 0)}</td>
-                <td className="py-2 text-muted">{row.faults?.join(", ") || "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      <SubTabs
+        ariaLabel="Agent detail views"
+        active={activeTab}
+        onChange={setTab}
+        className="mb-4"
+        tabs={[
+          { id: "evals", label: "Evals", count: evals.length },
+          { id: "traces", label: "Traces", count: traces.length },
+        ]}
+      />
 
-      <h2 className="mb-2 text-lg font-medium">Traces</h2>
-      {traces.length === 0 ? (
+      {activeTab === "evals" ? (
+        evals.length === 0 ? (
+          <EmptyState title="No evals for this agent" hint="Run pipeline export." />
+        ) : (
+          <div className="rounded-control border border-border bg-surface p-4">
+            <div className="overflow-x-auto">
+              <table className="table-mid w-full text-sm">
+                <thead className="sticky top-0 bg-surface">
+                  <tr className="border-b border-border text-left text-xs text-muted">
+                    <th className="py-2 pr-3 font-medium">Task</th>
+                    <th className="py-2 pr-3 font-medium">Passed</th>
+                    <th className="py-2 pr-3 font-medium">Score</th>
+                    <th className="py-2 font-medium">Faults</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pagedEvals.map((row, i) => (
+                    <tr key={`${row.task_id}-${i}`} className="border-b border-border last:border-b-0">
+                      <td className="py-2 pr-3">{row.task_id}</td>
+                      <td className="py-2 pr-3">
+                        <StatusBadge status={row.passed ? "passed" : "failed"} label={row.passed ? "pass" : "fail"} />
+                      </td>
+                      <td className="num py-2 pr-3">{pct(row.score, 0)}</td>
+                      <td className="py-2 text-muted">{row.faults?.join(", ") || "—"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <PaginationBar
+              total={evals.length}
+              page={safeEvalPage}
+              pageSize={evalPageSize}
+              onPageChange={setEvalPage}
+              onPageSizeChange={(sz) => {
+                setEvalPageSize(sz);
+                setEvalPage(1);
+              }}
+            />
+          </div>
+        )
+      ) : traces.length === 0 ? (
         <EmptyState title="No traces for this agent" hint="Run pipeline export." />
       ) : (
-        <ul className="space-y-3">
-          {traces.map((row) => (
-            <li key={row.id} className="rounded-control border border-border bg-surface p-4">
-              <Link
-                to={`/traces/${encodeURIComponent(row.id)}`}
-                className="font-medium hover:underline"
-              >
-                {row.name || row.id}
-              </Link>
-              <p className="mt-1 text-xs text-muted">{row.spans?.length ?? 0} span events</p>
-            </li>
-          ))}
-        </ul>
+        <div className="rounded-control border border-border bg-surface p-4">
+          <ul className="space-y-2.5">
+            {pagedTraces.map((row) => (
+              <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-page px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <Link
+                    to={`/traces/${encodeURIComponent(row.id)}`}
+                    className="font-medium text-accent-mid hover:underline"
+                  >
+                    {row.name || row.id}
+                  </Link>
+                  <p className="mt-0.5 text-xs text-muted">{row.spans?.length ?? 0} span events</p>
+                </div>
+                <StatusBadge status={row.passed === true ? "passed" : row.passed === false ? "failed" : "unknown"} />
+              </li>
+            ))}
+          </ul>
+          <PaginationBar
+            total={traces.length}
+            page={safeTracePage}
+            pageSize={tracePageSize}
+            onPageChange={setTracePage}
+            onPageSizeChange={(sz) => {
+              setTracePageSize(sz);
+              setTracePage(1);
+            }}
+          />
+        </div>
       )}
     </Page>
   );
