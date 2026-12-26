@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -163,12 +163,18 @@ export function StudioPage() {
     return proposals.filter((p) => p.status === statusFilter);
   }, [proposals, statusFilter]);
 
+  const docLoadReqRef = useRef(0);
+  const [loadingDoc, setLoadingDoc] = useState(false);
+
   const openExistingDoc = async (kind: ArtifactKind, id: string) => {
+    const reqId = ++docLoadReqRef.current;
+    setLoadingDoc(true);
     setBusy(true);
     setError(null);
     setBanner(null);
     try {
       const doc = await fetchAuthorDoc(kind, id);
+      if (reqId !== docLoadReqRef.current) return;
       setEditorKind(kind);
       setTargetId(id);
       setArtifactMd(doc.markdown);
@@ -177,13 +183,20 @@ export function StudioPage() {
       setSummary(`Edit ${kind} ${id}`);
       setPreview(null);
     } catch (err) {
+      if (reqId !== docLoadReqRef.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setBusy(false);
+      if (reqId === docLoadReqRef.current) {
+        setLoadingDoc(false);
+        setBusy(false);
+      }
     }
   };
 
   const openEditorForKind = (kind: ArtifactKind, id?: string, md?: string) => {
+    docLoadReqRef.current += 1;
+    setLoadingDoc(false);
+    setBusy(false);
     const nextId =
       id || (kind === "policy" ? "policy-custom" : kind === "role" ? "role-custom" : "wf-custom");
     setEditorKind(kind);
@@ -609,10 +622,11 @@ export function StudioPage() {
                       <span className="font-mono font-semibold text-fg">{wf.id}</span>
                       <button
                         type="button"
+                        disabled={loadingDoc}
                         onClick={() => {
                           void openExistingDoc("workflow", wf.id);
                         }}
-                        className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page"
+                        className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page disabled:opacity-50"
                       >
                         Edit
                       </button>
@@ -634,10 +648,11 @@ export function StudioPage() {
                       <span className="font-mono font-semibold text-fg">{doc.id}</span>
                       <button
                         type="button"
+                        disabled={loadingDoc}
                         onClick={() => {
                           void openExistingDoc(activeTab === "roles" ? "role" : "policy", doc.id);
                         }}
-                        className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page"
+                        className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page disabled:opacity-50"
                       >
                         Edit
                       </button>

@@ -317,3 +317,87 @@ Policy text.
             evals_dir=edir,
             target_relpath="proposals/prop-1/artifact.md",
         )
+
+
+def test_get_doc_cli_preserves_secret_like_examples(tmp_path: Path, capsys) -> None:
+    kdir, edir = _seed_kdir(tmp_path)
+    pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7\n-----END PRIVATE KEY-----"
+    secret_line = "API_KEY=supersecretvalue123"
+    (edir / "role-example-secrets.yaml").write_text(
+        "cases:\n  - note: API_KEY=supersecretvalue123\n",
+        encoding="utf-8",
+    )
+    (kdir / "roles" / "role-example-secrets.md").write_text(
+        """---
+id: role-example-secrets
+type: role
+source: internal
+owner: system
+confidence: 0.9
+effective_from: 2026-01-01
+tags: [security]
+required_ids: [policy-auth]
+allowed_tags: [security]
+forbidden: []
+---
+
+Role example.
+""",
+        encoding="utf-8",
+    )
+    (kdir / "policy-example-secrets.md").write_text(
+        f"""---
+id: policy-example-secrets
+type: policy
+source: internal
+owner: security
+confidence: 0.95
+effective_from: 2026-01-01
+tags: [security]
+---
+
+Example assignment {secret_line}
+
+{pem}
+""",
+        encoding="utf-8",
+    )
+    rc = authoring_main(
+        [
+            "--knowledge-dir",
+            str(kdir),
+            "--evals-dir",
+            str(edir),
+            "get-doc",
+            "--kind",
+            "policy",
+            "--id",
+            "policy-example-secrets",
+        ]
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True
+    assert secret_line in out["markdown"]
+    assert "-----BEGIN PRIVATE KEY-----" in out["markdown"]
+    assert "-----END PRIVATE KEY-----" in out["markdown"]
+    assert "[REDACTED]" not in out["markdown"]
+
+    rc_role = authoring_main(
+        [
+            "--knowledge-dir",
+            str(kdir),
+            "--evals-dir",
+            str(edir),
+            "get-doc",
+            "--kind",
+            "role",
+            "--id",
+            "role-example-secrets",
+        ]
+    )
+    assert rc_role == 0
+    role_out = json.loads(capsys.readouterr().out)
+    assert role_out["ok"] is True
+    assert secret_line in role_out["eval_yaml"]
+    assert "[REDACTED]" not in role_out["eval_yaml"]

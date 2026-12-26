@@ -769,7 +769,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(redact_obj({"ok": False, "error": str(exc)})))
         return 1
 
-    print(json.dumps(redact_obj(out)))
+    if args.cmd == "get-doc" and isinstance(out, dict) and out.get("ok") is not False:
+        printable = {
+            **redact_obj({k: v for k, v in out.items() if k not in ("markdown", "eval_yaml")}),
+            "markdown": out.get("markdown", ""),
+            "eval_yaml": out.get("eval_yaml", ""),
+        }
+        print(json.dumps(printable))
+    else:
+        print(json.dumps(redact_obj(out)))
     return 0 if out.get("ok", True) is not False else 1
 
 
