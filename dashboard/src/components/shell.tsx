@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
+  AlertTriangle,
   Boxes,
   Crosshair,
+  FlaskConical,
   Gauge,
   Library,
   ListChecks,
@@ -17,6 +19,7 @@ const NAV = [
   { to: "/traces", label: "Traces", icon: ListTree },
   { to: "/knowledge", label: "Company notes", icon: Library },
   { to: "/workflow", label: "Workflow", icon: ListChecks },
+  { to: "/experiments", label: "Experiments", icon: FlaskConical },
   { to: "/evals", label: "Evals", icon: ListChecks },
   { to: "/correlation", label: "Correlation", icon: Crosshair },
   { to: "/settings", label: "Settings", icon: Settings },
@@ -51,11 +54,32 @@ export function Shell() {
       </aside>
       <main className="min-w-0 flex-1">
         <div className="flex items-center gap-4 border-b border-border bg-surface px-6 py-3">
-          <span className="rounded bg-accent-tint px-2 py-0.5 text-xs text-accent-mid">local</span>
           <SearchInput />
         </div>
         <Outlet />
       </main>
+    </div>
+  );
+}
+
+export function ErrorBanner({
+  message,
+  title = "Data load error",
+}: {
+  message: string | null | undefined;
+  title?: string;
+}) {
+  if (!message) return null;
+  return (
+    <div
+      role="alert"
+      className="mb-4 flex items-start gap-2.5 rounded-control border border-fail/30 bg-fail-tint px-4 py-3 text-sm text-fail"
+    >
+      <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+      <div className="min-w-0">
+        <p className="font-medium">{title}</p>
+        <p className="mt-0.5 text-xs">{message}</p>
+      </div>
     </div>
   );
 }

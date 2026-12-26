@@ -1,6 +1,53 @@
 import type { Plugin } from "vite";
-import { spawn } from "child_process";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+function resolveRepoRoot(): string {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  return path.resolve(here, "..", "..");
+}
+
+function resolvePrimaryCheckout(repoRoot: string): string | null {
+  try {
+    const out = execFileSync("git", ["-C", repoRoot, "rev-parse", "--git-common-dir"], {
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (!out) return null;
+    const commonDir = path.isAbsolute(out) ? out : path.resolve(repoRoot, out);
+    return path.dirname(commonDir);
+  } catch {
+    return null;
+  }
+}
+
+function resolvePythonExe(repoRoot: string): string {
+  if (process.env.RR_PYTHON && process.env.RR_PYTHON.trim()) {
+    return process.env.RR_PYTHON.trim();
+  }
+
+  const venvRel =
+    process.platform === "win32"
+      ? path.join(".venv", "Scripts", "python.exe")
+      : path.join(".venv", "bin", "python");
+
+  const localVenv = path.join(repoRoot, venvRel);
+  if (fs.existsSync(localVenv)) {
+    return localVenv;
+  }
+
+  const primary = resolvePrimaryCheckout(repoRoot);
+  if (primary) {
+    const primaryVenv = path.join(primary, venvRel);
+    if (fs.existsSync(primaryVenv)) {
+      return primaryVenv;
+    }
+  }
+
+  return "python";
+}
 
 export default function notesPlugin(): Plugin {
   return {
@@ -16,16 +63,15 @@ export default function notesPlugin(): Plugin {
           body += chunk;
         });
         req.on("end", () => {
-          const pythonExe =
-            "D:\\reality-rode\\core\\.venv\\Scripts\\python.exe";
-          const cwd = "D:\\reality-rode\\core";
+          const cwd = resolveRepoRoot();
+          const pythonExe = resolvePythonExe(cwd);
           const srcDirs = [
-            "packages/pipeline/src",
-            "packages/knowledge/src",
-            "packages/harness/src",
-            "packages/metrics/src",
-            "packages/closedloop/src",
-            "packages/runtime/src",
+            path.join("packages", "pipeline", "src"),
+            path.join("packages", "knowledge", "src"),
+            path.join("packages", "harness", "src"),
+            path.join("packages", "metrics", "src"),
+            path.join("packages", "closedloop", "src"),
+            path.join("packages", "runtime", "src"),
           ];
           const pythonPath = srcDirs
             .map((p) => path.join(cwd, p))

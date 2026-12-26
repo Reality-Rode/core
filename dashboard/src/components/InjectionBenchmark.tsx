@@ -11,9 +11,11 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { ErrorBanner } from "@/components/shell";
 import {
-  loadHistory,
-  loadInjectionBenchmark,
+  isInjectionBenchmarkError,
+  loadHistoryResult,
+  loadInjectionBenchmarkResult,
   pct,
   type InjectionBenchmarkCase,
   type InjectionBenchmarkReport,
@@ -37,6 +39,14 @@ function shortRole(roleId: string): string {
   return roleId.replace(/^role-/, "");
 }
 
+function formatRunLabel(generatedAt: unknown, idx: number): string {
+  if (typeof generatedAt === "string" && generatedAt.length >= 16) {
+    // e.g. 2026-12-25T20:22 -> 12-25 20:22
+    return generatedAt.slice(5, 16).replace("T", " ");
+  }
+  return `#${idx + 1}`;
+}
+
 function formatVal(val: unknown): string {
   if (val == null) return "null";
   if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
@@ -47,6 +57,7 @@ function formatVal(val: unknown): string {
 
 export function InjectionBenchmark() {
   const [report, setReport] = useState<InjectionBenchmarkReport | null>(null);
+  const [benchError, setBenchError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryPoint[]>([]);
   const [loaded, setLoaded] = useState(false);
 
@@ -58,33 +69,45 @@ export function InjectionBenchmark() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
 
   useEffect(() => {
-    Promise.all([loadInjectionBenchmark(), loadHistory()]).then(([bench, histText]) => {
-      setReport(bench);
-      if (histText) {
-        const pts: HistoryPoint[] = [];
-        const lines = histText.trim().split("\n");
-        lines.forEach((line, idx) => {
-          try {
-            const obj = JSON.parse(line);
-            const ib = obj?.injection_benchmark;
-            if (ib && typeof ib.tier1_pass_rate === "number") {
-              pts.push({
-                run: `#${idx + 1}`,
-                tier1: Number((ib.tier1_pass_rate * 100).toFixed(1)),
-                tier2: Number(((ib.tier2_pass_rate ?? 0) * 100).toFixed(1)),
-                tier3: Number(((ib.tier3_pass_rate ?? 0) * 100).toFixed(1)),
-                routingTop1: Number(((ib.routing_top1 ?? 0) * 100).toFixed(1)),
-                injMicroF1: Number(((ib.injection_micro_f1 ?? 0) * 100).toFixed(1)),
-              });
+    Promise.all([loadInjectionBenchmarkResult(), loadHistoryResult()]).then(
+      ([benchRes, histRes]) => {
+        if (benchRes.error) {
+          setBenchError(benchRes.error);
+          setReport(null);
+        } else if (isInjectionBenchmarkError(benchRes.data)) {
+          setBenchError(benchRes.data.error);
+          setReport(null);
+        } else {
+          setBenchError(null);
+          setReport(benchRes.data);
+        }
+
+        if (histRes.data) {
+          const pts: HistoryPoint[] = [];
+          const lines = histRes.data.trim().split("\n");
+          lines.forEach((line, idx) => {
+            try {
+              const obj = JSON.parse(line);
+              const ib = obj?.injection_benchmark;
+              if (ib && typeof ib.tier1_pass_rate === "number") {
+                pts.push({
+                  run: formatRunLabel(obj?.generated_at, idx),
+                  tier1: Number((ib.tier1_pass_rate * 100).toFixed(1)),
+                  tier2: Number(((ib.tier2_pass_rate ?? 0) * 100).toFixed(1)),
+                  tier3: Number(((ib.tier3_pass_rate ?? 0) * 100).toFixed(1)),
+                  routingTop1: Number(((ib.routing_top1 ?? 0) * 100).toFixed(1)),
+                  injMicroF1: Number(((ib.injection_micro_f1 ?? 0) * 100).toFixed(1)),
+                });
+              }
+            } catch {
+              // skip malformed lines
             }
-          } catch {
-            // skip malformed lines
-          }
-        });
-        setHistory(pts);
-      }
-      setLoaded(true);
-    });
+          });
+          setHistory(pts);
+        }
+        setLoaded(true);
+      },
+    );
   }, []);
 
   const tierBarData = useMemo(() => {
@@ -145,6 +168,10 @@ export function InjectionBenchmark() {
     return <p className="text-sm text-muted">Loading injection benchmark…</p>;
   }
 
+  if (benchError) {
+    return <ErrorBanner title="Injection benchmark error" message={benchError} />;
+  }
+
   if (!report) {
     return (
       <div className="rounded-control border border-dashed border-border bg-surface px-6 py-8 text-center">
@@ -159,6 +186,7 @@ export function InjectionBenchmark() {
 
   const roles = report.routing.roles;
   const cm = report.routing.confusion_matrix;
+  const dim = roles.length;
 
   return (
     <section className="space-y-6">
@@ -177,7 +205,7 @@ export function InjectionBenchmark() {
           className={`rounded-control px-3 py-1 text-xs font-semibold ${
             report.gate.passed
               ? "bg-accent-tint text-pass"
-              : "bg-surface border border-border text-fail"
+              : "border border-border bg-surface text-fail"
           }`}
         >
           {report.gate.passed ? "TIER 1 DEV GATE: PASS" : "TIER 1 DEV GATE: FAIL"}
@@ -285,7 +313,7 @@ export function InjectionBenchmark() {
               <ResponsiveContainer width="100%" height="100%">
                 <LineChart data={history}>
                   <CartesianGrid strokeDasharray="3 3" stroke="currentColor" opacity={0.12} />
-                  <XAxis dataKey="run" tick={{ fontSize: 12 }} />
+                  <XAxis dataKey="run" tick={{ fontSize: 11 }} />
                   <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
                   <Tooltip />
                   <Legend />
@@ -293,6 +321,7 @@ export function InjectionBenchmark() {
                   <Line type="monotone" dataKey="tier2" name="Tier 2 %" stroke="#2563eb" strokeWidth={2} dot />
                   <Line type="monotone" dataKey="tier3" name="Tier 3 %" stroke="#dc2626" strokeWidth={2} dot />
                   <Line type="monotone" dataKey="routingTop1" name="Routing Top-1 %" stroke="#9333ea" strokeWidth={1.5} dot={false} />
+                  <Line type="monotone" dataKey="injMicroF1" name="Injection Micro F1 %" stroke="#0d9488" strokeWidth={1.5} dot={false} />
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -341,11 +370,13 @@ export function InjectionBenchmark() {
         </div>
       </div>
 
-      {/* Clickable 7x7 Role Confusion Matrix */}
+      {/* Dynamic NxN Role Confusion Matrix */}
       <div className="rounded-control border border-border bg-surface p-4">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-medium">7×7 Role Routing Confusion Matrix</h3>
+            <h3 className="text-sm font-medium">
+              {dim}×{dim} Role Routing Confusion Matrix
+            </h3>
             <p className="text-xs text-muted">
               Rows = Expected role, Columns = Suggested role. Click any non-zero cell to filter the case drilldown below.
             </p>
@@ -390,17 +421,17 @@ export function InjectionBenchmark() {
                             setMatrixFilter((prev) =>
                               prev?.expected === expRole && prev?.actual === actRole
                                 ? null
-                                : { expected: expRole, actual: actRole }
+                                : { expected: expRole, actual: actRole },
                             )
                           }
                           className={`w-full rounded px-2 py-1.5 font-mono transition ${
                             isSelected
-                              ? "ring-2 ring-accent bg-accent-tint text-accent-mid font-semibold"
+                              ? "bg-accent-tint font-semibold text-accent-mid ring-2 ring-accent"
                               : count === 0
-                                ? "text-muted opacity-40 cursor-default"
+                                ? "cursor-default text-muted opacity-40"
                                 : isDiag
-                                  ? "bg-accent-tint text-pass font-semibold hover:opacity-80 cursor-pointer"
-                                  : "bg-page text-fail font-semibold hover:opacity-80 cursor-pointer"
+                                  ? "cursor-pointer bg-accent-tint font-semibold text-pass hover:opacity-80"
+                                  : "cursor-pointer bg-page font-semibold text-fail hover:opacity-80"
                           }`}
                         >
                           {count}
