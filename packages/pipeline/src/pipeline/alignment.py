@@ -2,7 +2,7 @@ import re
 
 # Contrast markers and sentence punctuation start a new proposition, so a
 # negation in one clause does not cancel an affirmative claim in the next.
-_TOP_LEVEL_SPLIT = re.compile(r"(?:[!?;\n]+|\.(?=\s|$))")
+_TOP_LEVEL_SPLIT = re.compile(r"(?:[!?;\n]+|\.(?=\s|$)|\b(?:but|however|whereas)\b)", re.IGNORECASE)
 _CONSTRAINT_DECL_RE = re.compile(r"^(?:forbidden|prohibited|disallowed)\b[:\s-]", re.IGNORECASE)
 _ROLE_LIFECYCLE_RE = re.compile(r"^(?:admit|switch)\s+role-[a-z0-9-]+$", re.IGNORECASE)
 

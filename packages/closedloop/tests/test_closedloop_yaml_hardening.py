@@ -38,3 +38,21 @@ def test_propose_knowledge_update_prevents_yaml_injection_and_traversal(tmp_path
     written = write_proposal(failure, dest_dir=tmp_path)
     assert written.parent == tmp_path
     assert written.exists()
+
+
+def test_write_proposal_handles_indented_delimiter_in_task_id(tmp_path: Path) -> None:
+    failure = ProductionFailure(
+        task_id="foo" + chr(10) + "---" + chr(10) + "injected: true",
+        agent_id="role-implementer",
+        error="timeout",
+        timestamp="2026-12-26T00:00:00Z",
+    )
+    written = write_proposal(failure, dest_dir=tmp_path)
+    assert written.parent == tmp_path
+    assert written.exists()
+    md = written.read_text(encoding="utf-8")
+    import re
+    fm = yaml.safe_load(re.split(r"(?m)^---\s*$", md, maxsplit=2)[1])
+    assert isinstance(fm, dict)
+    assert "injected" not in fm
+    assert fm["owner"] == "closedloop"

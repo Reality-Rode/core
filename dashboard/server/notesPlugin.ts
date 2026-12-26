@@ -63,7 +63,10 @@ function extractHostname(hostHeader: string): string {
 }
 
 function isAllowedHost(hostname: string): boolean {
-  const norm = hostname.trim().toLowerCase();
+  let norm = hostname.trim().toLowerCase();
+  if (norm.startsWith("[") && norm.endsWith("]")) {
+    norm = norm.slice(1, -1);
+  }
   if (norm === "127.0.0.1" || norm === "localhost" || norm === "::1") {
     return true;
   }

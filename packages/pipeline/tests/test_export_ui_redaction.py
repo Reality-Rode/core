@@ -110,3 +110,47 @@ def test_export_ui_redacts_traces_and_evals(tmp_path: Path, monkeypatch) -> None
     ]:
         assert secret not in traces_text, f"Leaked in traces.json: {secret}"
         assert secret not in evals_text, f"Leaked in evals.json: {secret}"
+
+
+def test_export_ui_redacts_workflow_task_and_handoff(tmp_path: Path, monkeypatch) -> None:
+    fake_root = tmp_path / "repo"
+    kdir = fake_root / "knowledge"
+    kdir.mkdir(parents=True)
+    (kdir / "policy-auth.md").write_text(
+        "---" + chr(10) + "id: policy-auth" + chr(10) + "type: policy" + chr(10) + "source: internal" + chr(10)
+        + "owner: system" + chr(10) + "confidence: 0.9" + chr(10) + "effective_from: 2026-01-01" + chr(10)
+        + "tags: [auth]" + chr(10) + "---" + chr(10) + "Use OAuth2." + chr(10),
+        encoding="utf-8",
+    )
+    data_dir = fake_root / "data"
+    sess_dir = data_dir / "role-sessions"
+    sess_dir.mkdir(parents=True)
+    (sess_dir / "s-secret.json").write_text(
+        json.dumps({
+            "session_id": "s-secret",
+            "task": "deploy with sk-proj-1234567890abcdef12",
+            "handoff": "continue with Bearer secret_token_abcdef12",
+            "workflow_id": "feature-delivery",
+            "step": 2,
+            "role_id": "role-implementer",
+            "updated_at": "2026-12-26T00:00:00Z",
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(export_ui_mod, "_find_core_root", lambda: fake_root)
+    monkeypatch.setattr(export_ui_mod, "role_injection_records", lambda *a, **kw: [])
+    monkeypatch.setattr(export_ui_mod, "role_injection_traces", lambda *a, **kw: [])
+    out_dir = tmp_path / "out"
+    export_ui_mod.export_ui(out_dir, data_dir=data_dir, knowledge_dir=kdir)
+    wf = json.loads((out_dir / "workflow.json").read_text(encoding="utf-8"))
+    blob = json.dumps(wf)
+    assert "sk-proj-1234567890abcdef12" not in blob
+    assert "secret_token_abcdef12" not in blob
+    assert "[REDACTED]" in str(wf.get("task") or "")
+    assert "Bearer [REDACTED]" in str(wf.get("handoff") or "")
+    sessions = wf.get("sessions") or []
+    assert sessions
+    assert "sk-proj-1234567890abcdef12" not in str(sessions[0].get("task") or "")
+    assert "[REDACTED]" in str(sessions[0].get("task") or "")
+    assert "secret_token_abcdef12" not in str(sessions[0].get("handoff") or "")
+    assert "Bearer [REDACTED]" in str(sessions[0].get("handoff") or "")

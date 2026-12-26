@@ -84,7 +84,7 @@ def write_proposal(failure: ProductionFailure, dest_dir: Path | None = None) -> 
         dest_dir = Path(__file__).resolve().parents[4] / "knowledge" / "proposals"
     dest_dir.mkdir(parents=True, exist_ok=True)
     md = propose_knowledge_update(failure)
-    fm_block = md.split("---\n", 2)[1]
+    fm_block = re.split(r"(?m)^---\s*$", md, maxsplit=2)[1]
     parsed_fm = yaml.safe_load(fm_block)
     doc_id = _slugify(str(parsed_fm["id"]))
     out = dest_dir / f"{doc_id}.md"

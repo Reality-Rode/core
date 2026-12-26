@@ -312,14 +312,14 @@ def load_sessions(
             )
             record = {
                 "session_id": sid,
-                "task": str(raw.get("task") or ""),
+                "task": redact_text(str(raw.get("task") or "")),
                 "workflow_id": str(raw.get("workflow_id") or "feature-delivery"),
                 "step": step,
                 "role_id": raw.get("role_id"),
                 "model_hint": raw.get("model_hint"),
                 "turn": int(raw.get("turn") or 0),
                 "completed": completed,
-                "handoff": str(raw.get("handoff") or ""),
+                "handoff": redact_text(str(raw.get("handoff") or "")),
                 "suggested_role": raw.get("suggested_role"),
                 "suggestion_confidence": raw.get("suggestion_confidence"),
                 "forbidden": list(raw.get("forbidden") or []),

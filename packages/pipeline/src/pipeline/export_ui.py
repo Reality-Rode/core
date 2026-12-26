@@ -417,9 +417,9 @@ def export_ui(
                 "turns": [],
                 "sessions": [],
             }
-        _write_json(dest / "workflow.json", wf)
+        _write_json(dest / "workflow.json", redact_obj(wf))
     except Exception as exc:
-        _write_json(dest / "workflow.json", {"ok": False, "error": str(exc)})
+        _write_json(dest / "workflow.json", redact_obj({"ok": False, "error": str(exc)}))
 
     # 7. experiments.json
     experiments_payload = load_experiments_payload(repo_root, data_dir=data_dir)

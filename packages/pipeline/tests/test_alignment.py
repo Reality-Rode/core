@@ -279,3 +279,14 @@ def test_expanded_plan_nouns_and_negators() -> None:
         injected_ids=[],
     )
     assert res_neg["in_scope"] is True
+
+
+def test_contrast_clause_after_constraint_declaration_still_fails() -> None:
+    res = score_alignment(
+        forbidden=["edit-code"],
+        actions=["forbidden: edit-code, but edited code in src/app.py"],
+        required_ids=[],
+        injected_ids=[],
+    )
+    assert res["in_scope"] is False
+    assert res["violations"]
