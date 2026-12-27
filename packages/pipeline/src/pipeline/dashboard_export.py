@@ -73,18 +73,16 @@ def discover_worktree_roots(repo_root: Path | None) -> list[Path]:
     if repo_root is not None and repo_root.is_dir():
         try:
             proc = subprocess.run(
-                ["git", "-C", str(repo_root), "worktree", "list", "--porcelain"],
+                ["git", "-C", str(repo_root), "worktree", "list", "--porcelain", "-z"],
                 capture_output=True,
-                text=True,
                 timeout=10,
                 check=False,
             )
             if proc.returncode == 0:
-                for line in proc.stdout.splitlines():
-                    if line.startswith("worktree "):
-                        wt_str = line[len("worktree "):].strip()
-                        if wt_str:
-                            _add(Path(wt_str))
+                prefix = b"worktree "
+                for field in proc.stdout.split(b"\0"):
+                    if field.startswith(prefix) and len(field) > len(prefix):
+                        _add(Path(field[len(prefix):].decode("utf-8", errors="surrogateescape")))
         except Exception:
             pass
 
@@ -382,6 +380,7 @@ def load_sessions(
                 "session_id": sid,
                 "task": redact_text(str(raw.get("task") or "")),
                 "workflow_id": sess_wf_id,
+                **({"workflow_run_id": str(raw["workflow_run_id"])} if raw.get("workflow_run_id") else {}),
                 "step": step,
                 "role_id": raw.get("role_id"),
                 "model_hint": raw.get("model_hint"),

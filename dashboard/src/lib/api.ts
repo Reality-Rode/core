@@ -127,6 +127,7 @@ export type WorkflowAlignment = {
 
 export type WorkflowSession = {
   session_id: string;
+  workflow_run_id?: string;
   task: string;
   workflow_id: string;
   step: number | string;

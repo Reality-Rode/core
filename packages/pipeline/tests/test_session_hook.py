@@ -7,6 +7,7 @@ from pipeline.session_hook import (
     map_tool_action,
     record_session,
     show_session,
+    main as session_hook_main,
 )
 from pipeline.schema import EvalRow, TraceRow
 
@@ -42,6 +43,85 @@ def test_new_session_admit_is_planner_and_writes_state(tmp_path: Path):
     assert shown["ok"] is True
     assert shown["role_id"] == "role-planner"
     assert shown["step"] == 0
+
+
+def test_workflow_run_id_is_optional_persisted_and_cli_propagated(tmp_path: Path, capsys):
+    kdir = _find_knowledge_dir(Path(__file__))
+    run_id = "codex-economics-orchestration-20261227"
+    assert session_hook_main(["--knowledge-dir", str(kdir), "--data-dir", str(tmp_path),
+        "admit", "--session", "linked", "--task", "build", "--workflow-run-id", run_id]) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["workflow_run_id"] == run_id
+    handoff = handoff_session("linked", "next role", knowledge_dir=kdir, data_dir=tmp_path)
+    assert handoff["workflow_run_id"] == run_id
+    continued = admit_session("linked", "continue", knowledge_dir=kdir, data_dir=tmp_path)
+    assert continued["workflow_run_id"] == run_id
+    legacy = admit_session("unlinked", "build", knowledge_dir=kdir, data_dir=tmp_path)
+    assert legacy["workflow_run_id"] is None
+
+
+def test_cli_repo_is_independent_of_shared_session_data_dir(tmp_path: Path, capsys):
+    kdir = _find_knowledge_dir(Path(__file__))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    import subprocess
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / "README.md").write_text("repo\n", encoding="utf-8")
+    subprocess.run(["git", "add", "README.md"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    data_dir = tmp_path / "shared-data"
+    assert session_hook_main([
+        "--knowledge-dir", str(kdir), "--data-dir", str(data_dir), "admit",
+        "--session", "repo-cli", "--task", "plan work", "--repo", str(repo),
+    ]) == 0
+    capsys.readouterr()
+    state_path = data_dir / "role-sessions" / "repo-cli.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["git_baseline"]["worktree_root"] == str(repo.resolve())
+
+
+def test_transitions_reject_different_repo_before_replacing_baseline(tmp_path: Path):
+    import subprocess
+    from pipeline.session_hook import rework_session, switch_session
+
+    kdir = _find_knowledge_dir(Path(__file__))
+    repo = tmp_path / "repo"
+    other = tmp_path / "other"
+    data_dir = tmp_path / "sessions"
+    for path in (repo, other):
+        path.mkdir()
+        subprocess.run(["git", "init", "-b", "main"], cwd=path, check=True, capture_output=True)
+        subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=path, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=path, check=True)
+        (path / "README.md").write_text("repo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=path, check=True)
+        subprocess.run(["git", "commit", "-m", "init"], cwd=path, check=True, capture_output=True)
+
+    admit_session("mismatch-switch", "plan work", knowledge_dir=kdir, data_dir=data_dir, repo=repo)
+    original = json.loads((data_dir / "role-sessions" / "mismatch-switch.json").read_text(encoding="utf-8"))["git_baseline"]
+    switched = switch_session("mismatch-switch", "role-coordinator", knowledge_dir=kdir, data_dir=data_dir, repo=other)
+    assert switched["ok"] is False
+    assert "worktree-mismatch" in switched["error"]
+    current = json.loads((data_dir / "role-sessions" / "mismatch-switch.json").read_text(encoding="utf-8"))["git_baseline"]
+    assert current == original
+
+    admit_session("mismatch-handoff", "plan work", knowledge_dir=kdir, data_dir=data_dir, repo=repo)
+    handed = handoff_session("mismatch-handoff", "continue", knowledge_dir=kdir, data_dir=data_dir, repo=other, check_git=False)
+    assert handed["ok"] is False
+    assert "worktree-mismatch" in handed["error"]
+    current = json.loads((data_dir / "role-sessions" / "mismatch-handoff.json").read_text(encoding="utf-8"))["git_baseline"]
+    assert current["worktree_root"] == str(repo.resolve())
+
+    admit_session("mismatch-rework", "plan work", knowledge_dir=kdir, data_dir=data_dir, repo=repo)
+    assert switch_session("mismatch-rework", "role-security-reviewer", knowledge_dir=kdir, data_dir=data_dir, repo=repo)["ok"]
+    reworked = rework_session("mismatch-rework", "recheck", knowledge_dir=kdir, data_dir=data_dir, repo=other)
+    assert reworked["ok"] is False
+    assert "worktree-mismatch" in reworked["error"]
+    current = json.loads((data_dir / "role-sessions" / "mismatch-rework.json").read_text(encoding="utf-8"))["git_baseline"]
+    assert current["worktree_root"] == str(repo.resolve())
 
 
 def test_handoff_advances_role_and_drops_previous_role_pack(tmp_path: Path):

@@ -11,6 +11,7 @@ import {
 } from "@/lib/api";
 
 const TURNS_PAGE_SIZE = 15;
+const LEGACY_WORKFLOW_RUN = "__legacy__";
 
 export function WorkflowPage() {
   const [payload, setPayload] = useState<WorkflowPayload | null>(null);
@@ -68,18 +69,44 @@ export function WorkflowPage() {
   }, [payload]);
 
   const requestedId = searchParams.get("session");
+  const requestedRunId = searchParams.get("run");
+  const workflowRunIds = [...new Set(sessions.map((s) => s.workflow_run_id).filter((id): id is string => Boolean(id)))].sort();
+  const hasLegacySessions = sessions.some((s) => !s.workflow_run_id);
+  const requestedSession = sessions.find((s) => s.session_id === requestedId);
+  const requestedRunIsValid = requestedRunId === LEGACY_WORKFLOW_RUN
+    ? hasLegacySessions
+    : Boolean(requestedRunId && workflowRunIds.includes(requestedRunId));
+  const activeWorkflowRunId = requestedRunIsValid
+    ? requestedRunId!
+    : requestedSession
+      ? requestedSession.workflow_run_id ?? LEGACY_WORKFLOW_RUN
+      : sessions[0]?.workflow_run_id ?? LEGACY_WORKFLOW_RUN;
+  const groupSessions = sessions.filter((s) => activeWorkflowRunId === LEGACY_WORKFLOW_RUN
+    ? !s.workflow_run_id
+    : s.workflow_run_id === activeWorkflowRunId);
   const activeSession = useMemo(() => {
-    if (sessions.length === 0) return null;
-    if (requestedId) {
-      const match = sessions.find((s) => s.session_id === requestedId);
-      if (match) return match;
-    }
-    return sessions[0];
-  }, [sessions, requestedId]);
+    if (groupSessions.length === 0) return sessions[0] ?? null;
+    if (requestedSession && groupSessions.some((s) => s.session_id === requestedSession.session_id)) return requestedSession;
+    return groupSessions[0];
+  }, [groupSessions, sessions, requestedSession]);
 
   const handleSelectSession = (sessionId: string) => {
     const next = new URLSearchParams(searchParams);
     next.set("session", sessionId);
+    const selected = sessions.find((s) => s.session_id === sessionId);
+    next.set("run", selected?.workflow_run_id ?? LEGACY_WORKFLOW_RUN);
+    setSearchParams(next);
+    setHandoffExpanded(false);
+    setTurnsPage(1);
+  };
+
+  const handleSelectWorkflowRun = (workflowRunId: string) => {
+    const selectedSessions = workflowRunId === LEGACY_WORKFLOW_RUN
+      ? sessions.filter((s) => !s.workflow_run_id)
+      : sessions.filter((s) => s.workflow_run_id === workflowRunId);
+    const next = new URLSearchParams(searchParams);
+    next.set("run", workflowRunId);
+    if (selectedSessions[0]) next.set("session", selectedSessions[0].session_id);
     setSearchParams(next);
     setHandoffExpanded(false);
     setTurnsPage(1);
@@ -126,8 +153,24 @@ export function WorkflowPage() {
         <div className="space-y-6 text-sm">
           {/* Session Picker */}
           <div className="flex flex-wrap items-center gap-3 rounded-control border border-border bg-surface p-4">
+            <label htmlFor="workflow-run-select" className="text-xs font-medium text-muted">
+              Feature / workflow run ({workflowRunIds.length + (hasLegacySessions ? 1 : 0)})
+            </label>
+            <select
+              id="workflow-run-select"
+              value={activeWorkflowRunId}
+              onChange={(e) => handleSelectWorkflowRun(e.target.value)}
+              className="rounded-control border border-border bg-page px-3 py-1.5 text-sm font-medium"
+            >
+              {workflowRunIds.map((runId) => (
+                <option key={runId} value={runId}>
+                  {runId} ({sessions.filter((s) => s.workflow_run_id === runId).length} role sessions)
+                </option>
+              ))}
+              {hasLegacySessions ? <option value={LEGACY_WORKFLOW_RUN}>Unlinked / legacy sessions ({sessions.filter((s) => !s.workflow_run_id).length})</option> : null}
+            </select>
             <label htmlFor="session-select" className="text-xs font-medium text-muted">
-              Session ({sessions.length})
+              Role / session ({groupSessions.length})
             </label>
             <select
               id="session-select"
@@ -135,7 +178,7 @@ export function WorkflowPage() {
               onChange={(e) => handleSelectSession(e.target.value)}
               className="rounded-control border border-border bg-page px-3 py-1.5 text-sm font-medium"
             >
-              {sessions.map((s) => (
+              {groupSessions.map((s) => (
                 <option key={s.session_id} value={s.session_id}>
                   {s.session_id} ({s.completed ? "completed" : s.role_id ?? `step ${s.step}`})
                 </option>

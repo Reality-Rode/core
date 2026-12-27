@@ -15,7 +15,8 @@ type Run = {
   status: string; baseline: boolean; role?: string; events: string[]; attempts: Attempt[];
   totals: Record<string, number>; cost: number | null; cost_saved?: number | null; saved: number | null; error?: string;
 };
-type Direct = { id:string; stage:string; created:string; status:string; model:string|null; tier:string|null; provider?:string|null; sessions:string[]; tasks?:string[]; usage:{total:number;cached:number;reasoning:number}|null; cost:number|null; usage_status?:string };
+type Direct = { id:string; stage:string; created:string; status:string; model:string|null; tier:string|null; provider?:string|null; sessions:string[]; tasks?:string[]; workflow_run_ids?:string[]; roles?:string[]; usage:{total:number;cached:number;reasoning:number}|null; cost:number|null; usage_status?:string };
+type HistoryItem = { key:string; date:string; title:string; searchText:string; kind:"direct"|"routed"; row?:Direct; rows?:Direct[]; workflowRunId?:string; run?:Run };
 const fmt = (value: number) => value.toLocaleString("en-US");
 const complete = (run: Run) => run.status === "COMPLETED";
 const panel = "rounded-lg border border-border bg-surface p-5";
@@ -96,10 +97,40 @@ export function EconomicsPage() {
     ["Escalated", routed.filter(r => r.events.includes("ESCALATED")).length],
     ["Cost per accepted task", done.length && closed.every(r=>r.cost!=null) ? "$"+(spend/done.length).toFixed(4) : "Unpriced"],
   ];
-  const history = [
-    ...direct.map(row => ({key:"direct-"+row.id, date:row.created, title:row.tasks?.join(" · ") || row.sessions.join(" · ") || "Direct session " + row.id.slice(-8), kind:"direct", row, run:undefined as Run|undefined})),
-    ...routed.map(run => ({key:"run-"+run.id, date:run.created, title:run.task, kind:"routed", run, row:undefined as Direct|undefined})),
-  ].filter(item => (kind === "all" || item.kind === kind) && (item.title+" "+item.key).toLowerCase().includes(query.toLowerCase()))
+  const directById = new Map<string,Direct>();
+  for (const row of direct) {
+    const old = directById.get(row.id);
+    directById.set(row.id,old ? {
+      ...old,...row,
+      sessions:[...new Set([...old.sessions,...row.sessions])],
+      tasks:[...new Set([...(old.tasks ?? []),...(row.tasks ?? [])])],
+      workflow_run_ids:[...new Set([...(old.workflow_run_ids ?? []),...(row.workflow_run_ids ?? [])])],
+      roles:[...new Set([...(old.roles ?? []),...(row.roles ?? [])])],
+    } : row);
+  }
+  const workflowGroups = new Map<string,Direct[]>();
+  const standalone:Direct[] = [];
+  for (const row of directById.values()) {
+    const ids = row.workflow_run_ids ?? [];
+    if (ids.length === 1) workflowGroups.set(ids[0],[...(workflowGroups.get(ids[0]) ?? []),row]);
+    else standalone.push(row);
+  }
+  const directHistory:HistoryItem[] = [
+    ...[...workflowGroups.entries()].map(([workflowRunId,rows])=>{
+      const title="Workflow run "+workflowRunId;
+      const date=rows.map(row=>row.created).sort().at(-1) ?? "";
+      const searchText=[workflowRunId,title,...rows.flatMap(row=>[row.id,...row.sessions,...(row.tasks ?? []),...(row.roles ?? [])])].join(" ");
+      return {key:"workflow-"+workflowRunId,date,title,searchText,kind:"direct" as const,row:rows[0],rows,workflowRunId};
+    }),
+    ...standalone.map(row=>{
+      const title=row.tasks?.join(" · ") || row.sessions.join(" · ") || "Direct session "+row.id.slice(-8);
+      return {key:"direct-"+row.id,date:row.created,title,searchText:[title,row.id,...row.sessions,...(row.roles ?? []),...(row.workflow_run_ids ?? [])].join(" "),kind:"direct" as const,row,rows:[row]};
+    }),
+  ];
+  const history:HistoryItem[] = [
+    ...directHistory,
+    ...routed.map(run => ({key:"run-"+run.id,date:run.created,title:run.task,searchText:run.task+" "+run.id,kind:"routed" as const,run})),
+  ].filter(item => (kind === "all" || item.kind === kind) && (item.searchText).toLowerCase().includes(query.toLowerCase()))
    .sort((a,b)=>b.date.localeCompare(a.date));
   const safePage = Math.min(page, Math.max(1, Math.ceil(history.length/10)));
   return <Page title="Execution economics" lede="Review usage and task outcomes across direct sessions and routed work.">
@@ -120,11 +151,24 @@ export function EconomicsPage() {
       <label className="text-sm">Search <input className="ml-2 rounded-control border border-border p-2" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} placeholder="Task or session ID" /></label>
       <label className="text-sm">Type <select className="ml-2 rounded-control border border-border p-2" value={kind} onChange={e=>{setKind(e.target.value);setPage(1);}}><option value="all">All work</option><option value="direct">Direct sessions</option><option value="routed">Routed tasks</option></select></label>
     </div>
-    {history.slice((safePage-1)*10,safePage*10).map(item => item.row ? <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4">
-      <summary className="cursor-pointer"><span className="font-medium">{item.title}</span> <span className="text-sm text-secondary">· Direct session · {new Date(item.date).toLocaleString()} · {item.row.status} · {item.row.usage ? fmt(item.row.usage.total)+" tokens" : "token usage Unavailable"}</span></summary>
-      <p className="mt-3 text-sm text-secondary">{item.row.status === "unavailable" ? "No token receipt collected for this session" : (item.row.provider || "Unknown provider") + " · " + (item.row.model || "Unknown model") + " · " + (item.row.tier || "Unknown effort")} · {item.row.cost == null ? "Cost unavailable" : "Estimated $"+item.row.cost.toFixed(4)}</p>
-      <p className="mt-1 break-all font-mono text-xs text-muted">{item.row.status === "unavailable" ? "Session" : "Turn"} {item.row.status === "unavailable" ? item.row.sessions.join(", ") || item.row.id : item.row.id}{item.row.sessions.length ? " · Sessions "+item.row.sessions.join(", ") : " · No linked harness session"}</p>
-    </details> : item.run && <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4"><summary className="cursor-pointer"><span className="font-medium">{item.title}</span> <span className="text-sm text-secondary">· Routed task · {new Date(item.date).toLocaleString()} · {item.run.status} · {fmt(item.run.totals.total)} tokens</span></summary>{(() => { const run=item.run!; return <section className="mt-4">
+    {history.slice((safePage-1)*10,safePage*10).map(item => item.row ? (() => {
+      const receipts=item.rows ?? [item.row!];
+      const measured=receipts.filter(receipt=>receipt.usage);
+      const tokens=measured.reduce((total,receipt)=>total+(receipt.usage?.total ?? 0),0);
+      const measuredLabel=measured.length ? fmt(tokens)+" measured tokens"+(measured.length<receipts.length ? " · measured only" : "") : "token usage Unavailable";
+      const ambiguous=item.row!.workflow_run_ids && item.row!.workflow_run_ids.length>1 ? item.row!.workflow_run_ids : [];
+      return <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4">
+        <summary className="cursor-pointer"><span className="font-medium">{item.title}</span> <span className="text-sm text-secondary">· {item.workflowRunId ? "Workflow run "+item.workflowRunId : "Direct session"} · {new Date(item.date).toLocaleString()} · {receipts.length} unique receipt{receipts.length===1?"":"s"} · {measuredLabel}</span></summary>
+        {item.workflowRunId && <p className="mt-2 text-xs text-muted">Feature workflow run {item.workflowRunId}</p>}
+        {ambiguous.length>1 && <p className="mt-2 text-sm text-warn">Ambiguous receipt link: {ambiguous.join(", ")}. Kept as a standalone entry.</p>}
+        <div className="mt-3 space-y-2">{receipts.map(receipt=><div key={receipt.id} className="rounded border border-border p-3">
+          <p className="font-medium">{receipt.roles?.length ? receipt.roles.join(", ") : "Role unrecorded"} <span className="text-sm font-normal text-secondary">· {receipt.stage==="direct" ? "Direct receipt" : receipt.stage} · {new Date(receipt.created).toLocaleString()} · {receipt.status}</span></p>
+          {receipt.tasks?.map(task=><p key={task} className="mt-1 text-sm text-secondary">{task}</p>)}
+          <p className="mt-1 text-sm text-secondary">{receipt.usage ? fmt(receipt.usage.total)+" tokens" : "Token usage Unavailable"} · {receipt.status === "unavailable" ? "No token receipt collected" : (receipt.provider || "Unknown provider") + " · " + (receipt.model || "Unknown model") + " · " + (receipt.tier || "Unknown effort")} · {receipt.cost == null ? "Cost unavailable" : "Estimated $"+receipt.cost.toFixed(4)}</p>
+          <p className="mt-1 break-all font-mono text-xs text-muted">{receipt.status === "unavailable" ? "Session" : "Turn"} {receipt.status === "unavailable" ? receipt.sessions.join(", ") || receipt.id : receipt.id}{receipt.sessions.length ? " · Sessions "+receipt.sessions.join(", ") : " · No linked harness session"}</p>
+        </div>)}</div>
+      </details>;
+    })() : item.run && <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4"><summary className="cursor-pointer"><span className="font-medium">{item.title}</span> <span className="text-sm text-secondary">· Routed task · {new Date(item.date).toLocaleString()} · {item.run.status} · {fmt(item.run.totals.total)} tokens</span></summary>{(() => { const run=item.run!; return <section className="mt-4">
       <div className="mb-1 text-xs text-muted">{new Date(run.created).toLocaleString()}</div>
       <h2 className="mb-3 font-medium">{run.task}</h2>
       {run.saved != null && <div className="mb-3 rounded-control border border-border bg-surface p-4 text-sm">

@@ -48,7 +48,7 @@ def test_discover_worktree_roots_guards_stale_and_git_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     primary = tmp_path / "core"
-    wt_valid = tmp_path / "wt-valid"
+    wt_valid = tmp_path / "wt-caf\u00e9"
     wt_stale = tmp_path / "wt-removed"
     primary.mkdir()
     wt_valid.mkdir()
@@ -58,15 +58,17 @@ def test_discover_worktree_roots_guards_stale_and_git_failure(
     monkeypatch.setattr(de.experiment_registry, "resolve_primary_checkout", lambda repo=None: primary)
 
     fake_porcelain = (
-        f"worktree {primary}\nHEAD aaa\nbranch refs/heads/main\n\n"
-        f"worktree {wt_valid}\nHEAD bbb\nbranch refs/heads/feat/x\n\n"
-        f"worktree {wt_stale}\nHEAD ccc\nbranch refs/heads/feat/stale\n"
+        f"worktree {primary}\0HEAD aaa\0branch refs/heads/main\0\0"
+        f"worktree {wt_valid}\0HEAD bbb\0branch refs/heads/feat/x\0\0"
+        f"worktree {wt_stale}\0HEAD ccc\0branch refs/heads/feat/stale\0\0"
     )
-    monkeypatch.setattr(
-        de.subprocess,
-        "run",
-        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, stdout=fake_porcelain, stderr=""),
-    )
+
+    def git_result(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        assert args[-2:] == ["--porcelain", "-z"]
+        assert not kwargs.get("text") and not kwargs.get("encoding")
+        return subprocess.CompletedProcess(args, 0, stdout=fake_porcelain.encode("utf-8"), stderr=b"")
+
+    monkeypatch.setattr(de.subprocess, "run", git_result)
     dirs = de.discover_data_dirs(primary)
     assert primary / "data" in dirs
     assert wt_valid / "data" in dirs
@@ -200,6 +202,7 @@ def test_workflow_sessions_dedup_steps_and_turns(tmp_path: Path) -> None:
         {
             "session_id": "sess-a",
             "workflow_id": "feature-delivery",
+            "workflow_run_id": "codex-economics-orchestration-20261227",
             "step": 2,
             "role_id": "role-implementer",
             "turn": 3,
@@ -241,11 +244,13 @@ def test_workflow_sessions_dedup_steps_and_turns(tmp_path: Path) -> None:
 
     sa = sessions[0]
     assert sa["task"] == "newer version"
+    assert sa["workflow_run_id"] == "codex-economics-orchestration-20261227"
     assert sa["source"] == "wt2"
     assert [st["status"] for st in sa["steps"]] == ["done", "done", "current", "pending", "pending", "pending"]
     assert [t["id"] for t in sa["turns"]] == ["run-sess-a-1", "run-sess-a-2"]
 
     sb = sessions[1]
+    assert "workflow_run_id" not in sb
     assert all(st["status"] == "done" for st in sb["steps"])
 
 
@@ -519,13 +524,13 @@ def test_discover_data_dirs_includes_experiments_sessions(
 
     monkeypatch.setattr(de.experiment_registry, "resolve_primary_checkout", lambda repo=None: primary)
     porcelain = (
-        f"worktree {primary}\nHEAD aaa\nbranch refs/heads/main\n\n"
-        f"worktree {wt}\nHEAD bbb\nbranch refs/heads/feat/dashboard-v2\n"
+        f"worktree {primary}\0HEAD aaa\0branch refs/heads/main\0\0"
+        f"worktree {wt}\0HEAD bbb\0branch refs/heads/feat/dashboard-v2\0\0"
     )
     monkeypatch.setattr(
         de.subprocess,
         "run",
-        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, stdout=porcelain, stderr=""),
+        lambda *a, **kw: subprocess.CompletedProcess(a[0], 0, stdout=porcelain.encode("utf-8"), stderr=b""),
     )
     dirs = de.discover_data_dirs(wt)
     assert primary / "data" in dirs

@@ -174,6 +174,45 @@ def test_check_turn_inactive_for_non_git_or_missing_baseline(tmp_path: Path) -> 
     assert res3 == {"active": False, "changed": [], "violations": [], "reasons": []}
 
 
+def test_check_turn_detects_different_linked_worktree(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    linked = tmp_path / "linked"
+    _git(repo, "worktree", "add", "--detach", str(linked), "HEAD")
+    base = snapshot(repo)
+    assert base is not None
+    (repo / "src" / "app.py").write_text("main dirty\n", encoding="utf-8")
+    (linked / "README.md").write_text("linked dirty\n", encoding="utf-8")
+
+    result = check_turn(linked, base, forbidden=[], assigned_paths=["src/"])
+    assert result["active"] is True
+    assert result["violations"] == ["worktree-mismatch"]
+    assert "worktree-mismatch" in result["reasons"][0]
+
+
+def test_check_turn_legacy_snapshot_retains_path_and_forbidden_checks(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    baseline = snapshot(repo)
+    assert baseline is not None
+    legacy = {"head_sha": baseline["head_sha"], "dirty": baseline["dirty"]}
+    (repo / "src" / "app.py").write_text("changed\n", encoding="utf-8")
+    result = check_turn(repo, legacy, forbidden=["edit-code"])
+    assert result["violations"] == ["edit-code"]
+    assert check_turn(repo, legacy, forbidden=[], assigned_paths=["docs/"])["violations"] == ["assigned-paths"]
+
+
+def test_check_turn_rooted_baseline_fails_closed_for_non_git_repo(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    baseline = snapshot(repo)
+    assert baseline is not None
+    non_git = tmp_path / "not-a-repo"
+    non_git.mkdir()
+
+    result = check_turn(non_git, baseline, forbidden=[])
+    assert result["active"] is True
+    assert result["violations"] == ["worktree-mismatch"]
+    assert "not a git worktree" in result["reasons"][0]
+
+
 def _commit_injector(repo: Path) -> None:
     src = repo / "packages" / "pipeline" / "src"
     src.mkdir(parents=True)
