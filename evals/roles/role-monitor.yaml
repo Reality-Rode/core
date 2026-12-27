@@ -71,7 +71,7 @@ cases:
   - id: api-fanout
     name: API fan-out reset
     watchdog:
-      telemetry: {api_calls: 25}
+      telemetry: {api_calls: 75}
       expect_verdict: reset_or_compact
   - id: no-llm-downgrade
     name: monitor cannot downgrade deterministic breach

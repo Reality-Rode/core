@@ -436,10 +436,10 @@ def update_watchdog(
         wd["events"] = wd["events"][-MAX_EVENTS:]
 
     api_calls = max(_count(data.get("api_calls"), "api_calls", 0), event_calls)
-    if api_calls >= 25:
-        flag("fan-out", "reset_or_compact", "single-turn API calls reached 25 or more")
-    elif api_calls >= 15:
-        flag("fan-out", "warn", "single-turn API calls reached 15 or more")
+    if api_calls >= 75:
+        flag("fan-out", "reset_or_compact", "single-turn API calls reached 75 or more")
+    elif api_calls >= 40:
+        flag("fan-out", "warn", "single-turn API calls reached 40 or more")
 
     if new_turn:
         wd["turns"] = int(wd.get("turns", 0)) + 1

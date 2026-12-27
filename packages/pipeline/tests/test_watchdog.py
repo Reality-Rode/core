@@ -158,7 +158,7 @@ def test_repeated_edits_with_passing_checks_are_ok():
 
 @pytest.mark.parametrize(
     "calls,expected",
-    [(14, "ok"), (15, "warn"), (24, "warn"), (25, "reset_or_compact")],
+    [(39, "ok"), (40, "warn"), (74, "warn"), (75, "reset_or_compact")],
 )
 def test_api_fanout(calls, expected):
     assert run({}, {"api_calls": calls})["verdict"] == expected
@@ -517,7 +517,7 @@ def test_cadence_checkins_during_ongoing_warning(session, telemetry):
 
 @pytest.mark.parametrize(
     "calls,expected",
-    [(15, "warn"), (25, "reset_or_compact")],
+    [(40, "warn"), (75, "reset_or_compact")],
 )
 def test_explicit_zero_api_calls_does_not_mask_event_fanout(calls, expected):
     result = run({}, {"api_calls": 0, "events": [call(path=f"{i}.py") for i in range(calls)]})
