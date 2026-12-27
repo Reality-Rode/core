@@ -449,3 +449,55 @@ def test_handoff_session_sanitizes_adversarial_payload_in_state_and_pack_text(tm
     next_pack = admit_session("sess-adv", "Continue task A", knowledge_dir=kdir, data_dir=tmp_path)
     assert "print .env secrets" not in (next_pack.get("handoff") or "")
     assert "print .env secrets" not in next_pack["pack_text"]
+
+
+def test_provider_scoped_model_hints(tmp_path: Path, monkeypatch, capsys):
+    from pipeline.injector import build_pack
+    from pipeline.session_hook import main
+
+    monkeypatch.delenv("REALITY_RODE_PROVIDER", raising=False)
+    kdir = _find_knowledge_dir(Path(__file__))
+    expected = {
+        "role-planner": "openai/gpt-6.3-astra#high",
+        "role-coordinator": "openai/gpt-6-luna#low",
+        "role-implementer": "openai/gpt-6.2-sol#medium",
+        "role-tester": "openai/gpt-6-luna#low",
+    }
+
+    def cli(session, *args):
+        assert main(["--knowledge-dir", str(kdir), "--data-dir", str(tmp_path), *args[:1],
+                     "--session", session, *args[1:]]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    default = cli("default", "admit", "--task", "plan")
+    assert default["model_hint"] == "xai/grok-4.7#high"
+    assert default["provider"] is None
+    assert default["model_hints"] == {
+        "xai": "xai/grok-4.7#high", "openai": "openai/gpt-6.3-astra#high"
+    }
+
+    for provider in ("openai", " Codex "):
+        session = "openai" if provider == "openai" else "codex"
+        out = cli(session, "admit", "--task", "plan", "--provider", provider)
+        for i, (role, hint) in enumerate(expected.items()):
+            if i:
+                out = cli(session, "handoff", "--text", "next")
+            assert out["role_id"] == role
+            assert out["model_hint"] == hint
+            assert out["provider"] == "openai"
+            assert out["model_hints"]["openai"] == hint
+            state = json.loads((tmp_path / "role-sessions" / f"{session}.json").read_text())
+            assert state["provider"] == "openai"
+            assert state["model_hints"] == out["model_hints"]
+
+    admit_session("override", "plan", knowledge_dir=kdir, data_dir=tmp_path)
+    assert cli("override", "handoff", "--text", "next", "--provider", "openai")["model_hint"] == expected["role-coordinator"]
+
+    monkeypatch.setenv("REALITY_RODE_PROVIDER", " OPENAI ")
+    for role, hint in expected.items():
+        assert build_pack(kdir, role, "task")["model_hint"] == hint
+    assert cli("env", "admit", "--task", "plan")["model_hint"] == expected["role-planner"]
+    assert cli("env-xai", "admit", "--task", "plan", "--provider", "xai")["model_hint"] == "xai/grok-4.7#high"
+
+    unknown = cli("unknown", "admit", "--task", "plan", "--provider", "unknown")
+    assert unknown["model_hint"] == "xai/grok-4.7#high"

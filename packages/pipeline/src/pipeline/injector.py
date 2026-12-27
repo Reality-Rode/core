@@ -40,7 +40,18 @@ def _parse_frontmatter(text: str) -> dict[str, Any]:
             pass
     # tiny parser
     data: dict[str, Any] = {}
+    in_model_hints = False
     for line in fm.splitlines():
+        if in_model_hints and line[:1].isspace() and ":" in line:
+            k, v = line.split(":", 1)
+            data["model_hints"][k.strip().strip('"' + "'").lower()] = v.strip().strip('"' + "'")
+            continue
+        if line.strip() and not line[:1].isspace():
+            in_model_hints = False
+        if line.strip() == "model_hints:":
+            data["model_hints"] = {}
+            in_model_hints = True
+            continue
         if ":" in line:
             k, v = line.split(":", 1)
             k = k.strip()
@@ -177,6 +188,28 @@ def _stems_from_text(text: str) -> set[str]:
     return {_stem(tok) for tok in _tokenize(text)}
 
 
+def normalize_provider(provider: str | None = None) -> str | None:
+    value = provider or os.environ.get("REALITY_RODE_PROVIDER")
+    if not value:
+        return None
+    value = value.strip().lower()
+    return "openai" if value == "codex" else (value or None)
+
+
+def normalize_model_hints(value: Any) -> dict[str, str]:
+    if not isinstance(value, dict):
+        return {}
+    return {str(k).strip().lower(): str(v) for k, v in value.items()}
+
+
+def resolve_model_hint(role_doc, provider: str | None = None) -> str | None:
+    active = normalize_provider(provider)
+    hints = normalize_model_hints(role_doc.get("model_hints"))
+    if active and active in hints:
+        return hints[active]
+    return role_doc.get("model_hint")
+
+
 def _parse_md(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     fm = _parse_frontmatter(text)
@@ -193,6 +226,7 @@ def _parse_md(path: Path) -> dict[str, Any]:
         "required_ids": fm.get("required_ids", []) or [],
         "allowed_tags": fm.get("allowed_tags", []) or [],
         "model_hint": fm.get("model_hint"),
+        "model_hints": normalize_model_hints(fm.get("model_hints")),
         "output_contract": fm.get("output_contract"),
         "forbidden": fm.get("forbidden", []) or [],
         "headings": headings,
@@ -724,6 +758,7 @@ def build_pack(
     *,
     budget_notes: int = 4,
     handoff: str | None = None,
+    provider: str | None = None,
 ) -> dict:
     if not knowledge_dir.exists():
         return {"ok": False, "error": "missing role"}
@@ -833,7 +868,8 @@ def build_pack(
     return {
         "ok": True,
         "role_id": role_id,
-        "model_hint": role_doc.get("model_hint"),
+        "model_hint": resolve_model_hint(role_doc, provider),
+        "model_hints": normalize_model_hints(role_doc.get("model_hints")),
         "output_contract": role_doc.get("output_contract"),
         "required_ids": required_ids,
         "injected": injected,

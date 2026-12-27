@@ -415,6 +415,7 @@ def export_ui(
                 "step": "plan",
                 "role_id": pack.get("role_id"),
                 "model_hint": pack.get("model_hint"),
+                "model_hints": pack.get("model_hints") or {},
                 "injected_ids": pack.get("injected_ids", []),
                 "omitted_ids": pack.get("omitted_ids", []),
                 "alignment": alignment,

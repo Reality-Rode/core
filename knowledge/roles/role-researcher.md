@@ -18,6 +18,9 @@ forbidden:
 - edit-code
 - redesign-plan
 model_hint: xai/grok-4.7#high
+model_hints:
+  xai: xai/grok-4.7#high
+  openai: openai/gpt-6.2-sol#medium
 output_contract: ranked improvement opportunities, each with codebase evidence, cited
   sources, fit to the current stack, tradeoffs, impact, and effort, plus open gaps
 ---

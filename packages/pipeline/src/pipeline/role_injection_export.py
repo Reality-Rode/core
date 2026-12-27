@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .alignment import score_alignment
-from .injector import _parse_frontmatter, build_pack
+from .injector import _parse_frontmatter, build_pack, normalize_model_hints
 
 try:
     import yaml
@@ -72,6 +72,7 @@ def discover_active_docs(knowledge_dir: Path | None = None) -> list[dict[str, An
             "rework_target": fm.get("rework_target"),
             "on_complete": fm.get("on_complete") if isinstance(fm.get("on_complete"), dict) else None,
             "model_hint": fm.get("model_hint"),
+            "model_hints": normalize_model_hints(fm.get("model_hints")),
             "output_contract": fm.get("output_contract"),
             "effective_from": _date_iso(fm.get("effective_from")),
             "effective_to": _date_iso(fm.get("effective_to")),

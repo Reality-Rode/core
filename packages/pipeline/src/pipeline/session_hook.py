@@ -11,6 +11,7 @@ import datetime
 import json
 import re
 from collections import Counter
+import os
 import sys
 import time
 from pathlib import Path
@@ -18,7 +19,7 @@ from typing import Any
 
 from .alignment import score_alignment
 from .usage import bind
-from .injector import _parse_frontmatter, build_pack, sanitize_handoff
+from .injector import _parse_frontmatter, build_pack, normalize_provider, sanitize_handoff
 from . import git_enforcement
 from .pr_changelist_hook import run_on_complete
 from .redaction import redact_obj, redact_text
@@ -338,6 +339,8 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         "role_id": state.get("role_id"),
         "step": state.get("step", 0),
         "model_hint": state.get("model_hint"),
+        "provider": state.get("provider"),
+        "model_hints": dict(state.get("model_hints") or {}),
         "injected_ids": list(state.get("injected_ids") or []),
         "omitted_ids": list(state.get("omitted_ids") or []),
         "forbidden": list(state.get("forbidden") or []),
@@ -924,6 +927,7 @@ def admit_session(
     repo: Path | None = None,
     assigned_paths: str | list[str] | tuple[str, ...] | None = None,
     experiment_id: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -971,7 +975,8 @@ def admit_session(
                 step = steps.index(suggested)
     handoff = state.get("handoff")
 
-    pack = build_pack(kdir, role_id, task, budget_notes=4, handoff=handoff)
+    active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
+    pack = build_pack(kdir, role_id, task, budget_notes=4, handoff=handoff, provider=active_provider)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -995,6 +1000,8 @@ def admit_session(
             "role_id": role_id,
             "task": task,
             "model_hint": pack.get("model_hint"),
+            "provider": active_provider,
+            "model_hints": pack.get("model_hints", {}),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -1037,6 +1044,7 @@ def switch_session(
     worktree: Path | None = None,
     repo: Path | None = None,
     experiment_id: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     """Switch a session to an active role without advancing the workflow via /handoff."""
     from .role_injection_export import discover_roles
@@ -1087,7 +1095,8 @@ def switch_session(
     task = str(state.get("task") or "")
     handoff = state.get("handoff")
 
-    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff)
+    active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
+    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff, provider=active_provider)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -1108,6 +1117,8 @@ def switch_session(
             "step": step,
             "role_id": target,
             "model_hint": pack.get("model_hint"),
+            "provider": active_provider,
+            "model_hints": pack.get("model_hints", {}),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -1147,6 +1158,7 @@ def handoff_session(
     assigned_paths: str | list[str] | tuple[str, ...] | None = None,
     base_override: str | None = None,
     title_override: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -1196,6 +1208,8 @@ def handoff_session(
                 "step": len(steps),
                 "role_id": None,
                 "model_hint": None,
+                "provider": normalize_provider(provider or state.get("provider")),
+                "model_hints": {},
                 "output_contract": None,
                 "injected_ids": [],
                 "omitted_ids": [],
@@ -1222,7 +1236,8 @@ def handoff_session(
         return resp
 
     next_role = steps[next_step]
-    pack = build_pack(kdir, next_role, "", budget_notes=4, handoff=text)
+    active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
+    pack = build_pack(kdir, next_role, "", budget_notes=4, handoff=text, provider=active_provider)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -1244,6 +1259,8 @@ def handoff_session(
             "step": next_step,
             "role_id": next_role,
             "model_hint": pack.get("model_hint"),
+            "provider": active_provider,
+            "model_hints": pack.get("model_hints", {}),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -1274,6 +1291,7 @@ def rework_session(
     worktree: Path | None = None,
     repo: Path | None = None,
     experiment_id: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     """Send a session back from a rework-allowed role to target_role for rework."""
     core_root = find_core_root()
@@ -1314,7 +1332,8 @@ def rework_session(
     handoff_text = f"Rework #{rework_count} from {from_role} (step {from_step}): {reason}"
 
     task = str(state.get("task") or "")
-    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff_text)
+    active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
+    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff_text, provider=active_provider)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -1352,6 +1371,8 @@ def rework_session(
             "step": to_step,
             "role_id": target,
             "model_hint": pack.get("model_hint"),
+            "provider": active_provider,
+            "model_hints": pack.get("model_hints", {}),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -1624,6 +1645,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_admit = sub.add_parser("admit")
     p_admit.add_argument("--session", required=True)
+    p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
@@ -1635,6 +1657,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_switch = sub.add_parser("switch")
     p_switch.add_argument("--session", required=True)
+    p_switch.add_argument("--provider", default=None)
     p_switch.add_argument("--role", required=True)
     p_switch.add_argument("--workflow", default=None)
     p_switch.add_argument("--knowledge-dir", type=Path, default=None)
@@ -1642,6 +1665,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_handoff = sub.add_parser("handoff")
     p_handoff.add_argument("--session", required=True)
+    p_handoff.add_argument("--provider", default=None)
     p_handoff.add_argument("--text", required=True)
     p_handoff.add_argument("--dry-run", action="store_true")
     p_handoff.add_argument("--check-git", action="store_true")
@@ -1651,6 +1675,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_rework = sub.add_parser("rework")
     p_rework.add_argument("--session", required=True)
+    p_rework.add_argument("--provider", default=None)
     p_rework.add_argument("--reason", required=True)
     p_rework.add_argument("--target-role", default=None)
     p_rework.add_argument("--assigned-paths", default=None)
@@ -1687,6 +1712,7 @@ def main(argv: list[str] | None = None) -> int:
             worktree=args.worktree,
             assigned_paths=getattr(args, "assigned_paths", None),
             experiment_id=args.experiment_id,
+            provider=args.provider,
         )
     elif args.cmd == "suggest-role":
         out = suggest_role(args.task, knowledge_dir=args.knowledge_dir or args.knowledge_dir)
@@ -1702,6 +1728,7 @@ def main(argv: list[str] | None = None) -> int:
             workflow_id=getattr(args, "workflow", None),
             worktree=args.worktree,
             experiment_id=args.experiment_id,
+            provider=args.provider,
         )
     elif args.cmd == "handoff":
         out = handoff_session(
@@ -1716,6 +1743,7 @@ def main(argv: list[str] | None = None) -> int:
             assigned_paths=getattr(args, "assigned_paths", None),
             base_override=getattr(args, "base", None),
             title_override=getattr(args, "title", None),
+            provider=args.provider,
         )
     elif args.cmd == "rework":
         out = rework_session(
@@ -1727,6 +1755,7 @@ def main(argv: list[str] | None = None) -> int:
             data_dir=args.data_dir,
             worktree=args.worktree,
             experiment_id=args.experiment_id,
+            provider=args.provider,
         )
     elif args.cmd == "completion-hook":
         out = run_completion_hook_session(
