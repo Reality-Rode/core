@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams  } from "react-router-dom";
 import { CheckCircle2, CircleDot, MinusCircle } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { ChipList, LegendBar, PaginationBar, StatusBadge } from "@/components/ui";
@@ -151,6 +151,17 @@ export function WorkflowPage() {
             {activeSession.updated_at ? (
               <span className="num text-xs text-muted">updated {activeSession.updated_at}</span>
             ) : null}
+            {payload?.workflows && payload.workflows.length > 0 ? (
+              <span className="rounded border border-border bg-page px-2 py-0.5 font-mono text-xs text-secondary">
+                {payload.workflows.length} workflow{payload.workflows.length === 1 ? "" : "s"} defined
+              </span>
+            ) : null}
+            <Link
+              to="/studio?tab=workflows"
+              className="ml-auto rounded-control border border-border bg-page px-2.5 py-1 text-xs font-medium text-accent-mid hover:bg-accent-tint"
+            >
+              Author Workflows →
+            </Link>
           </div>
 
           {/* 6-step Feature Delivery Stepper */}

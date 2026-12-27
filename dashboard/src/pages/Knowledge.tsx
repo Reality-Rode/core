@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams  } from "react-router-dom";
 import { FileText, Search, SlidersHorizontal } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { ChipList, Drawer, SubTabs } from "@/components/ui";
@@ -113,16 +113,23 @@ export function KnowledgePage() {
     <Page title="Company notes" lede="Notes and policies the workers can read, with real injection counts.">
       <ErrorBanner message={error} />
 
-      <SubTabs
-        ariaLabel="Knowledge sections"
-        active={activeTab}
-        onChange={setTab}
-        className="mb-4"
-        tabs={[
-          { id: "docs", label: "Documents", count: rows?.length },
-          { id: "proposals", label: "Proposals", count: suggestions.length },
-        ]}
-      />
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <SubTabs
+          ariaLabel="Knowledge sections"
+          active={activeTab}
+          onChange={setTab}
+          tabs={[
+            { id: "docs", label: "Documents", count: rows?.length },
+            { id: "proposals", label: "Proposals", count: suggestions.length },
+          ]}
+        />
+        <Link
+          to="/studio?tab=policies"
+          className="rounded-control border border-border bg-surface px-3 py-1.5 text-xs font-medium text-accent-mid hover:bg-accent-tint"
+        >
+          Author in Studio →
+        </Link>
+      </div>
 
       {activeTab === "docs" ? (
         <div className="space-y-4">

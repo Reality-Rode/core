@@ -51,14 +51,43 @@ def find_core_root() -> Path:
     return cwd
 
 
-def load_workflow_steps(knowledge_dir: Path, workflow_id: str = DEFAULT_WORKFLOW_ID) -> list[str]:
+def load_workflow_config(
+    knowledge_dir: Path,
+    workflow_id: str = DEFAULT_WORKFLOW_ID,
+) -> dict[str, Any]:
+    """Load workflow configuration (steps, rework_roles, rework_target, on_complete)."""
     wf_path = knowledge_dir / "workflows" / f"{workflow_id}.md"
+    fm: dict[str, Any] = {}
     if wf_path.exists():
-        fm = _parse_frontmatter(wf_path.read_text(encoding="utf-8"))
-        steps = fm.get("steps")
-        if isinstance(steps, list) and steps:
-            return [str(s) for s in steps]
-    return list(DEFAULT_STEPS)
+        fm = _parse_frontmatter(wf_path.read_text(encoding="utf-8")) or {}
+
+    raw_steps = fm.get("steps")
+    steps = [str(s) for s in raw_steps if str(s).strip()] if isinstance(raw_steps, list) and raw_steps else list(DEFAULT_STEPS)
+
+    raw_rework_roles = fm.get("rework_roles")
+    if isinstance(raw_rework_roles, list) and raw_rework_roles:
+        rework_roles = [str(r) for r in raw_rework_roles if str(r).strip()]
+    else:
+        rework_roles = sorted(REWORK_ALLOWED_ROLES)
+
+    raw_target = fm.get("rework_target")
+    if isinstance(raw_target, str) and raw_target.strip():
+        rework_target = raw_target.strip()
+    else:
+        rework_target = "role-implementer" if "role-implementer" in steps else (steps[0] if steps else "role-implementer")
+
+    on_complete = load_workflow_on_complete(knowledge_dir, workflow_id)
+    return {
+        "workflow_id": workflow_id,
+        "steps": steps,
+        "rework_roles": rework_roles,
+        "rework_target": rework_target,
+        "on_complete": on_complete,
+    }
+
+
+def load_workflow_steps(knowledge_dir: Path, workflow_id: str = DEFAULT_WORKFLOW_ID) -> list[str]:
+    return list(load_workflow_config(knowledge_dir, workflow_id)["steps"])
 
 
 def _strip_yaml_quotes(value: str) -> str:
@@ -742,6 +771,23 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
             intent_score = 3.0 + sum(0.6 / k for k in range(1, intent_hits))
             score += min(4.5, intent_score)
 
+        seen_kw_keys: set[tuple[str, ...]] = set()
+        kw_hits = 0
+        for kw in _as_list(r.get("routing_keywords")):
+            if not _phrase_in(norm_task, kw):
+                continue
+            kw_stems = tuple(sorted(_content_tokens(kw))) or (_norm_text(kw),)
+            if any(st in stuffed_tokens for st in kw_stems):
+                continue
+            if kw_stems in seen_kw_keys:
+                continue
+            seen_kw_keys.add(kw_stems)
+            kw_hits += 1
+            signals.append(f"routing_keyword:{kw}")
+        if kw_hits > 0:
+            kw_score = 3.0 + sum(0.6 / k for k in range(1, kw_hits))
+            score += min(4.5, kw_score)
+
         scored.append({"role_id": rid, "score": round(score, 3), "matched_signals": signals})
 
     security_actions = [
@@ -869,7 +915,7 @@ def admit_session(
     *,
     knowledge_dir: Path | None = None,
     data_dir: Path | None = None,
-    workflow_id: str = DEFAULT_WORKFLOW_ID,
+    workflow_id: str | None = None,
     auto_role: bool = False,
     worktree: Path | None = None,
     repo: Path | None = None,
@@ -879,13 +925,15 @@ def admit_session(
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
-    steps = load_workflow_steps(kdir, workflow_id)
 
     state = _load_state(ddir, session_id)
+    effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else DEFAULT_WORKFLOW_ID)
+    steps = load_workflow_steps(kdir, effective_wf)
+
     if state is None:
         state = {
             "session_id": session_id,
-            "workflow_id": workflow_id,
+            "workflow_id": effective_wf,
             "step": 0,
             "role_id": steps[0],
             "task": task,
@@ -893,6 +941,8 @@ def admit_session(
             "turn": 0,
             "completed": False,
         }
+    elif workflow_id:
+        state["workflow_id"] = effective_wf
 
     suggestion = suggest_role(task, kdir)
 
@@ -924,7 +974,7 @@ def admit_session(
 
     sanitized_handoff = pack.get("handoff")
     pack_text = build_pack_text(
-        workflow_id=state.get("workflow_id", workflow_id),
+        workflow_id=state.get("workflow_id", effective_wf),
         step=step,
         role_id=role_id,
         forbidden=pack.get("forbidden", []),
@@ -980,7 +1030,7 @@ def switch_session(
     knowledge_dir: Path | None = None,
     data_dir: Path | None = None,
     sessions_dir: Path | None = None,
-    workflow_id: str = DEFAULT_WORKFLOW_ID,
+    workflow_id: str | None = None,
     worktree: Path | None = None,
     repo: Path | None = None,
     experiment_id: str | None = None,
@@ -999,15 +1049,16 @@ def switch_session(
             ddir = sd
     else:
         ddir = data_dir or (core_root / "data")
-    steps = load_workflow_steps(kdir, workflow_id)
     active_roles = {d["id"] for d in discover_roles(kdir)}
 
     state = _load_state(ddir, session_id)
+    effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else DEFAULT_WORKFLOW_ID)
+    steps = load_workflow_steps(kdir, effective_wf)
     prev_role = state.get("role_id") if state is not None else None
     if state is None:
         state = {
             "session_id": session_id,
-            "workflow_id": workflow_id,
+            "workflow_id": effective_wf,
             "step": 0,
             "role_id": steps[0],
             "task": "",
@@ -1015,6 +1066,8 @@ def switch_session(
             "turn": 0,
             "completed": False,
         }
+    elif workflow_id:
+        state["workflow_id"] = effective_wf
 
     target = (role_id or "").strip()
     if target.lower() == "auto":
@@ -1037,7 +1090,7 @@ def switch_session(
 
     sanitized_handoff = pack.get("handoff")
     pack_text = build_pack_text(
-        workflow_id=state.get("workflow_id", workflow_id),
+        workflow_id=state.get("workflow_id", effective_wf),
         step=step,
         role_id=target,
         forbidden=pack.get("forbidden", []),
@@ -1205,7 +1258,7 @@ def rework_session(
     session_id: str,
     reason: str,
     *,
-    target_role: str = "role-implementer",
+    target_role: str | None = None,
     assigned_paths: str | list[str] | tuple[str, ...] | None = None,
     knowledge_dir: Path | None = None,
     data_dir: Path | None = None,
@@ -1214,7 +1267,7 @@ def rework_session(
     repo: Path | None = None,
     experiment_id: str | None = None,
 ) -> dict[str, Any]:
-    """Send a session back from tester/reviewer/security-reviewer to target_role for rework."""
+    """Send a session back from a rework-allowed role to target_role for rework."""
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
@@ -1223,18 +1276,22 @@ def rework_session(
     if state is None:
         return {"ok": False, "error": "missing session"}
 
+    wf_id = str(state.get("workflow_id") or workflow_id)
+    wf_cfg = load_workflow_config(kdir, wf_id)
+    allowed_rework = set(wf_cfg["rework_roles"])
+    steps = list(wf_cfg["steps"])
+
     from_role = str(state.get("role_id") or "")
-    if from_role not in REWORK_ALLOWED_ROLES:
-        allowed_str = ", ".join(sorted(REWORK_ALLOWED_ROLES))
+    if from_role not in allowed_rework:
+        allowed_str = ", ".join(sorted(allowed_rework))
         return {
             "ok": False,
             "error": f"rework is only allowed from {allowed_str}; current role is {from_role or 'none'}",
             "role_id": from_role or None,
         }
 
-    wf_id = str(state.get("workflow_id") or workflow_id)
-    steps = load_workflow_steps(kdir, wf_id)
-    target = (target_role or "role-implementer").strip()
+    default_target = str(wf_cfg.get("rework_target") or "role-implementer")
+    target = (target_role or default_target).strip()
     if target not in steps:
         return {
             "ok": False,
@@ -1535,6 +1592,7 @@ def main(argv: list[str] | None = None) -> int:
     p_admit = sub.add_parser("admit")
     p_admit.add_argument("--session", required=True)
     p_admit.add_argument("--task", required=True)
+    p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
     p_admit.add_argument("--assigned-paths", default=None)
 
@@ -1545,6 +1603,7 @@ def main(argv: list[str] | None = None) -> int:
     p_switch = sub.add_parser("switch")
     p_switch.add_argument("--session", required=True)
     p_switch.add_argument("--role", required=True)
+    p_switch.add_argument("--workflow", default=None)
     p_switch.add_argument("--knowledge-dir", type=Path, default=None)
     p_switch.add_argument("--sessions-dir", type=Path, default=None)
 
@@ -1560,7 +1619,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rework = sub.add_parser("rework")
     p_rework.add_argument("--session", required=True)
     p_rework.add_argument("--reason", required=True)
-    p_rework.add_argument("--target-role", default="role-implementer")
+    p_rework.add_argument("--target-role", default=None)
     p_rework.add_argument("--assigned-paths", default=None)
 
     p_completion = sub.add_parser("completion-hook")
@@ -1589,6 +1648,7 @@ def main(argv: list[str] | None = None) -> int:
             args.task,
             knowledge_dir=args.knowledge_dir,
             data_dir=args.data_dir,
+            workflow_id=getattr(args, "workflow", None),
             auto_role=bool(getattr(args, "auto_role", False)),
             worktree=args.worktree,
             assigned_paths=getattr(args, "assigned_paths", None),
@@ -1605,6 +1665,7 @@ def main(argv: list[str] | None = None) -> int:
             knowledge_dir=args.knowledge_dir,
             data_dir=args.data_dir,
             sessions_dir=args.sessions_dir,
+            workflow_id=getattr(args, "workflow", None),
             worktree=args.worktree,
             experiment_id=args.experiment_id,
         )

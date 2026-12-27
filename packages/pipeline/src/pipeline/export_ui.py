@@ -25,6 +25,7 @@ from .dashboard_export import (
     load_live_runs,
     load_sessions,
     load_workflow_steps,
+    load_workflows_catalog,
     pattern_key,
     sanitize_span,
     split_run_id,
@@ -385,14 +386,16 @@ def export_ui(
     for t in traces_out:
         TraceRow.model_validate(t)
 
-    # 6. workflow.json: backward-compatible top-level fields + sessions[]
+    # 6. workflow.json: backward-compatible top-level fields + sessions[] + workflows[]
     try:
         workflow_steps = load_workflow_steps(kdir, "feature-delivery")
-        sessions = load_sessions(data_dirs, live_runs, workflow_steps)
+        workflows_catalog = load_workflows_catalog(kdir)
+        sessions = load_sessions(data_dirs, live_runs, workflow_steps, knowledge_dir=kdir)
         if sessions:
             newest = sessions[0]
             wf: dict[str, Any] = dict(newest)
             wf["sessions"] = sessions
+            wf["workflows"] = workflows_catalog
         else:
             pack = build_pack(kdir, role_id="role-planner", task="plan a feature", budget_notes=4)
             forbidden = pack.get("forbidden", [])
@@ -416,6 +419,7 @@ def export_ui(
                 ],
                 "turns": [],
                 "sessions": [],
+                "workflows": workflows_catalog,
             }
         _write_json(dest / "workflow.json", redact_obj(wf))
     except Exception as exc:

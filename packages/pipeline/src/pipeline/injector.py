@@ -730,7 +730,8 @@ def build_pack(
 
     all_docs: list[dict] = []
     role_doc = None
-    for root, _, files in os.walk(knowledge_dir):
+    for root, dirs, files in os.walk(knowledge_dir):
+        dirs[:] = [d for d in dirs if d != "proposals"]
         for f in sorted(files):
             if f.endswith(".md"):
                 p = Path(root) / f

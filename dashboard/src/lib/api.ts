@@ -147,6 +147,16 @@ export type WorkflowSession = {
   turns: WorkflowTurn[];
 };
 
+export type WorkflowCatalogRow = {
+  id: string;
+  steps: string[];
+  rework_roles: string[];
+  rework_target?: string | null;
+  on_complete?: Record<string, unknown> | null;
+  tags?: string[];
+  owner?: string;
+};
+
 export type WorkflowPayload = {
   ok?: boolean;
   error?: string;
@@ -170,6 +180,7 @@ export type WorkflowPayload = {
   steps?: WorkflowStep[];
   turns?: WorkflowTurn[];
   sessions?: WorkflowSession[];
+  workflows?: WorkflowCatalogRow[];
 };
 
 export type ExperimentCampaign = {
@@ -395,3 +406,226 @@ export const loadInjectionBenchmarkResult = () =>
 export const loadInjectionBenchmark = async () =>
   (await loadInjectionBenchmarkResult()).data;
 
+export type AuthoringDryRunSummary = {
+  before_passed: number;
+  before_total: number;
+  after_passed: number;
+  after_total: number;
+  newly_passing: string[];
+  newly_failing: string[];
+  affected_roles: string[];
+};
+
+export type AuthoringRevision = {
+  ts: string;
+  action: string;
+  author: string;
+  summary: string;
+};
+
+export type AuthoringProposal = {
+  id: string;
+  status: "staged" | "promoted" | "discarded";
+  kind: "policy" | "role" | "workflow";
+  target_id: string;
+  target_relpath: string;
+  attach_roles: string[];
+  created_at: string;
+  updated_at: string;
+  author: string;
+  summary: string;
+  warnings: string[];
+  security_weakening_detected: boolean;
+  dry_run_summary?: AuthoringDryRunSummary;
+  revision_history?: AuthoringRevision[];
+};
+
+export type AuthoringProposalDetail = {
+  ok: boolean;
+  error?: string;
+  proposal: AuthoringProposal;
+  artifact_markdown: string;
+  eval_yaml?: string | null;
+  diffs?: Record<string, string>;
+  dry_run_summary?: AuthoringDryRunSummary;
+  warnings?: string[];
+  security_weakening_detected?: boolean;
+};
+
+export type AuthoringPreviewResponse = {
+  ok: boolean;
+  error?: string;
+  kind: "policy" | "role" | "workflow";
+  target_id: string;
+  target_relpath: string;
+  attach_roles: string[];
+  warnings: string[];
+  security_weakening_detected: boolean;
+  diffs: Record<string, string>;
+  dry_run_summary: AuthoringDryRunSummary;
+};
+
+export type DrafterProvider = {
+  id: string;
+  adapter: string;
+  label: string;
+  available: boolean;
+  is_default: boolean;
+  model?: string | null;
+  api_key_env?: string | null;
+};
+
+export type DraftProposal = {
+  kind: "policy" | "role" | "workflow";
+  target_id: string;
+  artifact_markdown: string;
+  eval_yaml?: string | null;
+  attach_roles: string[];
+  summary: string;
+  provider: string;
+  notes: string[];
+};
+
+function getAuthorToken(): string | null {
+  if (typeof document === "undefined") return null;
+  const meta = document.querySelector('meta[name="rr-author-token"]');
+  return meta?.getAttribute("content") || null;
+}
+
+async function authorFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const token = getAuthorToken();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+  const res = await fetch(url, { ...init, headers });
+  const data = (await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }))) as T & {
+    ok?: boolean;
+    error?: string;
+  };
+  if (!res.ok || data?.ok === false) {
+    throw new Error(data?.error || `Authoring request failed (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+export async function listAuthorProposals(status?: string): Promise<AuthoringProposal[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  const out = await authorFetch<{ ok: boolean; proposals: AuthoringProposal[] }>(
+    `/api/author/proposals${qs}`,
+  );
+  return out.proposals || [];
+}
+
+export async function getAuthorProposal(id: string, preview = true): Promise<AuthoringProposalDetail> {
+  const qs = `?id=${encodeURIComponent(id)}${preview ? "&preview=1" : ""}`;
+  return authorFetch<AuthoringProposalDetail>(`/api/author/proposals${qs}`);
+}
+
+export async function previewAuthorProposal(payload: {
+  kind: "policy" | "role" | "workflow";
+  target_id: string;
+  artifact_markdown: string;
+  attach_roles?: string[];
+  eval_yaml?: string | null;
+}): Promise<AuthoringPreviewResponse> {
+  return authorFetch<AuthoringPreviewResponse>("/api/author/preview", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function stageAuthorProposal(payload: {
+  kind: "policy" | "role" | "workflow";
+  target_id: string;
+  artifact_markdown: string;
+  proposal_id?: string;
+  attach_roles?: string[];
+  eval_yaml?: string | null;
+  summary?: string;
+  author?: string;
+}): Promise<{ ok: boolean; proposal: AuthoringProposal; diffs: Record<string, string> }> {
+  return authorFetch("/api/author/stage", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function promoteAuthorProposal(payload: {
+  id: string;
+  confirm_security_weakening?: boolean;
+  author?: string;
+}): Promise<{ ok: boolean; proposal: AuthoringProposal; written_path?: string }> {
+  return authorFetch("/api/author/promote", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function discardAuthorProposal(payload: {
+  id: string;
+  reason?: string;
+  author?: string;
+}): Promise<{ ok: boolean; proposal: AuthoringProposal }> {
+  return authorFetch("/api/author/discard", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listDrafterProviders(): Promise<DrafterProvider[]> {
+  const out = await authorFetch<{ ok: boolean; providers: DrafterProvider[] }>("/api/author/providers");
+  return out.providers || [];
+}
+
+export async function draftWithAgent(payload: {
+  provider?: string;
+  kind: "policy" | "role" | "workflow";
+  target_id?: string;
+  prompt: string;
+  attach_roles?: string[];
+}): Promise<DraftProposal> {
+  const out = await authorFetch<{ ok: boolean; draft: DraftProposal }>("/api/author/draft", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return out.draft;
+}
+
+export async function refineWithAgent(payload: {
+  provider?: string;
+  proposal: {
+    kind: "policy" | "role" | "workflow";
+    target_id: string;
+    artifact_markdown: string;
+    eval_yaml?: string | null;
+    attach_roles?: string[];
+  };
+  feedback: string;
+}): Promise<DraftProposal> {
+  const out = await authorFetch<{ ok: boolean; draft: DraftProposal }>("/api/author/refine", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return out.draft;
+}
+
+export type AuthorLiveDoc = {
+  ok: boolean;
+  error?: string;
+  kind: "policy" | "role" | "workflow";
+  target_id: string;
+  target_relpath: string;
+  markdown: string;
+  eval_yaml: string;
+};
+
+export async function fetchAuthorDoc(
+  kind: "policy" | "role" | "workflow",
+  id: string,
+): Promise<AuthorLiveDoc> {
+  const qs = `?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`;
+  return authorFetch<AuthorLiveDoc>(`/api/author/doc${qs}`);
+}
