@@ -492,16 +492,34 @@ function getAuthorToken(): string | null {
   return meta?.getAttribute("content") || null;
 }
 
+export function isAuthoringAvailable(): boolean {
+  return Boolean(getAuthorToken());
+}
+
 async function authorFetch<T>(url: string, init?: RequestInit): Promise<T> {
   const token = getAuthorToken();
+  if (!token) {
+    throw new Error(
+      "Authoring API is unavailable in static preview mode. Start the local Vite dev server on localhost to edit, stage, or draft proposals.",
+    );
+  }
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`,
   };
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
   const res = await fetch(url, { ...init, headers });
-  const data = (await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }))) as T & {
+  const contentType = res.headers.get("content-type") || "";
+  if (!contentType.includes("application/json")) {
+    throw new Error(
+      res.ok
+        ? "Authoring API returned HTML instead of JSON. Start the local Vite dev server on localhost to use Authoring Studio."
+        : `Authoring request failed (HTTP ${res.status})`,
+    );
+  }
+  const data = (await res.json().catch(() => ({
+    ok: false,
+    error: `Invalid JSON response from authoring API (HTTP ${res.status})`,
+  }))) as T & {
     ok?: boolean;
     error?: string;
   };

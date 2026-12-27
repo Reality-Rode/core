@@ -17,6 +17,7 @@ import {
   draftWithAgent,
   fetchAuthorDoc,
   getAuthorProposal,
+  isAuthoringAvailable,
   listAuthorProposals,
   listDrafterProviders,
   loadKnowledgeResult,
@@ -134,11 +135,19 @@ export function StudioPage() {
   const [refineFeedback, setRefineFeedback] = useState("");
   const [refineProvider, setRefineProvider] = useState("mock");
 
+  const authoringEnabled = isAuthoringAvailable();
+
   const refreshAll = useCallback(async () => {
     setError(null);
     const [kRes, wRes] = await Promise.all([loadKnowledgeResult(), loadWorkflow(Date.now())]);
     if (kRes.data) setKnowledge(kRes.data);
     if (wRes.data?.workflows) setWorkflows(wRes.data.workflows);
+
+    if (!authoringEnabled) {
+      setProposals([]);
+      setProviders([]);
+      return;
+    }
 
     try {
       const [propRows, provRows] = await Promise.all([listAuthorProposals(), listDrafterProviders()]);
@@ -150,7 +159,7 @@ export function StudioPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, []);
+  }, [authoringEnabled]);
 
   useEffect(() => {
     refreshAll();
@@ -396,6 +405,15 @@ export function StudioPage() {
       title="Authoring Studio"
       lede="Proposal-first authoring for policies, roles, and workflows with dry-run eval impact, anti-weakening guards, and swappable agent drafters."
     >
+      {!authoringEnabled ? (
+        <div className="mb-4 flex items-center gap-2 rounded-control border border-border bg-surface-subtle px-4 py-2.5 text-sm text-ink-2">
+          <AlertTriangle size={16} className="shrink-0 text-warn" />
+          <span>
+            Read-only preview mode — authoring actions (Edit, Preview, Stage, Draft with Agent) require the local Vite
+            dev server on <code className="font-mono text-xs">localhost</code>.
+          </span>
+        </div>
+      ) : null}
       <ErrorBanner message={error} title="Authoring error" />
       {banner ? (
         <div className="mb-4 flex items-center gap-2 rounded-control border border-pass/30 bg-pass-tint px-4 py-2.5 text-sm text-pass">
@@ -607,7 +625,7 @@ export function StudioPage() {
                 }
                 className="rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-page"
               >
-                + New {activeTab.slice(0, -1)}
+                + New {activeTab === "policies" ? "policy" : activeTab === "roles" ? "role" : "workflow"}
               </button>
             </div>
 
