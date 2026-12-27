@@ -1,57 +1,54 @@
-# RealityRode Multi-Agent Parallel Roadmap
+# RealityRode Roadmap & Order of Operations
 
-Broken down for coordinator handoff. Tracks can run in parallel where dependencies allow.
+This document is the top-level directory and execution order for RealityRode. Detailed architecture specs and multi-phase implementation plans live under [`docs/plans/`](./plans/).
 
-## Track A: Foundations
-- Repo structure, CI skeleton, OpenAI Agents SDK integration baseline
-- Tracing setup (spans for agent runs, tool calls, handoffs)
-- Basic telemetry export
+## Four-Layer Stack Vision
 
-**Acceptance**: Agents can run with full trace capture; CI green on hello-world agent.
+1. **Policies** *(lowest layer)* — Granular, context-enforced rules and mandatory base guardrails (secrets hygiene, destructive ops, token-spend limits, prompt-injection prevention).
+2. **Roles** — Broad rules of engagement, allowed tags, forbidden actions, and output contracts that agents assume.
+3. **Workflows** — Ordered sequences that sew roles, rework loops, and completion hooks together.
+4. **Organizations** *(top layer)* — Self-contained structures grouping workflows, roles, policies, benchmarks, research, and traces so users can clone from templates (for example, a Game Dev Studio replacing generic `role-implementer` with specialized game engine, UI/UX, and 3D artist roles) and switch cleanly between orgs.
 
-## Track B: Knowledge Stack ("Company Brain")
-- Git-backed structured Markdown with YAML frontmatter schema (id, type, source, owner, confidence, effective dates, supersedes, tags)
-- MCP server to serve knowledge to agents
-- Versioning, supersedes handling, confidence scoring
-- Closed-loop proposal flow (production failure → knowledge update PR)
+---
 
-**Dependencies**: None hard; can start immediately.
-**Acceptance**: Agents can query knowledge via MCP; changes are versioned and attributable.
+## Order of Operations
 
-## Track C: Eval Harness
-- Runner with fault injection library (timeouts, partial failures, schema drift, rate limits)
-- Multi-run consistency scoring (pass^k)
-- Outcome verifier against systems of record
-- Deterministic checks + calibrated LLM judges
-- CI gates that fail on regression against production-correlated metrics
+### Completed (Merged on `main`)
 
-**Dependencies**: Track A for tracing.
-**Acceptance**: Fault injection + multi-run evals produce scores that can gate CI.
+| Order | Milestone | Reference | Status |
+| --- | --- | --- | --- |
+| 0 | Foundations, Knowledge Stack, Eval Harness, Metrics, Closed Loop (Waves 0–5) | [`docs/product-roadmap.md`](./product-roadmap.md) | Done |
+| 1 | Role-gated session hook, context-based role suggestions, 7 delivery roles, 6 policies, eval auto-wiring | PRs #1–#3 | Merged |
+| 2 | Dashboard UX polish, session git enforcement, bounded rework, Traces revamp (Sessions + Similar Groups) | PRs #4–#6 | Merged |
 
-## Track D: Measurement & Telemetry
-- Core metrics implementation:
-  - Retrospective catch rate
-  - Replay / eval-to-production correlation
-  - Knowledge consultation rate
-  - Verified task success rate
-  - Silent failure rate
-  - Judge calibration
-- Dashboard data export
-- Correlation computation between eval scores and production outcomes
+### In Review (Open PRs)
 
-**Dependencies**: Tracks B and C.
-**Acceptance**: Metrics are computed and exported; correlation view is possible.
+| Order | Milestone | PR | Status |
+| --- | --- | --- | --- |
+| 3 | Hardening, live telemetry redaction (`redaction.py`), and closed-loop harvesting | [PR #7](https://github.com/Reality-Rode/core/pull/7) | Open (CI 7/7 pass) |
+| 4 | Dashboard Authoring Studio (`/studio`), proposal-first staging, swappable platform-agnostic drafter adapters, dynamic workflow loading | [PR #8](https://github.com/Reality-Rode/core/pull/8) | Open (stacked on PR #7) |
 
-## Track E: Integration & Closed Loops
-- Wire production failure signals into knowledge proposals and eval dataset additions
-- End-to-end demo: failure → knowledge update or new eval case → improved metric
-- OpenAI Agents SDK custom processors for instrumentation
+### Next in Line (Queued Execution Order)
 
-**Dependencies**: All prior tracks.
-**Acceptance**: Closed loop demonstrated with measurable metric improvement.
+| Priority | Initiative | Plan / Spec | Scope Summary |
+| --- | --- | --- | --- |
+| **1 (Next)** | **Multi-Organization Architecture (Phases 1–4)** | [`docs/plans/multi-organization-architecture.md`](./plans/multi-organization-architecture.md) | Copy-on-create standalone orgs (`orgs/<org-id>/`), `org.yaml` manifest, repo-root `default` compatibility, per-org target code repo support, isolated traces/evals/benchmarks, Dashboard org switcher & New Org wizard, mandatory base policies, and reviewed template sync. |
+| **2** | **Mandatory Base Guardrails (Token Budgets & Prompt-Injection Prevention)** | *Planned (`docs/plans/`)* | Safe-by-default base policies enforced across all orgs for everyday users: token-spend/overspending caps wired into dashboard budget controls, plus built-in prompt-injection prevention policies and evals. |
+| **3** | **Per-Role Secret Access Control & Runtime Secret-Scoping** | *Planned (`docs/plans/`)* | Move beyond output scrubbing (`redaction.py`) to runtime enforcement: declare allowed/denied secret scopes and per-role redaction rules in role frontmatter so specific agents can or cannot access designated secrets and data. |
+| **4 (Future)** | **Verified Industry Organization Packs** | *Planned (`docs/plans/`)* | Once user adoption grows, aggregate anonymized, benchmark-validated best practices on what improves agent accuracy and package them as versioned, verified, subscription-based industry organizations. |
 
-## Parallelization Notes
-- A, B can start immediately.
-- C can start after basic tracing (A).
-- D after B+C have minimal interfaces.
-- E last.
+---
+
+## Documentation Directory
+
+### Architecture & Implementation Plans (`docs/plans/`)
+- [`docs/plans/multi-organization-architecture.md`](./plans/multi-organization-architecture.md) — Full architecture, coupling audit, schema, isolation design, dashboard UX, and 4-phase implementation plan for multi-organization support.
+
+### Reference & Historical Docs (`docs/`)
+- [`docs/product-roadmap.md`](./product-roadmap.md) — Historical Waves 0–5 product build log and UI JSON contract.
+- [`docs/architecture.md`](./architecture.md) — Core package architecture and data flow.
+- [`docs/injection-benchmark.md`](./injection-benchmark.md) — Role/policy injection benchmark tiers and scoring.
+- [`docs/experiment-loop.md`](./experiment-loop.md) — Autonomous hypothesis/experiment loop and holdout governance.
+- [`docs/metrics.md`](./metrics.md) — Primary/secondary metrics and eval-to-production correlation definitions.
+- [`docs/baselines.md`](./baselines.md) — Aspirational SLOs vs. CI gate floors.
+- [`docs/ui-spec.md`](./ui-spec.md) — Dashboard screen specifications.
