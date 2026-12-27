@@ -96,6 +96,17 @@ def atomic(path, value):
     Path(f.name).replace(path)
 
 
+def _session_dirs(root, data):
+    """Session data dirs for the primary checkout and linked worktrees."""
+    dirs = [data]
+    try:
+        from .dashboard_export import discover_data_dirs
+        dirs = list(discover_data_dirs(root)) or [data]
+    except Exception:
+        pass
+    return dirs
+
+
 def collect(root):
     from .economics import load_prices, price
     from .redaction import redact_text
@@ -106,7 +117,12 @@ def collect(root):
     labels = defaultdict(list)
     tasks = defaultdict(list)
     missing = []
-    for file in (data/"role-sessions").glob("*.json"):
+    session_files = {}
+    for directory in _session_dirs(root, data):
+        for file in (directory/"role-sessions").glob("*.json"):
+            session_files.setdefault(file.stem, file)
+    unmeasured = {}
+    for file in session_files.values():
         try:
             state = json.loads(file.read_bytes())
         except (OSError, ValueError):
@@ -115,8 +131,10 @@ def collect(root):
             labels[turn].append(file.stem)
             if state.get("task"):
                 tasks[turn].append(redact_text(str(state["task"]))[:240])
-        if state.get("meter", {}).get("source") == "unavailable":
+        meter = state.get("meter") if isinstance(state.get("meter"), dict) else {}
+        if meter.get("source") == "unavailable":
             missing.append(file.stem)
+            unmeasured[file.stem] = state
     rows = []
     used = set()
     for file in (data/"experiments"/"routing").glob("route-*.json"):
@@ -168,6 +186,19 @@ def collect(root):
         except (OSError, ValueError, KeyError):
             continue
     rows.extend(direct.values())
+    # Harness sessions whose token telemetry could not be collected (for example
+    # Grok Bot turns outside Codex) are listed explicitly as unavailable instead
+    # of being dropped or counted as zero tokens.
+    linked = {name for row in rows for name in (row.get("sessions") or [])}
+    for name, state in sorted(unmeasured.items()):
+        if name in linked:
+            continue
+        rows.append(dict(id="session:" + name, stage="direct", sessions=[name],
+                         tasks=[redact_text(str(state.get("task") or ""))[:240]] if state.get("task") else [],
+                         model=None, provider=None, tier=None,
+                         created=str(state.get("updated_at") or ""),
+                         usage=None, cost=None, status="unavailable",
+                         usage_status="unavailable"))
     for row in rows:
         u = row.get("usage")
         model, provider = row.get("model") or "", row.get("provider") or ""
