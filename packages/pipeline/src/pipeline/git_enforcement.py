@@ -115,7 +115,7 @@ def snapshot(repo: Path | None) -> dict[str, Any] | None:
             if rel:
                 dirty[rel] = _hash_file(root / rel)
 
-    return {"head_sha": head_sha, "dirty": dict(sorted(dirty.items()))}
+    return {"head_sha": head_sha, "dirty": dict(sorted(dirty.items())), "worktree_root": str(root)}
 
 
 def changed_since(repo: Path | None, baseline: dict[str, Any] | None) -> list[str]:
@@ -207,6 +207,19 @@ def path_allowed(path: str, patterns: Iterable[str]) -> bool:
     return False
 
 
+def worktree_mismatch(baseline: dict[str, Any] | None, repo: Path | None) -> str | None:
+    """Explain when a rooted baseline cannot safely be used for repo."""
+    if not isinstance(baseline, dict) or not baseline.get("worktree_root"):
+        return None
+    expected = Path(str(baseline["worktree_root"])).resolve()
+    current = _resolve_worktree_root(repo)
+    if current is None:
+        return f"git check: worktree-mismatch; expected worktree {expected}, supplied repo is not a git worktree"
+    if current != expected:
+        return f"git check: worktree-mismatch; baseline was captured in {expected}, current worktree is {current}"
+    return None
+
+
 def check_turn(
     repo: Path | None,
     baseline: dict[str, Any] | None,
@@ -219,11 +232,26 @@ def check_turn(
     Active only when baseline has a valid snapshot and repo is a git worktree.
     When inactive, returns active=False so callers fall back to text scoring.
     """
-    if (
-        not isinstance(baseline, dict)
-        or not baseline.get("head_sha")
-        or _resolve_worktree_root(repo) is None
-    ):
+    if not isinstance(baseline, dict):
+        return {
+            "active": False,
+            "changed": [],
+            "violations": [],
+            "reasons": [],
+        }
+
+    mismatch = worktree_mismatch(baseline, repo)
+    if mismatch:
+        return {
+            "active": True,
+            "changed": [],
+            "violations": ["worktree-mismatch"],
+            "reasons": [
+                mismatch
+            ],
+        }
+
+    if not baseline.get("head_sha") or _resolve_worktree_root(repo) is None:
         return {
             "active": False,
             "changed": [],

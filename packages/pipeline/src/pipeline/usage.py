@@ -87,6 +87,11 @@ def bind(state, data, session):
         state["meter"] = {"source": "codex" if turn else "unavailable", "id": turn}
         if turn and turn not in state.setdefault("usage_turns", []):
             state["usage_turns"].append(turn)
+        if turn and state.get("role_id"):
+            role_map = state.setdefault("usage_turn_roles", {})
+            role_map.setdefault(turn, [])
+            if state["role_id"] not in role_map[turn]:
+                role_map[turn].append(state["role_id"])
 
 
 def atomic(path, value):
@@ -107,15 +112,58 @@ def _session_dirs(root, data):
     return dirs
 
 
+def _recorded_session_roles(session_file, session_id, turn_ids):
+    """Load role labels only from runs for this session and exact metered turn."""
+    if not turn_ids:
+        return {}
+    safe_session = re.sub(r"[^A-Za-z0-9._-]", "_", str(session_id).strip()) or "default"
+    runs_file = session_file.parent.parent/"role-runs.jsonl"
+    roles = defaultdict(set)
+    try:
+        lines = runs_file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return roles
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        run_match = re.fullmatch(r"run-(.+)-\d+", str(record.get("id") or ""))
+        if not run_match or run_match.group(1) != safe_session:
+            continue
+        meter = record.get("meter")
+        if not isinstance(meter, dict) or meter.get("source") != "codex":
+            continue
+        turn_id = meter.get("id")
+        role_id = record.get("agent_id")
+        if isinstance(turn_id, str) and turn_id in turn_ids and isinstance(role_id, str) and role_id:
+            roles[turn_id].add(role_id)
+    return roles
+
+
+def _log_scopes(root):
+    from .dashboard_export import discover_worktree_roots
+
+    checkouts = discover_worktree_roots(root) or [root.resolve()]
+    primary = checkouts[0]
+    if primary.name == "core" and (primary.parent/".opencode").is_dir():
+        return checkouts, primary.parent
+    return checkouts, None
+
+
 def collect(root):
     from .economics import load_prices, price
     from .redaction import redact_text
     data = root/"data"
     rates = load_prices(data)
-    scope = root.parent if root.name == "core" and (root.parent/".opencode").is_dir() else root
+    checkouts, workspace = _log_scopes(root)
     cache = data/"experiments"/"usage"
     labels = defaultdict(list)
     tasks = defaultdict(list)
+    workflow_runs = defaultdict(set)
+    roles = defaultdict(set)
     missing = []
     session_files = {}
     for directory in _session_dirs(root, data):
@@ -127,10 +175,22 @@ def collect(root):
             state = json.loads(file.read_bytes())
         except (OSError, ValueError):
             continue
-        for turn in state.get("usage_turns", []):
+        turn_ids = {str(turn) for turn in state.get("usage_turns", []) if turn is not None}
+        for turn in turn_ids:
             labels[turn].append(file.stem)
+            if state.get("workflow_run_id"):
+                workflow_runs[turn].add(str(state["workflow_run_id"]))
             if state.get("task"):
                 tasks[turn].append(redact_text(str(state["task"]))[:240])
+        explicit_roles = state.get("usage_turn_roles") or {}
+        for turn in turn_ids:
+            saved_roles = explicit_roles.get(turn, [])
+            if isinstance(saved_roles, str):
+                saved_roles = [saved_roles]
+            if isinstance(saved_roles, list):
+                roles[turn].update(str(role) for role in saved_roles if isinstance(role, str) and role)
+        for turn, saved_roles in _recorded_session_roles(file, file.stem, turn_ids).items():
+            roles[turn].update(saved_roles)
         meter = state.get("meter") if isinstance(state.get("meter"), dict) else {}
         if meter.get("source") == "unavailable":
             missing.append(file.stem)
@@ -161,7 +221,10 @@ def collect(root):
         try:
             with path.open("rb") as f:
                 meta = json.loads(f.readline()).get("payload", {})
-                if not meta.get("cwd") or not Path(meta["cwd"]).resolve().is_relative_to(scope.resolve()):
+                if not meta.get("cwd"):
+                    continue
+                cwd = Path(meta["cwd"]).resolve()
+                if cwd != workspace and not any(cwd.is_relative_to(checkout) for checkout in checkouts):
                     continue
                 thread = meta["id"]
                 if thread in used:
@@ -182,7 +245,7 @@ def collect(root):
                                    if t.get("usage") is not None or i == len(child_turns)-1]
                 for t in child_turns:
                     ident = t["turn"]
-                    direct[ident] = dict(**t, stage="direct", id=ident, provider=meta.get("model_provider"), sessions=labels.pop(ident, []), tasks=tasks.pop(ident, []))
+                    direct[ident] = dict(**t, stage="direct", id=ident, provider=meta.get("model_provider"), sessions=labels.pop(ident, []), tasks=tasks.pop(ident, []), workflow_run_ids=sorted(workflow_runs.get(ident, set())), roles=sorted(roles.get(ident, set())))
         except (OSError, ValueError, KeyError):
             continue
     rows.extend(direct.values())
@@ -195,6 +258,8 @@ def collect(root):
             continue
         rows.append(dict(id="session:" + name, stage="direct", sessions=[name],
                          tasks=[redact_text(str(state.get("task") or ""))[:240]] if state.get("task") else [],
+                         workflow_run_ids=[str(state["workflow_run_id"])] if state.get("workflow_run_id") else [],
+                         roles=[str(state["role_id"])] if state.get("role_id") else [],
                          model=None, provider=None, tier=None,
                          created=str(state.get("updated_at") or ""),
                          usage=None, cost=None, status="unavailable",

@@ -1,22 +1,29 @@
-# Document provider-aware worktree setup
-
 ## Summary
-
-Document how to select the intended worktree when a shared Python environment points at an older checkout.
+Adds grouped economics and workflow run views, clearer token usage attribution, worktree-aware usage discovery, and explicit workflow run and repository identity handling.
 
 ## Changes
-
-- [`README.md:L94-L117`](https://github.com/Reality-Rode/core/blob/docs/provider-worktree-setup/README.md#L94-L117) — Show how to set the worktree source path, admit with a provider, and retain dashboard history when exporting.
+- [`dashboard/src/components/TokenLedger.tsx:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/dashboard/src/components/TokenLedger.tsx#L1) — groups usage by feature run and improves token detail display.
+- [`dashboard/src/lib/api.ts:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/dashboard/src/lib/api.ts#L1) — exposes workflow run metadata to the dashboard.
+- [`dashboard/src/pages/Economics.tsx:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/dashboard/src/pages/Economics.tsx#L1) — organizes economics activity into workflow runs.
+- [`dashboard/src/pages/Workflow.tsx:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/dashboard/src/pages/Workflow.tsx#L1) — groups workflow sessions and surfaces run context.
+- [`packages/pipeline/src/pipeline/dashboard_export.py:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/packages/pipeline/src/pipeline/dashboard_export.py#L1) — exports grouped run information.
+- [`packages/pipeline/src/pipeline/git_enforcement.py:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/packages/pipeline/src/pipeline/git_enforcement.py#L1) — scopes Git alignment baselines to the selected repository.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/packages/pipeline/src/pipeline/session_hook.py#L1) — accepts explicit repository and workflow run identity through session commands.
+- [`packages/pipeline/src/pipeline/usage.py:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/packages/pipeline/src/pipeline/usage.py#L1) — discovers linked worktree logs and attributes usage to recorded sessions and turns.
+- [`packages/pipeline/tests/test_dashboard_v2_export.py:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/packages/pipeline/tests/test_dashboard_v2_export.py#L1) — covers export grouping and worktree behavior.
+- [`packages/pipeline/tests/test_git_enforcement.py:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/packages/pipeline/tests/test_git_enforcement.py#L1) — covers repository-scoped alignment.
+- [`packages/pipeline/tests/test_session_hook.py:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/packages/pipeline/tests/test_session_hook.py#L1) — covers repository and workflow identity across session transitions.
+- [`packages/pipeline/tests/test_usage.py:L1`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/packages/pipeline/tests/test_usage.py#L1) — covers linked worktree log discovery and turn attribution.
+- [`README.md:L94`](https://github.com/Reality-Rode/core/blob/fix/economics-worktree-telemetry/README.md#L94) — documents consistent `--repo` and `--workflow-run-id` use.
 
 ## Why
-
-Editable installations may import pipeline code from a different checkout, causing supported command-line options to be rejected and the wrong provider model hint to be selected.
+Shared Python installations and linked worktrees can otherwise resolve the wrong checkout, split a multi-session feature across unrelated dashboard rows, or attribute usage without enough evidence. Explicit identifiers keep collection and alignment scoped to the intended work.
 
 ## Subsystem Impact
-
-Session admission and dashboard export documentation; no runtime code changes.
+The pipeline session hooks, Git alignment checks, usage collector, dashboard export, and Economics and Workflow pages are affected. Generated dashboard and session data are excluded from the commit.
 
 ## Verification
-
-- Set `PYTHONPATH` to this worktree's package source directories, then ran `python -B -m pytest --import-mode=importlib -q -p no:cacheprovider`: 436 passed.
-- Ran the documented PowerShell source-path setup with isolated `--data-dir`, followed by `python -B -m pipeline.session_hook ... admit --provider openai` and `record`: admission returned the OpenAI provider and model hint, and recording was compliant.
+- Focused pipeline tests reported by the implementation session: 57 passed; one Git enforcement test was intentionally not run because it invokes prohibited `git reset --hard`.
+- Dashboard production build reported passed by the implementation session.
+- Live checks on both dashboard ports reported passed by the implementation session.
+- This PR handoff did not independently rerun those checks.

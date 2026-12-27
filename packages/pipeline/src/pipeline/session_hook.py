@@ -374,6 +374,7 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         "meter": state.get("meter"),
         "ok": True,
         "workflow_id": state.get("workflow_id", DEFAULT_WORKFLOW_ID),
+        "workflow_run_id": state.get("workflow_run_id"),
         "completed": bool(state.get("completed", False)),
         "role_id": state.get("role_id"),
         "step": state.get("step", 0),
@@ -967,6 +968,7 @@ def admit_session(
     assigned_paths: str | list[str] | tuple[str, ...] | None = None,
     experiment_id: str | None = None,
     provider: str | None = None,
+    workflow_run_id: str | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -992,6 +994,8 @@ def admit_session(
         }
     elif workflow_id:
         state["workflow_id"] = effective_wf
+    if workflow_run_id:
+        state["workflow_run_id"] = workflow_run_id
 
     suggestion = suggest_role(task, kdir)
 
@@ -1153,6 +1157,10 @@ def switch_session(
         omitted_ids=pack.get("omitted_ids", []),
         handoff=sanitized_handoff,
     )
+    repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir or sessions_dir)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
+    if mismatch:
+        return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     state.update(
         {
             "session_id": session_id,
@@ -1172,7 +1180,6 @@ def switch_session(
             "updated_at": _utc_now(),
         }
     )
-    repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir or sessions_dir)
     # Refresh git_baseline and admitted_at on cross-role switch; keep same-role re-switch immutable.
     is_cross_role = prev_role is not None and target != prev_role
     if state.get("git_baseline") is None or is_cross_role:
@@ -1229,6 +1236,9 @@ def handoff_session(
     if state and state.get("last_outcome") == "failed":
         return {"ok": False, "error": "Failed verification requires a passing rerun"}
     repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
+    if mismatch:
+        return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     if check_git:
         git_check = git_enforcement.check_turn(
             repo_root,
@@ -1408,6 +1418,9 @@ def rework_session(
     )
 
     repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
+    if mismatch:
+        return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     parsed_assigned = _parse_assigned_paths(assigned_paths)
 
     state.update(
@@ -1697,6 +1710,8 @@ def record_session(
         "compliant": compliant,
         "name": redacted_task_id,
         "agent_id": role_id,
+        "role_id": state.get("role_id"),
+        "workflow_run_id": state.get("workflow_run_id"),
         "task_id": redacted_task_id,
         "passed": passed,
         "score": 1.0 if passed else 0.0,
@@ -1787,8 +1802,10 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--workflow", default=None)
+    p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
     p_admit.add_argument("--assigned-paths", default=None)
+    p_admit.add_argument("--repo", type=Path, default=None)
 
     p_suggest = sub.add_parser("suggest-role")
     p_suggest.add_argument("--task", required=True)
@@ -1801,6 +1818,7 @@ def main(argv: list[str] | None = None) -> int:
     p_switch.add_argument("--workflow", default=None)
     p_switch.add_argument("--knowledge-dir", type=Path, default=None)
     p_switch.add_argument("--sessions-dir", type=Path, default=None)
+    p_switch.add_argument("--repo", type=Path, default=None)
 
     p_handoff = sub.add_parser("handoff")
     p_handoff.add_argument("--session", required=True)
@@ -1811,6 +1829,7 @@ def main(argv: list[str] | None = None) -> int:
     p_handoff.add_argument("--assigned-paths", default=None)
     p_handoff.add_argument("--base", default=None)
     p_handoff.add_argument("--title", default=None)
+    p_handoff.add_argument("--repo", type=Path, default=None)
 
     p_rework = sub.add_parser("rework")
     p_rework.add_argument("--session", required=True)
@@ -1818,6 +1837,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rework.add_argument("--reason", required=True)
     p_rework.add_argument("--target-role", default=None)
     p_rework.add_argument("--assigned-paths", default=None)
+    p_rework.add_argument("--repo", type=Path, default=None)
 
     p_completion = sub.add_parser("completion-hook")
     p_completion.add_argument("--session", required=True)
@@ -1836,6 +1856,7 @@ def main(argv: list[str] | None = None) -> int:
     p_record.add_argument("--no-git-check", action="store_true")
     p_record.add_argument("--tokens", type=int, default=None)
     p_record.add_argument("--telemetry-json", default=None)
+    p_record.add_argument("--repo", type=Path, default=None)
 
     p_watchdog = sub.add_parser("watchdog")
     p_watchdog.add_argument("--session", required=True)
@@ -1856,9 +1877,11 @@ def main(argv: list[str] | None = None) -> int:
             workflow_id=getattr(args, "workflow", None),
             auto_role=bool(getattr(args, "auto_role", False)),
             worktree=args.worktree,
+            repo=args.repo,
             assigned_paths=getattr(args, "assigned_paths", None),
             experiment_id=args.experiment_id,
             provider=args.provider,
+            workflow_run_id=args.workflow_run_id,
         )
     elif args.cmd == "suggest-role":
         out = suggest_role(args.task, knowledge_dir=args.knowledge_dir or args.knowledge_dir)
@@ -1873,6 +1896,7 @@ def main(argv: list[str] | None = None) -> int:
             sessions_dir=args.sessions_dir,
             workflow_id=getattr(args, "workflow", None),
             worktree=args.worktree,
+            repo=args.repo,
             experiment_id=args.experiment_id,
             provider=args.provider,
         )
@@ -1883,6 +1907,7 @@ def main(argv: list[str] | None = None) -> int:
             knowledge_dir=args.knowledge_dir,
             data_dir=args.data_dir,
             worktree=args.worktree,
+            repo=args.repo,
             experiment_id=args.experiment_id,
             dry_run=bool(getattr(args, "dry_run", False)),
             check_git=bool(getattr(args, "check_git", False)),
@@ -1900,6 +1925,7 @@ def main(argv: list[str] | None = None) -> int:
             knowledge_dir=args.knowledge_dir,
             data_dir=args.data_dir,
             worktree=args.worktree,
+            repo=args.repo,
             experiment_id=args.experiment_id,
             provider=args.provider,
         )
@@ -1929,6 +1955,7 @@ def main(argv: list[str] | None = None) -> int:
             pack_unavailable=args.pack_unavailable,
             data_dir=args.data_dir,
             worktree=args.worktree,
+            repo=args.repo,
             assigned_paths=getattr(args, "assigned_paths", None),
             no_git_check=bool(getattr(args, "no_git_check", False)),
             experiment_id=args.experiment_id,
