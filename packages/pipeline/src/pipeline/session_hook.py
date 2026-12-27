@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .alignment import score_alignment
+from .usage import bind
 from .injector import _parse_frontmatter, build_pack, sanitize_handoff
 from . import git_enforcement
 from .pr_changelist_hook import run_on_complete
@@ -330,6 +331,7 @@ def _resolve_repo_for_session(
 
 def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
     resp = {
+        "meter": state.get("meter"),
         "ok": True,
         "workflow_id": state.get("workflow_id", DEFAULT_WORKFLOW_ID),
         "completed": bool(state.get("completed", False)),
@@ -377,6 +379,7 @@ def _save_state(
         state["experiment_id"] = experiment_id
     p = _session_path(data_dir, session_id)
     p.parent.mkdir(parents=True, exist_ok=True)
+    bind(state, data_dir, session_id)
     p.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
     return p
 
@@ -1163,6 +1166,11 @@ def handoff_session(
             "completed": False,
         }
 
+    bind(state, ddir, session_id)
+    if state["meter"]["source"] == "unavailable":
+        return {"ok": False, "error": "Token receipt required for handoff"}
+    if state and state.get("last_outcome") == "failed":
+        return {"ok": False, "error": "Failed verification requires a passing rerun"}
     repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     if check_git:
         git_check = git_enforcement.check_turn(
@@ -1370,6 +1378,7 @@ def record_session(
     session_id: str,
     actions: list[Any],
     *,
+    outcome: str = "unknown",
     shell_ran: bool = False,
     pack_unavailable: bool = False,
     data_dir: Path | None = None,
@@ -1398,6 +1407,7 @@ def record_session(
             "completed": False,
         }
 
+    bind(state, ddir, session_id)
     mapped_actions, detected_shell = _normalize_actions(actions)
     any_shell = shell_ran or detected_shell
 
@@ -1454,7 +1464,17 @@ def record_session(
         reasons.append("Shell command ran (not classified in this pass).")
     alignment["reasons"] = reasons
 
-    passed = bool(alignment["in_scope"])
+    if outcome not in {"passed", "failed", "unknown"}:
+        raise ValueError("invalid outcome")
+    compliant = bool(alignment["in_scope"])
+    unmetered = state["meter"]["source"] == "unavailable"
+    passed = compliant and outcome != "failed" and not unmetered
+    if unmetered:
+        reasons.append("Token receipt unavailable")
+    if outcome != "unknown":
+        state["last_outcome"] = outcome
+    if outcome == "failed":
+        reasons.append("Outcome verification failed")
     turn = int(state.get("turn", 0)) + 1
     state["turn"] = turn
     state["last_alignment"] = alignment
@@ -1467,7 +1487,11 @@ def record_session(
     ts = _utc_now()
 
     faults: list[str] = []
-    if not passed:
+    if unmetered:
+        faults.append("missing-usage")
+    if outcome == "failed":
+        faults.append("verification")
+    if not compliant:
         if "assigned-paths" in git_violations:
             faults.append("assigned-paths")
         non_ap_violations = [v for v in (alignment.get("violations") or []) if v != "assigned-paths"]
@@ -1506,6 +1530,9 @@ def record_session(
 
     row = {
         "id": run_id,
+        "outcome": outcome,
+        "meter": state["meter"],
+        "compliant": compliant,
         "name": redacted_task_id,
         "agent_id": role_id,
         "task_id": redacted_task_id,
@@ -1560,6 +1587,12 @@ def run_completion_hook_session(
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
     state = _load_state(ddir, session_id)
+    if state:
+        bind(state, ddir, session_id)
+        if state["meter"]["source"] == "unavailable":
+            return {"ok": False, "error": "Token receipt required for completion"}
+    if state and state.get("last_outcome") == "failed":
+        return {"ok": False, "error": "Failed verification requires a passing rerun"}
     wf_id = str((state or {}).get("workflow_id") or workflow_id)
 
     hook_result = _execute_completion_hook(
@@ -1632,6 +1665,7 @@ def main(argv: list[str] | None = None) -> int:
     p_record = sub.add_parser("record")
     p_record.add_argument("--session", required=True)
     p_record.add_argument("--actions", required=True)
+    p_record.add_argument("--outcome", choices=["passed", "failed", "unknown"], default="unknown")
     p_record.add_argument("--shell-ran", action="store_true")
     p_record.add_argument("--pack-unavailable", action="store_true")
     p_record.add_argument("--assigned-paths", default=None)
@@ -1716,6 +1750,7 @@ def main(argv: list[str] | None = None) -> int:
             args.session,
             raw_actions,
             shell_ran=args.shell_ran,
+            outcome=args.outcome,
             pack_unavailable=args.pack_unavailable,
             data_dir=args.data_dir,
             worktree=args.worktree,
@@ -1732,10 +1767,11 @@ def main(argv: list[str] | None = None) -> int:
     else:
         return 2
 
+    if (out.get("meter") or {}).get("source") == "unavailable":
+        out.update(ok=False, error="Token receipt unavailable")
     print(json.dumps(out))
     return 0 if out.get("ok", True) is not False else 1
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-

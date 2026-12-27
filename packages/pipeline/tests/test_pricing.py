@@ -1,0 +1,42 @@
+import html
+import json
+from pipeline.pricing import PricingParser, refresh
+from pipeline.economics import load_prices
+
+
+def test_standard_rates_and_overrides(tmp_path):
+    props = {"tier": [0, "standard"], "rows": [1, [
+        [1, [[0, "gpt-example"], [0, 8], [0, 0.4], [0, 10], [0, 40]]]
+    ]]}
+    parser = PricingParser()
+    parser.feed('<astro-island props="' + html.escape(json.dumps(props), quote=True) + '"></astro-island>')
+    assert parser.rates["gpt-example"] == {"input": 8, "cached": 0.4, "output": 40}
+    cache = tmp_path / "experiments" / "pricing-openai.json"
+    cache.parent.mkdir()
+    cache.write_text(json.dumps({"fetched_at": 9999999999, "rates": parser.rates}))
+    assert refresh(tmp_path)["rates"] == parser.rates
+    (tmp_path / "routing-prices.json").write_text(json.dumps({"gpt-example": {"input": 1, "cached": 0, "output": 2}}))
+    assert load_prices(tmp_path)["gpt-example"]["input"] == 1
+    assert load_prices(tmp_path)["openai/gpt-example"]["input"] == 1
+
+
+def test_provider_identity_prevents_cross_provider_rates(tmp_path):
+    from pipeline.economics import summarize
+    usage = {"input_tokens": 1000, "cached_input_tokens": 500, "output_tokens": 100}
+    run = {"attempts": [{"worker": {"model": "model", "provider": "other", "usage": usage}}],
+           "events": ["COMPLETED"]}
+    assert summarize(run, {"openai/model": {"input": 1, "cached": 0.1, "output": 2}})["cost"] is None
+    run["attempts"][0]["worker"]["provider"] = "openrouter"
+    assert summarize(run, {"openrouter/model": {"input": 1, "cached": 0.1, "output": 2}})["cost"] is not None
+
+
+def test_direct_provider_table_parsers():
+    from pipeline.pricing import anthropic_rates, google_rates
+    anthropic = "<tr><td>Claude Opus 5.6</td>" + "".join(
+        f"<td>${v} / MTok</td>" for v in (4, 20, 5, 8, 0.2)) + "</tr>"
+    assert anthropic_rates(anthropic)["claude-opus-5-6"] == {"input": 4, "output": 20, "cached": .2}
+    rows = "".join(f"<tr><td>{name}</td><td>Free</td><td>${value}</td></tr>" for name, value in
+                   [("Input price", 1), ("Output price (including thinking)", 5), ("Context caching price", .1)])
+    page = "## Gemini Test {#test}\n\n*[`gemini-test`](/docs/models/gemini-test)*\nStandard\n<table>" + rows + "</table>"
+    assert google_rates(page)["gemini-test"] == {"input": 1, "output": 5, "cached": .1}
+    assert google_rates(page.replace("$0.1", "Not available")) == {}

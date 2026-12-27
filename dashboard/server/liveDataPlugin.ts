@@ -95,12 +95,22 @@ export default function liveDataPlugin(): Plugin {
 
       const pythonExe = resolvePythonExe(repoRoot);
       const env = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot) };
+      const refreshPrices = () => {
+        const child = spawn(pythonExe, ["-B", "-m", "pipeline.pricing"], {
+          cwd: repoRoot, env, windowsHide: true, stdio: "ignore",
+        });
+        child.on("error", () => {});
+      };
+      refreshPrices();
+      const priceTimer = setInterval(refreshPrices, 60 * 60 * 1000);
 
       let timer: ReturnType<typeof setTimeout> | null = null;
       let running = false;
       let pending = false;
       let closed = false;
       const watchers: fs.FSWatcher[] = [];
+      let lastMeter = 0;
+      let metering = false;
 
       const runExport = () => {
         if (closed) return;
@@ -164,6 +174,7 @@ export default function liveDataPlugin(): Plugin {
       scheduleExport();
 
       server.httpServer?.on("close", () => {
+        clearInterval(priceTimer);
         closed = true;
         if (timer) {
           clearTimeout(timer);
@@ -216,6 +227,17 @@ export default function liveDataPlugin(): Plugin {
           return next();
         }
         const candidate = path.join(outDir, rel);
+        // Codex writes the last usage event after the agent's final tool call.
+        if (rel === "usage.json" && !metering && Date.now() - lastMeter > 5000) {
+          metering = true;
+          lastMeter = Date.now();
+          const meter = spawn(pythonExe, ["-B", "-m", "pipeline.usage", candidate], {
+            cwd: repoRoot, env, windowsHide: true, stdio: "ignore",
+          });
+          const done = () => { metering = false; };
+          meter.on("error", done);
+          meter.on("close", done);
+        }
         if (!fs.existsSync(candidate)) {
           return next();
         }
