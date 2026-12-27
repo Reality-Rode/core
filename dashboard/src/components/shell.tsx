@@ -34,9 +34,8 @@ export function Shell() {
   return (
     <div className="flex min-h-screen bg-page text-fg">
       <aside className="hidden w-56 shrink-0 border-r border-border bg-sidebar md:sticky md:top-0 md:flex md:h-screen md:flex-col md:overflow-y-auto">
-        <div className="flex h-14 shrink-0 items-center gap-2 border-b border-border px-4">
-          <span className="size-6 rounded-md bg-accent" aria-hidden />
-          <span className="text-sm font-semibold">RealityRode</span>
+        <div className="flex shrink-0 items-center justify-center border-b border-border px-4 py-3">
+          <img src="/reality-rode-logo.png" alt="RealityRode" className="size-28 max-w-full object-contain" />
         </div>
         <nav className="flex flex-col gap-0.5 px-2 py-3">
           {NAV.map((item) => (
@@ -60,7 +59,8 @@ export function Shell() {
         </nav>
       </aside>
       <main className="min-w-0 flex-1">
-        <div className="sticky top-0 z-20 flex h-14 items-center gap-4 border-b border-border bg-surface/95 px-6 backdrop-blur-sm">
+        <div className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-border bg-surface/95 px-3 backdrop-blur-sm sm:gap-4 sm:px-6">
+          <img src="/reality-rode-mark.png" alt="RealityRode" className="size-9 shrink-0 object-contain md:hidden" />
           <SearchInput />
         </div>
         <Outlet />
@@ -113,12 +113,12 @@ export function Page({ title, lede, children }: { title: string; lede?: string; 
 function SearchInput() {
   const navigate = useNavigate();
   return (
-    <div className="relative flex items-center">
+    <div className="relative flex min-w-0 flex-1 items-center sm:flex-none">
       <Search size={14} className="pointer-events-none absolute left-2.5 text-muted" />
       <input
         type="text"
         placeholder="Search evals…"
-        className="w-64 rounded-control border border-border bg-page py-1.5 pr-3 pl-8 text-sm"
+        className="w-full min-w-0 rounded-control border border-border bg-page py-1.5 pr-3 pl-8 text-sm sm:w-64"
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             const q = (e.target as HTMLInputElement).value.trim();
