@@ -30,6 +30,8 @@ Show direct session usage, routed work, provider pricing and review outcomes in 
 - [`packages/pipeline/tests/test_routing.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/tests/test_routing.py#L1-L122) — Update the economics workflow and supporting coverage.
 - [`packages/pipeline/tests/test_usage.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/tests/test_usage.py#L1-L46) — Update the economics workflow and supporting coverage.
 
+- [`packages/pipeline/tests/test_pr_changelist_wiring.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/tests/test_pr_changelist_wiring.py#L110) — Verify policy wiring independently of list order.
+
 ## Why
 
 Operators need to inspect task outcomes and estimated usage costs without scrolling through every run.

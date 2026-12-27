@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+import yaml
 
 from pipeline.injector import build_pack
 from pipeline.role_injection_export import discover_policies, discover_roles, records, traces
@@ -112,8 +113,11 @@ def test_workflow_eval_fails_when_coordinator_not_wired(tmp_path: Path) -> None:
     kdir = _copy_knowledge(tmp_path)
     role = kdir / "roles" / "role-coordinator.md"
     text = role.read_text(encoding="utf-8")
-    assert ", policy-pr-changelist]" in text
-    role.write_text(text.replace(", policy-pr-changelist]", "]"), encoding="utf-8")
+    _, frontmatter, body = text.split("---", 2)
+    metadata = yaml.safe_load(frontmatter)
+    assert POLICY in metadata["required_ids"]
+    metadata["required_ids"].remove(POLICY)
+    role.write_text("---\n" + yaml.safe_dump(metadata, sort_keys=False) + "---" + body, encoding="utf-8")
     tr = _wf_trace(kdir)
     assert tr["passed"] is False
     assert "missing from role-coordinator required_ids" in tr["reason"]
