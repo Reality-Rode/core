@@ -20,22 +20,23 @@ This document is the top-level directory and execution order for RealityRode. De
 | 0 | Foundations, Knowledge Stack, Eval Harness, Metrics, Closed Loop (Waves 0–5) | [`docs/product-roadmap.md`](./product-roadmap.md) | Done |
 | 1 | Role-gated session hook, context-based role suggestions, 7 delivery roles, 6 policies, eval auto-wiring | PRs #1–#3 | Merged |
 | 2 | Dashboard UX polish, session git enforcement, bounded rework, Traces revamp (Sessions + Similar Groups) | PRs #4–#6 | Merged |
+| 3 | Hardening, live telemetry redaction (`redaction.py`), and closed-loop harvesting | [PR #7](https://github.com/Reality-Rode/core/pull/7) | Merged |
 
 ### In Review (Open PRs)
 
 | Order | Milestone | PR | Status |
 | --- | --- | --- | --- |
-| 3 | Hardening, live telemetry redaction (`redaction.py`), and closed-loop harvesting | [PR #7](https://github.com/Reality-Rode/core/pull/7) | Open (CI 7/7 pass) |
-| 4 | Dashboard Authoring Studio (`/studio`), proposal-first staging, swappable platform-agnostic drafter adapters, dynamic workflow loading | [PR #8](https://github.com/Reality-Rode/core/pull/8) | Open (stacked on PR #7) |
+| 4 | Dashboard Authoring Studio (`/studio`), proposal-first staging, swappable platform-agnostic drafter adapters, dynamic workflow loading | [PR #8](https://github.com/Reality-Rode/core/pull/8) | Open (CI 7/7 pass) |
 
 ### Next in Line (Queued Execution Order)
 
 | Priority | Initiative | Plan / Spec | Scope Summary |
 | --- | --- | --- | --- |
 | **1 (Next)** | **Multi-Organization Architecture (Phases 1–4)** | [`docs/plans/multi-organization-architecture.md`](./plans/multi-organization-architecture.md) | Copy-on-create standalone orgs (`orgs/<org-id>/`), `org.yaml` manifest, repo-root `default` compatibility, per-org target code repo support, isolated traces/evals/benchmarks, Dashboard org switcher & New Org wizard, mandatory base policies, and reviewed template sync. |
-| **2** | **Mandatory Base Guardrails (Token Budgets & Prompt-Injection Prevention)** | *Planned (`docs/plans/`)* | Safe-by-default base policies enforced across all orgs for everyday users: token-spend/overspending caps wired into dashboard budget controls, plus built-in prompt-injection prevention policies and evals. |
-| **3** | **Per-Role Secret Access Control & Runtime Secret-Scoping** | *Planned (`docs/plans/`)* | Move beyond output scrubbing (`redaction.py`) to runtime enforcement: declare allowed/denied secret scopes and per-role redaction rules in role frontmatter so specific agents can or cannot access designated secrets and data. |
-| **4 (Future)** | **Verified Industry Organization Packs** | *Planned (`docs/plans/`)* | Once user adoption grows, aggregate anonymized, benchmark-validated best practices on what improves agent accuracy and package them as versioned, verified, subscription-based industry organizations. |
+| **2** | **Collaborative Dashboard Research Tab** | *Planned (`docs/plans/`)* | Core user-facing improvement engine: a dedicated Research tab in the Dashboard that targets any **workflow**, **role**, or **policy** to propose and run benchmarks, evals, traces, and improvement experiments. Collaborative by design so users can co-author test scenarios with the agent and every scenario makes what is being tested transparent and obvious. |
+| **3** | **Mandatory Base Guardrails (Token Budgets & Prompt-Injection Prevention)** | *Planned (`docs/plans/`)* | Safe-by-default base policies enforced across all orgs for everyday users: token-spend/overspending caps wired into dashboard budget controls, plus built-in prompt-injection prevention policies and evals. |
+| **4** | **Per-Role Secret Access Control & Runtime Secret-Scoping** | *Planned (`docs/plans/`)* | Move beyond output scrubbing (`redaction.py`) to runtime enforcement: declare allowed/denied secret scopes and per-role redaction rules in role frontmatter so specific agents can or cannot access designated secrets and data. |
+| **5 (Future)** | **Verified Industry Organization Packs** | *Planned (`docs/plans/`)* | Once user adoption grows, aggregate anonymized, benchmark-validated best practices on what improves agent accuracy and package them as versioned, verified, subscription-based industry organizations. |
 
 ---
 
