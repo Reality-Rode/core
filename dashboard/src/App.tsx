@@ -12,6 +12,7 @@ import { SettingsPage } from "@/pages/Settings";
 import { WorkflowPage } from "@/pages/Workflow";
 import { ExperimentsPage } from "@/pages/Experiments";
 import { StudioPage } from "@/pages/Studio";
+import { EconomicsPage } from "@/pages/Economics";
 
 export function App() {
   return (
@@ -26,6 +27,7 @@ export function App() {
           <Route path="/knowledge" element={<KnowledgePage />} />
           <Route path="/workflow" element={<WorkflowPage />} />
           <Route path="/experiments" element={<ExperimentsPage />} />
+          <Route path="/economics" element={<EconomicsPage />} />
           <Route path="/studio" element={<StudioPage />} />
           <Route path="/evals" element={<EvalsPage />} />
           <Route path="/correlation" element={<CorrelationPage />} />

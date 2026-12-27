@@ -78,6 +78,11 @@ def export_ui(
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
     repo_root = _find_core_root()
+    from .economics import export_economics
+    if data_dir is None:
+        from .usage import atomic, collect
+        atomic(dest / "usage.json", collect(repo_root))
+    _write_json(dest / "economics.json", redact_obj(export_economics(data_dir or repo_root / "data")))
     data_dirs = discover_data_dirs(repo_root, data_dir=data_dir)
 
     from .flow import find_knowledge_dir

@@ -24,6 +24,7 @@ const NAV = [
   { to: "/workflow", label: "Workflow", icon: GitBranch },
   { to: "/studio", label: "Studio", icon: Sparkles },
   { to: "/experiments", label: "Experiments", icon: FlaskConical },
+  { to: "/economics", label: "Economics", icon: Gauge },
   { to: "/evals", label: "Evals", icon: ClipboardCheck },
   { to: "/correlation", label: "Correlation", icon: Crosshair },
   { to: "/settings", label: "Settings", icon: Settings },

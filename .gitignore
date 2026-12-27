@@ -39,6 +39,7 @@ node_modules/
 
 # Data (local generation)
 data/experiments/
+dashboard/public/data/usage.json
 data/sor.json
 data/production/*
 !data/production/.gitkeep

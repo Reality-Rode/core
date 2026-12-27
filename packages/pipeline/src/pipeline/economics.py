@@ -1,0 +1,98 @@
+"""Measured token totals. Cached input and reasoning are subsets, not addends."""
+import json
+import math
+from .routing import snapshot
+
+def price(usage, rate):
+    if not isinstance(rate, dict) or not isinstance(usage, dict):
+        return None
+    values = [rate.get(k) for k in ("input", "cached", "output")]
+    if any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in values):
+        return None
+    i, c, o = (usage.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens"))
+    if any(type(v) is not int or v < 0 for v in (i, c, o)) or c > i:
+        return None
+    return ((i-c)*values[0] + c*values[1] + o*values[2])/1e6
+
+def load_prices(root):
+    try:
+        public = json.loads((root / "experiments" / "pricing-openai.json").read_text(encoding="utf8")).get("rates", {})
+        if not isinstance(public, dict):
+            public = {}
+    except (OSError, ValueError):
+        public = {}
+    public = {"openai/" + k: v for k, v in public.items()}
+    for provider in ("openrouter", "anthropic", "google"):
+        try:
+            routed = json.loads((root / "experiments" / ("pricing-" + provider + ".json")).read_text(encoding="utf8")).get("rates", {})
+            public.update({provider + "/" + k: v for k, v in routed.items()})
+        except (OSError, ValueError, AttributeError):
+            continue
+    try:
+        value = json.loads((root / "routing-prices.json").read_text(encoding="utf-8-sig"))
+        if not isinstance(value, dict):
+            return public
+        for key, rate in value.items():
+            if "/" not in key and "openai/" + key in public:
+                public["openai/" + key] = rate
+        return {**public, **value}
+    except (OSError, ValueError):
+        return public
+
+
+def summarize(run, rates):
+    attempts = run["attempts"]
+    totals = {"worker": 0, "reviewer": 0, "retry": 0, "cached": 0, "reasoning": 0}
+    cost = 0
+    priced = True
+    for index, attempt in enumerate(attempts):
+        for kind in ("worker", "reviewer"):
+            call = attempt.get(kind)
+            if not call:
+                continue
+            usage = call["usage"]
+            tokens = usage["input_tokens"] + usage["output_tokens"]
+            cached = usage.get("cached_input_tokens", 0)
+            totals[kind] += tokens
+            totals["cached"] += cached
+            totals["reasoning"] += usage.get("reasoning_output_tokens", 0)
+            if index:
+                totals["retry"] += tokens
+            provider = call.get("provider", "openai")
+            amount = price(usage, rates.get(provider + "/" + call["model"]) or rates.get(call["model"]))
+            call["cost"] = amount
+            if amount is None:
+                priced = False
+            else:
+                cost += amount
+    totals["total"] = totals["worker"] + totals["reviewer"]
+    run["totals"] = totals
+    run["cost"] = cost if priced and totals["total"] and run["events"][-1] != "ERROR" else None
+    run["status"] = run["events"][-1]
+    if run["status"] == "BLOCKED" and not run.get("error") and run.get("receipt"):
+        run["error"] = "Artifact approved but session checks failed. See the trace for details."
+    run["saved"] = None
+    run["cost_saved"] = None
+    return run
+
+
+def export_economics(root):
+    directory = root / "experiments" / "routing"
+    rates = load_prices(root)
+    runs = [summarize(snapshot(p), rates) for p in directory.glob("route-*.json")]
+    controls = {}
+    for r in runs:
+        if r["baseline"]:
+            controls.setdefault(r["pair"], []).append(r)
+    for r in runs:
+        group = controls.get(r["pair"], [])
+        count = r.get("batch_size", 1)
+        if r["baseline"] or r["status"] != "COMPLETED" or len(group) != count:
+            continue
+        if count > 1 and {c.get("item") for c in group} != set(range(1, count + 1)):
+            continue
+        if all(c["status"] == "COMPLETED" for c in group):
+            r["saved"] = sum(c["totals"]["total"] for c in group) - r["totals"]["total"]
+            if r["cost"] is not None and all(c["cost"] is not None for c in group):
+                r["cost_saved"] = sum(c["cost"] for c in group) - r["cost"]
+    return sorted(runs, key=lambda r: r["created"], reverse=True)
