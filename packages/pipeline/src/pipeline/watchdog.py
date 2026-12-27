@@ -244,6 +244,8 @@ def should_invoke_monitor(
     verdict = wd.get("verdict", "ok")
     is_breach = verdict in {"warn", "reset_or_compact"} if breach is None else breach
     if is_breach:
+        if verdict == "warn" and turns > 0 and turns % cfg["cadence_turns"] == 0:
+            return True
         return not bool(wd.get("duplicate_alert", False))
     return turns > 0 and turns % cfg["cadence_turns"] == 0
 
@@ -433,7 +435,7 @@ def update_watchdog(
         })
         wd["events"] = wd["events"][-MAX_EVENTS:]
 
-    api_calls = _count(data.get("api_calls"), "api_calls", event_calls)
+    api_calls = max(_count(data.get("api_calls"), "api_calls", 0), event_calls)
     if api_calls >= 25:
         flag("fan-out", "reset_or_compact", "single-turn API calls reached 25 or more")
     elif api_calls >= 15:
@@ -489,12 +491,15 @@ def update_watchdog(
         # The latch is already set; notifying the monitor is advisory and never delays the stop.
         invoke = not duplicate
     elif severity == "warn":
-        invoke = not duplicate
+        turns = int(wd.get("turns", 0))
+        periodic = bool(new_turn and turns > 0 and turns % cfg["cadence_turns"] == 0)
+        invoke = (not duplicate) or periodic
     else:
         invoke = bool(new_turn and should_invoke_monitor(working, cfg, breach=False))
 
     wd["invoke_role_monitor"] = invoke
-    wd["pending_invoke"] = invoke
+    prev_pending = wd.get("pending_invoke", False)
+    wd["pending_invoke"] = bool(prev_pending or invoke)
     state["watchdog"] = wd
     return {
         "verdict": severity,

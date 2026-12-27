@@ -490,3 +490,36 @@ def test_monitor_sidecar_evals_detect_failures(tmp_path):
     ]
     assert len(failed) == 1
     assert failed[0]["passed"] is False
+
+def test_pending_monitor_invocation_survives_until_polled(session):
+    record(session, tokens=100000)
+    record(session, tokens=110000)
+    first = inspect(session)
+    assert first["verdict"] == "warn"
+    assert first["invoke_role_monitor"] is True
+    assert inspect(session)["invoke_role_monitor"] is False
+
+
+@pytest.mark.parametrize(
+    "telemetry",
+    [
+        {"context_tokens": 100000},
+        {"context_tokens": 1000, "forked": True},
+    ],
+)
+def test_cadence_checkins_during_ongoing_warning(session, telemetry):
+    for turn in range(1, 11):
+        record(session, telemetry=telemetry)
+        result = inspect(session)
+        assert result["verdict"] == "warn"
+        assert result["invoke_role_monitor"] is (turn in {1, 5, 10})
+
+
+@pytest.mark.parametrize(
+    "calls,expected",
+    [(15, "warn"), (25, "reset_or_compact")],
+)
+def test_explicit_zero_api_calls_does_not_mask_event_fanout(calls, expected):
+    result = run({}, {"api_calls": 0, "events": [call(path=f"{i}.py") for i in range(calls)]})
+    assert result["verdict"] == expected
+    assert run({}, {"api_calls": 0, "events": [call(call_count=calls)]})["verdict"] == expected
