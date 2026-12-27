@@ -1,5 +1,7 @@
 # RealityRode
 
+> **Your agents' road to the reality you choose.**
+
 Production-reality evaluation harness and knowledge stack for agentic AI.
 
 RealityRode helps teams measure and close the gap between agent evaluations and real production behavior. It combines a realistic evaluation harness (fault injection, multi-run consistency, outcome verification against systems of record) with a Git-backed, MCP-served knowledge/context layer so agents have enforceable, versioned context and teams can track whether better context and better evals actually improve production outcomes.
