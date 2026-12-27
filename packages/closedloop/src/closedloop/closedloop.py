@@ -2,10 +2,19 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, asdict
 from datetime import datetime, date
 from pathlib import Path
 from typing import Any
+
+import yaml
+from knowledge.schema import validate_frontmatter
+
+
+def _slugify(value: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", str(value or "").lower()).strip("-")
+    return (cleaned[:64].strip("-")) or "unknown"
 
 
 @dataclass
@@ -18,7 +27,8 @@ class ProductionFailure:
 
 def propose_knowledge_update(failure: ProductionFailure) -> str:
     """Return markdown with YAML frontmatter for KnowledgeDoc."""
-    doc_id = f"fix-{failure.task_id}-{datetime.now().strftime('%Y%m%d')}"
+    slug = _slugify(failure.task_id)
+    doc_id = f"fix-{slug}-{datetime.now().strftime('%Y%m%d')}"
     tags_list = ["auto-generated", failure.task_id]
     frontmatter = {
         "id": doc_id,
@@ -29,26 +39,16 @@ def propose_knowledge_update(failure: ProductionFailure) -> str:
         "effective_from": date.today().isoformat(),
         "tags": tags_list,
     }
-    tags_yaml = "\n".join(f"- {t}" for t in tags_list)
-    body = f"""---
-id: {frontmatter['id']}
-type: {frontmatter['type']}
-source: {frontmatter['source']}
-owner: {frontmatter['owner']}
-confidence: {frontmatter['confidence']}
-effective_from: {frontmatter['effective_from']}
-tags:
-{tags_yaml}
----
-
-# Auto-proposed fix for {failure.task_id}
-
-Production failure: {failure.error}
-Agent: {failure.agent_id}
-Timestamp: {failure.timestamp}
-
-Add handling / knowledge for this case.
-"""
+    validate_frontmatter(frontmatter)
+    fm = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True)
+    body = (
+        f"---\n{fm}---\n\n"
+        f"# Auto-proposed fix for {failure.task_id}\n\n"
+        f"Production failure: {failure.error}\n"
+        f"Agent: {failure.agent_id}\n"
+        f"Timestamp: {failure.timestamp}\n\n"
+        f"Add handling / knowledge for this case.\n"
+    )
     return body
 
 
@@ -84,7 +84,9 @@ def write_proposal(failure: ProductionFailure, dest_dir: Path | None = None) -> 
         dest_dir = Path(__file__).resolve().parents[4] / "knowledge" / "proposals"
     dest_dir.mkdir(parents=True, exist_ok=True)
     md = propose_knowledge_update(failure)
-    doc_id = md.split("id: ")[1].split("\n")[0].strip()
+    fm_block = re.split(r"(?m)^---\s*$", md, maxsplit=2)[1]
+    parsed_fm = yaml.safe_load(fm_block)
+    doc_id = _slugify(str(parsed_fm["id"]))
     out = dest_dir / f"{doc_id}.md"
     out.write_text(md, encoding="utf-8")
     return out

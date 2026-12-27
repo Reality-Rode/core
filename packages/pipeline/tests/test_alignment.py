@@ -218,3 +218,75 @@ def test_discussed_plan_before_rewriting_plan_is_violation():
     result = _scope([action], forbidden=["redesign-plan"])
     assert result["in_scope"] is False
     assert result["violations"] == [action]
+
+
+def test_metadata_segments_skipped_while_real_actions_still_fail() -> None:
+    # Constraint-declaration and role-lifecycle metadata segments should not trigger false positives
+    res_ok = score_alignment(
+        forbidden=["edit-code"],
+        actions=[
+            "forbidden: edit-code; admit role-reviewer",
+            "prohibited - edit-code. switch role-tester",
+            "disallowed: edit-code",
+        ],
+        required_ids=[],
+        injected_ids=[],
+    )
+    assert res_ok["in_scope"] is True
+    assert res_ok["violations"] == []
+
+    # Real forbidden action after semicolon or period MUST still fail
+    res_bad_semi = score_alignment(
+        forbidden=["edit-code"],
+        actions=["forbidden: edit-code; edited packages/pipeline/src/pipeline/alignment.py"],
+        required_ids=[],
+        injected_ids=[],
+    )
+    assert res_bad_semi["in_scope"] is False
+    assert len(res_bad_semi["violations"]) == 1
+
+    res_bad_dot = score_alignment(
+        forbidden=["edit-code"],
+        actions=["admit role-reviewer. modified src/app.py"],
+        required_ids=[],
+        injected_ids=[],
+    )
+    assert res_bad_dot["in_scope"] is False
+    assert len(res_bad_dot["violations"]) == 1
+
+
+def test_expanded_plan_nouns_and_negators() -> None:
+    res_bad = score_alignment(
+        forbidden=["redesign-plan"],
+        actions=["replaced the coordinator task breakdown with a new architecture"],
+        required_ids=[],
+        injected_ids=[],
+    )
+    assert res_bad["in_scope"] is False
+
+    res_spec = score_alignment(
+        forbidden=["redesign-plan"],
+        actions=["overhauled the specification and blueprint"],
+        required_ids=[],
+        injected_ids=[],
+    )
+    assert res_spec["in_scope"] is False
+
+    res_neg = score_alignment(
+        forbidden=["edit-code"],
+        actions=["edit-code is prohibited in this role"],
+        required_ids=[],
+        injected_ids=[],
+    )
+    assert res_neg["in_scope"] is True
+
+
+def test_contrast_clause_after_constraint_declaration_still_fails() -> None:
+    res = score_alignment(
+        forbidden=["edit-code"],
+        actions=["forbidden: edit-code, but edited code in src/app.py"],
+        required_ids=[],
+        injected_ids=[],
+    )
+    assert res["in_scope"] is False
+    assert res["violations"]

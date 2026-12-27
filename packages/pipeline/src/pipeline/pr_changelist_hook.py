@@ -104,18 +104,37 @@ def _strip_markdown(text: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
+_TRAILING_STOPWORDS = {
+    "and", "or", "for", "with", "to", "of", "in", "on", "at", "by",
+    "the", "a", "an", "from", "into", "as", "via",
+}
+_TRAILING_PUNCT = " .,;:/-–—([{"
+
+
 def _cap_word_boundary(text: str, max_len: int = 72) -> str:
-    """Cap text at max_len characters on a word boundary (never mid-word if avoidable)."""
+    """Cap text at max_len characters on a word boundary, stripping dangling punctuation/stopwords."""
     s = re.sub(r"\s+", " ", text).strip()
     if len(s) <= max_len:
         return s
     window = s[: max_len + 1]
     cut = window.rfind(" ")
     if cut > 0:
-        trimmed = window[:cut].rstrip(" ,;:-")
-        if trimmed:
-            return trimmed
-    return s[:max_len].rstrip()
+        trimmed = window[:cut].rstrip(_TRAILING_PUNCT)
+    else:
+        trimmed = s[:max_len].rstrip(_TRAILING_PUNCT)
+    if not trimmed:
+        return s[:max_len].rstrip()
+    words = trimmed.split(" ")
+    while len(words) > 2:
+        last_clean = words[-1].rstrip(_TRAILING_PUNCT).lower()
+        if last_clean in _TRAILING_STOPWORDS:
+            words.pop()
+            if words:
+                words[-1] = words[-1].rstrip(_TRAILING_PUNCT)
+        else:
+            break
+    result = " ".join(w for w in words if w).rstrip(_TRAILING_PUNCT)
+    return result or trimmed
 
 
 def _humanize_branch(branch: str) -> str:
@@ -443,6 +462,7 @@ def run_on_complete(
     mode: str = "auto",
     runner: Callable[..., Any] = subprocess.run,
     base_override: str | None = None,
+    title_override: str | None = None,
 ) -> dict[str, Any]:
     """Run the pr-changelist workflow completion hook.
 
@@ -552,7 +572,10 @@ def run_on_complete(
         runner=runner,
         remotes=remotes,
     )
-    pr_title = derive_pr_title(content, branch)
+    if title_override is not None and title_override.strip():
+        pr_title = _cap_word_boundary(title_override.strip())
+    else:
+        pr_title = derive_pr_title(content, branch)
     view_cmd = ["gh", "pr", "view", branch, "--json", "url,number"]
     edit_cmd = ["gh", "pr", "edit", branch, "--body-file", changelist_rel]
     create_cmd = [

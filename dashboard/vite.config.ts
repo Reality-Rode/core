@@ -3,9 +3,14 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import notesPlugin from "./server/notesPlugin";
+import liveDataPlugin from "./server/liveDataPlugin";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), notesPlugin()],
+  plugins: [react(), tailwindcss(), notesPlugin(), liveDataPlugin()],
   resolve: { alias: { "@": path.resolve(__dirname, "src") } },
-  server: { host: "0.0.0.0", port: 5173, strictPort: true },
+  server: {
+    host: process.env.RR_DASHBOARD_HOST || "127.0.0.1",
+    port: 5173,
+    strictPort: true,
+  },
 });

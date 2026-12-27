@@ -31,8 +31,8 @@ def test_real_suite_invariants_and_non_mutating_threshold():
     assert report["gate"]["passed"] is True
     assert report["gate"]["tier1_dev_failed"] == []
     assert report["tiers"]["1"]["dev"]["pass_rate"] == 1.0
-    assert report["tiers"]["2"]["pass_rate"] < 1.0
-    assert report["tiers"]["3"]["pass_rate"] < 1.0
+    assert 0.75 <= report["tiers"]["2"]["pass_rate"] <= 1.0
+    assert 0.80 <= report["tiers"]["3"]["pass_rate"] <= 1.0
 
     # 7x7 confusion matrix covering all 7 canonical roles
     cm = report["routing"]["confusion_matrix"]
