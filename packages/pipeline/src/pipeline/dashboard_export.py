@@ -162,6 +162,35 @@ def load_workflow_steps(knowledge_dir: Path | None, workflow_id: str = "feature-
     return steps if steps else list(DEFAULT_WORKFLOW_STEPS)
 
 
+def normalize_missing_usage_run(rec: dict[str, Any]) -> dict[str, Any]:
+    """Re-score legacy turns that failed only because token usage was unavailable.
+
+    Older records marked a turn failed with fault missing-usage whenever no
+    Codex token receipt existed, even when every role/git check passed. Such a
+    turn is passing work with unavailable usage telemetry.
+    """
+    meter = rec.get("meter") if isinstance(rec.get("meter"), dict) else {}
+    faults = [f for f in (rec.get("faults") or []) if isinstance(f, str)]
+    if meter.get("source") == "unavailable":
+        rec.setdefault("usage_status", "unavailable")
+    if "missing-usage" not in faults:
+        return rec
+    remaining = [f for f in faults if f != "missing-usage"]
+    rec["usage_status"] = "unavailable"
+    rec["faults"] = remaining
+    git_check = rec.get("git_check") if isinstance(rec.get("git_check"), dict) else {}
+    clean = (
+        not remaining
+        and rec.get("compliant", True) is not False
+        and rec.get("outcome") != "failed"
+        and not git_check.get("violations")
+    )
+    if clean and not rec.get("passed", False):
+        rec["passed"] = True
+        rec["score"] = 1.0
+    return rec
+
+
 def load_live_runs(data_dirs: list[Path]) -> list[dict[str, Any]]:
     """Load and deduplicate role-runs.jsonl across one or more data directories."""
     by_key: dict[str, dict[str, Any]] = {}
@@ -187,7 +216,7 @@ def load_live_runs(data_dirs: list[Path]) -> list[dict[str, Any]]:
             run_id = str(rec.get("id") or "")
             ts = str(rec.get("timestamp") or "")
             key = run_id if run_id else f"{source_name}:{idx}:{ts}:{rec.get('agent_id')}:{rec.get('task_id')}"
-            entry = dict(rec)
+            entry = normalize_missing_usage_run(dict(rec))
             entry.setdefault("_source", source_name)
             if key not in by_key:
                 by_key[key] = entry

@@ -1224,8 +1224,8 @@ def handoff_session(
         }
 
     bind(state, ddir, session_id)
-    if state["meter"]["source"] == "unavailable":
-        return {"ok": False, "error": "Token receipt required for handoff"}
+    # Missing token telemetry (non-Codex hosts) is recorded as unavailable usage;
+    # it does not block a handoff whose checks otherwise passed.
     if state and state.get("last_outcome") == "failed":
         return {"ok": False, "error": "Failed verification requires a passing rerun"}
     repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
@@ -1612,9 +1612,10 @@ def record_session(
         raise ValueError("invalid outcome")
     compliant = bool(alignment["in_scope"])
     unmetered = state["meter"]["source"] == "unavailable"
-    passed = compliant and outcome != "failed" and not unmetered
+    # Unavailable token telemetry is a non-fatal note, not a failing fault.
+    passed = compliant and outcome != "failed"
     if unmetered:
-        reasons.append("Token receipt unavailable")
+        reasons.append("Token usage unavailable")
     if outcome != "unknown":
         state["last_outcome"] = outcome
     if outcome == "failed":
@@ -1649,8 +1650,6 @@ def record_session(
     ts = _utc_now()
 
     faults: list[str] = []
-    if unmetered:
-        faults.append("missing-usage")
     if outcome == "failed":
         faults.append("verification")
     if not compliant:
@@ -1694,6 +1693,7 @@ def record_session(
         "id": run_id,
         "outcome": outcome,
         "meter": state["meter"],
+        "usage_status": "unavailable" if unmetered else "available",
         "compliant": compliant,
         "name": redacted_task_id,
         "agent_id": role_id,
@@ -1751,8 +1751,6 @@ def run_completion_hook_session(
     state = _load_state(ddir, session_id)
     if state:
         bind(state, ddir, session_id)
-        if state["meter"]["source"] == "unavailable":
-            return {"ok": False, "error": "Token receipt required for completion"}
     if state and state.get("last_outcome") == "failed":
         return {"ok": False, "error": "Failed verification requires a passing rerun"}
     wf_id = str((state or {}).get("workflow_id") or workflow_id)
@@ -1960,7 +1958,9 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     if (out.get("meter") or {}).get("source") == "unavailable":
-        out.update(ok=False, error="Token receipt unavailable")
+        # Telemetry gap only: keep the command result, flag usage as unavailable.
+        out.setdefault("usage_status", "unavailable")
+        out.setdefault("usage_note", "Token usage unavailable")
     print(json.dumps(out))
     return 0 if out.get("ok", True) is not False else 1
 

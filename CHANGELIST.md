@@ -1,35 +1,33 @@
-# Context and token-runaway watchdog
+# Fix missing token usage handling in workflow and economics
 
 ## Summary
 
-Add a read-only `role-monitor` and a deterministic watchdog that detects excessive context growth, repeated tool calls, circular edits, and API call fan-out.
+Turns recorded outside Codex (for example Grok Bot) have no token receipt. They were scored as failed at 0% with fault `missing-usage`, and `handoff` refused to advance, so finished workflows stayed "in progress". Missing token telemetry is now a non-fatal "unavailable" state, and the Economics tab shows unmeasured sessions as Unavailable.
 
 ## Changes
 
-- [`packages/knowledge/src/knowledge/schema.py`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/packages/knowledge/src/knowledge/schema.py#L1-L92) — Add optional model hints and validated watchdog configuration.
-- [`knowledge/policy-token-runaway-guard.md`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/knowledge/policy-token-runaway-guard.md#L1-L14) — Define token runaway, reset, and telemetry privacy policy.
-- [`knowledge/roles/role-monitor.md`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/knowledge/roles/role-monitor.md#L1-L33) — Add the read-only monitor role with narrow routing keywords.
-- [`knowledge/workflows/feature-delivery.md`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/knowledge/workflows/feature-delivery.md#L1-L29) — Enable the watchdog while preserving the six workflow steps.
-- [`packages/pipeline/src/pipeline/watchdog.py`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/packages/pipeline/src/pipeline/watchdog.py#L1-L596) — Implement deterministic detection, bounded redacted telemetry, and monitor payloads.
-- [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/packages/pipeline/src/pipeline/session_hook.py#L1-L1940) — Record watchdog telemetry, add the watchdog command, and enforce the reset latch.
-- [`evals/roles/role-monitor.yaml`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/evals/roles/role-monitor.yaml#L1-L81) — Add monitor injection, forbidden-action, and watchdog evaluation cases.
-- [`packages/pipeline/tests/test_watchdog.py`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/packages/pipeline/tests/test_watchdog.py#L1-L525) — Cover watchdog rules, privacy, session integration, and evaluations.
-- [`packages/pipeline/src/pipeline/role_injection_export.py`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/packages/pipeline/src/pipeline/role_injection_export.py#L1-L680) — Score watchdog and forbidden-action sidecar evaluation cases.
-
-- Rework #1: Preserve unconsumed monitor invocations until polling, allow periodic cadence check-ins during ongoing warnings, and use recorded event calls as a floor for API fan-out.
+- [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/1302ec846c93dba486c86f698ac1226c05ebc3d9/packages/pipeline/src/pipeline/session_hook.py#L1469-L1542) — `record` no longer fails a compliant turn or adds `missing-usage` when usage is unavailable; it records `usage_status: "unavailable"` and the note "Token usage unavailable".
+- [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/1302ec846c93dba486c86f698ac1226c05ebc3d9/packages/pipeline/src/pipeline/session_hook.py#L1169-L1171) — `handoff` and the completion hook no longer refuse sessions whose token receipt is unavailable.
+- [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/1302ec846c93dba486c86f698ac1226c05ebc3d9/packages/pipeline/src/pipeline/session_hook.py#L1768-L1772) — CLI output flags unavailable usage without turning the command result into an error.
+- [`packages/pipeline/src/pipeline/dashboard_export.py`](https://github.com/Reality-Rode/core/blob/1302ec846c93dba486c86f698ac1226c05ebc3d9/packages/pipeline/src/pipeline/dashboard_export.py#L165-L192) — Export re-scores legacy rows that failed only because of `missing-usage`, leaving real failures failed.
+- [`packages/pipeline/src/pipeline/usage.py`](https://github.com/Reality-Rode/core/blob/1302ec846c93dba486c86f698ac1226c05ebc3d9/packages/pipeline/src/pipeline/usage.py#L99-L109) — Usage collection reads harness sessions from the primary checkout and linked worktrees.
+- [`packages/pipeline/src/pipeline/usage.py`](https://github.com/Reality-Rode/core/blob/1302ec846c93dba486c86f698ac1226c05ebc3d9/packages/pipeline/src/pipeline/usage.py#L189-L201) — Sessions with unavailable token telemetry are emitted as explicit `status: "unavailable"` rows with null usage and cost.
+- [`dashboard/src/components/TokenLedger.tsx`](https://github.com/Reality-Rode/core/blob/1302ec846c93dba486c86f698ac1226c05ebc3d9/dashboard/src/components/TokenLedger.tsx#L36-L78) — Economics usage breakdown shows Unavailable for unmeasured sessions, counts them, and states that totals and cost cover measured runs only.
+- [`dashboard/src/pages/Economics.tsx`](https://github.com/Reality-Rode/core/blob/1302ec846c93dba486c86f698ac1226c05ebc3d9/dashboard/src/pages/Economics.tsx#L124-L126) — Recent work labels unmeasured direct sessions as "token usage Unavailable".
+- [`packages/pipeline/tests/test_usage.py`](https://github.com/Reality-Rode/core/blob/1302ec846c93dba486c86f698ac1226c05ebc3d9/packages/pipeline/tests/test_usage.py#L25-L95) — Covers unavailable and available receipts, real failures staying failed, legacy re-scoring, and unmeasured worktree sessions.
 
 ## Why
 
-Long-running agent sessions can consume excessive context or repeat unproductive work. The watchdog stops these sessions deterministically and requires explicit acknowledgment after context compaction, while storing only minimal redacted telemetry.
+Missing telemetry is not evidence of failed work. Treating it as a failure hid valid results and blocked workflow handoffs.
 
 ## Subsystem Impact
 
-Knowledge schema and documents, pipeline session lifecycle, and role evaluation exports. The feature-delivery workflow keeps its six linear steps. No dependencies were added.
+- Session pipeline: scoring, handoff, completion hook, and CLI exit status for unmetered turns.
+- Dashboard export: workflow turn status and `usage.json`.
+- Dashboard Economics tab: usage breakdown and recent work.
 
 ## Verification
 
-- `python -B -m pytest --import-mode=importlib -q -p no:cacheprovider packages/knowledge/tests packages/pipeline/tests/test_watchdog.py packages/pipeline/tests/test_session_hook.py packages/pipeline/tests/test_role_injection_export.py packages/pipeline/tests/test_knowledge_coverage.py` — 104 passed.
-- `python -B -m pipeline.ci_gate --knowledge-dir D:\reality-rode\worktrees\role-monitor\knowledge` — exit 0; policy case gate and injection benchmark gate passed.
-- `validate_changelist_content` and verification of every line link against the actual file lengths.
-- Full suite: `python -B -m pytest --import-mode=importlib -q -p no:cacheprovider` — 429 passed, 1 failed because the new policy text matched an unknown-topic search test. After rewording the policy, the targeted tests plus `packages/pipeline/tests/test_pipeline.py` passed (107 passed).
-- Rework #1: targeted pytest on `test_watchdog.py`, `test_session_hook.py`, `test_role_injection_export.py`, and `test_knowledge_coverage.py` — 94 passed; `pipeline.ci_gate` — exit 0.
+- `pytest packages/knowledge/tests packages/pipeline/tests`: 329 passed.
+- `npm run build` (includes `tsc --noEmit`) and `tsc --noEmit`: passed.
+
