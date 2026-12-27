@@ -7,6 +7,7 @@ import {
   GitBranch,
   ShieldCheck,
   Sparkles,
+  X,
   UserCheck,
   XCircle,
 } from "@/components/icons";
@@ -92,6 +93,149 @@ function starterTemplate(kind: ArtifactKind, id: string): string {
     `Policy requirements for ${id}.`,
     "",
   ].join("\n");
+}
+
+interface RoleOption {
+  id: string;
+  title?: string;
+}
+
+function RoleMultiSelect({
+  value,
+  onChange,
+  availableRoles,
+}: {
+  value: string[];
+  onChange: (next: string[]) => void;
+  availableRoles: RoleOption[];
+}) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [activeIdx, setActiveIdx] = useState(0);
+
+  const selectedSet = useMemo(() => new Set(value), [value]);
+  const suggestions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return availableRoles.filter((r) => {
+      if (selectedSet.has(r.id)) return false;
+      if (!q) return true;
+      return r.id.toLowerCase().includes(q) || (r.title || "").toLowerCase().includes(q);
+    });
+  }, [availableRoles, selectedSet, query]);
+
+  const addRoles = (ids: string[]) => {
+    const cleaned = ids.map((s) => s.trim()).filter(Boolean);
+    if (cleaned.length === 0) return;
+    const next = [...value];
+    for (const id of cleaned) {
+      if (!next.includes(id)) next.push(id);
+    }
+    onChange(next);
+    setQuery("");
+    setActiveIdx(0);
+  };
+
+  const removeRole = (id: string) => {
+    onChange(value.filter((v) => v !== id));
+  };
+
+  return (
+    <div className="relative flex flex-col gap-1 text-xs">
+      <span className="font-medium text-secondary">Attach to Roles (optional)</span>
+      <div className="flex flex-wrap items-center gap-1.5 rounded-control border border-border bg-page px-2 py-1.5 focus-within:border-accent">
+        {value.map((roleId) => (
+          <span
+            key={roleId}
+            className="inline-flex items-center gap-1 rounded-pill border border-border bg-surface-subtle px-2 py-0.5 font-mono text-[11px] text-ink"
+          >
+            {roleId}
+            <button
+              type="button"
+              onClick={() => removeRole(roleId)}
+              aria-label={`Remove ${roleId}`}
+              className="text-muted hover:text-ink"
+            >
+              <X size={11} />
+            </button>
+          </span>
+        ))}
+        <input
+          type="text"
+          value={query}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setOpen(false)}
+          onChange={(e) => {
+            const raw = e.target.value;
+            if (raw.includes(",")) {
+              const parts = raw.split(",");
+              const tail = parts.pop() ?? "";
+              addRoles(parts);
+              setQuery(tail);
+            } else {
+              setQuery(raw);
+            }
+            setOpen(true);
+            setActiveIdx(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              if (suggestions.length > 0) {
+                e.preventDefault();
+                setOpen(true);
+                setActiveIdx((i) => (i + 1) % suggestions.length);
+              }
+            } else if (e.key === "ArrowUp") {
+              if (suggestions.length > 0) {
+                e.preventDefault();
+                setOpen(true);
+                setActiveIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+              }
+            } else if (e.key === "Enter" || e.key === "Tab") {
+              if (open && suggestions.length > 0 && (e.key === "Enter" || query.trim().length > 0)) {
+                e.preventDefault();
+                const pick = suggestions[Math.min(activeIdx, suggestions.length - 1)];
+                if (pick) addRoles([pick.id]);
+              } else if (e.key === "Enter" && query.trim()) {
+                e.preventDefault();
+                addRoles([query.trim()]);
+              }
+            } else if (e.key === "Escape") {
+              setOpen(false);
+            } else if (e.key === "Backspace" && !query && value.length > 0) {
+              removeRole(value[value.length - 1]);
+            }
+          }}
+          placeholder={value.length === 0 ? "Type to search roles (e.g. role-implementer)..." : "Add another role..."}
+          className="min-w-[180px] flex-1 bg-transparent py-0.5 font-mono text-xs text-ink outline-none placeholder:text-muted"
+        />
+      </div>
+      {open && suggestions.length > 0 ? (
+        <ul
+          role="listbox"
+          className="absolute top-full right-0 left-0 z-20 mt-1 max-h-48 overflow-y-auto rounded-control border border-border bg-surface shadow-md"
+        >
+          {suggestions.map((role, idx) => (
+            <li key={role.id} role="option" aria-selected={idx === activeIdx}>
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  addRoles([role.id]);
+                }}
+                onMouseEnter={() => setActiveIdx(idx)}
+                className={`flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs ${
+                  idx === activeIdx ? "bg-surface-subtle text-ink" : "text-ink-2 hover:bg-surface-subtle"
+                }`}
+              >
+                <span className="font-mono font-medium">{role.id}</span>
+                {role.title ? <span className="truncate text-[11px] text-muted">{role.title}</span> : null}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
 }
 
 export function StudioPage() {
@@ -733,18 +877,14 @@ export function StudioPage() {
             </div>
 
             {editorKind === "policy" ? (
-              <label className="flex flex-col gap-1 text-xs">
-                <span className="font-medium text-secondary">
-                  Attach to Roles (comma-separated role IDs, optional)
-                </span>
-                <input
-                  type="text"
-                  value={attachRolesRaw}
-                  onChange={(e) => setAttachRolesRaw(e.target.value)}
-                  placeholder="e.g. role-implementer, role-reviewer"
-                  className="rounded-control border border-border bg-page px-2.5 py-1.5 font-mono text-xs"
-                />
-              </label>
+              <RoleMultiSelect
+                value={attachRolesRaw
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean)}
+                onChange={(next) => setAttachRolesRaw(next.join(", "))}
+                availableRoles={roles.map((r) => ({ id: r.id, title: r.owner }))}
+              />
             ) : null}
 
             <label className="flex flex-col gap-1 text-xs">
