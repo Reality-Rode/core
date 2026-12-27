@@ -15,7 +15,7 @@ type Run = {
   status: string; baseline: boolean; role?: string; events: string[]; attempts: Attempt[];
   totals: Record<string, number>; cost: number | null; cost_saved?: number | null; saved: number | null; error?: string;
 };
-type Direct = { id:string; stage:string; created:string; status:string; model:string; tier:string; provider?:string; sessions:string[]; tasks?:string[]; usage:{total:number;cached:number;reasoning:number}|null; cost:number|null };
+type Direct = { id:string; stage:string; created:string; status:string; model:string|null; tier:string|null; provider?:string|null; sessions:string[]; tasks?:string[]; usage:{total:number;cached:number;reasoning:number}|null; cost:number|null; usage_status?:string };
 const fmt = (value: number) => value.toLocaleString("en-US");
 const complete = (run: Run) => run.status === "COMPLETED";
 const panel = "rounded-lg border border-border bg-surface p-5";
@@ -121,9 +121,9 @@ export function EconomicsPage() {
       <label className="text-sm">Type <select className="ml-2 rounded-control border border-border p-2" value={kind} onChange={e=>{setKind(e.target.value);setPage(1);}}><option value="all">All work</option><option value="direct">Direct sessions</option><option value="routed">Routed tasks</option></select></label>
     </div>
     {history.slice((safePage-1)*10,safePage*10).map(item => item.row ? <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4">
-      <summary className="cursor-pointer"><span className="font-medium">{item.title}</span> <span className="text-sm text-secondary">· Direct session · {new Date(item.date).toLocaleString()} · {item.row.status} · {item.row.usage ? fmt(item.row.usage.total)+" tokens" : "usage unavailable"}</span></summary>
-      <p className="mt-3 text-sm text-secondary">{item.row.provider || "Unknown provider"} · {item.row.model || "Unknown model"} · {item.row.tier || "Unknown effort"} · {item.row.cost == null ? "Cost unavailable" : "Estimated $"+item.row.cost.toFixed(4)}</p>
-      <p className="mt-1 break-all font-mono text-xs text-muted">Turn {item.row.id}{item.row.sessions.length ? " · Sessions "+item.row.sessions.join(", ") : " · No linked harness session"}</p>
+      <summary className="cursor-pointer"><span className="font-medium">{item.title}</span> <span className="text-sm text-secondary">· Direct session · {new Date(item.date).toLocaleString()} · {item.row.status} · {item.row.usage ? fmt(item.row.usage.total)+" tokens" : "token usage Unavailable"}</span></summary>
+      <p className="mt-3 text-sm text-secondary">{item.row.status === "unavailable" ? "No token receipt collected for this session" : (item.row.provider || "Unknown provider") + " · " + (item.row.model || "Unknown model") + " · " + (item.row.tier || "Unknown effort")} · {item.row.cost == null ? "Cost unavailable" : "Estimated $"+item.row.cost.toFixed(4)}</p>
+      <p className="mt-1 break-all font-mono text-xs text-muted">{item.row.status === "unavailable" ? "Session" : "Turn"} {item.row.status === "unavailable" ? item.row.sessions.join(", ") || item.row.id : item.row.id}{item.row.sessions.length ? " · Sessions "+item.row.sessions.join(", ") : " · No linked harness session"}</p>
     </details> : item.run && <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4"><summary className="cursor-pointer"><span className="font-medium">{item.title}</span> <span className="text-sm text-secondary">· Routed task · {new Date(item.date).toLocaleString()} · {item.run.status} · {fmt(item.run.totals.total)} tokens</span></summary>{(() => { const run=item.run!; return <section className="mt-4">
       <div className="mb-1 text-xs text-muted">{new Date(run.created).toLocaleString()}</div>
       <h2 className="mb-3 font-medium">{run.task}</h2>

@@ -286,7 +286,8 @@ def test_legacy_session_without_telemetry(session):
     assert initial["compact_payload"]["context_tokens"] == "unknown"
 
     row = record(session)
-    assert "missing-usage" in row["faults"]
+    assert "missing-usage" not in row["faults"]
+    assert row["usage_status"] == "unavailable"
     wd = state_of(session)["watchdog"]
     assert wd["context_tokens"] == "unknown"
     assert wd["events"][-1]["context_tokens"] == "unknown"
