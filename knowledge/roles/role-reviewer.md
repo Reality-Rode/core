@@ -18,6 +18,9 @@ forbidden:
 - edit-code
 - redesign-plan
 model_hint: xai/grok-4.7#high
+model_hints:
+  xai: xai/grok-4.7#high
+  openai: openai/gpt-6.2-sol#medium
 output_contract: findings in severity order with file and line references, no edits
 ---
 

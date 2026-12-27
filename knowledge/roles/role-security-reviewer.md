@@ -19,6 +19,9 @@ forbidden:
 - edit-code
 - redesign-plan
 model_hint: xai/grok-4.7#high
+model_hints:
+  xai: xai/grok-4.7#high
+  openai: openai/gpt-6.2-sol#medium
 output_contract: pass or fail with each secret, auth, or dependency finding and its
   evidence
 ---

@@ -51,7 +51,7 @@ class KnowledgeDoc(BaseModel):
     allowed_tags: list[str] = Field(default_factory=list)
     forbidden: list[str] = Field(default_factory=list)
     model_hint: Optional[str] = None
-    model_hints: Optional[dict[str, str]] = None
+    model_hints: dict[str, str] = Field(default_factory=dict)
     watchdog: Optional[WatchdogConfig] = None
     output_contract: Optional[str] = None
     steps: list[str] = Field(default_factory=list)
@@ -59,6 +59,13 @@ class KnowledgeDoc(BaseModel):
     rework_roles: Optional[list[str]] = None
     rework_target: Optional[str] = None
     routing_keywords: Optional[list[str]] = None
+
+    @field_validator("model_hints", mode="before")
+    @classmethod
+    def normalize_model_hints(cls, v):
+        if isinstance(v, dict):
+            return {(k.strip().lower() if isinstance(k, str) else k): val for k, val in v.items()}
+        return v
 
     @field_validator("effective_to")
     @classmethod

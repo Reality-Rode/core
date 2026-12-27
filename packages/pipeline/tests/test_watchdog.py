@@ -415,7 +415,7 @@ def _base_doc():
 def test_schema_and_workflow_configuration():
     legacy = validate_frontmatter(_base_doc())
     assert legacy.watchdog is None
-    assert legacy.model_hints is None
+    assert legacy.model_hints == {}
 
     cfg = sh.load_workflow_config(KDIR, "feature-delivery")
     assert cfg["steps"] == [

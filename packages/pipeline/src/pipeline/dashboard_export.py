@@ -356,6 +356,7 @@ def load_sessions(
                 "step": step,
                 "role_id": raw.get("role_id"),
                 "model_hint": raw.get("model_hint"),
+                "model_hints": raw.get("model_hints") or {},
                 "turn": int(raw.get("turn") or 0),
                 "completed": completed,
                 "handoff": redact_text(str(raw.get("handoff") or "")),
