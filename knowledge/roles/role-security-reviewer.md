@@ -2,7 +2,7 @@
 id: role-security-reviewer
 type: role
 source: security-team
-owner: alice@realityrode.dev
+owner: system
 confidence: 0.9
 effective_from: 2026-12-24
 effective_to: null
