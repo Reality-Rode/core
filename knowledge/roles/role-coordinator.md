@@ -10,6 +10,9 @@ required_ids: [note-eval-on-dashboard, policy-pr-changelist, policy-native-deleg
 allowed_tags: [coordination]
 forbidden: [redesign-plan, edit-code]
 model_hint: xai/grok-4.3#low
+model_hints:
+  xai: xai/grok-4.3#low
+  openai: openai/gpt-6-luna#low
 output_contract: a split of the plan into non-overlapping tasks, each with its exclusive write paths, dependencies, order, and acceptance checks
 ---
 

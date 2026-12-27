@@ -10,6 +10,9 @@ required_ids: [policy-auth]
 allowed_tags: [planning]
 forbidden: [edit-code]
 model_hint: xai/grok-4.7#high
+model_hints:
+  xai: xai/grok-4.7#high
+  openai: openai/gpt-6.3-astra#high
 output_contract: a plan grounded in the existing code, with ordered steps, exclusive write paths, and acceptance checks that each name how they are verified
 ---
 

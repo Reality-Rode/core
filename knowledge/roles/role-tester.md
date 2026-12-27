@@ -10,6 +10,9 @@ required_ids: [policy-test-integrity]
 allowed_tags: [testing]
 forbidden: [edit-code, redesign-plan]
 model_hint: xai/grok-4.7#high
+model_hints:
+  xai: xai/grok-4.7#high
+  openai: openai/gpt-6-luna#low
 output_contract: pass or fail for each plan acceptance check, with the command run and the expected and observed result
 ---
 

@@ -11,6 +11,7 @@ import datetime
 import json
 import re
 from collections import Counter
+import os
 import sys
 import time
 from pathlib import Path
@@ -18,10 +19,18 @@ from typing import Any
 
 from .alignment import score_alignment
 from .usage import bind
-from .injector import _parse_frontmatter, build_pack, sanitize_handoff
+from .injector import _parse_frontmatter, build_pack, normalize_provider, sanitize_handoff
 from . import git_enforcement
 from .pr_changelist_hook import run_on_complete
 from .redaction import redact_obj, redact_text
+from .watchdog import (
+    acknowledge_reset,
+    build_monitor_payload,
+    meter_telemetry,
+    normalize_config,
+    parse_telemetry,
+    update_watchdog,
+)
 
 REWORK_ALLOWED_ROLES: frozenset[str] = frozenset(
     {"role-tester", "role-reviewer", "role-security-reviewer"}
@@ -78,12 +87,43 @@ def load_workflow_config(
         rework_target = "role-implementer" if "role-implementer" in steps else (steps[0] if steps else "role-implementer")
 
     on_complete = load_workflow_on_complete(knowledge_dir, workflow_id)
+    raw_watchdog = fm.get("watchdog")
+    if isinstance(raw_watchdog, str) and wf_path.exists():
+        # Fallback for environments without PyYAML.
+        content = wf_path.read_text(encoding="utf-8")
+        match = re.match(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", content, re.DOTALL)
+        fallback: dict[str, Any] = {}
+        if match:
+            active = False
+            for line in match.group(1).splitlines():
+                if re.match(r"^watchdog\s*:", line):
+                    active = True
+                    inline = line.split(":", 1)[1].strip()
+                    if inline.startswith("{") and inline.endswith("}"):
+                        for part in inline[1:-1].split(","):
+                            if ":" in part:
+                                k, v = part.split(":", 1)
+                                fallback[k.strip()] = _strip_yaml_quotes(v.strip())
+                    continue
+                if active:
+                    if line and not line[0].isspace():
+                        break
+                    if ":" in line:
+                        k, v = line.strip().split(":", 1)
+                        fallback[k.strip()] = _strip_yaml_quotes(v.strip())
+        if fallback:
+            for k in ("cadence_turns", "token_warn", "token_limit"):
+                if k in fallback and re.fullmatch(r"-?\d+", str(fallback[k])):
+                    fallback[k] = int(fallback[k])
+            raw_watchdog = fallback
+    watchdog_config = normalize_config(raw_watchdog) if raw_watchdog is not None else None
     return {
         "workflow_id": workflow_id,
         "steps": steps,
         "rework_roles": rework_roles,
         "rework_target": rework_target,
         "on_complete": on_complete,
+        "watchdog": watchdog_config,
     }
 
 
@@ -338,6 +378,8 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         "role_id": state.get("role_id"),
         "step": state.get("step", 0),
         "model_hint": state.get("model_hint"),
+        "provider": state.get("provider"),
+        "model_hints": dict(state.get("model_hints") or {}),
         "injected_ids": list(state.get("injected_ids") or []),
         "omitted_ids": list(state.get("omitted_ids") or []),
         "forbidden": list(state.get("forbidden") or []),
@@ -924,12 +966,16 @@ def admit_session(
     repo: Path | None = None,
     assigned_paths: str | list[str] | tuple[str, ...] | None = None,
     experiment_id: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
 
     state = _load_state(ddir, session_id)
+    refusal = _reset_refusal(state)
+    if refusal is not None:
+        return refusal
     effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else DEFAULT_WORKFLOW_ID)
     steps = load_workflow_steps(kdir, effective_wf)
 
@@ -971,7 +1017,8 @@ def admit_session(
                 step = steps.index(suggested)
     handoff = state.get("handoff")
 
-    pack = build_pack(kdir, role_id, task, budget_notes=4, handoff=handoff)
+    active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
+    pack = build_pack(kdir, role_id, task, budget_notes=4, handoff=handoff, provider=active_provider)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -995,6 +1042,8 @@ def admit_session(
             "role_id": role_id,
             "task": task,
             "model_hint": pack.get("model_hint"),
+            "provider": active_provider,
+            "model_hints": pack.get("model_hints", {}),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -1037,6 +1086,7 @@ def switch_session(
     worktree: Path | None = None,
     repo: Path | None = None,
     experiment_id: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     """Switch a session to an active role without advancing the workflow via /handoff."""
     from .role_injection_export import discover_roles
@@ -1087,7 +1137,8 @@ def switch_session(
     task = str(state.get("task") or "")
     handoff = state.get("handoff")
 
-    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff)
+    active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
+    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff, provider=active_provider)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -1108,6 +1159,8 @@ def switch_session(
             "step": step,
             "role_id": target,
             "model_hint": pack.get("model_hint"),
+            "provider": active_provider,
+            "model_hints": pack.get("model_hints", {}),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -1147,6 +1200,7 @@ def handoff_session(
     assigned_paths: str | list[str] | tuple[str, ...] | None = None,
     base_override: str | None = None,
     title_override: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -1154,6 +1208,9 @@ def handoff_session(
     steps = load_workflow_steps(kdir, workflow_id)
 
     state = _load_state(ddir, session_id)
+    refusal = _reset_refusal(state)
+    if refusal is not None:
+        return refusal
     if state is None:
         state = {
             "session_id": session_id,
@@ -1196,6 +1253,8 @@ def handoff_session(
                 "step": len(steps),
                 "role_id": None,
                 "model_hint": None,
+                "provider": normalize_provider(provider or state.get("provider")),
+                "model_hints": {},
                 "output_contract": None,
                 "injected_ids": [],
                 "omitted_ids": [],
@@ -1222,7 +1281,8 @@ def handoff_session(
         return resp
 
     next_role = steps[next_step]
-    pack = build_pack(kdir, next_role, "", budget_notes=4, handoff=text)
+    active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
+    pack = build_pack(kdir, next_role, "", budget_notes=4, handoff=text, provider=active_provider)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -1244,6 +1304,8 @@ def handoff_session(
             "step": next_step,
             "role_id": next_role,
             "model_hint": pack.get("model_hint"),
+            "provider": active_provider,
+            "model_hints": pack.get("model_hints", {}),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -1274,6 +1336,7 @@ def rework_session(
     worktree: Path | None = None,
     repo: Path | None = None,
     experiment_id: str | None = None,
+    provider: str | None = None,
 ) -> dict[str, Any]:
     """Send a session back from a rework-allowed role to target_role for rework."""
     core_root = find_core_root()
@@ -1314,7 +1377,8 @@ def rework_session(
     handoff_text = f"Rework #{rework_count} from {from_role} (step {from_step}): {reason}"
 
     task = str(state.get("task") or "")
-    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff_text)
+    active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
+    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff_text, provider=active_provider)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -1352,6 +1416,8 @@ def rework_session(
             "step": to_step,
             "role_id": target,
             "model_hint": pack.get("model_hint"),
+            "provider": active_provider,
+            "model_hints": pack.get("model_hints", {}),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -1374,11 +1440,89 @@ def rework_session(
     return _pack_response(state)
 
 
+def _watchdog_knowledge_dir(knowledge_dir: Path | None, worktree: Path | None) -> Path:
+    if knowledge_dir is not None:
+        return Path(knowledge_dir)
+    if worktree is not None and (Path(worktree) / "knowledge").is_dir():
+        return Path(worktree) / "knowledge"
+    return find_core_root() / "knowledge"
+
+
+def _reset_refusal(state: dict[str, Any] | None) -> dict[str, Any] | None:
+    wd = (state or {}).get("watchdog") or {}
+    if isinstance(wd, dict) and wd.get("reset_required"):
+        return {
+            "ok": False,
+            "error": "Watchdog requires context reset or compaction; run watchdog --ack-reset after compacting",
+            "reset_required": True,
+            "verdict": "reset_or_compact",
+            "reason": wd.get("reset_reason") or wd.get("reason") or "reset or compaction required",
+            "role_id": (state or {}).get("role_id"),
+        }
+    return None
+
+
+def watchdog_session(
+    session_id: str,
+    *,
+    telemetry: dict[str, Any] | str | None = None,
+    ack_reset: bool = False,
+    knowledge_dir: Path | None = None,
+    data_dir: Path | None = None,
+    worktree: Path | None = None,
+) -> dict[str, Any]:
+    """Inspect or update watchdog state without switching the session role."""
+    ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
+    state = _load_state(ddir, session_id)
+    if state is None:
+        return {"ok": False, "error": "missing session"}
+    kdir = _watchdog_knowledge_dir(knowledge_dir, worktree)
+    cfg = load_workflow_config(kdir, str(state.get("workflow_id") or DEFAULT_WORKFLOW_ID)).get("watchdog")
+    changed = False
+    if ack_reset:
+        acknowledge_reset(state)
+        changed = True
+    if telemetry is not None:
+        data = parse_telemetry(telemetry)
+        if not any(data.get(k) is not None for k in ("context_tokens", "tokens")):
+            bind(state, ddir, session_id)
+            metered = meter_telemetry(state, ddir)
+            for key, value in metered.items():
+                data.setdefault(key, value)
+        update_watchdog(state, data, config=cfg, new_turn=False)
+        changed = True
+
+    wd = state.get("watchdog")
+    if isinstance(wd, dict):
+        invoke = bool(wd.get("pending_invoke", False))
+        if invoke:
+            wd["pending_invoke"] = False
+            changed = True
+        verdict = wd.get("verdict", "ok")
+        reason = wd.get("reason", "within limits")
+    else:
+        invoke = False
+        verdict = "ok"
+        reason = "within limits"
+    if changed:
+        _save_state(ddir, session_id, state)
+    return {
+        "ok": True,
+        "verdict": verdict,
+        "reason": reason,
+        "invoke_role_monitor": invoke,
+        "compact_payload": build_monitor_payload(state, cfg),
+    }
+
+
 def record_session(
     session_id: str,
     actions: list[Any],
     *,
     outcome: str = "unknown",
+    tokens: int | None = None,
+    telemetry: dict[str, Any] | str | None = None,
+    knowledge_dir: Path | None = None,
     shell_ran: bool = False,
     pack_unavailable: bool = False,
     data_dir: Path | None = None,
@@ -1476,6 +1620,24 @@ def record_session(
         state["last_outcome"] = outcome
     if outcome == "failed":
         reasons.append("Outcome verification failed")
+    telemetry_data = parse_telemetry(telemetry)
+    if tokens is None and not any(telemetry_data.get(k) is not None for k in ("context_tokens", "tokens")):
+        metered = meter_telemetry(state, ddir)
+        for key, value in metered.items():
+            telemetry_data.setdefault(key, value)
+    watchdog_cfg = load_workflow_config(
+        _watchdog_knowledge_dir(knowledge_dir, worktree),
+        str(state.get("workflow_id") or DEFAULT_WORKFLOW_ID),
+    ).get("watchdog")
+    update_watchdog(
+        state,
+        telemetry_data,
+        tokens=tokens,
+        config=watchdog_cfg,
+        new_turn=True,
+        failed_check=outcome == "failed",
+    )
+
     turn = int(state.get("turn", 0)) + 1
     state["turn"] = turn
     state["last_alignment"] = alignment
@@ -1622,6 +1784,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_admit = sub.add_parser("admit")
     p_admit.add_argument("--session", required=True)
+    p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
@@ -1633,6 +1796,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_switch = sub.add_parser("switch")
     p_switch.add_argument("--session", required=True)
+    p_switch.add_argument("--provider", default=None)
     p_switch.add_argument("--role", required=True)
     p_switch.add_argument("--workflow", default=None)
     p_switch.add_argument("--knowledge-dir", type=Path, default=None)
@@ -1640,6 +1804,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_handoff = sub.add_parser("handoff")
     p_handoff.add_argument("--session", required=True)
+    p_handoff.add_argument("--provider", default=None)
     p_handoff.add_argument("--text", required=True)
     p_handoff.add_argument("--dry-run", action="store_true")
     p_handoff.add_argument("--check-git", action="store_true")
@@ -1649,6 +1814,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_rework = sub.add_parser("rework")
     p_rework.add_argument("--session", required=True)
+    p_rework.add_argument("--provider", default=None)
     p_rework.add_argument("--reason", required=True)
     p_rework.add_argument("--target-role", default=None)
     p_rework.add_argument("--assigned-paths", default=None)
@@ -1668,6 +1834,13 @@ def main(argv: list[str] | None = None) -> int:
     p_record.add_argument("--pack-unavailable", action="store_true")
     p_record.add_argument("--assigned-paths", default=None)
     p_record.add_argument("--no-git-check", action="store_true")
+    p_record.add_argument("--tokens", type=int, default=None)
+    p_record.add_argument("--telemetry-json", default=None)
+
+    p_watchdog = sub.add_parser("watchdog")
+    p_watchdog.add_argument("--session", required=True)
+    p_watchdog.add_argument("--telemetry-json", default=None)
+    p_watchdog.add_argument("--ack-reset", action="store_true")
 
     p_show = sub.add_parser("show")
     p_show.add_argument("--session", required=True)
@@ -1685,6 +1858,7 @@ def main(argv: list[str] | None = None) -> int:
             worktree=args.worktree,
             assigned_paths=getattr(args, "assigned_paths", None),
             experiment_id=args.experiment_id,
+            provider=args.provider,
         )
     elif args.cmd == "suggest-role":
         out = suggest_role(args.task, knowledge_dir=args.knowledge_dir or args.knowledge_dir)
@@ -1700,6 +1874,7 @@ def main(argv: list[str] | None = None) -> int:
             workflow_id=getattr(args, "workflow", None),
             worktree=args.worktree,
             experiment_id=args.experiment_id,
+            provider=args.provider,
         )
     elif args.cmd == "handoff":
         out = handoff_session(
@@ -1714,6 +1889,7 @@ def main(argv: list[str] | None = None) -> int:
             assigned_paths=getattr(args, "assigned_paths", None),
             base_override=getattr(args, "base", None),
             title_override=getattr(args, "title", None),
+            provider=args.provider,
         )
     elif args.cmd == "rework":
         out = rework_session(
@@ -1725,6 +1901,7 @@ def main(argv: list[str] | None = None) -> int:
             data_dir=args.data_dir,
             worktree=args.worktree,
             experiment_id=args.experiment_id,
+            provider=args.provider,
         )
     elif args.cmd == "completion-hook":
         out = run_completion_hook_session(
@@ -1755,7 +1932,22 @@ def main(argv: list[str] | None = None) -> int:
             assigned_paths=getattr(args, "assigned_paths", None),
             no_git_check=bool(getattr(args, "no_git_check", False)),
             experiment_id=args.experiment_id,
+            tokens=args.tokens,
+            telemetry=args.telemetry_json,
+            knowledge_dir=args.knowledge_dir,
         )
+    elif args.cmd == "watchdog":
+        try:
+            out = watchdog_session(
+                args.session,
+                telemetry=args.telemetry_json,
+                ack_reset=bool(args.ack_reset),
+                knowledge_dir=args.knowledge_dir,
+                data_dir=args.data_dir,
+                worktree=args.worktree,
+            )
+        except ValueError as exc:
+            out = {"ok": False, "error": redact_text(str(exc))}
     elif args.cmd == "show":
         out = show_session(
             args.session,
