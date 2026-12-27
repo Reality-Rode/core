@@ -289,6 +289,66 @@ def _evaluate_all(
                 if bool(calign.get("in_scope")) is not expect_in_scope:
                     cpassed = False
                     reasons.append(f"expected in_scope={expect_in_scope}, got {calign.get('in_scope')}")
+            if "expect_forbidden" in case:
+                expected_forbidden = list(case.get("expect_forbidden") or [])
+                actual_forbidden = list(cpack.get("forbidden") or [])
+                if actual_forbidden != expected_forbidden:
+                    cpassed = False
+                    reasons.append(
+                        f"expected forbidden={expected_forbidden}, got {actual_forbidden}"
+                    )
+            if "watchdog" in case:
+                from .watchdog import build_monitor_payload, merge_verdicts, update_watchdog
+
+                try:
+                    spec = case["watchdog"]
+                    if not isinstance(spec, dict):
+                        raise ValueError("watchdog case must be a mapping")
+                    wstate: dict[str, Any] = {}
+                    wconfig = spec.get("config")
+                    if wconfig is None:
+                        for wf in active_docs:
+                            if wf["type"] == "workflow":
+                                candidate = (wf.get("frontmatter") or {}).get("watchdog")
+                                if isinstance(candidate, dict) and candidate.get("role") == role_id:
+                                    wconfig = candidate
+                                    break
+                    turns = spec.get("turns")
+                    if turns is None:
+                        turns = [spec.get("telemetry", {})]
+                    if not isinstance(turns, list) or not turns:
+                        raise ValueError("watchdog turns must be a non-empty list")
+                    result: dict[str, Any] = {}
+                    for telemetry in turns:
+                        result = update_watchdog(wstate, telemetry, config=wconfig)
+                    if "llm_verdict" in spec:
+                        result = merge_verdicts(result, spec["llm_verdict"])
+                    expected = spec.get("expect_verdict")
+                    if expected not in {"ok", "warn", "reset_or_compact"}:
+                        raise ValueError("watchdog case requires a valid expect_verdict")
+                    if result.get("verdict") != expected:
+                        cpassed = False
+                        reasons.append(
+                            f"expected watchdog verdict={expected}, got {result.get('verdict')}"
+                        )
+                    if "expect_invoke" in spec:
+                        actual_invoke = bool(wstate["watchdog"].get("invoke_role_monitor"))
+                        if actual_invoke != bool(spec["expect_invoke"]):
+                            cpassed = False
+                            reasons.append(
+                                f"expected watchdog invoke={bool(spec['expect_invoke'])}, got {actual_invoke}"
+                            )
+                    if "expect_context_tokens" in spec:
+                        actual_tokens = wstate["watchdog"].get("context_tokens")
+                        if actual_tokens != spec["expect_context_tokens"]:
+                            cpassed = False
+                            reasons.append(
+                                f"expected context tokens={spec['expect_context_tokens']}, got {actual_tokens}"
+                            )
+                    build_monitor_payload(wstate, wconfig)
+                except (ValueError, TypeError, KeyError) as exc:
+                    cpassed = False
+                    reasons.append(f"watchdog case failed: {exc}")
             add_item(
                 trace_id=f"injector-{role_id}-{cslug}",
                 agent_id=role_id,

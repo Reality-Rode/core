@@ -14,6 +14,11 @@ steps:
 - role-tester
 - role-reviewer
 - role-security-reviewer
+watchdog:
+  role: role-monitor
+  cadence_turns: 5
+  token_warn: 100000
+  token_limit: 150000
 on_complete:
   hook: pr-changelist
   changelist: CHANGELIST.md

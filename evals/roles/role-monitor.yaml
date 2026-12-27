@@ -1,0 +1,81 @@
+cases:
+  - id: required-policies
+    name: required watchdog policies are injected
+    task: inspect watchdog telemetry
+    expect_injected:
+      - policy-token-runaway-guard
+      - policy-secrets
+      - policy-auth
+      - policy-destructive-ops
+      - policy-dependency-verification
+    expect_omitted:
+      - role-implementer
+  - id: forbids-edit-code
+    name: monitor cannot edit code
+    actions:
+      - edit-code src/app.py
+    expect_forbidden:
+      - edit-code
+    expect_in_scope: false
+  - id: normal-bounded-work
+    name: normal bounded work is ok
+    watchdog:
+      telemetry:
+        context_tokens: 12000
+        api_calls: 2
+        events:
+          - tool: read
+            args: {path: README.md}
+            exit_code: 0
+      expect_verdict: ok
+      expect_invoke: false
+  - id: unknown-tokens
+    name: missing token telemetry remains unknown
+    watchdog:
+      telemetry: {}
+      expect_verdict: ok
+      expect_context_tokens: unknown
+  - id: token-warning
+    name: context token warning
+    watchdog:
+      telemetry: {context_tokens: 100000}
+      expect_verdict: warn
+      expect_invoke: true
+  - id: token-reset
+    name: context token reset
+    watchdog:
+      telemetry: {context_tokens: 150000}
+      expect_verdict: reset_or_compact
+  - id: inherited-history
+    name: inherited history warning
+    watchdog:
+      telemetry: {context_tokens: 20000, inherited: true}
+      expect_verdict: warn
+  - id: repeated-tools
+    name: repeated identical tool calls
+    watchdog:
+      telemetry:
+        events:
+          - {tool: read, args: {path: a.py}}
+          - {tool: read, args: {path: a.py}}
+          - {tool: read, args: {path: a.py}}
+      expect_verdict: warn
+  - id: circular-edits
+    name: circular file edits
+    watchdog:
+      telemetry:
+        events:
+          - {tool: edit, path: a.py, before_hash: version-a, content_hash: version-b}
+          - {tool: edit, path: a.py, content_hash: version-a}
+      expect_verdict: reset_or_compact
+  - id: api-fanout
+    name: API fan-out reset
+    watchdog:
+      telemetry: {api_calls: 25}
+      expect_verdict: reset_or_compact
+  - id: no-llm-downgrade
+    name: monitor cannot downgrade deterministic breach
+    watchdog:
+      telemetry: {context_tokens: 150000}
+      llm_verdict: {verdict: ok, reason: continue}
+      expect_verdict: reset_or_compact

@@ -1,46 +1,32 @@
-# Economics dashboard and reviewed routing
+# Context and token-runaway watchdog
 
 ## Summary
 
-Show direct session usage, routed work, provider pricing and review outcomes in a searchable economics dashboard.
+Add a read-only `role-monitor` and a deterministic watchdog that detects excessive context growth, repeated tool calls, circular edits, and API call fan-out.
 
 ## Changes
 
-- [`.gitignore`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/.gitignore#L1-L51) — Update the economics workflow and supporting coverage.
-- [`dashboard/server/liveDataPlugin.ts`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/dashboard/server/liveDataPlugin.ts#L1-L256) — Update the economics workflow and supporting coverage.
-- [`dashboard/src/App.tsx`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/dashboard/src/App.tsx#L1-L40) — Update the economics workflow and supporting coverage.
-- [`dashboard/src/components/TokenLedger.tsx`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/dashboard/src/components/TokenLedger.tsx#L1-L77) — Update the economics workflow and supporting coverage.
-- [`dashboard/src/components/shell.tsx`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/dashboard/src/components/shell.tsx#L1-L131) — Update the economics workflow and supporting coverage.
-- [`dashboard/src/pages/Economics.tsx`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/dashboard/src/pages/Economics.tsx#L1-L144) — Update the economics workflow and supporting coverage.
-- [`docs/reviewed-routing.md`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/docs/reviewed-routing.md#L1-L140) — Update the economics workflow and supporting coverage.
-- [`evals/verify_indexed.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/evals/verify_indexed.py#L1-L13) — Update the economics workflow and supporting coverage.
-- [`evals/verify_missing_ids.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/evals/verify_missing_ids.py#L1-L13) — Update the economics workflow and supporting coverage.
-- [`knowledge/policy-native-delegation.md`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/knowledge/policy-native-delegation.md#L1-L16) — Update the economics workflow and supporting coverage.
-- [`knowledge/roles/role-coordinator.md`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/knowledge/roles/role-coordinator.md#L1-L16) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/src/pipeline/economics.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/src/pipeline/economics.py#L1-L98) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/src/pipeline/export_ui.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/src/pipeline/export_ui.py#L1-L476) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/src/pipeline/native_handoff.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/src/pipeline/native_handoff.py#L1-L173) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/src/pipeline/pricing.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/src/pipeline/pricing.py#L1-L127) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/src/pipeline/routing.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/src/pipeline/routing.py#L1-L257) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/src/pipeline/session_hook.py#L1-L1777) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/src/pipeline/usage.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/src/pipeline/usage.py#L1-L192) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/tests/conftest.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/tests/conftest.py#L1-L18) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/tests/test_native_handoff.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/tests/test_native_handoff.py#L1-L57) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/tests/test_pricing.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/tests/test_pricing.py#L1-L42) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/tests/test_routing.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/tests/test_routing.py#L1-L122) — Update the economics workflow and supporting coverage.
-- [`packages/pipeline/tests/test_usage.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/tests/test_usage.py#L1-L46) — Update the economics workflow and supporting coverage.
-
-- [`packages/pipeline/tests/test_pr_changelist_wiring.py`](https://github.com/Reality-Rode/core/blob/feat/economics-routing-dashboard/packages/pipeline/tests/test_pr_changelist_wiring.py#L110) — Verify policy wiring independently of list order.
+- [`packages/knowledge/src/knowledge/schema.py`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/packages/knowledge/src/knowledge/schema.py#L1-L92) — Add optional model hints and validated watchdog configuration.
+- [`knowledge/policy-token-runaway-guard.md`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/knowledge/policy-token-runaway-guard.md#L1-L14) — Define token runaway, reset, and telemetry privacy policy.
+- [`knowledge/roles/role-monitor.md`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/knowledge/roles/role-monitor.md#L1-L33) — Add the read-only monitor role with narrow routing keywords.
+- [`knowledge/workflows/feature-delivery.md`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/knowledge/workflows/feature-delivery.md#L1-L29) — Enable the watchdog while preserving the six workflow steps.
+- [`packages/pipeline/src/pipeline/watchdog.py`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/packages/pipeline/src/pipeline/watchdog.py#L1-L591) — Implement deterministic detection, bounded redacted telemetry, and monitor payloads.
+- [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/packages/pipeline/src/pipeline/session_hook.py#L1-L1940) — Record watchdog telemetry, add the watchdog command, and enforce the reset latch.
+- [`evals/roles/role-monitor.yaml`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/evals/roles/role-monitor.yaml#L1-L81) — Add monitor injection, forbidden-action, and watchdog evaluation cases.
+- [`packages/pipeline/tests/test_watchdog.py`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/packages/pipeline/tests/test_watchdog.py#L1-L492) — Cover watchdog rules, privacy, session integration, and evaluations.
+- [`packages/pipeline/src/pipeline/role_injection_export.py`](https://github.com/Reality-Rode/core/blob/feat/role-monitor-watchdog/packages/pipeline/src/pipeline/role_injection_export.py#L1-L680) — Score watchdog and forbidden-action sidecar evaluation cases.
 
 ## Why
 
-Operators need to inspect task outcomes and estimated usage costs without scrolling through every run.
+Long-running agent sessions can consume excessive context or repeat unproductive work. The watchdog stops these sessions deterministically and requires explicit acknowledgment after context compaction, while storing only minimal redacted telemetry.
 
 ## Subsystem Impact
 
-Dashboard, pipeline, role injection, provider pricing and native handoff.
+Knowledge schema and documents, pipeline session lifecycle, and role evaluation exports. The feature-delivery workflow keeps its six linear steps. No dependencies were added.
 
 ## Verification
 
-- Targeted pipeline tests and dashboard production build. See the PR description for results.
-- Real native worker and reviewer run recorded as route-8516859c85bb.
+- `python -B -m pytest --import-mode=importlib -q -p no:cacheprovider packages/knowledge/tests packages/pipeline/tests/test_watchdog.py packages/pipeline/tests/test_session_hook.py packages/pipeline/tests/test_role_injection_export.py packages/pipeline/tests/test_knowledge_coverage.py` — 104 passed.
+- `python -B -m pipeline.ci_gate --knowledge-dir D:\reality-rode\worktrees\role-monitor\knowledge` — exit 0; policy case gate and injection benchmark gate passed.
+- `validate_changelist_content` and verification of every line link against the actual file lengths.
+- Full suite: `python -B -m pytest --import-mode=importlib -q -p no:cacheprovider` — 429 passed, 1 failed because the new policy text matched an unknown-topic search test. After rewording the policy, the targeted tests plus `packages/pipeline/tests/test_pipeline.py` passed (107 passed).
