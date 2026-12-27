@@ -138,13 +138,22 @@ def changed_since(repo: Path | None, baseline: dict[str, Any] | None) -> list[st
     curr = snapshot(root)
     curr_dirty: dict[str, str] = (curr.get("dirty") or {}) if curr is not None else {}
 
+    def unchanged_baseline_dirty(path: str) -> bool:
+        """Whether a baseline-dirty path is now clean with its original bytes."""
+        return (
+            path in base_dirty
+            and path not in curr_dirty
+            and _hash_file(root / path) == base_dirty[path]
+        )
+
     if curr is not None:
         for p, digest in curr_dirty.items():
             if base_dirty.get(p) != digest:
                 changed.add(p)
         for p in base_dirty:
             if p not in curr_dirty:
-                changed.add(p)
+                if not unchanged_baseline_dirty(p):
+                    changed.add(p)
 
     if base_head:
         verify = _run_git(root, ["rev-parse", "--verify", "--quiet", f"{base_head}^{{commit}}"])
@@ -154,7 +163,7 @@ def changed_since(repo: Path | None, baseline: dict[str, Any] | None) -> list[st
             if diff_head is not None and diff_head.returncode == 0:
                 for p in diff_head.stdout.split("\0"):
                     norm = _norm_path(p)
-                    if norm:
+                    if norm and not unchanged_baseline_dirty(norm):
                         changed.add(norm)
             # Working tree vs baseline HEAD, excluding files already dirty with identical hash at baseline
             diff_wt = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head])
@@ -162,6 +171,8 @@ def changed_since(repo: Path | None, baseline: dict[str, Any] | None) -> list[st
                 for p in diff_wt.stdout.split("\0"):
                     norm = _norm_path(p)
                     if not norm:
+                        continue
+                    if unchanged_baseline_dirty(norm):
                         continue
                     if norm in base_dirty and curr_dirty.get(norm) == base_dirty[norm]:
                         continue

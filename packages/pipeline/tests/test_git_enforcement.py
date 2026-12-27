@@ -73,6 +73,34 @@ def test_changed_since_detects_edits_to_already_dirty_file(tmp_path: Path) -> No
     assert changed_since(repo, base) == ["src/app.py"]
 
 
+def test_changed_since_ignores_preexisting_dirty_content_committed_unchanged(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    app = repo / "src" / "app.py"
+    app.write_text("x = 2\n", encoding="utf-8")
+    base = snapshot(repo)
+    assert base is not None
+
+    _git(repo, "add", "src/app.py")
+    _git(repo, "commit", "-m", "commit existing work")
+
+    assert changed_since(repo, base) == []
+
+
+def test_changed_since_detects_different_commit_with_baseline_content_restored(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    app = repo / "src" / "app.py"
+    app.write_text("x = 2\n", encoding="utf-8")
+    base = snapshot(repo)
+    assert base is not None
+
+    app.write_text("x = 3\n", encoding="utf-8")
+    _git(repo, "add", "src/app.py")
+    _git(repo, "commit", "-m", "commit different work")
+    app.write_text("x = 2\n", encoding="utf-8")
+
+    assert changed_since(repo, base) == ["src/app.py"]
+
+
 def test_changed_since_detects_committed_edits_and_head_reset(tmp_path: Path) -> None:
     repo = _init_git_repo(tmp_path)
     base = snapshot(repo)
