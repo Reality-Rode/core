@@ -58,8 +58,8 @@ python3 -m venv .venv
 
 **Windows (PowerShell):**
 ```powershell
-git clone https://github.com/Reality-Rode/core.git D:eality-rode\core
-cd D:eality-rode\core
+git clone https://github.com/Reality-Rode/core.git D:\reality-rode\core
+cd D:\reality-rode\core
 python -m venv .venv
 .venv\Scripts\pip.exe install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
 ```
@@ -70,17 +70,24 @@ Before acting on a task, the agent calls `admit` to get its injected role + poli
 
 ```bash
 # 1) Admit a session and emit the injected role + policy pack
-/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook admit   --session <session-id>   --task "<user task description>"   --auto-role
+/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook admit \
+  --session <session-id> \
+  --task "<user task description>" \
+  --auto-role
 
 # Optional: inspect which role fits a task before admitting
-/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook suggest-role   --task "<user task description>"
+/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook suggest-role \
+  --task "<user task description>"
 
 # 2) After completing work, record the turn and refresh dashboard data
-/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook record   --session <session-id>   --actions "read_file,edit_file,run_tests"   --shell-ran
+/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook record \
+  --session <session-id> \
+  --actions "read_file,edit_file,run_tests" \
+  --shell-ran
 /path/to/reality-rode/.venv/bin/python -B -m pipeline.export_ui
 ```
 
-*(On Windows, replace `/path/to/reality-rode/.venv/bin/python` with `D:eality-rode\core\.venv\Scripts\python.exe`.)*
+*(On Windows, replace `/path/to/reality-rode/.venv/bin/python` with `D:\reality-rode\core\.venv\Scripts\python.exe`.)*
 
 ### 3. Connect the Knowledge MCP Server by Platform
 
