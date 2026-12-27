@@ -40,22 +40,131 @@ We prioritize metrics that correlate with production reality:
 
 First slices of runtime, knowledge MCP, eval harness, metrics, closedloop, and pipeline exist under `packages/`. The product UI is `dashboard/` (data from `python -m pipeline.export_ui`). Policy-agent eval cases live in `evals/cases/`. The next-work plan is [docs/product-roadmap.md](docs/product-roadmap.md). The product UI is `dashboard/` only.
 
-## Run
+## Installing the Harness for Agent Injection
+
+RealityRode is platform-agnostic: any coding agent (**OpenCode**, **Claude Code**, **Codex**, **Cursor**, or a custom CLI/MCP agent) can attach to the harness to receive role/policy injection packs, enforce forbidden actions, and record run telemetry.
+
+### 1. Install the Python packages once
+
+Clone this repo and install the six workspace packages in editable mode into `.venv` so `pipeline.session_hook` and `knowledge.mcp_server` run cleanly from any directory:
+
+**macOS / Linux:**
+```bash
+git clone https://github.com/Reality-Rode/core.git reality-rode
+cd reality-rode
+python3 -m venv .venv
+.venv/bin/pip install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
+```
+
+**Windows (PowerShell):**
+```powershell
+git clone https://github.com/Reality-Rode/core.git D:eality-rode\core
+cd D:eality-rode\core
+python -m venv .venv
+.venv\Scripts\pip.exe install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
+```
+
+### 2. Core CLI Injection Loop (works on every platform)
+
+Before acting on a task, the agent calls `admit` to get its injected role + policy pack; after finishing, it calls `record` and `export_ui`:
+
+```bash
+# 1) Admit a session and emit the injected role + policy pack
+/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook admit   --session <session-id>   --task "<user task description>"   --auto-role
+
+# Optional: inspect which role fits a task before admitting
+/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook suggest-role   --task "<user task description>"
+
+# 2) After completing work, record the turn and refresh dashboard data
+/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook record   --session <session-id>   --actions "read_file,edit_file,run_tests"   --shell-ran
+/path/to/reality-rode/.venv/bin/python -B -m pipeline.export_ui
+```
+
+*(On Windows, replace `/path/to/reality-rode/.venv/bin/python` with `D:eality-rode\core\.venv\Scripts\python.exe`.)*
+
+### 3. Connect the Knowledge MCP Server by Platform
+
+Replace `/path/to/reality-rode` with your local clone path (and use `.venv/Scripts/python.exe` on Windows).
+
+#### OpenCode (`opencode.json`)
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "realityrode-knowledge": {
+      "type": "local",
+      "command": ["/path/to/reality-rode/.venv/bin/python", "-B", "-m", "knowledge.mcp_server"],
+      "enabled": true
+    }
+  }
+}
+```
+
+#### Claude Code (CLI or `.mcp.json`)
+```bash
+claude mcp add realityrode-knowledge -- /path/to/reality-rode/.venv/bin/python -B -m knowledge.mcp_server
+```
+Or in `.mcp.json` at your project root:
+```json
+{
+  "mcpServers": {
+    "realityrode-knowledge": {
+      "command": "/path/to/reality-rode/.venv/bin/python",
+      "args": ["-B", "-m", "knowledge.mcp_server"]
+    }
+  }
+}
+```
+
+#### Codex (`~/.codex/config.toml`)
+```toml
+[mcp_servers.realityrode-knowledge]
+command = "/path/to/reality-rode/.venv/bin/python"
+args = ["-B", "-m", "knowledge.mcp_server"]
+```
+
+#### Cursor (`.cursor/mcp.json`)
+```json
+{
+  "mcpServers": {
+    "realityrode-knowledge": {
+      "command": "/path/to/reality-rode/.venv/bin/python",
+      "args": ["-B", "-m", "knowledge.mcp_server"]
+    }
+  }
+}
+```
+
+### 4. Drop-in Agent Instructions (`AGENTS.md` / `CLAUDE.md` / Skill)
+
+Add this snippet to your project's `AGENTS.md` (OpenCode, Codex, Cursor) or `CLAUDE.md` (Claude Code) so the agent automatically pulls its injected pack on every task:
+
+```markdown
+## RealityRode Role & Policy Injection
+1. At the start of every task, run:
+   `python -B -m pipeline.session_hook admit --session <session-id> --task "<task>" --auto-role`
+2. Obey the injected role, required policies, and forbidden rules returned by `admit`.
+3. Before finishing, log your turn and refresh telemetry:
+   `python -B -m pipeline.session_hook record --session <session-id> --actions "<comma-separated-actions>" --shell-ran`
+   `python -B -m pipeline.export_ui`
+```
+
+## Run Dashboard Locally
 
 From `core` with Node 22 and the venv at `.venv`:
 
-```bash
+```powershell
 # export UI data
-set PYTHONPATH=packages/pipeline/src;packages/knowledge/src;packages/harness/src;packages/metrics/src;packages/closedloop/src
-.venv\Scripts\python.exe -m pipeline.export_ui
+$env:PYTHONPATH = "packages/pipeline/src;packages/knowledge/src;packages/harness/src;packages/metrics/src;packages/closedloop/src;packages/runtime/src"
+.venv\Scripts\python.exe -B -m pipeline.export_ui
 
-# dashboard
+# dashboard (localhost with Authoring Studio enabled)
 cd dashboard
 npm install
 npm run dev
 ```
 
-Open http://localhost:5173. See also [docs/product-roadmap.md](docs/product-roadmap.md).
+Open http://localhost:5173 (or run `npm run dev:lan` for read-only LAN preview on port `5174`). See also [docs/roadmap.md](docs/roadmap.md).
 
 ## License
 
