@@ -91,6 +91,31 @@ Before acting on a task, the agent calls `admit` to get its injected role + poli
 
 *(On Windows, replace `/path/to/reality-rode/.venv/bin/python` with `D:\reality-rode\core\.venv\Scripts\python.exe`.)*
 
+#### Using a shared Python environment with a worktree
+
+Editable installs can point to a different checkout than the one you are using.
+For example, an older installed `pipeline` may reject `--provider` even when the
+current worktree supports it. Set `PYTHONPATH` to the source directories in the
+intended worktree before running **each** admission, recording, and export
+command. In PowerShell, from any directory:
+
+```powershell
+$rrCheckout = 'D:\path\to\your\current-worktree' # replace with your checkout
+$rrPython = 'D:\path\to\your\.venv\Scripts\python.exe' # existing environment
+$env:PYTHONPATH = (Get-ChildItem (Join-Path $rrCheckout 'packages') -Directory |
+    ForEach-Object { Join-Path $_.FullName 'src' }) -join ';'
+
+& $rrPython -B -m pipeline.session_hook admit --session '<session-id>' `
+    --task '<task summary>' --auto-role --provider openai
+```
+
+Use the same setup and session ID for `record` and `export_ui` in later shell
+invocations. The provider flag selects the provider-specific model hint; it does
+not install or select a model. Exports default to the selected worktree's
+`dashboard/public/data`; pass `--out <existing-dashboard-data-directory>` if
+your dashboard keeps its history in a different checkout. Keep runtime session
+and dashboard data out of source commits.
+
 ### 3. Connect the Knowledge MCP Server by Platform
 
 Replace `/path/to/reality-rode` with your local clone path (and use `.venv/Scripts/python.exe` on Windows).
