@@ -16,6 +16,30 @@ export type MetricValue = {
   consulted?: number;
 };
 
+export type JobOutcome = {
+  number: number;
+  status: "missing" | "pending" | "failed" | "verified";
+  policy: "passed" | "failed" | "unknown";
+  declared: "passed" | "failed" | "unknown";
+  effect: "passed" | "failed" | "unverified";
+  approval: "pending" | "accepted" | "rejected" | "not_required";
+  reason: string;
+};
+
+export type JobOutcomes = {
+  expected: number;
+  missing: number;
+  pending: number;
+  failed: number;
+  verified: number;
+  labeled: number;
+  paired: number;
+  invalid_rows: number;
+  label_coverage: number | null;
+  correlation: number | null;
+  jobs: JobOutcome[];
+};
+
 export type CorrelationPoint = {
   key?: string;
   task_id: string;
@@ -31,6 +55,8 @@ export type MetricsFile = {
   eval_to_prod_correlation?: { value: number; n: number } | null;
   knowledge_consultation_rate?: MetricValue;
   verified_task_success_rate?: MetricValue;
+  recorded_pass_rate?: MetricValue;
+  job_outcomes?: JobOutcomes;
   role_eval_pass_rate?: MetricValue;
   silent_failure_rate?: MetricValue | null;
   judge_calibration?: { accuracy: number; mean_bias: number; n: number } | null;

@@ -6,9 +6,9 @@ A release candidate can compile, violate an asset restriction and still look gre
 
 ## Evidence before automation
 
-The current [session recorder](../../packages/pipeline/src/pipeline/session_hook.py#L1709-L1717) accepts an in-scope run unless its declared outcome failed. The [dashboard](../../packages/pipeline/src/pipeline/dashboard_export.py#L449-L529) counts recorded passes and correlates scores with those flags. Neither a legacy pass nor that correlation establishes an external result. The [runner](../../packages/harness/src/harness/runner.py#L49-L108) can reuse a [verifier](../../packages/harness/src/harness/verifier.py) across trials. A prior matching value can satisfy a later check without a new action.
+The [session recorder](../../packages/pipeline/src/pipeline/session_hook.py) accepts an in-scope run unless its declared outcome failed. The [runner](../../packages/harness/src/harness/runner.py) now checks both trial-specific writes and fresh readback. The [supervised reporting path](../metrics.md#record-a-supervised-job) matches intake to recorded turns, independent observations and owner decisions. It assumes trusted local inputs. Protecting those inputs from the worker and collecting evidence automatically from each adapter remain open.
 
-Keep the legacy fields readable. Add these separate answers to each job and its dashboard detail.
+Keep the legacy fields readable. Extend the four answers in dashboard job detail as stronger evidence becomes available.
 
 | Question | Evidence | Missing evidence |
 | --- | --- | --- |

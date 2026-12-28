@@ -130,7 +130,7 @@ export function AgentsPage() {
                       <th className="py-2 pr-3 font-medium">Id</th>
                       <th className="py-2 pr-3 font-medium">Status</th>
                       <th className="py-2 pr-3 font-medium">Last task</th>
-                      <th className="py-2 pr-3 font-medium">Verified</th>
+                      <th className="py-2 pr-3 font-medium">Recorded pass</th>
                       <th className="py-2 pr-3 font-medium">n</th>
                       <th className="py-2 font-medium">Last live run</th>
                     </tr>

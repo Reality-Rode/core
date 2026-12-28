@@ -4,13 +4,14 @@ from __future__ import annotations
 import datetime
 import json
 import uuid
+from copy import deepcopy
 from dataclasses import dataclass, asdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from .faults import apply_faults, FaultInjector
 from .judges import DeterministicChecker, StubLLMJudge
-from .verifier import OutcomeVerifier, SystemOfRecord
+from .verifier import OutcomeVerifier, SystemOfRecord, TrialSystemOfRecord
 
 
 def to_eval_record(run: RunResult, *, agent_id: str = "harness", faults: list[str] | None = None) -> dict:
@@ -34,6 +35,7 @@ class RunResult:
     reason: str
     output: Any = None
     exception: str | None = None
+    verification: Literal["passed", "failed", "unverified"] = "unverified"
 
 
 def _default_agent(task: str, sor: SystemOfRecord) -> dict[str, Any]:
@@ -54,15 +56,21 @@ class EvalRunner:
 
     def run_single(
         self,
-        agent_fn: Callable[[str], Any],
+        agent_fn: Callable[[str, SystemOfRecord], Any],
         task: str,
         expected: dict[str, Any] | None = None,
         faults: list[FaultInjector] | None = None,
     ) -> RunResult:
         run_id = str(uuid.uuid4())[:8]
-        fn = apply_faults(agent_fn, faults or [])
+        verification: Literal["passed", "failed", "unverified"] = "unverified"
         try:
-            output = fn(task, self.verifier.sor)
+            expected = deepcopy(expected or {})
+            fn = apply_faults(agent_fn, faults or [])
+            sor = TrialSystemOfRecord(self.verifier.sor, expected)
+            try:
+                output = fn(task, sor)
+            finally:
+                writes = sor.finish()
             passed = True
             reason = "completed"
 
@@ -72,10 +80,11 @@ class EvalRunner:
                 if not ok:
                     passed, reason = False, msg
 
-            # 2. SOR verifier (preferred over payload)
-            if passed and expected:
-                ok, msg = self.verifier.verify(expected)
-                if not ok:
+            # 2. Check the side-effect independently of the payload verdict.
+            if expected:
+                ok, msg = self.verifier.verify_trial(expected, writes)
+                verification = "passed" if ok else "failed"
+                if passed and not ok:
                     passed, reason = False, msg
 
             # 3. LLM judge (if output; fail below threshold)
@@ -88,11 +97,19 @@ class EvalRunner:
             output = None
             passed = False
             reason = str(e)
-        return RunResult(run_id=run_id, task=task, passed=passed, reason=reason, output=output, exception=reason if not passed else None)
+        return RunResult(
+            run_id=run_id,
+            task=task,
+            passed=passed,
+            reason=reason,
+            output=output,
+            exception=reason if not passed else None,
+            verification=verification,
+        )
 
     def run_n(
         self,
-        agent_fn: Callable[[str], Any],
+        agent_fn: Callable[[str, SystemOfRecord], Any],
         task: str,
         n: int = 5,
         expected: dict[str, Any] | None = None,

@@ -24,7 +24,7 @@ The interface loads JSON or JSONL snapshots from the selected organization data 
 
 ## Metric display and interpretation
 
-The current “Verified task success” card uses the pass flag from recorded live runs. A compliant run can pass with an unknown outcome. Knowledge consultation measures document coverage. The correlation view compares scores with recorded passes. Independent production labels and judge calibration are unavailable locally. See [metric definitions](metrics.md) for denominators and limitations.
+Overview separates recorded pass rate from task outcome verification. Expand per-job evidence to inspect policy, worker declaration, effect and owner approval by intake position. Empty intake and missing independent labels stay visible. Knowledge consultation measures document coverage. The correlation view compares scores with recorded passes. Overview reports the independent correlation separately. Filter Evals by `outcome-integrity` to check the offline controls. See [metric definitions](metrics.md) for denominators and limitations.
 
 ## Editing boundary
 
