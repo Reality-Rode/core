@@ -11,6 +11,7 @@ type StudioEndpoint =
   | "provider/login/cancel"
   | "provider/test"
   | "workflow/preview"
+  | "workflow/demo"
   | "workflow/start";
 
 export class StudioRequestError extends Error {

@@ -13,7 +13,7 @@ const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const STUDIO_GET = new Set(["provider/status", "workflow/run"]);
 const STUDIO_POST = new Set([
   "provider/configure", "provider/login/start", "provider/login/poll", "provider/login/cancel",
-  "provider/test", "workflow/preview", "workflow/start", "workflow/dispatch",
+  "provider/test", "workflow/preview", "workflow/start", "workflow/dispatch", "workflow/demo",
 ]);
 
 function resolveRepoRoot(): string {
@@ -176,9 +176,11 @@ function runPythonModule(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const py = resolvePythonExe(repoRoot);
+    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot) };
+    delete env.RR_WORKFLOW_OPERATOR_TOKEN;
     const child = spawn(py, ["-B", "-m", moduleName, ...args], {
       cwd: repoRoot,
-      env: { ...process.env, PYTHONPATH: buildPythonPath(repoRoot) },
+      env,
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
     });

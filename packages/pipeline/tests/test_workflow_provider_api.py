@@ -185,9 +185,12 @@ def test_explicit_mock_stays_offline_when_legacy_config_claims_managed_ids(tmp_p
     assert all(provider["id"] != "codex-local" for provider in list_providers(tmp_path))
 
 
-def test_staged_workflow_needs_explicit_promotion_and_run_is_org_scoped(tmp_path):
+def test_staged_workflow_needs_explicit_promotion_and_run_is_org_scoped(tmp_path, monkeypatch):
+    from test_workflow_access import enable_rollout
+
     knowledge = add_org(tmp_path, "alpha")
     add_org(tmp_path, "beta")
+    enable_rollout(tmp_path, monkeypatch, "alpha", "beta")
     spec = {
         "id": "workflow-studio", "type": "workflow", "schema_version": 2,
         "steps": [{

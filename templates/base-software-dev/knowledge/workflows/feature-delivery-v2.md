@@ -38,21 +38,21 @@ steps:
   required_policy_ids: [policy-auth, policy-test-integrity]
   exclusive_paths: []
   output_contract: test-report-v1
-  required_checks: [artifact-nonempty]
+  required_checks: [trusted-test]
   attempt_limit: 3
 - step_id: review
   role_id: role-reviewer
   required_policy_ids: [policy-auth]
   exclusive_paths: []
   output_contract: review-v1
-  required_checks: [artifact-nonempty]
+  required_checks: [trusted-review]
   attempt_limit: 3
 - step_id: security-review
   role_id: role-security-reviewer
   required_policy_ids: [policy-auth, policy-secrets, policy-destructive-ops]
   exclusive_paths: []
   output_contract: security-review-v1
-  required_checks: [artifact-nonempty]
+  required_checks: [trusted-security]
   attempt_limit: 3
 communication:
   default: deny

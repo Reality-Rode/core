@@ -715,13 +715,15 @@ def studio_workflow(
     codex_connection: Callable[[dict], AbstractContextManager], model: str | None,
 ) -> dict:
     """Dispatch Studio run operations through the same local broker as CLI."""
-    from .workflow_controller import WorkflowController, provider_binding
+    from .workflow_access import WorkflowAccess
+    from .workflow_controller import provider_binding
 
     required, optional = {
         "workflow/preview": ({"task"}, {"workflow_id"}),
         "workflow/start": ({"task"}, {"workflow_id"}),
         "workflow/run": ({"id"}, set()),
         "workflow/dispatch": ({"id", "expected_version", "provider"}, {"worker_id"}),
+        "workflow/demo": (set(), set()),
     }[command]
     if not required <= payload.keys() or payload.keys() - required - optional:
         raise ValueError("REFUSE_REQUEST")
@@ -738,15 +740,18 @@ def studio_workflow(
         elif len(value) > 128 or not ID_RE.fullmatch(value):
             raise ValueError("REFUSE_REQUEST")
 
-    manifest = org.manifest
-    controller = WorkflowController(
-        organization_id=org.org_id, repository=org.target_repo_root,
-        knowledge_dir=org.knowledge_dir, data_dir=org.data_dir,
-        active_role_ids=manifest.active_roles if manifest else None,
-        default_workflow_id=manifest.default_workflow if manifest else "feature-delivery",
-        excluded_ids=manifest.excluded_ids if manifest else (),
-        codex_connection=codex_connection,
-    )
+    access = WorkflowAccess(org)
+    if command == "workflow/demo":
+        from .workflow_demo import run_demo
+
+        access.authorize_demo()
+        return {"demo": run_demo(
+            org.org_id, shared_policies=access.shared_policies(), authorize=access.authorize_demo,
+        )}
+    access.require_operator()
+    if command != "workflow/dispatch":
+        access.authorization()
+    controller = access.controller(codex_connection=codex_connection)
     if command == "workflow/preview":
         return {"preview": controller.preview(payload["task"], payload.get("workflow_id"))}
     if command == "workflow/start":
@@ -758,6 +763,8 @@ def studio_workflow(
     provider = payload["provider"]
     if provider not in {"mock", "codex-local"}:
         raise ValueError("REFUSE_PROVIDER")
+    if provider == "mock":
+        access.require_mock()
     return {"dispatch": controller.dispatch(
         payload["id"], expected_version=payload["expected_version"],
         provider=provider_binding(org.org_id, provider, model if provider == "codex-local" else None),

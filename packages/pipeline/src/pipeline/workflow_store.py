@@ -46,6 +46,11 @@ CREATE TABLE IF NOT EXISTS outbox (
     record TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS outbox_run ON outbox (run_id);
+CREATE TABLE IF NOT EXISTS broker_runs (
+    run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
+    catalog_digest TEXT,
+    task TEXT
+);
 """
 
 

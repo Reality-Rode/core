@@ -742,7 +742,7 @@ class StudioProvider:
                 result = self._provider(org.org_id, command, payload)
             elif command in {"draft", "refine"} and payload.get("provider") == _MANAGED_ID:
                 result = self._draft(org, command, payload)
-            elif command in {"workflow/preview", "workflow/start", "workflow/run", "workflow/dispatch"}:
+            elif command in {"workflow/preview", "workflow/start", "workflow/run", "workflow/dispatch", "workflow/demo"}:
                 def connection(binding: dict):
                     self._require_model(org.org_id)
                     if binding != self._binding(org.org_id):

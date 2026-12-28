@@ -38,6 +38,11 @@ from .workflow_store import (
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 _ACTIVE = {"ready", "running"}
 _ATTEMPT_SECONDS = 900
+_FEATURE_GATES = {
+    "test": ("test-report-v1", "trusted-test"),
+    "review": ("review-v1", "trusted-review"),
+    "security-review": ("security-review-v1", "trusted-security"),
+}
 
 
 def _now() -> datetime:
@@ -179,6 +184,8 @@ def _event(
 def create_run(
     store: WorkflowStore, *, organization_id: str, repository_id: str, root_session_id: str,
     spec: Mapping[str, object], baseline_digest: str,
+    broker_metadata: tuple[str, str] | None = None,
+    plan_only: bool = False,
 ) -> Record:
     for field, value in (
         ("organization_id", organization_id), ("repository_id", repository_id),
@@ -198,6 +205,7 @@ def create_run(
         active_role_ids={step["role_id"] for step in spec["steps"]},
         known_policy_ids={policy for step in spec["steps"] for policy in step["required_policy_ids"]},
     )
+    validate_feature_gates(spec, plan_only=plan_only)
     for step in spec["steps"]:
         _validate_worker_paths(step)
     spec["communication"].setdefault("edges", [])
@@ -246,12 +254,18 @@ def create_run(
                 "organization_id", "repository_id", "snapshot_digest",
             )):
                 _stale("run identifier already in use")
+        else:
+            db.execute(
+                "INSERT INTO runs VALUES (?, ?, ?)",
+                (root_session_id, organization_id, canonical_json(run)),
+            )
+        if broker_metadata is not None:
+            db.execute(
+                "INSERT OR IGNORE INTO broker_runs VALUES (?, ?, ?)",
+                (root_session_id, *broker_metadata),
+            )
+        if current is not None:
             return current
-        db.execute(
-            "INSERT INTO runs VALUES (?, ?, ?)",
-            (root_session_id, organization_id, canonical_json(run)),
-        )
-
         return _event(db, run, _key(), "run_created", command, run_receipt=True)
 
 
@@ -319,7 +333,9 @@ def _paths(step: Record, agent_id: str) -> list[str]:
     _fail("REFUSE_ASSIGNMENT", "agent is not assigned to the step")
 
 
-def _effect(db: sqlite3.Connection, run: Record, kind: str, payload: Record) -> Record:
+def _effect(
+    db: sqlite3.Connection, run: Record, kind: str, payload: Record, *, replaces: str | None = None,
+) -> Record:
     effect = {
         "effect_id": _key(),
         "run_id": run["run_id"],
@@ -329,6 +345,8 @@ def _effect(db: sqlite3.Connection, run: Record, kind: str, payload: Record) -> 
         "status": "pending",
         "payload": payload,
     }
+    if replaces is not None:
+        effect["replaces_effect_id"] = replaces
     enqueue(db, effect)
     return effect
 
@@ -389,6 +407,7 @@ def create_assignment(
         ):
             _fail("REFUSE_OUTBOX", "resolve outstanding transport effects before corrective dispatch")
         step = _step(run, step_id)
+        feature_gate(run, step)
         paths = _paths(step, agent_id)
         assignments = run["assignment_ids"]
         corrective_agents = run["superseded"].get(step_id, {})
@@ -460,6 +479,48 @@ def _checked_digest(value: object, code: str) -> str:
     return value
 
 
+def feature_gate(run: Record, step: Record) -> tuple[str, str] | None:
+    if run["workflow_id"] != "feature-delivery-v2" or step["step_id"] not in _FEATURE_GATES:
+        return None
+    contract, check = _FEATURE_GATES[step["step_id"]]
+    contract_version = step["output_contract"]
+    if contract_version != contract or check not in step["required_checks"]:
+        _fail("REFUSE_RESULT", f"{step['step_id']} requires {contract} and independent check {check}")
+    return contract, check
+
+
+def validate_feature_gates(spec: Record, *, plan_only: bool = False) -> None:
+    if spec["workflow_id"] != "feature-delivery-v2":
+        return
+    if plan_only:
+        if (
+            [step["step_id"] for step in spec["steps"]] != ["plan"]
+            or spec["completion"]["hook_id"] != "none"
+        ):
+            _fail("REFUSE_RESULT", "plan-only feature delivery requires a single plan and no hook")
+        return
+    steps = [step["step_id"] for step in spec["steps"]]
+    if steps != ["plan", "coordinate", "implement", *_FEATURE_GATES]:
+        _fail("REFUSE_RESULT", "feature delivery requires its ordered planning, implementation and gate stages")
+    for step in spec["steps"]:
+        feature_gate({"workflow_id": spec["workflow_id"]}, step)
+
+
+def validate_feature_verdict(assignment: Record, verdict: object) -> Record:
+    verdict = _record(verdict, "REFUSE_RESULT")
+    if (
+        set(verdict) != {"kind", "verdict", "revision", "input_artifact_digests"}
+        or verdict["kind"] != assignment["output_contract"]
+        or verdict["verdict"] != "pass"
+        or type(verdict["revision"]) is not int
+        or verdict["revision"] != assignment["revision"]
+        or not assignment["input_artifact_digests"]
+        or verdict["input_artifact_digests"] != assignment["input_artifact_digests"]
+    ):
+        _fail("REFUSE_RESULT", "gate requires a positive typed verdict for the exact revision and input digests")
+    return verdict
+
+
 def _validate_submission(command: Record, run: Record, assignment: Record) -> Record:
     result = validate_result_envelope(
         command, assignment=assignment, output_contract=assignment["output_contract"],
@@ -469,6 +530,10 @@ def _validate_submission(command: Record, run: Record, assignment: Record) -> Re
     }
     if set(assignment["required_checks"]) - passed:
         _fail("REFUSE_RESULT", "required check did not pass")
+    if feature_gate(run, _step(run, assignment["step_id"])):
+        if len(result["artifacts"]) != 1:
+            _fail("REFUSE_RESULT", "gate requires exactly one verdict artifact")
+        result["gate_verdict"] = validate_feature_verdict(assignment, command.get("gate_verdict"))
     for artifact in result["artifacts"]:
         artifact_id, artifact_digest = artifact["artifact_id"], artifact["digest"]
         if run["artifact_digests"].get(artifact_id, artifact_digest) != artifact_digest:
@@ -528,7 +593,7 @@ def _advance(db: sqlite3.Connection, run: Record, step: Record) -> None:
         run["pause_reason"] = "REFUSE_FINDINGS_OPEN"
         return
     hook_id = run["spec"]["completion"].get("hook_id")
-    if not hook_id:
+    if not hook_id or hook_id == "none":
         run["status"] = "complete"
         return
     run["status"] = "completion_pending"
@@ -571,6 +636,8 @@ def submit_result(
             "finding_dispositions": result["finding_dispositions"],
             "usage": result["usage"],
         }
+        if "gate_verdict" in result:
+            submission["gate_verdict"] = result["gate_verdict"]
         run["submissions"][submission_id] = submission
         run["artifact_digests"].update({entry["artifact_id"]: entry["digest"] for entry in artifacts})
         run["pending_submissions"][agent_id] = submission
@@ -949,13 +1016,17 @@ def resume_run(
         }, run_receipt=True)
 
 
-def claim_outbox(store: WorkflowStore, *, effect_id: str) -> Record:
+def claim_outbox(
+    store: WorkflowStore, *, effect_id: str, expected_version: int | None = None,
+) -> Record:
     """Claim an effect once. A process restart leaves the claim for reconciliation."""
     with store.transaction() as db:
         effect = read_effect(db, effect_id)
         if effect is None or effect["status"] != "pending":
             _stale("outbox effect is not pending")
         run = _run(db, effect["run_id"])
+        if expected_version is not None:
+            _version(run, expected_version)
         if run["revoked"] or run["revision"] != effect["revision"]:
             _stale("outbox effect is no longer authorized")
         if effect["kind"] == "dispatch":
@@ -968,46 +1039,72 @@ def claim_outbox(store: WorkflowStore, *, effect_id: str) -> Record:
         return effect
 
 
-def reconcile_outbox(store: WorkflowStore, *, effect_id: str, outcome: str) -> Record:
+def reconcile_outbox(
+    store: WorkflowStore, *, effect_id: str, outcome: str,
+    run_id: str | None = None, expected_version: int | None = None,
+    decision: Mapping[str, object] | None = None,
+) -> Record:
     """Record a trusted transport observation. Only proven non-delivery allows retry."""
     if outcome not in {"succeeded", "failed", "uncertain", "not_delivered"}:
         _fail("REFUSE_OUTBOX", "unsupported outcome")
+    command = {"type": "outbox_reconciliation", "effect_id": effect_id, "outcome": outcome}
+    if decision is not None:
+        decision = _record(decision, "REFUSE_OUTBOX")
+        event_id = _require_text(decision.get("event_id"), "REFUSE_OUTBOX", "event_id")
+        _require_text(decision.get("actor_id"), "REFUSE_OUTBOX", "actor_id")
+        _require_text(decision.get("reason"), "REFUSE_OUTBOX", "reason")
+        command.update({"run_id": run_id, "expected_version": expected_version, "decision": decision})
+    else:
+        event_id = _key()
     with store.transaction() as db:
         effect = read_effect(db, effect_id)
-        if effect is None:
+        if effect is None or (run_id is not None and effect["run_id"] != run_id):
             _fail("REFUSE_OUTBOX", "unknown outbox effect")
+        run = _run(db, effect["run_id"])
+        if decision is not None:
+            replay = _replay(db, event_id, command)
+            if replay is not None:
+                return replay["effect"]
+            _version(run, expected_version)
         if effect["status"] == outcome:
             return effect
         if effect["status"] not in {"claimed", "uncertain"}:
             _stale("outbox effect is not awaiting reconciliation")
-        run = _run(db, effect["run_id"])
         current = run["revision"] == effect["revision"] and not run["revoked"]
         effect["status"] = outcome
+        retry = None
+        changed_run = False
+        retry_budget = run["transport_retries"] < run["spec"]["budgets"]["max_transport_retries"]
         if effect["kind"] == "hook":
             if current and run["status"] == "completion_pending":
                 if outcome == "succeeded":
                     run["status"] = "complete"
+                elif outcome == "not_delivered" and retry_budget:
+                    run["transport_retries"] += 1
+                    retry = _effect(db, run, "hook", effect["payload"], replaces=effect_id)
                 elif outcome in {"failed", "not_delivered"}:
                     run["status"] = "hook_failed"
                     run["pause_reason"] = "REFUSE_HOOK"
-                else:
-                    write_effect(db, effect)
-                    return effect
-                _event(db, run, _key(), "hook_reconciled", {
-                    "type": "hook", "effect_id": effect_id, "outcome": outcome,
-                })
+                changed_run = outcome != "uncertain"
         elif current and run["status"] == "running" and outcome in {"failed", "not_delivered"}:
-            if (
-                outcome == "not_delivered"
-                and run["transport_retries"] < run["spec"]["budgets"]["max_transport_retries"]
+            assignment = read_assignment(db, effect["payload"]["assignment_id"])
+            if outcome == "not_delivered" and retry_budget and (
+                _timestamp(assignment["deadline"], "REFUSE_ASSIGNMENT") > _now()
             ):
                 run["transport_retries"] += 1
-                _effect(db, run, "dispatch", effect["payload"])
+                retry = _effect(db, run, "dispatch", effect["payload"], replaces=effect_id)
             else:
-                reason = "REFUSE_BUDGET" if outcome == "not_delivered" else "REFUSE_TRANSPORT"
+                reason = "REFUSE_TRANSPORT"
+                if outcome == "not_delivered":
+                    reason = "REFUSE_TIMEOUT" if retry_budget else "REFUSE_BUDGET"
                 _pause(db, run, reason)
-            _event(db, run, _key(), "dispatch_reconciled", {
-                "type": "dispatch", "effect_id": effect_id, "outcome": outcome,
-            })
+            changed_run = True
         write_effect(db, effect)
+        details = {"effect_id": effect_id, "outcome": outcome, "effect": effect}
+        if retry is not None:
+            details["retry_effect_id"] = retry["effect_id"]
+        if decision is not None:
+            details.update({"actor_id": decision["actor_id"], "reason": decision["reason"]})
+        if changed_run or decision is not None:
+            _event(db, run, event_id, f"{effect['kind']}_reconciled", command, data=details)
         return effect

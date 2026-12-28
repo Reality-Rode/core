@@ -161,6 +161,80 @@ type WorkflowPreview = {
 
 type StartedRun = { run_id: string; active_step_id: string; status: string };
 
+type DemoEvent =
+  | { kind: "accepted"; step_id: string; attempt: number; submission_id: string }
+  | { kind: "question" | "answer"; from_step_id: string; to_step_id: string; body: string; correlation_id: string }
+  | { kind: "rejected"; step_id: string; target_step_id: string; submission_id: string }
+  | { kind: "retry"; step_id: string; attempt: number }
+  | { kind: "completed" };
+
+function demoEventText(event: DemoEvent): string {
+  switch (event.kind) {
+    case "accepted":
+      return `${event.step_id} accepted submission ${event.submission_id} on attempt ${event.attempt}`;
+    case "question":
+    case "answer": {
+      const label = event.kind === "question" ? "Question" : "Answer";
+      return `${label} from ${event.from_step_id} to ${event.to_step_id} · ${event.body}`;
+    }
+    case "rejected":
+      return `${event.step_id} rejected submission ${event.submission_id} and returned it to ${event.target_step_id}`;
+    case "retry":
+      return `${event.step_id} retried on attempt ${event.attempt}`;
+    case "completed":
+      return "Mock workflow completed";
+  }
+}
+
+type DemoTraces = Record<"linear" | "collaborative", { events: DemoEvent[] }>;
+
+function WorkflowDemo({ organization }: { organization: string }) {
+  const [traces, setTraces] = useState<DemoTraces | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const runDemo = async () => {
+    setBusy(true);
+    setTraces(null);
+    setError(null);
+    try {
+      const { demo } = await studioRequest<{ demo: DemoTraces }>(organization, "workflow/demo", {});
+      setTraces(demo);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-control border border-border bg-page p-3 text-xs">
+      <h3 className="font-semibold">Offline workflow demo</h3>
+      <p className="text-muted">Run implementation, test, and review in linear and collaborative modes.</p>
+      <button type="button" disabled={busy} onClick={() => void runDemo()}
+        className={`${controlClass} font-medium hover:bg-surface disabled:opacity-50`}>
+        Run mock workflow demo
+      </button>
+      <ErrorBanner message={error} title="Workflow demo error" />
+      {busy && <p role="status" className="text-muted">Running mock workflow demo…</p>}
+      {traces && (
+        <div className="grid gap-3 sm:grid-cols-2">
+          {(["linear", "collaborative"] as const).map((mode) => (
+            <div key={mode} className="space-y-1 rounded-control border border-border bg-surface p-2.5">
+              <h4 id={`demo-${mode}`} className="font-semibold">
+                {mode === "linear" ? "Linear trace" : "Collaborative trace"}
+              </h4>
+              <ol aria-labelledby={`demo-${mode}`} className="list-decimal space-y-1 pl-4 text-muted">
+                {traces[mode].events.map((event, index) => <li key={index}>{demoEventText(event)}</li>)}
+              </ol>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function WorkflowSetup({
   organization,
   workflows,
@@ -333,6 +407,7 @@ export function WorkflowSetup({
           )}
         </div>
       )}
+      <WorkflowDemo key={organization} organization={organization} />
     </section>
   );
 }

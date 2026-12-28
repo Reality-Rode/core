@@ -1,21 +1,40 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { request as sendHttpRequest } from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { createServer } from "vite";
+import { build, createServer } from "vite";
 
 const dashboard = fileURLToPath(new URL("../", import.meta.url));
 const repo = path.resolve(dashboard, "..");
 const host = "127.0.0.1";
 const workflow = "workflow-smoke";
+const workflowDraft = "workflow-studio-smoke";
 const task = { workflow_id: workflow, task: "Implement the smoke fixture" };
 const organizations = ["alpha", "beta"].map((id) => ({ id, name: id }));
 const policyDocument = (id, type) => ({ id, type, source: "smoke", owner: "smoke", confidence: 1, effective_from: "2025-01-01" });
+const sharedPolicies = ["policy-destructive-ops", "policy-secrets"];
+
+async function configureMockAccess(root) {
+  const token = randomBytes(32).toString("hex");
+  const accessFile = path.join(root, "workflow-access.json");
+  const verifier = createHash("sha256").update(token).digest("hex");
+  await writeFile(accessFile, JSON.stringify({
+    version: 1,
+    organizations: organizations.map(({ id }) => ({
+      organization_id: id, repository_id: root, enabled: true, allow_mock: id === "alpha",
+      operator_token_sha256: verifier, expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    })),
+  }), { mode: 0o600 });
+  process.env.RR_STUDIO_FIXTURE_ACCESS_FILE = accessFile;
+  process.env.RR_WORKFLOW_OPERATOR_TOKEN = token;
+}
 
 async function fixture(root) {
   // Copies keep organization discovery, subprocess data and provider injection in the same disposable checkout.
@@ -28,6 +47,7 @@ async function fixture(root) {
     }
   }
   await cp(path.join(repo, "pyproject.toml"), path.join(root, "pyproject.toml"));
+  await cp(path.join(repo, "shared", "policies"), path.join(root, "shared", "policies"), { recursive: true });
   const plugin = path.join(root, "dashboard", "server", "authoringPlugin.ts");
   await mkdir(path.dirname(plugin), { recursive: true });
   await cp(path.join(dashboard, "server", "authoringPlugin.ts"), plugin);
@@ -36,8 +56,11 @@ async function fixture(root) {
   await writeFile(path.join(root, "sitecustomize.py"), `
 import json
 import os
+from pathlib import Path
 try:
-    from pipeline import codex_provider
+    from pipeline import codex_provider, workflow_access
+
+    workflow_access._access_path = lambda: Path(os.environ["RR_STUDIO_FIXTURE_ACCESS_FILE"])
 
     def refuse_live_transport(*args, **kwargs):
         raise AssertionError("The smoke fixture cannot open a live Codex transport")
@@ -52,6 +75,13 @@ try:
 
         def run_turn(self, *, task_input, validate_result, **kwargs):
             inputs = json.loads(task_input)
+            if inputs.get("kind") == "workflow":
+                assert self.passed
+                fields = json.loads(Path(__file__).with_name("draft-workflow.json").read_text(encoding="utf-8"))
+                fields["id"] = inputs["target_id"]
+                return {"result": validate_result({"artifact_markdown": document(fields),
+                                                   "summary": "Drafted an offline workflow fixture"}),
+                        "usage": {"status": "unavailable"}}
             if "proposal" not in inputs:
                 return super().run_turn(task_input=task_input, validate_result=validate_result, **kwargs)
             assert self.passed
@@ -72,6 +102,9 @@ except Exception:
     const knowledge = path.join(organization, "knowledge");
     await mkdir(path.join(knowledge, "workflows"), { recursive: true });
     await writeFile(path.join(organization, "org.yaml"), `id: ${id}\nname: ${id}\nactive_roles: [role-smoke]\n`);
+    for (const policyId of sharedPolicies) {
+      await cp(path.join(root, "shared", "policies", policyId, "1.0.0.md"), path.join(knowledge, `${policyId}.md`));
+    }
     const doc = (data) => `---\n${JSON.stringify(data)}\n---\nSynthetic smoke fixture.\n`;
     await writeFile(path.join(knowledge, "role-smoke.md"), doc(policyDocument("role-smoke", "role")));
     await writeFile(path.join(knowledge, "policy-smoke.md"), doc(policyDocument("policy-smoke", "policy")));
@@ -79,14 +112,16 @@ except Exception:
       step_id, role_id: "role-smoke", required_policy_ids: ["policy-smoke"], exclusive_paths: [],
       output_contract: "report", required_checks: ["artifact-nonempty"], attempt_limit: 2,
     });
-    await writeFile(path.join(knowledge, "workflows", `${workflow}.md`), doc({
+    const definition = {
       ...policyDocument(workflow, "workflow"), schema_version: 2, steps: [step("test"), step("review")],
       communication: { default: "deny", edges: [
         { from_step_id: "test", to_step_id: "review", kinds: ["question"], max_rounds: 2, max_body_bytes: 512 },
       ] },
       budgets: { max_corrective_retries_per_edge: 2, max_rejection_events: 4, max_transport_retries: 2 },
       completion: { hook_id: "none", require_all_steps_accepted: true },
-    }));
+    };
+    await writeFile(path.join(knowledge, "workflows", `${workflow}.md`), doc(definition));
+    if (id === "alpha") await writeFile(path.join(root, "draft-workflow.json"), JSON.stringify(definition));
   }
   return authoringPlugin();
 }
@@ -159,6 +194,33 @@ async function httpChecks(origin) {
   assert.equal(mock.dispatch.assignment.provider.transport_kind, "mock");
   assert.equal(mock.dispatch.assignment.step_id, "test");
 
+  const demoRequest = { body: {} };
+  await request("alpha", "workflow/demo", { ...demoRequest, status: 401, headers: { Authorization: "" } });
+  await request("alpha", "workflow/demo", { body: { provider: "codex-local" }, status: 400 });
+  assert.equal((await request("beta", "workflow/demo", { ...demoRequest, status: 400 })).error, "REFUSE_ROLLOUT");
+  const { demo } = await request("alpha", "workflow/demo", demoRequest);
+  assert.notEqual(demo.linear.run_id, demo.collaborative.run_id);
+  assert.deepEqual(demo.linear.events.map(({ kind }) => kind),
+    ["accepted", "accepted", "rejected", "retry", "accepted", "accepted", "completed"]);
+  assert.deepEqual(demo.collaborative.events.map(({ kind }) => kind),
+    ["accepted", "question", "answer", "accepted", "rejected", "retry", "accepted", "accepted", "completed"]);
+  for (const scenario of [demo.linear, demo.collaborative]) {
+    assert.equal(scenario.status, "complete");
+    const [implementation, initialTest, correctedTest, review] = scenario.events.filter(({ kind }) => kind === "accepted");
+    assert.deepEqual([implementation, initialTest, correctedTest, review].map(({ step_id, attempt }) => [step_id, attempt]),
+      [["implement", 1], ["test", 1], ["test", 2], ["review", 2]]);
+    assert.deepEqual(scenario.events.find(({ kind }) => kind === "rejected"),
+      { kind: "rejected", step_id: "review", target_step_id: "test", submission_id: initialTest.submission_id });
+    assert.deepEqual(scenario.events.find(({ kind }) => kind === "retry"), { kind: "retry", step_id: "test", attempt: 2 });
+    assert.notEqual(correctedTest.submission_id, initialTest.submission_id);
+    assert.equal((await request("alpha", `workflow/run?id=${encodeURIComponent(scenario.run_id)}`, { status: 400 })).error, "REFUSE_RUN");
+  }
+  const [, question, answer] = demo.collaborative.events;
+  assert.deepEqual([question.from_step_id, question.to_step_id, answer.from_step_id, answer.to_step_id],
+    ["test", "review", "review", "test"]);
+  assert.equal(question.correlation_id, answer.correlation_id);
+  assert.doesNotMatch(JSON.stringify(demo), /"(session_id|assignment_id|repository_id|provider)"\s*:/);
+
   const { draft } = await request("alpha", "draft", { body: {
     provider: "mock", kind: "policy", target_id: "policy-offline", prompt: "Draft an offline fixture",
   } });
@@ -169,6 +231,28 @@ async function httpChecks(origin) {
   assert.match(refined.artifact_markdown, /Add a fixture check/);
   await request("alpha", "doc?kind=policy&id=policy-offline", { status: 400 });
   return request;
+}
+
+async function workflowApprovalChecks(request) {
+  const target_id = "workflow-api-smoke";
+  await request("alpha", "provider/configure", { body: { model: "smoke-api-model" } });
+  await request("alpha", "provider/login/start", { body: {} });
+  await request("alpha", "provider/login/poll", { body: {} });
+  await request("alpha", "provider/test", { body: {} });
+  const { draft } = await request("alpha", "draft", { body: {
+    provider: "codex-local", kind: "workflow", target_id, prompt: "Draft a managed workflow for the smoke fixture",
+  } });
+  const proposal = { kind: draft.kind, target_id: draft.target_id, artifact_markdown: draft.artifact_markdown };
+  const workflowRequest = { body: { task: task.task, workflow_id: target_id } };
+  const preview = await request("alpha", "preview", { body: proposal });
+  assert.deepEqual(preview.workflow.steps.map(({ step_id }) => step_id), ["test", "review"]);
+  const { proposal: staged } = await request("alpha", "stage", { body: proposal });
+  assert.equal(staged.status, "staged");
+  await request("alpha", "workflow/start", { ...workflowRequest, status: 400 });
+  await request("alpha", "promote", { body: { id: staged.id } });
+  const { run } = await request("alpha", "workflow/start", workflowRequest);
+  assert.equal(run.workflow_id, target_id);
+  await request("beta", "workflow/preview", { ...workflowRequest, status: 400 });
 }
 
 async function until(label, read) {
@@ -188,10 +272,12 @@ async function browserChecks(root, origin, request) {
   const profile = path.join(root, "browser");
   const studioUrl = `${origin}/o/alpha/studio?tab=workflows`;
   const browser = spawn(executable, [
-    "--headless", "--no-first-run", "--disable-background-networking", `--user-data-dir=${profile}`,
+    "--headless", "--no-first-run", "--disable-background-networking", "--disable-gpu", "--no-proxy-server",
+    `--user-data-dir=${profile}`,
     "--remote-debugging-port=0", `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${host}`,
-    studioUrl,
-  ], { stdio: "ignore", windowsHide: true });
+    "about:blank",
+  ], { stdio: "ignore", windowsHide: true,
+    env: { ...process.env, RR_WORKFLOW_OPERATOR_TOKEN: "", RR_STUDIO_FIXTURE_ACCESS_FILE: "" } });
   let exitError;
   const closed = once(browser, "close").catch((error) => { exitError = error; });
   let socket;
@@ -207,7 +293,7 @@ async function browserChecks(root, origin, request) {
     });
     const studioTab = await until("Studio DevTools target", async () => {
       const response = await fetch(`http://${host}:${port}/json/list`, { signal: AbortSignal.timeout(5000) });
-      return (await response.json()).find((tab) => tab.type === "page" && tab.url === studioUrl);
+      return (await response.json()).find((tab) => tab.type === "page" && tab.url === "about:blank");
     });
     socket = new WebSocket(studioTab.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => {
@@ -219,9 +305,11 @@ async function browserChecks(root, origin, request) {
       const id = ++next;
       return new Promise((resolve, reject) => {
         const timer = setTimeout(() => finish(reject, new Error(`DevTools timed out: ${method}`)), 15_000);
+        const disconnected = () => finish(reject, new Error(`DevTools disconnected: ${method}`));
         const finish = (callback, value) => {
           clearTimeout(timer);
           socket.removeEventListener("message", receive);
+          socket.removeEventListener("close", disconnected);
           callback(value);
         };
         const receive = ({ data }) => {
@@ -231,6 +319,7 @@ async function browserChecks(root, origin, request) {
           else finish(resolve, message.result);
         };
         socket.addEventListener("message", receive);
+        socket.addEventListener("close", disconnected);
         socket.send(JSON.stringify({ id, method, params }));
       });
     }
@@ -241,9 +330,30 @@ async function browserChecks(root, origin, request) {
       assert.ok(!response.exceptionDetails, "Studio DOM action raised an exception");
       return response.result.value;
     }
+    const pageErrors = [];
+    const requests = new Map();
+    socket.addEventListener("message", ({ data }) => {
+      const { method, params } = JSON.parse(data);
+      if (method === "Runtime.exceptionThrown") {
+        pageErrors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+      }
+      if (method === "Network.requestWillBeSent") {
+        requests.set(params.requestId, new URL(params.request.url).pathname);
+      }
+      if (method === "Network.loadingFailed" && !params.canceled) {
+        pageErrors.push(`${requests.get(params.requestId)} · ${params.errorText}`);
+      }
+      if (method === "Network.responseReceived" && params.response.status >= 400) {
+        pageErrors.push(`${requests.get(params.requestId)} · HTTP ${params.response.status}`);
+      }
+    });
+    await cdp("Runtime.enable", {});
+    await cdp("Network.enable", {});
+    await cdp("Page.navigate", { url: studioUrl });
     const visible = (text) => until(text, () => evaluate((value) => document.body?.innerText.includes(value), text));
     const click = (label) => until(`enabled ${label} button`, () => evaluate((name) => {
-      const button = [...document.querySelectorAll("button")].find((el) => el.textContent.trim() === name);
+      const button = [...document.querySelectorAll("button")]
+        .find((el) => el.textContent.trim() === name || el.getAttribute("aria-label") === name);
       if (!button || button.disabled) return false;
       button.click();
       return true;
@@ -256,7 +366,12 @@ async function browserChecks(root, origin, request) {
       return el.value === text;
     }, selector, value));
 
-    await visible("Plan a workflow run");
+    try {
+      await visible("Plan a workflow run");
+    } catch (error) {
+      const pageText = await evaluate(() => document.body?.innerText).catch(() => "");
+      throw new Error(`Studio did not start. ${pageErrors.join("\n")} ${pageText || ""}`, { cause: error });
+    }
     await input("#workflow-setup ~ form textarea", task.task);
     await input("#workflow-setup ~ form select", workflow);
     await click("Preview workflow");
@@ -265,6 +380,16 @@ async function browserChecks(root, origin, request) {
     }
     await click("Start workflow");
     await visible("Started run");
+    await click("Run mock workflow demo");
+    await visible("Mock workflow completed");
+    for (const text of [
+      "Linear trace", "Collaborative trace",
+      "Question from test to review", "Answer from review to test",
+      "review rejected submission test-1 and returned it to test", "test retried on attempt 2",
+      "review accepted submission review-2 on attempt 2",
+    ]) {
+      await visible(text);
+    }
 
     await input('section[aria-labelledby="codex-setup"] input', "smoke-model");
     await click("Save model");
@@ -299,6 +424,27 @@ async function browserChecks(root, origin, request) {
     assert.match(detail.artifact_markdown, /Keep the smoke fixture isolated/);
     await request("alpha", "doc?kind=policy&id=policy-studio-smoke", { status: 400 });
 
+    await click("Close drawer");
+    await click("Draft with Agent");
+    await input('select:has(option[value="workflow"])', "workflow");
+    await input('input[placeholder="e.g. policy-audit-log"]', workflowDraft);
+    const proposedTask = { body: { task: task.task, workflow_id: workflowDraft } };
+    await input('textarea[placeholder^="e.g. Require all API routes"]', "Draft a managed workflow that uses the synthetic role");
+    await click("Generate Draft");
+    await visible(`Drafted ${workflowDraft} via codex-local`);
+    await click("Preview Dry-Run");
+    await visible("Dry-Run Impact");
+    await click("Stage Proposal");
+    await visible("Staged proposal");
+    await request("alpha", "workflow/start", { ...proposedTask, status: 400 });
+    await click("Promote to Live");
+    await visible(`Promoted ${workflowDraft} to live knowledge.`);
+    const approved = await request("alpha", "workflow/preview", proposedTask);
+    assert.deepEqual(approved.preview.workflow.steps.map(({ step_id }) => step_id), ["test", "review"]);
+    await request("alpha", "workflow/start", proposedTask);
+    await request("beta", "workflow/preview", { ...proposedTask, status: 400 });
+    await click("Close drawer");
+
     await input('select[aria-label="Organization"]', "beta");
     await until("Studio in the second organization", () => evaluate(() => location.pathname === "/o/beta/studio"));
     await until("provider status in the second organization", () => evaluate(() => {
@@ -327,11 +473,18 @@ try {
   process.env.PYTHONPATH = root;
   process.env.RR_DRAFTER_CONFIG = path.join(root, "drafter.json");
   await writeFile(process.env.RR_DRAFTER_CONFIG, "{}");
-  server = await createServer({
-    configFile: false, root: dashboard, publicDir: false, cacheDir: path.join(root, "vite-cache"),
+  await configureMockAccess(root);
+  const client = path.join(root, "client");
+  await build({
+    configFile: false, root: dashboard, publicDir: false, logLevel: "error",
     resolve: { alias: { "@": path.join(dashboard, "src") } },
-    plugins: [react(), syntheticDashboardData, await fixture(root)],
-    server: { host, port: 0, strictPort: true, ws: false, fs: { allow: [dashboard, root] } },
+    plugins: [react(), tailwindcss()],
+    build: { outDir: client },
+  });
+  server = await createServer({
+    configFile: false, root: client, publicDir: false, cacheDir: path.join(root, "vite-cache"),
+    plugins: [syntheticDashboardData, await fixture(root)],
+    server: { host, port: 0, strictPort: true, ws: false, fs: { allow: [client] } },
   });
   await server.listen(0);
   const { port } = server.httpServer.address();
@@ -339,11 +492,17 @@ try {
   const origin = `http://${host}:${port}`;
   const request = await httpChecks(origin);
   console.log("Managed workflow HTTP checks passed");
-  await browserChecks(root, origin, request);
-  console.log("Studio workflow browser checks passed with a synthetic provider");
+  if (process.argv.includes("--browser")) {
+    await browserChecks(root, origin, request);
+    console.log("Studio workflow browser checks passed with a synthetic provider");
+  }
+  await workflowApprovalChecks(request);
+  console.log("Studio workflow draft, dry run, explicit approval, and start passed over HTTP");
 } finally {
   await server?.close();
-  for (const key of ["RR_DASHBOARD_HOST", "PYTHONPATH", "RR_DRAFTER_CONFIG"]) {
+  for (const key of [
+    "RR_DASHBOARD_HOST", "PYTHONPATH", "RR_DRAFTER_CONFIG", "RR_STUDIO_FIXTURE_ACCESS_FILE", "RR_WORKFLOW_OPERATOR_TOKEN",
+  ]) {
     if (env[key] === undefined) delete process.env[key];
     else process.env[key] = env[key];
   }

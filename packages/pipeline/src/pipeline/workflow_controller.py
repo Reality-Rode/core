@@ -7,7 +7,8 @@ import json
 import sqlite3
 from collections.abc import Callable, Collection, Mapping
 from contextlib import ExitStack
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
+from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
 
@@ -33,27 +34,48 @@ PACK_BYTES = 32_000
 MAX_ARTIFACT_BYTES = 256_000
 Check = Callable[[Mapping[str, bytes], Mapping[str, bytes]], int]
 Hook = Callable[[Record], None]
-_LIVE_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "artifact_id": {"type": "string"},
-        "content": {"type": "string"},
-        "finding_dispositions": {
+Authorization = Callable[[], Mapping[str, object]]
+def _object_schema(**properties: Record) -> Record:
+    return {"type": "object", "properties": properties, "required": list(properties),
+            "additionalProperties": False}
+
+
+def _optional_schema(schema: Record) -> Record:
+    return {"anyOf": [schema, {"type": "null"}]}
+
+
+_TEXT = {"type": "string"}
+_TEXT_LIST = {"type": "array", "items": _TEXT}
+_LIVE_SCHEMA = _object_schema(
+    action={"type": "string", "enum": ["submit", "reject", "message"]},
+    submit=_optional_schema(_object_schema(
+        artifact_id=_TEXT,
+        content=_TEXT,
+        finding_dispositions={
             "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "finding_id": {"type": "string"},
-                    "disposition": {"type": "string", "enum": ["fixed", "addressed"]},
-                },
-                "required": ["finding_id", "disposition"],
-                "additionalProperties": False,
-            },
+            "items": _object_schema(
+                finding_id=_TEXT, disposition={"type": "string", "enum": ["fixed", "addressed"]},
+            ),
         },
-    },
-    "required": ["artifact_id", "content", "finding_dispositions"],
-    "additionalProperties": False,
-}
+    )),
+    reject=_optional_schema(_object_schema(
+        submission_id=_TEXT,
+        finding_ids=_TEXT_LIST,
+        category=_TEXT,
+        affected_artifact_id=_TEXT,
+        failed_check=_TEXT,
+        expected=_TEXT,
+        observed=_TEXT,
+        evidence_digest=_TEXT,
+        acceptance_conditions=_TEXT_LIST,
+    )),
+    message=_optional_schema(_object_schema(
+        recipient_step_id=_TEXT,
+        correlation_id=_TEXT,
+        kind={"type": "string", "enum": ["question", "answer", "feedback"]},
+        body=_TEXT,
+    )),
+)
 
 
 def _refuse(code: str, detail: str) -> None:
@@ -124,6 +146,7 @@ class WorkflowController:
         excluded_ids: Collection[str] = (), checks: Mapping[str, Check] | None = None,
         hooks: Mapping[str, Hook] | None = None,
         codex_connection: Callable[[Record], CodexProvider] = CodexProvider,
+        authorization: Authorization | None = None,
     ):
         self.organization_id = organization_id
         self.repository = Path(repository).resolve()
@@ -135,18 +158,20 @@ class WorkflowController:
         self.checks = {"artifact-nonempty": _nonempty, **(checks or {})}
         self.hooks = dict(hooks or {})
         self.codex_connection = codex_connection
-        self.store = WorkflowStore(Path(data_dir) / STORE_FILENAME)
-        with self.store.transaction() as db:
-            db.execute(
-                "CREATE TABLE IF NOT EXISTS broker_runs ("
-                "run_id TEXT PRIMARY KEY REFERENCES runs(run_id), catalog_digest TEXT, task TEXT)"
-            )
+        self.authorization = authorization
+        self._store_path = Path(data_dir) / STORE_FILENAME
+
+    @cached_property
+    def store(self) -> WorkflowStore:
+        store = WorkflowStore(self._store_path)
+        with store.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS broker_artifacts (digest TEXT PRIMARY KEY, content BLOB)")
             db.execute(
                 "CREATE TABLE IF NOT EXISTS broker_results ("
                 "assignment_id TEXT REFERENCES assignments(assignment_id), result_id TEXT,"
                 " request_digest TEXT, result TEXT, PRIMARY KEY (assignment_id, result_id))"
             )
+        return store
 
     def _catalog(self) -> tuple[list[Record], dict[str, Record], set[str], set[str]]:
         today = date.today().isoformat()
@@ -171,7 +196,22 @@ class WorkflowController:
         policies = {key for key, doc in docs.items() if doc["type"] == "policy"}
         return specs, docs, roles, policies
 
+    def _authorization(self) -> Record:
+        if self.authorization is None:
+            return {"restrictions": []}
+        authorization = self.authorization()
+        if (
+            not isinstance(authorization, Mapping)
+            or authorization.get("organization_id") != self.organization_id
+            or authorization.get("repository_id") != self.repository_id
+            or not isinstance(authorization.get("restrictions"), list)
+            or any(not isinstance(layer, Mapping) for layer in authorization["restrictions"])
+        ):
+            _refuse("REFUSE_POLICY", "organization authorization does not match the repository")
+        return dict(authorization)
+
     def _resolve(self, task: str, workflow_id: str | None) -> tuple[Record, str | None]:
+        authorization = self._authorization()
         specs, docs, roles, policies = self._catalog()
         preview = resolve_workflow(
             organization_id=self.organization_id, repository_id=self.repository_id,
@@ -181,16 +221,20 @@ class WorkflowController:
         if spec["legacy"]:
             return preview, None
         validate_workflow_spec(spec, active_role_ids=roles, known_policy_ids=policies)
+        engine.validate_feature_gates(spec)
         catalog_parts = []
         for step in spec["steps"]:
             pack = self._pack(
                 {"allowed_actions": ["read"], "exclusive_paths": step["exclusive_paths"],
                  "required_policy_ids": step["required_policy_ids"]},
-                step["role_id"], "",
+                step["role_id"], "", authorization=authorization,
             )
             catalog_parts.append(pack["injected"])
         source = docs[spec["workflow_id"]]["text"]
-        return preview, digest({"workflow": source, "knowledge": catalog_parts})
+        catalog = {"workflow": source, "knowledge": catalog_parts}
+        if self.authorization is not None:
+            catalog["authorization"] = authorization
+        return preview, digest(catalog)
 
     def preview(self, task: str, workflow_id: str | None = None) -> Record:
         preview, _ = self._resolve(task, workflow_id)
@@ -217,9 +261,9 @@ class WorkflowController:
         run = engine.create_run(
             self.store, organization_id=self.organization_id, repository_id=self.repository_id,
             root_session_id=run_id, spec=spec, baseline_digest=baseline,
+            broker_metadata=(catalog_digest, safe_task),
+            plan_only=preview["plan_only"],
         )
-        with self.store.transaction() as db:
-            db.execute("INSERT OR IGNORE INTO broker_runs VALUES (?, ?, ?)", (run_id, catalog_digest, safe_task))
         return run
 
     def inspect(self, run_id: str) -> Record:
@@ -238,7 +282,7 @@ class WorkflowController:
         except (ValueError, OSError):
             current = None
         if not saved or current != saved[0]:
-            if run["status"] in {"ready", "running", "completion_pending"}:
+            if not run["revoked"] and run["status"] in {"ready", "running", "paused", "completion_pending"}:
                 engine.revoke_run(
                     self.store, run_id=run["run_id"], expected_version=run["version"],
                     reason="workflow or required knowledge changed or is unavailable",
@@ -246,16 +290,24 @@ class WorkflowController:
             _refuse("REFUSE_POLICY", "workflow or required knowledge changed or is unavailable")
         return saved[1]
 
-    def _pack(self, assignment: Record, role_id: str, task: str, *, handoff: str | None = None) -> Record:
+    def _pack(
+        self, assignment: Record, role_id: str, task: str, *,
+        handoff: str | None = None, authorization: Record | None = None,
+    ) -> Record:
+        if authorization is None:
+            authorization = self._authorization()
         pack = build_assignment_pack(
             self.knowledge_dir, assignment=assignment, role_id=role_id, task=task,
+            restrictions=authorization["restrictions"],
             max_pack_bytes=PACK_BYTES, budget_notes=0, handoff=handoff, provider="openai",
         )
         if self.excluded_ids.intersection(pack["injected_ids"]):
             _refuse("REFUSE_POLICY", "a required document is excluded by the organization")
         return pack
 
-    def _actor(self, run: Record, assignment_id: str, session_id: str, action: str) -> Record:
+    def _actor(
+        self, run: Record, assignment_id: str, session_id: str, action: str, *, trusted_live: bool = False,
+    ) -> Record:
         assignment = self.store.get_assignment(assignment_id)
         if (
             assignment is None or assignment["session_id"] != session_id
@@ -263,6 +315,8 @@ class WorkflowController:
             or assignment["organization_id"] != self.organization_id
         ):
             _refuse("REFUSE_ASSIGNMENT", "assignment does not belong to this session and run")
+        if assignment["provider"]["transport_kind"] != "mock" and not trusted_live:
+            _refuse("REFUSE_ASSIGNMENT", "only the live broker can act for this assignment")
         pack = self._pack(assignment, assignment["role_id"], "")
         if action not in pack["permissions"]["allowed_actions"]:
             _refuse("REFUSE_POLICY", "action is outside assignment permissions")
@@ -303,13 +357,13 @@ class WorkflowController:
         binding = engine._provider(run, provider)
         if binding["transport_kind"] == "mock" and binding["provider_id"] != "mock":
             _refuse("REFUSE_PROVIDER", "offline mock must be selected explicitly")
+        engine.feature_gate(run, step)
         missing = set(step["required_checks"]) - self.checks.keys()
         if missing:
             _refuse("REFUSE_RESULT", "no trusted runner for " + ", ".join(sorted(missing)))
         steps = run["spec"]["steps"]
         previous = list(run["accepted"].get(steps[index - 1]["step_id"], {}).values()) if index else []
         artifacts = [entry for submission in previous for entry in submission["artifacts"]]
-        own_previous = run["superseded"].get(step["step_id"], {}).get(worker)
         findings = [
             run["findings"][key] for key in run["repairs"].get(step["step_id"], [])
             if run["findings"][key]["target_agents"].get(step["step_id"]) == worker
@@ -319,64 +373,93 @@ class WorkflowController:
             (item["assigned_paths"] for item in step.get("workers", []) if item["id"] == worker),
             step["exclusive_paths"],
         )
-        self._pack(
+        preview_pack = self._pack(
             {"allowed_actions": ["read", "submit", "reject", "message", "propose_patch"],
              "exclusive_paths": paths, "required_policy_ids": step["required_policy_ids"]},
             step["role_id"], task, handoff=handoff,
         )
+        if "submit" not in preview_pack["permissions"]["allowed_actions"]:
+            _refuse("REFUSE_POLICY", "the role cannot submit from this assignment")
         connection = None
         if binding["transport_kind"] == "app_server_stdio":
             connection = stack.enter_context(self.codex_connection(binding))
-            status = connection.status()
-            if status["states"].get("execution_permitted") is not True:
-                _refuse(status["refusal"] or "REFUSE_TOOL_ISOLATION", "managed live dispatch is unavailable")
+            self._require_live(connection)
+        self._policy(self.inspect(run_id))
         assignment = engine.create_assignment(
             self.store, run_id=run_id, expected_version=expected_version,
             step_id=step["step_id"], agent_id=worker, provider=binding,
             input_artifact_ids=[entry["artifact_id"] for entry in artifacts],
         )
+        dispatch = self._dispatch_payload(run, assignment, task, handoff=handoff)
+        self._policy(self.inspect(run_id))
+        if connection is not None:
+            return self._execute_live(connection, dispatch, expected_version=assignment["run_version"])
+        effect = self._pending_dispatch(assignment)
+        engine.claim_outbox(self.store, effect_id=effect["effect_id"], expected_version=assignment["run_version"])
+        return dispatch
+
+    def _dispatch_payload(
+        self, run: Record, assignment: Record, task: str, *, handoff: str | None = None,
+    ) -> Record:
         # Keep the transmitted pack limited to this assignment and redacted dependencies.
         pack_assignment = dict(assignment)
         pack_assignment["rejected_submissions"] = redact_obj(pack_assignment["rejected_submissions"])
         pack_assignment["rejection_findings"] = redact_obj(pack_assignment["rejection_findings"])
         try:
-            pack = self._pack(pack_assignment, step["role_id"], task, handoff=handoff)
+            pack = self._pack(pack_assignment, assignment["role_id"], task, handoff=handoff)
         except WorkflowContractError:
             engine.revoke_run(
-                self.store, run_id=run_id, expected_version=assignment["run_version"],
+                self.store, run_id=run["run_id"], expected_version=self.inspect(run["run_id"])["version"],
                 reason="assignment pack could not be issued safely",
             )
             raise
         inputs = self._inputs(assignment)
-        if own_previous:
-            prior = run["submissions"][own_previous]["artifacts"]
+        for old in assignment["rejected_submissions"]:
+            prior = old["artifacts"]
             inputs.update({entry["artifact_id"]: self._content(entry["digest"]) for entry in prior})
-        dispatch = {
+        return {
             "assignment": assignment, "pack": pack, "task": task,
             "inputs": {key: value.decode("utf-8") for key, value in inputs.items()},
         }
-        if connection is not None:
-            return self._execute_live(connection, dispatch)
-        return dispatch
 
-    def _execute_live(self, connection: CodexProvider, dispatch: Record) -> Record:
+    @staticmethod
+    def _require_live(connection: CodexProvider) -> None:
+        status = connection.status()
+        if status["states"].get("execution_permitted") is not True:
+            _refuse(status["refusal"] or "REFUSE_TOOL_ISOLATION", "managed live dispatch is unavailable")
+
+    def _pending_dispatch(self, assignment: Record) -> Record:
+        effect = next((
+            effect for effect in self.store.list_outbox(assignment["run_id"])
+            if effect["kind"] == "dispatch" and effect["payload"]["assignment_id"] == assignment["assignment_id"]
+            and effect["status"] == "pending"
+        ), None)
+        if effect is None:
+            _refuse("REFUSE_OUTBOX", "dispatch no longer has a pending delivery")
+        return effect
+
+    def _execute_live(
+        self, connection: CodexProvider, dispatch: Record, *,
+        expected_version: int, effect: Record | None = None,
+    ) -> Record:
         assignment = dispatch["assignment"]
         assignment_id = assignment["assignment_id"]
         run_id = assignment["run_id"]
-        effect = next(
-            effect for effect in self.store.list_outbox(run_id)
-            if effect["kind"] == "dispatch" and effect["payload"]["assignment_id"] == assignment_id
-            and effect["status"] == "pending"
-        )
+        if effect is None:
+            effect = self._pending_dispatch(assignment)
         prompt_pack = {key: dispatch["pack"][key] for key in ("injected", "permissions", "forbidden")}
         role_pack = canonical_json(prompt_pack)
         task_input = canonical_json({
             "task": dispatch["task"], "inputs": redact_obj(dispatch["inputs"]),
             "rejection_findings": redact_obj(assignment["rejection_findings"]),
+            "revision": assignment["revision"],
+            "predecessor_submission_ids": assignment["predecessor_submission_ids"],
+            "input_artifact_digests": assignment["input_artifact_digests"],
+            "output_contract": assignment["output_contract"],
         })
         self._policy(self.inspect(run_id))
         effect_id = effect["effect_id"]
-        engine.claim_outbox(self.store, effect_id=effect_id)
+        engine.claim_outbox(self.store, effect_id=effect_id, expected_version=expected_version)
         try:
             turn = connection.run_turn(
                 role_pack=role_pack, task_input=task_input, output_schema=_LIVE_SCHEMA,
@@ -385,7 +468,45 @@ class WorkflowController:
         except Exception:
             engine.reconcile_outbox(self.store, effect_id=effect_id, outcome="uncertain")
             raise
-        payload = turn["result"]
+        try:
+            receipt = self._apply_live_action(assignment, effect_id, turn["result"], turn["usage"])
+        except Exception:
+            engine.reconcile_outbox(self.store, effect_id=effect_id, outcome="failed")
+            raise
+        engine.reconcile_outbox(self.store, effect_id=effect_id, outcome="succeeded")
+        return {"assignment_id": assignment_id, "receipt": receipt}
+
+    def _apply_live_action(
+        self, assignment: Record, effect_id: str, output: Record, usage: Mapping[str, object] | None,
+    ) -> Record:
+        run_id = assignment["run_id"]
+        assignment_id = assignment["assignment_id"]
+        actor = {"assignment_id": assignment_id, "session_id": assignment["session_id"]}
+        output = _live_payload(output)
+        action = output["action"]
+        payload = output[action]
+        if action == "reject":
+            packet = {**payload, "event_id": effect_id, "revision": assignment["revision"]}
+            submission_id = packet.pop("submission_id")
+            packet["sanitized_evidence"] = {"evidence_digest": packet.pop("evidence_digest")}
+            return self._reject(run_id, **actor, submission_id=submission_id, rejection=packet, trusted_live=True)
+        if action == "message":
+            recipient = payload["recipient_step_id"]
+            now = datetime.now(UTC)
+            run = self.inspect(run_id)
+            seconds = min(
+                (
+                    edge.get("max_elapsed_seconds", 600) for edge in run["spec"]["communication"]["edges"]
+                    if edge["from_step_id"] == assignment["step_id"] and edge["to_step_id"] == recipient
+                    and payload["kind"] in edge["kinds"]
+                ),
+                default=0,
+            )
+            message = {
+                **payload, "message_id": effect_id, "created_at": now.isoformat(),
+                "expires_at": (now + timedelta(seconds=min(seconds, 30))).isoformat(),
+            }
+            return self._message(run_id, **actor, recipient_step_id=recipient, message=message, trusted_live=True)
         artifact_id, content = payload["artifact_id"], payload["content"]
         rejected = assignment["rejected_submissions"]
         result = {
@@ -396,15 +517,10 @@ class WorkflowController:
         }
         if rejected:
             result["supersedes_submission_id"] = rejected[0]["submission_id"]
-        try:
-            receipt = self._record(
-                run_id, assignment_id=assignment_id, session_id=assignment["session_id"],
-                result=result, artifacts={artifact_id: content}, trusted_usage=turn["usage"],
-            )
-        except Exception:
-            engine.reconcile_outbox(self.store, effect_id=effect_id, outcome="failed")
-            raise
-        return {"assignment_id": assignment_id, "receipt": receipt}
+        return self._record(
+            run_id, **actor, result=result, artifacts={artifact_id: content},
+            trusted_usage=usage, trusted_live=True,
+        )
 
     def _content(self, content_digest: str) -> bytes:
         with self.store.transaction(write=False) as db:
@@ -431,12 +547,11 @@ class WorkflowController:
     def _record(
         self, run_id: str, *, assignment_id: str, session_id: str, result: Mapping[str, object],
         artifacts: Mapping[str, str], trusted_usage: Mapping[str, object] | None = None,
+        trusted_live: bool = False,
     ) -> Record:
         run = self.inspect(run_id)
         self._policy(run)
-        assignment = self._actor(run, assignment_id, session_id, "submit")
-        if assignment["provider"]["transport_kind"] != "mock" and trusted_usage is None:
-            _refuse("REFUSE_ASSIGNMENT", "only the live broker can record this assignment")
+        assignment = self._actor(run, assignment_id, session_id, "submit", trusted_live=trusted_live)
         if not isinstance(result, Mapping) or not isinstance(artifacts, Mapping):
             _refuse("REFUSE_RESULT", "result and artifact payloads must be objects")
         raw = {**result, "checks": [], "usage": trusted_usage}
@@ -445,6 +560,16 @@ class WorkflowController:
             output_contract=assignment["output_contract"],
         )
         content_by_id = _artifact_bytes(draft["artifacts"], artifacts)
+        _, step = self._step(run, assignment["step_id"])
+        verdict = None
+        if engine.feature_gate(run, step):
+            if len(content_by_id) != 1:
+                _refuse("REFUSE_RESULT", "gate requires exactly one verdict artifact")
+            try:
+                verdict = json.loads(next(iter(content_by_id.values())))
+            except (ValueError, RecursionError):
+                _refuse("REFUSE_RESULT", "gate verdict artifact must be JSON")
+            verdict = engine.validate_feature_verdict(assignment, verdict)
         request_digest = digest(draft)
         result_id = draft["result_id"]
         stored = self._saved_result(assignment_id, result_id, request_digest)
@@ -476,6 +601,9 @@ class WorkflowController:
             {**draft, "checks": observations}, assignment=assignment,
             output_contract=assignment["output_contract"],
         )
+        if verdict is not None:
+            verified["gate_verdict"] = verdict
+        self._policy(self.inspect(run_id))
         with self.store.transaction() as db:
             for entry in draft["artifacts"]:
                 db.execute(
@@ -505,9 +633,16 @@ class WorkflowController:
         self, run_id: str, *, assignment_id: str, session_id: str, submission_id: str,
         rejection: Mapping[str, object],
     ) -> Record:
+        return self._reject(run_id, assignment_id=assignment_id, session_id=session_id,
+                            submission_id=submission_id, rejection=rejection)
+
+    def _reject(
+        self, run_id: str, *, assignment_id: str, session_id: str, submission_id: str,
+        rejection: Mapping[str, object], trusted_live: bool = False,
+    ) -> Record:
         run = self.inspect(run_id)
         self._policy(run)
-        self._actor(run, assignment_id, session_id, "reject")
+        self._actor(run, assignment_id, session_id, "reject", trusted_live=trusted_live)
         return engine.reject_submission(
             self.store, reviewer_assignment_id=assignment_id,
             submission_id=submission_id, rejection=redact_obj(rejection),
@@ -539,9 +674,16 @@ class WorkflowController:
         self, run_id: str, *, assignment_id: str, session_id: str, recipient_step_id: str,
         message: Mapping[str, object],
     ) -> Record:
+        return self._message(run_id, assignment_id=assignment_id, session_id=session_id,
+                             recipient_step_id=recipient_step_id, message=message)
+
+    def _message(
+        self, run_id: str, *, assignment_id: str, session_id: str, recipient_step_id: str,
+        message: Mapping[str, object], trusted_live: bool = False,
+    ) -> Record:
         run = self.inspect(run_id)
         self._policy(run)
-        assignment = self._actor(run, assignment_id, session_id, "message")
+        assignment = self._actor(run, assignment_id, session_id, "message", trusted_live=trusted_live)
         return deliver_message(
             self.store, assignment=assignment, recipient_step_id=recipient_step_id, message=message,
         )
@@ -555,6 +697,55 @@ class WorkflowController:
                       "event_id": event_id, "policy_resolved": True},
         )
 
+    def reconcile(
+        self, run_id: str, *, expected_version: int, effect_id: str,
+        outcome: str, reason: str, event_id: str,
+    ) -> Record:
+        run = self.inspect(run_id)
+        # An operator may resolve what already happened even after the run has been revoked.
+        if not run["revoked"] and run["status"] not in {"cancelled", "complete"}:
+            try:
+                self._policy(run)
+            except WorkflowContractError:
+                run = self.inspect(run_id)
+                if not run["revoked"]:
+                    raise
+        return engine.reconcile_outbox(
+            self.store, run_id=run_id, expected_version=expected_version, effect_id=effect_id,
+            outcome=outcome, decision={
+                "event_id": event_id, "actor_id": "local-operator", "reason": redact_text(reason),
+            },
+        )
+
+    def retry_dispatch(self, run_id: str, *, expected_version: int, effect_id: str) -> Record:
+        run = self.inspect(run_id)
+        task = self._policy(run)
+        effects = self.store.list_outbox(run_id)
+        effect = next((
+            entry for entry in effects if entry["kind"] == "dispatch" and entry["status"] == "pending"
+            and (entry["effect_id"] == effect_id or entry.get("replaces_effect_id") == effect_id)
+        ), None)
+        if effect is None:
+            _refuse("REFUSE_OUTBOX", "no authorized pending dispatch")
+        assignment = self.store.get_assignment(effect["payload"]["assignment_id"])
+        engine._current(run, assignment, "submit")
+        _, step = self._step(run, assignment["step_id"])
+        engine.feature_gate(run, step)
+        missing = set(assignment["required_checks"]) - self.checks.keys()
+        if missing:
+            _refuse("REFUSE_RESULT", "no trusted runner for " + ", ".join(sorted(missing)))
+        predecessors = [run["submissions"][key] for key in assignment["predecessor_submission_ids"]]
+        payload = {"predecessors": predecessors, "findings": assignment["rejection_findings"]}
+        handoff = canonical_json(redact_obj(payload)) if predecessors or payload["findings"] else None
+        dispatch = self._dispatch_payload(run, assignment, task, handoff=handoff)
+        if assignment["provider"]["transport_kind"] == "app_server_stdio":
+            with self.codex_connection(assignment["provider"]) as connection:
+                self._require_live(connection)
+                return self._execute_live(connection, dispatch, expected_version=expected_version, effect=effect)
+        self._policy(self.inspect(run_id))
+        engine.claim_outbox(self.store, effect_id=effect["effect_id"], expected_version=expected_version)
+        return dispatch
+
     def complete(self, run_id: str) -> Record:
         run = self.inspect(run_id)
         if run["status"] == "complete":
@@ -565,6 +756,7 @@ class WorkflowController:
         effects = [
             effect for effect in self.store.list_outbox(run_id)
             if effect["kind"] == "hook" and effect["revision"] == run["revision"]
+            and effect["status"] != "not_delivered"
         ]
         if len(effects) != 1 or effects[0]["status"] != "pending":
             _refuse("REFUSE_HOOK", "the completion effect needs reconciliation")
@@ -574,7 +766,8 @@ class WorkflowController:
         if hook_id != "none" and hook is None:
             _refuse("REFUSE_HOOK", "completion hook has no trusted handler")
         effect_id = effect["effect_id"]
-        engine.claim_outbox(self.store, effect_id=effect_id)
+        self._policy(self.inspect(run_id))
+        engine.claim_outbox(self.store, effect_id=effect_id, expected_version=run["version"])
         try:
             if hook is not None and hook_id != "none":
                 hook(run)
@@ -590,15 +783,27 @@ def _content_digest(content: bytes) -> str:
 
 
 def _live_payload(raw: Mapping[str, object]) -> Record:
-    if set(raw) != set(_LIVE_SCHEMA["required"]):
+    if not isinstance(raw, Mapping) or set(raw) != set(_LIVE_SCHEMA["required"]):
         _refuse("REFUSE_RESULT", "live output has unexpected fields")
-    artifact_id, content = raw["artifact_id"], raw["content"]
-    if (
-        not isinstance(artifact_id, str) or not artifact_id.strip()
-        or not isinstance(content, str) or len(content.encode()) > MAX_ARTIFACT_BYTES
-        or not isinstance(raw["finding_dispositions"], list)
-    ):
-        _refuse("REFUSE_RESULT", "live output has invalid artifact content or finding dispositions")
+    action = raw["action"]
+    if action not in ("submit", "reject", "message"):
+        _refuse("REFUSE_RESULT", "live output has an unknown action")
+    if any(raw[field] is not None for field in ("submit", "reject", "message") if field != action):
+        _refuse("REFUSE_RESULT", "live output must select exactly one action")
+    payload = raw[action]
+    schema = _LIVE_SCHEMA["properties"][action]["anyOf"][0]
+    if not isinstance(payload, Mapping) or set(payload) != set(schema["required"]):
+        _refuse("REFUSE_RESULT", "live action has unexpected fields")
+    for field, rule in schema["properties"].items():
+        value = payload[field]
+        if (
+            rule["type"] == "string" and not isinstance(value, str)
+            or rule["type"] == "array" and not isinstance(value, list)
+            or "enum" in rule and value not in rule["enum"]
+        ):
+            _refuse("REFUSE_RESULT", "live action has invalid fields")
+    if action == "submit" and len(payload["content"].encode()) > MAX_ARTIFACT_BYTES:
+        _refuse("REFUSE_RESULT", "live artifact exceeds its size limit")
     return dict(raw)
 
 
