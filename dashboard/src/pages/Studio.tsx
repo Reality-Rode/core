@@ -666,14 +666,14 @@ function OrganizationStudio({ organization }: { organization: string }) {
             { id: "policies", label: "Policies", count: policies.length },
             { id: "roles", label: "Roles", count: roles.length },
             { id: "workflows", label: "Workflows", count: workflows.length },
-            {
+            ...(authoringEnabled ? [{
               id: "proposals",
               label: "Proposals Queue",
               count: proposals.filter((p) => p.status === "staged").length,
-            },
+            }] : []),
           ]}
         />
-        <button
+        {authoringEnabled && <button
           type="button"
           onClick={() => {
             setDraftKind(
@@ -685,7 +685,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
         >
           <Sparkles size={14} />
           Draft with Agent
-        </button>
+        </button>}
       </div>
 
       {authoringEnabled && activeTab === "workflows" && (
@@ -769,7 +769,9 @@ function OrganizationStudio({ organization }: { organization: string }) {
         </section>
       ) : null}
 
-      {activeTab === "proposals" ? (
+      {activeTab === "proposals" && !authoringEnabled ? (
+        <p className="text-sm text-secondary">Open the desktop dashboard to review the proposal queue.</p>
+      ) : activeTab === "proposals" ? (
         <section className="space-y-4">
           <div className="flex flex-wrap items-center gap-2">
             {["all", "staged", "promoted", "discarded"].map((st) => (
@@ -843,7 +845,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
         </section>
       ) : (
         <div className="grid gap-6 lg:grid-cols-12">
-          <section className="space-y-3 lg:col-span-5">
+          <section className={authoringEnabled ? "space-y-3 lg:col-span-5" : "space-y-3 lg:col-span-12"}>
             <div className="flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 {activeTab === "policies" ? (
@@ -855,7 +857,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
                 )}
                 Active {activeTab}
               </h2>
-              <button
+              {authoringEnabled && <button
                 type="button"
                 onClick={() =>
                   openEditorForKind(
@@ -865,7 +867,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
                 className="rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-page"
               >
                 + New {activeTab === "policies" ? "policy" : activeTab === "roles" ? "role" : "workflow"}
-              </button>
+              </button>}
             </div>
 
             {activeTab === "workflows" ? (
@@ -877,7 +879,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono font-semibold text-fg">{wf.id}</span>
-                      <button
+                      {authoringEnabled && <button
                         type="button"
                         disabled={loadingDoc}
                         onClick={() => {
@@ -886,7 +888,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
                         className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page disabled:opacity-50"
                       >
                         Edit
-                      </button>
+                      </button>}
                     </div>
                     <div className="mt-2">
                       <ChipList items={wf.steps} limit={6} />
@@ -903,7 +905,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono font-semibold text-fg">{doc.id}</span>
-                      <button
+                      {authoringEnabled && <button
                         type="button"
                         disabled={loadingDoc}
                         onClick={() => {
@@ -912,7 +914,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
                         className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page disabled:opacity-50"
                       >
                         Edit
-                      </button>
+                      </button>}
                     </div>
                     <div className="mt-1.5">
                       <ChipList items={doc.tags || []} limit={4} />
@@ -923,7 +925,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
             )}
           </section>
 
-          <section className="min-w-0 space-y-4 rounded-control border border-border bg-surface p-4 lg:col-span-7">
+          {authoringEnabled && <section className="min-w-0 space-y-4 rounded-control border border-border bg-surface p-4 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <FileText size={15} />
@@ -1092,7 +1094,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
                 ))}
               </div>
             ) : null}
-          </section>
+          </section>}
         </div>
       )}
 

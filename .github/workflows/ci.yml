@@ -162,4 +162,5 @@ jobs:
         run: |
           npm ci
           node --experimental-strip-types --test scripts/shadowing.test.mjs
+          node --test scripts/lan.test.mjs
           npm run build

@@ -13,6 +13,7 @@ import {
 type KnowledgeTab = "docs" | "proposals";
 
 export function KnowledgePage() {
+  const notesEnabled = Boolean(document.querySelector('meta[name="rr-notes-token"]'));
   const [searchParams, setSearchParams] = useSearchParams();
   const [rows, setRows] = useState<KnowledgeRow[] | null>(null);
   const [proposals, setProposals] = useState<ProposalRow[]>([]);
@@ -130,12 +131,12 @@ export function KnowledgePage() {
             { id: "proposals", label: "Proposals", count: suggestions.length },
           ]}
         />
-        <Link
+        {notesEnabled && <Link
           to="/studio?tab=policies"
           className="rounded-control border border-border bg-surface px-3 py-1.5 text-xs font-medium text-accent-mid hover:bg-accent-tint"
         >
           Author in Studio →
-        </Link>
+        </Link>}
       </div>
 
       {activeTab === "docs" ? (
@@ -257,7 +258,7 @@ export function KnowledgePage() {
         </div>
       ) : (
         <div className="space-y-6">
-          <div className="rounded-control border border-border bg-surface p-4">
+          {notesEnabled && <div className="rounded-control border border-border bg-surface p-4">
             <h2 className="mb-2 text-sm font-medium">Suggest a new note</h2>
             <div className="space-y-2">
               <input
@@ -280,23 +281,23 @@ export function KnowledgePage() {
                 Suggested note
               </button>
             </div>
-          </div>
+          </div>}
 
           {suggestions.length === 0 ? (
-            <EmptyState title="No pending proposals" hint="Submit a note above or generate proposals from pipeline runs." />
+            <EmptyState title="No pending proposals" hint={notesEnabled ? "Submit a note above or generate proposals from pipeline runs." : "New proposals will appear here."} />
           ) : (
             <ul className="space-y-3">
               {suggestions.map((p) => (
                 <li key={p.id} className="rounded-control border border-border bg-surface p-4">
                   <p className="font-mono text-xs text-muted">{p.id} · {p.path}</p>
                   {p.body && <p className="mt-2 whitespace-pre-wrap text-sm text-secondary">{p.body}</p>}
-                  <button
+                  {notesEnabled && <button
                     type="button"
                     onClick={() => acceptProposal(p.id)}
                     className="mt-3 rounded-control bg-accent px-3 py-1 text-sm text-accent-fg"
                   >
                     Accept note
-                  </button>
+                  </button>}
                 </li>
               ))}
             </ul>

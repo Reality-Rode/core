@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
   Boxes,
@@ -31,6 +31,8 @@ const NAV = [
 ];
 
 export function Shell() {
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
   const [orgs, setOrgs] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
   const orgId = decodeURIComponent(window.location.pathname.split("/")[2] || "default");
@@ -82,6 +84,13 @@ export function Shell() {
           {error && <span role="alert">Unable to load organizations: {error}</span>}
           <SearchInput />
         </div>
+        <nav aria-label="Mobile dashboard" className="border-b border-border bg-surface px-4 py-2 md:hidden">
+          <select aria-label="Dashboard page" className="w-full rounded-control border border-border bg-page px-3 py-2 text-sm"
+            value={NAV.find(({ to }) => pathname === to || pathname.startsWith(to + "/"))?.to ?? "/"}
+            onChange={(event) => navigate(event.target.value)}>
+            {NAV.map(({ to, label }) => <option key={to} value={to}>{label}</option>)}
+          </select>
+        </nav>
         <Outlet />
       </main>
     </div>
