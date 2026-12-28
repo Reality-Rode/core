@@ -21,6 +21,7 @@ from .role_injection_export import discover_active_docs
 from .workflow_channels import deliver_message
 from .workflow_checks import CHECK_KINDS, TrustedChecks
 from .workflow_guard import build_assignment_pack, validate_result_envelope
+from .workflow_inputs import check_expiry, read_inputs
 from .workflow_spec import (
     WorkflowConflictError,
     WorkflowContractError,
@@ -148,6 +149,8 @@ class WorkflowController:
         hooks: Mapping[str, Hook] | None = None,
         codex_connection: Callable[[Record], CodexProvider] = CodexProvider,
         authorization: Authorization | None = None,
+        authorize_delivery: Callable[[Record], None] | None = None,
+        project_input_root: Path | None = None,
         patch_storage: Path | None = None,
         trusted_checks: TrustedChecks | None = None,
     ):
@@ -162,6 +165,8 @@ class WorkflowController:
         self.hooks = dict(hooks or {})
         self.codex_connection = codex_connection
         self.authorization = authorization
+        self.authorize_delivery = authorize_delivery
+        self.project_input_root = project_input_root
         self._store_path = Path(data_dir) / STORE_FILENAME
         self.patch_storage = Path(patch_storage) if patch_storage is not None else Path(data_dir) / "workflow-patches"
         self.trusted_checks = trusted_checks
@@ -206,7 +211,7 @@ class WorkflowController:
         policies = {key for key, doc in docs.items() if doc["type"] == "policy"}
         return specs, docs, roles, policies
 
-    def _authorization(self) -> Record:
+    def _authorization(self, run_id: str | None = None) -> Record:
         if self.authorization is None:
             return {"restrictions": []}
         authorization = self.authorization()
@@ -218,10 +223,17 @@ class WorkflowController:
             or any(not isinstance(layer, Mapping) for layer in authorization["restrictions"])
         ):
             _refuse("REFUSE_POLICY", "organization authorization does not match the repository")
-        return dict(authorization)
+        # A grant is pinned to one run. Provisioning a different job must not
+        # invalidate unrelated jobs or disclose the other job's logical paths.
+        scoped = dict(authorization)
+        grants = [g for g in scoped.pop("project_inputs", []) if g["run_id"] == run_id]
+        if grants:
+            scoped["project_inputs"] = grants
+        return scoped
 
-    def _resolve(self, task: str, workflow_id: str | None) -> tuple[Record, str | None]:
-        authorization = self._authorization()
+    def _resolve(
+        self, task: str, workflow_id: str | None, authorization: Record,
+    ) -> tuple[Record, str | None]:
         specs, docs, roles, policies = self._catalog()
         preview = resolve_workflow(
             organization_id=self.organization_id, repository_id=self.repository_id,
@@ -247,11 +259,11 @@ class WorkflowController:
         return preview, digest(catalog)
 
     def preview(self, task: str, workflow_id: str | None = None) -> Record:
-        preview, _ = self._resolve(task, workflow_id)
+        preview, _ = self._resolve(task, workflow_id, self._authorization())
         return preview
 
     def start(self, run_id: str, task: str, workflow_id: str | None = None) -> Record:
-        preview, catalog_digest = self._resolve(task, workflow_id)
+        preview, catalog_digest = self._resolve(task, workflow_id, self._authorization(run_id))
         spec = preview["workflow"]
         if spec["legacy"]:
             _refuse("REFUSE_WORKFLOW", "use legacy admission for this workflow")
@@ -291,15 +303,19 @@ class WorkflowController:
         return run
 
     def _policy(self, run: Record) -> str:
+        return self._policy_snapshot(run)[0]
+
+    def _policy_snapshot(self, run: Record) -> tuple[str, Record]:
         with self.store.transaction(write=False) as db:
             saved = db.execute(
                 "SELECT catalog_digest, task FROM broker_runs WHERE run_id = ?", (run["run_id"],)
             ).fetchone()
         try:
-            _, current = self._resolve("", run["workflow_id"])
+            authorization = self._authorization(run["run_id"])
+            _, current = self._resolve("", run["workflow_id"], authorization)
         except (ValueError, OSError):
             current = None
-        if not saved or current != saved[0]:
+        if not saved or current is None or current != saved[0]:
             if not run["revoked"] and run["status"] in {"ready", "running", "paused", "completion_pending"}:
                 engine.revoke_run(
                     self.store, run_id=run["run_id"], expected_version=run["version"],
@@ -308,8 +324,8 @@ class WorkflowController:
             _refuse("REFUSE_POLICY", "workflow or required knowledge changed or is unavailable")
         task = saved[1]
         if self._uses_patch_contract(run["spec"]) and task.startswith("\x00"):
-            return self._patch_metadata(run, saved)["task"]
-        return task
+            task = self._patch_metadata(run, saved)["task"]
+        return task, authorization
 
     @staticmethod
     def _contract_version(contract: object) -> object:
@@ -481,7 +497,7 @@ class WorkflowController:
         worker_id: str | None,
     ) -> Record:
         run = self.inspect(run_id)
-        task = self._policy(run)
+        task, authority = self._policy_snapshot(run)
         index, step = self._step(run, run["active_step_id"])
         worker = self._worker(step, worker_id)
         binding = engine._provider(run, provider)
@@ -489,6 +505,7 @@ class WorkflowController:
             _refuse("REFUSE_PROVIDER", "offline mock must be selected explicitly")
         self._require_checks(step)
         live = binding["transport_kind"] == "app_server_stdio"
+        self._require_input_channel(authority, live=live)
         challenge = self._gate_dispatch_context(run, step, live=live)
         steps = run["spec"]["steps"]
         previous = list(run["accepted"].get(steps[index - 1]["step_id"], {}).values()) if index else []
@@ -524,8 +541,48 @@ class WorkflowController:
         if connection is not None:
             return self._execute_live(connection, dispatch, expected_version=assignment["run_version"])
         effect = self._pending_dispatch(assignment)
-        engine.claim_outbox(self.store, effect_id=effect["effect_id"], expected_version=assignment["run_version"])
+        self._claim_dispatch(dispatch, effect, assignment["run_version"])
         return dispatch
+
+    def _require_input_channel(self, authority: Record, *, live: bool) -> None:
+        if not authority.get("project_inputs"):
+            return
+        if live:
+            _refuse("REFUSE_INPUT", "project inputs require an offline run")
+        if self.project_input_root is None or self.authorize_delivery is None:
+            _refuse("REFUSE_INPUT", "project inputs require a private operator response")
+
+    def _claim_dispatch(self, dispatch: Record, effect: Record, expected_version: int) -> None:
+        """Close the queueing gap for initial deliveries and retries on both transports."""
+        assignment = dispatch["assignment"]
+        run_id = assignment["run_id"]
+        effect_id = effect["effect_id"]
+        engine.claim_outbox(self.store, effect_id=effect_id, expected_version=expected_version)
+        try:
+            current = self.inspect(run_id)
+            engine._current(current, assignment, "submit")
+            _, authority = self._policy_snapshot(current)
+            if self.authorize_delivery is not None:
+                self.authorize_delivery(assignment)
+            grants = authority.get("project_inputs")
+            if grants:
+                self._require_input_channel(authority, live=assignment["provider"]["transport_kind"] != "mock")
+                permissions = dispatch["pack"]["permissions"]
+                scoped = {**assignment, "allowed_actions": permissions["allowed_actions"]}
+                inputs = read_inputs(self.project_input_root, grants, scoped)
+                # Recheck after filesystem I/O. Never put bytes into the assignment,
+                # the durable outbox, the role pack, or a live provider prompt.
+                self._policy(self.inspect(run_id))
+                self.authorize_delivery(assignment)
+                check_expiry(grants, scoped)
+                if inputs:
+                    dispatch["project_inputs"] = inputs
+            engine._current(self.inspect(run_id), assignment, "submit")
+        except (ValueError, OSError):
+            # We know no transport received this attempt. Do not leave a dangling
+            # claim or grant an automatic retry after an authorization failure.
+            engine.reconcile_outbox(self.store, effect_id=effect_id, outcome="failed")
+            raise
 
     def _dispatch_payload(
         self, run: Record, assignment: Record, task: str, *, handoff: str | None = None,
@@ -624,7 +681,7 @@ class WorkflowController:
         validate_managed_turn_inputs(role_pack=role_pack, task_input=task_input, output_schema=_LIVE_SCHEMA)
         self._policy(self.inspect(run_id))
         effect_id = effect["effect_id"]
-        engine.claim_outbox(self.store, effect_id=effect_id, expected_version=expected_version)
+        self._claim_dispatch(dispatch, effect, expected_version)
         try:
             turn = connection.run_turn(
                 role_pack=role_pack, task_input=task_input, output_schema=_LIVE_SCHEMA,
@@ -949,7 +1006,7 @@ class WorkflowController:
 
     def retry_dispatch(self, run_id: str, *, expected_version: int, effect_id: str) -> Record:
         run = self.inspect(run_id)
-        task = self._policy(run)
+        task, authority = self._policy_snapshot(run)
         effects = self.store.list_outbox(run_id)
         effect = next((
             entry for entry in effects if entry["kind"] == "dispatch" and entry["status"] == "pending"
@@ -962,6 +1019,7 @@ class WorkflowController:
         _, step = self._step(run, assignment["step_id"])
         self._require_checks(step)
         live = assignment["provider"]["transport_kind"] == "app_server_stdio"
+        self._require_input_channel(authority, live=live)
         challenge = self._gate_dispatch_context(run, step, live=live)
         predecessors = [run["submissions"][key] for key in assignment["predecessor_submission_ids"]]
         payload = {"predecessors": predecessors, "findings": assignment["rejection_findings"]}
@@ -972,7 +1030,7 @@ class WorkflowController:
                 self._require_live(connection)
                 return self._execute_live(connection, dispatch, expected_version=expected_version, effect=effect)
         self._policy(self.inspect(run_id))
-        engine.claim_outbox(self.store, effect_id=effect["effect_id"], expected_version=expected_version)
+        self._claim_dispatch(dispatch, effect, expected_version)
         return dispatch
 
     def complete(self, run_id: str) -> Record:

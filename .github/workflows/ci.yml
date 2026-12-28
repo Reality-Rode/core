@@ -6,7 +6,7 @@ on:
     paths-ignore:
       - "docs/**"
   pull_request:
-    branches: [main]
+    branches: [main, "feat/**"]
     paths-ignore:
       - "docs/**"
 

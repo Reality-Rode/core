@@ -21,11 +21,15 @@ from .org_resolver import OrgPaths, confined_path
 from .role_injection_export import discover_active_docs
 from .workflow_checks import TrustedChecks, validate_issuers
 from .workflow_controller import STORE_FILENAME, WorkflowController
+from .workflow_inputs import validate_grants
 from .workflow_store import digest, read_assignment
 
 _HEX_256 = re.compile(r"[0-9a-f]{64}")
 _BASE_POLICIES = {"policy-destructive-ops": "1.0.0", "policy-secrets": "1.0.0"}
 _OPERATOR_TOKEN = "RR_WORKFLOW_OPERATOR_TOKEN"
+# A broad write assignment in the harness checkout must not reach another
+# organization's data, or change the policy used to authorize the assignment.
+_CONTROL_PATHS = ("orgs/", "knowledge/", "shared/policies/", ".reality-rode/")
 
 
 def _profile_directory() -> Path:
@@ -175,14 +179,21 @@ class WorkflowAccess:
             raise ValueError("REFUSE_ROLLOUT: managed workflow rollout is disabled")
         manifest = current.manifest
         issuers = validate_issuers(rollout.get("trusted_check_issuers"))
+        grants = validate_grants(rollout.get("project_inputs", []))
+        restrictions = {"required_policy_ids": sorted(self.shared_policies())}
+        if current.target_repo_root == current.code_root:
+            restrictions["denied_paths"] = list(_CONTROL_PATHS)
+            if any(grant["path"].casefold().startswith(_CONTROL_PATHS) for grant in grants):
+                raise ValueError("REFUSE_INPUT: protected project path")
         return {
             "organization_id": current.org_id,
             "repository_id": str(current.target_repo_root),
             "active_role_ids": sorted(manifest.active_roles) if manifest else None,
             "excluded_ids": sorted(manifest.excluded_ids) if manifest else [],
             "allow_mock": rollout.get("allow_mock") is True,
+            **({"project_inputs": grants} if grants else {}),
             **({"trusted_check_issuers": issuers} if issuers else {}),
-            "restrictions": [{"required_policy_ids": sorted(self.shared_policies())}],
+            "restrictions": [restrictions],
         }
 
     def authorize_demo(self) -> None:
@@ -190,7 +201,13 @@ class WorkflowAccess:
         self.require_mock()
         self.authorization()
 
-    def controller(self, **kwargs: Any) -> WorkflowController:
+    def _authorize_delivery(self, assignment: dict[str, Any]) -> None:
+        """Check the current operator proof again at delivery, including queued retries."""
+        self.require_operator()
+        if assignment["provider"]["transport_kind"] == "mock":
+            self.require_mock()
+
+    def controller(self, *, private_dispatch: bool = False, **kwargs: Any) -> WorkflowController:
         org = self.org
         manifest = org.manifest
         # The authority location is selected by the local OS profile, never by a request or a repository.
@@ -210,6 +227,10 @@ class WorkflowAccess:
             default_workflow_id=manifest.default_workflow if manifest else "feature-delivery",
             excluded_ids=manifest.excluded_ids if manifest else (),
             patch_storage=authority / "patches",
+            # The Studio subprocess can inherit operator credentials. Its response
+            # channel is shared, so only the direct operator CLI opts in to bytes.
+            project_input_root=authority / "project-inputs" if private_dispatch else None,
+            authorize_delivery=self._authorize_delivery,
             trusted_checks=TrustedChecks(authority / "evidence", issuers) if issuers else None,
             authorization=self.authorization, **kwargs,
         )

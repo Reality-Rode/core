@@ -7,10 +7,11 @@ import os
 from pathlib import Path
 
 from agents import Agent, Runner, function_tool, trace
+from agents.tracing import gen_span_id, gen_trace_id
 
 from .knowledge_tools import consult_knowledge
 from .telemetry import LocalFileExporter
-from .tracing import LocalJSONLTracingProcessor, register_processor
+from .tracing import trace_sink
 
 search_knowledge = function_tool(consult_knowledge)
 
@@ -21,42 +22,47 @@ async def run_hello_world(use_stub: bool = False) -> str:
     If OPENAI_API_KEY is absent or use_stub=True, runs in stub mode.
     Both paths emit real spans via the TracingProcessor.
     """
-    traces_dir = Path("traces")
-    traces_dir.mkdir(exist_ok=True)
+    traces_dir = Path("traces").absolute()
     span_file = traces_dir / "spans.jsonl"
-
-    # Register the real processor (live runs will use it automatically)
-    processor = register_processor(span_file)
-
     exporter = LocalFileExporter(traces_dir / "telemetry.jsonl")
 
     if use_stub or not os.getenv("OPENAI_API_KEY"):
-        # Stub: still emit through the real processor methods
-        # Create minimal objects compatible with the processor
         class _StubTrace:
-            trace_id = "stub-trace-1"
+            trace_id = gen_trace_id()
             name = "hello_world_run"
+            metadata: dict[str, object] = {}
 
-        class _StubSpan:
-            span_id = "stub-span-1"
-            trace_id = "stub-trace-1"
-            name = "agent_run"
-            attributes = {}
+        stub_trace = _StubTrace()
 
-        processor.on_trace_start(_StubTrace())
-        processor.on_span_start(_StubSpan())
-        consulted = consult_knowledge("auth")
-        exporter.export(
-            {
-                "type": "knowledge_consult",
-                "query": "auth",
-                "used": consulted not in ("knowledge package not installed", "knowledge corpus not found", "no knowledge matches"),
-                "preview": consulted[:200],
-            }
-        )
+        with trace_sink(span_file, stub_trace) as processor:
+            class _StubSpan:
+                span_id = gen_span_id()
+                trace_id = stub_trace.trace_id
+                trace_metadata = stub_trace.metadata
+                name = "agent_run"
+                attributes = {}
+
+            stub_span = _StubSpan()
+            processor.on_trace_start(stub_trace)
+            processor.on_span_start(stub_span)
+            try:
+                consulted = consult_knowledge("auth")
+                exporter.export(
+                    {
+                        "type": "knowledge_consult",
+                        "query": "auth",
+                        "used": consulted not in (
+                            "knowledge package not installed",
+                            "knowledge corpus not found",
+                            "no knowledge matches",
+                        ),
+                        "preview": consulted[:200],
+                    }
+                )
+            finally:
+                processor.on_span_end(stub_span)
+                processor.on_trace_end(stub_trace)
         result = "Hello from stub agent! (no API key)"
-        processor.on_span_end(_StubSpan())
-        processor.on_trace_end(_StubTrace())
         exporter.export({"type": "hello_run", "mode": "stub", "result": result})
         return result
 
@@ -69,7 +75,8 @@ async def run_hello_world(use_stub: bool = False) -> str:
         ),
         tools=[search_knowledge],
     )
-    with trace("hello_world_run"):
+    hello_trace = trace("hello_world_run")
+    with trace_sink(span_file, hello_trace), hello_trace:
         result = await Runner.run(agent, "Say hello and introduce yourself briefly.")
     exporter.export({"type": "hello_run", "mode": "live", "result": str(result.final_output)})
     return str(result.final_output)
