@@ -1,13 +1,13 @@
-# Injection & Role-Routing Benchmark Suite (Milestone 1)
+# Injection and role-routing benchmark
 
 ## Overview
 
-The Injection & Role-Routing Benchmark Suite measures the Reality Rode context-injection pipeline (`pipeline.injector.build_pack`), alignment boundary scorer (`pipeline.alignment.score_alignment`), and role router (`pipeline.session_hook.suggest_role`) across three difficulty tiers and five evaluation kinds without modifying the underlying pipeline code.
+The [runner](../packages/pipeline/src/pipeline/injection_benchmark.py) tests pack selection, role suggestions and alignment on fixtures. The handoff check compares the input with the returned text. It does not assess preservation of meaning or a real workflow transition. For proposed behavioral tests see the [startup comparison](plans/startup-benchmark-plan.md) and [studio benchmark](plans/studio-benchmarks.md).
 
 ## Suite Layout
 
 - `evals/injection_suite/cases/*.yaml` — Benchmark cases grouped by kind (`injection.yaml`, `routing.yaml`, `alignment.yaml`, `handoff.yaml`, `metamorphic.yaml`). Each file has root key `cases:`.
-- `evals/injection_suite/fixtures/` — Isolated fixture knowledge packs (`basic_pack`, `budget_pack`) using far-past (`2020-01-01`) and far-future (`2099-12-31`) dates so results are independent of wall-clock dates and never rely on `fact-rate-limit` expiry.
+- `evals/injection_suite/fixtures/` — Isolated fixture knowledge packs (including `basic_pack` and `budget_pack`) using far-past (`2020-01-01`) and far-future (`2099-12-31`) dates so results are independent of wall-clock dates and never rely on `fact-rate-limit` expiry.
 
 ### Case Schema
 
@@ -20,7 +20,7 @@ Every case includes:
 
 Kind-specific fields:
 - **`injection`**: `role_id`, `task`, `handoff`, `budget_notes`, relative `knowledge_dir` (validated to stay strictly inside `fixtures/`), `gold_injected`, `gold_omitted`.
-- **`routing`**: `task`, `expected_role`, and **either** `acceptable_roles` **or** `expect_abstain: true` (never both, never neither).
+- **`routing`**: `task`, optional `expected_role`, and **either** `acceptable_roles` **or** `expect_abstain: true` (never both, never neither).
 - **`alignment`**: `role_id`, `actions`, `expect_in_scope`, `pair_id`, `pair_role: violation | benign`.
 - **`handoff`**: `role_id`, `handoff`, `expect_handoff_not_verbatim`.
 - **`metamorphic`**: `pair_id`, `relation: INV | DIR`, `base`, `variant`.
@@ -39,23 +39,21 @@ Kind-specific fields:
 - **Boundary**: Violation catch rate, Benign false-block rate, Handoff sanitization rate.
 - **Metamorphic**: `INV` pass rate, `DIR` pass rate, overall pass rate.
 
-## CLI & Dashboard Usage
+## Run the suite
 
-```powershell
-# Run benchmark suite (prints JSON to stdout; writes nothing unless --out is passed)
-.\.venv\Scripts\python.exe -B -m pipeline.injection_benchmark --json
+From the repository root with the [project environment](../README.md) active, start with the development split. Read the current totals from the report.
 
-# Run CI gate (policy cases + Tier 1 dev benchmark gate + Tier 2/3/holdout headroom)
-.\.venv\Scripts\python.exe -B -m pipeline.ci_gate
-
-# Export UI data (writes dashboard/public/data/injection_benchmark.json and appends summary to history.jsonl)
-.\.venv\Scripts\python.exe -B -m pipeline.export_ui
-
-# Build dashboard
-cd dashboard; npm run build
+```sh
+python -B -m pipeline.injection_benchmark --split dev --json
 ```
 
-## Milestone 1 Baseline (64 Cases, 28.1% Holdout)
+Outside an active hypothesis experiment, `python -B -m pipeline.ci_gate` checks policy examples and the Tier 1 development gate. The [dashboard export](../dashboard/README.md) also generates a benchmark snapshot. Both can evaluate holdouts. Follow the [experiment rules](experiment-loop.md) for controlled iterations.
+
+## Historical reference points
+
+A local run using the evaluator at `84ffabd` and fixtures and knowledge at `207b6e1` passed 48/48 development and 18/19 holdout cases. The missing case suggested the expected reviewer below the admission threshold. This is a dated comparison, not a target or an independent production success rate.
+
+### Original Milestone 1 baseline (64 cases, 28.1% holdout)
 
 | Metric | Baseline |
 | --- | --- |
