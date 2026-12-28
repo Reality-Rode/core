@@ -1,34 +1,40 @@
-# Changelist
-
 ## Summary
 
-Save a director-approved creative decision for a single project. An authorized operator can recall both alternatives and their context, replace a decision using new evidence, or withdraw it.
+Keep dashboard tabs responsive while live telemetry refreshes. In a local replay of the reported request pattern, warm Knowledge and Proposals requests fell from 4.35 seconds to 22–23 milliseconds. The first load still waits for a complete snapshot.
+
+This PR builds on #28 and targets `feat/studio-evaluation` to isolate the dashboard changes.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/creative_memory.py:L1-L496`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/src/pipeline/creative_memory.py#L1-L496) — Scope the private ledger to the checkout, named organization and project. Check operator access, expiry, duplicate pairs and current version.
-- [`packages/pipeline/src/pipeline/studio_memory.py:L1-L130`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/src/pipeline/studio_memory.py#L1-L130) — Import only matched development reviews. Reject benchmark holdouts, require confirmation and label recalled examples as untrusted data.
-- [`packages/pipeline/src/pipeline/creative_memory_checks.py:L1-L198`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/src/pipeline/creative_memory_checks.py#L1-L198) — Exercise isolation and withdrawal using disposable synthetic inputs.
-- [`packages/pipeline/src/pipeline/export_ui.py:L228-L233`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/src/pipeline/export_ui.py#L228-L233) — Include synthetic outcomes in default dashboard Evals.
-- [`packages/pipeline/tests/test_creative_memory.py:L1-L312`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/tests/test_creative_memory.py#L1-L312) — Cover retention, withdrawal, access changes, scope, persistence and competing edits.
-- [`packages/pipeline/tests/test_studio_memory.py:L1-L253`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/tests/test_studio_memory.py#L1-L253) — Check private packet validation, redacted errors and the approved example lifecycle.
-- [`packages/pipeline/tests/test_creative_memory_checks.py:L1-L111`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/tests/test_creative_memory_checks.py#L1-L111) — Check the offline controls and the data visible in Evals.
-- [`docs/plans/game-dev-studio.md:L63-L110`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/docs/plans/game-dev-studio.md#L63-L110) — Document the approval process, inputs and operator commands.
-- [`docs/roadmap.md:L20`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/docs/roadmap.md#L20) — State what remains before any automated use.
-- [`CHANGELIST.md:L1`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/CHANGELIST.md#L1) — Record scope and verification for review.
-- [`packages/pipeline/src/pipeline/creative_memory_windows.py:L1-L166`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/src/pipeline/creative_memory_windows.py#L1-L166) — Reject permissive Windows ownership and access lists before handling private data.
-- [`packages/pipeline/tests/test_creative_memory_windows.py:L1-L83`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/tests/test_creative_memory_windows.py#L1-L83) — Exercise Windows permission checks using disposable fixtures.
+- [`dashboard/server/liveDataPlugin.ts:L8-L420`](https://github.com/Reality-Rode/core/blob/9c77bbd083a71532bafb799a20b90cbe39a5166c/dashboard/server/liveDataPlugin.ts#L8-L420) shares asynchronous organization lookups and exports, prewarms the default organization, and publishes complete snapshots. Host and Origin checks cover static data routes too.
+- [`dashboard/scripts/live-data.test.mjs:L1-L273`](https://github.com/Reality-Rode/core/blob/9c77bbd083a71532bafb799a20b90cbe39a5166c/dashboard/scripts/live-data.test.mjs#L1-L273) covers concurrent requests, updates during export, expiry, failures, tenant isolation, and cleanup.
+- [`packages/pipeline/src/pipeline/export_ui.py:L38-L75`](https://github.com/Reality-Rode/core/blob/9c77bbd083a71532bafb799a20b90cbe39a5166c/packages/pipeline/src/pipeline/export_ui.py#L38-L75) limits frontmatter reuse to one export.
+- [`packages/pipeline/src/pipeline/injector.py:L1-L64`](https://github.com/Reality-Rode/core/blob/9c77bbd083a71532bafb799a20b90cbe39a5166c/packages/pipeline/src/pipeline/injector.py#L1-L64) parses matching YAML once and returns independent copies to callers.
+- [`packages/pipeline/src/pipeline/usage.py:L115-L230`](https://github.com/Reality-Rode/core/blob/9c77bbd083a71532bafb799a20b90cbe39a5166c/packages/pipeline/src/pipeline/usage.py#L115-L230) indexes each run log once per collection and skips transcript discovery when a scoped organization has no eligible turns.
+- [`packages/pipeline/tests/test_live_export_perf.py:L1-L133`](https://github.com/Reality-Rode/core/blob/9c77bbd083a71532bafb799a20b90cbe39a5166c/packages/pipeline/tests/test_live_export_perf.py#L1-L133) checks cache isolation, session and turn matching, and updates across collections.
 
 ## Why
 
-A preference is useful when the next director can see the original constraints, rejected options and reasoning. Owners also need a way to correct or withdraw that choice without turning a single example into policy.
+Each concurrent dashboard request ran a synchronous Python organization lookup. These calls blocked unrelated requests, while overlapping exports repeated YAML parsing and log scans. A burst of six requests reproduced a 24.8-second wait on the parent branch.
 
 ## Subsystem Impact
 
-Supervised local access only. The operator verifies consent, rights and project membership. The profile ledger relies on OS account permissions. Windows access checks cover the rollout file and private storage. Expiry is applied on access. Source packets, media and backups retain their own retention requirements. No model injection, template export or access to private examples from Evals.
+The Vite development server serves a recent, complete snapshot while one refresh runs per organization. Telemetry writes trigger a background refresh. Requests recheck after five seconds to pick up linked worktree changes. A snapshot older than 60 seconds cannot satisfy a request. Knowledge and configuration changes invalidate affected snapshots immediately. The pipeline keeps the existing export schema and command line.
 
 ## Verification
 
-- From `packages/pipeline`, `python -B -m pytest -q tests/test_creative_memory.py tests/test_creative_memory_windows.py tests/test_studio_memory.py tests/test_creative_memory_checks.py tests/test_studio_evaluation_cli.py tests/test_studio_review.py tests/test_workflow_access.py tests/test_workflow_recovery_checks.py` passed 85 tests on Windows.
-- `python -B -m pipeline.creative_memory_checks` passed both isolated controls. An earlier test of an intentionally failing isolation check also reported withdrawal failure once. Twelve repetitions and the final integrated run returned the expected independent results.
-- Verified a private default dashboard export contains all six passing recovery and memory controls and no private fixture markers. All inputs were synthetic.
+Local HTTP timings on the same machine, measured against #28 at `285080b` and the final implementation. Times measure data requests, excluding browser rendering.
+
+| Request pattern | Before | After |
+| --- | ---: | ---: |
+| Cold Knowledge and Proposals burst | 24.82 s | 6.88 s |
+| Warm Knowledge and Proposals requests | 4.35 s | 22–23 ms |
+| Eight datasets after the refresh interval | 8.32 s | 116 ms |
+
+All 24 rapid requests returned HTTP 200, with a maximum latency of 117 ms. A linked worktree update appeared during 15 consecutive successful reads. With Python unavailable, live routes returned 503 and static assets remained available.
+
+- From `dashboard/`, `node --test scripts/live-data.test.mjs` passed all six tests on Node 22.
+- From `dashboard/`, `npm run build` and `npm run smoke` passed. Vite reported configuration and bundle-size warnings.
+- From `dashboard/`, `./node_modules/.bin/tsc.cmd --noEmit --strict --skipLibCheck --target es2022 --module esnext --moduleResolution bundler --types node server/liveDataPlugin.ts` passed.
+- With the worktree package source directories on `PYTHONPATH`, `python -B -m pytest -q --tb=line` passed 801 tests in `packages/pipeline/` and 193 across the other five packages. The pipeline run started before the new test file was collected.
+- From the repository root, `python -B -m pytest -q --tb=line packages/pipeline/tests/test_live_export_perf.py` passed the three new regressions separately. `python -B -m pipeline.ci_gate` passed the policy and injection gates.
