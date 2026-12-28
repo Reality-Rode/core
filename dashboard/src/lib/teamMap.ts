@@ -2,6 +2,20 @@ export type TeamRole = { id: string; responsibility: string; policies: string[];
 export type TeamStep = { id: string; role: string; checks: string[]; policies: string[]; output: string; attempts: number | null };
 export type Route = { from: string; to: string };
 export type Grant = Route & { kinds: string[]; max_rounds: number; max_body_bytes: number };
+export type MessageCount = Route & {kind: string; count: number};
+
+// Index actual traffic independently of today's permissions. A recorded message never creates a grant.
+export function messageCounts(rows: MessageCount[] | null | undefined, kind = "") {
+  if (!Array.isArray(rows)) return undefined;
+  const totals = new Map<string, Map<string, number>>();
+  for (const row of rows) {
+    if ((kind && row.kind !== kind) || !Number.isSafeInteger(row.count) || row.count < 1) continue;
+    const sent = totals.get(row.from) ?? new Map<string, number>();
+    sent.set(row.to, (sent.get(row.to) ?? 0) + row.count);
+    totals.set(row.from, sent);
+  }
+  return (from: string, to: string) => totals.get(from)?.get(to) ?? 0;
+}
 export type TeamFlow = {
   id: string;
   preview_only?: boolean;
@@ -16,6 +30,8 @@ export type TeamFlow = {
 export type TeamMap = { roles: TeamRole[]; policies: {id: string; summary: string}[]; workflows: TeamFlow[] };
 export type TeamGroup = { id: string; name: string; role_ids: string[]; workflow_ids: string[] };
 export type MapProps = {
+  execution?: import("./execution").Execution;
+  following?: boolean;
   team: TeamMap;
   flow: TeamFlow;
   selected: string;

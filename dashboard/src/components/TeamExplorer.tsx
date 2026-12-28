@@ -4,6 +4,9 @@ import { typeClass } from "./RecordType";
 import { TeamChart } from "./TeamChart";
 import { DeliveryMap } from "./DeliveryMap";
 import { ChannelMap } from "./ChannelMap";
+import { ExecutionBar } from "./ExecutionBar";
+import { executions, type ManagedRun } from "@/lib/execution";
+import type { WorkflowSession } from "@/lib/api";
 import { displayName, groupMap, type TeamGroup, type TeamMap } from "@/lib/teamMap";
 
 const examples = [["base-software-dev", "Engineering"], ["game-dev-studio", "Game Dev Studio"]] as const;
@@ -18,7 +21,17 @@ export function explorerView(query: URLSearchParams) {
   return query.get("view") === "flow" ? "flow" : "team";
 }
 
-export function TeamExplorer({ maps, groups = [] }: { maps: Record<string, TeamMap>; groups?: TeamGroup[] }) {
+type Props = {
+  maps: Record<string, TeamMap>;
+  groups?: TeamGroup[];
+  sessions: WorkflowSession[];
+  runs: ManagedRun[];
+  generatedAt?: string;
+  refreshing: boolean;
+  refresh: () => void;
+};
+
+export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, refreshing, refresh }: Props) {
   const [query, setQuery] = useSearchParams();
   const view = explorerView(query);
   const available = examples.filter(([id]) => maps[id]);
@@ -29,7 +42,12 @@ export function TeamExplorer({ maps, groups = [] }: { maps: Record<string, TeamM
   // Feature the collaborative example in the preview only. Installed teams keep their own workflow.
   const preview = example ? team?.workflows.find(item => item.preview_only)?.id : undefined;
   const flow = team?.workflows.find(item => item.id === (query.get("flow") ?? preview)) ?? team?.workflows[0];
-  const step = flow?.steps.find(item => item.id === query.get("step"));
+  const executionKey = query.get("execution") ?? "";
+  const availableRuns = view !== "runs" && !example && flow ? executions(flow, sessions, runs) : [];
+  const execution = (!query.has("group") || group) && (!query.has("flow") || query.get("flow") === flow?.id)
+    ? availableRuns.find(item => item.key === executionKey) : undefined;
+  const pinned = query.has("step") || query.has("role");
+  const step = flow?.steps.find(item => item.id === (pinned ? query.get("step") : execution?.current));
   const selected = step?.role ?? team?.roles.find(item => item.id === query.get("role"))?.id
     ?? flow?.steps[0]?.role ?? team?.roles[0]?.id ?? "";
   const messages = query.get("map") === "messages" || (!query.has("map") && flow?.preview_only === true);
@@ -38,6 +56,12 @@ export function TeamExplorer({ maps, groups = [] }: { maps: Record<string, TeamM
   function change(patch: Record<string, string>, replace = false) {
     const next = new URLSearchParams(query);
     for (const key of ["session", "run", "team"]) next.delete(key);
+    if ("group" in patch || "flow" in patch || "example" in patch) next.delete("execution");
+    if (patch.view === "runs" && execution) {
+      if (execution.run) next.set("run", execution.id);
+      if (execution.session) next.set("session", execution.id);
+    }
+    if (patch.view === "runs") next.delete("execution");
     if (example) next.set("example", example);
     for (const [key, value] of Object.entries(patch)) {
       if (value) next.set(key, value);
@@ -50,7 +74,7 @@ export function TeamExplorer({ maps, groups = [] }: { maps: Record<string, TeamM
     change({group: groupId, example: exampleId, flow: "", role: "", step: "", map: ""});
   }
   const props = team && {
-    team, selected, stepId: step?.id,
+    team, selected, stepId: step?.id, execution, following: !!execution && !pinned,
     onSelect: (role: string, step = "") => change({role, step}, true),
     onSwitch: (role = selected, step = "") => change({role, step, map: "handoffs", view: view === "team" ? "flow" : "team"}),
   };
@@ -91,6 +115,12 @@ export function TeamExplorer({ maps, groups = [] }: { maps: Record<string, TeamM
         </div>
         {props ? <div key={(example || "current") + "/" + (group ? group.id : "") + "/" + flow?.id}
           className="min-w-0 [overflow-wrap:anywhere]">
+          {!example && flow && !flow.preview_only && <ExecutionBar
+            options={availableRuns} execution={execution} requested={executionKey}
+            flow={flow} pinned={pinned} generatedAt={generatedAt} refreshing={refreshing} refresh={refresh}
+            onChange={key => change({execution: key, flow: flow.id, group: group ? group.id : "", step: "", role: ""})}
+            follow={() => change({step: "", role: ""}, true)}
+            history={() => change({view: "runs"})} />}
           {flow?.preview_only && <p className="mb-3 text-xs text-secondary">Example only · This workflow is excluded from studio installations.</p>}
           {flow && flow.communication == null && alternative && (view === "team" || messages) &&
             <div className="mb-3">

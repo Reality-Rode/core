@@ -2,16 +2,20 @@ import { ArrowRight, Gavel, UserRound, Users } from "@/components/icons";
 import { typeClass } from "@/components/RecordType";
 import { displayName, stepName, type MapProps, type TeamRole } from "@/lib/teamMap";
 import { ChannelMap } from "./ChannelMap";
+import { AttemptHistory, StepProgress } from "./ExecutionBar";
+import type { Execution } from "@/lib/execution";
 
 type Props = Omit<MapProps, "flow"> & {flow?: MapProps["flow"]};
 
-function RoleCard({ role, name, active, onClick }: {
+function RoleCard({ role, name, active, onClick, progress }: {
+  progress?: Execution["steps"][string];
   role: TeamRole; name: string; active: boolean; onClick: () => void;
 }) {
   return (
     <button type="button" onClick={onClick} aria-pressed={active}
       className={`h-full w-full min-w-0 rounded-lg border border-border border-l-4 border-l-[var(--rr-edge)] bg-page p-2.5 text-left hover:border-[var(--rr-state-active-ink)] focus-visible:ring-2 focus-visible:ring-[var(--rr-state-active-ink)] aria-pressed:border-[var(--rr-state-active-ink)] aria-pressed:bg-[var(--rr-state-active-tint)] sm:p-3 ${typeClass("role")}`}>
       <span className="flex items-center gap-1.5 text-sm font-semibold text-[var(--rr-ink)]"><UserRound size={14} />{name}</span>
+      <StepProgress step={progress} />
       <span className="mt-1 hidden text-xs leading-5 text-secondary sm:line-clamp-2">{role.responsibility}</span>
       <span className="mt-2 flex items-center gap-1 text-xs text-muted">
         <Gavel size={13} className={typeClass("policy") + " text-[var(--rr-ink)]"} />{role.policies.length} {role.policies.length === 1 ? "policy" : "policies"}
@@ -60,6 +64,7 @@ export function TeamChart(props: Props) {
                 const card = (item: typeof step) => {
                   const role = byRole.get(item.role);
                   return role && <RoleCard role={role} name={stepName(flow, item)} active={current === item}
+                    progress={props.execution?.steps[item.id]}
                     onClick={() => inspect(role.id, item.id)} />;
                 };
                 return <li key={step.id}>
@@ -97,7 +102,9 @@ export function TeamChart(props: Props) {
             <p className={typeClass("role") + " text-xs font-semibold uppercase tracking-wider text-[var(--rr-ink)]"}>Role details</p>
             <h2 className="mt-1 text-lg font-semibold">{displayName(active.id)}</h2>
             <p className="text-xs text-muted">{active.id}</p>
+            {current && <StepProgress step={props.execution?.steps[current.id]} />}
           </header>
+          {current && <AttemptHistory step={props.execution?.steps[current.id]} />}
           <p className="leading-6 text-secondary">{active.responsibility || "No responsibility summary provided."}</p>
           {current && <button type="button" onClick={() => onSwitch(active.id, current.id)}
             className="flex items-center gap-2 font-semibold text-[var(--rr-state-active-ink)] hover:underline">

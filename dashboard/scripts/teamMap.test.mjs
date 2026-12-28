@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { channels, channelPairs, groupMap, stepName } from "../src/lib/teamMap.ts";
+import { messageCounts, channels, channelPairs, groupMap, stepName } from "../src/lib/teamMap.ts";
 
 const steps = [
   { id: "plan", role: "role-planner", policies: ["brief"] },
@@ -54,4 +54,18 @@ test("teams can share roles without including other roles, policies or partial w
   const review = group(["role-planner", "role-reviewer"]);
   assert.deepEqual(review.workflows, []);
   assert.deepEqual(review.policies.map(p => p.id), ["role-planner", "role-reviewer"]);
+});
+
+test("recorded counts respect type and direction, with missing data distinct from zero", () => {
+  assert.equal(messageCounts(undefined), undefined);
+  assert.equal(messageCounts([])("build", "plan"), 0);
+  const rows = [
+    {from: "plan", to: "build", kind: "question", count: 3},
+    {from: "plan", to: "build", kind: "feedback", count: 2},
+    {from: "build", to: "plan", kind: "answer", count: 1},
+  ];
+  assert.equal(messageCounts(rows)("plan", "build"), 5);
+  assert.equal(messageCounts(rows, "question")("plan", "build"), 3);
+  assert.equal(messageCounts(rows, "question")("build", "plan"), 0);
+  assert.equal(messageCounts(rows)("build", "plan"), 1);
 });

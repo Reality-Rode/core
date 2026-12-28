@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import datetime
 import json
 from pathlib import Path
 import sys
@@ -574,6 +575,7 @@ def export_ui(
         wf.update(sessions=sessions, workflows=workflows_catalog, managed_runs=managed_runs)
     except Exception as exc:
         wf = {"ok": False, "error": str(exc)}
+    wf["generated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
     wf = redact_obj(wf)
     use_default_settings = org_id == "default" and knowledge_dir is None and not data_dir_overridden
     try:

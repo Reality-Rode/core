@@ -1,4 +1,5 @@
 import json
+from datetime import datetime
 from pathlib import Path
 import shutil
 
@@ -31,6 +32,7 @@ def test_examples_are_separate_from_the_current_team_and_absent_from_scoped_expo
         dest = tmp_path / name
         export_ui(dest, org=org, **kwargs)
         payload = json.loads((dest / "workflow.json").read_text(encoding="utf-8"))
+        assert datetime.fromisoformat(payload["generated_at"].replace("Z", "+00:00")).utcoffset().total_seconds() == 0
         maps = payload["team_maps"]
         if name == "default":
             assert "teams" not in payload

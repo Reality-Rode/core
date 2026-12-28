@@ -1,6 +1,7 @@
 import { ArrowDown, ArrowRight, ArrowUpLeft, CheckCircle2, ClipboardList, CornerDownLeft, Gavel, GitBranch } from "@/components/icons";
 import { displayName, type MapProps, type TeamStep } from "@/lib/teamMap";
 import { typeClass } from "@/components/RecordType";
+import { AttemptHistory, StepProgress } from "./ExecutionBar";
 
 const frame = `rounded-control border border-border border-l-4 border-l-[var(--rr-edge)] bg-surface ${typeClass("workflow")}`;
 
@@ -43,7 +44,7 @@ function StepDetails({ step, index, roleName, rolePolicies, roleForbidden, polic
   </div>;
 }
 
-export function DeliveryMap({ team, flow, selected, stepId, onSelect, onSwitch }: MapProps) {
+export function DeliveryMap({ team, flow, selected, stepId, onSelect, onSwitch, execution }: MapProps) {
   const rolesById = new Map(team.roles.map((role) => [role.id, role]));
   const policySummaries = new Map(team.policies.map((policy) => [policy.id, policy.summary]));
   const safeActive = Math.max(0, flow.steps.findIndex(step => stepId ? step.id === stepId : step.role === selected));
@@ -89,7 +90,8 @@ export function DeliveryMap({ team, flow, selected, stepId, onSelect, onSwitch }
                   </span>
                   <span className="min-w-0 grow">
                     <span className="block font-semibold">{displayName(step.id)}</span>
-                    {step.role !== step.id && <span className="text-xs text-secondary">{displayName(step.role)}</span>}
+                    {displayName(step.role) !== displayName(step.id) && <span className="text-xs text-secondary">{displayName(step.role)}</span>}
+                    <StepProgress step={execution?.steps[step.id]} />
                     {target && <span className="mt-1 flex items-center gap-1 text-xs text-[var(--rr-ink)]">
                       <ArrowUpLeft size={14} /> Rework to {displayName(target)}
                     </span>}
@@ -105,6 +107,8 @@ export function DeliveryMap({ team, flow, selected, stepId, onSelect, onSwitch }
           className="min-w-0 scroll-mt-24 rounded-lg border border-border bg-page">
           <div className="space-y-2 p-4">
             <h3 className="font-semibold">{displayName(current.role)}</h3>
+            <StepProgress step={execution?.steps[current.id]} />
+            <AttemptHistory step={execution?.steps[current.id]} />
             <p className="text-xs leading-relaxed text-secondary">{role?.responsibility}</p>
             <button type="button" className="text-xs font-semibold text-[var(--rr-state-active-ink)] underline"
               disabled={!role} onClick={() => onSwitch(current.role, current.id)}>Inspect selected role</button>
