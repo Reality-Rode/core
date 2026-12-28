@@ -161,5 +161,5 @@ jobs:
       - name: Install and build
         run: |
           npm ci
-          node --experimental-strip-types --test scripts/shadowing.test.mjs
+          node --experimental-strip-types --test scripts/shadowing.test.mjs scripts/teamMap.test.mjs
           npm run build

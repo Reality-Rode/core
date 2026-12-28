@@ -73,7 +73,8 @@ export function Shell() {
           <label className="min-w-0 max-w-[calc(100%-3rem)] text-sm sm:max-w-[40%]"><span className="sr-only lg:not-sr-only">Organization </span>
             <select className="max-w-full" aria-label="Organization" value={orgId} onChange={(event) => {
               const suffix = window.location.pathname.replace(/^\/o\/[^/]+/, "");
-              window.location.assign(`/o/${encodeURIComponent(event.target.value)}${suffix}${window.location.search}${window.location.hash}`);
+              const context = suffix === "/workflow" ? "" : window.location.search + window.location.hash;
+              window.location.assign(`/o/${encodeURIComponent(event.target.value)}${suffix}${context}`);
             }}>
               {!orgs.some((org) => org.id === orgId) && <option value={orgId}>{orgId}</option>}
               {orgs.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}

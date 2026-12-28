@@ -4,9 +4,9 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 import yaml
 
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -81,7 +81,38 @@ class Completion(StrictModel):
     changelist: bool = True
 
 
-class OrgManifest(StrictModel):
+class OrgTeam(StrictModel):
+    id: str
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    role_ids: list[str]
+    workflow_ids: list[str]
+
+    @field_validator("id")
+    @classmethod
+    def slug(cls, value):
+        return validate_slug(value)
+
+    @field_validator("role_ids", "workflow_ids")
+    @classmethod
+    def unique_slugs(cls, values):
+        ids = [validate_slug(value) for value in values]
+        if len(set(ids)) != len(ids):
+            raise ValueError("Team references must be unique")
+        return ids
+
+
+class TeamDirectory(StrictModel):
+    teams: list[OrgTeam] = Field(default_factory=list)
+
+    @field_validator("teams")
+    @classmethod
+    def unique_teams(cls, teams):
+        if len({team.id for team in teams}) != len(teams):
+            raise ValueError("Team IDs must be unique")
+        return teams
+
+
+class OrgManifest(TeamDirectory):
     schema_version: Literal[1] = 1
     id: str
     name: str = Field(min_length=1)

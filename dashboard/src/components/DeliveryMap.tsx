@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { ArrowDown, ArrowRight, ArrowUpLeft, CheckCircle2, CornerDownLeft, GitBranch, ShieldCheck } from "lucide-react";
 import { displayName, type MapProps, type TeamStep } from "@/lib/teamMap";
 
@@ -43,11 +42,10 @@ function StepDetails({ step, index, roleName, rolePolicies, roleForbidden, polic
   </div>;
 }
 
-export function DeliveryMap({ team, flow, selected, onSelect, onSwitch }: MapProps) {
-  const [activeStep, setActiveStep] = useState(() => Math.max(0, flow.steps.findIndex(step => step.role === selected)));
+export function DeliveryMap({ team, flow, selected, stepId, onSelect, onSwitch }: MapProps) {
   const rolesById = new Map(team.roles.map((role) => [role.id, role]));
   const policySummaries = new Map(team.policies.map((policy) => [policy.id, policy.summary]));
-  const safeActive = Math.min(activeStep, Math.max(0, flow.steps.length - 1));
+  const safeActive = Math.max(0, flow.steps.findIndex(step => stepId ? step.id === stepId : step.role === selected));
   const current = flow.steps[safeActive];
   const role = rolesById.get(current?.role);
   const guidance = flow.guidance?.trim();
@@ -77,8 +75,7 @@ export function DeliveryMap({ team, flow, selected, onSelect, onSwitch }: MapPro
                 {index > 0 && <ArrowDown className="ml-6 text-accent-mid" size={18} aria-hidden />}
                 <button type="button" aria-pressed={active} aria-controls="step-inspector"
                   onClick={() => {
-                    setActiveStep(index);
-                    onSelect(step.role);
+                    onSelect(step.role, step.id);
                     if (window.matchMedia("(max-width: 1023px)").matches) {
                       document.getElementById("step-inspector")?.focus();
                     }
@@ -109,7 +106,7 @@ export function DeliveryMap({ team, flow, selected, onSelect, onSwitch }: MapPro
             <h3 className="font-semibold">{displayName(current.role)}</h3>
             <p className="text-xs leading-relaxed text-secondary">{role?.responsibility}</p>
             <button type="button" className="text-xs font-semibold text-accent-mid underline"
-              disabled={!role} onClick={() => onSwitch(current.role)}>Inspect selected role</button>
+              disabled={!role} onClick={() => onSwitch(current.role, current.id)}>Inspect selected role</button>
           </div>
           <StepDetails key={current.id} step={current} index={safeActive} roleName={role?.id ?? ""}
             rolePolicies={role?.policies ?? []} roleForbidden={role?.forbidden ?? []} policySummaries={policySummaries} />

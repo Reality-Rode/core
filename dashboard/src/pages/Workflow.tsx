@@ -275,7 +275,7 @@ export function WorkflowPage() {
     >
       <ErrorBanner message={error} />
 
-      {loaded && payload?.team_maps && <TeamExplorer maps={payload.team_maps} />}
+      {loaded && payload?.team_maps && <TeamExplorer maps={payload.team_maps} groups={payload.teams} />}
       {!loaded ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : payload?.team_maps && explorerView(searchParams) !== "runs" ? null

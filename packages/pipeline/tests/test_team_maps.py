@@ -34,8 +34,19 @@ def test_base_template_workflows_project_legacy_and_managed_contracts():
     ]
     assert "pr-changelist" in legacy["completion"]
     assert legacy["monitor"] == ""
+    assert legacy["communication"] is None
     assert managed["id"] == "feature-delivery-v2"
     assert managed["returns"] == []
+    assert managed["communication"] == [
+        {"from": "implement", "to": "test", "kinds": ["question", "answer", "feedback"],
+         "max_rounds": 4, "max_body_bytes": 4096},
+        {"from": "test", "to": "implement", "kinds": ["question", "answer", "feedback"],
+         "max_rounds": 4, "max_body_bytes": 4096},
+        {"from": "implement", "to": "review", "kinds": ["question", "answer", "feedback"],
+         "max_rounds": 4, "max_body_bytes": 4096},
+        {"from": "review", "to": "implement", "kinds": ["question", "answer", "feedback"],
+         "max_rounds": 4, "max_body_bytes": 4096},
+    ]
     assert "exact submission" in managed["recovery"] and "its author" in managed["recovery"]
     assert "2 corrective retries" in managed["recovery"] and "6 rejection events" in managed["recovery"]
     assert "acceptance of every step" in managed["completion"]
@@ -48,6 +59,29 @@ def test_base_template_workflows_project_legacy_and_managed_contracts():
     assert "policy-auth" in implementer["policies"]
     assert "note-eval-on-dashboard" not in implementer["policies"]
     assert "exclusive_paths" not in json.dumps(team)
+
+
+@pytest.mark.parametrize("edges, expected", [
+    (None, []),
+    ("", []),
+    ("  - from_step_id: implement\n    to_step_id: test\n    kinds: [question]\n    max_rounds: 2\n    max_body_bytes: 128\n",
+     [{"from": "implement", "to": "test", "kinds": ["question"], "max_rounds": 2, "max_body_bytes": 128}]),
+])
+def test_managed_communication_projection_preserves_direction_and_deny_default(tmp_path, edges, expected):
+    kdir = tmp_path / "knowledge"
+    shutil.copytree(ROOT / "templates" / "base-software-dev" / "knowledge", kdir)
+    workflow = kdir / "workflows" / "feature-delivery-v2.md"
+    text = workflow.read_text(encoding="utf-8")
+    start = text.index("communication:\n")
+    end = text.index("budgets:\n", start)
+    edge_yaml = "communication:\n  default: deny\n  edges: []\n" if not edges else (
+        "communication:\n  default: deny\n  edges:\n" + edges
+    )
+    if edges is None:
+        edge_yaml = "communication:\n  default: deny\n"
+    workflow.write_text(text[:start] + edge_yaml + text[end:], encoding="utf-8")
+    managed = next(flow for flow in build_team_map(kdir)["workflows"] if flow["id"] == "feature-delivery-v2")
+    assert managed["communication"] == expected
 
 
 def test_studio_template_workflow_uses_only_its_own_roles_and_returns():

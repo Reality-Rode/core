@@ -520,13 +520,19 @@ def export_ui(
     except Exception as exc:
         wf = {"ok": False, "error": str(exc)}
     wf = redact_obj(wf)
+    use_default_settings = org_id == "default" and knowledge_dir is None and not data_dir_overridden
     try:
-        include_examples = org_id == "default" and knowledge_dir is None and not data_dir_overridden
-        examples = repo_root / "templates" if include_examples else None
+        examples = repo_root / "templates" if use_default_settings else None
         wf["team_maps"] = _team_views(kdir, examples, active_roles, org_id)
     except Exception:
         # A malformed definition must not suppress otherwise usable run history.
         wf["team_maps"] = {}
+    if wf["team_maps"] and (manifest is not None or use_default_settings):
+        from .team_maps import default_team_directory, export_teams
+
+        directory = default_team_directory(repo_root) if use_default_settings else manifest
+        if directory is not None:
+            wf["teams"] = export_teams(directory.teams, wf["team_maps"].get("current", {}))
     _write_json(dest / "workflow.json", wf)
 
     # 7. experiments.json

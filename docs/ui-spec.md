@@ -12,7 +12,7 @@ The app selects data under `/o/<org-id>`. This route is a view selector, not an 
 | `/agents` and `/agents/:id` | Role, policy and system inventory with available run and evaluation details. |
 | `/traces` and `/traces/:id` | Session and evaluation records, spans, outcomes and trace details. |
 | `/knowledge` | Organization knowledge inventory and supported edit proposals. |
-| `/workflow` | Organization chart, workflow map and recorded runs for the selected organization. |
+| `/workflow` | Teams, workflow handoffs, communication permissions and recorded runs for the selected organization. |
 | `/studio` | Authoring and review of role, policy and workflow proposals, including dry-run impact where available. |
 | `/experiments` | Campaign and hypothesis data when the exported experiment snapshot is available. |
 | `/economics` | Token and cost records available in the economics data. |
@@ -24,13 +24,31 @@ The interface loads JSON or JSONL snapshots from the selected organization data 
 
 ## Organization and workflow maps
 
-Open **Workflow → Organization** and select a role to inspect its responsibilities, output, shared policies and restrictions. Lines connect roles to the selected workflow. They do not imply that one person reports to another. Supporting roles sit outside that workflow's ordered steps.
+The header switches organizations. In **Workflow → Team**, the team picker appears when the organization has named teams. **All roles** covers the whole organization. A role can belong to several teams. A team only lists a workflow if all its steps belong to that team's active roles. Picking a team filters the map and leaves permissions, active roles and run history unchanged.
 
-Use **Workflow map** to follow handoffs. Select a step for its required checks, output and attempt limit. Expand the guidance for human decisions. The map describes definitions. **Run history** shows recorded attempts and accepts existing session and run links.
+On **Team**, arrows connect each role to the next recipient of work. Select a role for responsibilities, output, shared policies and restrictions. Supporting roles sit outside the handoff sequence. **Workflow map → Handoffs** shows the linear route, rework destinations and step details. **Run history** shows recorded attempts and accepts existing session and run links.
 
-The default dashboard includes two read-only examples from the starter templates. In Engineering, compare the legacy return to the implementer with managed rejection of a specific submission. In Game Dev Studio, select QA Tester to see the reviewer handoff and the return to the producer. The director's playtest decision is described in guidance. Selecting an example does not create an organization, switch the active organization, start a workflow or change the history shown.
+**Workflow map → Communication** shows configured message permissions between steps. Each arrowhead represents a permitted direction for the selected message type. Expand the view with **Show matrix** for larger teams. Rows send to columns. Selecting a row filters the connections and shows limits in each direction. A managed definition with no grants denies all messages. Older definitions without a communication map show permissions as unavailable. Handoffs and rework never imply message grants. Runtime checks still apply to each message.
 
-Named organizations and custom exports use their own knowledge only. Refresh the export to pick up changed definitions. Older snapshots without maps continue to show run history.
+On Default, **Explore templates** opens separate read-only examples. In Engineering, select **Feature Delivery V2** to see two-way routes from the implementer to the tester and reviewer. In Game Dev Studio, select QA Tester to see the handoff to the reviewer and the rework route to the producer. These previews leave the organization and its history unchanged. Named organizations and custom exports use their own knowledge only. Older snapshots without maps still show run history.
+
+### Optional teams
+
+Add a `teams` list to a named organization's `orgs/<id>/org.yaml`. The legacy Default organization uses a local, gitignored `data/teams.yaml` with the same list. For example, two teams can share a reviewer.
+
+```yaml
+teams:
+  - id: delivery
+    name: Delivery
+    role_ids: [role-planner, role-coordinator, role-implementer, role-tester, role-reviewer, role-security-reviewer]
+    workflow_ids: [feature-delivery, feature-delivery-v2]
+  - id: review
+    name: Review
+    role_ids: [role-reviewer, role-security-reviewer]
+    workflow_ids: []
+```
+
+Use existing role and workflow IDs and unique team IDs. Refresh the dashboard export after editing. An invalid local Default file leaves the unfiltered map available. Custom path overrides skip Default's teams.
 
 ## Metric display and interpretation
 

@@ -12,6 +12,7 @@ import stat
 from typing import Any
 
 import yaml
+from knowledge.org_schema import OrgTeam, TeamDirectory
 
 from .injector import _superseded_targets
 from .redaction import redact_text
@@ -38,6 +39,18 @@ def _linked(path: Path) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(
         getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
     )
+
+
+def default_team_directory(root: Path) -> TeamDirectory | None:
+    """Default has no organization manifest. Only inspect its local display settings."""
+    path = root / "data" / "teams.yaml"
+    if _linked(path.parent) or _linked(path) or not path.is_file():
+        return None
+    try:
+        return TeamDirectory.model_validate(yaml.safe_load(path.read_text(encoding="utf-8-sig")))
+    except (OSError, ValueError, RecursionError, yaml.YAMLError):
+        # Optional display settings must not break the workflow or its history.
+        return None
 
 
 def _documents(kdir: Path, organization_id: str) -> Iterator[tuple[dict, str]]:
@@ -189,7 +202,8 @@ def _legacy_flow(fm: dict, roles: dict[str, dict]) -> dict:
                 raise ValueError("Invalid legacy completion hook")
             completion = f"Final handoff runs the {hook} completion hook."
     recovery = f"Default rework returns to {target}." if returns else ""
-    return {"steps": steps, "returns": returns, "completion": completion, "recovery": recovery, "monitor": monitor}
+    return {"steps": steps, "returns": returns, "communication": None,
+            "completion": completion, "recovery": recovery, "monitor": monitor}
 
 
 def _managed_flow(fm: dict, roles: dict[str, dict], policy_ids: Collection[str], organization_id: str) -> dict:
@@ -216,7 +230,37 @@ def _managed_flow(fm: dict, roles: dict[str, dict], policy_ids: Collection[str],
         f'{budgets["max_rejection_events"]} rejection events, and '
         f'{budgets["max_transport_retries"]} transport retries.'
     )
-    return {"steps": steps, "returns": [], "completion": completion, "recovery": recovery, "monitor": ""}
+    communication = [
+        {"from": edge["from_step_id"], "to": edge["to_step_id"], "kinds": list(edge["kinds"]),
+         "max_rounds": edge["max_rounds"], "max_body_bytes": edge["max_body_bytes"]}
+        for edge in spec["communication"].get("edges", [])
+    ]
+    return {"steps": steps, "returns": [], "communication": communication,
+            "completion": completion, "recovery": recovery, "monitor": ""}
+
+
+def export_teams(teams: list[OrgTeam], current_map: dict) -> list[dict]:
+    current_roles = {role["id"] for role in current_map.get("roles", [])}
+    workflow_roles = {
+        workflow["id"]: {step["role"] for step in workflow["steps"]}
+        for workflow in current_map.get("workflows", [])
+    }
+    exported = []
+    for team in teams:
+        if not _safe_id(team.id):
+            continue
+        role_ids = [role_id for role_id in team.role_ids if role_id in current_roles]
+        role_set = set(role_ids)
+        exported.append({
+            "id": team.id,
+            "name": _plain(team.name, 100) or team.id,
+            "role_ids": role_ids,
+            "workflow_ids": [
+                workflow_id for workflow_id in team.workflow_ids
+                if workflow_id in workflow_roles and workflow_roles[workflow_id] <= role_set
+            ],
+        })
+    return exported
 
 
 def build_team_map(

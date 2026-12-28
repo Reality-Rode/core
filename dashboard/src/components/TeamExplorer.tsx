@@ -1,17 +1,13 @@
 import { useSearchParams } from "react-router-dom";
-import { History, Network, Workflow } from "lucide-react";
+import { BookOpen, History, Users, Workflow } from "lucide-react";
 import { TeamChart } from "./TeamChart";
 import { DeliveryMap } from "./DeliveryMap";
-import type { TeamMap } from "@/lib/teamMap";
+import { ChannelMap } from "./ChannelMap";
+import { displayName, groupMap, type TeamGroup, type TeamMap } from "@/lib/teamMap";
 
-const sources = [
-  ["current", "Current organization"],
-  ["base-software-dev", "Engineering · example"],
-  ["game-dev-studio", "Game Dev Studio · example"],
-] as const;
-
+const examples = [["base-software-dev", "Engineering"], ["game-dev-studio", "Game Dev Studio"]] as const;
 const views = [
-  ["team", "Organization", Network],
+  ["team", "Team", Users],
   ["flow", "Workflow map", Workflow],
   ["runs", "Run history", History],
 ] as const;
@@ -21,19 +17,25 @@ export function explorerView(query: URLSearchParams) {
   return query.get("view") === "flow" ? "flow" : "team";
 }
 
-export function TeamExplorer({ maps }: { maps?: Record<string, TeamMap> }) {
+export function TeamExplorer({ maps, groups = [] }: { maps: Record<string, TeamMap>; groups?: TeamGroup[] }) {
   const [query, setQuery] = useSearchParams();
   const view = explorerView(query);
-  const available = sources.filter(([id]) => maps?.[id]);
-  const source = available.find(([id]) => id === query.get("team"))?.[0] ?? "current";
-  const team = maps?.[source];
+  const available = examples.filter(([id]) => maps[id]);
+  // Keep links from the first preview working. New links separate examples and local teams.
+  const example = available.find(([id]) => id === (query.get("example") ?? query.get("team")))?.[0];
+  const group = !example && groups.find(item => item.id === query.get("group"));
+  const team = example ? maps[example] : group && maps.current ? groupMap(maps.current, group) : maps.current;
   const flow = team?.workflows.find(item => item.id === query.get("flow")) ?? team?.workflows[0];
-  const selected = team?.roles.find(item => item.id === query.get("role"))?.id
+  const step = flow?.steps.find(item => item.id === query.get("step"));
+  const selected = step?.role ?? team?.roles.find(item => item.id === query.get("role"))?.id
     ?? flow?.steps[0]?.role ?? team?.roles[0]?.id ?? "";
+  const messages = query.get("map") === "messages";
+  const alternative = team?.workflows.find(item => item.communication?.length);
 
   function change(patch: Record<string, string>, replace = false) {
     const next = new URLSearchParams(query);
-    for (const key of ["session", "run"]) next.delete(key);
+    for (const key of ["session", "run", "team"]) next.delete(key);
+    if (example) next.set("example", example);
     for (const [key, value] of Object.entries(patch)) {
       if (value) next.set(key, value);
       else next.delete(key);
@@ -41,10 +43,13 @@ export function TeamExplorer({ maps }: { maps?: Record<string, TeamMap> }) {
     setQuery(next, { replace });
   }
 
+  function switchTeam(groupId: string, exampleId: string) {
+    change({group: groupId, example: exampleId, flow: "", role: "", step: "", map: ""});
+  }
   const props = team && {
-    team, flow, selected,
-    onSelect: (role: string) => change({ role }, true),
-    onSwitch: (role = selected) => change({ role, view: view === "team" ? "flow" : "team" }),
+    team, selected, stepId: step?.id,
+    onSelect: (role: string, step = "") => change({role, step}, true),
+    onSwitch: (role = selected, step = "") => change({role, step, map: "", view: view === "team" ? "flow" : "team"}),
   };
   const selector = "mt-1 block w-full rounded-control border border-border bg-surface px-3 py-2 text-sm font-medium text-fg";
   return (
@@ -61,23 +66,47 @@ export function TeamExplorer({ maps }: { maps?: Record<string, TeamMap> }) {
       </nav>
       {view !== "runs" && <>
         <div className="flex flex-wrap items-end gap-3 text-xs text-secondary">
-          <label className="min-w-0 max-w-full grow sm:grow-0">Team
-            <select className={selector} value={source} onChange={e => change({team: e.target.value, flow: "", role: ""})}>
+          {example ? <label className="min-w-0 max-w-full">Template preview · read only
+            <select className={selector} value={example} onChange={e => switchTeam("", e.target.value)}>
               {available.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </select>
-          </label>
-          {team && team.workflows.length > 0 && <label className="min-w-0 max-w-full grow sm:grow-0">Workflow definition
-            <select className={selector} value={flow?.id} onChange={e => change({flow: e.target.value, role: ""})}>
-              {team.workflows.map(item => <option key={item.id} value={item.id}>{item.id}</option>)}
+          </label> : groups.length > 0 && <label className="min-w-0 max-w-full">Team
+            <select className={selector} value={group ? group.id : ""} onChange={e => switchTeam(e.target.value, "")}>
+              <option value="">All roles</option>
+              {groups.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
             </select>
           </label>}
-          {source !== "current" && <span className="pb-2 text-accent-mid">Starter template · read only</span>}
+          {team && team.workflows.length > 0 && <label className="min-w-0 max-w-full">Workflow definition
+            <select className={selector} value={flow?.id} onChange={e => change({flow: e.target.value, role: "", step: "", map: ""})}>
+              {team.workflows.map(item => <option key={item.id} value={item.id}>{displayName(item.id)}</option>)}
+            </select>
+          </label>}
+          {available.length > 0 && <button type="button" className="ml-auto flex items-center gap-2 py-2 font-semibold text-accent-mid hover:underline"
+            onClick={() => switchTeam("", example ? "" : available[0][0])}>
+            <BookOpen size={15} aria-hidden />{example ? "Back to organization" : "Explore templates"}
+          </button>}
         </div>
-        {props ? <div key={source + "/" + (flow?.id ?? "")} className="min-w-0 [overflow-wrap:anywhere]">
-          {view === "team" ? <TeamChart {...props} /> : flow ? (
-            <DeliveryMap {...props} flow={flow} />
-          ) : <p className="text-sm text-muted">No workflow definition is available for this team.</p>}
-        </div> : <p className="text-sm text-muted">Organization map unavailable.</p>}
+        {props ? <div key={(example || "current") + "/" + (group ? group.id : "") + "/" + flow?.id}
+          className="min-w-0 [overflow-wrap:anywhere]">
+          {flow && flow.communication == null && alternative && (view === "team" || messages) &&
+            <div className="mb-3">
+              <button type="button" className="text-xs font-medium text-accent-mid hover:underline"
+                onClick={() => change({flow: alternative.id, role: "", step: "", view: "flow", map: "messages"})}>
+                See message permissions in {displayName(alternative.id)} →
+              </button>
+            </div>}
+          {view === "team" ? <TeamChart {...props} flow={flow} /> : flow ? <>
+            <div className="mb-3 inline-flex rounded-lg border border-border bg-surface p-1 text-xs font-medium">
+              {["Handoffs", "Communication"].map((label, index) =>
+                <button type="button" key={label} aria-pressed={messages === Boolean(index)}
+                  onClick={() => change({map: index ? "messages" : ""})}
+                  className="rounded-md px-3 py-2 aria-pressed:bg-accent-tint aria-pressed:text-accent-mid">
+                  {label}
+                </button>)}
+            </div>
+            {messages ? <ChannelMap {...props} flow={flow} showInspectorLink /> : <DeliveryMap {...props} flow={flow} />}
+          </> : <p className="text-sm text-muted">No workflow definition is available for this team.</p>}
+        </div> : <p className="text-sm text-muted">Team map unavailable.</p>}
       </>}
     </section>
   );
