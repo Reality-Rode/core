@@ -64,14 +64,14 @@ A successful Unity pilot must end with a build the director can play, a traceabl
 
 ## Operator instructions
 
-Create a separate organization from the installed template and point it at an operator-trusted local Git checkout. The trust boundary includes checkout contents, Git attributes and Git configuration. Require at least one commit before work starts. This is a local trust model with no OS sandbox and no independent actor identity. The operator remains responsible for the checkout and its configuration. Run from the RealityRode checkout with the project interpreter and package source paths configured:
+Create a separate organization from the installed template and point it at an operator-trusted local Git checkout. The trust boundary includes checkout contents, Git attributes and Git configuration. Require at least one commit before work starts. This is a local trust model with no OS sandbox and no independent actor identity. The operator remains responsible for the checkout and its configuration. Run from the RealityRode checkout with the project interpreter and package source paths configured.
 
 ```powershell
 python -B -m pipeline.orgs create studio-sandbox --name "Studio sandbox" --template game-dev-studio --target-repo D:\games\sample-game
 python -B -m pipeline.orgs validate studio-sandbox
 ```
 
-Start a supervised workflow admission in the target checkout. Use one session ID for the supervised ticket and one workflow-run ID; the session advances through each role. The producer records an approved brief, acceptance checks, dependencies, budget and non-overlapping assigned paths. At every stage, record an explicit passing in-scope turn before handoff. Handoff checks require unchanged HEAD and report observed dirty files. Keep the grant empty and read-only. Include `game data/` and `traces/` in assigned paths when needed:
+From the RealityRode checkout, admit one ticket against the target repository. Reuse the session and workflow IDs for all seven roles. The producer records the approved brief, checks, dependencies, budget and assigned paths. Before each handoff, record a passing turn within the assignment. The Git commit, staged changes and working files must still match that record. An empty assignment is read-only. Project paths such as `data/` and `traces/` need explicit grants just like other files.
 
 ```powershell
 $session = 'dash-pilot-01'
@@ -83,7 +83,7 @@ python -B -m pipeline.session_hook handoff --session $session --text "<decisions
 
 Each workflow session advances through producer, game designer, gameplay engineer, UI/effects artist, QA tester, reviewer and security reviewer. Keep each turn to the active role’s ticket. When the routing suggestion meets its confidence threshold, `--auto-role` creates a standalone single-role ticket. Otherwise it starts a producer workflow. Use explicit `--workflow game-delivery` admission for the supervised seven-stage handoff. Re-admission does not change an active studio role. Role and path changes require handoff or rework. A failed verification needs a passing rerun before handoff.
 
-QA and either reviewer may return a defect to the producer for bounded rework:
+QA and either reviewer may return a defect to the producer for bounded rework.
 
 ```powershell
 python -B -m pipeline.session_hook rework --session $session --reason "<defect and evidence>" --target-role role-producer --assigned-paths "Docs/design.md" --repo D:\games\sample-game --org studio-sandbox
@@ -91,7 +91,7 @@ python -B -m pipeline.session_hook rework --session $session --reason "<defect a
 
 The director decides whether to retry or stop after defects. After rework, rebuild and rerun affected and integrated checks against the new revision. Set the record outcome and shell flag to match checks actually run. Completion after security review records the director-decision boundary. The director reviews the exact candidate and evidence, resolves creative ambiguity and decides acceptance. Agents cannot merge, upload to a store, publish externally or release a build.
 
-To reproduce the dashboard view, set `PYTHONPATH` to every `packages/*/src` directory and export outside the checkout:
+To reproduce the dashboard view, set `PYTHONPATH` to every `packages/*/src` directory and export outside the checkout.
 
 ```powershell
 python -B -m pipeline.export_ui --org studio-sandbox --out D:\reality-rode\output\dashboard-main\studio-sandbox

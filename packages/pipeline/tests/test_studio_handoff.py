@@ -57,6 +57,63 @@ def record_pass(cli):
     assert result["passed"] and result["compliant"] and result["git_check"]["active"]
 
 
+def stage_candidate(project, file, staged, working):
+    file.write_text(staged, encoding="utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "--", file.name], check=True)
+    file.write_text(working, encoding="utf-8")
+
+
+def commit_candidate(project):
+    subprocess.run(
+        ["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.test",
+         "commit", "--no-gpg-sign", "-qm", "Candidate fixture"],
+        check=True,
+    )
+
+
+def test_studio_detects_staged_scope_changes_with_identical_dirty_working_bytes(studio):
+    cli, project, _ = studio
+    file = project / "dash.txt"
+    stage_candidate(project, file, "Initial\n", "Initial\n")
+    commit_candidate(project)
+    stage_candidate(project, file, "Approved stage\n", "Working draft\n")
+    cli("admit", "--task", "Dash brief")
+    record_pass(cli)
+    cli("handoff", "--text", "Producer checks")
+    record_pass(cli)
+    assert cli("handoff", "--text", "Design checks")["role_id"] == STAGES[2]
+    # Gameplay keeps the pre-existing stage and working bytes with an empty grant.
+    record_pass(cli)
+    stage_candidate(project, file, "Unauthorized stage\n", "Working draft\n")
+    rejected = cli("record", "--actions", "Check candidate", "--outcome", "passed")
+    assert not rejected["passed"]
+    assert rejected["git_check"]["changed"] == [file.name]
+    assert "assigned-paths" in rejected["git_check"]["violations"]
+
+
+def test_studio_detects_stale_staged_snapshot_and_committed_dirty_file(studio):
+    cli, project, _ = studio
+    file = project / "dash.txt"
+    stage_candidate(project, file, "Initial\n", "Initial\n")
+    commit_candidate(project)
+    stage_candidate(project, file, "Approved stage\n", "Working draft\n")
+    cli("admit", "--task", "Dash brief")
+    record_pass(cli)
+    cli("handoff", "--text", "Producer checks")
+    record_pass(cli)
+    cli("handoff", "--text", "Design checks", "--assigned-paths", file.name)
+    record_pass(cli)
+    stage_candidate(project, file, "Changed stage\n", "Working draft\n")
+    refused = cli("handoff", "--text", "Try older evidence", ok=False)
+    assert "changed after the passing record" in refused["error"]
+    record_pass(cli)
+    cli("handoff", "--text", "Gameplay checks")
+    record_pass(cli)
+    commit_candidate(project)
+    refused = cli("handoff", "--text", "Try committing pre-existing dirt", ok=False)
+    assert "assigned-paths" in refused["git_check"]["violations"]
+
+
 def test_supervised_handoffs_rework_from_qa_and_code_review_and_complete(studio):
     cli, project, org = studio
     admitted = cli("admit", "--task", "Director's approved dash brief", "--provider", "openai")

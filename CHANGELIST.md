@@ -15,7 +15,7 @@ Add an isolated Game Dev Studio organization and supervised seven-stage CLI work
 - [packages/pipeline/src/pipeline/session_hook.py:L1-L2466](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/src/pipeline/session_hook.py#L1-L2466) — Enforces studio admission, assignment, Git checks, handoffs, rework and director decision boundary.
 - [packages/pipeline/tests/test_game_studio_org.py:L1-L159](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/tests/test_game_studio_org.py#L1-L159) — Covers studio organization creation and target repository validation.
 - [packages/pipeline/tests/test_studio_benchmark.py:L1-L146](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/tests/test_studio_benchmark.py#L1-L146) — Covers studio routing benchmark behavior.
-- [packages/pipeline/tests/test_studio_handoff.py:L1-L186](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/tests/test_studio_handoff.py#L1-L186) — Covers seven stage workflow, assignment, rework and completion safeguards.
+- [packages/pipeline/tests/test_studio_handoff.py:L1-L186](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/tests/test_studio_handoff.py#L1-L186) — Covers seven handoffs, staged-only edits, assignment boundaries, rework and completion safeguards.
 - [templates/game-dev-studio/evals/injection_suite/cases/routing.yaml:L1-L162](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/injection_suite/cases/routing.yaml#L1-L162) — Adds studio starter template role, policy, workflow or routing evaluation content.
 - [templates/game-dev-studio/evals/roles/role-game-designer.yaml:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/roles/role-game-designer.yaml#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
 - [templates/game-dev-studio/evals/roles/role-gameplay-engineer.yaml:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/roles/role-gameplay-engineer.yaml#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
@@ -47,7 +47,7 @@ Add an isolated Game Dev Studio organization and supervised seven-stage CLI work
 
 - [CHANGELIST.md:L1-L7](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/CHANGELIST.md#L1-L7) — Provides this PR description and required sections.
 
-- [packages/pipeline/src/pipeline/git_enforcement.py:L353-L427](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/src/pipeline/git_enforcement.py#L353-L427) — Enforces tracked Git state and assignment checks for supervised work.
+- [packages/pipeline/src/pipeline/git_enforcement.py:L190-L324](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/src/pipeline/git_enforcement.py#L190-L324) — Checks commits, staged objects and working files against each assignment and rejects unreadable Git state.
 
 ## Why
 
