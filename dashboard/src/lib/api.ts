@@ -191,6 +191,7 @@ export type WorkflowCatalogRow = {
 };
 
 export type WorkflowPayload = {
+  team_maps?: Record<string, import("./teamMap").TeamMap>;
   ok?: boolean;
   error?: string;
   session_id?: string;

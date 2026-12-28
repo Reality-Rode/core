@@ -12,7 +12,7 @@ The app selects data under `/o/<org-id>`. This route is a view selector, not an 
 | `/agents` and `/agents/:id` | Role, policy and system inventory with available run and evaluation details. |
 | `/traces` and `/traces/:id` | Session and evaluation records, spans, outcomes and trace details. |
 | `/knowledge` | Organization knowledge inventory and supported edit proposals. |
-| `/workflow` | Workflow catalog and current session progress from live workflow data. |
+| `/workflow` | Organization chart, workflow map and recorded runs for the selected organization. |
 | `/studio` | Authoring and review of role, policy and workflow proposals, including dry-run impact where available. |
 | `/experiments` | Campaign and hypothesis data when the exported experiment snapshot is available. |
 | `/economics` | Token and cost records available in the economics data. |
@@ -21,6 +21,16 @@ The app selects data under `/o/<org-id>`. This route is a view selector, not an 
 | `/settings` | Current organization settings and operational controls. |
 
 The interface loads JSON or JSONL snapshots from the selected organization data directory. Workflow, experiment and authoring views also call Vite development-server endpoints. Missing data is shown as unavailable or empty according to the view. The dashboard does not infer that an absent record is a failed run.
+
+## Organization and workflow maps
+
+Open **Workflow → Organization** and select a role to inspect its responsibilities, output, shared policies and restrictions. Lines connect roles to the selected workflow. They do not imply that one person reports to another. Supporting roles sit outside that workflow's ordered steps.
+
+Use **Workflow map** to follow handoffs. Select a step for its required checks, output and attempt limit. Expand the guidance for human decisions. The map describes definitions. **Run history** shows recorded attempts and accepts existing session and run links.
+
+The default dashboard includes two read-only examples from the starter templates. In Engineering, compare the legacy return to the implementer with managed rejection of a specific submission. In Game Dev Studio, select QA Tester to see the reviewer handoff and the return to the producer. The director's playtest decision is described in guidance. Selecting an example does not create an organization, switch the active organization, start a workflow or change the history shown.
+
+Named organizations and custom exports use their own knowledge only. Refresh the export to pick up changed definitions. Older snapshots without maps continue to show run history.
 
 ## Metric display and interpretation
 
