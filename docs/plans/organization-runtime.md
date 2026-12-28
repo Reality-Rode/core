@@ -68,6 +68,8 @@ Before any clinical deployment, use synthetic data, document data flows and vend
 
 ## Rollout checks
 
+The [owner approval pilot](./action-approvals.md) applies these controls to local playtest and art review queues after managed completion. Each action starts in simulation. Operator grants do not change worker permissions. Measure completed reviews separately from successful queue entries.
+
 | Increment | Test before advancing |
 | --- | --- |
 | Outcome labels and trial isolation | In two fresh trials, A writes a record and B claims a write without doing it. Only A verifies. A missing intake item remains visible. |
