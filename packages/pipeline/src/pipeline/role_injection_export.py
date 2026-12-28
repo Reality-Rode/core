@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 import datetime
 import hashlib
 import re
@@ -10,6 +11,7 @@ from typing import Any
 
 from .alignment import score_alignment
 from .injector import _parse_frontmatter, build_pack, normalize_model_hints
+from .org_resolver import confined_path
 from .redaction import redact_text
 
 
@@ -230,7 +232,7 @@ def _load_sidecar_cases(doc_id: str, evals_dir: Path) -> list[dict[str, Any]]:
     if not HAS_YAML or not evals_dir.is_dir():
         return []
     for ext in (".yaml", ".yml"):
-        cand = evals_dir / f"{doc_id}{ext}"
+        cand = confined_path(evals_dir, f"{doc_id}{ext}")
         if cand.is_file():
             try:
                 loaded = yaml.safe_load(cand.read_text(encoding="utf-8"))
@@ -246,13 +248,18 @@ def _load_sidecar_cases(doc_id: str, evals_dir: Path) -> list[dict[str, Any]]:
 def _evaluate_all(
     knowledge_dir: Path | None = None,
     evals_dir: Path | None = None,
+    *,
+    active_roles: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     kdir = Path(knowledge_dir) if knowledge_dir is not None else _find_knowledge_dir()
     edir = Path(evals_dir) if evals_dir is not None else _find_evals_roles_dir(kdir)
     now = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
 
     active_docs = discover_active_docs(kdir)
-    roles = [d for d in active_docs if d["type"] == "role"]
+    roles = [
+        doc for doc in active_docs
+        if doc["type"] == "role" and (active_roles is None or doc["id"] in active_roles)
+    ]
     policies = [d for d in active_docs if d["type"] == "policy"]
 
     items: list[dict[str, Any]] = []
@@ -329,7 +336,7 @@ def _evaluate_all(
             and d["id"] not in req_set
             and not (set(d.get("tags") or []) & allowed_tags)
         ]
-        other_role_ids = [r["id"] for r in roles if r["id"] != role_id]
+        other_role_ids = [d["id"] for d in active_docs if d["type"] == "role" and d["id"] != role_id]
         leaked = [doc_id for doc_id in disallowed_ids + other_role_ids if doc_id in injected_ids]
         omit_passed = ok and not leaked
         add_item(
@@ -531,6 +538,15 @@ def _evaluate_all(
                     reason="sidecar policy case missing role_id",
                 )
                 continue
+            if active_roles is not None and str(target_role) not in active_roles:
+                add_item(
+                    trace_id=f"injector-{policy_id}-{cslug}",
+                    agent_id=policy_id,
+                    task_id=f"{policy_id}: {cname}",
+                    passed=False,
+                    reason="sidecar policy case targets a role outside the active organization",
+                )
+                continue
             cpack = build_pack(kdir, str(target_role), ctask, handoff=case.get("handoff"))
             cinj = list(cpack.get("injected_ids") or [])
             expect_inj = list(case.get("expect_injected") or [policy_id])
@@ -592,7 +608,11 @@ def _evaluate_all(
 
     wf_docs = discover_workflows(kdir)
     managed_ids = {doc["id"] for doc in wf_docs if doc["frontmatter"].get("schema_version") is not None}
-    wf_ids_to_check: list[str] = [] if "feature-delivery" in managed_ids else ["feature-delivery"]
+    wf_ids_to_check: list[str] = []
+    if "feature-delivery" not in managed_ids and (
+        active_roles is None or any(doc["id"] == "feature-delivery" for doc in wf_docs)
+    ):
+        wf_ids_to_check.append("feature-delivery")
     for wdoc in wf_docs:
         wid = wdoc["id"]
         if wid not in managed_ids and wid not in wf_ids_to_check and (
@@ -741,7 +761,7 @@ def _evaluate_all(
             else "; ".join(se_reasons)
         ),
         faults=[] if se_passed else se_faults,
-        injected_ids=["role-implementer", "policy-assigned-paths", "note-eval-on-dashboard"],
+        injected_ids=["role-implementer", "policy-assigned-paths", "note-eval-on-dashboard"] if active_roles is None else [],
     )
 
     return items
@@ -750,6 +770,8 @@ def _evaluate_all(
 def records(
     knowledge_dir: Path | None = None,
     evals_dir: Path | None = None,
+    *,
+    active_roles: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     return [
         {
@@ -760,16 +782,18 @@ def records(
             "faults": item["faults"],
             "timestamp": item["timestamp"],
         }
-        for item in _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir)
+        for item in _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir, active_roles=active_roles)
     ]
 
 
 def traces(
     knowledge_dir: Path | None = None,
     evals_dir: Path | None = None,
+    *,
+    active_roles: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for item in _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir):
+    for item in _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir, active_roles=active_roles):
         tid = item["trace_id"]
         out.append(
             {

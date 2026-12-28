@@ -1,6 +1,6 @@
 # Game Dev Studio pilot
 
-**Proposed first specialized organization.** Keep RealityRode Engineering (`default`) as the permanent control. Create `game-dev-studio` as an isolated second organization. Both teams should be able to turn the same brief into a build that the owner can play and verify. The pilot asks whether specialization saves the director time or improves the result at a comparable cost.
+**First specialized organization, now available for a supervised CLI pilot.** Keep RealityRode Engineering (`default`) as the permanent control. The isolated `game-dev-studio` template binds an organization to its target checkout and provides a seven-stage delivery workflow. The pilot asks whether specialization saves the director time or improves the result at a comparable cost. Unity evidence and paired trials remain open.
 
 Start with one original scene and one mechanic. A studio provides fast feedback on coordination, asset handling and creative decisions. Internal success does not establish market demand. Test with an independent team before packaging the organization for sale.
 
@@ -32,19 +32,19 @@ Separate scene ownership before parallel work. Each contributor owns distinct sc
 4. Return timing defects to gameplay, visibility defects to UI and ambiguous intent to design. Combined defects go to the producer for dependency ordering. Rebuild and rerun affected and integrated checks. Bound retries by budget and escalate unresolved issues.
 5. Retain independent code and security review. The director plays the candidate and accepts, rejects or requests changes. Attach the decision to the exact build. No store upload, merge or public release follows automatically.
 
-The existing [workflow loader](../../packages/pipeline/src/pipeline/session_hook.py#L96-L114) resolves a default rework target. Start with explicit producer triage and manual reassignment where supported. Add checked per-defect destinations before automating specialist recovery. Never let a missing generic implementer send work silently to the wrong role.
+The studio CLI now constrains handoffs to the seven workflow roles and routes QA/reviewer rework to the producer. Keep defect triage supervised and manual; the checks do not select per-defect destinations or authorize publication. See [operator instructions](#operator-instructions).
 
 ## Implementation sequence and acceptance
 
 | Step | Proposed change surface | Evidence of completion |
 | --- | --- | --- |
-| 1. Isolated organization | [Organization creation](../../packages/pipeline/src/pipeline/orgs.py#L99-L146), `orgs/game-dev-studio/org.yaml`, organization knowledge and evals | Create from the base template in a disposable workspace. Set the game workflow, active roles, target repo and excluded starter IDs. Check that default roles, policies and tests still run unchanged. |
-| 2. Specialist routing | Organization role cards, workflow, benchmark role discovery and handoffs | Route unfamiliar tickets and explicit work types. An excluded role cannot be selected. Wrong-project paths and unauthorized role changes fail. All active specialists appear in the routing report. |
+| 1. Isolated organization | [Organization creation](../../packages/pipeline/src/pipeline/orgs.py#L99-L146), `orgs/game-dev-studio/org.yaml`, organization knowledge and evals | Create from the game-dev-studio template in an isolated workspace with a required target repo. Validate the seven-step workflow and confirm default organization behavior is unchanged. |
+| 2. Specialist routing | Organization role cards, workflow, benchmark role discovery and handoffs | Supervised CLI workflow and routing coverage exist. Wrong target repositories and unauthorized role or assignment changes are rejected. The routing report covers all seven active roles. |
 | 3. Unity adapter | Engine-specific implementation behind a common interface in `packages/runtime/`, with tests in the game project | Produce a playable build and fresh test results from the pinned revision. A failed compile, missing artifact or stale report blocks verification. A mock adapter can exercise the same workflow without Unity. |
 | 4. Director review | Protected capture store, comparison view and reviewed proposals | Compare matched clips and live builds without team labels. Record a decision, withdraw it and verify that another project cannot retrieve the examples. |
 | 5. Pilot decision | [Paired studio benchmark](studio-benchmarks.md) | Share a sanitized scorecard of failures and costs only with owner-approved recipients. Require separate permission for external distribution. Keep the simpler organization if extra handoffs do not earn their cost. |
 
-The [multi-organization design](multi-organization-architecture.md) shows a broader example roster. The current [creation test](../../packages/pipeline/tests/test_orgs_cli.py#L29-L42) checks a copy of the software template. A folder named after the studio does not demonstrate specialist execution.
+The [multi-organization design](multi-organization-architecture.md) shows a broader example roster. The current [creation test](../../packages/pipeline/tests/test_orgs_cli.py#L29-L42) checks a copy of the software template. The isolated CLI handoff has exercised all seven stages; this does not demonstrate Unity execution.
 
 ## Unity first, common evidence format
 
@@ -60,4 +60,41 @@ When two versions meet the hard requirements, ask the director to play both in r
 
 Store the original brief, alternatives, approved and rejected revisions, reason, owner, date, visibility, project and applicability. Respect rights and retention for every capture. Retrieve only authorized examples and show their origin. Let the owner correct, supersede or withdraw a preference. Promotion to a mandatory rule needs an explicit proposal, replay and approval. Do not export private examples with a template.
 
-A successful first run ends with a build the director can play, a traceable decision and a reproducible test for the next change. The next portability check uses another team's original scene, followed by a non-code workflow.
+A successful Unity pilot must end with a build the director can play, a traceable decision and a reproducible test for the next change. The CLI workflow alone does not meet that bar. The next portability check uses another team's original scene, followed by a non-code workflow.
+
+## Operator instructions
+
+Create a separate organization from the installed template and point it at an existing Git checkout. Keep the project’s `data` local. Run from the RealityRode checkout with the project interpreter and package source paths configured:
+
+```powershell
+python -B -m pipeline.orgs create studio-sandbox --name "Studio sandbox" --template game-dev-studio --target-repo D:\games\sample-game
+python -B -m pipeline.orgs validate studio-sandbox
+```
+
+Start a supervised workflow admission in the target checkout. Use one session ID for the supervised ticket and one workflow-run ID; the session advances through each role. The producer records an approved brief, acceptance checks, dependencies, budget and non-overlapping assigned paths. Handoff only after the turn is recorded and passes scope and Git checks:
+
+```powershell
+$session = 'dash-pilot-01'
+$workflowRun = 'dash-pilot-run-01'
+python -B -m pipeline.session_hook admit --session $session --task "<approved ticket>" --workflow game-delivery --workflow-run-id $workflowRun --assigned-paths "Docs/brief.md" --repo D:\games\sample-game --org studio-sandbox
+python -B -m pipeline.session_hook record --session $session --actions "read_file" --outcome passed --shell-ran --assigned-paths "Docs/brief.md" --repo D:\games\sample-game --org studio-sandbox
+python -B -m pipeline.session_hook handoff --session $session --text "<decisions, evidence, open questions and next checks>" --assigned-paths "Docs/design.md" --repo D:\games\sample-game --org studio-sandbox
+```
+
+Each workflow session advances through producer, game designer, gameplay engineer, UI/effects artist, QA tester, reviewer and security reviewer. Keep each turn to the active role’s ticket. When the routing suggestion meets its confidence threshold, `--auto-role` creates a standalone single-role ticket. Otherwise it starts a producer workflow. Use explicit `--workflow game-delivery` admission for the supervised seven-stage handoff. Re-admission does not change an active studio role. Role and path changes require handoff or rework. A failed verification needs a passing rerun before handoff.
+
+QA and either reviewer may return a defect to the producer for bounded rework:
+
+```powershell
+python -B -m pipeline.session_hook rework --session $session --reason "<defect and evidence>" --target-role role-producer --assigned-paths "Docs/design.md" --repo D:\games\sample-game --org studio-sandbox
+```
+
+After rework, rebuild and rerun affected and integrated checks against the new revision. Completion after security review records the director-decision boundary. The director reviews the exact candidate and evidence, resolves creative ambiguity and decides acceptance. Agents cannot merge, upload to a store, publish externally or release a build.
+
+To reproduce the dashboard view, set `PYTHONPATH` to every `packages/*/src` directory and export outside the checkout:
+
+```powershell
+python -B -m pipeline.export_ui --org studio-sandbox --out D:\reality-rode\output\dashboard-main\studio-sandbox
+```
+
+The targeted organization suite passed 18 tests, the handoff suite passed 9, the CI gate passed, the isolated CLI exercised all seven stages and routing reported 23/23. No Unity build or 36-attempt paired pilot is claimed. Priority 5 still requires a Unity adapter, playable candidate, revision-bound input trace and checks. Priority 6 still requires six paired tickets with blind creative acceptance, player observations, cost and review-time reporting.

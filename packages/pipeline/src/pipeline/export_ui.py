@@ -36,6 +36,7 @@ from .injection_benchmark import (
     write_report as write_injection_benchmark_report,
 )
 from .injector import build_pack
+from .org_resolver import confined_path
 from .outcomes import load_outcomes, outcome_evals
 from .redaction import redact_obj, redact_text
 from .role_injection_export import records as role_injection_records, traces as role_injection_traces
@@ -111,9 +112,11 @@ def export_ui(
     kdir = Path(knowledge_dir) if knowledge_dir is not None else (org.knowledge_dir if org is not None else find_knowledge_dir())
 
     # Load role-injection evals/traces and live runs across worktrees (or explicit data_dir)
-    role_evals_dir = org.org_root / org.manifest.evals.role_evals if org is not None and org.manifest else None
-    role_evals = role_injection_records(knowledge_dir=kdir, evals_dir=role_evals_dir)
-    role_traces = role_injection_traces(knowledge_dir=kdir, evals_dir=role_evals_dir)
+    manifest = org.manifest if org is not None else None
+    role_evals_dir = confined_path(org.org_root, manifest.evals.role_evals) if manifest else None
+    active_roles = manifest.active_roles if manifest else None
+    role_evals = role_injection_records(knowledge_dir=kdir, evals_dir=role_evals_dir, active_roles=active_roles)
+    role_traces = role_injection_traces(knowledge_dir=kdir, evals_dir=role_evals_dir, active_roles=active_roles)
     live_runs = load_live_runs(data_dirs, org_id=org_id)
     if managed_ids:
         live_runs = [
@@ -168,8 +171,8 @@ def export_ui(
         key: value for key, value in dashboard["job_outcomes"].items() if key != "jobs"
     }
     try:
-        suite_dir = (org.org_root / org.manifest.evals.injection_suite) if org is not None and org.manifest else None
-        bench_report = run_injection_benchmark(suite_dir=suite_dir, knowledge_dir=kdir)
+        suite_dir = confined_path(org.org_root, manifest.evals.injection_suite) if manifest else None
+        bench_report = run_injection_benchmark(suite_dir=suite_dir, knowledge_dir=kdir, active_roles=active_roles)
         write_injection_benchmark_report(bench_report, dest / "injection_benchmark.json")
         history_entry["injection_benchmark"] = {
             "gate_passed": bool(bench_report["gate"]["passed"]),
