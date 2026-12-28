@@ -10,6 +10,7 @@ type StudioEndpoint =
   | "provider/login/poll"
   | "provider/login/cancel"
   | "provider/test"
+  | "shadow/scenarios"
   | "workflow/preview"
   | "workflow/demo"
   | "workflow/start";

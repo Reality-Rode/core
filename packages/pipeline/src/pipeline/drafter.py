@@ -27,12 +27,14 @@ from typing import Any, Literal, Optional, Protocol, runtime_checkable
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from . import shadow_scenarios
 from .authoring import ID_RE, _parse_doc, _validate_eval_yaml, _validate_id, studio_workflow
 from .codex_provider import CodexProvider, CodexProviderError
 from .org_context import resolve_org
 from .org_resolver import OrgPaths
 from .redaction import redact_obj, redact_text
 from .role_injection_export import _find_knowledge_dir, discover_active_docs
+from .shadow_interview import SCENARIO_INSTRUCTIONS, SCENARIO_SCHEMA, validate_request, validate_scenarios
 from .workflow_controller import provider_binding
 from .workflow_spec import WorkflowConflictError
 
@@ -676,6 +678,22 @@ class StudioProvider:
         if org not in self.models:
             raise ValueError("REFUSE_MODEL")
 
+    def _shadow_scenarios(self, org: str, payload: dict) -> dict:
+        provider, request = validate_request(payload)
+        if provider == "local":
+            result = {"scenarios": shadow_scenarios.generate(**request)}
+        else:
+            self._require_model(org)
+            turn = self._connection(org).run_turn(
+                role_pack=SCENARIO_INSTRUCTIONS,
+                task_input=json.dumps(request),
+                output_schema=SCENARIO_SCHEMA,
+                validate_result=lambda candidate: validate_scenarios(candidate, request),
+                timeout_seconds=60,
+            )
+            result = turn["result"]
+        return {"provider": provider, **validate_scenarios(result, request)}
+
     def _draft(self, org: OrgPaths, command: str, payload: dict) -> dict:
         self._require_model(org.org_id)
         context = _build_read_only_context(org.knowledge_dir)
@@ -740,6 +758,8 @@ class StudioProvider:
         try:
             if command.startswith("provider/"):
                 result = self._provider(org.org_id, command, payload)
+            elif command == "shadow/scenarios":
+                result = self._shadow_scenarios(org.org_id, payload)
             elif command in {"draft", "refine"} and payload.get("provider") == _MANAGED_ID:
                 result = self._draft(org, command, payload)
             elif command in {"workflow/preview", "workflow/start", "workflow/run", "workflow/dispatch", "workflow/demo"}:

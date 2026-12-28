@@ -13,6 +13,9 @@ import {
 } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { CodexSetup } from "@/components/CodexSetup";
+import { MessagesSquare, Undo2 } from "lucide-react";
+import { ShadowInterview } from "@/components/ShadowInterview";
+import { applyPreferences, type Preference } from "@/lib/shadowing";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
 import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import {
@@ -292,11 +295,15 @@ function OrganizationStudio({ organization }: { organization: string }) {
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const [editorKind, setEditorKind] = useState<ArtifactKind>("policy");
-  const [targetId, setTargetId] = useState("policy-new-rule");
+  const initialKind = activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy";
+  const initialId = initialKind === "role" ? "role-custom" : initialKind === "workflow" ? "wf-custom" : "policy-new-rule";
+  const [editorKind, setEditorKind] = useState<ArtifactKind>(initialKind);
+  const [targetId, setTargetId] = useState(initialId);
   const [attachRolesRaw, setAttachRolesRaw] = useState("");
   const [summary, setSummary] = useState("");
-  const [artifactMd, setArtifactMd] = useState(() => starterTemplate("policy", "policy-new-rule"));
+  const [artifactMd, setArtifactMd] = useState(() => starterTemplate(initialKind, initialId));
+  const [shadow, setShadow] = useState<{kind: "role" | "policy"; id: string; markdown: string} | null>(null);
+  const [undoShadow, setUndoShadow] = useState<{before: string; after: string} | null>(null);
   const [evalYaml, setEvalYaml] = useState("");
   const [preview, setPreview] = useState<AuthoringPreviewResponse | null>(null);
 
@@ -314,6 +321,22 @@ function OrganizationStudio({ organization }: { organization: string }) {
   const [refineProvider, setRefineProvider] = useState("mock");
 
   const authoringEnabled = isAuthoringAvailable();
+  const shadowKind = editorKind === "role" && activeTab === "roles" ? "role"
+    : editorKind === "policy" && activeTab === "policies" ? "policy" : null;
+  const shadowAvailable = authoringEnabled && shadowKind !== null;
+  const closeShadow = () => setShadow(null);
+  const addPreferences = (preferences: Preference[]) => {
+    if (!shadow || !shadowAvailable || shadow.kind !== shadowKind ||
+        shadow.id !== targetId.trim() || shadow.markdown !== artifactMd || busy) {
+      throw new Error("The draft changed. Close this interview and reopen it for the current draft.");
+    }
+    const after = applyPreferences(artifactMd, preferences);
+    setUndoShadow({before: artifactMd, after});
+    setArtifactMd(after);
+    setPreview(null);
+    setBanner(null);
+    closeShadow();
+  };
   const providers = configuredProviders.filter((provider) => provider.id !== codexProvider);
   if (!providers.some((provider) => provider.id === mockProvider.id)) providers.push(mockProvider);
   providers.push({
@@ -373,6 +396,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
       const doc = await fetchAuthorDoc(kind, id);
       if (reqId !== docLoadReqRef.current) return;
       setEditorKind(kind);
+      setUndoShadow(null);
       setTargetId(id);
       setArtifactMd(doc.markdown);
       setEvalYaml(doc.eval_yaml || "");
@@ -397,6 +421,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
     const nextId =
       id || (kind === "policy" ? "policy-custom" : kind === "role" ? "role-custom" : "wf-custom");
     setEditorKind(kind);
+    setUndoShadow(null);
     setTargetId(nextId);
     setArtifactMd(md || starterTemplate(kind, nextId));
     setAttachRolesRaw("");
@@ -467,6 +492,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
         summary: summary.trim() || `Stage ${editorKind} ${targetId.trim()}`,
       });
       setBanner(`Staged proposal ${res.proposal.id}`);
+      setUndoShadow(null);
       await refreshAll();
       setTab("proposals");
       await handleOpenProposal(res.proposal.id);
@@ -490,6 +516,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
         prompt: draftPrompt.trim(),
       });
       setEditorKind(draft.kind);
+      setUndoShadow(null);
       setTargetId(draft.target_id);
       setArtifactMd(draft.artifact_markdown);
       setEvalYaml(draft.eval_yaml || "");
@@ -622,7 +649,19 @@ function OrganizationStudio({ organization }: { organization: string }) {
         <SubTabs
           ariaLabel="Studio sections"
           active={activeTab}
-          onChange={setTab}
+          onChange={(id) => {
+            // Only follow a tab change while the initial starter is untouched.
+            if (id !== "proposals" && !busy && !summary && !evalYaml && !attachRolesRaw &&
+                targetId === initialId && artifactMd === starterTemplate(editorKind, targetId)) {
+              const kind = id === "roles" ? "role" : id === "workflows" ? "workflow" : "policy";
+              const nextId = kind === "role" ? "role-custom" : kind === "workflow" ? "wf-custom" : "policy-new-rule";
+              setEditorKind(kind);
+              setTargetId(nextId);
+              setArtifactMd(starterTemplate(kind, nextId));
+              setPreview(null);
+            }
+            setTab(id);
+          }}
           tabs={[
             { id: "policies", label: "Policies", count: policies.length },
             { id: "roles", label: "Roles", count: roles.length },
@@ -884,8 +923,8 @@ function OrganizationStudio({ organization }: { organization: string }) {
             )}
           </section>
 
-          <section className="space-y-4 rounded-control border border-border bg-surface p-4 lg:col-span-7">
-            <div className="flex items-center justify-between">
+          <section className="min-w-0 space-y-4 rounded-control border border-border bg-surface p-4 lg:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <FileText size={15} />
                 Proposal Editor ({editorKind})
@@ -910,13 +949,58 @@ function OrganizationStudio({ organization }: { organization: string }) {
               </div>
             </div>
 
+            {shadowAvailable && (
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border border-accent/20 bg-accent-tint p-3">
+                <MessagesSquare className="text-accent" size={21} aria-hidden />
+                <div className="min-w-40 flex-1">
+                  <h3 className="text-sm font-semibold text-accent-mid">Shadowing</h3>
+                  <p className="mt-0.5 text-xs leading-5 text-secondary">
+                    Show how you’d handle a judgment call. Review each preference before it goes into this {editorKind}.
+                  </p>
+                </div>
+                <button type="button" disabled={busy || !targetId.trim() || !artifactMd.trim()}
+                  onClick={() => shadowKind && setShadow({kind: shadowKind, id: targetId.trim(), markdown: artifactMd})}
+                  className="rounded-control border border-accent/30 bg-surface px-3 py-2 text-xs font-semibold text-accent-mid hover:border-accent disabled:opacity-50">
+                  Start shadowing
+                </button>
+                {undoShadow && undoShadow.after === artifactMd && (
+                  <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-accent/15 pt-2 text-xs">
+                    <span role="status">Preferences added to this draft. Nothing has been staged.</span>
+                    <button type="button" disabled={busy} onClick={() => {
+                      setArtifactMd(undoShadow.before);
+                      setUndoShadow(null);
+                      setPreview(null);
+                    }} className="inline-flex items-center gap-1 font-semibold text-accent-mid hover:underline">
+                      <Undo2 size={14} aria-hidden /> Undo
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            {shadow && shadowAvailable && shadow.kind === shadowKind && (
+              <ShadowInterview
+                organization={organization} kind={shadow.kind} targetId={shadow.id} markdown={shadow.markdown}
+                initialBrief={/^(?:Author |Edit |Drafted )/.test(summary) ? "" : summary.slice(0, 500)}
+                codexPermitted={codexPermitted} onClose={closeShadow} onApply={addPreferences}
+              />
+            )}
+
             <div className="grid gap-3 md:grid-cols-2">
               <label className="flex flex-col gap-1 text-xs">
                 <span className="font-medium text-secondary">Target ID</span>
                 <input
                   type="text"
                   value={targetId}
-                  onChange={(e) => setTargetId(e.target.value)}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    if (editorKind !== "workflow" && artifactMd === starterTemplate(editorKind, targetId) &&
+                        /^[a-z0-9-]*$/.test(id)) {
+                      setArtifactMd(starterTemplate(editorKind, id));
+                    }
+                    setTargetId(id);
+                    setPreview(null);
+                    setUndoShadow(null);
+                  }}
                   className="rounded-control border border-border bg-page px-2.5 py-1.5 font-mono text-sm"
                 />
               </label>
@@ -961,6 +1045,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
                 value={artifactMd}
                 onChange={(e) => {
                   setArtifactMd(e.target.value);
+                  setUndoShadow(null);
                   setPreview(null);
                 }}
                 className="rounded-control border border-border bg-page p-2.5 font-mono text-xs"
