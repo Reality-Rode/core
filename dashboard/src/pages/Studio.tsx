@@ -608,10 +608,23 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
       else if (draft.kind === "role") setTab("roles");
       else setTab("workflows");
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      setError(message === "REFUSE_MODEL_CHANGED"
-        ? "The saved Codex model changed. Refresh the Codex connection and choose a model again."
-        : message);
+      const message = err instanceof Error ? err.message : "";
+      if (draftProvider !== codexProvider) {
+        setError(message || "Draft failed. Check the selected provider.");
+      } else if (message === "REFUSE_WORKFLOW_DRAFT") {
+        setError("The workflow failed validation. Check the roles and communication paths in your prompt and try again. Your prompt is saved in this form.");
+      } else if (message === "REFUSE_WORKFLOW_ROLES") {
+        setError("Add an active role to this organization before drafting a workflow.");
+      } else {
+        // A transport or account failure clears the provider probe. Refresh
+        // readiness without silently resending the prompt or running a probe.
+        const detail = message === "REFUSE_MODEL_CHANGED" ? "The saved model changed."
+          : message === "REFUSE_RESULT" ? "Codex returned an unreadable draft."
+          : message === "REFUSE_TIMEOUT" ? "Codex timed out."
+          : "Codex could not complete the draft.";
+        setError(detail + " Check the connection status and run the live probe if needed. Your prompt is still here.");
+        await codexSetup.updateConnection("provider/status");
+      }
     } finally {
       setBusy(false);
     }

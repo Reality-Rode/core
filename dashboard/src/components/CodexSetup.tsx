@@ -82,10 +82,12 @@ const refusalCopy: Record<string, string> = {
   REFUSE_TOOL_ISOLATION: "The host could not verify tool isolation.",
   REFUSE_LOGIN_MISSING: "The sign-in session ended. Check the connection or start sign-in again.",
   REFUSE_LOGIN_PENDING: "A sign-in session is already in progress.",
+  REFUSE_PROVIDER: "Codex provider readiness changed. Refresh the connection status and run a new probe if needed.",
+  REFUSE_RESULT: "Codex did not return a valid response. Review the request and try again when ready.",
 };
 
 function explainRefusal(code: string): string {
-  return refusalCopy[code] ? `${refusalCopy[code]} (${code})` : code;
+  return refusalCopy[code] ?? "The Codex connection check failed. Refresh status and check the connection before trying again.";
 }
 
 function verifiedAuthorizationUrl(value: string): string {
