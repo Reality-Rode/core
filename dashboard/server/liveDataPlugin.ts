@@ -90,8 +90,7 @@ export default function liveDataPlugin(): Plugin {
     apply: "serve",
     configureServer(server) {
       const repoRoot = resolveRepoRoot();
-      const outDir = path.join(os.tmpdir(), `rr-live-data-${process.pid}`);
-      fs.mkdirSync(outDir, { recursive: true });
+      const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "rr-live-data-"));
 
       const pythonExe = resolvePythonExe(repoRoot);
       const env = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot) };
@@ -111,6 +110,12 @@ export default function liveDataPlugin(): Plugin {
       const watchers: fs.FSWatcher[] = [];
       let lastMeter = 0;
       let metering = false;
+      const generations = new Map<string, number>();
+      let globalGeneration = 0;
+      const generationFor = (org: string) => `${globalGeneration}:${generations.get(org) ?? 0}`;
+      const invalidate = (org: string) => generations.set(org, (generations.get(org) ?? 0) + 1);
+      let legacyExport: ReturnType<typeof spawn> | null = null;
+      let meterExport: ReturnType<typeof spawn> | null = null;
 
       const runExport = () => {
         if (closed) return;
@@ -128,7 +133,9 @@ export default function liveDataPlugin(): Plugin {
           shell: false,
         });
 
+        legacyExport = proc;
         proc.on("error", () => {
+          legacyExport = null;
           running = false;
           if (pending && !closed) {
             pending = false;
@@ -137,6 +144,7 @@ export default function liveDataPlugin(): Plugin {
         });
 
         proc.on("close", () => {
+          legacyExport = null;
           running = false;
           if (pending && !closed) {
             pending = false;
@@ -154,12 +162,18 @@ export default function liveDataPlugin(): Plugin {
         }, DEBOUNCE_MS);
       };
 
-      for (const relDir of ["data", "traces", "knowledge", "evals"]) {
+      for (const relDir of ["data", "traces", "knowledge", "evals", "orgs"]) {
         const target = path.join(repoRoot, relDir);
         if (!fs.existsSync(target)) continue;
         try {
-          const w = fs.watch(target, { recursive: true }, () => {
-            scheduleExport();
+          const w = fs.watch(target, { recursive: true }, (_event, filename) => {
+            if (relDir === "orgs") {
+              const org = filename?.toString().split(/[\\/]/)[0];
+              if (org) invalidate(org); else globalGeneration += 1;
+            } else {
+              invalidate("default");
+              scheduleExport();
+            }
           });
           w.on("error", () => {
             // Tolerate watcher errors cleanly in dev mode
@@ -173,19 +187,150 @@ export default function liveDataPlugin(): Plugin {
       // Kick off an initial background export into the temp dir
       scheduleExport();
 
+      const cleanupOnExit = () => {
+        legacyExport?.kill();
+        meterExport?.kill();
+        for (const child of scopedChildren) child.kill();
+        try { fs.rmSync(outDir, { recursive: true, force: true }); } catch { /* Abrupt termination may leave temporary files. */ }
+      };
+      process.once("exit", cleanupOnExit);
       server.httpServer?.on("close", () => {
+        process.removeListener("exit", cleanupOnExit);
         clearInterval(priceTimer);
         closed = true;
         if (timer) {
           clearTimeout(timer);
           timer = null;
         }
+        const children = [legacyExport, meterExport, ...scopedChildren].filter((child): child is ReturnType<typeof spawn> => child !== null);
+        const stopped = children.map((child) => new Promise<void>((resolve) => {
+          child.once("close", () => resolve());
+          child.once("error", () => resolve());
+          child.kill();
+        }));
+        void Promise.allSettled(stopped).then(() => {
+          fs.rmSync(outDir, { recursive: true, force: true });
+        });
         for (const w of watchers) {
           try {
             w.close();
           } catch {
             // ignore close error
           }
+        }
+      });
+
+      const exports = new Map<string, Promise<string | null>>();
+      const cache = new Map<string, { dest: string; generation: string; expires: number }>();
+      const scopedChildren = new Set<ReturnType<typeof spawn>>();
+      const reportScopedFailure = (code: string, org?: string) => {
+        // Log only fixed reason codes and validated organization IDs. Never log
+        // subprocess stderr, paths, request headers, or environment values.
+        console.warn(`[rr-live-data] ${code}${org ? ` org=${org}` : ""}`);
+      };
+      const listOrgs = (): { id: string; name: string; valid: boolean }[] => {
+        const raw = execFileSync(pythonExe, ["-B", "-m", "pipeline.orgs", "list"], {
+          cwd: repoRoot, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+        });
+        return JSON.parse(raw).filter((item: { valid: boolean }) => item.valid);
+      };
+      const exportOrg = (org: string): Promise<string | null> => {
+        const existing = exports.get(org);
+        if (existing) return existing;
+        const cached = cache.get(org);
+        if (cached && cached.generation === generationFor(org) && cached.expires > Date.now()) {
+          return Promise.resolve(cached.dest);
+        }
+        const dest = cached?.dest ?? fs.mkdtempSync(path.join(outDir, `${org}-`));
+        const startedGeneration = generationFor(org);
+        // Keep history between exports, but never return stale files if an
+        // exporter stops producing one of its other outputs.
+        for (const name of fs.readdirSync(dest)) {
+          if (name !== "history.jsonl") fs.rmSync(path.join(dest, name), { force: true });
+        }
+        const result = new Promise<string | null>((resolve) => {
+          const finish = (value: string | null) => {
+            // Remove before resolving so a waiter that observes a generation
+            // change can immediately start a fresh export.
+            exports.delete(org);
+            resolve(value);
+          };
+          const proc = spawn(pythonExe, ["-B", "-m", "pipeline.export_ui", "--repo", repoRoot, "--org", org, "--out", dest], {
+            cwd: repoRoot, env, stdio: "ignore", shell: false,
+          });
+          scopedChildren.add(proc);
+          proc.on("error", (error) => {
+            scopedChildren.delete(proc);
+            reportScopedFailure(error.code === "ENOENT" ? "export_python_not_found" : "export_spawn_failed", org);
+            finish(null);
+          });
+          proc.on("close", (code) => {
+            scopedChildren.delete(proc);
+            if (code === 0 && !closed) {
+              cache.set(org, { dest, generation: startedGeneration, expires: Date.now() + 5000 });
+              finish(dest);
+            } else {
+              cache.set(org, { dest, generation: "invalid", expires: 0 });
+              reportScopedFailure(closed ? "export_cancelled" : `export_failed_exit_${code ?? "unknown"}`, org);
+              finish(null);
+            }
+          });
+        });
+        exports.set(org, result);
+        return result;
+      };
+      server.middlewares.use(async (req, res, next) => {
+        if (req.method !== "GET" || !req.url) return next();
+        const pathname = req.url.split("?")[0];
+        if (pathname !== "/api/orgs" && !pathname.startsWith("/data/orgs/")) return next();
+        const host = typeof req.headers.host === "string" ? req.headers.host : "";
+        const origin = typeof req.headers.origin === "string" ? req.headers.origin : "";
+        let originAllowed = true;
+        try { if (origin) originAllowed = isAllowedHost(new URL(origin).hostname); } catch { originAllowed = false; }
+        if (!host || !isAllowedHost(extractHostname(host)) || !originAllowed) {
+          res.statusCode = 403; res.end(); return;
+        }
+        try {
+          let orgs: { id: string; name: string; valid: boolean }[];
+          try {
+            orgs = listOrgs();
+          } catch {
+            reportScopedFailure("organization_list_failed");
+            res.statusCode = 503;
+            res.setHeader("Cache-Control", "no-store");
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.end(JSON.stringify({ error: "organization_data_unavailable", code: "organization_list_failed" }));
+            return;
+          }
+          res.setHeader("Cache-Control", "no-store");
+          if (pathname === "/api/orgs") {
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.end(JSON.stringify(orgs.map(({ id, name }) => ({ id, name })))); return;
+          }
+          const match = pathname.match(/^\/data\/orgs\/([a-z0-9][a-z0-9-]*)\/([a-zA-Z0-9._-]+\.(?:json|jsonl))$/);
+          if (!match || !orgs.some((item) => item.id === match[1])) { res.statusCode = 404; res.end(); return; }
+          let dest: string | null = null;
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            dest = await exportOrg(match[1]);
+            if (dest && cache.get(match[1])?.generation === generationFor(match[1])) break;
+            dest = null;
+          }
+          if (!dest) {
+            reportScopedFailure("export_invalidated_during_request", match[1]);
+            res.statusCode = 503;
+            res.setHeader("Content-Type", "application/json; charset=utf-8");
+            res.end(JSON.stringify({ error: "organization_data_changed_during_export", code: "export_invalidated_during_request" }));
+            return;
+          }
+          const candidate = path.join(dest, match[2]);
+          if (!fs.existsSync(candidate)) { res.statusCode = 404; res.end(); return; }
+          res.setHeader("Content-Type", match[2].endsWith(".jsonl") ? "application/x-ndjson" : "application/json; charset=utf-8");
+          res.end(fs.readFileSync(candidate));
+        } catch {
+          reportScopedFailure("organization_data_read_failed");
+          res.statusCode = 503;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.end(JSON.stringify({ error: "organization_data_unavailable", code: "organization_data_read_failed" }));
         }
       });
 
@@ -234,7 +379,8 @@ export default function liveDataPlugin(): Plugin {
           const meter = spawn(pythonExe, ["-B", "-m", "pipeline.usage", candidate], {
             cwd: repoRoot, env, windowsHide: true, stdio: "ignore",
           });
-          const done = () => { metering = false; };
+          meterExport = meter;
+          const done = () => { metering = false; meterExport = null; };
           meter.on("error", done);
           meter.on("close", done);
         }

@@ -38,6 +38,8 @@ dashboard/dist/
 node_modules/
 
 # Data (local generation)
+/orgs/*/data/
+/orgs/*/traces/
 data/experiments/
 dashboard/public/data/usage.json
 data/sor.json

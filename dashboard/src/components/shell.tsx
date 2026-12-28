@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
@@ -31,6 +31,15 @@ const NAV = [
 ];
 
 export function Shell() {
+  const [orgs, setOrgs] = useState<{ id: string; name: string }[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const orgId = decodeURIComponent(window.location.pathname.split("/")[2] || "default");
+  useEffect(() => {
+    fetch("/api/orgs").then(async (res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setOrgs(await res.json());
+    }).catch((err) => setError(String(err)));
+  }, []);
   return (
     <div className="flex min-h-screen bg-page text-fg">
       <aside className="hidden w-56 shrink-0 border-r border-border bg-sidebar md:sticky md:top-0 md:flex md:h-screen md:flex-col md:overflow-y-auto">
@@ -61,6 +70,16 @@ export function Shell() {
       </aside>
       <main className="min-w-0 flex-1">
         <div className="sticky top-0 z-20 flex h-14 items-center gap-4 border-b border-border bg-surface/95 px-6 backdrop-blur-sm">
+          <label className="text-sm">Organization{" "}
+            <select aria-label="Organization" value={orgId} onChange={(event) => {
+              const suffix = window.location.pathname.replace(/^\/o\/[^/]+/, "");
+              window.location.assign(`/o/${encodeURIComponent(event.target.value)}${suffix}${window.location.search}${window.location.hash}`);
+            }}>
+              {!orgs.some((org) => org.id === orgId) && <option value={orgId}>{orgId}</option>}
+              {orgs.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+            </select>
+          </label>
+          {error && <span role="alert">Unable to load organizations: {error}</span>}
           <SearchInput />
         </div>
         <Outlet />

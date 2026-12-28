@@ -2,6 +2,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, os.environ.get("PYTHONPATH", "").split(";")[0])
 
 from pipeline.role_injection_export import (
@@ -10,6 +12,25 @@ from pipeline.role_injection_export import (
     records,
     traces,
 )
+
+
+def test_knowledge_document_link_cannot_escape_root(tmp_path):
+    from pipeline.injector import build_pack
+    from pipeline.role_injection_export import discover_active_docs
+
+    kdir = tmp_path / "knowledge"
+    kdir.mkdir()
+    outside = tmp_path / "outside.md"
+    outside.write_text("---\nid: role-outside\ntype: role\n---\nExternal document", encoding="utf-8")
+    try:
+        (kdir / "external.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    with pytest.raises(ValueError, match="escapes its root"):
+        discover_active_docs(kdir)
+    result = build_pack(kdir, "role-outside", "task")
+    assert result["ok"] is False
+    assert "escapes its root" in result["error"]
 
 
 def test_records_cover_all_discovered_roles_and_policies():

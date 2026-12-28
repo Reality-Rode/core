@@ -40,7 +40,7 @@ QUARANTINE_KEYS: frozenset[str] = frozenset(
 def _find_repo_root() -> Path:
     here = Path(__file__).resolve()
     for p in here.parents:
-        if (p / "knowledge" / "policy-auth.md").exists():
+        if (p / "pyproject.toml").is_file() and (p / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             return p
     return Path.cwd()
 

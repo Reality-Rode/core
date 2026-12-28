@@ -15,8 +15,13 @@ import { StudioPage } from "@/pages/Studio";
 import { EconomicsPage } from "@/pages/Economics";
 
 export function App() {
+  const match = window.location.pathname.match(/^\/o\/([^/]+)(?=\/|$)/);
+  if (!match) {
+    window.location.replace(`/o/default${window.location.pathname}${window.location.search}${window.location.hash}`);
+    return null;
+  }
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={`/o/${match[1]}`}>
       <Routes>
         <Route element={<Shell />}>
           <Route path="/" element={<OverviewPage />} />

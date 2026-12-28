@@ -43,7 +43,7 @@ from .schema import AgentRow, EvalRow, KnowledgeRow, MetricsFile, TraceRow
 def _find_core_root() -> Path | None:
     here = Path(__file__).resolve()
     for p in here.parents:
-        if (p / "knowledge" / "policy-auth.md").exists():
+        if (p / "pyproject.toml").is_file() and (p / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             return p
     return None
 
@@ -73,26 +73,34 @@ def export_ui(
     *,
     data_dir: Path | None = None,
     knowledge_dir: Path | None = None,
+    org=None,
 ) -> dict[str, Any]:
     """Write Dashboard v2 JSON files under dest."""
+    if org is not None and org.org_id != "default":
+        if data_dir is not None or knowledge_dir is not None:
+            raise ValueError("Organization path overrides are not allowed")
+        data_dir, knowledge_dir = org.data_dir, org.knowledge_dir
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
-    repo_root = _find_core_root()
+    repo_root = org.code_root if org is not None else _find_core_root()
     from .economics import export_economics
-    if data_dir is None:
+    if data_dir is None or (org is not None and org.org_id != "default"):
         from .usage import atomic, collect
-        atomic(dest / "usage.json", collect(repo_root))
+        payload = collect(repo_root, org_id=org.org_id if org is not None else "default",
+                          data_dir=org.data_dir if org is not None else repo_root / "data")
+        atomic(dest / "usage.json", payload)
     _write_json(dest / "economics.json", redact_obj(export_economics(data_dir or repo_root / "data")))
     data_dirs = discover_data_dirs(repo_root, data_dir=data_dir)
 
     from .flow import find_knowledge_dir
 
-    kdir = Path(knowledge_dir) if knowledge_dir is not None else find_knowledge_dir()
+    kdir = Path(knowledge_dir) if knowledge_dir is not None else (org.knowledge_dir if org is not None else find_knowledge_dir())
 
     # Load role-injection evals/traces and live runs across worktrees (or explicit data_dir)
-    role_evals = role_injection_records(knowledge_dir=kdir)
-    role_traces = role_injection_traces(knowledge_dir=kdir)
-    live_runs = load_live_runs(data_dirs)
+    role_evals_dir = org.org_root / org.manifest.evals.role_evals if org is not None and org.manifest else None
+    role_evals = role_injection_records(knowledge_dir=kdir, evals_dir=role_evals_dir)
+    role_traces = role_injection_traces(knowledge_dir=kdir, evals_dir=role_evals_dir)
+    live_runs = load_live_runs(data_dirs, org_id=org.org_id if org is not None else None)
 
     # 1. knowledge.json with real per-doc consult_count
     consult_counts = compute_consult_counts(role_traces, live_runs)
@@ -133,7 +141,8 @@ def export_ui(
 
     history_entry = dict(dashboard)
     try:
-        bench_report = run_injection_benchmark(knowledge_dir=kdir)
+        suite_dir = (org.org_root / org.manifest.evals.injection_suite) if org is not None and org.manifest else None
+        bench_report = run_injection_benchmark(suite_dir=suite_dir, knowledge_dir=kdir)
         write_injection_benchmark_report(bench_report, dest / "injection_benchmark.json")
         history_entry["injection_benchmark"] = {
             "gate_passed": bool(bench_report["gate"]["passed"]),
@@ -185,10 +194,10 @@ def export_ui(
     traces_out: list[dict[str, Any]] = []
     traces_path: Path | None = None
     if repo_root:
-        cand = repo_root / "traces" / "policy-spans.jsonl"
+        cand = (org.traces_dir if org is not None and org.org_id != "default" else repo_root / "traces") / "policy-spans.jsonl"
         if cand.exists():
             traces_path = cand
-    if not traces_path:
+    if not traces_path and (org is None or org.org_id == "default"):
         for cand in [
             Path("packages/runtime/traces/spans.jsonl"),
             Path("core/traces/spans.jsonl"),
@@ -393,16 +402,17 @@ def export_ui(
 
     # 6. workflow.json: backward-compatible top-level fields + sessions[] + workflows[]
     try:
-        workflow_steps = load_workflow_steps(kdir, "feature-delivery")
+        workflow_id = org.manifest.default_workflow if org is not None and org.manifest else "feature-delivery"
+        workflow_steps = load_workflow_steps(kdir, workflow_id)
         workflows_catalog = load_workflows_catalog(kdir)
-        sessions = load_sessions(data_dirs, live_runs, workflow_steps, knowledge_dir=kdir)
+        sessions = load_sessions(data_dirs, live_runs, workflow_steps, knowledge_dir=kdir, org_id=org.org_id if org is not None else None)
         if sessions:
             newest = sessions[0]
             wf: dict[str, Any] = dict(newest)
             wf["sessions"] = sessions
             wf["workflows"] = workflows_catalog
         else:
-            pack = build_pack(kdir, role_id="role-planner", task="plan a feature", budget_notes=4)
+            pack = build_pack(kdir, role_id=workflow_steps[0], task="plan a feature", budget_notes=4)
             forbidden = pack.get("forbidden", [])
             alignment = score_alignment(
                 forbidden,
@@ -411,8 +421,8 @@ def export_ui(
                 pack.get("injected_ids", []),
             )
             wf = {
-                "workflow_id": "feature-delivery",
-                "step": "plan",
+                "workflow_id": workflow_id,
+                "step": "plan" if workflow_id == "feature-delivery" else 0,
                 "role_id": pack.get("role_id"),
                 "model_hint": pack.get("model_hint"),
                 "model_hints": pack.get("model_hints") or {},
@@ -465,9 +475,20 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Override knowledge directory path.",
     )
+    parser.add_argument("--org", default=None)
+    parser.add_argument("--repo", type=Path, default=None, help="RealityRode code root")
     args = parser.parse_args(argv)
-    dest = args.out if args.out is not None else Path(__file__).resolve().parents[4] / "dashboard" / "public" / "data"
-    export_ui(dest, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir)
+    from .org_context import resolve_org
+    from .org_resolver import select_org
+    try:
+        selected = select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org")
+        org = resolve_org(args.repo or _find_core_root(), selected)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    dest = args.out if args.out is not None else org.code_root / "dashboard" / "public" / "data"
+    if args.out is None and selected != "default":
+        dest = org.code_root / "dashboard" / "public" / "data" / "orgs" / selected
+    export_ui(dest, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, org=org)
     print(f"Wrote UI data to {dest}")
     return 0
 

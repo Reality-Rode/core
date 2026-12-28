@@ -1,0 +1,7 @@
+id: auth-happy
+task: external API auth
+agent_id: policy
+expected:
+  auth_policy: oauth2
+faults: []
+k: 1

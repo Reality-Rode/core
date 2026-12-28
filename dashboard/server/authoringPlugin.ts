@@ -186,8 +186,6 @@ function runPythonModule(
 export default function authoringPlugin(): Plugin {
   const bootToken = crypto.randomBytes(32).toString("hex");
   const repoRoot = resolveRepoRoot();
-  const knowledgeDir = path.join(repoRoot, "knowledge");
-  const evalsDir = path.join(repoRoot, "evals", "roles");
   let resolvedHostAllowsAuthoring = true;
 
   const authoringEnabled = (): boolean => resolvedHostAllowsAuthoring && isAuthoringEnabled();
@@ -215,7 +213,11 @@ export default function authoringPlugin(): Plugin {
     },
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        const rawUrl = req.url || "";
+        let rawUrl = req.url || "";
+        const scoped = rawUrl.match(/^\/api\/orgs\/([^/]+)\/author\/(.*)$/);
+        if (scoped) {
+          rawUrl = `/api/author/${scoped[2]}`;
+        }
         const parsed = new URL(rawUrl, "http://127.0.0.1");
         const pathname = parsed.pathname;
 
@@ -261,9 +263,20 @@ export default function authoringPlugin(): Plugin {
           return sendJson(res, 401, { ok: false, error: "Unauthorized" });
         }
 
+        const org = scoped?.[1] ?? "default";
+        if (scoped) {
+          if (!ID_RE.test(org)) return sendJson(res, 404, { ok: false, error: "Organization not found" });
+          const registry = await runPythonModule(repoRoot, "pipeline.orgs", ["list"]);
+          if (registry.code !== 0) return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" });
+          try {
+            const orgs = JSON.parse(registry.stdout) as { id: string; valid: boolean }[];
+            if (!orgs.some((item) => item.id === org && item.valid)) return sendJson(res, 404, { ok: false, error: "Organization not found" });
+          } catch { return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" }); }
+        }
         const method = (req.method || "GET").toUpperCase();
-        const baseAuthorArgs = ["--knowledge-dir", knowledgeDir, "--evals-dir", evalsDir];
-        const baseDrafterArgs = ["--knowledge-dir", knowledgeDir];
+        const orgArgs = ["--repo", repoRoot, "--org", org];
+        const baseAuthorArgs = orgArgs;
+        const baseDrafterArgs = orgArgs;
 
         const forwardPython = async (mod: string, args: string[], body?: string) => {
           const result = await runPythonModule(repoRoot, mod, args, body);

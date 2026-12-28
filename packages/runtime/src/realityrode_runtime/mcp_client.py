@@ -15,7 +15,7 @@ from mcp.client.stdio import stdio_client
 def _find_repo_root() -> Path | None:
     here = Path(__file__).resolve()
     for parent in [here, *here.parents]:
-        if (parent / "knowledge" / "policy-auth.md").exists():
+        if (parent / "pyproject.toml").is_file() and (parent / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             return parent
     return None
 

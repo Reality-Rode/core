@@ -21,13 +21,22 @@ from .schema import validate_frontmatter
 from .store import KnowledgeStore
 
 
+_BOUND_ORG = None
+
+
+def _bind_org(org_id: str | None = None, code_root: Path | None = None):
+    """Bind this server process to one validated organization."""
+    global _BOUND_ORG
+    from pipeline.org_context import resolve_org
+    from pipeline.org_resolver import find_code_root, select_org
+    selected = select_org(org_id, pointer=Path.home() / ".reality-rode" / "active-org")
+    _BOUND_ORG = resolve_org(code_root or find_code_root(Path(__file__)), selected)
+    return _BOUND_ORG
+
+
 def _get_store() -> KnowledgeStore:
-    here = Path(__file__).resolve()
-    for parent in [here] + list(here.parents):
-        cand = parent / "knowledge"
-        if cand.is_dir() and (cand / "policy-auth.md").exists():
-            return KnowledgeStore(cand)
-    raise RuntimeError("Knowledge corpus not found (expected repo-level knowledge/ with policy-auth.md)")
+    org = _BOUND_ORG or _bind_org()
+    return KnowledgeStore(org.knowledge_dir)
 
 
 def _proposals_dir() -> Path:
@@ -105,8 +114,12 @@ async def on_call_tool(ctx: Any, params: CallToolRequestParams) -> CallToolResul
         )
         return CallToolResult(content=[TextContent(type="text", text=f"{path}\n{pid}")])
     elif name == "status":
-        repo_root = store.knowledge_dir.parent
-        metrics = repo_root / "dashboard" / "public" / "data" / "metrics.json"
+        org = _BOUND_ORG or _bind_org()
+        repo_root = org.code_root
+        metrics = repo_root / "dashboard" / "public" / "data"
+        if org.org_id != "default":
+            metrics = metrics / "orgs" / org.org_id
+        metrics = metrics / "metrics.json"
         proposals_dir = store.knowledge_dir / "proposals"
         props = [p.stem for p in proposals_dir.glob("*.md")] if proposals_dir.exists() else []
         if metrics.exists():
@@ -114,15 +127,16 @@ async def on_call_tool(ctx: Any, params: CallToolRequestParams) -> CallToolResul
                 data = json.loads(metrics.read_text(encoding="utf-8"))
             except Exception:
                 data = {}
-            vsr = data.get("verified_task_success_rate", {}).get("value", "n/a")
-            sfr = data.get("silent_failure_rate", {}).get("value", "n/a")
-            rcr = data.get("retrospective_catch_rate", {}).get("value", "n/a")
+            vsr = (data.get("verified_task_success_rate") or {}).get("value", "n/a")
+            sfr = (data.get("silent_failure_rate") or {}).get("value", "n/a")
+            rcr = (data.get("retrospective_catch_rate") or {}).get("value", "n/a")
             text = f"verified_task_success_rate={vsr} silent_failure_rate={sfr} retrospective_catch_rate={rcr} proposals={props}"
         else:
             text = f"metrics.json missing proposals={props}"
         return CallToolResult(content=[TextContent(type="text", text=text)])
     elif name == "refresh":
-        repo_root = store.knowledge_dir.parent
+        org = _BOUND_ORG or _bind_org()
+        repo_root = org.code_root
         env = os.environ.copy()
         paths = [
             str(repo_root / "packages" / "pipeline" / "src"),
@@ -133,11 +147,14 @@ async def on_call_tool(ctx: Any, params: CallToolRequestParams) -> CallToolResul
             str(repo_root / "packages" / "runtime" / "src"),
         ]
         env["PYTHONPATH"] = os.pathsep.join(paths)
-        cmd = [sys.executable, "-m", "pipeline.export_ui"]
+        cmd = [sys.executable, "-m", "pipeline.export_ui", "--repo", str(repo_root), "--org", org.org_id]
         try:
             proc = subprocess.run(cmd, cwd=repo_root, env=env, capture_output=True, text=True, timeout=60)
             out = proc.stdout + proc.stderr
-            metrics = repo_root / "dashboard" / "public" / "data" / "metrics.json"
+            metrics = repo_root / "dashboard" / "public" / "data"
+            if org.org_id != "default":
+                metrics = metrics / "orgs" / org.org_id
+            metrics = metrics / "metrics.json"
             exists = metrics.exists()
             return CallToolResult(content=[TextContent(type="text", text=f"stdout/stderr:\n{out}\nmetrics exists: {exists}")])
         except Exception as e:
@@ -158,5 +175,11 @@ async def main():
 
 
 if __name__ == "__main__":
+    import argparse
     import asyncio
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--org", default=None)
+    parser.add_argument("--repo", type=Path, default=None)
+    args = parser.parse_args()
+    _bind_org(args.org, args.repo)
     asyncio.run(main())

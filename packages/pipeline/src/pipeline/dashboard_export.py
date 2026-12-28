@@ -189,7 +189,7 @@ def normalize_missing_usage_run(rec: dict[str, Any]) -> dict[str, Any]:
     return rec
 
 
-def load_live_runs(data_dirs: list[Path]) -> list[dict[str, Any]]:
+def load_live_runs(data_dirs: list[Path], *, org_id: str | None = None) -> list[dict[str, Any]]:
     """Load and deduplicate role-runs.jsonl across one or more data directories."""
     by_key: dict[str, dict[str, Any]] = {}
     order: list[str] = []
@@ -211,9 +211,11 @@ def load_live_runs(data_dirs: list[Path]) -> list[dict[str, Any]]:
                 continue
             if not isinstance(rec, dict):
                 continue
+            if org_id is not None and rec.get("org_id", "default") != org_id:
+                continue
             run_id = str(rec.get("id") or "")
             ts = str(rec.get("timestamp") or "")
-            key = run_id if run_id else f"{source_name}:{idx}:{ts}:{rec.get('agent_id')}:{rec.get('task_id')}"
+            key = (str(rec.get("org_id", "default")), run_id if run_id else f"{source_name}:{idx}:{ts}:{rec.get('agent_id')}:{rec.get('task_id')}")
             entry = normalize_missing_usage_run(dict(rec))
             entry.setdefault("_source", source_name)
             if key not in by_key:
@@ -335,6 +337,7 @@ def load_sessions(
     live_runs: list[dict[str, Any]],
     workflow_steps: list[str],
     knowledge_dir: Path | None = None,
+    *, org_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Load, deduplicate, and enrich workflow sessions across data directories."""
     steps_cache: dict[str, list[str]] = {}
@@ -363,6 +366,8 @@ def load_sessions(
             except Exception:
                 continue
             if not isinstance(raw, dict):
+                continue
+            if org_id is not None and raw.get("org_id", "default") != org_id:
                 continue
             sid = str(raw.get("session_id") or path.stem)
             updated_at = str(raw.get("updated_at") or _mtime_iso(path))

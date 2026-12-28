@@ -683,6 +683,8 @@ def _read_stdin_json() -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.authoring")
+    parser.add_argument("--repo", type=Path, default=None)
+    parser.add_argument("--org", default=None)
     parser.add_argument("--knowledge-dir", type=Path, default=None)
     parser.add_argument("--evals-dir", type=Path, default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -710,8 +712,17 @@ def main(argv: list[str] | None = None) -> int:
     p_discard.add_argument("--reason", default="")
 
     args = parser.parse_args(argv)
-    kdir = args.knowledge_dir if args.knowledge_dir is not None else _find_knowledge_dir()
-    edir = args.evals_dir
+    try:
+        from .org_context import resolve_org
+        from .org_resolver import find_code_root, select_org
+        org = resolve_org(args.repo or find_code_root(), select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org"))
+        if org.org_id != "default" and (args.knowledge_dir is not None or args.evals_dir is not None):
+            raise ValueError("Organization path overrides are not allowed")
+        kdir = args.knowledge_dir or org.knowledge_dir
+        edir = args.evals_dir or (org.org_root / org.manifest.evals.role_evals if org.manifest else None)
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        return 1
 
     try:
         if args.cmd == "preview":

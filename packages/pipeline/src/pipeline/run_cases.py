@@ -37,11 +37,11 @@ def _faults(names: list[str]):
 def run_cases(cases: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     runner = EvalRunner()
     records = []
-    # traces path: walk up to knowledge/policy-auth.md then /traces/policy-spans.jsonl
+    # traces path: find the checkout and write /traces/policy-spans.jsonl
     here = Path(__file__).resolve()
     traces_dir = None
     for parent in here.parents:
-        if (parent / "knowledge" / "policy-auth.md").exists():
+        if (parent / "pyproject.toml").is_file() and (parent / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             traces_dir = parent / "traces"
             break
     if traces_dir is None:

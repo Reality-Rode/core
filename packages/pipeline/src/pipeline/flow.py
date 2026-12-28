@@ -25,9 +25,9 @@ def find_knowledge_dir(start: Path | None = None) -> Path:
     here = (start or Path(__file__)).resolve()
     for parent in [here, *here.parents]:
         cand = parent / "knowledge"
-        if (cand / "policy-auth.md").exists():
+        if cand.is_dir() and (parent / "pyproject.toml").is_file() and (parent / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             return cand
-    raise RuntimeError("knowledge/ corpus with policy-auth.md not found")
+    raise RuntimeError("RealityRode knowledge corpus not found")
 
 
 def knowledge_agent(
