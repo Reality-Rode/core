@@ -1,3 +1,5 @@
+import { RecordType, typeClass } from "@/components/RecordType";
+import {displayName,timeLabel} from "@/lib/displayNames";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams  } from "react-router-dom";
 import { CheckCircle2, CircleDot, MinusCircle } from "@/components/icons";
@@ -56,18 +58,34 @@ const PROVIDER_METHODS: Record<string, string> = {
   app_server_stdio: "Local Codex App Server (stdio)",
 };
 
+function roleLabel(id?:string|null) {
+  return id ? displayName({kind:"role",id}) : "No role recorded";
+}
+const workflowLabel=(id:string)=>displayName({kind:"workflow",id});
+const nextAction=(reason:string) => {
+  switch(reason) {
+    case "REFUSE_FINDINGS_OPEN": return "Verify open findings before continuing.";
+    case "REFUSE_BUDGET": return "Ask the workflow owner to review the retry limit.";
+    case "REFUSE_NO_PREDECESSOR": return "Review the previous step and its submitted work.";
+    case "REFUSE_POLICY": return "Ask the owner to review the workflow policy.";
+    case "cancelled": return "This run has stopped.";
+    default: return "Inspect the most recent attempt before deciding how to proceed.";
+  }
+};
+
 function ManagedWorkflow({ run }: { run: ManagedRun }) {
+  const active = run.steps.findIndex(s=>s.step_id===run.active_step_id);
   return (
     <>
-      <section className="space-y-4 rounded-control border border-border bg-surface p-4">
+      <section className={"space-y-4 rounded-control border border-border bg-surface p-4 border-l-4 border-l-[var(--rr-edge)] "+typeClass("workflow")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-semibold">{run.workflow_id}</h2>
+          <div><RecordType kind="workflow" compact/><h2 className="mt-1 font-semibold">{workflowLabel(run.workflow_id)}</h2></div>
           <span className="capitalize text-muted">{run.status.replaceAll("_", " ")}</span>
         </div>
         <dl className="grid gap-3 sm:grid-cols-3">
           <div>
             <dt className="text-xs text-muted">Active step</dt>
-            <dd className="font-medium">{run.active_step_id ?? "None"}</dd>
+            <dd className="font-medium">{active>=0 ? (active+1)+" of "+run.steps.length+" · "+roleLabel(run.steps[active].role_id) : "No active step"}</dd>
           </div>
           <div>
             <dt className="text-xs text-muted">Revision</dt>
@@ -75,20 +93,26 @@ function ManagedWorkflow({ run }: { run: ManagedRun }) {
           </div>
           <div>
             <dt className="text-xs text-muted">Pending checks</dt>
-            <dd>{run.pending_checks.join(", ") || "None"}</dd>
+            <dd>{run.pending_checks.length ? run.pending_checks.length+" outstanding" : "None"}</dd>
           </div>
           {run.pause_reason && (
             <div className="sm:col-span-3">
               <dt className="text-xs text-muted">Pause reason</dt>
-              <dd className="font-medium">{PAUSE_REASONS[run.pause_reason] ?? run.pause_reason}</dd>
+              <dd className="font-medium">{Object.hasOwn(PAUSE_REASONS,run.pause_reason) ? PAUSE_REASONS[run.pause_reason] : "Reason unavailable"} · {nextAction(run.pause_reason)}</dd>
             </div>
           )}
         </dl>
+        <details className="break-all text-xs text-secondary"><summary className="cursor-pointer">Technical details</summary>
+          <p>Workflow · {run.workflow_id} · Run · {run.run_id}</p>
+          <p>Steps · {run.steps.map(s=>s.step_id+" ("+s.role_id+")").join(" → ")}</p>
+          <p>Pending checks · {run.pending_checks.join(", ") || "None"}</p>
+          {run.pause_reason && <p>Pause code · {run.pause_reason}</p>}
+        </details>
         <ol aria-label="Workflow steps" className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6">
-          {run.steps.map((step) => (
+          {run.steps.map((step,i) => (
             <li key={step.step_id} className="rounded-control border border-border bg-page px-3 py-2 text-xs">
-              <div className="break-words font-medium">{step.step_id}</div>
-              <div className="mb-1 break-words text-muted">{step.role_id}</div>
+              <div className="break-words font-medium"><RecordType kind="step" compact/> {i+1}</div>
+              <div className="mb-1 break-words text-muted">{roleLabel(step.role_id)}</div>
               <StatusBadge status={step.status} />
             </li>
           ))}
@@ -99,7 +123,14 @@ function ManagedWorkflow({ run }: { run: ManagedRun }) {
         {run.attempts.length === 0 ? (
           <p className="text-xs text-muted">No attempts dispatched yet.</p>
         ) : (
-          <div className="overflow-x-auto">
+          <div>
+            <ol className="divide-y divide-border">
+              {run.attempts.map((a,i)=><li key={i} className="flex flex-wrap justify-between gap-2 py-2">
+                <span>{roleLabel(a.role_id)} · Attempt {a.attempt}{a.supersedes_submission_id ? " · Replaces earlier work" : ""}{a.rejected_submission_id ? " · Sent back for changes" : ""}</span>
+                <StatusBadge status={a.status} label={a.status.replaceAll("_"," ")} />
+              </li>)}
+            </ol>
+            <details className="mt-3 overflow-x-auto"><summary className="cursor-pointer text-accent-mid">Submission references and revisions</summary>
             <table className="table-mid w-full text-left text-xs">
               <thead className="text-muted">
                 <tr className="border-b border-border">
@@ -133,6 +164,7 @@ function ManagedWorkflow({ run }: { run: ManagedRun }) {
                 ))}
               </tbody>
             </table>
+            </details>
           </div>
         )}
       </section>
@@ -269,8 +301,8 @@ export function WorkflowPage() {
 
   return (
     <Page
-      title="Workflow"
-      lede="Workflow steps, attempt history, and legacy role sessions."
+      title="Work in progress"
+      lede="See who is responsible, what is waiting and which steps needed another attempt."
     >
       <ErrorBanner message={error} />
 
@@ -279,30 +311,30 @@ export function WorkflowPage() {
       ) : !activeSession && !activeManagedRun ? (
         <EmptyState
           title="No workflow sessions yet"
-          hint="Run pipeline.export_ui after starting a session."
+          hint="There is no recorded work in this organization yet."
         />
       ) : (
         <div className="space-y-6 text-sm">
           {/* Session Picker */}
           <div className="flex flex-wrap items-center gap-3 rounded-control border border-border bg-surface p-4">
             <label htmlFor="workflow-run-select" className="text-xs font-medium text-muted">
-              Feature / workflow run ({managedRuns.length + workflowRunIds.length + (hasLegacySessions ? 1 : 0)})
+              Workflow ({managedRuns.length + workflowRunIds.length + (hasLegacySessions ? 1 : 0)})
             </label>
             <select
               id="workflow-run-select"
               value={activeWorkflowRunId}
               onChange={(e) => handleSelectWorkflowRun(e.target.value)}
-              className="rounded-control border border-border bg-page px-3 py-1.5 text-sm font-medium"
+              className="min-w-0 max-w-full rounded-control border border-border bg-page px-3 py-1.5 text-sm font-medium"
             >
-              {managedRuns.map((run) => (
-                <option key={run.run_id} value={run.run_id}>{run.run_id}</option>
+              {managedRuns.map((run,i) => (
+                <option key={run.run_id} value={run.run_id}>{workflowLabel(run.workflow_id)} · Run {i+1} · {run.status.replaceAll("_"," ")}</option>
               ))}
-              {workflowRunIds.map((runId) => (
+              {workflowRunIds.map((runId,i) => (
                 <option key={runId} value={runId}>
-                  {runId} ({sessions.filter((s) => s.workflow_run_id === runId).length} role sessions)
+                  {displayName({kind:"workflow",title:sessions.find(s=>s.workflow_run_id===runId)?.task,id:runId,ordinal:i+1})} · {i+1} ({sessions.filter((s) => s.workflow_run_id === runId).length} role sessions)
                 </option>
               ))}
-              {hasLegacySessions ? <option value={LEGACY_WORKFLOW_RUN}>Unlinked / legacy sessions ({sessions.filter((s) => !s.workflow_run_id).length})</option> : null}
+              {hasLegacySessions ? <option value={LEGACY_WORKFLOW_RUN}>Other sessions ({sessions.filter((s) => !s.workflow_run_id).length})</option> : null}
             </select>
             {!activeManagedRun && activeSession && (
               <>
@@ -313,11 +345,11 @@ export function WorkflowPage() {
               id="session-select"
               value={activeSession.session_id}
               onChange={(e) => handleSelectSession(e.target.value)}
-              className="rounded-control border border-border bg-page px-3 py-1.5 text-sm font-medium"
+              className="min-w-0 max-w-full rounded-control border border-border bg-page px-3 py-1.5 text-sm font-medium"
             >
-              {groupSessions.map((s) => (
+              {groupSessions.map((s,i) => (
                 <option key={s.session_id} value={s.session_id}>
-                  {s.session_id} ({s.completed ? "completed" : s.role_id ?? `step ${s.step}`})
+                  {i+1} · {roleLabel(s.role_id)} · {s.completed ? "completed" : timeLabel(s.updated_at)}
                 </option>
               ))}
             </select>
@@ -325,11 +357,12 @@ export function WorkflowPage() {
               status={activeSession.completed ? "done" : "current"}
               label={activeSession.completed ? "completed" : "in progress"}
             />
-            {activeSession.source ? (
-              <span className="num text-xs text-muted">source: {activeSession.source}</span>
-            ) : null}
+            <details className="max-w-full break-all text-xs text-secondary"><summary className="cursor-pointer">Session references</summary>
+              <p>{activeSession.source} · {activeSession.workflow_id} · {activeSession.workflow_run_id} · {activeSession.session_id}</p>
+              <p>{activeSession.steps.map(s=>s.role_id).join(" → ")}</p>
+            </details>
             {activeSession.updated_at ? (
-              <span className="num text-xs text-muted">updated {activeSession.updated_at}</span>
+              <span className="num text-xs text-muted">Updated {timeLabel(activeSession.updated_at)}</span>
             ) : null}
               </>
             )}
@@ -353,7 +386,7 @@ export function WorkflowPage() {
             <section className="rounded-control border border-border bg-surface p-4">
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-xs font-semibold uppercase tracking-wide text-muted">
-                  {activeSession.workflow_id} steps
+                  {workflowLabel(activeSession.workflow_id)} steps
                 </h2>
                 <LegendBar
                   items={[
@@ -370,7 +403,7 @@ export function WorkflowPage() {
                     className="rounded-control border border-border bg-page px-3 py-2 text-xs"
                   >
                     <div className="num text-muted">Step {st.index}</div>
-                    <div className="mt-0.5 truncate font-medium text-fg">{st.role_id}</div>
+                    <div className="mt-0.5 truncate font-medium text-fg">{roleLabel(st.role_id)}</div>
                     <div className="mt-1.5">
                       <StatusBadge status={st.status} />
                     </div>
@@ -382,7 +415,8 @@ export function WorkflowPage() {
 
           {/* Session Metadata */}
           <section className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="space-y-3 rounded-control border border-border bg-surface p-4">
+            <div className={"space-y-3 rounded-control border border-border bg-surface p-4 border-l-4 border-l-[var(--rr-edge)] "+typeClass("workflow")}>
+              <RecordType kind="workflow" compact/>
               <div>
                 <span className="text-xs text-muted">Task</span>
                 <div className="mt-0.5 font-medium">{activeSession.task || "—"}</div>
@@ -390,12 +424,12 @@ export function WorkflowPage() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <span className="text-xs text-muted">Workflow</span>
-                  <div className="font-medium">{activeSession.workflow_id}</div>
+                  <div className="font-medium">{workflowLabel(activeSession.workflow_id)}</div>
                 </div>
                 <div>
                   <span className="text-xs text-muted">Current role / step</span>
                   <div className="font-medium">
-                    {activeSession.role_id ?? "complete"} (step {String(activeSession.step)})
+                    {activeSession.completed ? "Complete" : roleLabel(activeSession.role_id)} (step {String(activeSession.step)})
                   </div>
                 </div>
                 <div>
@@ -405,7 +439,7 @@ export function WorkflowPage() {
                 <div>
                   <span className="text-xs text-muted">Suggested role</span>
                   <div className="font-medium">
-                    {activeSession.suggested_role ?? "—"}
+                    {roleLabel(activeSession.suggested_role)}
                     {activeSession.suggestion_confidence != null
                       ? ` (${pct(activeSession.suggestion_confidence)})`
                       : ""}
@@ -413,15 +447,15 @@ export function WorkflowPage() {
                 </div>
               </div>
               <div>
-                <span className="text-xs text-muted">Forbidden actions</span>
+                <span className="text-xs text-muted">Actions outside this role</span>
                 {activeSession.forbidden.length > 0 ? (
                   <div className="mt-1 flex flex-wrap gap-1.5">
                     {activeSession.forbidden.map((f) => (
                       <span
                         key={f}
-                        className="rounded bg-fail-tint px-2 py-0.5 text-xs text-fail"
+                        className="rounded bg-page px-2 py-0.5 text-xs text-secondary"
                       >
-                        {f}
+                        {f.replace(/[-_]/g," ")}
                       </span>
                     ))}
                   </div>
@@ -430,7 +464,7 @@ export function WorkflowPage() {
                 )}
               </div>
               <div>
-                <span className="text-xs text-muted">In scope</span>
+                <span className="text-xs text-muted">Stayed within role limits</span>
                 <div className="font-medium">
                   {activeSession.alignment?.in_scope === true
                     ? "Yes"
@@ -450,7 +484,7 @@ export function WorkflowPage() {
 
             <div className="space-y-3 rounded-control border border-border bg-surface p-4">
               <div>
-                <span className="text-xs text-muted">Handoff</span>
+                <span className="text-xs text-muted"><RecordType kind="handoff" compact/></span>
                 <p
                   className={`mt-1 whitespace-pre-wrap text-xs text-secondary ${
                     handoffExpanded ? "" : "line-clamp-4"
@@ -468,8 +502,9 @@ export function WorkflowPage() {
                   </button>
                 ) : null}
               </div>
+              <details><summary className="cursor-pointer text-sm text-accent-mid">Instruction references</summary>
               <div>
-                <span className="text-xs text-muted">Injected notes ({activeSession.injected_ids.length})</span>
+                <span className="text-xs text-muted">Instructions supplied ({activeSession.injected_ids.length})</span>
                 <div className="mt-1">
                   <ChipList items={activeSession.injected_ids} limit={5} emptyLabel="None" />
                 </div>
@@ -480,6 +515,7 @@ export function WorkflowPage() {
                   <ChipList items={activeSession.omitted_ids} limit={5} emptyLabel="None" />
                 </div>
               </div>
+              </details>
             </div>
           </section>
 
@@ -507,14 +543,14 @@ export function WorkflowPage() {
                     <tbody>
                       {pagedTurns.map((t) => (
                         <tr key={t.id} className="border-b border-border">
-                          <td className="num py-2 pr-3">{t.turn ?? t.id}</td>
-                          <td className="py-2 pr-3 font-medium">{t.agent_id}</td>
+                          <td className="num py-2 pr-3">{t.turn ?? "—"}</td>
+                          <td className="py-2 pr-3 font-medium">{roleLabel(t.agent_id)}</td>
                           <td className="py-2 pr-3">
                             <StatusBadge status={t.passed ? "passed" : "failed"} label={t.passed ? "pass" : "fail"} />
                           </td>
                           <td className="num py-2 pr-3">{pct(t.score, 0)}</td>
                           <td className="py-2 pr-3 text-secondary">{t.reason || "—"}</td>
-                          <td className="num py-2 text-muted">{t.timestamp ?? "—"}</td>
+                          <td className="num py-2 text-muted">{timeLabel(t.timestamp)}</td>
                         </tr>
                       ))}
                     </tbody>

@@ -1,3 +1,6 @@
+import {scoreAgreement,independentScore} from "@/lib/scoreAgreement";
+import {RecordType} from "@/components/RecordType";
+import {displayName} from "@/lib/displayNames";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -65,44 +68,37 @@ export function CorrelationPage() {
     return filtered.slice(start, start + pageSize);
   }, [filtered, safePage, pageSize]);
 
+  const agreement=scoreAgreement(scatter);
+  const jobs=metrics?.job_outcomes;
   return (
     <Page
-      title="Correlation"
-      lede="Eval score vs recorded pass across role evals and live runs."
+      title="Score analysis"
+      lede="Do scores agree with recorded checks, and do they predict independently observed results?"
     >
       <ErrorBanner message={error} />
+      {loaded && metrics && <section className="mb-5 rounded-xl border border-border bg-surface p-5">
+        <RecordType kind="evidence" compact/>
+        <h2 className="my-2 text-lg font-semibold">Do higher scores go with better job outcomes?</h2>
+        <p>{independentScore(jobs?.paired ?? 0,jobs?.correlation)}</p>
+        <p className="mt-1 text-sm text-secondary">{jobs?.paired ?? 0} jobs have both a score and an independent observation. A positive correlation means higher scores tend to accompany successful outcomes. It cannot prove what caused them.</p>
+      </section>}
 
       {!loaded ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : !metrics || scatter.length === 0 ? (
-        <EmptyState title="No correlation points" hint="Export UI data after pipeline runs." />
+        <EmptyState title="No score comparisons available" hint="Scores and recorded results must both be available." />
       ) : (
         <div className="space-y-4">
-          <p className="text-sm text-secondary">
-            Pearson r ={" "}
-            {metrics.eval_to_prod_correlation != null
-              ? metrics.eval_to_prod_correlation.value.toFixed(2)
-              : "— (unavailable / zero variance)"}{" "}
-            · n = {scatter.length}
-          </p>
-
-          {filtered.length > 0 &&
-            (() => {
-              const gaps = filtered.map((r) => {
-                const passed = r.recorded_pass ?? r.production_success;
-                return { ...r, gap: Math.abs(r.eval_score - (passed ? 1 : 0)) };
-              });
-              const maxGap = gaps.reduce((a, b) => (a.gap > b.gap ? a : b));
-              return (
-                <div className="text-xs text-warn">
-                  Largest gap: {maxGap.task_id} (gap {maxGap.gap.toFixed(2)})
-                </div>
-              );
-            })()}
-
-          <input
+          <h2 className="text-lg font-semibold">Do scores agree with recorded checks?</h2>
+          <p className="text-sm text-secondary">{agreement === "identical" ?
+            "Every score matches the recorded pass or fail value exactly. Comparing these values tells us nothing about whether a job achieved its goal." :
+            agreement === "constant" ? "There is too little variation to estimate a relationship." :
+            agreement === "incomplete" ? "Some scores or results are missing." :
+            "These records combine role checks and recorded runs. They measure agreement with the recorded result only."}</p>
+          <p className="text-sm">Showing {filtered.length} of {scatter.length} records</p>
+          <input aria-label="Filter records by task or role"
             type="text"
-            placeholder="Filter task or agent…"
+            placeholder="Filter by task or role…"
             value={filter}
             onChange={(e) => {
               setFilter(e.target.value);
@@ -111,12 +107,16 @@ export function CorrelationPage() {
             className="w-full max-w-xs rounded-control border border-border bg-surface px-3 py-1.5 text-sm"
           />
 
+          <details className="rounded-lg border border-border bg-surface p-4">
+            <summary className="cursor-pointer font-medium">Technical details and chart</summary>
+            <p className="my-2 text-sm">Pearson r across all {scatter.length} records · {metrics.eval_to_prod_correlation?.value?.toFixed(2) ?? "Unavailable"}</p>
+            {filtered.length>0 && <p className="text-sm">Largest absolute difference in the selection · {filtered.reduce((max,r)=>Math.max(max,Math.abs(r.eval_score-Number(r.recorded_pass ?? r.production_success))),0).toFixed(2)}</p>}
           {filtered.length > 0 && (
             <div className="rounded-control border border-border bg-surface p-4">
               <div className="h-64 w-full">
                 <ResponsiveContainer>
                   <ScatterChart>
-                    <XAxis type="number" dataKey="eval_score" name="Eval score" />
+                    <XAxis type="number" dataKey="eval_score" name="Score" />
                     <YAxis
                       type="number"
                       dataKey="recorded_pass_num"
@@ -131,7 +131,7 @@ export function CorrelationPage() {
                       fill="var(--color-pass)"
                     />
                     <Scatter
-                      name="Recorded fail"
+                      name="Recorded fail" shape="cross"
                       data={failPoints}
                       fill="var(--color-fail)"
                     />
@@ -141,15 +141,16 @@ export function CorrelationPage() {
             </div>
           )}
 
+          </details>
           <div className="rounded-control border border-border bg-surface p-4">
             <div className="overflow-x-auto">
               <table className="table-mid w-full text-sm">
                 <thead className="sticky top-0 bg-surface">
                   <tr className="border-b border-border text-left text-xs text-muted">
                     <th className="py-2 pr-3 font-medium">Task</th>
-                    <th className="py-2 pr-3 font-medium">Agent</th>
+                    <th className="py-2 pr-3 font-medium">Role or rule</th>
                     <th className="py-2 pr-3 font-medium">Source</th>
-                    <th className="py-2 pr-3 font-medium">Eval score</th>
+                    <th className="py-2 pr-3 font-medium">Score</th>
                     <th className="py-2 font-medium">Recorded pass</th>
                   </tr>
                 </thead>
@@ -159,9 +160,9 @@ export function CorrelationPage() {
                     const rowKey = row.key ?? `${row.task_id}-${row.agent_id ?? ""}-${idx}`;
                     return (
                       <tr key={rowKey} className="border-b border-border last:border-b-0">
-                        <td className="py-2 pr-3">{row.task_id}</td>
-                        <td className="py-2 pr-3 text-secondary">{row.agent_id ?? "—"}</td>
-                        <td className="py-2 pr-3 text-xs text-muted">{row.source ?? "—"}</td>
+                        <td className="py-2 pr-3">{displayName({kind:"task",title:row.task_id})}</td>
+                        <td className="py-2 pr-3 text-secondary">{displayName({kind:"role",id:row.agent_id})}</td>
+                        <td className="py-2 pr-3 text-xs text-muted"><RecordType kind={row.source==="live_run"?"run":row.source==="role_eval"?"check":"other"} compact/></td>
                         <td className="num py-2 pr-3">{pct(row.eval_score)}</td>
                         <td className="py-2">
                           <StatusBadge

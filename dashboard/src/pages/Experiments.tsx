@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CheckCircle2, XCircle } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { LegendBar, PaginationBar, StatusBadge } from "@/components/ui";
+import { RecordType, typeClass } from "@/components/RecordType";
+import { displayName, timeLabel } from "@/lib/displayNames";
 import {
   loadExperiments,
   type ExperimentMetricSnapshot,
@@ -9,18 +11,30 @@ import {
 } from "@/lib/api";
 
 function formatSnapshot(snap: ExperimentMetricSnapshot | null | undefined): string {
-  if (!snap) return "—";
+  if (!snap) return "No results reported";
   const parts: string[] = [];
-  if (snap.tier1_passed != null) {
-    parts.push(
-      snap.tier1_total != null
-        ? `T1 ${snap.tier1_passed}/${snap.tier1_total}`
-        : `T1 ${snap.tier1_passed}`,
-    );
-  }
-  if (snap.tier2_passed != null) parts.push(`T2 ${snap.tier2_passed}`);
-  if (snap.tier3_passed != null) parts.push(`T3 ${snap.tier3_passed}`);
-  return parts.length > 0 ? parts.join(" · ") : "—";
+  if (snap.tier1_passed != null) parts.push(snap.tier1_total != null ? `Tier 1: ${snap.tier1_passed} of ${snap.tier1_total} passed` : `Tier 1: ${snap.tier1_passed} passed · total unavailable`);
+  if (snap.tier2_passed != null) parts.push(`Tier 2: ${snap.tier2_passed} passed · total unavailable`);
+  if (snap.tier3_passed != null) parts.push(`Tier 3: ${snap.tier3_passed} passed · total unavailable`);
+  return parts.length > 0 ? parts.join("\n") : "No results reported";
+}
+
+function decisionLabel(value: string): string {
+  const key = value.toLowerCase();
+  if (key === "execution_failed" || key === "failed" || key === "failure") return "Execution failed";
+  if (key === "rejected") return "Rejected proposal";
+  if (key === "promoted") return "Promoted";
+  if (key === "accepted") return "Accepted";
+  if (key === "reverted") return "Reverted";
+  if (key === "unknown" || !key) return "Decision not reported";
+  return value;
+}
+
+function decisionState(value: string): string {
+  const key = value.toLowerCase();
+  if (key === "execution_failed" || key === "failed" || key === "failure" || key === "rejected" || key === "reverted") return "failed";
+  if (key === "promoted" || key === "accepted") return key;
+  return key || "unknown";
 }
 
 export function ExperimentsPage() {
@@ -69,15 +83,19 @@ export function ExperimentsPage() {
   const decisionCounts = useMemo(() => {
     let promoted = 0;
     let rejected = 0;
+    let failed = 0;
+    let reverted = 0;
     let other = 0;
-    for (const h of hypotheses) {
+    for (const h of filtered) {
       const d = (h.decision || "").toLowerCase();
       if (d === "promoted" || d === "accepted") promoted += 1;
-      else if (d === "rejected" || d === "failed" || d === "reverted") rejected += 1;
+      else if (d === "rejected") rejected += 1;
+      else if (d === "failed" || d === "failure" || d === "execution_failed") failed += 1;
+      else if (d === "reverted") reverted += 1;
       else other += 1;
     }
-    return { promoted, rejected, other };
-  }, [hypotheses]);
+    return { promoted, rejected, failed, reverted, other };
+  }, [filtered]);
 
   const safePage = Math.min(page, Math.max(1, Math.ceil(filtered.length / pageSize)));
   const paged = useMemo(() => {
@@ -91,8 +109,8 @@ export function ExperimentsPage() {
 
   return (
     <Page
-      title="Experiments"
-      lede="Hypothesis-driven experiment campaign status and registry history."
+      title="Changes tested"
+      lede="See what each experiment proposed, how it was decided, and which test results were reported."
     >
       <ErrorBanner message={error} />
 
@@ -128,10 +146,8 @@ export function ExperimentsPage() {
                 <p className="num mt-1 text-lg">{campaign.consecutive_no_promotion}</p>
               </div>
               <div className="rounded-control border border-border bg-surface p-4">
-                <p className="text-kicker text-muted">Staging / PR</p>
-                <p className="num mt-1 truncate text-xs text-secondary">
-                  {campaign.staging_sha ? campaign.staging_sha.slice(0, 10) : "—"}
-                </p>
+                <p className="text-kicker text-muted">Staged proposal</p>
+                <p className="mt-1 text-sm text-secondary">Staging is separate from promotion and release approval.</p>
                 {campaign.pr_url ? (
                   <a
                     href={campaign.pr_url}
@@ -154,8 +170,10 @@ export function ExperimentsPage() {
               <LegendBar
                 items={[
                   { label: "Promoted / Accepted", icon: CheckCircle2, colorVar: "var(--color-pass)", count: decisionCounts.promoted },
-                  { label: "Rejected / Failed", icon: XCircle, colorVar: "var(--color-fail)", count: decisionCounts.rejected },
-                  { label: "Other", icon: AlertTriangle, colorVar: "var(--color-warn)", count: decisionCounts.other },
+                  { label: "Rejected proposal", icon: XCircle, colorVar: "var(--color-fail)", count: decisionCounts.rejected },
+                  { label: "Execution failed", icon: XCircle, colorVar: "var(--color-fail)", count: decisionCounts.failed },
+                  { label: "Reverted", icon: AlertTriangle, colorVar: "var(--color-warn)", count: decisionCounts.reverted },
+                  { label: "Other or not reported", icon: AlertTriangle, colorVar: "var(--color-secondary)", count: decisionCounts.other },
                 ]}
               />
             </div>
@@ -179,7 +197,7 @@ export function ExperimentsPage() {
                           : "border-border bg-page text-secondary hover:bg-surface"
                       }`}
                     >
-                      {dec === "all" ? "All" : dec}
+                  {dec === "all" ? "All" : decisionLabel(dec)}
                     </button>
                   ))}
                 </div>
@@ -230,38 +248,26 @@ export function ExperimentsPage() {
                       {paged.map((h) => {
                         const rowKey = `${h.id}-${h.iteration ?? ""}-${h.ts}`;
                         const isExpanded = Boolean(expandedReasons[rowKey]);
+                        const status = decisionState(h.decision || "unknown");
+                        const title = displayName({ kind: "experiment", title: h.title, id: h.id, ordinal: h.iteration ?? undefined });
                         return (
-                          <tr key={rowKey} className="border-b border-border align-top last:border-b-0">
+                          <tr key={rowKey} className={`${typeClass("experiment")} border-b border-border border-l-4 border-l-[var(--rr-edge)] align-top last:border-b-0`}>
                             <td className="num py-2 pr-3">{h.iteration ?? "—"}</td>
-                            <td className="num py-2 pr-3 font-medium">{h.family || "—"}</td>
+                            <td className="py-2 pr-3"><RecordType kind="experiment" compact /><span className="sr-only">{h.family || "Family unavailable"}</span></td>
                             <td className="py-2 pr-3">
-                              <div className="font-medium">{h.title || h.id}</div>
-                              <div className="num text-xs text-muted">
-                                {h.id}
-                                {h.branch ? ` · ${h.branch}` : ""}
-                                {h.pr_url ? (
-                                  <>
-                                    {" · "}
-                                    <a
-                                      href={h.pr_url}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="text-accent-mid hover:underline"
-                                    >
-                                      PR ↗
-                                    </a>
-                                  </>
-                                ) : null}
-                              </div>
+                              <div className="break-words font-medium">{title}</div>
+                              <div className="mt-1 text-xs text-secondary">{decisionLabel(h.decision || "unknown")}</div>
+                              {h.reason ? <p className="mt-1 max-w-sm text-xs leading-5 text-secondary">{h.reason}</p> : <p className="mt-1 text-xs text-muted">Decision reason unavailable.</p>}
+                              <details className="mt-2"><summary className="cursor-pointer text-xs font-medium text-muted">Technical details</summary><dl className="mt-2 grid gap-1 text-xs"><dt className="text-muted">Reference</dt><dd className="num break-all">{h.id}</dd><dt className="mt-1 text-muted">Branch</dt><dd className="num break-all">{h.branch || "Not reported"}</dd>{h.pr_url && <><dt className="mt-1 text-muted">Pull request</dt><dd><a href={h.pr_url} target="_blank" rel="noreferrer" className="text-accent-mid underline">Open pull request</a></dd></>}</dl></details>
                             </td>
                             <td className="py-2 pr-3">
-                              <StatusBadge status={h.decision || "unknown"} />
+                              <StatusBadge status={status} label={decisionLabel(h.decision || "unknown")} />
                             </td>
-                            <td className="num py-2 pr-3 text-xs text-secondary">
-                              {formatSnapshot(h.dev_before)} → {formatSnapshot(h.dev_after)}
+                            <td className="py-2 pr-3 text-xs text-secondary">
+                              <div><span className="font-medium">Before</span><p className="mt-1 whitespace-pre-wrap">{formatSnapshot(h.dev_before)}</p></div><div className="mt-2"><span className="font-medium">After</span><p className="mt-1 whitespace-pre-wrap">{formatSnapshot(h.dev_after)}</p></div>
                             </td>
-                            <td className="num py-2 pr-3 text-xs text-secondary">
-                              {formatSnapshot(h.holdout)}
+                            <td className="py-2 pr-3 text-xs text-secondary">
+                              <RecordType kind="check" compact /><p className="mt-1 whitespace-pre-wrap">{h.holdout ? formatSnapshot(h.holdout) : "Reserved test results were not reported."}</p>
                             </td>
                             <td className="max-w-xs py-2 pr-3 text-xs text-secondary">
                               {h.reason ? (
@@ -279,7 +285,7 @@ export function ExperimentsPage() {
                                 "—"
                               )}
                             </td>
-                            <td className="num py-2 text-xs text-muted">{h.ts || "—"}</td>
+                            <td className="py-2 text-xs text-muted">{timeLabel(h.ts)}</td>
                           </tr>
                         );
                       })}

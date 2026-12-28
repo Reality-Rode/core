@@ -74,9 +74,11 @@ def test_synthetic_shadowing_controls_stay_in_default_evals(tmp_path):
         dest = tmp_path / name
         export_ui.export_ui(dest, org=org, **options)
         rows = json.loads((dest / "evals.json").read_text(encoding="utf-8"))
-        assert [row for row in rows if row["agent_id"] == "shadowing"] == (
-            shadow_scenarios.controls() if name == "default" else []
-        )
+        actual = [row for row in rows if row["agent_id"] == "shadowing"]
+        assert all(row["source"] == "shadowing" for row in actual)
+        added_fields = {"source", "display_title", "purpose", "expected_text", "observed_text"}
+        legacy = [{key: value for key, value in row.items() if key not in added_fields} for row in actual]
+        assert legacy == (shadow_scenarios.controls() if name == "default" else [])
         for filename in ("agents.json", "metrics.json"):
             assert "shadowing" not in (dest / filename).read_text(encoding="utf-8")
 

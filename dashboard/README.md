@@ -14,14 +14,22 @@ npm run dev
 
 Open the URL printed by Vite, usually `http://localhost:5173`. The app redirects the root path to `/o/default`. The organization selector changes the `/o/<org-id>` route and the data URL namespace.
 
+## Inspect a result
+
+Choose **Quality checks** and search for a description or an exact case ID. Open a result for the explanation, then expand **Technical details** to inspect its reference and evidence. To keep those fields visible, use **Data and settings** → **Keep technical details open**. See [examples and navigation](../docs/ui-spec.md) and [how the numbers are calculated](../docs/metrics.md).
+
+Run `npm test` and `npm run build` from `dashboard` with Node 22.20 or a compatible Node 22 release supporting type stripping.
+
 ## Data and editing
 
-The Vite development server serves JSON and JSONL files from `dashboard/public/data`. The UI requests `/data/orgs/<org-id>/`. The [exporter](../packages/pipeline/src/pipeline/export_ui.py#L475-L492) writes default snapshots directly under `dashboard/public/data/` and named snapshots under `orgs/<org-id>/` there. From the repository root with the [Python environment](../README.md) active, export the default organization.
+The [live data service](server/liveDataPlugin.ts) reads organization records and refreshes its temporary export when the sources change. The UI requests `/data/orgs/<org-id>/`. Refresh Overview to request the latest available records.
+
+For a separate snapshot, run the [exporter](../packages/pipeline/src/pipeline/export_ui.py) from the repository root with the [Python environment](../README.md) active. Choose a local directory outside the checkout and a different output directory for each organization. This command creates a snapshot for inspection. The live service reads the source records independently.
 
 ```bash
-python -B -m pipeline.export_ui --org default
+python -B -m pipeline.export_ui --org default --out ../output/dashboard/default
 ```
 
-Use the named organization ID in place of `default` for its snapshots. The Vite server also exposes live workflow, experiment, organization and proposal endpoints. Knowledge and Studio edits are staged for review before promotion. Keep Vite on loopback. Organization selection filters the view and does not authenticate viewers. Snapshots can contain document text, traces and usage records. Do not publish generated data or distribute builds containing private snapshots.
+Use the relevant organization ID in both arguments for a named organization. The Vite server also exposes live workflow, experiment, organization and proposal endpoints. Knowledge and Studio edits are staged for review before promotion. Keep Vite on loopback. Organization selection filters the view and does not authenticate viewers. Snapshots can contain document text, traces and usage records. Do not publish generated data or distribute builds containing private snapshots.
 
 The [Game Dev Studio pilot](../docs/plans/game-dev-studio.md) proposes build review and creative comparison. The existing Studio page edits organization definitions.

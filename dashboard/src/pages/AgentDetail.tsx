@@ -1,3 +1,9 @@
+import {entryName, entryCount, entryStatus} from "./Agents";
+import { RecordType, typeClass } from "@/components/RecordType";
+import {ResultDetails} from "@/components/ResultDetails";
+import {toCheckView} from "@/lib/checkView";
+import {displayName,timeLabel} from "@/lib/displayNames";
+import type {CheckView} from "@/lib/api";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
@@ -15,6 +21,7 @@ import {
 type AgentTab = "evals" | "traces";
 
 export function AgentDetailPage() {
+  const [selected,select]=useState<CheckView|null>(null);
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const [agent, setAgent] = useState<AgentRow | null>(null);
@@ -41,7 +48,7 @@ export function AgentDetailPage() {
       ([agentsRes, evalsRes, tracesRes]) => {
         const found = agentsRes.data.find((a) => a.id === id) || null;
         setAgent(found);
-        setEvals(evalsRes.data.filter((e) => e.agent_id === id));
+        setEvals(evalsRes.data.filter((e) => e.agent_id === id && e.source !== "completion"));
         setTraces(tracesRes.data.filter((t) => t.agent_id === id));
         const errs = [agentsRes.error, evalsRes.error, tracesRes.error].filter(Boolean);
         setError(errs.length > 0 ? errs.join("; ") : null);
@@ -64,78 +71,78 @@ export function AgentDetailPage() {
 
   if (!loaded) {
     return (
-      <Page title="Agent">
+      <Page title="Roles and rules">
         <p className="text-sm text-muted">Loading…</p>
       </Page>
     );
   }
   if (!agent) {
     return (
-      <Page title="Agent">
+      <Page title="Roles and rules">
         <ErrorBanner message={error} />
-        <EmptyState title="Agent not found" hint="Check agents.json export." />
+        <EmptyState title="Entry unavailable" hint="Check whether this record belongs to the selected organization." />
       </Page>
     );
   }
 
   return (
-    <Page title={agent.name || agent.id} lede={`Detail for ${agent.id}`}>
+    <Page title={entryName(agent)} lede={agent.category==="role"?"A responsibility assigned during work.":agent.category==="policy"?"A rule that governs how work is done.":"A system component used during work."}>
       <ErrorBanner message={error} />
 
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div className={"mb-4 flex flex-wrap items-center justify-between gap-3 bg-surface p-4 rounded-control border-l-4 border-l-[var(--rr-edge)] "+typeClass(agent.category ?? "system")}>
         <Link to="/agents" className="text-sm text-accent-mid hover:underline">
-          ← Back to Agents
+          ← Roles and rules
         </Link>
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          {agent.category ? (
-            <span className="rounded border border-border bg-surface px-2 py-0.5 text-secondary">
-              category: {agent.category}
-            </span>
-          ) : null}
-          <StatusBadge status={agent.status ?? "no-live-run"} />
-          {agent.last_run_at ? (
-            <span className="num text-muted">last run {agent.last_run_at}</span>
-          ) : null}
+          <RecordType kind={agent.category ?? "system"}/>
+          <StatusBadge status={entryStatus(agent)} />
+          {agent.latest_live_at && <span>{timeLabel(agent.latest_live_at)}</span>}
         </div>
       </div>
 
+      <p className="mb-3 text-sm">Live passes · {entryCount(agent.live_counts)}　 Practice passes · {entryCount(agent.practice_counts)}</p>
+      <details className="mb-5 text-sm text-secondary"><summary className="cursor-pointer">Technical details</summary>
+        <code className="break-all">{agent.id}</code>
+        {agent.verified_success_rate!=null && <p>Legacy mixed pass rate · {pct(agent.verified_success_rate)} across {agent.n ?? "unknown"} records</p>}
+      </details>
       <SubTabs
         ariaLabel="Agent detail views"
         active={activeTab}
         onChange={setTab}
         className="mb-4"
         tabs={[
-          { id: "evals", label: "Evals", count: evals.length },
-          { id: "traces", label: "Traces", count: traces.length },
+          { id: "evals", label: "Results", count: evals.length },
+          { id: "traces", label: "Activity", count: traces.length },
         ]}
       />
 
       {activeTab === "evals" ? (
         evals.length === 0 ? (
-          <EmptyState title="No evals for this agent" hint="Run pipeline export." />
+          <EmptyState title="No results for this entry" hint="No matching records in this snapshot." />
         ) : (
           <div className="rounded-control border border-border bg-surface p-4">
             <div className="overflow-x-auto">
-              <table className="table-mid w-full text-sm">
+              <table className="rr-entry-list table-mid w-full text-sm">
                 <thead className="sticky top-0 bg-surface">
                   <tr className="border-b border-border text-left text-xs text-muted">
                     <th className="py-2 pr-3 font-medium">Task</th>
-                    <th className="py-2 pr-3 font-medium">Passed</th>
-                    <th className="py-2 pr-3 font-medium">Score</th>
-                    <th className="py-2 font-medium">Faults</th>
+                    <th className="py-2 pr-3 font-medium">Result</th>
+                    <th className="py-2 font-medium">Source</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedEvals.map((row, i) => (
-                    <tr key={`${row.task_id}-${i}`} className="border-b border-border last:border-b-0">
-                      <td className="py-2 pr-3">{row.task_id}</td>
-                      <td className="py-2 pr-3">
-                        <StatusBadge status={row.passed ? "passed" : "failed"} label={row.passed ? "pass" : "fail"} />
+                  {pagedEvals.map((row,i)=>{
+                    const item=toCheckView(row,"eval");
+                    return <tr key={i} className="border-b border-border">
+                      <td className="py-3 pr-3">
+                        {row.record_ref ? <Link className="text-accent-mid underline" to={"/evals?tab=matrix&"+new URLSearchParams({source:row.source ?? "unknown",result:row.record_ref})}>{item.title}</Link>
+                        : <button className="text-left text-accent-mid underline" onClick={()=>select(item)}>{item.title}</button>}
+                        {item.occurredAt && <div className="mt-1 text-xs text-secondary">{timeLabel(item.occurredAt)}</div>}
                       </td>
-                      <td className="num py-2 pr-3">{pct(row.score, 0)}</td>
-                      <td className="py-2 text-muted">{row.faults?.join(", ") || "—"}</td>
-                    </tr>
-                  ))}
+                      <td><StatusBadge status={row.passed?"passed":"failed"}/></td>
+                      <td>{row.source==="live_run"?"Recorded run":row.source==="role_check"?"Practice check":"Other record"}</td>
+                    </tr>;
+                  })}
                 </tbody>
               </table>
             </div>
@@ -152,7 +159,7 @@ export function AgentDetailPage() {
           </div>
         )
       ) : traces.length === 0 ? (
-        <EmptyState title="No traces for this agent" hint="Run pipeline export." />
+        <EmptyState title="No traces for this agent" hint="No matching records in this snapshot." />
       ) : (
         <div className="rounded-control border border-border bg-surface p-4">
           <ul className="space-y-2.5">
@@ -163,9 +170,9 @@ export function AgentDetailPage() {
                     to={`/traces/${encodeURIComponent(row.id)}`}
                     className="font-medium text-accent-mid hover:underline"
                   >
-                    {row.name || row.id}
+                    {displayName({title:row.task_id ?? row.name,id:row.id,kind:"run",timestamp:row.timestamp})}
                   </Link>
-                  <p className="mt-0.5 text-xs text-muted">{row.spans?.length ?? 0} span events</p>
+                  <p className="mt-0.5 text-xs text-muted">{row.spans?.length ?? 0} steps</p>
                 </div>
                 <StatusBadge status={row.passed === true ? "passed" : row.passed === false ? "failed" : "unknown"} />
               </li>
@@ -183,6 +190,7 @@ export function AgentDetailPage() {
           />
         </div>
       )}
+      <ResultDetails item={selected} onClose={()=>select(null)}/>
     </Page>
   );
 }

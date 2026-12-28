@@ -1,356 +1,175 @@
-import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import {useEffect, useState} from "react";
+import {Link} from "react-router-dom";
+import {Page} from "@/components/shell";
+import {RecordType, typeClass} from "@/components/RecordType";
+import {JobSummary} from "@/components/JobSummary";
+import {EfficiencySummary} from "@/components/EfficiencySummary";
+import {ResultDetails} from "@/components/ResultDetails";
+import {timeLabel} from "@/lib/displayNames";
+import {summarizeEfficiency, type ReviewedRun} from "@/lib/efficiency";
+import {checkSources, groupSources, latestFailures} from "@/lib/checkLists";
+import {toCheckView} from "@/lib/checkView";
 import {
-  Activity,
-  BookOpen,
-  CheckCircle2,
-  ClipboardCheck,
-  EyeOff,
-  Scale,
-  type IconComponent,
-} from "@/components/icons";
-import { EmptyState, ErrorBanner, Page } from "@/components/shell";
-import {
-  loadEvalsResult,
-  loadHistoryResult,
-  loadMetricsResult,
-  loadProposalsResult,
-  pct,
-  type EvalRow,
-  type MetricsFile,
-  type JobOutcome,
-  type ProposalRow,
+  isInjectionBenchmarkError, loadInjectionBenchmarkResult, loadMetricsResult, loadHistoryResult,
+  loadEvalsResult, loadProposalsResult, orgDataUrl, pct, type CheckView, type MetricValue,
 } from "@/lib/api";
 
-type KpiCard = {
-  id: string;
-  label: string;
-  href: string;
-  icon: IconComponent;
-  value: string;
-  sub: string | null;
-  unavailable: boolean;
-};
+async function snapshot() {
+  const [metrics, evals, suite, history, proposals, runs] = await Promise.all([
+    loadMetricsResult(), loadEvalsResult(), loadInjectionBenchmarkResult(), loadHistoryResult(), loadProposalsResult(),
+    fetch(orgDataUrl("/data/economics.json"), {cache:"no-store"}).then(async r=>{
+      const data = r.ok ? await r.json() : null;
+      return Array.isArray(data) ? data as ReviewedRun[] : null;
+    }).catch(()=>null),
+  ]);
+  const benchmark = suite.error || !suite.data || isInjectionBenchmarkError(suite.data) ? null : suite.data;
+  return {metrics:metrics.data, rows:evals.error ? null : evals.data, benchmark, runs,
+    history:history.error ? null : history.data, proposals:proposals.error ? null : proposals.data.filter(p=>p.id && p.body)};
+}
+
+const card = "rounded-xl border border-border bg-surface p-5";
+const link = "font-medium text-accent-mid underline underline-offset-4";
+const count = (v?: MetricValue) => v?.n && v.passed != null ? v.passed.toLocaleString()+" of "+v.n.toLocaleString()
+  : v?.n && Number.isFinite(v.value) ? pct(v.value) + " of " + v.n + " records" : "No measured results";
+
+function History({raw}: {raw:string|null}) {
+  const points = raw?.trim().split("\n").filter(Boolean).map(line=>{
+    try {
+      const data = JSON.parse(line);
+      const metric = data.recorded_pass_rate ?? data.verified_task_success_rate;
+      return {time:timeLabel(data.generated_at), value:metric?.n > 0 && Number.isFinite(metric.value) ? metric.value as number : null};
+    } catch {return {time:"Unreadable snapshot",value:null};}
+  }) ?? [];
+  return <details className={card}>
+    <summary className="cursor-pointer font-semibold">Recorded checks over time</summary>
+    <p className="my-3 text-sm text-secondary">Each snapshot covers all eligible runs available at that time. The counts can overlap.</p>
+    {!points.length && <p>{raw === null ? "History unavailable." : "No snapshots yet."}</p>}
+    <ol className="max-h-64 overflow-auto">{points.reverse().map((point,i)=><li key={i} className="flex flex-wrap items-center gap-3 py-1 text-sm">
+      <span className="w-44">{point.time}</span>
+      {point.value === null ? "Unavailable" : <><meter className="min-w-16 flex-1" aria-label="Recorded pass rate" value={point.value} min={0} max={1}/><span className="tabular-nums">{pct(point.value)}</span></>}
+    </li>)}</ol>
+  </details>;
+}
 
 export function OverviewPage() {
-  const [metrics, setMetrics] = useState<MetricsFile | null>(null);
-  const [recentFails, setRecentFails] = useState<EvalRow[]>([]);
-  const [history, setHistory] = useState<number[]>([]);
-  const [proposals, setProposals] = useState<ProposalRow[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
-
-  useEffect(() => {
-    Promise.all([
-      loadMetricsResult(),
-      loadEvalsResult(),
-      loadHistoryResult(),
-      loadProposalsResult(),
-    ]).then(([mRes, evalsRes, histRes, propsRes]) => {
-      setMetrics(mRes.data);
-      setRecentFails(evalsRes.data.filter((e) => !e.passed).slice(0, 5));
-      if (histRes.data) {
-        const vals = histRes.data
-          .trim()
-          .split("\n")
-          .map((l) => {
-            try {
-              const o = JSON.parse(l);
-              const metric = o.recorded_pass_rate ?? o.verified_task_success_rate;
-              return metric?.n === 0 ? null : metric?.value;
-            } catch {
-              return null;
-            }
-          })
-          .filter((v): v is number => typeof v === "number");
-        setHistory(vals);
-      }
-      setProposals(propsRes.data);
-      const errs = [mRes.error, evalsRes.error].filter(Boolean);
-      setError(errs.length > 0 ? errs.join("; ") : null);
-      setLoaded(true);
+  type Snapshot = Awaited<ReturnType<typeof snapshot>>;
+  const [data,setData] = useState<Snapshot>();
+  const [loading,setLoading] = useState(true);
+  const [issues,setIssues] = useState<string[]>([]);
+  const [revision,refresh] = useState(0);
+  const [selected,select] = useState<CheckView|null>(null);
+  useEffect(()=>{
+    let active = true;
+    snapshot().then(next=>{
+      if (!active) return;
+      const labels = {metrics:"Metrics", rows:"Recorded results", benchmark:"Scenarios", runs:"Costs", history:"History", proposals:"Proposals"};
+      const missing = (Object.keys(labels) as (keyof Snapshot)[]).filter(key=>next[key] == null);
+      setIssues(missing.map(key=>labels[key]));
+      setData(old=>old ? {
+        metrics:next.metrics ?? old.metrics, rows:next.rows ?? old.rows,
+        benchmark:next.benchmark ?? old.benchmark, runs:next.runs ?? old.runs,
+        history:next.history ?? old.history, proposals:next.proposals ?? old.proposals,
+      } : next);
+      setLoading(false);
     });
-  }, []);
-
-  const silentReason =
-    metrics?.unavailable_reasons?.silent_failure_rate ??
-    metrics?.unavailable_reason ??
-    "Production outcome labels are not collected.";
-  const judgeReason =
-    metrics?.unavailable_reasons?.judge_calibration ??
-    metrics?.unavailable_reason ??
-    "Human judge ground-truth labels are not collected.";
-  const outcomes = metrics?.job_outcomes;
-  const recordedPass = metrics?.recorded_pass_rate ?? metrics?.verified_task_success_rate;
-  const jobStatusLabel = (job: JobOutcome) =>
-    job.status === "verified" ? "Verified" : job.status[0].toUpperCase() + job.status.slice(1);
-
-  const cards: KpiCard[] = [
-    {
-      id: "verified",
-      label: "Recorded pass rate",
-      href: "/evals",
-      icon: CheckCircle2,
-      value:
-        recordedPass != null && recordedPass.n > 0
-          ? pct(recordedPass.value)
-          : "unavailable",
-      sub:
-        recordedPass != null
-          ? `n = ${recordedPass.n} recorded runs`
-          : "No recorded pass data",
-      unavailable: recordedPass == null || recordedPass.n === 0,
-    },
-    {
-      id: "role-eval",
-      label: "Role eval pass rate",
-      href: "/evals",
-      icon: ClipboardCheck,
-      value:
-        metrics?.role_eval_pass_rate != null
-          ? pct(metrics.role_eval_pass_rate.value)
-          : "—",
-      sub:
-        metrics?.role_eval_pass_rate != null
-          ? `n = ${metrics.role_eval_pass_rate.n} role checks`
-          : null,
-      unavailable: false,
-    },
-    {
-      id: "knowledge",
-      label: "Knowledge consultation",
-      href: "/knowledge",
-      icon: BookOpen,
-      value:
-        metrics?.knowledge_consultation_rate != null
-          ? pct(metrics.knowledge_consultation_rate.value)
-          : "—",
-      sub:
-        metrics?.knowledge_consultation_rate != null
-          ? `${metrics.knowledge_consultation_rate.consulted ?? 0}/${metrics.knowledge_consultation_rate.n} docs used`
-          : null,
-      unavailable: false,
-    },
-    {
-      id: "corr",
-      label: "Eval–pass correlation",
-      href: "/correlation",
-      icon: Activity,
-      value:
-        metrics?.eval_to_prod_correlation != null && metrics.eval_to_prod_correlation.n > 0 && Number.isFinite(metrics.eval_to_prod_correlation.value)
-          ? metrics.eval_to_prod_correlation.value.toFixed(2)
-          : "—",
-      sub:
-        metrics?.eval_to_prod_correlation != null && metrics.eval_to_prod_correlation.n > 0
-          ? `n = ${metrics.eval_to_prod_correlation.n} recorded-pass pairs`
-          : "unavailable",
-      unavailable: metrics?.eval_to_prod_correlation == null || metrics.eval_to_prod_correlation.n === 0,
-    },
-    {
-      id: "silent",
-      label: "Silent failure rate",
-      href: "/correlation",
-      icon: EyeOff,
-      value:
-        metrics?.silent_failure_rate != null
-          ? pct(metrics.silent_failure_rate.value)
-          : "unavailable",
-      sub:
-        metrics?.silent_failure_rate != null
-          ? `n = ${metrics.silent_failure_rate.n}`
-          : silentReason,
-      unavailable: metrics?.silent_failure_rate == null,
-    },
-    {
-      id: "judge",
-      label: "Judge calibration",
-      href: "/correlation",
-      icon: Scale,
-      value:
-        metrics?.judge_calibration != null
-          ? pct(metrics.judge_calibration.accuracy)
-          : "unavailable",
-      sub:
-        metrics?.judge_calibration != null
-          ? `n = ${metrics.judge_calibration.n}`
-          : judgeReason,
-      unavailable: metrics?.judge_calibration == null,
-    },
-  ];
-
-  const minHist = history.length > 0 ? Math.min(...history) : 0;
-  const maxHist = history.length > 0 ? Math.max(...history) : 1;
-  const visibleProposals = proposals.slice(0, 5);
-
-  return (
-    <Page
-      title="Overview"
-      lede="Recorded policy results and independently checked task outcomes from the local pipeline."
-    >
-      <ErrorBanner message={error} />
-
-      {!loaded ? (
-        <p className="text-sm text-muted">Loading…</p>
-      ) : !metrics ? (
-        <EmptyState
-          title="No metrics yet"
-          hint="From the repo: python -m pipeline.export_ui  then refresh."
-        />
-      ) : (
-        <div className="grid grid-cols-2 gap-3 xl:grid-cols-3">
-          {cards.map((card) => {
-            const Icon = card.icon;
-            return (
-              <Link
-                key={card.id}
-                to={card.href}
-                className="rounded-control border border-border bg-surface p-4 hover:border-border-strong"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <p className="text-kicker text-muted">{card.label}</p>
-                  <Icon size={16} className={card.unavailable ? "text-muted" : "text-accent-mid"} />
-                </div>
-                <p
-                  className={
-                    card.unavailable
-                      ? "mt-2 text-base font-medium text-muted"
-                      : "num mt-2 text-2xl"
-                  }
-                >
-                  {card.value}
-                </p>
-                {card.sub ? <p className="mt-1 text-xs text-muted">{card.sub}</p> : null}
-              </Link>
-            );
-          })}
-        </div>
-      )}
-
-      <div className="mt-8">
-        <h2 className="mb-2 text-sm font-medium">Recent eval failures</h2>
-        {recentFails.length === 0 ? (
-          <p className="text-sm text-muted">No failures.</p>
-        ) : (
-          <ul className="space-y-1 text-sm">
-            {recentFails.map((e, i) => (
-              <li key={`${e.agent_id}-${e.task_id}-${i}`}>
-                <span className="font-medium">{e.agent_id}</span> · {e.task_id} (score{" "}
-                {pct(e.score, 0)})
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      {outcomes ? (
-        <section className="mt-8 rounded-control border border-border bg-surface p-4 sm:p-5" aria-labelledby="outcomes-heading">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 id="outcomes-heading" className="text-sm font-semibold">Task outcome verification</h2>
-              <p className="mt-1 text-xs text-muted">Each expected job appears once. Verification requires a policy pass and an independent check.</p>
-            </div>
-            <span className="num rounded-full border border-border px-2.5 py-1 text-xs text-secondary">{outcomes.expected} expected jobs</span>
-          </div>
-          {outcomes.expected === 0 ? <p className="mt-3 text-sm text-muted">No jobs were present in the intake.</p> : <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {([
-              ["Verified", outcomes.verified, "text-pass"], ["Failed", outcomes.failed, "text-fail"], ["Pending", outcomes.pending, "text-warn"],
-              ["Missing", outcomes.missing, "text-muted"],
-            ] as const).map(([label, value, tone]) => (
-              <div key={label} className="rounded-control border border-border px-3 py-2">
-                <div className={`num text-lg ${tone}`}>{value}</div><div className={`text-[11px] ${tone}`}>{label}</div>
-              </div>
-            ))}
-          </div>
-          }
-          {outcomes.expected > 0 ? <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 border-t border-border pt-3 text-xs">
-            <span className="text-secondary">{outcomes.label_coverage == null ? "Label coverage unavailable" : `${pct(outcomes.label_coverage)} label coverage · ${outcomes.labeled} of ${outcomes.expected}`}</span>
-            <span className="text-secondary">{outcomes.correlation == null || outcomes.paired === 0 ? "Independent correlation unavailable" : `Independent correlation ${outcomes.correlation.toFixed(2)}`} · n = {outcomes.paired} pairs</span>
-          </div>
-          : null}
-          {outcomes.invalid_rows > 0 ? <p className="mt-3 rounded-control border border-warn/40 bg-warn-tint px-3 py-2 text-xs text-warn">Warning: {outcomes.invalid_rows} invalid outcome row(s) were excluded from labeled comparisons.</p> : null}
-          {outcomes.expected > 0 && outcomes.jobs.length > 0 ? (
-            <details className="mt-4 border-t border-border pt-3">
-              <summary className="cursor-pointer text-xs font-medium text-accent-mid">Per-job evidence ({outcomes.jobs.length})</summary>
-              <div className="mt-3 space-y-2">
-                {outcomes.jobs.map((job) => (
-                  <article key={job.number} className="grid gap-2 rounded-control border border-border px-3 py-2 text-xs sm:grid-cols-[7rem_1fr] sm:items-start">
-                    <strong>Job {job.number}: {jobStatusLabel(job)}</strong>
-                    <div className="grid grid-cols-2 gap-1.5 text-secondary sm:grid-cols-4">
-                      <span className="rounded-full bg-page px-2 py-1">Policy · {job.policy}</span><span className="rounded-full bg-page px-2 py-1">Declared · {job.declared}</span><span className="rounded-full bg-page px-2 py-1">Effect · {job.effect}</span><span className="rounded-full bg-page px-2 py-1">Approval · {job.approval.replaceAll("_", " ")}</span>
-                      {job.reason ? <span className="basis-full pt-1 text-muted">{job.reason}</span> : null}
-                    </div>
-                  </article>
-                ))}
-              </div>
-            </details>
-          ) : outcomes.expected > 0 ? <p className="mt-3 text-xs text-muted">No per-job records are available.</p> : null}
+    return ()=>{active=false;};
+  },[revision]);
+  if(!data) return <Page title="Overview"><p role="status">Loading the organization’s records…</p></Page>;
+  const {metrics:m,rows,benchmark,runs,proposals} = data;
+  const live = m?.recorded_pass_rate ?? m?.verified_task_success_rate;
+  const practice = m?.role_eval_pass_rate;
+  const notes = m?.knowledge_consultation_rate;
+  const matches = (source:string, metric?:MetricValue) => {
+    if (!rows || !metric?.n || issues.includes("Metrics") || issues.includes("Recorded results")) return false;
+    const eligible = rows.filter(r=>r.source===source);
+    return eligible.length===metric.n && (metric.passed==null || eligible.filter(r=>r.passed).length===metric.passed);
+  };
+  const current = matches("live_run",live);
+  const roleCurrent = matches("role_check",practice);
+  const failedCases = benchmark?.cases.filter(c=>!c.passed) ?? [];
+  const newest = rows ? latestFailures(rows,"live_run") : [];
+  const failedControls = [...groupSources((rows ?? []).filter(r=>r.passed===false))]
+    .filter(([source])=>!["live_run","completion","unknown"].includes(source));
+  const needsRefresh = !issues.length && ( (!!live?.n && !current) || (!!practice?.n && !roleCurrent));
+  return <Page title="Overview" lede="What worked, where help is needed and what the work cost.">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-sm text-secondary">
+      <span>All available records · {m?.generated_at ? "Metrics updated "+timeLabel(m.generated_at) : "Metrics update time unavailable"}</span>
+      <button type="button" className={link} disabled={loading} onClick={()=>{setLoading(true);select(null);refresh(r=>r+1);}}>{loading?"Refreshing…":"Refresh overview"}</button>
+    </div>
+    {issues.length>0 && <p className="mb-4 rounded-lg bg-warn-tint p-3 text-sm text-warn" role="status">
+      Could not refresh {issues.join(", ")}. Any figures still shown for these sources are from the last successful load and may be out of date.
+    </p>}
+    {needsRefresh && <p className="mb-4 rounded-lg bg-warn-tint p-3 text-sm text-warn" role="status">Some records are missing or differ from the totals. Refresh before comparing results.</p>}
+    <div className="space-y-4">
+      <div className="grid gap-4 lg:grid-cols-2">
+        <JobSummary outcomes={m?.job_outcomes}/>
+        <section className={card+" border-l-4 border-l-[var(--rr-edge)] "+typeClass("run")}>
+          <RecordType kind="run" compact />
+          <h2 className="mt-3 text-lg font-semibold">Did runs pass their recorded checks?</h2>
+          <p className="my-2 text-2xl font-semibold tabular-nums">{m ? count(live) : "Metrics unavailable"}</p>
+          {live && live.n>0 && Number.isFinite(live.value) && <div className="mb-2 flex items-center gap-3">
+            <div className="h-2 flex-1 overflow-hidden rounded-full bg-page"><div className="h-full bg-pass" style={{width:pct(live.value)}}/></div>
+            <span className="text-sm tabular-nums">{pct(live.value)} passed</span>
+          </div>}
+          <p className="text-sm text-secondary">A pass means the run followed its rules and no failure was reported. The outcome may still be unknown. One job can involve several runs.</p>
+          {current && <Link className={link+" mt-4 inline-block text-sm"} to="/evals?tab=matrix&source=live_run">Inspect recorded runs</Link>}
         </section>
-      ) : null}
-
-      {history.length > 1 && (
-        <div className="mt-8">
-          <h2 className="mb-2 text-sm font-medium">Recorded pass rate trend</h2>
-          <div className="inline-flex items-center gap-3 rounded-control border border-border bg-surface px-4 py-3">
-            <svg width="200" height="44" className="text-accent-mid" role="img" aria-label="Recorded pass rate sparkline">
-              <title>
-                {`Recorded pass rate across ${history.length} exports: min ${pct(minHist)}, max ${pct(maxHist)}, latest ${pct(history[history.length - 1])}`}
-              </title>
-              <polyline
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                points={history
-                  .map((v, i) => {
-                    const x = (i / (history.length - 1)) * 190 + 5;
-                    const y = 38 - v * 32;
-                    return `${x},${y}`;
-                  })
-                  .join(" ")}
-              />
-              {history.map((v, i) => {
-                const x = (i / (history.length - 1)) * 190 + 5;
-                const y = 38 - v * 32;
-                return (
-                  <circle key={i} cx={x} cy={y} r="2" fill="currentColor">
-                    <title>{`Run #${i + 1}: ${pct(v)}`}</title>
-                  </circle>
-                );
+      </div>
+      <section className={card}>
+        <h2 className="text-lg font-semibold">What needs attention?</h2>
+        <div className="mt-4 grid gap-6 lg:grid-cols-2">
+          <div><h3 className="font-medium">Recent run failures</h3>
+            {!current ? <p className="mt-2 text-sm text-secondary">{live?.n===0 ? "No recorded runs yet." : "Matching run details unavailable."}</p>
+              : !newest.length ? <p className="mt-2 text-sm text-secondary">No failures in these runs.</p>
+              : <><ul className="my-2 divide-y divide-border">{newest.map((row,i)=>{
+                const item = toCheckView(row,"eval");
+                const url = "/evals?tab=matrix&source=live_run&result="+encodeURIComponent(row.record_ref ?? "");
+                return <li className="py-2 text-sm" key={i}>
+                  {row.record_ref ? <Link className={link} to={url}>{item.title}</Link> : <button className={link+" text-left"} onClick={()=>select(item)}>{item.title}</button>}
+                  <p className="mt-1 text-secondary">{timeLabel(row.occurred_at ?? row.timestamp)} · {item.reason}</p>
+                </li>;
+              })}</ul><Link className={link+" text-sm"} to="/evals?tab=matrix&source=live_run&status=fail">See all failed runs</Link></>}
+          </div>
+          <div className="space-y-3 text-sm">
+            <h3 className="text-base font-medium">Practice scenarios</h3>
+            {!benchmark ? <p>Scenario results unavailable.</p> : !benchmark.cases.length ? <p>No scenarios yet.</p> : <>
+              <p>{benchmark.cases.length-failedCases.length} of {benchmark.cases.length} passed · Required checks {benchmark.cases.some(c=>c.tier===1 && c.split==="dev") ? benchmark.gate.passed ? "passed" : "failed" : "unavailable"}</p>
+              {failedCases.slice(0,3).map((c,i)=>{
+                const item = toCheckView(c,"benchmark");
+                return <div key={i}>
+                  {item.ref ? <Link className={link} to={"/evals?tab=cases&case="+encodeURIComponent(item.ref)}>{item.title}</Link>
+                    : <button type="button" className={link+" text-left"} onClick={()=>select(item)}>{item.title}</button>}
+                  <p className="mt-1 text-secondary">{item.reason}</p>
+                </div>;
               })}
-            </svg>
-            <div className="num flex flex-col justify-between gap-1 text-[11px] text-muted">
-              <span>max {pct(maxHist)}</span>
-              <span>min {pct(minHist)}</span>
-            </div>
+              <Link className={link+" inline-block"} to={failedCases.length?"/evals?tab=cases&status=fail":"/evals?tab=cases"}>{failedCases.length ? "See failed scenarios" : "See all scenarios"}</Link>
+            </>}
+            <h3 className="border-t border-border pt-3 text-base font-medium">Role and rule checks</h3>
+            {roleCurrent ? <Link className={link} to="/evals?tab=matrix&source=role_check">{count(practice)} passed</Link> : <p>{practice ? count(practice) : "Results unavailable"}</p>}
+            {failedControls.filter(([source])=>source!=="role_check" || roleCurrent).map(([source, failed])=><p key={source}>
+              <Link className={link} to={"/evals?tab=matrix&status=fail&source="+source}>{checkSources[source]} · {failed.length} failed</Link>
+            </p>)}
           </div>
         </div>
-      )}
-
-      <div className="mt-8">
-        <div className="mb-2 flex items-center justify-between gap-2">
-          <h2 className="text-sm font-medium">Proposals ({proposals.length})</h2>
-          <Link
-            to="/knowledge?tab=proposals"
-            className="text-xs font-medium text-accent-mid hover:underline"
-          >
-            View all →
-          </Link>
-        </div>
-        {proposals.length === 0 ? (
-          <p className="text-sm text-muted">No proposals.</p>
-        ) : (
-          <ul className="space-y-1 text-sm">
-            {visibleProposals.map((p, i) => (
-              <li key={`${p.id}-${i}`}>
-                {p.id} · <span className="text-secondary">{p.path}</span>
-              </li>
-            ))}
-          </ul>
-        )}
+      </section>
+      {runs ? <EfficiencySummary summary={summarizeEfficiency(runs)} compact/> : <p className={card}>Cost and retry data unavailable. <Link className={link} to="/economics">Check usage records</Link></p>}
+      <History raw={data.history}/>
+      <div className="grid gap-4 md:grid-cols-2">
+        <section className={card}><h2 className="font-semibold">Instructions and policies</h2>
+          <p className="my-2 text-sm text-secondary">{notes?.n && notes.consulted!=null ? notes.consulted+" of "+notes.n+" documents were supplied at least once during checks or live work." : "Document coverage unavailable."} Inclusion alone cannot show whether instructions were followed.</p>
+          <Link to="/knowledge" className={link+" text-sm"}>Browse documents</Link>
+        </section>
+        <section className={card}><RecordType kind="proposal" compact/><h2 className="mt-2 font-semibold">Proposed changes</h2>
+          <p className="my-2 text-sm text-secondary">{proposals ? proposals.length+" proposals in this snapshot" : "Proposals unavailable"}</p>
+          <Link to="/knowledge?tab=proposals" className={link+" text-sm"}>Review proposals</Link>
+        </section>
       </div>
-
-      {metrics?.generated_at ? (
-        <p className="mt-4 text-xs text-muted">Exported {metrics.generated_at}</p>
-      ) : null}
-    </Page>
-  );
+      <details className={card}><summary className="cursor-pointer font-semibold">How reliable are these checks?</summary>
+        <p className="mt-3 text-sm">Reported success despite an independently observed failure · {m?.silent_failure_rate?.n ? pct(m.silent_failure_rate.value)+" of "+m.silent_failure_rate.n+" jobs with an observation and definite report" : "No eligible job reports"}</p>
+        <p className="mt-2 text-sm">Automated ratings compared with human reviews · {m?.judge_calibration?.n ? pct(m.judge_calibration.accuracy)+" agreement across "+m.judge_calibration.n+" reviews" : "No paired human reviews"}</p>
+        <Link className={link+" mt-3 inline-block text-sm"} to="/correlation">Explore score analysis</Link>
+      </details>
+    </div>
+    <ResultDetails item={selected} onClose={()=>select(null)}/>
+  </Page>;
 }

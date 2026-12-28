@@ -80,7 +80,10 @@ def test_action_approval_evals_export_only_to_default_without_overrides(tmp_path
         export_ui.export_ui(dest, org=org, **overrides)
         rows = json.loads((dest / "evals.json").read_text(encoding="utf-8"))
         actual = [row for row in rows if row["agent_id"] == "action-approvals"]
-        assert actual == (calls[0] if scope == "default" else [])
+        assert all(row["source"] == "approval" for row in actual)
+        added_fields = {"source", "display_title", "purpose", "expected_text", "observed_text"}
+        legacy = [{key: value for key, value in row.items() if key not in added_fields} for row in actual]
+        assert legacy == (calls[0] if scope == "default" else [])
         for filename in ("agents.json", "metrics.json"):
             assert "action-approvals" not in (dest / filename).read_text(encoding="utf-8")
     assert len(calls) == 1

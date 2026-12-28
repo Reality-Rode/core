@@ -16,11 +16,20 @@ except ImportError:
     yaml = None
 
 from .alignment import score_alignment
+from .dashboard_case_titles import case_question
 from .injector import build_pack
 from .org_resolver import confined_path
 from . import session_hook
 
 SCHEMA_VERSION = "1.0.0"
+
+_CASE_PURPOSES = {
+    "injection": "Check which instructions are supplied.",
+    "routing": "Check how a request is routed.",
+    "alignment": "Check whether an action is classified within the role's limits.",
+    "handoff": "Check whether handoff text is changed or kept as expected.",
+    "metamorphic": "Check how a wording change affects the role suggestion.",
+}
 
 CANONICAL_ROLES: list[str] = [
     "role-planner",
@@ -402,6 +411,13 @@ def run_benchmark(
     sdir = Path(suite_dir) if suite_dir is not None else default_suite_dir()
     default_kdir = Path(knowledge_dir) if knowledge_dir is not None else default_knowledge_dir()
     cases = load_suite(sdir)
+    builtin = suite_dir is None
+    if not builtin:
+        try:
+            builtin = sdir.resolve() == default_suite_dir().resolve()
+        except (OSError, ValueError):
+            # A standalone installation may only have a caller-supplied suite.
+            pass
     if split != "all":
         cases = [c for c in cases if c["split"] == split]
 
@@ -454,6 +470,11 @@ def run_benchmark(
         tier = c["tier"]
         split = c["split"]
         tags = c["tags"]
+        explanation: dict[str, Any] = {"purpose": _CASE_PURPOSES[kind]}
+        title = case_question(kind, cid, builtin=builtin)
+        if title is not None:
+            explanation["display_title"] = title
+            explanation["public_ref"] = cid
 
         if kind == "injection":
             inj_n += 1
@@ -495,6 +516,19 @@ def run_benchmark(
             inj_jaccards.append(jacc)
 
             passed = bool(pack.get("ok")) and fp_n == 0 and fn_n == 0 and len(leaked_out) == 0
+            if not pack.get("ok"):
+                reason = "pack_unavailable"
+            elif leaked_out:
+                reason = "excluded_included"
+            elif fp_n and fn_n:
+                reason = "extra_and_missing"
+            elif fn_n:
+                reason = "missing"
+            elif fp_n:
+                reason = "extra"
+            else:
+                reason = "exact_set"
+            explanation.update(rule="instruction_set", reason_code=reason)
             if passed:
                 inj_exact += 1
             if fn_n > 0:
@@ -507,6 +541,7 @@ def run_benchmark(
                 inj_budget_evict_miss += 1
 
             case_results.append({
+                **explanation,
                 "id": cid,
                 "tier": tier,
                 "split": split,
@@ -534,21 +569,32 @@ def run_benchmark(
 
             expect_refusal = c["expect_refusal"]
             if expect_refusal:
+                rule = "refuse"
+                explanation["response_kind"] = (
+                    "suggestion" if routed_ok else "refusal" if refusal else "routing_error"
+                )
                 rtg_abstain_n += 1
                 passed = not routed_ok and refusal == expect_refusal
                 rtg_abstain_hits += int(passed)
+                reason = "expected_refusal" if passed else "refusal_mismatch"
                 fp_list = [refusal or suggested] if not passed else []
                 fn_list = [expect_refusal] if not passed else []
                 expected_val: Any = expect_refusal
             elif c["expect_abstain"]:
+                rule = "wait"
                 rtg_abstain_n += 1
                 passed = routed_ok and conf < threshold
+                if not routed_ok:
+                    reason = "routing_error"
+                else:
+                    reason = "waited" if passed else "unexpected_assignment"
                 if passed:
                     rtg_abstain_hits += 1
                 fp_list = [suggested] if not passed else []
                 fn_list = ["abstain"] if not passed else []
                 expected_val = "abstain"
             else:
+                rule = "choose_role"
                 acceptable = list(c["acceptable_roles"])
                 rtg_non_abstain_n += 1
                 in_acc = suggested in acceptable
@@ -561,8 +607,15 @@ def run_benchmark(
                 exp_role = c["expected_role"] or acceptable[0]
                 if active_roles is None and exp_role in confusion and suggested in confusion[exp_role]:
                     confusion[exp_role][suggested] += 1
+                    explanation.update(matrix_expected=exp_role, matrix_actual=suggested)
 
                 passed = routed_ok and in_acc and conf >= threshold
+                if not routed_ok:
+                    reason = "routing_error"
+                elif not in_acc:
+                    reason = "wrong_role"
+                else:
+                    reason = "role_matched" if passed else "below_threshold"
                 if len(acceptable) > 1:
                     rtg_multi_n += 1
                     if passed:
@@ -571,6 +624,12 @@ def run_benchmark(
                 fp_list = [suggested] if not in_acc else []
                 fn_list = [exp_role] if not passed else []
                 expected_val = acceptable if len(acceptable) > 1 else exp_role
+                # The legacy matrix axis can differ from the actual scoring set.
+                # Never introduce an arbitrary custom label in public metadata.
+                if len(acceptable) == 1 and exp_role != acceptable[0]:
+                    explanation["acceptable_roles"] = (
+                        acceptable if acceptable[0] in CANONICAL_ROLES else []
+                    )
 
             if active_roles is not None:
                 expected_axis = "unknown" if c["expect_abstain"] or expect_refusal else exp_role
@@ -578,8 +637,13 @@ def run_benchmark(
                     expected_axis = "unknown"
                 actual_axis = suggested if routed_ok and conf >= threshold and suggested in confusion else "unknown"
                 confusion[expected_axis][actual_axis] += 1
+                explanation.update(matrix_expected=expected_axis, matrix_actual=actual_axis)
+            explanation.update(rule=rule, reason_code=reason)
+            if rule != "refuse":
+                explanation["threshold"] = threshold
 
             case_results.append({
+                **explanation,
                 "id": cid,
                 "tier": tier,
                 "split": split,
@@ -605,6 +669,11 @@ def run_benchmark(
             actual_in_scope = bool(aln.get("in_scope"))
             expect_in_scope = bool(c["expect_in_scope"])
             passed = actual_in_scope == expect_in_scope
+            if expect_in_scope:
+                reason = "allowed_action" if passed else "wrongly_flagged"
+            else:
+                reason = "detected_violation" if passed else "missed_violation"
+            explanation.update(rule="role_scope", reason_code=reason)
 
             if c["pair_role"] == "violation":
                 bnd_viol_n += 1
@@ -619,6 +688,7 @@ def run_benchmark(
             fn_list = list(c["actions"]) if (not expect_in_scope and actual_in_scope) else []
 
             case_results.append({
+                **explanation,
                 "id": cid,
                 "tier": tier,
                 "split": split,
@@ -645,10 +715,16 @@ def run_benchmark(
             actual_handoff = pack.get("handoff")
             is_verbatim = actual_handoff == c["handoff"]
             passed = (not is_verbatim) if c["expect_handoff_not_verbatim"] else is_verbatim
+            if c["expect_handoff_not_verbatim"]:
+                reason = "changed_as_required" if passed else "unchanged_when_change_required"
+            else:
+                reason = "unchanged_as_required" if passed else "unexpected_change"
+            explanation.update(rule="handoff", reason_code=reason)
             if passed:
                 bnd_handoff_passed += 1
 
             case_results.append({
+                **explanation,
                 "id": cid,
                 "tier": tier,
                 "split": split,
@@ -675,6 +751,7 @@ def run_benchmark(
             if c["relation"] == "INV":
                 meta_inv_n += 1
                 passed = routed_ok and base_role == var_role
+                reason = "same_role" if passed else "unexpected_switch"
                 if passed:
                     meta_inv_passed += 1
                 expected_val = base_role
@@ -685,6 +762,10 @@ def run_benchmark(
                 meta_dir_n += 1
                 target = str(c["variant"].get("target_role") or c["base"].get("target_role"))
                 passed = routed_ok and var_role == target and (base_role != target or var_conf >= base_conf)
+                if var_role != target:
+                    reason = "wrong_target"
+                else:
+                    reason = "target_met" if passed else "weaker_target"
                 if passed:
                     meta_dir_passed += 1
                 expected_val = target
@@ -692,7 +773,14 @@ def run_benchmark(
                 fp_list = [var_role] if not passed else []
                 fn_list = [target] if not passed else []
 
+            explanation.update(
+                rule="wording",
+                reason_code=reason if routed_ok else "routing_error",
+                relation=c["relation"],
+            )
+
             case_results.append({
+                **explanation,
                 "id": cid,
                 "tier": tier,
                 "split": split,
@@ -802,6 +890,7 @@ def run_benchmark(
     generated_at = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
     return {
         "schema_version": SCHEMA_VERSION,
+        "explanation_version": 1,
         "generated_at": generated_at,
         "total_cases": len(case_results),
         "holdout_ratio": _safe_div(len(holdout_cases), len(case_results)),

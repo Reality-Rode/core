@@ -1,3 +1,6 @@
+import { roleTestFor } from "@/lib/checkView";
+import {displayName, timeLabel} from "@/lib/displayNames";
+import {RecordType} from "@/components/RecordType";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
@@ -12,7 +15,6 @@ import {
 } from "@/components/ui";
 import { loadTracesResult, type TraceRow, type TraceSpan } from "@/lib/api";
 import {
-  SOURCE_LABELS,
   formatLocalTimestamp,
   traceSessionId,
   traceSource,
@@ -168,11 +170,34 @@ function mergeSpans(spans: TraceSpan[]): MergedSpan[] {
 }
 
 function formatDuration(ms: number | null): string {
-  if (ms === null) return "—";
+  if (ms === null) return "Unavailable";
   if (ms < 1) return `${ms.toFixed(2)} ms`;
   if (ms < 1000) return `${ms.toFixed(1)} ms`;
   return `${(ms / 1000).toFixed(2)} s`;
 }
+
+export const activitySource = {live_session:"Recorded work",injector_eval:"Practice check",runtime_span:"System activity"};
+export const roleTitle = (id?:string|null) => displayName({kind:id?.startsWith("policy-")?"policy":"role", id});
+export function activityTitle(row:TraceRow) {
+  if (row.agent_id==="workflow-complete" || row.task_id==="workflow-complete" || row.id.includes("workflow-complete")) return "Workflow completion marker";
+  if (traceSource(row)==="injector_eval") {
+    const agent = row.agent_id ?? "";
+    const task = row.task_id ?? row.name ?? "";
+    const test = roleTestFor(agent,task,row.id);
+    const title = test?.[2] ?? (task.startsWith(agent+": ") ? task.slice(agent.length+2) : task);
+    return roleTitle(agent)+" · "+displayName({kind:"check",id:row.id,title});
+  }
+  return displayName({kind:"run",id:row.id,role:row.agent_id,
+    title:row.task_id || row.name,timestamp:row.timestamp,attempt:row.turn});
+}
+const stepName = (name:string) => {
+  switch(name) {
+    case "role_pack": return "Prepare role instructions";
+    case "scope_check": return "Check role limits";
+    case "handoff": return "Pass work to the next role";
+    default: return displayName({kind:"step",title:name.replaceAll("_"," ")});
+  }
+};
 
 export function TraceDetailView({
   trace,
@@ -223,20 +248,19 @@ export function TraceDetailView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-mono text-xs font-semibold text-fg">{trace.id}</span>
+              <RecordType kind={source==="injector_eval"?"check":"run"} compact />
               <StatusBadge status={traceStatusValue(trace.passed)} />
               <span className="rounded border border-border bg-page px-2 py-0.5 text-[11px] text-muted">
-                {SOURCE_LABELS[source]}
+                {activitySource[source]}
               </span>
               {trace.agent_id ? (
                 <span className="rounded border border-border bg-page px-2 py-0.5 text-xs text-secondary">
-                  {trace.agent_id}
+                  {roleTitle(trace.agent_id)}
                 </span>
               ) : null}
               {sessionId ? (
                 <span className="rounded border border-border bg-page px-2 py-0.5 font-mono text-[11px] text-secondary">
-                  {sessionId}
-                  {turn != null ? ` · turn ${turn}` : ""}
+                  {turn != null ? `Turn ${turn}` : "Session recorded"}
                 </span>
               ) : null}
               {trace.timestamp ? (
@@ -245,12 +269,14 @@ export function TraceDetailView({
                 </span>
               ) : null}
             </div>
-            {trace.task_id ? (
-              <p className="mt-1 truncate text-xs text-muted">Task: {trace.task_id}</p>
-            ) : null}
-            {trace.reason ? (
-              <p className="mt-1 text-xs text-secondary">{trace.reason}</p>
-            ) : null}
+            <p className="mt-3 font-medium">{activityTitle(trace)}</p>
+            {mergedSpans.some(s=>s.isError) && <p className="mt-1 text-sm text-fail">Steps with errors · {mergedSpans.filter(s=>s.isError).map(s=>stepName(s.name)).join(", ")}</p>}
+            <details className="mt-2 break-words text-xs text-secondary"><summary className="cursor-pointer font-medium text-accent-mid">Technical details</summary>
+              <p className="break-all">Activity · {trace.id}</p>
+              <p className="break-all">Role · {trace.agent_id ?? "Unknown"} · Session · {sessionId ?? "No link"}</p>
+              {trace.reason && <p>{trace.reason}</p>}
+              {trace.task_id && <p>{trace.task_id}</p>}
+            </details>
           </div>
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-control border border-border bg-page px-2.5 py-1 text-xs text-secondary">
             <input
@@ -268,11 +294,11 @@ export function TraceDetailView({
       </div>
 
       {mergedSpans.length === 0 ? (
-        <EmptyState title="No spans" hint="Trace has no span events." />
+        <EmptyState title="No steps recorded" hint="The activity record has no step details." />
       ) : visibleSpans.length === 0 ? (
         <EmptyState
-          title="No error spans"
-          hint="No spans matched error/failure criteria. Turn off Errors only to inspect all spans."
+          title="No steps with recorded errors"
+          hint="Turn off Errors only to inspect all steps."
         />
       ) : (
         <div className="overflow-x-auto rounded-control border border-border bg-surface">
@@ -283,7 +309,7 @@ export function TraceDetailView({
                 <th className="px-3 py-2 font-medium">Name</th>
                 <th className="px-3 py-2 font-medium">Kind</th>
                 <th className="px-3 py-2 font-medium">Duration</th>
-                <th className="px-3 py-2 font-medium">Injected IDs</th>
+                <th className="px-3 py-2 font-medium">Instructions supplied</th>
               </tr>
             </thead>
             <tbody>
@@ -300,7 +326,7 @@ export function TraceDetailView({
                       {s.phase}
                     </td>
                     <td className="px-3 py-2 text-xs text-secondary">
-                      <div>{s.name}</div>
+                      <div>{stepName(s.name)}</div>
                       {attrKeys.length > 0 ? (
                         <details className="mt-1">
                           <summary className="cursor-pointer text-[11px] text-muted hover:text-secondary">
@@ -319,7 +345,7 @@ export function TraceDetailView({
                       {formatDuration(s.durationMs)}
                     </td>
                     <td className="px-3 py-2">
-                      <ChipList items={s.injected_ids} limit={3} />
+                      {s.injected_ids.length ? <details><summary className="cursor-pointer">{s.injected_ids.length} supplied</summary><ChipList items={s.injected_ids} limit={3} /></details> : "None recorded"}
                     </td>
                   </tr>
                 );
@@ -346,9 +372,10 @@ export function TraceInspectorPage() {
     loadTracesResult().then(({ data: rows, error: err }) => {
       setAllTraces(rows);
       setError(err);
-      const found = rows.find((t) => t.id === id) || null;
+      const unique = (key?:string) => {const hits=rows.filter(t=>t.id===key);return hits.length===1?hits[0]:null;};
+      const found = unique(id);
       setTrace(found);
-      const comp = compareId ? rows.find((t) => t.id === compareId) || null : null;
+      const comp = compareId ? unique(compareId) : null;
       setCompareTrace(comp);
       setLoaded(true);
     });
@@ -366,16 +393,16 @@ export function TraceInspectorPage() {
 
   if (!loaded) {
     return (
-      <Page title="Trace">
+      <Page title="Activity">
         <p className="text-sm text-muted">Loading…</p>
       </Page>
     );
   }
   if (!trace) {
     return (
-      <Page title="Trace">
+      <Page title="Activity">
         <ErrorBanner message={error} />
-        <EmptyState title="Trace not found" hint="Check traces.json export." />
+        <EmptyState title="Activity unavailable" hint="This reference is missing or ambiguous in the current organization." />
       </Page>
     );
   }
@@ -383,12 +410,12 @@ export function TraceInspectorPage() {
   const otherTraces = allTraces.filter((t) => t.id !== id);
 
   return (
-    <Page title={trace.name || trace.id || "Trace"} lede="Span inspector">
+    <Page title={activityTitle(trace)} lede="Steps taken and recorded results">
       <ErrorBanner message={error} />
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <Link to="/traces" className="text-sm text-accent-mid hover:underline">
-          ← Back to Traces
+          ← Activity history
         </Link>
 
         {otherTraces.length > 0 && (
@@ -402,7 +429,7 @@ export function TraceInspectorPage() {
               <option value="">Compare with…</option>
               {otherTraces.map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.id}
+                  {activityTitle(t)} · {timeLabel(t.timestamp)}
                 </option>
               ))}
             </select>

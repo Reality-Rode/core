@@ -104,7 +104,10 @@ def test_export_includes_controls_only_in_default_evals(tmp_path, monkeypatch):
         export_ui.export_ui(dest, org=org, **overrides)
         rows = json.loads((dest / "evals.json").read_text(encoding="utf-8"))
         actual = [row for row in rows if row["agent_id"] == "creative-memory"]
-        assert actual == (calls[0] if scope == "default" else [])
+        assert all(row["source"] == "memory" for row in actual)
+        added_fields = {"source", "display_title", "purpose", "expected_text", "observed_text"}
+        legacy = [{key: value for key, value in row.items() if key not in added_fields} for row in actual]
+        assert legacy == (calls[0] if scope == "default" else [])
         for name in ("agents.json", "metrics.json"):
             assert "creative-memory" not in (dest / name).read_text(encoding="utf-8")
     assert len(calls) == 1
