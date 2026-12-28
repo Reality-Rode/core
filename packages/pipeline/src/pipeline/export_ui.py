@@ -542,8 +542,10 @@ def export_ui(
         workflows_catalog = load_workflows_catalog(kdir, org_id=org_id)
         workflow_steps = next(
             (workflow["steps"] for workflow in workflows_catalog if workflow["id"] == workflow_id),
-            load_workflow_steps(kdir, workflow_id),
+            [],
         )
+        if not workflow_steps and workflow_id is not None:
+            workflow_steps = load_workflow_steps(kdir, workflow_id)
         sessions = load_sessions(
             data_dirs, live_runs, workflow_steps, knowledge_dir=kdir,
             org_id=org_id,
@@ -552,7 +554,7 @@ def export_ui(
         wf: dict[str, Any] = {}
         if sessions:
             wf = dict(sessions[0])
-        elif not managed_runs:
+        elif not managed_runs and workflow_steps:
             pack = build_pack(kdir, role_id=workflow_steps[0], task="plan a feature", budget_notes=4)
             forbidden = pack.get("forbidden", [])
             alignment = score_alignment(
@@ -576,7 +578,8 @@ def export_ui(
                 ],
                 "turns": [],
             }
-        wf.update(sessions=sessions, workflows=workflows_catalog, managed_runs=managed_runs)
+        wf.update(sessions=sessions, workflows=workflows_catalog, managed_runs=managed_runs,
+                  default_workflow=workflow_id)
     except Exception as exc:
         wf = {"ok": False, "error": str(exc)}
     wf["generated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
@@ -589,11 +592,15 @@ def export_ui(
         # A malformed definition must not suppress otherwise usable run history.
         wf["team_maps"] = {}
     if wf["team_maps"] and (manifest is not None or use_default_settings):
-        from .team_maps import default_team_directory, export_teams
+        from .team_maps import export_teams, local_team_directory
 
-        directory = default_team_directory(repo_root) if use_default_settings else manifest
-        if directory is not None:
-            wf["teams"] = export_teams(directory.teams, wf["team_maps"].get("current", {}))
+        directory = local_team_directory(repo_root if use_default_settings else org.org_root)
+        if manifest is not None or directory is not None:
+            teams = list(manifest.teams) if manifest is not None else []
+            manifest_ids = {team.id for team in teams}
+            if directory is not None:
+                teams.extend(team for team in directory.teams if team.id not in manifest_ids)
+            wf["teams"] = export_teams(teams, wf["team_maps"].get("current", {}))
     _write_json(dest / "workflow.json", wf)
 
     # 7. experiments.json

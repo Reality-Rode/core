@@ -238,9 +238,11 @@ function WorkflowDemo({ organization }: { organization: string }) {
 export function WorkflowSetup({
   organization,
   workflows,
+  scoped = false,
 }: {
   organization: string;
   workflows: WorkflowCatalogRow[];
+  scoped?: boolean;
 }) {
   const [task, setTask] = useState("");
   const [workflowId, setWorkflowId] = useState("");
@@ -249,6 +251,7 @@ export function WorkflowSetup({
   const [candidates, setCandidates] = useState<WorkflowCandidate[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const canPreview = !busy && Boolean(task.trim()) && (!scoped || workflows.some(({ id }) => id === workflowId));
 
   const resetPreview = () => {
     setPreview(null);
@@ -257,6 +260,7 @@ export function WorkflowSetup({
   };
 
   const requestPreview = async () => {
+    if (!canPreview) return;
     setBusy(true);
     resetPreview();
     setCandidates([]);
@@ -265,9 +269,13 @@ export function WorkflowSetup({
         task: task.trim(),
         ...(workflowId ? { workflow_id: workflowId } : {}),
       });
+      if (scoped && result.preview.workflow_id !== workflowId) {
+        setError("The returned workflow does not match this team’s selection.");
+        return;
+      }
       setPreview(result.preview);
     } catch (err) {
-      if (err instanceof StudioRequestError && err.candidates.length) {
+      if (!scoped && err instanceof StudioRequestError && err.candidates.length) {
         setCandidates(err.candidates);
         setError("More than one workflow matches this task. Choose a workflow and preview again.");
       } else {
@@ -310,7 +318,7 @@ export function WorkflowSetup({
         className="grid items-end gap-2 sm:grid-cols-[1fr_minmax(0,15rem)_auto]"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!busy && task.trim()) void requestPreview();
+          void requestPreview();
         }}
       >
         <label className="flex flex-col gap-1 text-xs">
@@ -339,11 +347,11 @@ export function WorkflowSetup({
             }}
             className={controlClass}
           >
-            <option value="">Choose by task</option>
+            <option value="">{scoped ? "Select team workflow" : "Choose by task"}</option>
             {[...options].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         </label>
-        <button type="submit" disabled={busy || !task.trim()}
+        <button type="submit" disabled={!canPreview}
           className={`${controlClass} font-medium hover:bg-surface disabled:opacity-50`}>
           Preview workflow
         </button>
@@ -407,7 +415,7 @@ export function WorkflowSetup({
           )}
         </div>
       )}
-      <WorkflowDemo key={organization} organization={organization} />
+      {!scoped && <WorkflowDemo key={organization} organization={organization} />}
     </section>
   );
 }

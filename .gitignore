@@ -39,6 +39,7 @@ node_modules/
 
 # Data (local generation)
 /data/teams.yaml
+/data/.teams.yaml.*.tmp
 /data/workflow-v2.sqlite3*
 /orgs/*/data/
 /orgs/*/traces/

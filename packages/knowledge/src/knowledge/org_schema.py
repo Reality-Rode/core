@@ -86,6 +86,7 @@ class OrgTeam(StrictModel):
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     role_ids: list[str]
     workflow_ids: list[str]
+    derive_roles: bool = Field(default=False, strict=True)
 
     @field_validator("id")
     @classmethod
@@ -121,7 +122,7 @@ class OrgManifest(TeamDirectory):
     created_at: datetime | None = None
     status: Literal["active", "inactive", "archived"] = "active"
     target_repo: TargetRepo | None = None
-    default_workflow: str = "feature-delivery"
+    default_workflow: str | None = "feature-delivery"
     active_roles: list[str] = Field(default_factory=list)
     template: Template | None = None
     excluded_ids: list[str] = Field(default_factory=list)
@@ -129,10 +130,15 @@ class OrgManifest(TeamDirectory):
     evals: EvalSettings = Field(default_factory=EvalSettings)
     completion: Completion = Field(default_factory=Completion)
 
-    @field_validator("id", "default_workflow")
+    @field_validator("id")
     @classmethod
     def slug(cls, value):
         return validate_slug(value)
+
+    @field_validator("default_workflow")
+    @classmethod
+    def workflow_slug(cls, value):
+        return None if value is None else validate_slug(value)
 
     @field_validator("active_roles", "excluded_ids")
     @classmethod

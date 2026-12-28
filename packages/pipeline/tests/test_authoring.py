@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import io
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+import yaml
 
+from pipeline import authoring
 from pipeline.authoring import (
     discard_proposal,
     get_live_doc,
@@ -17,6 +20,8 @@ from pipeline.authoring import (
     promote_proposal,
     stage_proposal,
 )
+from pipeline.org_context import resolve_org
+from pipeline.orgs import create
 
 
 def _seed_kdir(tmp_path: Path) -> tuple[Path, Path]:
@@ -462,6 +467,90 @@ def test_workflow_promote_rechecks_staged_source_and_current_scope(tmp_path):
         with pytest.raises(ValueError):
             promote_proposal(kdir, pid, evals_dir=edir, confirm_security_weakening=True)
         assert live.read_text(encoding="utf-8") == _managed_route()
+
+
+def _stage_blank_org_role(org, role_id, *, eval_yaml=None):
+    markdown = f"""---
+id: {role_id}
+type: role
+source: studio
+owner: team
+confidence: 0.9
+effective_from: 2026-01-01
+required_ids: []
+allowed_tags: [custom]
+forbidden: []
+output_contract: Report findings
+---
+
+Report findings.
+"""
+    return stage_proposal(
+        kind="role", target_id=role_id, knowledge_dir=org.knowledge_dir,
+        artifact_markdown=markdown, eval_yaml=eval_yaml,
+    )["proposal"]
+
+
+def test_promoting_blank_org_roles_activates_them_at_promotion(tmp_path, capsys):
+    create(tmp_path, "blank", "Blank", template="empty", description="Keep this metadata")
+    org = resolve_org(tmp_path, "blank")
+    manifest_path = org.org_root / "org.yaml"
+    manifest_before = yaml.safe_load(manifest_path.read_bytes())
+    first = _stage_blank_org_role(org, "role-first")
+    second = _stage_blank_org_role(org, "role-second")
+    assert yaml.safe_load(manifest_path.read_bytes()) == manifest_before
+    assert not (org.knowledge_dir / first["target_relpath"]).exists()
+    workflow = dict(kind="workflow", target_id="custom-route", knowledge_dir=org.knowledge_dir,
+                    artifact_markdown=_managed_route().replace("role-coordinator", "role-first").replace("[policy-auth]", "[]"))
+    with pytest.raises(ValueError, match="Choose an active role"):
+        preview_proposal(**workflow)
+
+    assert authoring_main(["--repo", str(tmp_path), "--org", "blank", "promote", "--id", first["id"]]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"]
+    assert yaml.safe_load(manifest_path.read_bytes()) == {**manifest_before, "active_roles": ["role-first"]}
+    assert preview_proposal(**workflow)["ok"]
+    assert promote_proposal(org.knowledge_dir, second["id"], org=org)["ok"]
+    assert yaml.safe_load(manifest_path.read_bytes()) == {**manifest_before, "active_roles": ["role-first", "role-second"]}
+
+    first_role = org.knowledge_dir / first["target_relpath"]
+    assert first_role.is_file()
+    manifest_path.write_text(yaml.safe_dump({**manifest_before, "active_roles": ["role-second"]}), encoding="utf-8")
+    disabled_edit = _stage_blank_org_role(org, "role-first")
+    assert promote_proposal(org.knowledge_dir, disabled_edit["id"], org=org)["ok"]
+    assert resolve_org(tmp_path, "blank").manifest.active_roles == ["role-second"]
+
+
+def test_blank_org_concurrent_promotions_retain_both_roles(tmp_path):
+    create(tmp_path, "blank", "Blank", template="empty")
+    org = resolve_org(tmp_path, "blank")
+    proposal_ids = [_stage_blank_org_role(org, role_id)["id"] for role_id in ("role-first", "role-second")]
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda pid: promote_proposal(org.knowledge_dir, pid, org=org), proposal_ids))
+    assert all(result["ok"] for result in results)
+    assert set(resolve_org(tmp_path, "blank").manifest.active_roles) == {"role-first", "role-second"}
+
+
+def test_role_promotion_rolls_back_on_manifest_write_failure(tmp_path, monkeypatch):
+    create(tmp_path, "blank", "Blank", template="empty")
+    org = resolve_org(tmp_path, "blank")
+    proposal = _stage_blank_org_role(org, "role-first", eval_yaml="cases: []\n")
+    manifest = org.org_root / "org.yaml"
+    before = manifest.read_bytes()
+    atomic_write = authoring._atomic_write_bytes
+
+    def fail_manifest(path, text):
+        if path == manifest:
+            raise OSError("Simulated manifest write failure")
+        atomic_write(path, text)
+
+    monkeypatch.setattr(authoring, "_atomic_write_bytes", fail_manifest)
+    with pytest.raises(OSError, match="manifest write failure"):
+        promote_proposal(org.knowledge_dir, proposal["id"], org=org)
+    assert not (org.knowledge_dir / proposal["target_relpath"]).exists()
+    assert not (org.evals_dir / "roles" / "role-first.yaml").exists()
+    assert get_proposal(org.knowledge_dir, proposal["id"])["proposal"] == proposal
+    assert manifest.read_bytes() == before
 
 
 def test_visual_workflow_cli_uses_loaded_path_and_only_stages_on_request(tmp_path, monkeypatch, capsys):

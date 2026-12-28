@@ -1,0 +1,219 @@
+import json
+from pathlib import Path
+import shutil
+
+import pytest
+import yaml
+
+from pipeline import session_hook, team_directories
+
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def _document(knowledge, doc_id, doc_type, **fields):
+    folder = knowledge / {"workflow": "workflows", "role": "roles", "policy": "policies"}[doc_type]
+    folder.mkdir(parents=True, exist_ok=True)
+    frontmatter = {"id": doc_id, "type": doc_type, "effective_from": "2026-01-01", **fields}
+    (folder / f"{doc_id}.md").write_text(
+        f"---\n{yaml.safe_dump(frontmatter)}---\n{doc_id}\n", encoding="utf-8",
+    )
+
+
+def _assign(harness, org_id, team_id, directory):
+    version = team_directories.list_directories(harness, org_id)["version"]
+    team_directories.save_directories(harness, org_id, {
+        "team_id": team_id, "directories": [str(directory)], "version": version,
+    })
+
+
+@pytest.fixture
+def harness(tmp_path, monkeypatch, capsys):
+    harness = tmp_path / "harness"
+    harness.mkdir()
+    (harness / "pyproject.toml").touch()
+    (harness / "packages" / "pipeline" / "src" / "pipeline").mkdir(parents=True)
+    shutil.copytree(ROOT / "shared" / "policies", harness / "shared" / "policies")
+    (harness / "knowledge").mkdir()
+    for policy in (harness / "shared" / "policies").iterdir():
+        shutil.copyfile(policy / "1.0.0.md", harness / "knowledge" / f"{policy.name}.md")
+    monkeypatch.setattr(session_hook, "find_core_root", lambda: harness)
+    monkeypatch.setattr(team_directories, "_registry_path", lambda _root: tmp_path / "profile" / "team-directories" / "test.json")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.delenv("RR_ORG", raising=False)
+    monkeypatch.chdir(harness)
+
+    def cli(*args, ok=True):
+        status = session_hook.main(list(args))
+        result = json.loads(capsys.readouterr().out)
+        assert status == (0 if ok else 1), result
+        return result
+
+    return harness, cli
+
+
+def test_game_roles_and_policies_follow_the_assigned_directory(harness, tmp_path, monkeypatch):
+    root, cli = harness
+    project = tmp_path / "game"
+    assigned_directory = project / "scripts"
+    project_subdirectory = assigned_directory / "movement"
+    project_subdirectory.mkdir(parents=True)
+    (project / ".git" / "objects").mkdir(parents=True)
+    (project / ".git" / "refs").mkdir()
+    (project / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    org = root / "orgs" / "games"
+    knowledge = org / "knowledge"
+    shutil.copytree(ROOT / "templates" / "game-dev-studio" / "knowledge", knowledge)
+    (org / "org.yaml").write_text(yaml.safe_dump({
+        "id": "games", "name": "Games",
+        "template": {"id": "game-dev-studio", "version": "1.0.0", "git_sha": "a" * 40},
+        "default_workflow": "game-delivery", "active_roles": session_hook.STUDIO_STEPS,
+        "target_repo": {"path": str(project), "default_branch": "main"},
+        "teams": [{"id": "gameplay", "name": "Gameplay", "role_ids": session_hook.STUDIO_STEPS,
+                   "workflow_ids": ["game-delivery"]}],
+    }), encoding="utf-8")
+    _document(knowledge, "policy-private", "policy", tags=["collision", "movement"])
+    _assign(root, "games", "gameplay", assigned_directory)
+    snapshots = []
+
+    def snapshot(repo, *, passive=False):
+        snapshots.append((repo, passive))
+        return {"head_sha": "fixture-head"}
+
+    monkeypatch.setattr(session_hook.git_enforcement, "snapshot", snapshot)
+    monkeypatch.chdir(project_subdirectory)
+    task = "Assign role-gameplay-engineer to tune dash distance and wall collision"
+    suggestion = cli("suggest-role", "--task", task)
+    assert suggestion["suggested_role"] == "role-gameplay-engineer"
+    assert (suggestion["org_id"], suggestion["team_id"], suggestion["workflow_id"]) == (
+        "games", "gameplay", "game-delivery",
+    )
+    out = cli("admit", "--session", "game", "--task", task, "--auto-role", "--repo", str(root))
+    assert out["role_id"] == "role-gameplay-engineer"
+    assert out["team_id"] == "gameplay"
+    assert out["studio_mode"] == "ticket"
+    assert "policy-studio-authorization" in out["injected_ids"]
+    assert "policy-secrets" in out["injected_ids"]
+    assert "policy-private" not in out["injected_ids"]
+    assert snapshots == [(project, True)]
+    state_path = org / "data" / "role-sessions" / "game.json"
+    before = json.loads(state_path.read_text(encoding="utf-8"))
+    policy = next(knowledge.rglob("policy-studio-authorization.md"))
+    policy.write_text(policy.read_text(encoding="utf-8") + "\nRenewed policy language.\n", encoding="utf-8")
+    assert "outdated" in cli("show", "--session", "game", ok=False)["error"]
+    assert "outdated" in cli("record", "--session", "game", "--actions", "read_file", ok=False)["error"]
+    refreshed = cli("admit", "--session", "game", "--task", "Assign role-producer", "--auto-role")
+    assert refreshed["role_id"] == "role-gameplay-engineer"
+    assert refreshed["studio_mode"] == "ticket"
+    assert "Renewed policy language." in refreshed["pack_text"]
+    after = json.loads(state_path.read_text(encoding="utf-8"))
+    for key in ("git_baseline", "turn", "admitted_at", "step"):
+        assert after[key] == before[key]
+    assert snapshots == [(project, True)]
+    assert not cli("admit", "--session", "outside", "--task", task, "--assigned-paths", "../outside", ok=False)["ok"]
+    assert cli("show", "--session", "game")["team_id"] == "gameplay"
+    assert "require Git checks" in cli(
+        "record", "--session", "game", "--actions", "read_file", "--no-git-check", ok=False,
+    )["error"]
+    assert "conflicts" in cli("show", "--session", "game", "--repo", str(tmp_path), ok=False)["error"]
+    monkeypatch.chdir(root)
+    assert cli("show", "--session", "game", "--repo", str(project_subdirectory))["team_id"] == "gameplay"
+    assert "team" in cli("show", "--session", "game", "--org", "games", ok=False)["error"]
+
+
+def test_team_limits_default_workflow_roles_and_lifecycle(harness, tmp_path, monkeypatch):
+    root, cli = harness
+    knowledge = root / "knowledge"
+    roles = ["role-writer", "role-editor"]
+    for role in [*roles, "role-outsider"]:
+        _document(knowledge, role, "role", allowed_tags=["writing"])
+    _document(knowledge, "docs-release", "workflow", steps=roles, rework_roles=[roles[1]], rework_target=roles[0])
+    _document(knowledge, "feature-delivery", "workflow", steps=["role-outsider"])
+    _document(knowledge, "policy-outsider", "policy", tags=["writing"])
+    (root / "data").mkdir()
+    (root / "data" / "teams.yaml").write_text(yaml.safe_dump({"teams": [
+        {"id": "docs", "name": "Docs", "role_ids": roles, "workflow_ids": ["docs-release"]},
+        {"id": "other", "name": "Other", "role_ids": ["role-outsider"], "workflow_ids": ["feature-delivery"]},
+    ]}), encoding="utf-8")
+    project = tmp_path / "docs"
+    project.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    _assign(root, "default", "docs", project)
+    _assign(root, "default", "other", other)
+    monkeypatch.chdir(project)
+    for args in (
+        ("admit", "--task", "docs", "--workflow", "feature-delivery"),
+        ("admit", "--task", "docs", "--repo", str(other)),
+        ("switch", "--role", "role-outsider"),
+    ):
+        assert not cli(*args, "--session", "docs", ok=False)["ok"]
+    assert not cli("--knowledge-dir", str(knowledge), "suggest-role", "--task", "docs", ok=False)["ok"]
+    monkeypatch.setenv("RR_ORG", "other")
+    assert "conflicts" in cli("suggest-role", "--org", "default", "--task", "docs", ok=False)["error"]
+    monkeypatch.delenv("RR_ORG")
+
+    out = cli("admit", "--session", "docs", "--task", "write docs")
+    assert out["workflow_id"] == "docs-release"
+    assert "policy-outsider" not in out["injected_ids"]
+    assert cli("record", "--session", "docs", "--actions", "read_file", "--outcome", "passed")["team_id"] == "docs"
+    assert cli("handoff", "--session", "docs", "--text", "Ready for editing")["role_id"] == "role-editor"
+    assert cli("rework", "--session", "docs", "--reason", "Fix grammar")["role_id"] == "role-writer"
+    monkeypatch.chdir(other)
+    assert "team" in cli("show", "--session", "docs", ok=False)["error"]
+    _document(knowledge, "docs-update", "workflow", steps=["role-outsider"])
+    team_path = root / "data" / "teams.yaml"
+    teams = yaml.safe_load(team_path.read_text(encoding="utf-8"))
+    teams["teams"][0]["workflow_ids"].append("docs-update")
+    teams["teams"][0]["role_ids"].append("role-outsider")
+    team_path.write_text(yaml.safe_dump(teams), encoding="utf-8")
+    monkeypatch.chdir(project)
+    assert "ambiguous" in cli("suggest-role", "--task", "docs", ok=False)["error"]
+    assert cli("suggest-role", "--task", "docs", "--workflow", "docs-update")["workflow_id"] == "docs-update"
+    assert not cli("switch", "--session", "docs", "--role", "role-outsider", ok=False)["ok"]
+    assert not cli("admit", "--session", "other-role", "--task", "Assign role-outsider", "--auto-role",
+                   "--workflow", "docs-release", ok=False)["ok"]
+    _document(knowledge, "policy-new-writing", "policy")
+    _document(knowledge, "role-writer", "role", required_ids=["policy-new-writing"])
+    assert "outdated" in cli("show", "--session", "docs", ok=False)["error"]
+    updated = cli("admit", "--session", "docs", "--task", "write docs")
+    assert "policy-new-writing" in updated["required_ids"]
+    monkeypatch.chdir(root)
+    out = cli("admit", "--session", "unmatched", "--task", "write docs")
+    assert out["role_id"] == "role-outsider"
+    assert "team_id" not in out
+
+
+def test_managed_workflow_keeps_its_authoritative_entry_point(harness, tmp_path, monkeypatch):
+    root, cli = harness
+    knowledge = root / "knowledge"
+    workflow = "feature-delivery-v2"
+    (knowledge / "workflows").mkdir()
+    shutil.copyfile(ROOT / "knowledge" / "workflows" / f"{workflow}.md", knowledge / "workflows" / f"{workflow}.md")
+    for role in session_hook.DEFAULT_STEPS:
+        _document(knowledge, role, "role")
+    for policy in ("policy-auth", "policy-test-integrity", "policy-assigned-paths", "policy-dependency-verification"):
+        _document(knowledge, policy, "policy")
+    (root / "data").mkdir()
+    (root / "data" / "teams.yaml").write_text(yaml.safe_dump({"teams": [{
+        "id": "build", "name": "Build", "role_ids": session_hook.DEFAULT_STEPS, "workflow_ids": [workflow],
+    }]}), encoding="utf-8")
+    project = tmp_path / "build"
+    project.mkdir()
+    with pytest.raises(team_directories.SetupError, match="Managed workflows require the workflow controller"):
+        _assign(root, "default", "build", project)
+    _document(knowledge, "feature-delivery", "workflow", steps=session_hook.DEFAULT_STEPS)
+    teams_path = root / "data" / "teams.yaml"
+    teams = yaml.safe_load(teams_path.read_text(encoding="utf-8"))
+    teams["teams"][0]["workflow_ids"].append("feature-delivery")
+    teams_path.write_text(yaml.safe_dump(teams), encoding="utf-8")
+    _assign(root, "default", "build", project)
+    monkeypatch.chdir(project)
+    assert "unavailable" in cli("admit", "--session", "managed", "--task", "build",
+                                "--workflow", workflow, ok=False)["error"]
+    assert "REFUSE_MANAGED" in cli("workflow", "preview", "--task", "build", ok=False)["error"]
+    assert not (root / "data" / "role-sessions").exists()
+    monkeypatch.chdir(root)
+    assert "REFUSE_ROLLOUT" in cli(
+        "workflow", "preview", "--task", "build", "--workflow", workflow, ok=False,
+    )["error"]

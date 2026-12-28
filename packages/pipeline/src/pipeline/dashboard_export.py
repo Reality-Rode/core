@@ -441,6 +441,8 @@ def load_sessions(
                 "session_id": sid,
                 "task": redact_text(str(raw.get("task") or "")),
                 "workflow_id": sess_wf_id,
+                **({"team_id": raw["team_id"]} if isinstance(raw.get("team_id"), str)
+                   and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,127}", raw["team_id"]) else {}),
                 **({"workflow_run_id": str(raw["workflow_run_id"])} if raw.get("workflow_run_id") else {}),
                 "step": step,
                 "role_id": raw.get("role_id"),

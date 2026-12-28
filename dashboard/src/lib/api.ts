@@ -190,6 +190,7 @@ export type WorkflowAlignment = {
 };
 
 export type WorkflowSession = {
+  team_id?: string;
   session_id: string;
   workflow_run_id?: string;
   task: string;
@@ -223,6 +224,8 @@ export type WorkflowCatalogRow = {
 };
 
 export type WorkflowPayload = {
+  team_id?: string;
+  default_workflow?: string | null;
   generated_at?: string;
   managed_runs?: import("./execution").ManagedRun[];
   team_maps?: Record<string, import("./teamMap").TeamMap>;
@@ -612,6 +615,32 @@ async function authorFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
+export function createOrganization(input: {
+  id: string; name: string; template: string; target_repo?: string;
+}) {
+  return authorFetch<{ok: true; id: string}>("/api/author/create-organization", {
+    method: "POST", body: JSON.stringify(input),
+  });
+}
+
+export function createTeam(input: import("./teamMap").TeamGroup) {
+  return authorFetch<{ok: true; id: string; team: import("./teamMap").TeamGroup}>("/api/author/create-team", {
+    method: "POST", body: JSON.stringify(input),
+  });
+}
+
+type TeamDirectorySettings = {ok: true; teams: Record<string, string[]>; version: string};
+
+export function listTeamDirectories() {
+  return authorFetch<TeamDirectorySettings>("/api/author/team-directories", {method: "POST", body: "{}"});
+}
+
+export function saveTeamDirectories(input: {team_id: string; directories: string[]; version: string}) {
+  return authorFetch<TeamDirectorySettings>("/api/author/save-team-directories", {
+    method: "POST", body: JSON.stringify(input),
+  });
+}
+
 export async function listAuthorProposals(status?: string): Promise<AuthoringProposal[]> {
   const qs = status ? `?status=${encodeURIComponent(status)}` : "";
   const out = await authorFetch<{ ok: boolean; proposals: AuthoringProposal[] }>(
@@ -692,6 +721,7 @@ export async function listDrafterProviders(): Promise<DrafterProvider[]> {
 
 export async function draftWithAgent(payload: {
   provider?: string;
+  model?: string;
   kind: "policy" | "role" | "workflow";
   target_id?: string;
   prompt: string;

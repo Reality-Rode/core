@@ -1,0 +1,22 @@
+import { createContext, useContext } from "react";
+import type { TeamMap, TeamGroup } from "./teamMap";
+import type { useWorkflowSnapshot } from "./useWorkflowSnapshot";
+
+type TeamScope = {
+  snapshot: ReturnType<typeof useWorkflowSnapshot>;
+  groups: TeamGroup[];
+  addTeam: (team: TeamGroup) => void;
+  scopeQuery: string;
+  map?: TeamMap;
+  label: string;
+  organizationName: string;
+  preview: boolean;
+};
+
+export const TeamScopeContext = createContext<TeamScope | null>(null);
+
+export function useTeamScope() {
+  const scope = useContext(TeamScopeContext);
+  if (!scope) throw new Error("Missing team selection");
+  return scope;
+}

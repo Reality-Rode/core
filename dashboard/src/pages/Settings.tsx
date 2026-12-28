@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Page } from "@/components/shell";
 import { RecordType } from "@/components/RecordType";
 import { StateMark } from "@/components/StateMark";
+import { TeamDirectories } from "@/components/TeamDirectories";
 import { loadAgentsResult, loadEvalsResult, loadKnowledgeResult, loadMetricsResult, loadProposalsResult, loadTracesResult } from "@/lib/api";
 import { useTechnicalDetails } from "@/lib/detailPreference";
 
@@ -46,6 +47,7 @@ export function SettingsPage() {
   const missing = sources?.filter((source) => !source.available) ?? [];
 
   return <Page title="Data and settings" lede="Choose what this view includes and understand when its data was last available.">
+    <TeamDirectories />
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(17rem,.85fr)]">
       <section className="rounded-2xl border border-border bg-surface p-5 shadow-sm sm:p-6">
         <div className="flex items-center gap-3"><RecordType kind="organization" /><span className="text-muted" aria-hidden="true">·</span><code className="num break-all text-sm text-secondary">{orgId}</code></div>

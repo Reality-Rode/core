@@ -8,15 +8,17 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import re
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .alignment import score_alignment
 from .usage import bind
@@ -40,6 +42,9 @@ from .watchdog import (
     parse_telemetry,
     update_watchdog,
 )
+
+if TYPE_CHECKING:
+    from .team_directories import TeamRoute
 
 REWORK_ALLOWED_ROLES: frozenset[str] = frozenset(
     {"role-tester", "role-reviewer", "role-security-reviewer"}
@@ -105,6 +110,53 @@ def _org_active_roles(knowledge_dir: Path) -> set[str] | None:
         return None
     from knowledge.org_schema import load_manifest
     return set(load_manifest(Path(knowledge_dir).parent / "org.yaml").active_roles)
+
+
+@dataclass(frozen=True)
+class _TeamAdmission:
+    route: TeamRoute
+    mandatory_policies: tuple[str, ...]
+    excluded_ids: frozenset[str]
+
+    @property
+    def policy_ids(self) -> frozenset[str]:
+        return frozenset((*self.route.policy_ids, *self.mandatory_policies))
+
+    @property
+    def workflow_ids(self) -> tuple[str, ...]:
+        return tuple(workflow_id for workflow_id in self.route.workflow_ids if workflow_id not in self.excluded_ids)
+
+
+def _build_session_pack(
+    knowledge_dir: Path,
+    role_id: str,
+    task: str,
+    *,
+    handoff: str | None,
+    provider: str | None,
+    team: _TeamAdmission | None,
+) -> dict:
+    if team is None:
+        return build_pack(knowledge_dir, role_id, task, budget_notes=4, handoff=handoff, provider=provider)
+    if role_id not in team.route.role_ids:
+        return {"ok": False, "error": f"Role is unavailable for the directory team: {role_id}"}
+    return build_pack(
+        knowledge_dir, role_id, task, budget_notes=4, handoff=handoff, provider=provider,
+        strict_required_ids=team.mandatory_policies, allowed_policy_ids=team.policy_ids,
+        excluded_ids=team.excluded_ids,
+    )
+
+
+def _team_pack_hashes(documents: list[dict[str, Any]]) -> dict[str, str]:
+    return {doc["id"]: hashlib.sha256(doc["text"].encode("utf-8")).hexdigest() for doc in documents}
+
+
+def _remember_team_pack(state: dict[str, Any], team: _TeamAdmission | None, pack: dict) -> None:
+    if team is not None:
+        hashes = _team_pack_hashes(pack["injected"])
+        if hashes != state.get("team_pack_hashes"):
+            state.pop("studio_passed_snapshot", None)
+        state["team_pack_hashes"] = hashes
 
 
 def load_workflow_config(
@@ -545,6 +597,8 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
     }
     if state.get("experiment_id"):
         resp["experiment_id"] = state["experiment_id"]
+    if state.get("team_id"):
+        resp["team_id"] = state["team_id"]
     if state.get("studio_mode"):
         resp["studio_mode"] = state["studio_mode"]
     if state.get("assigned_paths"):
@@ -847,7 +901,10 @@ def _name_phrases(role_id: str) -> list[str]:
     return [p for p in phrases if p]
 
 
-def suggest_role(task: str, knowledge_dir: Path | None = None, workflow_id: str | None = None) -> dict[str, Any]:
+def suggest_role(
+    task: str, knowledge_dir: Path | None = None, workflow_id: str | None = None,
+    *, team: _TeamAdmission | None = None,
+) -> dict[str, Any]:
     """Suggest the active role whose metadata best matches the task context."""
     from .role_injection_export import discover_active_docs
 
@@ -856,28 +913,34 @@ def suggest_role(task: str, knowledge_dir: Path | None = None, workflow_id: str 
     docs = discover_active_docs(kdir)
     roles = [d for d in docs if d.get("type") == "role"]
     allowed = _org_active_roles(kdir)
+    if team is not None:
+        team_roles = set(team.route.role_ids)
+        allowed = team_roles if allowed is None else allowed & team_roles
     if allowed is not None:
         roles = [d for d in roles if d["id"] in allowed]
-    by_id = {d["id"]: d for d in docs}
+    by_id = {
+        d["id"]: d for d in docs
+        if team is None or (d["id"] not in team.excluded_ids and (d["type"] != "policy" or d["id"] in team.policy_ids))
+    }
     try:
         steps = load_workflow_steps(kdir, workflow_id or _default_workflow(kdir))
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
     role_ids = {r["id"] for r in roles}
-    if _custom_org(kdir) and not roles:
+    if (_custom_org(kdir) or team is not None) and not roles:
         return {"ok": False, "error": "Organization has no active roles"}
-    if _custom_org(kdir) and any(role not in role_ids for role in steps):
+    if (_custom_org(kdir) or team is not None) and any(role not in role_ids for role in steps):
         return {"ok": False, "error": "Organization workflow references missing or inactive roles"}
     fallback = next((s for s in steps if s in role_ids), None) or (roles[0]["id"] if roles else "role-planner")
 
     active_task = _sanitize_task_for_routing(task)
-    if _studio_manifest(kdir):
+    if _studio_manifest(kdir) or team is not None:
         qualified = set(re.findall(r"(?<![\w-])role-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])", active_task.lower()))
         if qualified:
             if len(qualified) != 1 or not qualified <= (role_ids & set(steps)):
                 return {
                     "ok": False, "error_code": "REFUSE_ROLE",
-                    "error": "Specify one qualified role from the active studio workflow",
+                    "error": "Specify one qualified role from the active workflow",
                 }
             role = qualified.pop()
             signals = [f"name:{role}"]
@@ -1152,12 +1215,16 @@ def admit_session(
     org_id: str = "default",
     managed_access: Any = None,
     managed_path_override: bool = False,
+    team: _TeamAdmission | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
 
     state = _load_state(ddir, session_id)
+    refresh = state is not None and team is not None
+    if state is not None and state.get("team_id") != (team.route.team_id if team else None):
+        return {"ok": False, "error": "Session team does not match the directory team"}
     if state is not None and state.get("org_id", "default") != org_id:
         return {"ok": False, "error": "Session organization does not match selected organization"}
     try:
@@ -1166,6 +1233,8 @@ def admit_session(
             ddir, session_id, workflow_run_id,
         )
         if managed is not None:
+            if team is not None:
+                return managed
             if managed_path_override or session_id != (workflow_run_id or session_id) or assigned_paths is not None:
                 return managed
             if managed_access:
@@ -1179,7 +1248,7 @@ def admit_session(
             if workflow_id is not None and workflow_id != run["workflow_id"]:
                 return managed
             return {"ok": True, "managed": True, "run": run}
-        if state is None and has_managed_definitions(Path(kdir)):
+        if state is None and team is None and has_managed_definitions(Path(kdir)):
             controller = _managed_controller(
                 knowledge_dir=kdir, data_dir=ddir, org_id=org_id,
                 repository=_resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir),
@@ -1206,6 +1275,15 @@ def admit_session(
         steps = load_workflow_steps(kdir, effective_wf)
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
+        if refresh:
+            if effective_wf != state.get("workflow_id"):
+                raise ValueError("Directory team session workflow cannot change on re-admission")
+            if parsed_assigned is not None and parsed_assigned != (state.get("assigned_paths") or []):
+                raise ValueError("Directory team assignments cannot change on re-admission")
+            if workflow_run_id is not None and workflow_run_id != state.get("workflow_run_id"):
+                raise ValueError("Directory team workflow run ID cannot change on re-admission")
+            if not state.get("completed") and state.get("role_id") not in steps:
+                raise ValueError("Session role is unavailable for the current workflow")
         if project is not None and state is not None:
             _check_studio_assignment(state, parsed_assigned)
             if workflow_run_id is not None and workflow_run_id != state.get("workflow_run_id"):
@@ -1228,18 +1306,21 @@ def admit_session(
         }
     elif workflow_id:
         state["workflow_id"] = effective_wf
+    if team is not None:
+        state["team_id"] = team.route.team_id
     if workflow_run_id:
         state["workflow_run_id"] = workflow_run_id
 
-    suggestion = suggest_role(task, kdir, effective_wf)
+    suggestion = suggest_role(task, kdir, effective_wf, team=team) if team else suggest_role(task, kdir, effective_wf)
     if not suggestion.get("ok"):
         return suggestion
     if existing_studio:
         if not (state.get("git_baseline") or {}).get("head_sha"):
             return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
-        return _attach_suggestion(_pack_response(state), suggestion, state.get("role_id"))
-    use_auto_role = auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
-    if project is not None:
+        if not refresh:
+            return _attach_suggestion(_pack_response(state), suggestion, state.get("role_id"))
+    use_auto_role = not refresh and auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
+    if project is not None and not existing_studio:
         state["studio_mode"] = "ticket" if use_auto_role else "workflow"
         state["studio_project"] = str(project)
 
@@ -1269,7 +1350,7 @@ def admit_session(
     if allowed is not None and role_id not in allowed:
         return {"ok": False, "error": f"Organization role is not active: {role_id}"}
     active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
-    pack = build_pack(kdir, role_id, task, budget_notes=4, handoff=handoff, provider=active_provider)
+    pack = _build_session_pack(kdir, role_id, task, handoff=handoff, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -1303,7 +1384,7 @@ def admit_session(
             "handoff": sanitized_handoff,
             "pack_text": pack_text,
             "completed": False,
-            "admitted_at": float(time.time()),
+            "admitted_at": state.get("admitted_at") if refresh else float(time.time()),
             "updated_at": _utc_now(),
         }
     )
@@ -1320,6 +1401,7 @@ def admit_session(
     if project is not None and not (state.get("git_baseline") or {}).get("head_sha"):
         return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
     _remember_suggestion(state, suggestion)
+    _remember_team_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _attach_suggestion(_pack_response(state), suggestion, role_id)
 
@@ -1343,6 +1425,7 @@ def switch_session(
     experiment_id: str | None = None,
     provider: str | None = None,
     org_id: str = "default",
+    team: _TeamAdmission | None = None,
 ) -> dict[str, Any]:
     """Switch a session to an active role without advancing the workflow via /handoff."""
     from .role_injection_export import discover_roles
@@ -1365,8 +1448,12 @@ def switch_session(
     allowed = _org_active_roles(kdir)
     if allowed is not None:
         active_roles &= allowed
+    if team is not None:
+        active_roles &= set(team.route.role_ids)
 
     state = _load_state(ddir, session_id)
+    if state is not None and state.get("team_id") != (team.route.team_id if team else None):
+        return {"ok": False, "error": "Session team does not match the directory team"}
     if state is not None and state.get("org_id", "default") != org_id:
         return {"ok": False, "error": "Session organization does not match selected organization"}
     try:
@@ -1398,14 +1485,17 @@ def switch_session(
         }
     elif workflow_id:
         state["workflow_id"] = effective_wf
+    if team is not None:
+        state["team_id"] = team.route.team_id
 
     target = (role_id or "").strip()
     if target.lower() == "auto":
         target = str(state.get("suggested_role") or "")
         if not target:
-            suggestion = suggest_role(str(state.get("task") or ""), kdir, effective_wf)
+            task = str(state.get("task") or "")
+            suggestion = suggest_role(task, kdir, effective_wf, team=team) if team else suggest_role(task, kdir, effective_wf)
             target = str(suggestion.get("suggested_role") or "")
-    if target not in active_roles:
+    if target not in active_roles or (team is not None and target not in steps):
         return {"ok": False, "error": f"unknown role: {role_id}", "role_id": state.get("role_id")}
 
     step = int(state.get("step", 0))
@@ -1415,7 +1505,7 @@ def switch_session(
     handoff = state.get("handoff")
 
     active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
-    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff, provider=active_provider)
+    pack = _build_session_pack(kdir, target, task, handoff=handoff, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -1459,6 +1549,7 @@ def switch_session(
         state["git_baseline"] = git_enforcement.snapshot(repo_root)
     if state.get("admitted_at") is None or is_cross_role:
         state["admitted_at"] = float(time.time())
+    _remember_team_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     resp = _pack_response(state)
     resp["switched_to"] = target
@@ -1481,6 +1572,7 @@ def handoff_session(
     base_override: str | None = None,
     title_override: str | None = None,
     provider: str | None = None,
+    team: _TeamAdmission | None = None,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -1589,7 +1681,7 @@ def handoff_session(
 
     next_role = steps[next_step]
     active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
-    pack = build_pack(kdir, next_role, "", budget_notes=4, handoff=text, provider=active_provider)
+    pack = _build_session_pack(kdir, next_role, "", handoff=text, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -1628,6 +1720,7 @@ def handoff_session(
             "updated_at": _utc_now(),
         }
     )
+    _remember_team_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _pack_response(state)
 
@@ -1645,6 +1738,7 @@ def rework_session(
     repo: Path | None = None,
     experiment_id: str | None = None,
     provider: str | None = None,
+    team: _TeamAdmission | None = None,
 ) -> dict[str, Any]:
     """Send a session back from a rework-allowed role to target_role for rework."""
     core_root = find_core_root()
@@ -1712,7 +1806,7 @@ def rework_session(
 
     task = str(state.get("task") or "")
     active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
-    pack = build_pack(kdir, target, task, budget_notes=4, handoff=handoff_text, provider=active_provider)
+    pack = _build_session_pack(kdir, target, task, handoff=handoff_text, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
@@ -1782,6 +1876,7 @@ def rework_session(
     elif parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
 
+    _remember_team_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _pack_response(state)
 
@@ -2075,6 +2170,8 @@ def record_session(
     exp_tag = experiment_id or state.get("experiment_id")
     if exp_tag:
         row["experiment_id"] = exp_tag
+    if state.get("team_id"):
+        row["team_id"] = state["team_id"]
 
     rpath = _runs_path(ddir)
     rpath.parent.mkdir(parents=True, exist_ok=True)
@@ -2237,6 +2334,67 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         raise ValueError("REFUSE_REQUEST: invalid managed workflow request arguments") from exc
 
 
+def _directory_route(root: Path, repo: Path | None) -> TeamRoute | None:
+    from .team_directories import match_team
+
+    cwd_route = match_team(root, Path.cwd())
+    if repo is None or repo.absolute() == root.resolve():
+        return cwd_route
+    repo_route = match_team(root, repo)
+    if cwd_route and repo_route and (
+        cwd_route.org_id, cwd_route.team_id, cwd_route.directory
+    ) != (repo_route.org_id, repo_route.team_id, repo_route.directory):
+        raise ValueError("Current directory and --repo have different team assignments")
+    return cwd_route or repo_route
+
+
+def _team_workflow(
+    team: _TeamAdmission, knowledge_dir: Path, explicit: str | None, state: dict[str, Any] | None,
+) -> str:
+    workflow_ids = team.workflow_ids
+    if not workflow_ids:
+        raise ValueError("Directory team has no available workflows")
+    workflow_id = explicit or (state or {}).get("workflow_id")
+    if workflow_id is None:
+        default = _default_workflow(knowledge_dir)
+        if default in workflow_ids:
+            workflow_id = default
+        elif len(workflow_ids) == 1:
+            workflow_id = workflow_ids[0]
+        else:
+            raise ValueError("Directory team workflow is ambiguous. Select an approved workflow with --workflow")
+    if workflow_id not in workflow_ids:
+        raise ValueError("Workflow is unavailable for the directory team")
+    steps = load_workflow_steps(knowledge_dir, workflow_id)
+    if not set(steps) <= set(team.route.role_ids):
+        raise ValueError("Workflow contains a role outside the directory team")
+    return workflow_id
+
+
+def _check_team_session(
+    state: dict[str, Any], team: _TeamAdmission | None, knowledge_dir: Path, *, refresh: bool,
+) -> None:
+    from .role_injection_export import discover_active_docs
+
+    if state.get("team_id") != (team.route.team_id if team else None):
+        raise ValueError("Session team does not match the directory team")
+    if team is None or refresh or not state.get("role_id"):
+        return
+    role_id = state["role_id"]
+    if role_id not in load_workflow_steps(knowledge_dir, state["workflow_id"]):
+        raise ValueError("Session role is unavailable for the current workflow")
+    pack = _build_session_pack(knowledge_dir, role_id, "", handoff=None, provider=None, team=team)
+    if not pack.get("ok"):
+        raise ValueError(pack["error"])
+    required = set(pack["required_ids"])
+    injected = set(state.get("injected_ids", ()))
+    allowed = ({role_id} | team.policy_ids | required) - team.excluded_ids
+    active = [doc for doc in discover_active_docs(knowledge_dir) if doc["id"] in injected]
+    if (required != set(state.get("required_ids", ())) or not required <= injected <= allowed
+            or _team_pack_hashes(active) != state.get("team_pack_hashes")):
+        raise ValueError("Session role pack is outdated. Re-admit the session to refresh it")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.session_hook")
     parser.add_argument("--knowledge-dir", type=Path, default=None)
@@ -2257,14 +2415,16 @@ def main(argv: list[str] | None = None) -> int:
 
     p_suggest = sub.add_parser("suggest-role")
     p_suggest.add_argument("--task", required=True)
-    p_suggest.add_argument("--knowledge-dir", type=Path, default=None)
+    p_suggest.add_argument("--knowledge-dir", type=Path, default=argparse.SUPPRESS)
+    p_suggest.add_argument("--repo", type=Path, default=None)
+    p_suggest.add_argument("--workflow", default=None)
 
     p_switch = sub.add_parser("switch")
     p_switch.add_argument("--session", required=True)
     p_switch.add_argument("--provider", default=None)
     p_switch.add_argument("--role", required=True)
     p_switch.add_argument("--workflow", default=None)
-    p_switch.add_argument("--knowledge-dir", type=Path, default=None)
+    p_switch.add_argument("--knowledge-dir", type=Path, default=argparse.SUPPRESS)
     p_switch.add_argument("--sessions-dir", type=Path, default=None)
     p_switch.add_argument("--repo", type=Path, default=None)
 
@@ -2310,9 +2470,11 @@ def main(argv: list[str] | None = None) -> int:
     p_watchdog.add_argument("--session", required=True)
     p_watchdog.add_argument("--telemetry-json", default=None)
     p_watchdog.add_argument("--ack-reset", action="store_true")
+    p_watchdog.add_argument("--repo", type=Path, default=None)
 
     p_show = sub.add_parser("show")
     p_show.add_argument("--session", required=True)
+    p_show.add_argument("--repo", type=Path, default=None)
 
     p_workflow = sub.add_parser("workflow")
     p_workflow.add_argument("operation", choices=[
@@ -2334,21 +2496,51 @@ def main(argv: list[str] | None = None) -> int:
     from .org_resolver import select_org
     from .workflow_access import WorkflowAccess
     try:
-        selected = select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org")
         host_root = root = find_core_root()
         repo_arg = getattr(args, "repo", None)
-        managed_path_override = any(path is not None for path in (
+        route = _directory_route(host_root, repo_arg)
+        team = None
+        overrides = any(path is not None for path in (
             args.knowledge_dir, args.data_dir, args.worktree, getattr(args, "sessions_dir", None),
-        )) or (repo_arg is not None and repo_arg.resolve() != root.resolve())
-        if repo_arg and (repo_arg / "packages" / "pipeline" / "src" / "pipeline").is_dir():
+        ))
+        managed_path_override = overrides or (repo_arg is not None and repo_arg.resolve() != root.resolve())
+        if route is not None:
+            if any(value is not None and value != route.org_id for value in (args.org, os.environ.get("RR_ORG"))):
+                raise ValueError("Requested organization conflicts with the directory assignment")
+            if overrides:
+                raise ValueError("Directory team path overrides are not allowed")
+            selected = route.org_id
+        else:
+            selected = select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org")
+        if route is None and repo_arg and (repo_arg / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             root = repo_arg
         if selected != "default" and root != host_root and (host_root / "orgs" / selected).exists():
             host_org = resolve_org(host_root, selected)
             if host_org.manifest.template and host_org.manifest.template.id == STUDIO_TEMPLATE:
                 root = host_root
         org = resolve_org(root, selected)
-        if selected != "default":
-            if args.knowledge_dir is not None or args.data_dir is not None or args.worktree is not None or getattr(args, "sessions_dir", None) is not None:
+        access = WorkflowAccess(org)
+        if route is not None:
+            target = org.target_repo_root if org.manifest and org.manifest.target_repo else route.directory
+            if org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE:
+                if not route.directory.is_relative_to(target):
+                    raise ValueError("Directory assignment is outside the studio's target repository")
+            if repo_arg is not None:
+                repo_path = repo_arg.resolve()
+                if repo_path not in {host_root.resolve(), target} and not repo_path.is_relative_to(route.directory):
+                    raise ValueError("--repo conflicts with the directory assignment")
+            args.knowledge_dir, args.data_dir = org.knowledge_dir, org.data_dir
+            if hasattr(args, "repo"):
+                args.repo = target
+            if args.cmd == "workflow":
+                # Managed runs have their own authority and do not carry a directory team binding.
+                raise ValueError("REFUSE_MANAGED: use the managed workflow controller from outside assigned directories")
+            team = _TeamAdmission(
+                route, tuple(access.shared_policies()), frozenset(org.manifest.excluded_ids if org.manifest else ()),
+            )
+            managed_path_override = False
+        elif selected != "default":
+            if overrides:
                 raise ValueError("Organization path overrides are not allowed")
             args.knowledge_dir, args.data_dir = org.knowledge_dir, org.data_dir
             if hasattr(args, "repo"):
@@ -2368,20 +2560,28 @@ def main(argv: list[str] | None = None) -> int:
             if root != host_root and selected == "default":
                 canonical_data = host_root / "data"
             managed = _managed_refusal(canonical_data, args.session, getattr(args, "workflow_run_id", None))
-            if managed is not None and (args.cmd != "admit" or managed_path_override):
+            if managed is not None and (team is not None or args.cmd != "admit" or managed_path_override):
                 print(json.dumps(managed))
                 return 1
-        if args.cmd not in ("admit", "suggest-role", "switch"):
+        state = None
+        if args.cmd != "suggest-role" and (team is not None or args.cmd not in ("admit", "switch")):
             ddir = _resolve_session_data_dir(data_dir=args.data_dir, worktree=args.worktree)
             managed = _managed_refusal(ddir, args.session)
             if managed is not None:
                 print(json.dumps(managed))
                 return 1
             state = _load_state(ddir, args.session)
-            if state is None:
+            if state is None and args.cmd not in ("admit", "switch"):
                 raise ValueError("missing session in selected organization")
             if state is not None and state.get("org_id", "default") != selected:
                 raise ValueError("Session organization does not match selected organization")
+            if state is not None:
+                refresh = args.cmd == "admit" or (args.cmd == "watchdog" and args.ack_reset)
+                _check_team_session(state, team, org.knowledge_dir, refresh=refresh)
+        if team is not None:
+            args.workflow = _team_workflow(team, org.knowledge_dir, getattr(args, "workflow", None), state)
+            if state and state.get("workflow_id") not in team.workflow_ids:
+                raise ValueError("Session workflow is unavailable for the directory team")
     except (ValueError, OSError) as exc:
         print(json.dumps(workflow_refusal(exc)))
         return 1
@@ -2401,14 +2601,17 @@ def main(argv: list[str] | None = None) -> int:
             provider=args.provider,
             workflow_run_id=args.workflow_run_id,
             org_id=selected,
-            managed_access=WorkflowAccess(org),
+            managed_access=access,
             managed_path_override=managed_path_override,
+            team=team,
         )
     elif args.cmd == "suggest-role":
-        out = suggest_role(args.task, knowledge_dir=args.knowledge_dir)
+        out = suggest_role(args.task, knowledge_dir=args.knowledge_dir, workflow_id=args.workflow, team=team)
+        if team is not None:
+            out.update(org_id=selected, team_id=team.route.team_id, workflow_id=args.workflow)
         print(json.dumps(out, indent=2))
         studio = org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE
-        return 1 if studio and not out.get("ok") else 0
+        return 1 if (team is not None or studio) and not out.get("ok") else 0
     elif args.cmd == "switch":
         out = switch_session(
             args.session,
@@ -2422,6 +2625,7 @@ def main(argv: list[str] | None = None) -> int:
             experiment_id=args.experiment_id,
             provider=args.provider,
             org_id=selected,
+            team=team,
         )
     elif args.cmd == "handoff":
         out = handoff_session(
@@ -2438,6 +2642,7 @@ def main(argv: list[str] | None = None) -> int:
             base_override=getattr(args, "base", None),
             title_override=getattr(args, "title", None),
             provider=args.provider,
+            team=team,
         )
     elif args.cmd == "rework":
         out = rework_session(
@@ -2451,6 +2656,7 @@ def main(argv: list[str] | None = None) -> int:
             repo=args.repo,
             experiment_id=args.experiment_id,
             provider=args.provider,
+            team=team,
         )
     elif args.cmd == "completion-hook":
         out = run_completion_hook_session(

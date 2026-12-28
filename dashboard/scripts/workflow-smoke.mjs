@@ -69,6 +69,8 @@ try:
     from studio_fixture import FakeConnection, document
 
     class OfflineConnection(FakeConnection):
+        listed_models = ("smoke-model", "smoke-api-model")
+
         def wait_login(self, *, timeout_seconds):
             self.signed_in = True
             return super().wait_login(timeout_seconds=timeout_seconds)
@@ -132,7 +134,9 @@ const syntheticDashboardData = {
     server.middlewares.use((req, res, next) => {
       const { pathname } = new URL(req.url, `http://${host}`);
       const data = pathname === "/api/orgs" ? organizations :
-        pathname.endsWith("/knowledge.json") ? [] :
+        pathname.endsWith("/knowledge.json") ? [
+          policyDocument("role-smoke", "role"), policyDocument("policy-smoke", "policy"),
+        ] :
           pathname.endsWith("/workflow.json") ? { workflows: [{ id: workflow }] } : undefined;
       if (data === undefined) return next();
       res.setHeader("Content-Type", "application/json");
@@ -235,9 +239,11 @@ async function httpChecks(origin) {
 
 async function workflowApprovalChecks(request) {
   const target_id = "workflow-api-smoke";
-  await request("alpha", "provider/configure", { body: { model: "smoke-api-model" } });
   await request("alpha", "provider/login/start", { body: {} });
-  await request("alpha", "provider/login/poll", { body: {} });
+  const signedIn = await request("alpha", "provider/login/poll", { body: {} });
+  assert.deepEqual(signedIn.available_models, ["smoke-model", "smoke-api-model"]);
+  assert.equal((await request("alpha", "provider/configure", { body: { model: "unlisted-model" }, status: 400 })).error, "REFUSE_MODEL");
+  await request("alpha", "provider/configure", { body: { model: "smoke-api-model" } });
   await request("alpha", "provider/test", { body: {} });
   const { draft } = await request("alpha", "draft", { body: {
     provider: "codex-local", kind: "workflow", target_id, prompt: "Draft a managed workflow for the smoke fixture",
@@ -391,26 +397,30 @@ async function browserChecks(root, origin, request) {
       await visible(text);
     }
 
-    await input('section[aria-labelledby="codex-setup"] input', "smoke-model");
-    await click("Save model");
     await click("Connect Codex");
     await visible("Open ChatGPT sign-in");
     await click("Cancel sign-in");
     await click("Connect Codex");
     await click("Check sign-in");
-    await click("Run live probe");
-    await visible("Probe usage is unavailable.");
-    assert.equal((await request("alpha", "provider/status")).states.execution_permitted, true);
-
     await click("Draft with Agent");
     await input('select:has(option[value="codex-local"])', "codex-local");
+    await input('select:has(option[value="smoke-model"])', "smoke-model");
+    await click("Save model");
+    await click("Run live probe");
+    await visible("Probe usage is unavailable.");
+    const provider = await request("alpha", "provider/status");
+    assert.equal(provider.states.execution_permitted, true);
+    assert.equal(provider.model, "smoke-model");
+
     await input('select:has(option[value="policy"][value]:not(:disabled))', "policy");
     await input('input[placeholder="e.g. policy-audit-log"]', "policy-studio-smoke");
     await input('textarea[placeholder^="e.g. Require all API routes"]', "Draft a synthetic policy");
     await click("Generate Draft");
     await visible("Drafted policy-studio-smoke via codex-local");
     await click("Preview Dry-Run");
-    await visible("Dry-Run Impact");
+    await visible("Newly passing checks");
+    await evaluate(() => [...document.querySelectorAll("summary")]
+      .find(item => item.textContent.trim() === "Technical diff and source")?.click());
     await visible("+Synthetic test content.");
     await click("Stage Proposal");
     await visible("Staged proposal");
@@ -433,7 +443,7 @@ async function browserChecks(root, origin, request) {
     await click("Generate Draft");
     await visible(`Drafted ${workflowDraft} via codex-local`);
     await click("Preview Dry-Run");
-    await visible("Dry-Run Impact");
+    await visible("Newly passing checks");
     await click("Stage Proposal");
     await visible("Staged proposal");
     await request("alpha", "workflow/start", { ...proposedTask, status: 400 });
@@ -455,7 +465,7 @@ async function browserChecks(root, origin, request) {
     }));
     assert.equal((await request("beta", "provider/status")).model, "");
     assert.deepEqual((await request("beta", "proposals?status=staged")).proposals, []);
-    assert.equal(await evaluate(() => document.querySelector('section[aria-labelledby="codex-setup"] input').value), "");
+    assert.equal(await evaluate(() => document.querySelector('section[aria-labelledby="codex-setup"] select').value), "");
   } finally {
     socket?.close();
     if (browser.exitCode === null) browser.kill();

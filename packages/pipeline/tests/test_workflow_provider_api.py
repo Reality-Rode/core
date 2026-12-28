@@ -6,6 +6,8 @@ from pipeline.drafter import MockDrafterAdapter, StudioProvider, get_backend, li
 
 
 class FakeConnection:
+    listed_models = ("alpha-model", "configured-model", "other-model")
+
     def __init__(self, binding):
         self.binding = binding
         self.pending = False
@@ -14,16 +16,26 @@ class FakeConnection:
         self.calls = []
 
     def status(self):
+        available = self.signed_in and self.binding["requested_model"] in self.listed_models
         return {
             "states": {
                 "installed": True,
                 "signed_in": self.signed_in,
-                "model_available": self.signed_in,
-                "probe": "passed" if self.passed else "unverified",
-                "execution_permitted": self.passed,
+                "model_available": available,
+                "probe": "passed" if self.passed and available else "unverified",
+                "execution_permitted": self.passed and available,
             },
-            "refusal": None if self.signed_in else "REFUSE_SIGNED_OUT",
+            "available_models": list(self.listed_models) if self.signed_in else [],
+            "refusal": (None if available else "REFUSE_MODEL") if self.signed_in else "REFUSE_SIGNED_OUT",
         }
+
+    def select_model(self, model):
+        if not self.signed_in or model not in self.listed_models:
+            return {"refusal": "REFUSE_MODEL" if self.signed_in else "REFUSE_SIGNED_OUT"}
+        if self.binding["requested_model"] != model:
+            self.passed = False
+            self.binding["requested_model"] = model
+        return self.status()
 
     def start_login(self):
         self.pending = True
@@ -43,7 +55,7 @@ class FakeConnection:
         self.calls.append(("cancel",))
         self.close()
 
-    def probe(self, *, synthetic_input, timeout_seconds):
+    def probe(self, *, synthetic_input, timeout_seconds, include_models=False):
         self.calls.append(("probe", synthetic_input, timeout_seconds))
         self.passed = self.signed_in
         return {
@@ -92,9 +104,10 @@ def test_login_poll_cancel_and_probe_are_scoped(tmp_path):
     add_org(tmp_path, "beta")
     service = StudioProvider(tmp_path, connection_factory=FakeConnection)
     try:
-        response = service.request("alpha", "provider/configure", {"model": "alpha-model"})
-        assert response["model"] == "alpha-model"
-        assert response["states"]["execution_permitted"] is False
+        response = service.request("alpha", "provider/status", {})
+        assert response["model"] == ""
+        assert response["available_models"] == []
+        assert service.request("alpha", "provider/configure", {"model": "alpha-model"})["error"] == "REFUSE_SIGNED_OUT"
         assert service.request("alpha", "provider/test", {"prompt": "private"})["error"] == "REFUSE_REQUEST"
 
         login = service.request("alpha", "provider/login/start", {})
@@ -111,7 +124,14 @@ def test_login_poll_cancel_and_probe_are_scoped(tmp_path):
         assert service.request("alpha", "provider/login/start", {})["ok"]
         active = service.connections["alpha"]
         active.signed_in = True
-        assert service.request("alpha", "provider/login/poll", {})["login_pending"] is False
+        signed_in = service.request("alpha", "provider/login/poll", {})
+        assert signed_in["login_pending"] is False
+        assert signed_in["available_models"] == list(active.listed_models)
+        assert signed_in["model"] == ""
+        assert signed_in["refusal"] is None
+        response = service.request("alpha", "provider/configure", {"model": "alpha-model"})
+        assert response["model"] == "alpha-model"
+        assert response["states"]["execution_permitted"] is False
         probe = service.request("alpha", "provider/test", {})
         assert probe["states"]["execution_permitted"] is True
         assert ("probe", "realityrode-studio-probe", 30) in active.calls
@@ -129,14 +149,20 @@ def test_managed_draft_and_refine_return_proposals_without_writes_or_fallback(tm
     alpha = add_org(tmp_path, "alpha")
     beta = add_org(tmp_path, "beta")
     service = StudioProvider(tmp_path, connection_factory=FakeConnection)
-    payload = {"provider": "codex-local", "kind": "policy", "target_id": "policy-studio", "prompt": "Draft it"}
+    payload = {"provider": "codex-local", "kind": "policy", "target_id": "policy-studio", "prompt": "Draft it",
+               "model": "configured-model"}
     try:
+        service.request("alpha", "provider/status", {})
+        connection = service.connections["alpha"]
+        connection.signed_in = True
         service.request("alpha", "provider/configure", {"model": "configured-model"})
         assert service.request("alpha", "draft", payload) == {"ok": False, "error": "REFUSE_PROVIDER"}
         assert service.request("alpha", "draft", {**payload, "provider": "mock"})["error"] == "REFUSE_REQUEST"
-        connection = service.connections["alpha"]
-        connection.signed_in = True
         assert service.request("alpha", "provider/test", {})["states"]["execution_permitted"]
+        assert service.request("alpha", "provider/configure", {"model": "unlisted-model"}) == {
+            "ok": False, "error": "REFUSE_MODEL",
+        }
+        assert service.request("alpha", "draft", {**payload, "model": "other-model"})["error"] == "REFUSE_MODEL_CHANGED"
         draft = service.request("alpha", "draft", payload)["draft"]
         assert draft["provider"] == "codex-local"
         assert draft["target_id"] == "policy-studio"
@@ -144,6 +170,10 @@ def test_managed_draft_and_refine_return_proposals_without_writes_or_fallback(tm
             "provider": "codex-local", "proposal": draft, "feedback": "Clarify it",
         })["draft"]
         assert refined["target_id"] == draft["target_id"]
+        changed = service.request("alpha", "provider/configure", {"model": "other-model"})
+        assert changed["model"] == "other-model"
+        assert changed["states"]["execution_permitted"] is False
+        assert service.request("alpha", "draft", payload)["error"] == "REFUSE_MODEL_CHANGED"
         assert service.request("beta", "draft", payload)["error"] == "REFUSE_MODEL"
         assert [file.name for file in alpha.iterdir()] == ["role-studio.md"]
         assert [file.name for file in beta.iterdir()] == ["role-studio.md"]

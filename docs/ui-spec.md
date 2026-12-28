@@ -9,7 +9,7 @@ The app selects data under `/o/<org-id>`. This route is a view selector, not an 
 | Page | Route | Question it answers |
 | --- | --- | --- |
 | Overview | `/` | What was independently verified? Which runs failed and how much work needed a retry? |
-| Work in progress | `/workflow` | Who can communicate, which step is active and what can unblock it? |
+| Teams and workflows | `/workflow` | Who can communicate, which step is active and what can unblock it? |
 | Activity history | `/traces` and `/traces/:id` | What happened in this session or check? |
 | Roles and rules | `/agents` and `/agents/:id` | Which responsibilities, rules and system components were involved? |
 | Quality checks | `/evals` | What was tested and why did this result pass or fail? |
@@ -17,20 +17,24 @@ The app selects data under `/o/<org-id>`. This route is a view selector, not an 
 | Cost and efficiency | `/economics` | How many runs finished, how often were retries needed and what prices are available? |
 | Changes tested | `/experiments` | What changes have been tried and what evidence is available? |
 | Instructions and policies | `/knowledge` | Which documents guide the organization and which updates are proposed? |
-| Review changes | `/studio` | What would a proposed edit change? |
-| Data and settings | `/settings` | What do the symbols mean and how can I show technical details by default? |
+| Studio | `/studio` | What would a proposed edit change? |
+| Data and settings | `/settings` | Which folders select this team for new chats? How do I show technical details? |
 
 The interface loads JSON or JSONL snapshots from the selected organization data directory. Workflow, experiment and authoring views also call Vite development-server endpoints. Missing data is shown as unavailable or empty according to the view. The dashboard does not infer that an absent record is a failed run.
 
 ## Organization and workflow maps
 
-The header switches organizations. In **Work in progress → Team**, the team picker appears when the organization has named teams. **All roles** covers the whole organization. A role can belong to several teams. A team only lists a workflow if all its steps belong to that team's active roles. Picking a team filters the map and leaves permissions, active roles and run history unchanged.
+An organization contains teams. A team groups workflows. Workflow steps assign roles, and each role brings its own policies. Steps may also require additional policies. Use **Organization** in the header to change the workspace and **Team** to change the map, visible roles, policies, workflow definitions and matching run history. **All teams** shows the organization's catalog. Runs without a team assignment appear under **All teams**. Proposals stay organization-wide.
+
+On the local desktop, open **New organization** from Default. Choose **Start from scratch** for an empty catalog with no team or default workflow. Use **Studio** to create and approve a policy, a role and a workflow, then choose **New team** and select its workflows. A team created this way follows changes to the workflows' participants. Starting from Engineering or Game Dev Studio installs a named team. Game Dev Studio requires a local Git checkout with an initial commit before session admission. Organization setup leaves the target project unchanged.
+
+In **Studio → Draft with Agent**, sign in to the local Codex connection and choose a model from the account's available list. Save the selection before requesting a draft. Refresh the connection if the list changes. Mock drafting works offline for supported drafts.
 
 On **Team**, arrows connect each role to the next recipient of work. Select a role for responsibilities, output, shared policies and restrictions. Supporting roles sit outside the handoff sequence. **Workflow map → Handoffs** shows the linear route, rework destinations and step details. **Run history** shows recorded attempts and accepts existing session and run links.
 
 **Workflow map → Communication** shows configured message permissions between steps. Each arrowhead represents a permitted direction for the selected message type. Expand the view with **Show matrix** for larger teams. Rows send to columns. Selecting a row filters the connections and shows limits in each direction. A managed definition with no grants denies all messages. Older definitions without a communication map show permissions as unavailable. Handoffs and rework never imply message grants. Runtime checks still apply to each message.
 
-On Default, **Explore templates** opens separate read-only examples. In Engineering, select **Feature Delivery V2** to see two-way routes from the implementer to the tester and reviewer. These previews leave the organization and its history unchanged. Named organizations and custom exports use their own knowledge only. Older snapshots without maps still show run history.
+On Default, select a starter in the team menu to explore a read-only example. Engineering previews **Feature Delivery V2** with two-way routes from the implementer to the tester and reviewer. Installed catalogs show a single Feature Delivery choice. Fresh Engineering organizations use the runnable unversioned default until managed delivery is explicitly adopted. Managed execution still requires local rollout and operator authorization. Version-specific links and recorded runs keep their IDs. These previews leave the organization and its history unchanged. Named organizations and custom exports use their own knowledge only. Older snapshots without maps still show run history.
 
 The Game Dev Studio preview opens **Game Delivery Collaborative**. The seven roles share 21 two-way connections. Select QA Tester to isolate its six connections, inspect per-direction limits or use **Show matrix** to see all 42 permissions. Each role may ask questions, answer open questions and send feedback. Messaging leaves task ownership, independent reviews and the director's final decision unchanged. **Handoffs** shows the delivery order.
 
@@ -60,16 +64,30 @@ Review the changes and full diff. **Use in proposal** returns the checked draft 
 
 The visual editor handles version 2 workflows with block-style frontmatter. Changed sections are rewritten as YAML and can lose inline comments and formatting. The editor preserves surrounding metadata, unchanged sections and the Markdown body. Use the source editor for worker assignments or advanced YAML such as anchors. Resolve duplicate keys and unsupported values before visual editing.
 
-### Optional teams
+### Select a team from a working directory
 
-Add a `teams` list to a named organization's `orgs/<id>/org.yaml`. The legacy Default organization uses a local, gitignored `data/teams.yaml` with the same list. For example, two teams can share a reviewer.
+On the local desktop, open **Data and settings → Team directories**. Select an installed team, add one or more absolute local paths and save. For example, assign the root of your game repository to Game Dev Studio. A session started in its source subdirectory will inherit that team. Studio folders must stay within the configured target repository. The closest assigned parent wins. The same directory cannot be assigned twice. Clear the paths and save to remove an assignment.
+
+Assignments are private to the OS user and harness checkout. The dashboard does not install a chat client hook. Configure the client to run the session hook from the project directory using the same installed harness as the desktop. For example, with the harness packages on the interpreter's import path, run the following from the assigned folder with a fresh session ID.
+
+```shell
+python -B -m pipeline.session_hook admit --session game-001 --task "Implement player movement" --auto-role --provider openai
+```
+
+Check the returned organization, team, workflow, role and required policies. Keep using the same assignment for the session. A conflicting explicit organization, path override or unavailable team blocks admission. If several workflows are assigned and none is the organization default, specify one with `--workflow`. Unassigned directories use the existing organization selection. Directory routing is for session workflows with a list of role IDs as their steps. The visual workflow editor creates managed definitions, which require a separate controller and rollout. A managed-only team cannot be assigned to a directory. Directory settings are excluded from dashboard exports.
+
+An empty organization has no installed safety policies. Before admitting chats, add the reviewed versions of `policy-secrets` and `policy-destructive-ops` from `shared/policies/<id>/1.0.0.md` to the organization's knowledge directory. Admission checks those documents against the required versions. Engineering and Game Dev Studio already include them. For a custom session workflow use the Studio source editor and a role list such as `steps: [role-designer, role-reviewer]` with your own active IDs, omitting managed-only fields including `schema_version`. Keep managed workflows separate.
+
+### File-based team configuration
+
+Add a `teams` list to a named organization's `orgs/<id>/org.yaml`. The desktop stores new teams in the organization's local, gitignored `data/teams.yaml` with the same list. Default also uses this file. For example, two teams can share a reviewer.
 
 ```yaml
 teams:
   - id: delivery
     name: Delivery
     role_ids: [role-planner, role-coordinator, role-implementer, role-tester, role-reviewer, role-security-reviewer]
-    workflow_ids: [feature-delivery, feature-delivery-v2]
+    workflow_ids: [feature-delivery]
   - id: review
     name: Review
     role_ids: [role-reviewer, role-security-reviewer]

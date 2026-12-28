@@ -140,7 +140,7 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(JSON.stringify(payload));
 }
 
-function readBody(req: IncomingMessage): Promise<{ ok: true; body: string } | { ok: false; status: number; error: string }> {
+function readBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<{ ok: true; body: string } | { ok: false; status: number; error: string }> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -149,9 +149,9 @@ function readBody(req: IncomingMessage): Promise<{ ok: true; body: string } | { 
     req.on("data", (chunk: Buffer) => {
       if (settled) return;
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
+      if (total > limit) {
         settled = true;
-        resolve({ ok: false, status: 413, error: `Request body exceeds ${MAX_BODY_BYTES} bytes` });
+        resolve({ ok: false, status: 413, error: `Request body exceeds ${limit} bytes` });
         return;
       }
       chunks.push(chunk);
@@ -177,7 +177,7 @@ function runPythonModule(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const py = resolvePythonExe(repoRoot);
-    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot) };
+    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot), PYTHONIOENCODING: "utf-8" };
     delete env.RR_WORKFLOW_OPERATOR_TOKEN;
     const child = spawn(py, ["-B", "-m", moduleName, ...args], {
       cwd: repoRoot,
@@ -201,6 +201,7 @@ function runPythonModule(
       resolve({ code: code ?? 1, stdout, stderr });
     });
 
+    child.stdin.on("error", () => resolve({ code: 1, stdout: "", stderr: "Request stream closed" }));
     if (stdinPayload !== undefined) {
       child.stdin.write(stdinPayload);
     }
@@ -452,7 +453,9 @@ export default function authoringPlugin(): Plugin {
         }
 
         if (method === "POST") {
-          const readRes = await readBody(req);
+          const directories = command === "team-directories" || command === "save-team-directories";
+          const isSetup = directories || command === "create-organization" || command === "create-team";
+          const readRes = await readBody(req, isSetup ? 16 * 1024 : MAX_BODY_BYTES);
           if (!readRes.ok) {
             return sendJson(res, readRes.status, { ok: false, error: readRes.error });
           }
@@ -471,6 +474,12 @@ export default function authoringPlugin(): Plugin {
             }
           }
 
+          if (isSetup) {
+            if (!scoped || (command === "create-organization" && org !== "default")) {
+              return sendJson(res, 403, { ok: false, error: "Choose the correct organization before setup." });
+            }
+            return forwardPython(directories ? "pipeline.team_directories" : "pipeline.team_setup", ["--org", org, command], readRes.body);
+          }
           if (pathname === "/api/author/workflow-draft" && scoped) {
             return forwardPython("pipeline.authoring", [...baseAuthorArgs, "workflow-draft"], readRes.body);
           }

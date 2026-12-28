@@ -1,15 +1,20 @@
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Activity, BookOpen, GitBranch, Users } from "@/components/icons";
+import { Activity, ArrowRight, Building2, CodeXml, Gamepad2, GitBranch, ListTree, Users } from "@/components/icons";
 import { typeClass } from "./RecordType";
 import { TeamChart } from "./TeamChart";
 import { DeliveryMap } from "./DeliveryMap";
 import { ChannelMap } from "./ChannelMap";
 import { ExecutionBar } from "./ExecutionBar";
+import { TeamSetup } from "./TeamSetup";
 import { executions, type ManagedRun } from "@/lib/execution";
 import { isAuthoringAvailable, type WorkflowSession } from "@/lib/api";
-import { displayName, groupMap, type TeamGroup, type TeamMap } from "@/lib/teamMap";
+import { deliveryMap, displayName, rolePolicies, type TeamGroup, type TeamMap } from "@/lib/teamMap";
+import { useTeamScope } from "@/lib/teamScope";
+import { starters, teamWorkflowOptions } from "@/lib/teamSetup";
 
-const examples = [["base-software-dev", "Engineering"], ["game-dev-studio", "Game Dev Studio"]] as const;
+const action = "rr-focus inline-flex min-h-10 items-center justify-center gap-1.5 rounded-control border border-border bg-surface px-3 py-2 text-sm font-semibold text-fg hover:bg-page";
+const guide = [["policies", "Create a policy"], ["roles", "Create a role"], ["workflows", "Create a workflow"]] as const;
 const views = [
   ["team", "Team", Users, "role"],
   ["flow", "Workflow map", GitBranch, "workflow"],
@@ -33,12 +38,20 @@ type Props = {
 
 export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, refreshing, refresh }: Props) {
   const [query, setQuery] = useSearchParams();
+  const [status, setStatus] = useState("");
+  const scope = useTeamScope();
   const view = explorerView(query);
-  const available = examples.filter(([id]) => maps[id]);
+  const isDefault = window.location.pathname.split("/")[2] === "default";
+  const authoring = isAuthoringAvailable();
+  const available = isDefault ? starters.filter(item => maps[item.id]) : [];
   // Keep links from the first preview working. New links separate examples and local teams.
-  const example = available.find(([id]) => id === (query.get("example") ?? query.get("team")))?.[0];
+  const starter = available.find(item => item.id === (query.get("example") ?? query.get("team")));
+  const example = starter?.id;
   const group = !example && groups.find(item => item.id === query.get("group"));
-  const team = example ? maps[example] : group && maps.current ? groupMap(maps.current, group) : maps.current;
+  const preferred = scope.snapshot.payload?.default_workflow;
+  const current = maps.current && deliveryMap(maps.current, preferred);
+  const source = scope.map ?? maps.current;
+  const team = source && deliveryMap(source, query.get("flow") ?? preferred);
   // Feature the collaborative example in the preview only. Installed teams keep their own workflow.
   const preview = example ? team?.workflows.find(item => item.preview_only)?.id : undefined;
   const flow = team?.workflows.find(item => item.id === (query.get("flow") ?? preview)) ?? team?.workflows[0];
@@ -52,10 +65,14 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
     ?? flow?.steps[0]?.role ?? team?.roles[0]?.id ?? "";
   const messages = query.get("map") === "messages" || (!query.has("map") && flow?.preview_only === true);
   const alternative = team?.workflows.find(item => item.communication?.length);
+  const setup = query.get("setup");
+  const setupMode = authoring && ((setup === "team" && !example) || (setup === "organization" && isDefault)) ? setup : undefined;
+  const directorySetup = query.get("configure") === "team-directories";
+  const directorySettings = group ? `/settings?${new URLSearchParams({ group: group.id })}` : "/settings";
 
-  function change(patch: Record<string, string>, replace = false) {
+  function changedQuery(patch: Record<string, string>) {
     const next = new URLSearchParams(query);
-    for (const key of ["session", "run", "team"]) next.delete(key);
+    for (const key of ["session", "run", "team", "configure"]) next.delete(key);
     if ("group" in patch || "flow" in patch || "example" in patch) next.delete("execution");
     if (patch.view === "runs" && execution) {
       if (execution.run) next.set("run", execution.id);
@@ -67,14 +84,43 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
       if (value) next.set(key, value);
       else next.delete(key);
     }
-    setQuery(next, { replace });
+    return next;
+  }
+
+  function change(patch: Record<string, string>, replace = false) {
+    setQuery(changedQuery(patch), { replace });
+  }
+
+  function teamQuery(groupId: string, exampleId: string) {
+    return changedQuery({ group: groupId, example: exampleId, flow: "", role: "", step: "", map: "", setup: "" });
   }
 
   function switchTeam(groupId: string, exampleId: string) {
-    change({group: groupId, example: exampleId, flow: "", role: "", step: "", map: ""});
+    setQuery(teamQuery(groupId, exampleId));
   }
+
+  function toggleSetup(mode: "" | "team" | "organization") {
+    const next = new URLSearchParams(query);
+    if (mode) next.set("setup", mode);
+    else next.delete("setup");
+    setQuery(next, { replace: true });
+  }
+
+  function onTeamCreated(created: TeamGroup) {
+    scope.addTeam(created);
+    setStatus(`${created.name} created.`);
+    const next = teamQuery(created.id, "");
+    next.delete("view");
+    setQuery(next, { replace: true });
+    refresh();
+  }
+
+  const hasBlankSetup = authoring && !isDefault && !group && !example && !teamWorkflowOptions(maps.current).length;
+  const workflowEdit = new URLSearchParams({ tab: "workflows", edit: flow?.id ?? "" });
+  if (group) workflowEdit.set("group", group.id);
   const props = team && {
-    team, selected, stepId: step?.id, execution, following: !!execution && !pinned,
+    team: flow ? {...team, roles: team.roles.map(role => ({...role, policies: rolePolicies(role, [flow])}))} : team,
+    selected, stepId: step?.id, execution, following: !!execution && !pinned,
     onSelect: (role: string, step = "") => change({role, step}, true),
     onSwitch: (role = selected, step = "") => change({role, step, map: "handoffs", view: view === "team" ? "flow" : "team"}),
   };
@@ -91,34 +137,103 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
           </button>
         ))}
       </nav>
+      {setupMode && <TeamSetup key={setupMode} mode={setupMode} organization={scope.organizationName}
+        map={current} initialStarter={example} onClose={() => toggleSetup("")} onTeamCreated={onTeamCreated} />}
+      {(setup === "team" || setup === "organization") && !setupMode &&
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface p-3 text-sm text-secondary">
+          <span>{!authoring ? "Setup is available on the local desktop dashboard." : example && setup === "team"
+            ? "Return to the organization to create a team." : "Create a new organization from Default."}</span>
+          {!isDefault && authoring && setup === "organization"
+            ? <a className={action} href="/o/default/workflow?setup=organization">Open setup in Default <ArrowRight /></a>
+            : <button className={action} type="button" onClick={() => toggleSetup("")}>Dismiss</button>}
+        </div>}
+      {status && <p role="status" className="text-sm font-medium text-pass">{status}</p>}
       {view !== "runs" && <>
+        {starter ? <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface p-3 sm:p-4" aria-label="Starter preview">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-secondary">Starter template · Read-only preview</p>
+            <h2 className="mt-1 text-base font-semibold text-fg">{starter.name}</h2>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={action} onClick={() => switchTeam("", "")}>Back to organization</button>
+            {authoring && <button type="button" className={action + " border-accent text-accent-mid"} aria-haspopup="dialog"
+              onClick={() => toggleSetup("organization")}>Use this starter <ArrowRight /></button>}
+          </div>
+        </section> : view === "team" && <>
+          <section aria-label="Active organization and team"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface p-3 sm:p-4">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-secondary">Organization</p>
+                <p className="mt-1 flex items-center gap-1.5 font-semibold text-fg">
+                  <Building2 className="shrink-0 text-accent-mid" /><span className="min-w-0 break-words">{scope.organizationName}</span>
+                </p>
+              </div>
+              <div className="min-w-0 border-l border-border pl-5">
+                <p className="text-xs font-medium text-secondary">Team view</p>
+                <p className="mt-1 flex items-center gap-1.5 font-semibold text-fg">
+                  <Users className="shrink-0 text-accent-mid" /><span className="min-w-0 break-words">{group ? group.name : "All teams"}</span>
+                </p>
+              </div>
+            </div>
+            {authoring && <div className="flex flex-wrap gap-2">
+              <button type="button" className={action + " border-accent text-accent-mid"} aria-haspopup="dialog"
+                onClick={() => toggleSetup("team")}><Users />New team</button>
+              {isDefault ? <button type="button" className={action} aria-haspopup="dialog"
+                onClick={() => toggleSetup("organization")}><Building2 />New organization</button>
+                : <a className={action} href="/o/default/workflow?setup=organization"><Building2 />New organization</a>}
+            </div>}
+          </section>
+          {authoring && (group || groups.length > 0) && <section aria-label="Team directories"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface p-3 sm:p-4">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="grid size-9 shrink-0 place-items-center rounded-control bg-accent-tint text-accent-mid"><ListTree size={19} /></span>
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-fg">{directorySetup || status ? "Set up team directories" : "Team directories"}</h2>
+                <p className="mt-1 text-xs leading-5 text-secondary">Link local folders to {group ? group.name : "a team"} for automatic role selection in new chats.</p>
+              </div>
+            </div>
+            <Link className={action} to={directorySettings}>Manage directories <ArrowRight /></Link>
+          </section>}
+          {available.length > 0 && <section aria-labelledby="starter-templates-title">
+            <h2 id="starter-templates-title" className="mb-2 text-sm font-semibold text-fg">Starter templates</h2>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {available.map(item => {
+                const Icon = item.id === "game-dev-studio" ? Gamepad2 : CodeXml;
+                const count = maps[item.id].roles.length;
+                return <Link key={item.id} to={{ search: teamQuery("", item.id).toString() }}
+                  className="rr-focus flex min-w-0 items-center gap-3 rounded-xl border border-border bg-surface p-3 hover:border-accent sm:p-4">
+                  <span className="grid size-9 shrink-0 place-items-center rounded-control bg-accent-tint text-accent-mid"><Icon size={19} /></span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm font-semibold text-fg">{item.name}</span>
+                    <span className="mt-1 block text-xs text-secondary">Read-only preview · {count} {count === 1 ? "role" : "roles"}</span>
+                  </span>
+                  <ArrowRight size={17} className="shrink-0 text-accent-mid" />
+                </Link>;
+              })}
+            </div>
+          </section>}
+          {hasBlankSetup && <section className="rounded-xl border border-border bg-surface p-3 sm:p-4" aria-label="Set up this organization">
+            <h2 className="text-sm font-semibold text-fg">Set up this organization</h2>
+            <p className="mt-1 text-sm text-secondary">Create a policy, give it to a role and use that role in a workflow.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {guide.map(([tab, label]) => <Link key={tab} className={action} to={`/studio?tab=${tab}`}>{label}<ArrowRight /></Link>)}
+            </div>
+          </section>}
+        </>}
         <div className="flex flex-wrap items-end gap-3 text-xs text-secondary">
-          {example ? <label className="min-w-0 max-w-full">Template preview · read only
-            <select className={selector} value={example} onChange={e => switchTeam("", e.target.value)}>
-              {available.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-            </select>
-          </label> : groups.length > 0 && <label className="min-w-0 max-w-full">Team
-            <select className={selector} value={group ? group.id : ""} onChange={e => switchTeam(e.target.value, "")}>
-              <option value="">All roles</option>
-              {groups.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </select>
-          </label>}
           {team && team.workflows.length > 0 && <label className="min-w-0 max-w-full">Workflow definition
             <select className={selector} value={flow?.id} onChange={e => change({flow: e.target.value, role: "", step: "", map: ""})}>
               {team.workflows.map(item => <option key={item.id} value={item.id}>{displayName(item.id)}</option>)}
             </select>
           </label>}
-          {!example && flow && !flow.preview_only && flow.communication != null && isAuthoringAvailable() &&
+          {!example && flow && !flow.preview_only && flow.communication != null && authoring &&
             <Link className="rr-focus inline-flex items-center gap-1.5 py-2 font-semibold text-accent-mid hover:underline"
-              to={"/studio?tab=workflows&edit=" + encodeURIComponent(flow.id)}>
+              to={"/studio?" + workflowEdit.toString()}>
               <GitBranch size={15} />Edit workflow
             </Link>}
-          {available.length > 0 && <button type="button" className="ml-auto flex items-center gap-2 py-2 font-semibold text-accent-mid hover:underline"
-            onClick={() => switchTeam("", example ? "" : available[0][0])}>
-            <BookOpen size={15} aria-hidden />{example ? "Back to organization" : "Explore templates"}
-          </button>}
         </div>
-        {props ? <div key={(example || "current") + "/" + (group ? group.id : "") + "/" + flow?.id}
+        {props && (!hasBlankSetup || props.team.roles.length > 0) ? <div key={(example || "current") + "/" + (group ? group.id : "") + "/" + flow?.id}
           className="min-w-0 [overflow-wrap:anywhere]">
           {!example && flow && !flow.preview_only && <ExecutionBar
             options={availableRuns} execution={execution} requested={executionKey}
@@ -145,7 +260,7 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
             </div>
             {messages ? <ChannelMap {...props} flow={flow} /> : <DeliveryMap {...props} flow={flow} />}
           </> : <p className="text-sm text-muted">No workflow definition is available for this team.</p>}
-        </div> : <p className="text-sm text-muted">Team map unavailable.</p>}
+        </div> : !hasBlankSetup && <p className="text-sm text-muted">Team map unavailable.</p>}
       </>}
     </section>
   );

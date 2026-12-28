@@ -153,6 +153,66 @@ def test_preconditions_refuse_without_starting_a_thread(binding, options, reason
     }
     assert "thread/start" not in fake.methods()
     assert "example@example.test" not in json.dumps(report)
+    if not signed_in:
+        assert "model/list" not in fake.methods()
+
+
+def test_model_catalog_is_paginated_sanitized_and_binds_selected_thread(binding):
+    class PagedAppServer(FakeAppServer):
+        def send(self, message):
+            if message.get("method") == "model/list":
+                if message["params"].get("cursor") == "page-two":
+                    catalog = {"data": [{"id": "codex-default"}, {"id": "alternate-model"}], "nextCursor": None}
+                else:
+                    catalog = {
+                        "data": [
+                            {"id": "codex-default", "description": "private fixture description"},
+                            {"id": "hidden-model", "hidden": True},
+                            {"id": "invalid model"},
+                            {"id": "sk-fake123456789012345678"},
+                            {"id": "rr-model-not-configured"},
+                        ],
+                        "nextCursor": "page-two",
+                    }
+                self.reply_overrides["model/list"] = catalog
+            if message.get("method") == "turn/start":
+                thread_id = message["params"]["threadId"]
+                self.events = [
+                    item("agentMessage", thread_id=thread_id, phase="final_answer", text='{"echo":"fixture"}'),
+                    completed(thread_id=thread_id),
+                ]
+            super().send(message)
+
+    fake = PagedAppServer()
+    with CodexProvider(binding, transport_factory=lambda: fake) as client:
+        report = client.status()
+        assert report["available_models"] == ["codex-default", "alternate-model"]
+        assert report["states"]["model_available"]
+        assert "private fixture" not in json.dumps(report)
+        assert client.probe(synthetic_input="fixture", timeout_seconds=5)["states"]["execution_permitted"]
+        assert client.select_model("unlisted-model")["refusal"] == "REFUSE_MODEL"
+        assert client.status()["states"]["execution_permitted"]
+        changed = client.select_model("alternate-model")
+        assert changed["states"]["model_available"]
+        assert not changed["states"]["execution_permitted"]
+        fake.selected_model = "alternate-model"
+        assert client.probe(synthetic_input="fixture", timeout_seconds=5)["states"]["execution_permitted"]
+        client.run_turn(
+            role_pack="Synthetic role", task_input="Synthetic draft request",
+            output_schema={"type": "object"}, validate_result=dict, timeout_seconds=5,
+        )
+
+    thread_models = [entry["params"]["model"] for entry in fake.sent if entry.get("method") == "thread/start"]
+    assert thread_models == ["codex-default", "alternate-model", "alternate-model"]
+
+
+def test_repeating_catalog_cursor_fails_closed(binding):
+    fake = FakeAppServer(reply_overrides={"model/list": {"nextCursor": "repeated-page"}})
+    with CodexProvider(binding, transport_factory=lambda: fake) as client:
+        report = client.status()
+    assert report["refusal"] == "REFUSE_PROTOCOL"
+    assert report["available_models"] == []
+    assert "thread/start" not in fake.methods()
 
 
 def test_selected_model_mismatch_refuses_before_turn(binding):
