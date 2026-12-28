@@ -1,12 +1,29 @@
 import hashlib
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
 from pipeline.session_hook import admit_session, record_session, switch_session
 from pipeline.workflow_controller import WorkflowController, provider_binding
 from pipeline.workflow_spec import WorkflowContractError
+
+
+def test_bundled_managed_workflow_requires_distinct_intent(tmp_path):
+    paths = {
+        "knowledge_dir": Path(__file__).resolve().parents[3] / "knowledge",
+        "data_dir": tmp_path / "data",
+        "repo": tmp_path,
+    }
+    legacy = admit_session("legacy", "plan the feature delivery", **paths)
+    assert legacy["workflow_id"] == "feature-delivery"
+    assert legacy["role_id"] == "role-planner"
+
+    managed = admit_session("managed", "plan only feature delivery v2", **paths)
+    assert managed["managed"] is True
+    assert managed["run"]["workflow_id"] == "feature-delivery-v2"
+    assert [step["step_id"] for step in managed["run"]["spec"]["steps"]] == ["plan"]
 
 
 @pytest.fixture

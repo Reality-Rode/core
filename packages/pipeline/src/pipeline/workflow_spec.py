@@ -228,19 +228,29 @@ def resolve_workflow(*, organization_id: str, repository_id: str,
                 "plan_only": _is_plan_only(request_text)}
     if not candidates:
         _fail("no active workflow is available")
-    text = request_text.casefold()
+    words = set(re.findall(r"[a-z0-9]+", request_text.casefold()))
     plan_only = _is_plan_only(request_text)
     scored = []
     for spec in candidates:
         name = str(spec.get("name", "")).casefold()
         wid = str(spec.get("workflow_id", "")).casefold()
-        tokens = {x for x in re.findall(r"[a-z0-9]+", name + " " + wid) if len(x) > 3}
-        score = sum(1 for token in tokens if token in text)
-        scored.append((score, spec))
-    best_score = max(score for score, _ in scored)
+        tokens = {x for x in re.findall(r"[a-z0-9]+", name + " " + wid)
+                  if len(x) > 3 or re.fullmatch(r"v[0-9]+", x)}
+        scored.append((words & tokens, spec))
+    best_score = max(len(matches) for matches, _ in scored)
     if best_score > 0:
-        winners = [spec for score, spec in scored if score == best_score]
+        best = [(matches, spec) for matches, spec in scored if len(matches) == best_score]
+        winners = [spec for _, spec in best]
         reason = "deterministic intent match"
+        # Require distinctive wording to select a managed sibling of the legacy default.
+        for matches, spec in best:
+            if (len(best) > 1 and spec.get("legacy") is True and spec.get("default") is True
+                    and all(other is spec or (other.get("legacy") is False
+                            and other.get("default") is False and other_matches == matches)
+                            for other_matches, other in best)):
+                winners = [spec]
+                reason = "configured safe default"
+                break
     else:
         defaults = [s for s in candidates if s.get("default") is True]
         winners = defaults if defaults else candidates

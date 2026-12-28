@@ -93,6 +93,23 @@ def test_resolve_tie_requires_selection_and_returns_candidates():
         resolve_workflow(organization_id="org-fixture", repository_id="repo", request_text="do work", explicit_workflow_id=None, active_specs=[a, b])
 
 
+def test_distinct_workflow_matches_remain_ambiguous_with_a_legacy_default():
+    legacy = parse_workflow_spec(
+        {"id": "legacy", "steps": ["role-implementer"]},
+        organization_id="org-fixture",
+    )
+    managed = parse_workflow_spec(
+        {**fixture("workflow.json"), "workflow_id": "managed", "name": "Managed"},
+        organization_id="org-fixture",
+    )
+    legacy["default"] = True
+    managed["default"] = False
+    with pytest.raises(WorkflowConflictError) as exc:
+        resolve_workflow(organization_id="org-fixture", repository_id="repo", request_text="legacy managed",
+                         explicit_workflow_id=None, active_specs=[legacy, managed])
+    assert [candidate["workflow_id"] for candidate in exc.value.candidates] == ["legacy", "managed"]
+
+
 def test_bidirectional_communication_requires_both_edges():
     raw = fixture("workflow.json")
     raw["communication"] = {"default": "deny", "edges": [

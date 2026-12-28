@@ -1,11 +1,36 @@
 """Frontmatter schema validation."""
 import re
 from datetime import date
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_NonEmptyString = Annotated[str, Field(min_length=1)]
+
+
+class WorkflowWorker(BaseModel):
+    """Worker entry in a managed workflow step."""
+
+    model_config = ConfigDict(strict=True)
+
+    id: str = Field(pattern=r"\S")
+    assigned_paths: list[_NonEmptyString] = Field(default_factory=list)
+
+
+class WorkflowStep(BaseModel):
+    """Structured step in a managed workflow document."""
+
+    model_config = ConfigDict(strict=True)
+
+    step_id: str = Field(pattern=r"\S")
+    role_id: str = Field(pattern=_SLUG_RE.pattern)
+    required_policy_ids: list[_NonEmptyString]
+    exclusive_paths: list[_NonEmptyString]
+    output_contract: str = Field(pattern=r"\S")
+    required_checks: list[_NonEmptyString]
+    attempt_limit: int = Field(ge=1)
+    workers: list[WorkflowWorker] | None = Field(default=None, min_length=1)
 
 
 class WatchdogConfig(BaseModel):
@@ -54,7 +79,8 @@ class KnowledgeDoc(BaseModel):
     model_hints: dict[str, str] = Field(default_factory=dict)
     watchdog: Optional[WatchdogConfig] = None
     output_contract: Optional[str] = None
-    steps: list[str] = Field(default_factory=list)
+    schema_version: StrictInt | None = None
+    steps: list[str] | list[WorkflowStep] = Field(default_factory=list)
     on_complete: Optional[dict[str, Any]] = None
     rework_roles: Optional[list[str]] = None
     rework_target: Optional[str] = None
@@ -74,22 +100,28 @@ class KnowledgeDoc(BaseModel):
             raise ValueError("effective_to must be after effective_from")
         return v
 
-    @field_validator("steps")
-    @classmethod
-    def validate_steps(cls, v: list[str]) -> list[str]:
-        for item in v:
-            if not isinstance(item, str) or not _SLUG_RE.match(item):
-                raise ValueError(f"steps entries must be non-empty slug strings, got {item!r}")
-        return v
-
     @model_validator(mode="after")
-    def validate_rework_target(self) -> "KnowledgeDoc":
+    def validate_workflow_fields(self) -> "KnowledgeDoc":
+        if self.type == "workflow" and self.schema_version is not None:
+            if self.schema_version != 2:
+                raise ValueError("unsupported workflow schema version")
+            if not self.steps or any(not isinstance(step, WorkflowStep) for step in self.steps):
+                raise ValueError("v2 workflows require a non-empty list of structured steps")
+            step_ids = {step.step_id for step in self.steps}
+            if len(step_ids) != len(self.steps):
+                raise ValueError("step_id values must be unique")
+            role_ids = [step.role_id for step in self.steps]
+        else:
+            for step in self.steps:
+                if not isinstance(step, str) or not _SLUG_RE.fullmatch(step):
+                    raise ValueError(f"steps entries must be non-empty slug strings, got {step!r}")
+            role_ids = self.steps
         if self.rework_target is not None:
             if not isinstance(self.rework_target, str) or not _SLUG_RE.match(self.rework_target):
                 raise ValueError(f"rework_target must be a non-empty slug string, got {self.rework_target!r}")
-            if self.steps and self.rework_target not in self.steps:
+            if role_ids and self.rework_target not in role_ids:
                 raise ValueError(
-                    f"rework_target {self.rework_target!r} must be listed in steps {self.steps!r}"
+                    f"rework_target {self.rework_target!r} must be listed in steps {role_ids!r}"
                 )
         return self
 

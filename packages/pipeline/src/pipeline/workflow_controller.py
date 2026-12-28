@@ -160,7 +160,10 @@ class WorkflowController:
                 continue
             raw = doc["frontmatter"]
             spec = parse_workflow_spec(raw, organization_id=self.organization_id)
-            spec["default"] = raw.get("default", spec["workflow_id"] == self.default_workflow_id)
+            if "default" in raw:
+                spec["default"] = raw["default"]
+            elif spec["workflow_id"] == self.default_workflow_id:
+                spec["default"] = True
             specs.append(spec)
         roles = {key for key, doc in docs.items() if doc["type"] == "role"}
         if self.active_role_ids is not None:

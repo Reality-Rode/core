@@ -107,15 +107,9 @@ def _parse_doc(markdown: str) -> tuple[dict[str, Any], str]:
         raise ValueError("Artifact frontmatter must be a YAML mapping")
     body = (match.group(2) or "").strip()
     if validate_frontmatter is not None:
-        if fm.get("type") == "workflow" and fm.get("schema_version") is not None:
-            # The shared knowledge schema still represents legacy workflow steps
-            # as role slugs. Validate common fields without rewriting the document.
-            structurally_valid = parse_workflow_spec(
-                fm, organization_id=fm.get("organization_id", "default"),
-            )
-            validate_frontmatter({**fm, "steps": [step["role_id"] for step in structurally_valid["steps"]]})
-        else:
-            validate_frontmatter(fm)
+        validate_frontmatter(fm)
+    if fm.get("type") == "workflow" and fm.get("schema_version") is not None:
+        parse_workflow_spec(fm, organization_id=fm.get("organization_id", "default"))
     return fm, body
 
 

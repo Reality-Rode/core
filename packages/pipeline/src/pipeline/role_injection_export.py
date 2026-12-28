@@ -217,7 +217,13 @@ def discover_policies(knowledge_dir: Path | None = None) -> list[dict[str, Any]]
 
 
 def discover_workflows(knowledge_dir: Path | None = None) -> list[dict[str, Any]]:
-    return [d for d in discover_active_docs(knowledge_dir) if d["type"] == "workflow"]
+    """Return workflow documents with role IDs in the catalog's steps field."""
+    workflows = [d for d in discover_active_docs(knowledge_dir) if d["type"] == "workflow"]
+    for doc in workflows:
+        if doc["frontmatter"].get("schema_version") == 2:
+            doc["steps"] = [step.get("role_id", step) if isinstance(step, dict) else step
+                            for step in doc["steps"]]
+    return workflows
 
 
 def _load_sidecar_cases(doc_id: str, evals_dir: Path) -> list[dict[str, Any]]:
