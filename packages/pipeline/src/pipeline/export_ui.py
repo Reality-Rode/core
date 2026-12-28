@@ -80,6 +80,7 @@ def export_ui(
     startup: bool = False,
 ) -> dict[str, Any]:
     """Write Dashboard v2 JSON files under dest."""
+    data_dir_overridden = data_dir is not None
     if startup:
         from .startup_benchmark import ROOT, eval_rows, run_suite
 
@@ -215,6 +216,10 @@ def export_ui(
     eval_dicts.extend(outcome_evals())
     if startup:
         eval_dicts.extend(startup_evals)
+    if not data_dir_overridden:
+        from .studio_playtest import eval_rows as studio_playtest_evals
+
+        eval_dicts.extend(studio_playtest_evals(repo_root, org=org))
     _write_json(dest / "evals.json", eval_dicts)
     for e in eval_dicts:
         EvalRow.model_validate(e)

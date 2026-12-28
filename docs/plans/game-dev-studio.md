@@ -1,6 +1,6 @@
 # Game Dev Studio pilot
 
-**First specialized organization, now available for a supervised CLI pilot.** Keep RealityRode Engineering (`default`) as the permanent control. The isolated `game-dev-studio` template binds an organization to its target checkout and provides a seven-stage delivery workflow. The pilot asks whether specialization saves the director time or improves the result at a comparable cost. Unity evidence and paired trials remain open.
+**First specialized organization, now available for a supervised CLI pilot.** Keep RealityRode Engineering (`default`) as the permanent control. The isolated `game-dev-studio` template binds an organization to its target checkout and provides a seven-stage delivery workflow. The pilot asks whether specialization saves the director time or improves the result at a comparable cost. A supervised Unity build and scripted replay now work on Windows. Paired trials and director review remain open.
 
 Start with one original scene and one mechanic. A studio provides fast feedback on coordination, asset handling and creative decisions. Internal success does not establish market demand. Test with an independent team before packaging the organization for sale.
 
@@ -40,15 +40,15 @@ The studio CLI now constrains handoffs to the seven workflow roles and routes QA
 | --- | --- | --- |
 | 1. Isolated organization | [Organization creation](../../packages/pipeline/src/pipeline/orgs.py#L99-L146), `orgs/game-dev-studio/org.yaml`, organization knowledge and evals | Create from the game-dev-studio template in an isolated workspace with a required target repo. Validate the seven-step workflow and confirm default organization behavior is unchanged. |
 | 2. Specialist routing | Organization role cards, workflow, benchmark role discovery and handoffs | Supervised CLI workflow and routing coverage exist. Wrong target repositories and unauthorized role or assignment changes are rejected. The routing report covers all seven active roles. |
-| 3. Unity adapter | Engine-specific implementation behind a common interface in `packages/runtime/`, with tests in the game project | Produce a playable build and fresh test results from the pinned revision. A failed compile, missing artifact or stale report blocks verification. A mock adapter can exercise the same workflow without Unity. |
+| 3. Unity adapter | A supervised Studio Dash Win64 runner in `packages/runtime/` and `packages/pipeline/` | Passed a clean committed project through Unity 6000.4.11f1 and verified four scripted trials covering gap and wall lanes at 30 and 60 fps, with 360 frames total. The report is bound to the source revision and build digest. |
 | 4. Director review | Protected capture store, comparison view and reviewed proposals | Compare matched clips and live builds without team labels. Record a decision, withdraw it and verify that another project cannot retrieve the examples. |
 | 5. Pilot decision | [Paired studio benchmark](studio-benchmarks.md) | Share a sanitized scorecard of failures and costs only with owner-approved recipients. Require separate permission for external distribution. Keep the simpler organization if extra handoffs do not earn their cost. |
 
-The [multi-organization design](multi-organization-architecture.md) shows a broader example roster. The current [creation test](../../packages/pipeline/tests/test_orgs_cli.py#L29-L42) checks a copy of the software template. The isolated CLI handoff has exercised all seven stages; this does not demonstrate Unity execution.
+The [multi-organization design](multi-organization-architecture.md) shows a broader example roster. The [studio template tests](../../packages/pipeline/tests/test_game_studio_org.py) cover isolation and routing. The seven-stage CLI and the Unity build each have a separate supervised check.
 
 ## Unity first, common evidence format
 
-The adapter accepts a project and revision, environment manifest, scenario, replay inputs, permitted outputs and resource budget. It exposes narrow operations to prepare the scene, build, run checks, capture and read results. It returns the build identity, platform, test report, timings, captures, diagnostics and explicit failure reason. The [organization runtime](organization-runtime.md) checks each request and independently verifies outputs. Keep editor APIs, file conventions and licenses inside the adapter.
+The first adapter copies committed files from `examples/studio-dash` to a fresh directory, builds a Win64 player in batch mode and runs the player headlessly. It checks every frame for the expected movement, collision, cooldown, pause and readiness cue. The run ID, commit and digests tie the evidence to that build. The [organization runtime](organization-runtime.md) still needs a general interface for arbitrary scenes, resource budgets, performance measurements and protected captures.
 
 Use [Unity Test Framework](https://docs.unity3d.com/6000.0/Documentation/Manual/com.unity.test-framework.html) for suitable logic and play-mode checks. Capture performance on comparable hardware using the [performance testing API](https://docs.unity3d.com/6000.0/Documentation/Manual/com.unity.test-framework.performance.html) where available. Check rendered effects in a graphics-capable run. Record a missing graphics environment as unavailable. A screenshot cannot establish responsiveness.
 
@@ -64,7 +64,42 @@ A successful Unity pilot must end with a build the director can play, a traceabl
 
 ## Operator instructions
 
-Create a separate organization from the installed template and point it at an operator-trusted local Git checkout. The trust boundary includes checkout contents, Git attributes and Git configuration. Require at least one commit before work starts. This is a local trust model with no OS sandbox and no independent actor identity. The operator remains responsible for the checkout and its configuration. Run from the RealityRode checkout with the project interpreter and package source paths configured.
+Run the supervised Unity pilot with two separate checkouts. Start in a trusted harness checkout with a trusted Git executable on PATH. Keep the named organization in that checkout. The target checkout contains the committed `examples/studio-dash` project at a clean Git HEAD. Review the target code and Git configuration before enabling `--trust-project`. Unity executes project code with your account’s permissions. The runner relies on a trusted local operator and provides no OS sandbox or independent actor identity. Use Unity Editor 6000.4.11f1. Supply a new private output directory outside both checkouts.
+
+Adjust the example paths for your machine. In PowerShell, confirm the target revision and clean state.
+
+```powershell
+$harness = 'D:\reality-rode\worktrees\studio-playtest-harness'
+$target = 'D:\reality-rode\worktrees\studio-playtest-target'
+$output = 'D:\reality-rode\output\studio-playtest\run-01'
+$editor = 'C:\Program Files\Unity\Hub\Editor\6000.4.11f1\Editor\Unity.exe'
+$env:PATH = 'C:\Program Files\Git\cmd;' + $env:PATH
+Set-Location $harness
+$env:PYTHONPATH = (Get-ChildItem (Join-Path $harness 'packages') -Directory | ForEach-Object { Join-Path $_.FullName 'src' }) -join ';'
+$revision = (git -C $target rev-parse HEAD).Trim()
+$dirty = git -C $target status --porcelain=v1 --untracked-files=all
+if ($dirty) { throw 'Target checkout must be clean' }
+if (-not (Test-Path -LiteralPath $editor -PathType Leaf)) { throw 'Pinned Unity editor was not found' }
+New-Item -ItemType Directory -Force -Path (Split-Path $output) | Out-Null
+```
+
+Create and validate the named organization once in the harness checkout. Bind it to the clean target checkout.
+
+```powershell
+& 'D:\reality-rode\core\.venv\Scripts\python.exe' -B -m pipeline.orgs create studio-pilot --name 'Studio Pilot' --template game-dev-studio --target-repo $target
+& 'D:\reality-rode\core\.venv\Scripts\python.exe' -B -m pipeline.orgs validate studio-pilot
+```
+
+Run the supervised build and replay. Use a fresh output directory and check the target revision each time. The export reads the selected organization’s latest evidence without launching Unity.
+
+```powershell
+& 'D:\reality-rode\core\.venv\Scripts\python.exe' -B -m pipeline.studio_playtest --org studio-pilot --editor $editor --revision $revision --output $output --timeout 600 --trust-project
+& 'D:\reality-rode\core\.venv\Scripts\python.exe' -B -m pipeline.export_ui --org studio-pilot --out 'D:\reality-rode\output\dashboard-main\studio-pilot' --repo $harness
+```
+
+Keep the output directory private. It contains the generated project, logs, `replay.json` and `result.json`. Launch `player\StudioDash.exe` without arguments for a manual trial. Move with WASD or the arrow keys, dash with Space, pause with P or Escape and restart with R. In Evals, look for `studio-playtest`. A pass covers stored replay frames only. It does not certify the current checkout, visual quality, player experience or hardware performance.
+
+For the CLI workflow alone, create an organization from the installed template and point it at an operator-trusted local Git checkout. The trust boundary includes checkout contents, Git attributes and Git configuration. Require at least one commit before work starts. This is a local trust model with no OS sandbox and no independent actor identity. The operator remains responsible for the checkout and its configuration. Run from the RealityRode checkout with the project interpreter and package source paths configured.
 
 ```powershell
 python -B -m pipeline.orgs create studio-sandbox --name "Studio sandbox" --template game-dev-studio --target-repo D:\games\sample-game
@@ -97,4 +132,4 @@ To reproduce the dashboard view, set `PYTHONPATH` to every `packages/*/src` dire
 python -B -m pipeline.export_ui --org studio-sandbox --out D:\reality-rode\output\dashboard-main\studio-sandbox
 ```
 
-Reproduce checks with `python -B -m pytest -q packages/pipeline/tests/test_game_studio_org.py packages/pipeline/tests/test_orgs_cli.py`, `python -B -m pytest -q packages/pipeline/tests/test_studio_handoff.py` and `python -B -m pipeline.ci_gate`. The latest pilot blocked all seven premature handoffs, advanced on seven recorded passes, covered 23 routing cases and reported 117/117 evals. No Unity build or 36-attempt paired pilot is claimed. Priority 5 still requires a Unity adapter, playable candidate, revision-bound input trace and checks. Priority 6 still requires six paired tickets with blind creative acceptance, player observations, cost and review-time reporting.
+Reproduce CLI checks with `python -B -m pytest -q packages/pipeline/tests/test_game_studio_org.py packages/pipeline/tests/test_orgs_cli.py`, `python -B -m pytest -q packages/pipeline/tests/test_studio_handoff.py` and `python -B -m pipeline.ci_gate`. The latest CLI pilot blocked all seven premature handoffs, advanced on seven recorded passes, covered 23 routing cases and reported 117/117 evals. The Unity runner separately passed four scripted trials across 360 frames. The planned 36-attempt paired pilot, blind creative acceptance, player observations, cost and review-time reporting remain outstanding.

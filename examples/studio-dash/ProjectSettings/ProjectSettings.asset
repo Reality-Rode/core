@@ -1,0 +1,15 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!129 &1
+PlayerSettings:
+  m_ObjectHideFlags: 0
+  serializedVersion: 28
+  productGUID: 01d9edcf7fbf4c53a074a2ca2937291e
+  companyName: RealityRode
+  productName: Threshold Dash
+  defaultScreenWidth: 1100
+  defaultScreenHeight: 700
+  runInBackground: 1
+  resizableWindow: 1
+  fullscreenMode: 3
+  activeInputHandler: 0
