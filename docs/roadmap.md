@@ -43,6 +43,10 @@ This document is the top-level directory and execution order for RealityRode. De
 
 ## Documentation Directory
 
+### Managed workflow adoption
+
+The existing unversioned `feature-delivery` workflow remains the legacy default. Managed version 2 delivery is opt-in through the sibling `feature-delivery-v2` definition; users preview the selected workflow before starting a run. Skill invocation, plain-language requests that select the managed workflow, and direct CLI calls use the same controller preview and run gates. The skill documents controller operations without copying role or policy definitions. Formal managed rejections follow the exact submission's author and create a fresh attempt; manual role switching does not route managed work. Keep the template and repository definitions in parity. This adoption step precedes the separately queued visual workflow builder.
+
 ### Architecture & Implementation Plans (`docs/plans/`)
 - [`docs/plans/multi-organization-architecture.md`](./plans/multi-organization-architecture.md) — Full architecture, coupling audit, schema, isolation design, dashboard UX, and 4-phase implementation plan for multi-organization support.
 

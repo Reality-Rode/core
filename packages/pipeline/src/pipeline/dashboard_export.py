@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import math
 import re
+import sqlite3
 import subprocess
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -308,16 +310,28 @@ def _session_rank(record: dict[str, Any]) -> tuple[str, int, int, int]:
     return (str(record.get("updated_at") or ""), turn, step_num, task_flag)
 
 
-def load_workflows_catalog(knowledge_dir: Path) -> list[dict[str, Any]]:
+def load_workflows_catalog(knowledge_dir: Path, *, org_id: str = "default") -> list[dict[str, Any]]:
     """Return catalog rows for all active workflow documents."""
     from .role_injection_export import discover_workflows
     from .session_hook import load_workflow_config
+    from .workflow_spec import parse_workflow_spec
 
     kdir = Path(knowledge_dir)
     rows: list[dict[str, Any]] = []
     for wf in discover_workflows(kdir):
         wid = str(wf["id"])
-        cfg = load_workflow_config(kdir, wid)
+        frontmatter = wf["frontmatter"]
+        if frontmatter.get("schema_version") is not None:
+            try:
+                spec = parse_workflow_spec(frontmatter, organization_id=org_id)
+            except ValueError:
+                continue
+            cfg = {
+                "steps": [step["role_id"] for step in spec["steps"]],
+                "rework_roles": [],
+            }
+        else:
+            cfg = load_workflow_config(kdir, wid)
         rows.append(
             {
                 "id": wid,
@@ -332,15 +346,54 @@ def load_workflows_catalog(knowledge_dir: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def load_managed_workflow_traces(
+    data_dirs: list[Path], *, org_id: str,
+) -> tuple[list[dict[str, Any]], frozenset[str]]:
+    """Read each store at one snapshot and remember managed compatibility-view IDs."""
+    from .role_injection_export import managed_workflow_trace
+    from .workflow_controller import STORE_FILENAME
+
+    by_id: dict[str, dict[str, Any]] = {}
+    compatibility_ids: set[str] = set()
+    for directory in data_dirs:
+        path = directory / STORE_FILENAME
+        if not path.is_file() or not path.resolve().is_relative_to(directory.resolve()):
+            continue
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
+            for run_id, state in db.execute(
+                "SELECT run_id, state FROM runs WHERE organization_id = ? ORDER BY run_id",
+                (org_id,),
+            ):
+                run = json.loads(state)
+                assignments = {
+                    aid: json.loads(snapshot) for aid, snapshot in db.execute(
+                        "SELECT assignment_id, snapshot FROM assignments WHERE run_id = ?", (run_id,),
+                    )
+                }
+                compatibility_ids.add(run_id)
+                compatibility_ids.update(a["session_id"] for a in assignments.values())
+                if run_id in by_id and by_id[run_id]["version"] >= run["version"]:
+                    continue
+                events = [
+                    json.loads(record) for (record,) in db.execute(
+                        "SELECT record FROM events WHERE run_id = ? ORDER BY rowid", (run_id,),
+                    )
+                ]
+                by_id[run_id] = managed_workflow_trace(run, assignments, events)
+    return sorted(by_id.values(), key=lambda trace: trace["run_id"]), frozenset(compatibility_ids)
+
+
 def load_sessions(
     data_dirs: list[Path],
     live_runs: list[dict[str, Any]],
     workflow_steps: list[str],
     knowledge_dir: Path | None = None,
-    *, org_id: str | None = None,
+    *, org_id: str | None = None, managed_ids: frozenset[str] = frozenset(),
+    workflows_catalog: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Load, deduplicate, and enrich workflow sessions across data directories."""
-    steps_cache: dict[str, list[str]] = {}
+    steps_cache = {wf["id"]: wf["steps"] for wf in workflows_catalog or []}
     if knowledge_dir is not None:
         from .session_hook import load_workflow_steps as _load_wf_steps
 
@@ -350,7 +403,7 @@ def load_sessions(
             return steps_cache[wf_id]
     else:
         def _steps_for(wf_id: str) -> list[str]:
-            return workflow_steps
+            return steps_cache.get(wf_id, workflow_steps)
 
     by_id: dict[str, tuple[str, dict[str, Any]]] = {}
     for ddir in data_dirs:
@@ -370,6 +423,8 @@ def load_sessions(
             if org_id is not None and raw.get("org_id", "default") != org_id:
                 continue
             sid = str(raw.get("session_id") or path.stem)
+            if sid in managed_ids or str(raw.get("workflow_run_id") or "") in managed_ids:
+                continue
             updated_at = str(raw.get("updated_at") or _mtime_iso(path))
             completed = bool(raw.get("completed", False))
             step = raw.get("step", 0)

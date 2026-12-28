@@ -12,7 +12,9 @@ import {
   XCircle,
 } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
+import { CodexSetup } from "@/components/CodexSetup";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
+import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import {
   discardAuthorProposal,
   draftWithAgent,
@@ -37,6 +39,14 @@ import {
 
 type StudioTab = "policies" | "roles" | "workflows" | "proposals";
 type ArtifactKind = "policy" | "role" | "workflow";
+const codexProvider = "codex-local";
+const mockProvider: DrafterProvider = {
+  id: "mock",
+  label: "Mock",
+  adapter: "mock",
+  available: true,
+  is_default: true,
+};
 
 function starterTemplate(kind: ArtifactKind, id: string): string {
   const today = new Date().toISOString().slice(0, 10);
@@ -70,9 +80,26 @@ function starterTemplate(kind: ArtifactKind, id: string): string {
       "confidence: 0.9",
       `effective_from: ${today}`,
       "tags: [workflow]",
-      "steps: [role-planner, role-implementer, role-reviewer]",
-      "rework_roles: [role-reviewer]",
-      "rework_target: role-implementer",
+      "schema_version: 2",
+      "steps:",
+      ...[
+        ["plan", "role-planner", "plan-v1"],
+        ["implement", "role-implementer", "patch-v1"],
+        ["review", "role-reviewer", "review-v1"],
+      ].flatMap(([step, role, contract]) => [
+        `- step_id: ${step}`,
+        `  role_id: ${role}`,
+        "  required_policy_ids: [policy-auth]",
+        "  exclusive_paths: []",
+        `  output_contract: ${contract}`,
+        "  required_checks: [artifact-nonempty]",
+        "  attempt_limit: 3",
+      ]),
+      workflowSettings.communication,
+      workflowSettings.budgets,
+      "completion:",
+      "  hook_id: none",
+      "  require_all_steps_accepted: true",
       "---",
       "",
       `Workflow definition for ${id}.`,
@@ -239,6 +266,12 @@ function RoleMultiSelect({
 }
 
 export function StudioPage() {
+  // The organization segment is already URL encoded by the Studio router.
+  const organization = window.location.pathname.match(/^\/o\/([^/]+)(?:\/|$)/)?.[1] || "";
+  return <OrganizationStudio key={organization} organization={organization} />;
+}
+
+function OrganizationStudio({ organization }: { organization: string }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const rawTab = searchParams.get("tab") as StudioTab | null;
   const activeTab: StudioTab =
@@ -253,7 +286,8 @@ export function StudioPage() {
   const [knowledge, setKnowledge] = useState<KnowledgeRow[]>([]);
   const [workflows, setWorkflows] = useState<WorkflowCatalogRow[]>([]);
   const [proposals, setProposals] = useState<AuthoringProposal[]>([]);
-  const [providers, setProviders] = useState<DrafterProvider[]>([]);
+  const [configuredProviders, setConfiguredProviders] = useState<DrafterProvider[]>([]);
+  const [codexPermitted, setCodexPermitted] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -280,6 +314,16 @@ export function StudioPage() {
   const [refineProvider, setRefineProvider] = useState("mock");
 
   const authoringEnabled = isAuthoringAvailable();
+  const providers = configuredProviders.filter((provider) => provider.id !== codexProvider);
+  if (!providers.some((provider) => provider.id === mockProvider.id)) providers.push(mockProvider);
+  providers.push({
+    id: codexProvider,
+    label: "Local Codex",
+    adapter: "App Server",
+    available: codexPermitted,
+    is_default: false,
+  });
+  const providerAvailable = (id: string) => authoringEnabled && providers.some((p) => p.id === id && p.available);
 
   const refreshAll = useCallback(async () => {
     setError(null);
@@ -289,14 +333,14 @@ export function StudioPage() {
 
     if (!authoringEnabled) {
       setProposals([]);
-      setProviders([]);
+      setConfiguredProviders([]);
       return;
     }
 
     try {
       const [propRows, provRows] = await Promise.all([listAuthorProposals(), listDrafterProviders()]);
       setProposals(propRows);
-      setProviders(provRows);
+      setConfiguredProviders(provRows);
       const def = provRows.find((p) => p.is_default)?.id || provRows[0]?.id || "mock";
       setDraftProvider((cur) => cur || def);
       setRefineProvider((cur) => cur || def);
@@ -434,7 +478,7 @@ export function StudioPage() {
   };
 
   const handleDraftWithAgent = async () => {
-    if (!draftPrompt.trim()) return;
+    if (!draftPrompt.trim() || !providerAvailable(draftProvider)) return;
     setBusy(true);
     setError(null);
     setBanner(null);
@@ -503,7 +547,7 @@ export function StudioPage() {
   };
 
   const handleRefineProposal = async () => {
-    if (!proposalDetail || !refineFeedback.trim()) return;
+    if (!proposalDetail || !refineFeedback.trim() || !providerAvailable(refineProvider)) return;
     setBusy(true);
     setError(null);
     try {
@@ -566,6 +610,14 @@ export function StudioPage() {
         </div>
       ) : null}
 
+      {authoringEnabled && (
+        <CodexSetup
+          organization={organization}
+          authoringBusy={busy}
+          onExecutionPermitted={setCodexPermitted}
+        />
+      )}
+
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <SubTabs
           ariaLabel="Studio sections"
@@ -596,6 +648,10 @@ export function StudioPage() {
           Draft with Agent
         </button>
       </div>
+
+      {authoringEnabled && activeTab === "workflows" && (
+        <WorkflowSetup organization={organization} workflows={workflows} />
+      )}
 
       {draftOpen ? (
         <section className="mb-6 rounded-control border border-accent/40 bg-surface p-4 shadow-sm">
@@ -663,7 +719,7 @@ export function StudioPage() {
           <div className="mt-3 flex justify-end gap-2">
             <button
               type="button"
-              disabled={busy || !draftPrompt.trim()}
+              disabled={busy || !draftPrompt.trim() || !providerAvailable(draftProvider)}
               onClick={handleDraftWithAgent}
               className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
             >
@@ -887,12 +943,26 @@ export function StudioPage() {
               />
             ) : null}
 
+            {editorKind === "workflow" && (
+              <WorkflowFields
+                markdown={artifactMd}
+                disabled={busy}
+                onChange={(next) => {
+                  setArtifactMd(next);
+                  setPreview(null);
+                }}
+              />
+            )}
+
             <label className="flex flex-col gap-1 text-xs">
               <span className="font-medium text-secondary">Artifact Markdown (YAML frontmatter + body)</span>
               <textarea
                 rows={12}
                 value={artifactMd}
-                onChange={(e) => setArtifactMd(e.target.value)}
+                onChange={(e) => {
+                  setArtifactMd(e.target.value);
+                  setPreview(null);
+                }}
                 className="rounded-control border border-border bg-page p-2.5 font-mono text-xs"
               />
             </label>
@@ -1048,6 +1118,7 @@ export function StudioPage() {
                   Refine with Agent
                 </h3>
                 <select
+                  aria-label="Refinement provider"
                   value={refineProvider}
                   onChange={(e) => setRefineProvider(e.target.value)}
                   className="w-full rounded-control border border-border bg-surface px-2 py-1 text-xs"
@@ -1067,7 +1138,7 @@ export function StudioPage() {
                 />
                 <button
                   type="button"
-                  disabled={busy || !refineFeedback.trim()}
+                  disabled={busy || !refineFeedback.trim() || !providerAvailable(refineProvider)}
                   onClick={handleRefineProposal}
                   className="inline-flex items-center gap-1 rounded-control border border-accent bg-accent-tint px-2.5 py-1 text-xs font-medium text-accent-mid disabled:opacity-50"
                 >

@@ -1,0 +1,338 @@
+import { useState } from "react";
+import { ErrorBanner } from "@/components/shell";
+import { studioRequest, StudioRequestError, type WorkflowCandidate } from "@/components/CodexSetup";
+import type { WorkflowCatalogRow } from "@/lib/api";
+
+const controlClass = "rounded-control border border-border bg-page px-2.5 py-1.5 text-xs";
+
+export const workflowSettings = {
+  communication: "communication:\n  default: deny\n  edges: []",
+  budgets: "budgets:\n  max_corrective_retries_per_edge: 2\n  max_rejection_events: 6\n  max_transport_retries: 2",
+};
+
+type Section = keyof typeof workflowSettings;
+
+// The section editor operates on standalone frontmatter keys. Keeping byte ranges
+// avoids reserializing unrelated fields, comments, anchors, and the Markdown body.
+export function locateWorkflowSection(markdown: string, section: Section) {
+  const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)^---[ \t]*(?=\r?$)/m.exec(markdown);
+  if (!frontmatter || frontmatter.index !== 0) return null;
+  const content = frontmatter[1];
+  if (!/^schema_version:[ \t]+2[ \t]*(?:#.*)?\r?$/m.test(content)) return null;
+
+  // An indentless YAML sequence belongs to the preceding field.
+  // Standalone comments and blank lines between keys stay outside the slice.
+  const keys = [...content.matchAll(/^(?:[^\s#-]|-(?![ \t]))[^\r\n]*/gm)];
+  const index = keys.findIndex((key) => key[0].startsWith(`${section}:`));
+  if (index < 0) return null;
+
+  const start = keys[index].index;
+  const end = keys[index + 1]?.index ?? content.length;
+  const source = content.slice(start, end).replace(/(?:\r?\n[ \t]*(?:#.*)?)+\r?\n?$/, "");
+  const offset = frontmatter[0].indexOf("\n") + 1;
+  return { source, start: offset + start, end: offset + start + source.length };
+}
+
+const sectionDetails = {
+  communication: {
+    title: "Communication channels",
+    help: "Each edge grants one direction. Reference step IDs and specify message kinds, maximum rounds, and maximum body bytes.",
+  },
+  budgets: {
+    title: "Retry limits",
+    help: "Set non-negative integers for corrective retries per edge, total rejections, and transport retries.",
+  },
+};
+
+function SectionEditor({
+  section,
+  source,
+  disabled,
+  onApply,
+}: {
+  section: Section;
+  source: string;
+  disabled: boolean;
+  onApply: (source: string) => void;
+}) {
+  const [value, setValue] = useState(source);
+  const detail = sectionDetails[section];
+  const validSection =
+    value.startsWith(`${section}:`) &&
+    value.split(/\r?\n/).slice(1).every((line) => /^\s|^#|^$/.test(line));
+
+  return (
+    <div className="space-y-1.5">
+      <label className="flex flex-col gap-1 text-xs">
+        <span className="font-medium text-secondary">{detail.title}</span>
+        <span className="text-muted">{detail.help}</span>
+        <textarea
+          rows={section === "communication" ? 6 : 4}
+          value={value}
+          disabled={disabled}
+          onChange={(event) => setValue(event.target.value)}
+          className="rounded-control border border-border bg-page p-2 font-mono text-xs"
+        />
+      </label>
+      <button
+        type="button"
+        disabled={disabled || value === source || !validSection}
+        onClick={() => {
+          const next = value.trimEnd();
+          setValue(next);
+          onApply(next);
+        }}
+        className={`${controlClass} font-medium hover:bg-surface disabled:opacity-50`}
+      >
+        Apply to Markdown
+      </button>
+      {!validSection && <p className="text-xs text-warn">Keep the section key and indent its fields.</p>}
+    </div>
+  );
+}
+
+export function WorkflowFields({
+  markdown,
+  disabled,
+  onChange,
+}: {
+  markdown: string;
+  disabled: boolean;
+  onChange: (markdown: string) => void;
+}) {
+  const sections = (Object.keys(sectionDetails) as Section[]).flatMap((section) => {
+    const range = locateWorkflowSection(markdown, section);
+    return range ? [{ section, ...range }] : [];
+  });
+  if (!sections.length) return null;
+
+  return (
+    <div className="space-y-3 rounded-control border border-border bg-surface-subtle p-3">
+      {sections.map(({ section, start, end, source }) => (
+        <SectionEditor
+          key={`${section}:${source}`}
+          section={section}
+          source={source.replaceAll("\r\n", "\n")}
+          disabled={disabled}
+          onApply={(next) => {
+            const replacement = source.includes("\r\n") ? next.replaceAll("\n", "\r\n") : next;
+            onChange(markdown.slice(0, start) + replacement + markdown.slice(end));
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+type WorkflowStep = {
+  step_id: string;
+  role_id: string;
+  required_policy_ids: string[];
+  exclusive_paths: string[];
+  output_contract: string;
+  required_checks: string[];
+  attempt_limit: number;
+};
+
+type WorkflowEdge = {
+  from_step_id: string;
+  to_step_id: string;
+  kinds: string[];
+  max_rounds: number;
+  max_body_bytes: number;
+};
+
+type WorkflowPreview = {
+  workflow_id: string;
+  reason: string;
+  plan_only: boolean;
+  workflow: {
+    name: string;
+    legacy: boolean;
+    steps: WorkflowStep[];
+    communication?: { edges: WorkflowEdge[] };
+    budgets?: {
+      max_corrective_retries_per_edge: number;
+      max_rejection_events: number;
+      max_transport_retries: number;
+    };
+  };
+};
+
+type StartedRun = { run_id: string; active_step_id: string; status: string };
+
+export function WorkflowSetup({
+  organization,
+  workflows,
+}: {
+  organization: string;
+  workflows: WorkflowCatalogRow[];
+}) {
+  const [task, setTask] = useState("");
+  const [workflowId, setWorkflowId] = useState("");
+  const [preview, setPreview] = useState<WorkflowPreview | null>(null);
+  const [run, setRun] = useState<StartedRun | null>(null);
+  const [candidates, setCandidates] = useState<WorkflowCandidate[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const resetPreview = () => {
+    setPreview(null);
+    setRun(null);
+    setError(null);
+  };
+
+  const requestPreview = async () => {
+    setBusy(true);
+    resetPreview();
+    setCandidates([]);
+    try {
+      const result = await studioRequest<{ preview: WorkflowPreview }>(organization, "workflow/preview", {
+        task: task.trim(),
+        ...(workflowId ? { workflow_id: workflowId } : {}),
+      });
+      setPreview(result.preview);
+    } catch (err) {
+      if (err instanceof StudioRequestError && err.candidates.length) {
+        setCandidates(err.candidates);
+        setError("More than one workflow matches this task. Choose a workflow and preview again.");
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startRun = async () => {
+    if (!preview || preview.workflow.legacy || run || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await studioRequest<{ run: StartedRun }>(organization, "workflow/start", {
+        task: task.trim(),
+        workflow_id: preview.workflow_id,
+      });
+      setRun(result.run);
+    } catch (err) {
+      setPreview(null);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const options = new Map(workflows.map((workflow) => [workflow.id, workflow.id]));
+  for (const candidate of candidates) options.set(candidate.workflow_id, candidate.name);
+  const steps = preview?.plan_only ? preview.workflow.steps.slice(0, 1) : preview?.workflow.steps;
+  const edges = preview?.plan_only ? undefined : preview?.workflow.communication?.edges;
+  const budgets = preview?.workflow.budgets;
+
+  return (
+    <section className="mb-4 space-y-3 rounded-control border border-border bg-surface p-4" aria-labelledby="workflow-setup">
+      <h2 id="workflow-setup" className="text-sm font-semibold">Plan a workflow run</h2>
+      <ErrorBanner message={error} title="Workflow request error" />
+      <form
+        className="grid items-end gap-2 sm:grid-cols-[1fr_minmax(0,15rem)_auto]"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!busy && task.trim()) void requestPreview();
+        }}
+      >
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-medium text-secondary">Task</span>
+          <textarea
+            rows={2}
+            value={task}
+            required
+            disabled={busy}
+            onChange={(event) => {
+              setTask(event.target.value);
+              setCandidates([]);
+              resetPreview();
+            }}
+            className={controlClass}
+          />
+        </label>
+        <label className="flex flex-col gap-1 text-xs">
+          <span className="font-medium text-secondary">Workflow</span>
+          <select
+            value={workflowId}
+            disabled={busy}
+            onChange={(event) => {
+              setWorkflowId(event.target.value);
+              resetPreview();
+            }}
+            className={controlClass}
+          >
+            <option value="">Choose by task</option>
+            {[...options].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
+        <button type="submit" disabled={busy || !task.trim()}
+          className={`${controlClass} font-medium hover:bg-surface disabled:opacity-50`}>
+          Preview workflow
+        </button>
+      </form>
+      {preview && (
+        <div className="space-y-3 rounded-control border border-border bg-page p-3 text-xs">
+          <div>
+            <h3 className="font-semibold">{preview.workflow.name}</h3>
+            <p className="mt-1 text-muted">{preview.workflow_id} · {preview.reason}</p>
+            {preview.workflow.legacy && <p className="mt-1 text-warn">Use legacy admission to start this workflow.</p>}
+            {preview.plan_only && <p className="mt-1 text-muted">Planning only · first stage</p>}
+          </div>
+          <ol className="grid gap-2 sm:grid-cols-2">
+            {steps?.map((step, index) => (
+              <li key={step.step_id} className="min-w-0 space-y-1 rounded-control border border-border bg-surface p-2.5">
+                <h4 className="break-words font-semibold">{index + 1}. {step.step_id} · {step.role_id}</h4>
+                <dl className="space-y-1 break-words text-muted">
+                  <div><dt className="inline font-medium text-secondary">Output</dt>{" "}<dd className="inline">{step.output_contract}</dd></div>
+                  <div><dt className="inline font-medium text-secondary">Required policies</dt>{" "}<dd className="inline">{step.required_policy_ids.join(", ") || "None declared"}</dd></div>
+                  <div><dt className="inline font-medium text-secondary">Required checks</dt>{" "}<dd className="inline">{step.required_checks.join(", ") || "None declared"}</dd></div>
+                  <div><dt className="inline font-medium text-secondary">Exclusive paths</dt>{" "}<dd className="inline">{step.exclusive_paths.join(", ") || "None declared"}</dd></div>
+                  {!preview.workflow.legacy && (
+                    <div><dt className="inline font-medium text-secondary">Attempt limit</dt>{" "}<dd className="inline">{step.attempt_limit}</dd></div>
+                  )}
+                  {!preview.workflow.legacy && index > 0 && (
+                    <div><dt className="inline font-medium text-secondary">Rejection returns to</dt>{" "}<dd className="inline">{steps?.[index - 1].step_id}, the author of the input submission</dd></div>
+                  )}
+                </dl>
+              </li>
+            ))}
+          </ol>
+          {!preview.workflow.legacy && (
+            <div className="space-y-2">
+              <h4 className="font-semibold">Permitted channels</h4>
+              {edges?.length ? (
+                <ul className="list-disc space-y-1 pl-4 text-muted">
+                  {edges.map((edge) => (
+                    <li key={JSON.stringify([edge.from_step_id, edge.to_step_id])}>
+                      {edge.from_step_id} → {edge.to_step_id} · {edge.kinds.join(", ")} · {edge.max_rounds} rounds · {edge.max_body_bytes} bytes
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="text-muted">No channels are allowed.</p>}
+              {budgets && (
+                <p className="text-muted">
+                  {budgets.max_corrective_retries_per_edge} corrective retries per edge · {budgets.max_rejection_events} total rejections · {budgets.max_transport_retries} transport retries
+                </p>
+              )}
+            </div>
+          )}
+          {!preview.workflow.legacy && !run && (
+            <button type="button" disabled={busy} onClick={() => void startRun()}
+              className="rounded-control bg-accent px-3 py-1.5 font-medium text-white disabled:opacity-50">
+              Start workflow
+            </button>
+          )}
+          {run && (
+            <p role="status" className="text-pass">
+              Started run <span className="font-mono">{run.run_id}</span> · {run.status} · {run.active_step_id}
+            </p>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -18,12 +18,15 @@ import shutil
 import sys
 import tempfile
 import uuid
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
 import yaml
 
 from .redaction import redact_obj
+from .org_resolver import OrgPaths
 from .role_injection_export import (
     _find_evals_roles_dir,
     _find_knowledge_dir,
@@ -31,6 +34,7 @@ from .role_injection_export import (
     records as role_records,
     traces as role_traces,
 )
+from .workflow_spec import parse_workflow_spec, validate_workflow_spec
 
 try:
     from knowledge.schema import validate_frontmatter
@@ -103,7 +107,15 @@ def _parse_doc(markdown: str) -> tuple[dict[str, Any], str]:
         raise ValueError("Artifact frontmatter must be a YAML mapping")
     body = (match.group(2) or "").strip()
     if validate_frontmatter is not None:
-        validate_frontmatter(fm)
+        if fm.get("type") == "workflow" and fm.get("schema_version") is not None:
+            # The shared knowledge schema still represents legacy workflow steps
+            # as role slugs. Validate common fields without rewriting the document.
+            structurally_valid = parse_workflow_spec(
+                fm, organization_id=fm.get("organization_id", "default"),
+            )
+            validate_frontmatter({**fm, "steps": [step["role_id"] for step in structurally_valid["steps"]]})
+        else:
+            validate_frontmatter(fm)
     return fm, body
 
 
@@ -258,6 +270,26 @@ def preview_proposal(
     if str(new_fm.get("type") or "") != kind:
         raise ValueError(f"Frontmatter type {new_fm.get('type')!r} does not match kind {kind!r}")
 
+    workflow = None
+    if kind == "workflow" and "schema_version" in new_fm:
+        from knowledge.org_schema import load_manifest
+
+        manifest_path = kdir.parent / "org.yaml"
+        manifest = load_manifest(manifest_path) if manifest_path.is_file() else None
+        workflow = parse_workflow_spec(new_fm, organization_id=manifest.id if manifest else "default")
+        docs = [
+            doc for doc in discover_active_docs(kdir)
+            if (not manifest or doc["id"] not in manifest.excluded_ids)
+            and doc["effective_from"] <= datetime.date.today().isoformat()
+        ]
+        roles = {doc["id"] for doc in docs if doc["type"] == "role"}
+        if manifest:
+            roles.intersection_update(manifest.active_roles)
+        validate_workflow_spec(
+            workflow, active_role_ids=roles,
+            known_policy_ids={doc["id"] for doc in docs if doc["type"] == "policy"},
+        )
+
     clean_eval = _validate_eval_yaml(eval_yaml)
     attach_list = [_validate_id(r, "attach_role") for r in (attach_roles or [])]
     if attach_list and kind != "policy":
@@ -348,6 +380,7 @@ def preview_proposal(
         "security_weakening_detected": weakened,
         "diffs": diffs,
         "dry_run_summary": dry_run_summary,
+        **({"workflow": workflow} if workflow is not None else {}),
     }
 
 
@@ -563,6 +596,8 @@ def get_proposal(
         result["dry_run_summary"] = prev["dry_run_summary"]
         result["warnings"] = prev["warnings"]
         result["security_weakening_detected"] = prev["security_weakening_detected"]
+        if "workflow" in prev:
+            result["workflow"] = prev["workflow"]
     return result
 
 
@@ -679,6 +714,61 @@ def _read_stdin_json() -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError("JSON stdin payload must be an object")
     return parsed
+
+
+def studio_workflow(
+    org: OrgPaths, command: str, payload: dict, *,
+    codex_connection: Callable[[dict], AbstractContextManager], model: str | None,
+) -> dict:
+    """Dispatch Studio run operations through the same local broker as CLI."""
+    from .workflow_controller import WorkflowController, provider_binding
+
+    required, optional = {
+        "workflow/preview": ({"task"}, {"workflow_id"}),
+        "workflow/start": ({"task"}, {"workflow_id"}),
+        "workflow/run": ({"id"}, set()),
+        "workflow/dispatch": ({"id", "expected_version", "provider"}, {"worker_id"}),
+    }[command]
+    if not required <= payload.keys() or payload.keys() - required - optional:
+        raise ValueError("REFUSE_REQUEST")
+
+    for name, value in payload.items():
+        if name == "expected_version":
+            if type(value) is not int or value < 1:
+                raise ValueError("REFUSE_REQUEST")
+        elif not isinstance(value, str) or not value.strip():
+            raise ValueError("REFUSE_REQUEST")
+        elif name == "task":
+            if len(value.encode()) > 32_000:
+                raise ValueError("REFUSE_REQUEST")
+        elif len(value) > 128 or not ID_RE.fullmatch(value):
+            raise ValueError("REFUSE_REQUEST")
+
+    manifest = org.manifest
+    controller = WorkflowController(
+        organization_id=org.org_id, repository=org.target_repo_root,
+        knowledge_dir=org.knowledge_dir, data_dir=org.data_dir,
+        active_role_ids=manifest.active_roles if manifest else None,
+        default_workflow_id=manifest.default_workflow if manifest else "feature-delivery",
+        excluded_ids=manifest.excluded_ids if manifest else (),
+        codex_connection=codex_connection,
+    )
+    if command == "workflow/preview":
+        return {"preview": controller.preview(payload["task"], payload.get("workflow_id"))}
+    if command == "workflow/start":
+        run = controller.start("studio-" + uuid.uuid4().hex, payload["task"], payload.get("workflow_id"))
+        return {"run": run}
+    if command == "workflow/run":
+        return {"run": controller.inspect(payload["id"])}
+
+    provider = payload["provider"]
+    if provider not in {"mock", "codex-local"}:
+        raise ValueError("REFUSE_PROVIDER")
+    return {"dispatch": controller.dispatch(
+        payload["id"], expected_version=payload["expected_version"],
+        provider=provider_binding(org.org_id, provider, model if provider == "codex-local" else None),
+        worker_id=payload.get("worker_id"),
+    )}
 
 
 def main(argv: list[str] | None = None) -> int:
