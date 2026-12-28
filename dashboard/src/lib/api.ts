@@ -223,11 +223,14 @@ export type WorkflowCatalogRow = {
 };
 
 export type WorkflowPayload = {
+  generated_at?: string;
+  managed_runs?: import("./execution").ManagedRun[];
   team_maps?: Record<string, import("./teamMap").TeamMap>;
   teams?: import("./teamMap").TeamGroup[];
   ok?: boolean;
   error?: string;
   session_id?: string;
+  workflow_run_id?: string;
   task?: string;
   workflow_id?: string;
   step?: number | string;
@@ -289,9 +292,9 @@ export type ExperimentsPayload = {
   hypotheses: ExperimentHypothesis[];
 };
 
-async function fetchJson<T>(url: string, fallback: T): Promise<LoadResult<T>> {
+async function fetchJson<T>(url: string, fallback: T, signal?: AbortSignal): Promise<LoadResult<T>> {
   try {
-    const res = await fetch(orgDataUrl(url));
+    const res = await fetch(orgDataUrl(url), signal ? { signal } : undefined);
     if (!res.ok) {
       return { data: fallback, error: `Failed to load ${url} (HTTP ${res.status})` };
     }
@@ -330,10 +333,11 @@ export const loadProposalsResult = (cacheBust?: number) =>
     cacheBust ? `/data/proposals.json?t=${cacheBust}` : "/data/proposals.json",
     [],
   );
-export const loadWorkflow = (cacheBust?: number) =>
+export const loadWorkflow = (cacheBust?: number, signal?: AbortSignal) =>
   fetchJson<WorkflowPayload | null>(
     cacheBust ? `/data/workflow.json?t=${cacheBust}` : "/data/workflow.json",
     null,
+    signal,
   );
 export const loadExperiments = () =>
   fetchJson<ExperimentsPayload | null>("/data/experiments.json", null);

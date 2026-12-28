@@ -30,6 +30,40 @@ def _public_workflow_id(value: str) -> str:
     return "id-" + hashlib.sha256(value.encode()).hexdigest()
 
 
+def _message_counts(run: dict, assignments: dict) -> list[dict] | None:
+    """Count only permitted directions. Never project bodies or message identifiers."""
+    messages = run.get("messages")
+    if not isinstance(messages, list):
+        return None
+    spec = run["spec"]
+    known = {step["step_id"] for step in spec["steps"]}
+    counts: dict[tuple[str, str, str], int] = {}
+    for edge in spec.get("communication", {}).get("edges", []):
+        if not isinstance(edge, dict) or not isinstance(edge.get("kinds"), list):
+            continue
+        source, target = edge.get("from_step_id"), edge.get("to_step_id")
+        if not isinstance(source, str) or not isinstance(target, str):
+            continue
+        if source != target and source in known and target in known:
+            for kind in ("question", "answer", "feedback"):
+                if kind in edge["kinds"]:
+                    counts[source, target, kind] = 0
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        sender = message.get("sender_assignment_id")
+        if not isinstance(sender, str) or sender not in assignments:
+            continue
+        source = assignments[sender]["step_id"]
+        target, kind = message.get("recipient_step_id"), message.get("kind")
+        if isinstance(target, str) and isinstance(kind, str) and (source, target, kind) in counts:
+            counts[source, target, kind] += 1
+    return [
+        {"from": _public_workflow_id(source), "to": _public_workflow_id(target), "kind": kind, "count": count}
+        for (source, target, kind), count in counts.items() if count
+    ]
+
+
 def managed_workflow_trace(
     run: dict[str, Any],
     assignments: dict[str, dict[str, Any]],
@@ -117,6 +151,7 @@ def managed_workflow_trace(
         "steps": steps,
         "pending_checks": pending_checks,
         "attempts": attempt_rows,
+        "message_counts": _message_counts(run, assignments),
     }
 
 try:

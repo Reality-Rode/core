@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import yaml
@@ -9,13 +10,15 @@ from pipeline import export_ui
 from pipeline.dashboard_export import load_managed_workflow_traces
 from pipeline.workflow_controller import STORE_FILENAME
 from pipeline.workflow_engine import create_assignment, create_run, revoke_run, submit_result
+from pipeline.workflow_engine import create_message_assignment, send_message
+from pipeline.role_injection_export import managed_workflow_trace
 from pipeline.workflow_store import WorkflowStore
 from test_workflow_engine import ORG, RUN, assign, complete_hook, fixture, reject, result, submit
 
 
-def _store(data_dir: Path, *, org_id: str = ORG, run_id: str = RUN) -> WorkflowStore:
+def _store(data_dir: Path, *, org_id: str = ORG, run_id: str = RUN, spec: dict | None = None) -> WorkflowStore:
     store = WorkflowStore(data_dir / STORE_FILENAME)
-    spec = {**fixture("workflow"), "organization_id": org_id}
+    spec = {**(spec or fixture("workflow")), "organization_id": org_id}
     create_run(
         store, organization_id=org_id, repository_id="fixture-repo", root_session_id=run_id,
         spec=spec, baseline_digest="sha256:" + "0" * 64,
@@ -23,8 +26,8 @@ def _store(data_dir: Path, *, org_id: str = ORG, run_id: str = RUN) -> WorkflowS
     return store
 
 
-def _trace(data_dir: Path) -> dict:
-    runs, _ = load_managed_workflow_traces([data_dir], org_id=ORG)
+def _trace(data_dir: Path, *, org_id: str = ORG) -> dict:
+    runs, _ = load_managed_workflow_traces([data_dir], org_id=org_id)
     (run,) = runs
     return run
 
@@ -145,3 +148,58 @@ def test_public_workflow_export_excludes_managed_private_payloads(tmp_path, monk
 def test_missing_store_keeps_export_read_only(tmp_path):
     assert load_managed_workflow_traces([tmp_path], org_id=ORG) == ([], frozenset())
     assert not (tmp_path / STORE_FILENAME).exists()
+
+
+def test_managed_trace_counts_only_declared_message_metadata(tmp_path):
+    spec = fixture("workflow")
+    spec["communication"]["edges"] = [
+        {"from_step_id": "implement", "to_step_id": "test", "kinds": ["question"],
+         "max_rounds": 3, "max_body_bytes": 2048},
+    ]
+    store = _store(tmp_path, org_id="default", spec=spec)
+    sender = create_assignment(
+        store, run_id=RUN, expected_version=1, step_id="implement", agent_id="worker",
+        provider={"provider_id": "mock", "organization_id": "default", "transport_kind": "mock", "auth_mode": "offline", "requested_model": "fixture"},
+        input_artifact_ids=[],
+    )
+    create_message_assignment(
+        store, run_id=RUN, expected_version=sender["run_version"], step_id="test", agent_id="peer",
+        provider={"provider_id": "mock", "organization_id": "default", "transport_kind": "mock", "auth_mode": "offline", "requested_model": "fixture"},
+    )
+    now = datetime.now(UTC)
+    send_message(store, sender_assignment_id=sender["assignment_id"], recipient_step_id="test", message={
+        "message_id": "secret-message-id", "sender_assignment_id": sender["assignment_id"],
+        "recipient_step_id": "test", "correlation_id": "secret-correlation", "kind": "question",
+        "revision": 1, "body": "sensitive message body", "created_at": now.isoformat(),
+        "expires_at": (now + timedelta(minutes=5)).isoformat(),
+    })
+    trace = _trace(tmp_path, org_id="default")
+    assert trace["message_counts"] == [{"from": "implement", "to": "test", "kind": "question", "count": 1}]
+    exported = json.dumps(trace)
+    for forbidden in ("secret-message-id", "secret-correlation", "sensitive message body", "sender_assignment_id"):
+        assert forbidden not in exported
+
+
+def test_legacy_trace_distinguishes_unknown_message_counts():
+    run = {"accepted": {}, "pending_submissions": {}, "status": "ready", "assignment_ids": {},
+           "submissions": {}, "spec": {"steps": []}, "active_step_id": None, "revision": 1, "version": 1,
+           "run_id": "legacy", "workflow_id": "feature-delivery"}
+    assert managed_workflow_trace(run, {}, [])["message_counts"] is None
+
+    run["messages"] = []
+    assert managed_workflow_trace(run, {}, [])["message_counts"] == []
+
+
+def test_counts_ignore_undeclared_directions_and_non_public_kinds():
+    from pipeline.role_injection_export import _message_counts
+
+    spec = {"steps": [{"step_id": "a"}, {"step_id": "b"}],
+            "communication": {"edges": [
+                {"from_step_id": "a", "to_step_id": "b", "kinds": ["feedback", "private-value"]},
+            ]}}
+    allowed = {"sender_assignment_id": "one", "recipient_step_id": "b", "kind": "feedback"}
+    messages = [allowed, {**allowed, "kind": "private-value"}, allowed,
+                {**allowed, "sender_assignment_id": "two", "recipient_step_id": "a"}]
+    counts = _message_counts({"spec": spec, "messages": messages},
+                             {"one": {"step_id": "a"}, "two": {"step_id": "b"}})
+    assert counts == [{"from": "a", "to": "b", "kind": "feedback", "count": 2}]

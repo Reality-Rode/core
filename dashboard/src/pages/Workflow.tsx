@@ -1,58 +1,21 @@
 import { RecordType, typeClass } from "@/components/RecordType";
 import {displayName,timeLabel} from "@/lib/displayNames";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+import { executions, type ManagedRun } from "@/lib/execution";
+import { workflowPause } from "@/lib/workflowPause";
+import { useWorkflowSnapshot } from "@/lib/useWorkflowSnapshot";
 import { Link, useSearchParams  } from "react-router-dom";
 import { CheckCircle2, CircleDot, MinusCircle } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { TeamExplorer, explorerView } from "@/components/TeamExplorer";
 import { ChipList, LegendBar, PaginationBar, StatusBadge } from "@/components/ui";
 import {
-  loadWorkflow,
   pct,
-  type WorkflowPayload,
   type WorkflowSession,
 } from "@/lib/api";
 
 const TURNS_PAGE_SIZE = 15;
 const LEGACY_WORKFLOW_RUN = "__legacy__";
-
-type ManagedAttempt = {
-  step_id: string;
-  role_id: string;
-  attempt: number;
-  revision: number;
-  status: string;
-  predecessor_submission_ids: string[];
-  submission_id: string | null;
-  rejected_submission_id: string | null;
-  supersedes_submission_id: string | null;
-  provider_method: string;
-  usage_status: "available" | "unavailable";
-};
-
-type ManagedRun = {
-  run_id: string;
-  workflow_id: string;
-  revision: number;
-  status: string;
-  active_step_id: string | null;
-  pause_reason: string | null;
-  steps: { step_id: string; role_id: string; status: "done" | "current" | "pending" }[];
-  pending_checks: string[];
-  attempts: ManagedAttempt[];
-};
-
-const PAUSE_REASONS: Record<string, string> = {
-  REFUSE_BUDGET: "Retry budget exhausted",
-  REFUSE_FINDINGS_OPEN: "Open findings require verification",
-  REFUSE_HOOK: "Completion hook failed",
-  REFUSE_NO_PREDECESSOR: "No predecessor submission",
-  REFUSE_NO_PROGRESS: "Repeated evidence without progress",
-  REFUSE_POLICY: "Workflow policy revoked",
-  REFUSE_TIMEOUT: "Assignment timed out",
-  REFUSE_TRANSPORT: "Provider transport failed",
-  cancelled: "Run cancelled",
-};
 
 const PROVIDER_METHODS: Record<string, string> = {
   mock: "Offline mock",
@@ -63,17 +26,6 @@ function roleLabel(id?:string|null) {
   return id ? displayName({kind:"role",id}) : "No role recorded";
 }
 const workflowLabel=(id:string)=>displayName({kind:"workflow",id});
-const nextAction=(reason:string) => {
-  switch(reason) {
-    case "REFUSE_FINDINGS_OPEN": return "Verify open findings before continuing.";
-    case "REFUSE_BUDGET": return "Ask the workflow owner to review the retry limit.";
-    case "REFUSE_NO_PREDECESSOR": return "Review the previous step and its submitted work.";
-    case "REFUSE_POLICY": return "Ask the owner to review the workflow policy.";
-    case "cancelled": return "This run has stopped.";
-    default: return "Inspect the most recent attempt before deciding how to proceed.";
-  }
-};
-
 function ManagedWorkflow({ run }: { run: ManagedRun }) {
   const active = run.steps.findIndex(s=>s.step_id===run.active_step_id);
   return (
@@ -99,7 +51,7 @@ function ManagedWorkflow({ run }: { run: ManagedRun }) {
           {run.pause_reason && (
             <div className="sm:col-span-3">
               <dt className="text-xs text-muted">Pause reason</dt>
-              <dd className="font-medium">{Object.hasOwn(PAUSE_REASONS,run.pause_reason) ? PAUSE_REASONS[run.pause_reason] : "Reason unavailable"} · {nextAction(run.pause_reason)}</dd>
+              <dd className="font-medium">{workflowPause(run.pause_reason)}</dd>
             </div>
           )}
         </dl>
@@ -174,37 +126,25 @@ function ManagedWorkflow({ run }: { run: ManagedRun }) {
 }
 
 export function WorkflowPage() {
-  const [payload, setPayload] = useState<(WorkflowPayload & { managed_runs?: ManagedRun[] }) | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loaded, setLoaded] = useState(false);
   const [handoffExpanded, setHandoffExpanded] = useState(false);
   const [turnsPage, setTurnsPage] = useState(1);
   const [searchParams, setSearchParams] = useSearchParams();
 
-  useEffect(() => {
-    loadWorkflow(Date.now()).then(({ data, error: err }) => {
-      setPayload(data);
-      if (err) {
-        setError(err);
-      } else if (data && data.ok === false && data.error) {
-        setError(data.error);
-      } else {
-        setError(null);
-      }
-      setLoaded(true);
-    });
-  }, []);
+  const following = searchParams.has("execution") && !searchParams.has("example") &&
+    !searchParams.has("team") && explorerView(searchParams) !== "runs";
+  const { payload, loaded, error, refreshing, refresh } = useWorkflowSnapshot(following);
 
   const sessions: WorkflowSession[] = useMemo(() => {
     if (!payload) return [];
     if (Array.isArray(payload.sessions) && payload.sessions.length > 0) {
       return payload.sessions;
     }
-    if (payload.role_id || payload.workflow_id) {
+    if (payload.session_id && (payload.role_id || payload.workflow_id)) {
       return [
         {
-          session_id: payload.session_id ?? "default",
+          session_id: payload.session_id,
           task: payload.task ?? "",
+          workflow_run_id: payload.workflow_run_id,
           workflow_id: payload.workflow_id ?? "feature-delivery",
           step: payload.step ?? 0,
           role_id: payload.role_id ?? null,
@@ -253,6 +193,15 @@ export function WorkflowPage() {
     if (requestedSession && groupSessions.some((s) => s.session_id === requestedSession.session_id)) return requestedSession;
     return groupSessions[0];
   }, [groupSessions, sessions, requestedSession]);
+
+  // Never map the fallback history selection for an expired run or session link.
+  const historyWorkflow = activeManagedRun?.workflow_id ?? activeSession?.workflow_id;
+  const historyFlow = payload?.team_maps?.current?.workflows.find(flow => flow.id === historyWorkflow);
+  const historyKey = activeManagedRun ? "managed:" + activeManagedRun.run_id : "session:" + activeSession?.session_id;
+  const canMap = explorerView(searchParams) === "runs" && historyFlow && (!requestedRunId || requestedRunIsValid)
+    && (!requestedId || (!activeManagedRun && requestedId === activeSession?.session_id))
+    && executions(historyFlow, activeSession ? [activeSession] : [], activeManagedRun ? [activeManagedRun] : [])
+      .some(item => item.key === historyKey);
 
   const handleSelectSession = (sessionId: string) => {
     const next = new URLSearchParams(searchParams);
@@ -307,7 +256,11 @@ export function WorkflowPage() {
     >
       <ErrorBanner message={error} />
 
-      {loaded && payload?.team_maps && <TeamExplorer maps={payload.team_maps} groups={payload.teams} />}
+      {loaded && error && <button type="button" disabled={refreshing} onClick={refresh}
+        className="rr-focus mb-3 text-sm font-semibold text-accent-mid hover:underline">Retry update</button>}
+      {loaded && payload?.team_maps && <TeamExplorer maps={payload.team_maps} groups={payload.teams}
+        sessions={sessions} runs={managedRuns} generatedAt={payload.generated_at}
+        refreshing={refreshing} refresh={refresh} />}
       {!loaded ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : payload?.team_maps && explorerView(searchParams) !== "runs" ? null
@@ -374,6 +327,11 @@ export function WorkflowPage() {
                 {payload.workflows.length} workflow{payload.workflows.length === 1 ? "" : "s"} defined
               </span>
             ) : null}
+            {canMap && <button type="button"
+              className="rr-focus rounded-control bg-accent px-3 py-2 text-xs font-semibold text-white"
+              onClick={() => setSearchParams({view: "flow", flow: historyFlow.id, execution: historyKey})}>
+              View on map →
+            </button>}
             <Link
               to="/studio?tab=workflows"
               className="ml-auto rounded-control border border-border bg-page px-2.5 py-1 text-xs font-medium text-accent-mid hover:bg-accent-tint"

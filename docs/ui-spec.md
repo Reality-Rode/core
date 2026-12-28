@@ -36,6 +36,16 @@ The Game Dev Studio preview opens **Game Delivery Collaborative**. The seven rol
 
 The [collaborative example](../templates/game-dev-studio/previews/game-delivery-collaborative.md) is available only in the preview. Studio installations use **Game Delivery** with rework to the producer. Running the collaborative example would require controller support for independent studio checks and live messaging peers.
 
+### Following a run
+
+On **Team** or **Workflow map**, choose a **Run overlay** to follow work in the selected organization. Search large lists by run ID, session ID or status. **Run history** opens the selected record. **View on map** returns to the matching definition. Share the map URL to preserve the selection. Template previews never show real runs.
+
+The selection follows the current step. Choose a different step to inspect it while the run advances, then use **Follow current step** to catch up. **Definition only** clears the overlay. The dashboard fetches the workflow snapshot every ten seconds while the selected map is visible. **Refresh** checks immediately. The snapshot time reflects the export, which may be older than the last check. A failed refresh keeps the last available view and displays a warning.
+
+Managed runs show accepted work, pending checks, revisions, attempts and reasons for a pause. **Communication** counts recorded messages by direction and type, separately from current permissions. Zero means the run recorded no such messages. Missing history supplies no counts. A separate list shows recorded traffic without a current grant. The export excludes message content. Legacy sessions record a position and completion flag. Their surrounding steps come from the current definition, so the overlay leaves individual outcomes blank.
+
+Managed runs must match the workflow ID and ordered step IDs and roles. For an active legacy session, the recorded role must match the recorded index in the current workflow. This cannot establish that the original workflow was identical. Missing or incompatible records leave the definition visible without progress. The overlay cannot start, resume or modify a run.
+
 ### Optional teams
 
 Add a `teams` list to a named organization's `orgs/<id>/org.yaml`. The legacy Default organization uses a local, gitignored `data/teams.yaml` with the same list. For example, two teams can share a reviewer.

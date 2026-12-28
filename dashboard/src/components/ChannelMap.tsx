@@ -1,13 +1,14 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowRightLeft, ArrowRight, Check, MessagesSquare } from "@/components/icons";
 import { typeClass } from "./RecordType";
-import { channelPairs, channels, stepName, type Grant, type MapProps, type TeamStep } from "@/lib/teamMap";
+import { channelPairs, channels, messageCounts, stepName, type Grant, type MapProps, type TeamStep } from "@/lib/teamMap";
 import { CommunicationGraph } from "./CommunicationGraph";
 
-function Limits({ grant, from, to }: { grant: Grant; from: string; to: string }) {
+function Limits({ grant, from, to, count }: { grant: Grant; from: string; to: string; count?: number }) {
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
       <span className="font-medium text-fg">{from} → {to}</span>
+      {count != null && <strong className="num text-[var(--rr-ink)]">{count} sent</strong>}
       <span>{grant.kinds.join(", ")}</span>
       <span className="text-muted">{grant.max_rounds} rounds · {grant.max_body_bytes} bytes</span>
     </div>
@@ -25,14 +26,17 @@ function Connector({ both }: { both: boolean }) {
   );
 }
 
-export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspect }:
+export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspect, execution, following }:
   MapProps & {onInspect?: MapProps["onSelect"]}) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [kind, setKind] = useState("");
   const [matrix, setMatrix] = useState(false);
   const [focus, setFocus] = useState("");
+  // An inspection filter can hide the active step when following resumes.
+  useEffect(() => { if (following) setFocus(""); }, [following]);
   const { steps, communication } = flow;
   const links = channels(flow, kind);
+  const sent = messageCounts(execution?.run?.message_counts, kind);
   const name = (step: TeamStep) => stepName(flow, step);
   const active = steps.find(s => s.id === stepId) ?? steps.find(s => s.role === selected);
   function focusStep(id: string) {
@@ -41,7 +45,11 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
     if (step) onSelect(step.role, step.id);
   }
 
-  if (!communication?.length) return (
+  const historical = (execution?.run?.message_counts ?? []).filter(row =>
+    row.count > 0 && (!kind || row.kind === kind) && (!focus || row.from === focus || row.to === focus)
+    && !links.get(row.from)?.get(row.to)?.kinds.includes(row.kind));
+  const hasTraffic = execution?.run?.message_counts?.some(row => row.count > 0);
+  if (!communication?.length && !hasTraffic) return (
     <div className="rounded-xl border border-border bg-surface p-4 text-sm">
       <h3 className="font-semibold">{communication ? "No message routes allowed" : "Message permissions unavailable"}</h3>
       <p className="mt-1 text-secondary">
@@ -53,7 +61,7 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
 
   const pairs = channelPairs(flow, links).filter(pair =>
     !focus || pair.from.id === focus || pair.to.id === focus);
-  const dense = steps.length >= 5 && steps.length <= 8 && communication.length >= steps.length * 2;
+  const dense = steps.length >= 5 && steps.length <= 8 && (communication?.length ?? 0) >= steps.length * 2;
   const inspect = active;
   const node = (step: TeamStep) => (
     <button type="button" aria-pressed={active === step} onClick={() => (onInspect ?? onSelect)(step.role, step.id)}
@@ -70,8 +78,8 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
             {node(from)}<Connector both={Boolean(reverse)} />{node(to)}
           </div>
           <div className="space-y-2 text-secondary">
-            <Limits grant={forward} from={name(from)} to={name(to)} />
-            {reverse && <Limits grant={reverse} from={name(to)} to={name(from)} />}
+            <Limits grant={forward} from={name(from)} to={name(to)} count={sent?.(from.id, to.id)} />
+            {reverse && <Limits grant={reverse} from={name(to)} to={name(from)} count={sent?.(to.id, from.id)} />}
           </div>
         </li>
       ))}
@@ -104,6 +112,23 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
           </select>
         </label>}
       </div>
+      {execution && <p className="px-4 pt-3 text-xs text-secondary">
+        {sent ? "Counts show messages recorded in this run for the selected type. Arrows and checks show current permissions."
+          : "Message counts are unavailable for this run. Only current permissions are shown."}
+      </p>}
+      {!communication?.length && <p className="px-4 pt-3 text-xs">
+        {communication ? "No message routes are currently allowed." : "Current message permissions are unavailable."}
+      </p>}
+      {!!historical.length && <div className="mx-4 mt-3 rounded-control border border-border p-3 text-xs">
+        <h4 className="font-semibold">Recorded messages without a current grant</h4>
+        <ul>{historical.map(row => {
+          const from = steps.find(step => step.id === row.from);
+          const to = steps.find(step => step.id === row.to);
+          return from && to && <li key={JSON.stringify([row.from, row.to, row.kind])} className="mt-1">
+            {name(from)} to {name(to)} · {row.kind} · {row.count} sent
+          </li>;
+        })}</ul>
+      </div>}
       {matrix ? (
         <div className="overflow-auto p-3">
           <table className="w-full text-center text-xs">
@@ -125,9 +150,11 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
                 </th>
                 {steps.map(to => {
                   const grant = links.get(from.id)?.get(to.id);
+                  const count = sent?.(from.id, to.id);
                   return <td key={to.id} className={"min-w-8 border border-border p-2 " +
                     (grant ? "bg-[var(--rr-tint)] text-[var(--rr-ink)]" : "text-muted")}>
                     {grant ? <Check className="mx-auto" aria-hidden={false} aria-label="Allowed" /> : "—"}
+                    {count != null && (grant || count > 0) && <span className="num block">{count}<span className="sr-only"> sent</span></span>}
                   </td>;
                 })}
               </tr>
@@ -146,7 +173,7 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
           <summary className="cursor-pointer px-4 py-3 text-xs font-medium text-accent-mid">Message types and limits by direction</summary>
           {connections}
         </details> : connections}
-        {!pairs.length && <p className="p-4 text-xs text-muted">No messages match these filters.</p>}
+        {!pairs.length && <p className="p-4 text-xs text-muted">No current permissions match these filters.</p>}
         {inspect && (!onInspect || dense) && pairs.some(pair => pair.from === inspect || pair.to === inspect) &&
           <button type="button" className="m-4 mt-1 text-xs font-semibold text-accent-mid hover:underline"
             onClick={() => (onInspect ?? onSwitch)(inspect.role, inspect.id)}>Inspect {name(inspect)} →</button>}
