@@ -76,8 +76,16 @@ def export_ui(
     data_dir: Path | None = None,
     knowledge_dir: Path | None = None,
     org=None,
+    startup: bool = False,
 ) -> dict[str, Any]:
     """Write Dashboard v2 JSON files under dest."""
+    if startup:
+        from .startup_benchmark import ROOT, eval_rows, run_suite
+
+        if (knowledge_dir is not None or
+                (org is not None and (org.org_id != "default" or org.code_root.resolve() != ROOT))):
+            raise ValueError("The startup suite is specific to this checkout's default organization")
+        startup_evals = eval_rows(run_suite())
     if org is not None and org.org_id != "default":
         if data_dir is not None or knowledge_dir is not None:
             raise ValueError("Organization path overrides are not allowed")
@@ -202,6 +210,8 @@ def export_ui(
     # An integrity control is an evaluation, never a member of the agent inventory.
     agents_list = build_agents(eval_dicts, live_runs)
     eval_dicts.extend(outcome_evals())
+    if startup:
+        eval_dicts.extend(startup_evals)
     _write_json(dest / "evals.json", eval_dicts)
     for e in eval_dicts:
         EvalRow.model_validate(e)
@@ -501,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Override knowledge directory path.",
     )
     parser.add_argument("--org", default=None)
+    parser.add_argument("--startup", action="store_true", help="Include a fresh default-org startup dev screen")
     parser.add_argument("--repo", type=Path, default=None, help="RealityRode code root")
     args = parser.parse_args(argv)
     from .org_context import resolve_org
@@ -513,7 +524,7 @@ def main(argv: list[str] | None = None) -> int:
     dest = args.out if args.out is not None else org.code_root / "dashboard" / "public" / "data"
     if args.out is None and selected != "default":
         dest = org.code_root / "dashboard" / "public" / "data" / "orgs" / selected
-    export_ui(dest, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, org=org)
+    export_ui(dest, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, org=org, startup=args.startup)
     print(f"Wrote UI data to {dest}")
     return 0
 
