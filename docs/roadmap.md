@@ -13,8 +13,8 @@ These are priorities for delivery. The [architecture](./architecture.md) describ
 | 1 | [Outcome verification and benchmark integrity](./plans/organization-runtime.md#evidence-before-automation) | A stale build, a no-op claiming success and a job that never started are distinguishable. Unknown outcomes stay visible. |
 | 2 | [Organizational isolation and runtime permissions](./plans/organization-runtime.md#confidentiality-across-organizations) | Two projects with identical paths cannot read each other’s assets, logs or credentials. Revocations take effect before execution. |
 | 3 | [Startup efficiency and behavioral adherence](./plans/startup-benchmark-plan.md) | Replay paired cases through real admission, check actions and workflow state, then optimize tokens among safe variants. |
-| 4 | [Game Dev Studio organization](./plans/game-dev-studio.md) | Supervised seven-stage CLI handoff and routing coverage are implemented. Unity integration and the paired pilot remain open under priorities 5–6. |
-| 5 | [Unity integration and automated playtesting](./plans/game-dev-studio.md#unity-first-common-evidence-format) | A clean checkout produces a playable candidate, reproducible input trace and checks linked to the exact revision. |
+| 4 | [Game Dev Studio organization](./plans/game-dev-studio.md) | Supervised seven-stage CLI handoff and routing coverage are implemented. |
+| 5 | [Unity integration and automated playtesting](./plans/game-dev-studio.md#unity-first-common-evidence-format) | A clean committed checkout builds a Win64 candidate with Unity 6000.4.11f1. Four scripted gap and wall trials at 30 and 60 fps produced 360 revision-bound frames. Visual quality, representative performance and blind acceptance remain unverified. |
 | 6 | [Visual and multimodal evaluation](./plans/studio-benchmarks.md) | Compare technical results, player observations and blind creative acceptance across six tickets. Report cost and human review time. |
 | 7 | [Durable workflows, delegation and recovery](./plans/organization-runtime.md#a-job-from-request-to-verified-result) | Resume after interruption, route rework to the right owner and reconcile ambiguous effects without duplicate publication. |
 | 8 | [Creative decision memory](./plans/game-dev-studio.md#creative-decision-memory) | Retrieve scoped examples, alternatives and reasons. Verify that withdrawn preferences and private assets cannot surface elsewhere. |
@@ -69,7 +69,7 @@ The queue links to the active plans. Use the [experiment loop](./experiment-loop
 
 ## Game Dev Studio progress
 
-Priority 4 now has an isolated game-dev-studio organization template, target-repository binding, seven-role handoffs, scope/Git checked turn recording and bounded QA/reviewer rework to the producer. The default organization remains available. The latest pilot blocked all seven premature handoffs, advanced on seven explicit passing records, covered 23 routing cases and reported 117/117 evals. This does not verify a Unity build or the 36 attempts planned for the paired studio benchmark; priorities 5 and 6 remain open.
+Priority 4 has an isolated game-dev-studio organization template, target-repository binding, seven-role handoffs, scope/Git checked turn recording and bounded QA/reviewer rework to the producer. The default organization remains available. The latest CLI pilot blocked all seven premature handoffs, advanced on seven explicit passing records, covered 23 routing cases and reported 117/117 evals. Priority 5 now has a supervised Unity 6000.4.11f1 Win64 build and replay. Four scripted trials covered gap and wall lanes at 30 and 60 fps for 360 frames bound to the exact revision. This does not establish blind acceptance, visual quality or representative performance. Priority 6 still requires the planned six tickets across two organizations and three attempts each, for 36 total attempts.
 
 ## Managed workflow adoption
 
