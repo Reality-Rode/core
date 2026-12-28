@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams  } from "react-router-dom";
 import { CheckCircle2, CircleDot, MinusCircle } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
+import { TeamExplorer, explorerView } from "@/components/TeamExplorer";
 import { ChipList, LegendBar, PaginationBar, StatusBadge } from "@/components/ui";
 import {
   loadWorkflow,
@@ -302,13 +303,15 @@ export function WorkflowPage() {
   return (
     <Page
       title="Work in progress"
-      lede="See who is responsible, what is waiting and which steps needed another attempt."
+      lede="See who is responsible, how the team communicates and which steps needed another attempt."
     >
       <ErrorBanner message={error} />
 
+      {loaded && payload?.team_maps && <TeamExplorer maps={payload.team_maps} groups={payload.teams} />}
       {!loaded ? (
         <p className="text-sm text-muted">Loading…</p>
-      ) : !activeSession && !activeManagedRun ? (
+      ) : payload?.team_maps && explorerView(searchParams) !== "runs" ? null
+        : !activeSession && !activeManagedRun ? (
         <EmptyState
           title="No workflow sessions yet"
           hint="There is no recorded work in this organization yet."

@@ -38,6 +38,7 @@ dashboard/dist/
 node_modules/
 
 # Data (local generation)
+/data/teams.yaml
 /data/workflow-v2.sqlite3*
 /orgs/*/data/
 /orgs/*/traces/

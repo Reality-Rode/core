@@ -73,6 +73,28 @@ def _dedupe_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _team_views(kdir: Path, examples: Path | None, active_roles, org_id: str) -> dict:
+    """Project definitions independently of run history and of other organizations."""
+    from .orgs import validate_template_tree
+    from .team_maps import build_team_map, build_template_map
+
+    views = {}
+    try:
+        views["current"] = build_team_map(kdir, active_role_ids=active_roles, organization_id=org_id)
+    except (OSError, ValueError):
+        pass
+    if examples is not None:
+        for name in ("base-software-dev", "game-dev-studio"):
+            template = examples / name
+            try:
+                validate_template_tree(template)
+                if (template / "template.yaml").is_file():
+                    views[name] = build_template_map(template)
+            except (OSError, ValueError):
+                continue
+    return views
+
+
 @reuse_frontmatter()
 def export_ui(
     dest: Path,
@@ -550,9 +572,23 @@ def export_ui(
                 "turns": [],
             }
         wf.update(sessions=sessions, workflows=workflows_catalog, managed_runs=managed_runs)
-        _write_json(dest / "workflow.json", redact_obj(wf))
     except Exception as exc:
-        _write_json(dest / "workflow.json", redact_obj({"ok": False, "error": str(exc)}))
+        wf = {"ok": False, "error": str(exc)}
+    wf = redact_obj(wf)
+    use_default_settings = org_id == "default" and knowledge_dir is None and not data_dir_overridden
+    try:
+        examples = repo_root / "templates" if use_default_settings else None
+        wf["team_maps"] = _team_views(kdir, examples, active_roles, org_id)
+    except Exception:
+        # A malformed definition must not suppress otherwise usable run history.
+        wf["team_maps"] = {}
+    if wf["team_maps"] and (manifest is not None or use_default_settings):
+        from .team_maps import default_team_directory, export_teams
+
+        directory = default_team_directory(repo_root) if use_default_settings else manifest
+        if directory is not None:
+            wf["teams"] = export_teams(directory.teams, wf["team_maps"].get("current", {}))
+    _write_json(dest / "workflow.json", wf)
 
     # 7. experiments.json
     experiments_payload = load_experiments_payload(repo_root, data_dir=data_dir)

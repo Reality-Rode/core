@@ -1,6 +1,16 @@
 import type { ComponentType } from "react";
 import {
   Activity as LucideActivity,
+  ArrowDown as LucideArrowDown,
+  ArrowRight as LucideArrowRight,
+  ArrowUpLeft as LucideArrowUpLeft,
+  Check as LucideCheck,
+  CodeXml as LucideCodeXml,
+  CornerDownLeft as LucideCornerDownLeft,
+  Gamepad2 as LucideGamepad2,
+  MessagesSquare as LucideMessagesSquare,
+  Palette as LucidePalette,
+  Users as LucideUsers,
   BookMarked as LucideBookMarked,
   BookOpenText as LucideBookOpenText,
   BriefcaseBusiness as LucideBriefcaseBusiness,
@@ -78,6 +88,16 @@ function withDefaults(Icon: IconComponent): IconComponent {
 }
 
 export const Activity = withDefaults(LucideActivity);
+export const ArrowDown = withDefaults(LucideArrowDown);
+export const ArrowRight = withDefaults(LucideArrowRight);
+export const ArrowUpLeft = withDefaults(LucideArrowUpLeft);
+export const Check = withDefaults(LucideCheck);
+export const CodeXml = withDefaults(LucideCodeXml);
+export const CornerDownLeft = withDefaults(LucideCornerDownLeft);
+export const Gamepad2 = withDefaults(LucideGamepad2);
+export const MessagesSquare = withDefaults(LucideMessagesSquare);
+export const Palette = withDefaults(LucidePalette);
+export const Users = withDefaults(LucideUsers);
 export const BookMarked = withDefaults(LucideBookMarked);
 export const BookOpenText = withDefaults(LucideBookOpenText);
 export const BriefcaseBusiness = withDefaults(LucideBriefcaseBusiness);
