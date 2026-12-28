@@ -7,7 +7,7 @@ import json
 import ntpath
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import NoReturn
@@ -141,12 +141,13 @@ def _permitted_path(path: str, allowed: list[str], denied: list[str]) -> None:
 def validate_broker_operations(
     workspace: Path, *, assignment: Mapping[str, object],
     operations: Sequence[Mapping[str, object]], other_assignments: Sequence[Mapping[str, object]] = (),
-    restrictions: Sequence[Mapping[str, object]] = (),
+    restrictions: Sequence[Mapping[str, object]] = (), applied: bool = False,
 ) -> list[str]:
     """Preflight the complete write set in a broker-owned workspace with no concurrent writers.
 
     Only the broker may write, and only the paths returned by this function. The
     broker must independently inspect the isolated Git checkout before promotion.
+    Use applied=True to recheck paths and grants on an already applied candidate.
     """
     actions, allowed, denied, _ = _grants(assignment, restrictions)
     if "propose_patch" not in actions:
@@ -178,7 +179,10 @@ def validate_broker_operations(
                 raise
             except ValueError as exc:
                 _refuse("REFUSE_POLICY", str(exc))
-            if exists != (kind != "create" and endpoint == "path"):
+            expected = kind != "create" and endpoint == "path"
+            if applied and kind != "modify":
+                expected = not expected
+            if exists != expected:
                 _refuse("REFUSE_POLICY", f"broker operation conflicts with workspace state: {path}")
             paths.append(path)
     return sorted(paths)
@@ -186,10 +190,11 @@ def validate_broker_operations(
 
 def inspect_broker_changes(
     workspace: Path, *, baseline_head: str, expected_paths: Sequence[str],
+    observe: Callable[..., list[str]] = broker_changes,
 ) -> list[str]:
     """Verify the broker produced exactly its preflighted write set before promotion."""
     try:
-        observed = broker_changes(workspace, baseline_head=baseline_head)
+        observed = observe(workspace, baseline_head=baseline_head)
         expected = {_path_key(broker_relative_path(path)) for path in expected_paths}
         observed_keys = {_path_key(path) for path in observed}
         if observed_keys != expected or len(observed_keys) != len(observed):

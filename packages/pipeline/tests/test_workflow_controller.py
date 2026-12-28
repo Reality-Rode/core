@@ -1,15 +1,18 @@
 import hashlib
 import json
 import sqlite3
+import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from pipeline.session_hook import admit_session, record_session, switch_session
+from pipeline.workflow_checks import CHECK_KINDS, TrustedChecks
 from pipeline.workflow_controller import WorkflowController, provider_binding
 from pipeline.workflow_engine import claim_outbox, reconcile_outbox
 from pipeline.workflow_spec import WorkflowContractError
+from pipeline.workflow_store import digest
 
 
 def test_bundled_managed_workflow_requires_distinct_intent(tmp_path):
@@ -77,6 +80,19 @@ def submit(controller, assignment, text):
     )
 
 
+def committed_patch_fixture(repository):
+    repository.mkdir(parents=True, exist_ok=True)
+    target = repository / "src" / "fixture.txt"
+    target.parent.mkdir()
+    target.write_bytes(b"baseline\n")
+    for args in (("init",), ("add", "src/fixture.txt"), ("commit", "-m", "Synthetic fixture baseline")):
+        subprocess.run(
+            ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", *args], cwd=repository, check=True, capture_output=True,
+        )
+    return target
+
+
 def test_checks_scope_and_single_completion(managed):
     controller, paths, hooks = managed
     out = admit_session("run", "implement managed", workflow_id="managed", auto_role=True,
@@ -138,7 +154,7 @@ def test_plan_only_is_terminal_without_hook(tmp_path):
     assert {effect["kind"] for effect in controller.store.list_outbox(run["run_id"])} == {"dispatch"}
 
 
-def test_feature_gates_need_typed_input_bound_verdict_and_trusted_runner(tmp_path):
+def test_feature_gates_need_typed_input_bound_verdict_and_trusted_runner(tmp_path, tmp_path_factory):
     knowledge = Path(__file__).resolve().parents[3] / "knowledge"
     checked = []
 
@@ -146,22 +162,36 @@ def test_feature_gates_need_typed_input_bound_verdict_and_trusted_runner(tmp_pat
         checked.append(list(inputs))
         return int("fail" in inputs)
 
-    paths = {"organization_id": "default", "repository": tmp_path,
-             "data_dir": tmp_path / "data", "knowledge_dir": knowledge}
+    repository = tmp_path / "source"
+    target = committed_patch_fixture(repository)
+    paths = {"organization_id": "default", "repository": repository,
+             "data_dir": tmp_path / "data", "knowledge_dir": knowledge,
+             "patch_storage": tmp_path_factory.mktemp("p")}
+    trusted = TrustedChecks(tmp_path / "private-evidence", {key: key for key in CHECK_KINDS})
     controller = WorkflowController(**paths, checks={
         "trusted-test": verify, "trusted-review": verify, "trusted-security": verify,
-    })
+    }, trusted_checks=trusted)
     run_id = controller.start("gates", "implement feature delivery v2", "feature-delivery-v2")["run_id"]
     binding = provider_binding("default", "mock")
 
     def dispatch(current):
         return current.dispatch(run_id, expected_version=current.inspect(run_id)["version"], provider=binding)
 
-    for step in ("plan", "coordinate", "implement"):
+    for step in ("plan", "coordinate"):
         work = dispatch(controller)
         assert work["assignment"]["step_id"] == step
         submit(controller, work["assignment"], f"Artifact from {step}")
-    without_runner = WorkflowController(**paths)
+    work = dispatch(controller)
+    assert work["assignment"]["step_id"] == "implement"
+    patch = {**work["contract"]["content"], "operations": [
+        {"kind": "modify", "path": "src/fixture.txt", "content": "candidate\n"},
+    ]}
+    with pytest.raises(WorkflowContractError, match="REFUSE_PATCH"):
+        submit(controller, work["assignment"], "Artifact from implement")
+    receipt = submit(controller, work["assignment"], json.dumps(patch))
+    assert receipt["patch"]["changed_paths"] == ["src/fixture.txt"]
+    assert target.read_text(encoding="utf-8") == "baseline\n"
+    without_runner = WorkflowController(**paths, checks=controller.checks)
     with pytest.raises(WorkflowContractError, match="no trusted runner for trusted-test"):
         dispatch(without_runner)
 
@@ -177,8 +207,18 @@ def test_feature_gates_need_typed_input_bound_verdict_and_trusted_runner(tmp_pat
         for change in ({"verdict": "fail"}, {"input_artifact_digests": []}, {"revision": 0}):
             with pytest.raises(WorkflowContractError, match="exact revision and input digests"):
                 submit(controller, assignment, json.dumps({**verdict, **change}))
-        submit(controller, assignment, json.dumps(verdict))
-    assert checked == [["implement"], ["test"], ["review"]]
+        with pytest.raises(WorkflowContractError, match="waiting for the independent gate observation"):
+            submit(controller, assignment, json.dumps(verdict))
+        challenge = controller.gate_challenge(run_id)
+        evidence = {
+            "version": 1, "binding": challenge["binding"], "issuer": challenge["issuer"], "kind": challenge["kind"],
+            "observed_result": "pass", "exit_code": 0, "source_digest": digest({"fixture": step}),
+        }
+        observation = trusted.provision(challenge["binding"], evidence)
+        accepted = submit(controller, assignment, json.dumps(verdict))
+        checks = controller.inspect(run_id)["submissions"][accepted["submission_id"]]["checks"]
+        assert checks == [{**observation, "required": True}]
+    assert checked == []
     assert controller.inspect(run_id)["status"] == "complete"
 
 
@@ -331,3 +371,22 @@ def test_live_question_only_records_a_message(managed):
     assert state["messages"][0]["correlation_id"] == "live-q"
     assert state["active_step_id"] == "first" and state["accepted"] == {}
     assert state["assignment_ids"]["role-first"] == result["assignment_id"]
+
+
+def test_oversized_live_prompt_leaves_delivery_unclaimed(managed):
+    controller, _, _ = managed
+    controller.checks["verify"] = lambda artifacts, inputs: 0
+    run = controller.start("large-prompt", "implement managed " + "\\" * 20_000, "managed")
+    first = controller.dispatch("large-prompt", expected_version=run["version"],
+                                provider=provider_binding("default", "mock"))["assignment"]
+    receipt = submit(controller, first, "\\" * 256_000)
+
+    def unexpected_live_turn():
+        pytest.fail("A prompt over the JSONL limit must be refused before opening a turn")
+
+    controller.codex_connection = lambda binding: FixtureConnection(unexpected_live_turn)
+    with pytest.raises(WorkflowContractError, match="REFUSE_TURN_INPUT"):
+        controller.dispatch("large-prompt", expected_version=receipt["version"],
+                            provider=provider_binding("default", "codex-local", "fixture"))
+    _, pending = controller.store.list_outbox("large-prompt")
+    assert pending["status"] == "pending"

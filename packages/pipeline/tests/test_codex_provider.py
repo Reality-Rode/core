@@ -7,7 +7,13 @@ from pathlib import Path
 import pytest
 
 from pipeline import codex_provider
-from pipeline.codex_provider import CodexProvider, CodexProviderError, StdioTransport, probe_provider
+from pipeline.codex_provider import (
+    CodexProvider,
+    CodexProviderError,
+    StdioTransport,
+    probe_provider,
+    validate_managed_turn_inputs,
+)
 
 
 @pytest.fixture
@@ -41,14 +47,13 @@ class FakeAppServer:
     def __init__(
         self,
         *,
-        isolated=True,
         account="chatgpt",
         listed_model="codex-default",
         selected_model="codex-default",
         events=None,
         after_start=None,
+        reply_overrides=None,
     ):
-        self.tool_isolation_verified = isolated
         self.sent = []
         self.inbound = deque()
         self.account = account
@@ -60,6 +65,7 @@ class FakeAppServer:
             completed(),
         ]
         self.after_start = after_start
+        self.reply_overrides = reply_overrides or {}
         self.closed = False
 
     def send(self, message):
@@ -68,16 +74,23 @@ class FakeAppServer:
         if "id" not in message or method is None:  # A notification or a denial response.
             return
         replies = {
-            "initialize": {},
+            "initialize": {"userAgent": "realityrode/0.179.0 (fixture)"},
             "account/read": {
                 "account": {"type": self.account, "email": self.email} if self.account else None,
                 "requiresOpenaiAuth": True,
             },
             "model/list": {"data": [{"id": self.listed_model}]},
+            "configRequirements/read": {"requirements": None},
+            "hooks/list": {"data": [{"cwd": "fixture", "hooks": [], "warnings": [], "errors": []}]},
             "thread/start": {
+                "isolatedDynamicTools": True,
+                "instructionSources": [],
                 "model": self.selected_model,
                 "modelProvider": "openai",
-                "thread": {"id": f"thread-{self.methods().count('thread/start')}", "ephemeral": True},
+                "thread": {
+                    "id": f"thread-{self.methods().count('thread/start')}",
+                    "ephemeral": True, "environments": [], "cliVersion": "0.179.0",
+                },
                 "approvalPolicy": "never",
                 "sandbox": {"type": "readOnly", "networkAccess": False},
             },
@@ -90,7 +103,9 @@ class FakeAppServer:
             },
             "account/login/cancel": {"status": "canceled"},
         }
-        self.inbound.append({"id": message["id"], "result": replies[method]})
+        reply = replies[method]
+        reply.update(self.reply_overrides.get(method, {}))
+        self.inbound.append({"id": message["id"], "result": reply})
         if method == "turn/start":
             self.inbound.extend(self.events)
             if self.after_start:
@@ -123,7 +138,6 @@ def probe(binding, fake, **options):
         ({"account": "apiKey"}, "REFUSE_AUTH_POLICY", False, False),
         ({"account": "chatgptAuthTokens"}, "REFUSE_AUTH_POLICY", False, False),
         ({"listed_model": "different"}, "REFUSE_MODEL", True, False),
-        ({"isolated": False}, "REFUSE_TOOL_ISOLATION", True, True),
     ],
 )
 def test_preconditions_refuse_without_starting_a_thread(binding, options, reason, signed_in, available):
@@ -145,6 +159,36 @@ def test_selected_model_mismatch_refuses_before_turn(binding):
     fake = FakeAppServer(selected_model="different")
     assert probe(binding, fake)["refusal"] == "REFUSE_MODEL"
     assert "turn/start" not in fake.methods()
+
+
+@pytest.mark.parametrize(
+    ("method", "reply", "starts_thread"),
+    [
+        ("initialize", {"userAgent": "realityrode/0.178.0 (fixture)"}, False),
+        ("initialize", {"userAgent": None}, False),
+        ("configRequirements/read", {"requirements": {"hooks": {"SessionStart": [{}]}}}, False),
+        ("configRequirements/read", {"requirements": {"featureRequirements": {"hooks": True}}}, False),
+        ("thread/start", {"isolatedDynamicTools": False}, True),
+        ("thread/start", {"isolatedDynamicTools": None}, True),
+        ("thread/start", {"instructionSources": ["private-path"]}, True),
+        ("thread/start", {"thread": {"id": "a", "ephemeral": True, "environments": ["local"],
+                                       "cliVersion": "0.179.0"}}, True),
+        ("thread/start", {"thread": {"id": "a", "ephemeral": True, "environments": [],
+                                       "cliVersion": "0.180.0"}}, True),
+        ("thread/start", {"sandbox": {"type": "readOnly", "networkAccess": True}}, True),
+        ("hooks/list", {"data": []}, True),
+        ("hooks/list", {"data": [{"hooks": [{}], "warnings": [], "errors": []}]}, True),
+        ("hooks/list", {"data": [{"hooks": [], "warnings": ["private warning"], "errors": []}]}, True),
+    ],
+)
+def test_isolation_refuses_before_sending_any_prompt(binding, method, reply, starts_thread):
+    fake = FakeAppServer(reply_overrides={method: reply})
+    report = probe(binding, fake)
+    assert report["refusal"] == "REFUSE_TOOL_ISOLATION"
+    assert not report["states"]["execution_permitted"]
+    assert ("thread/start" in fake.methods()) is starts_thread
+    assert "turn/start" not in fake.methods()
+    assert "private" not in json.dumps(report)
 
 
 def test_verified_probe_and_fresh_thread_for_next_turn(binding):
@@ -187,10 +231,34 @@ def test_verified_probe_and_fresh_thread_for_next_turn(binding):
             request["ephemeral"] is True
             and request["approvalPolicy"] == "never"
             and request["sandbox"] == "read-only"
+            and request["isolatedDynamicTools"] is True
+            and request["dynamicTools"] == request["environments"] == []
+            and request["config"] == {"features.hooks": False}
+            and request["allowProviderModelFallback"] is False
+            and request["baseInstructions"]
             for request in thread_requests
         )
         assert thread_requests[1]["developerInstructions"] == "Fixed role instructions"
+        assert fake.sent[0]["params"]["capabilities"] == {"experimentalApi": True}
+        assert fake.methods().count("hooks/list") == 2
+        assert all(
+            entry["params"]["environments"] == [] for entry in fake.sent if entry.get("method") == "turn/start"
+        )
         assert fake.methods()[:4] == ["initialize", "initialized", "account/read", "model/list"]
+
+
+def test_managed_turn_requires_fresh_isolation_attestation(binding):
+    fake = FakeAppServer()
+    with CodexProvider(binding, transport_factory=lambda: fake) as client:
+        assert client.probe(synthetic_input="fixture", timeout_seconds=5)["refusal"] is None
+        fake.reply_overrides["thread/start"] = {"isolatedDynamicTools": False}
+        with pytest.raises(CodexProviderError, match="REFUSE_TOOL_ISOLATION"):
+            client.run_turn(
+                role_pack="Fixed role instructions", task_input="Private task input",
+                output_schema={}, validate_result=dict, timeout_seconds=5,
+            )
+        assert "Private task input" not in json.dumps(fake.sent)
+    assert fake.methods().count("turn/start") == 1
 
 
 def test_unverified_connection_cannot_run_managed_turn(binding):
@@ -201,6 +269,49 @@ def test_unverified_connection_cannot_run_managed_turn(binding):
                 role_pack="Fixed role instructions", task_input="Fixture",
                 output_schema={}, validate_result=dict, timeout_seconds=5,
             )
+    assert fake.sent == []
+
+
+def test_managed_turn_accepts_maximum_patch_in_a_single_candidate(binding):
+    patch = json.dumps({"content": "\\" * 127_990}, separators=(",", ":"))
+    assert 255_990 < len(patch.encode("utf-8")) <= 256_000
+    task_input = json.dumps({"task": "Review the candidate", "candidate": {"patch": patch}})
+    fake = FakeAppServer()
+    with CodexProvider(binding, transport_factory=lambda: fake) as client:
+        assert client.probe(synthetic_input="fixture", timeout_seconds=5)["refusal"] is None
+        fake.events = [item("agentMessage", thread_id="thread-2", text='{"ok":true}'),
+                       completed(thread_id="thread-2")]
+        result = client.run_turn(
+            role_pack="Review instructions", task_input=task_input, output_schema={},
+            validate_result=dict, timeout_seconds=5,
+        )
+    turn = next(entry for entry in fake.sent if entry.get("method") == "turn/start"
+                and entry["params"]["threadId"] == "thread-2")
+    assert turn["params"]["input"][0]["text"] == task_input
+    assert len(codex_provider._encode_frame(turn, "REFUSE_PROTOCOL")) <= 1024 * 1024
+    assert result["result"] == {"ok": True}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"role_pack": "é" * 16_001},
+        {"task_input": "é" * 320_001},
+        {"task_input": "\\" * 530_000},
+        {"task_input": "\ud800"},
+        {"output_schema": {"description": "x" * (1024 * 1024)}},
+        {"output_schema": {"maximum": float("nan")}},
+    ],
+)
+def test_preflight_rejects_oversize_or_invalid_wire_data_without_connecting(binding, overrides):
+    inputs = {"role_pack": "Review instructions", "task_input": "Synthetic task", "output_schema": {}}
+    inputs.update(overrides)
+    with pytest.raises(CodexProviderError, match="REFUSE_TURN_INPUT"):
+        validate_managed_turn_inputs(**inputs)
+    fake = FakeAppServer()
+    with CodexProvider(binding, transport_factory=lambda: fake) as client:
+        with pytest.raises(CodexProviderError, match="REFUSE_TURN_INPUT"):
+            client.run_turn(**inputs, validate_result=dict, timeout_seconds=5)
     assert fake.sent == []
 
 
@@ -299,6 +410,20 @@ def test_managed_browser_login_and_identity_redaction(binding):
         client.start_login()
         client.cancel_login()
     assert fake.closed
+
+
+@pytest.mark.parametrize(
+    "requirements", [{"cliAuthCredentialsStore": "file"}, {"chatgptBaseUrl": "https://example.test/"}],
+)
+def test_managed_auth_override_cannot_redirect_login_or_probe(binding, requirements):
+    fake = FakeAppServer(reply_overrides={"configRequirements/read": {"requirements": requirements}})
+    assert probe(binding, fake)["refusal"] == "REFUSE_AUTH_POLICY"
+    assert "thread/start" not in fake.methods()
+
+    with CodexProvider(binding, transport_factory=lambda: fake) as client:
+        with pytest.raises(CodexProviderError, match="REFUSE_AUTH_POLICY"):
+            client.start_login()
+    assert "account/login/start" not in fake.methods()
 
 
 def test_binding_rejects_custom_launch_and_auth_fields(binding):

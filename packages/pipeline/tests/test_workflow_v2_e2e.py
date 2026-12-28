@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -29,6 +30,23 @@ def document(path, metadata):
     path.write_text(f"---\n{json.dumps(metadata)}\n---\nSynthetic integration fixture.\n", encoding="utf-8")
 
 
+def git(repository, *args):
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+    return subprocess.run(
+        ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.autocrlf=false",
+         "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", *args],
+        cwd=repository, env=env, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+def is_verified(content):
+    if content.startswith(b"{"):
+        operations = json.loads(content)["operations"]
+        return bool(operations) and all(op["content"].startswith("verified:") for op in operations)
+    return content.startswith(b"verified:")
+
+
 @pytest.fixture
 def install(tmp_path):
     def make_controller(*, channels=(), parallel=False, retries=2):
@@ -39,6 +57,14 @@ def install(tmp_path):
             spec["steps"][0]["workers"] = [
                 {"id": worker, "assigned_paths": [f"src/{worker}/"]} for worker in ("left", "right")
             ]
+        paths = ["src/left", "src/right"] if parallel else ["src"]
+        for directory in paths:
+            target = tmp_path / directory / "fixture.txt"
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b"baseline\n")
+        git(tmp_path, "init", "--template=")
+        git(tmp_path, "add", "src")
+        git(tmp_path, "commit", "-m", "Synthetic workflow baseline")
         knowledge = tmp_path / "knowledge"
         for step in spec["steps"]:
             role = step["role_id"]
@@ -54,7 +80,7 @@ def install(tmp_path):
 
         def check(artifacts, inputs):
             observations.append((tuple(artifacts), tuple(inputs)))
-            return int(not all(content.startswith(b"verified:") for content in artifacts.values()))
+            return int(not all(is_verified(content) for content in artifacts.values()))
 
         def reopen():
             return WorkflowController(
@@ -85,6 +111,15 @@ def actor(assignment):
 
 def submit(controller, assignment, label, *, supersedes=None, finding=None, verified=True):
     content = f"{'verified' if verified else 'invalid'}:{label}"
+    if assignment["output_contract"] == "patch-v1":
+        (directory,) = assignment["exclusive_paths"]
+        path = f"{directory}fixture.txt"
+        content = json.dumps({
+            "version": "patch-v1",
+            "assignment_id": assignment["assignment_id"],
+            "baseline_head": git(controller.repository, "rev-parse", "HEAD"),
+            "operations": [{"kind": "modify", "path": path, "content": content + "\n"}],
+        })
     receipt = controller.record(
         assignment["run_id"], **actor(assignment), artifacts={label: content},
         result={
@@ -98,6 +133,9 @@ def submit(controller, assignment, label, *, supersedes=None, finding=None, veri
         },
     )
     assert receipt["run_id"] == assignment["run_id"]
+    if assignment["output_contract"] == "patch-v1":
+        assert receipt["patch"]["changed_paths"] == [path]
+        assert (controller.repository / path).read_bytes() == b"baseline\n"
     return receipt
 
 

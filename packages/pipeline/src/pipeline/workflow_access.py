@@ -19,15 +19,16 @@ from yaml import YAMLError
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, confined_path
 from .role_injection_export import discover_active_docs
+from .workflow_checks import TrustedChecks, validate_issuers
 from .workflow_controller import STORE_FILENAME, WorkflowController
-from .workflow_store import read_assignment
+from .workflow_store import digest, read_assignment
 
 _HEX_256 = re.compile(r"[0-9a-f]{64}")
 _BASE_POLICIES = {"policy-destructive-ops": "1.0.0", "policy-secrets": "1.0.0"}
 _OPERATOR_TOKEN = "RR_WORKFLOW_OPERATOR_TOKEN"
 
 
-def _access_path() -> Path:
+def _profile_directory() -> Path:
     # Resolve the OS principal's home independently of request or shell environment overrides.
     if os.name == "nt":
         import ctypes
@@ -55,7 +56,11 @@ def _access_path() -> Path:
         import pwd
 
         home = Path(pwd.getpwuid(os.geteuid()).pw_dir)
-    return home / ".reality-rode" / "workflow-access.json"
+    return home / ".reality-rode"
+
+
+def _access_path() -> Path:
+    return _profile_directory() / "workflow-access.json"
 
 
 def _rollout_record(org: OrgPaths) -> dict[str, Any]:
@@ -87,6 +92,10 @@ def _rollout_record(org: OrgPaths) -> dict[str, Any]:
         return matches[0]
     except (KeyError, OSError, TypeError, ValueError) as exc:
         raise ValueError("REFUSE_ROLLOUT: managed workflows require a local organization rollout") from exc
+
+
+def _authority_root() -> Path:
+    return _profile_directory() / "workflow-authority"
 
 
 class WorkflowAccess:
@@ -165,12 +174,14 @@ class WorkflowAccess:
         if rollout.get("enabled") is not True:
             raise ValueError("REFUSE_ROLLOUT: managed workflow rollout is disabled")
         manifest = current.manifest
+        issuers = validate_issuers(rollout.get("trusted_check_issuers"))
         return {
             "organization_id": current.org_id,
             "repository_id": str(current.target_repo_root),
             "active_role_ids": sorted(manifest.active_roles) if manifest else None,
             "excluded_ids": sorted(manifest.excluded_ids) if manifest else [],
             "allow_mock": rollout.get("allow_mock") is True,
+            **({"trusted_check_issuers": issuers} if issuers else {}),
             "restrictions": [{"required_policy_ids": sorted(self.shared_policies())}],
         }
 
@@ -182,12 +193,24 @@ class WorkflowAccess:
     def controller(self, **kwargs: Any) -> WorkflowController:
         org = self.org
         manifest = org.manifest
+        # The authority location is selected by the local OS profile, never by a request or a repository.
+        namespace = digest([org.org_id, str(org.target_repo_root)]).removeprefix("sha256:")
+        authority = _authority_root().absolute() / namespace
+        if authority.resolve() != authority or authority.is_relative_to(org.target_repo_root):
+            raise ValueError("REFUSE_EVIDENCE: workflow authority must be outside the target repository")
+        try:
+            issuers = validate_issuers(_rollout_record(org).get("trusted_check_issuers"))
+        except ValueError:
+            # Controller policy revalidation owns revocation after rollout drift.
+            issuers = {}
         return WorkflowController(
             organization_id=org.org_id, repository=org.target_repo_root,
             knowledge_dir=org.knowledge_dir, data_dir=org.data_dir,
             active_role_ids=manifest.active_roles if manifest else None,
             default_workflow_id=manifest.default_workflow if manifest else "feature-delivery",
             excluded_ids=manifest.excluded_ids if manifest else (),
+            patch_storage=authority / "patches",
+            trusted_checks=TrustedChecks(authority / "evidence", issuers) if issuers else None,
             authorization=self.authorization, **kwargs,
         )
 

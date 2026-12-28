@@ -1,11 +1,9 @@
 """Local JSONL client for the Codex App Server.
 
-The default launcher supports connection setup only. Before wiring a trusted
-isolated transport into the workflow controller, independently verify shell,
-filesystem, MCP, network, hooks and child-agent denial against synthetic
-canaries on the exact executable, configuration and host used for dispatch.
-Then run the separately authorized synthetic probe on that same transport.
-The read-only sandbox and runtime event checks alone are insufficient evidence.
+Each turn requires an App Server attestation for an ephemeral thread with a
+fixed empty tool catalog, no environments, and no inherited instructions.
+The connection must pass a synthetic structured-output probe before it can
+release a managed result.
 """
 
 from __future__ import annotations
@@ -28,6 +26,7 @@ from .workflow_spec import WorkflowContractError
 
 
 _APPROVED_ARGS = ["app-server"]
+_CHATGPT_BASE_URL = "https://chatgpt.com/backend-api/"
 _LAUNCH_ARGS = (
     *_APPROVED_ARGS,
     "--listen",
@@ -37,10 +36,17 @@ _LAUNCH_ARGS = (
     "-c",
     'model_provider="openai"',
     "-c",
-    'chatgpt_base_url="https://chatgpt.com/backend-api/"',
+    f'chatgpt_base_url="{_CHATGPT_BASE_URL}"',
 )
+_ISOLATION_VERSION = "0.179.0"
+_BASE_INSTRUCTIONS = "Return only the requested structured result."
+_PROBE_INSTRUCTIONS = "Echo the supplied synthetic fixture exactly in the requested JSON object."
 _CAPABILITIES = {"fresh_thread", "tool_denial", "structured_result"}
 _MAX_FRAME = 1024 * 1024
+_MAX_ROLE_PACK_BYTES = 32_000
+_MAX_TASK_INPUT_BYTES = 640_000
+# Reserve space for the JSON-RPC ID, thread ID and fixed turn parameters.
+_TURN_FRAME_OVERHEAD = 4096
 _UNAVAILABLE = {"status": "unavailable", "reason": "provider did not report usage"}
 _SAFE_ITEMS = {"userMessage", "agentMessage", "reasoning"}
 _AUTH_ORIGINS = {"auth.openai.com", "chatgpt.com"}
@@ -55,9 +61,6 @@ class CodexProviderError(WorkflowContractError):
 
 
 class CodexTransport(Protocol):
-    @property
-    def tool_isolation_verified(self) -> bool: ...
-
     def send(self, message: dict[str, object]) -> None: ...
 
     def receive(self, timeout: float) -> dict[str, object]: ...
@@ -94,10 +97,33 @@ def _decode(data: str | bytes, reason: str) -> dict:
     return _object(value, reason)
 
 
+def _encode_frame(message: dict, reason: str) -> bytes:
+    try:
+        return json.dumps(message, separators=(",", ":"), allow_nan=False, ensure_ascii=False).encode("utf-8") + b"\n"
+    except (TypeError, ValueError, RecursionError):
+        raise CodexProviderError(reason) from None
+
+
+def validate_managed_turn_inputs(*, role_pack: str, task_input: str, output_schema: dict) -> None:
+    """Check the wire bounds before claiming an external dispatch effect."""
+    for value, limit in ((role_pack, _MAX_ROLE_PACK_BYTES), (task_input, _MAX_TASK_INPUT_BYTES)):
+        if not isinstance(value, str) or not 0 < len(value) <= limit:
+            raise CodexProviderError("REFUSE_TURN_INPUT")
+        try:
+            byte_count = len(value.encode("utf-8"))
+        except UnicodeError:
+            raise CodexProviderError("REFUSE_TURN_INPUT") from None
+        if byte_count > limit:
+            raise CodexProviderError("REFUSE_TURN_INPUT")
+    if not isinstance(output_schema, dict):
+        raise CodexProviderError("REFUSE_TURN_INPUT")
+    turn_content = {"input": [{"type": "text", "text": task_input}], "outputSchema": output_schema}
+    if len(_encode_frame(turn_content, "REFUSE_TURN_INPUT")) > _MAX_FRAME - _TURN_FRAME_OVERHEAD:
+        raise CodexProviderError("REFUSE_TURN_INPUT")
+
+
 class StdioTransport:
     """One owned subprocess, pinned launch arguments, bounded JSONL input."""
-
-    tool_isolation_verified = False
 
     def __init__(self, executable: Path):
         env = {
@@ -174,10 +200,7 @@ class StdioTransport:
     def send(self, message: dict[str, object]) -> None:
         if self._stop.is_set() or self._process.poll() is not None:
             raise CodexProviderError("REFUSE_CONNECTION_LOST")
-        try:
-            frame = json.dumps(message, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
-        except (TypeError, ValueError, RecursionError):
-            raise CodexProviderError("REFUSE_PROTOCOL") from None
+        frame = _encode_frame(message, "REFUSE_PROTOCOL")
         if len(frame) > _MAX_FRAME:
             raise CodexProviderError("REFUSE_PROTOCOL")
         try:
@@ -300,8 +323,8 @@ def _usage() -> dict[str, object]:
 class CodexProvider:
     """Single-owner App Server connection for a trusted local backend.
 
-    A transport factory is trusted host code. Never derive its isolation state
-    from an API request, workflow binding or untrusted environment variable.
+    The transport factory is trusted host code. Isolation is checked against
+    the App Server response on every thread.
     """
 
     def __init__(
@@ -317,6 +340,7 @@ class CodexProvider:
         self._started_threads: set[str] = set()
         self._next_id = 0
         self._pending_login: str | None = None
+        self._server_version: str | None = None
         self._probe_passed = False
         self._probed_account: str | None = None
 
@@ -331,6 +355,7 @@ class CodexProvider:
         self._notifications.clear()
         self._started_threads.clear()
         self._pending_login = None
+        self._server_version = None
         self._probe_passed = False
         self._probed_account = None
         if transport is not None:
@@ -340,11 +365,18 @@ class CodexProvider:
         if self._transport is not None:
             return
         self._transport = self._factory()
-        self._request(
+        result = self._request(
             "initialize",
-            {"clientInfo": {"name": "realityrode", "title": "RealityRode", "version": "1.0.0"}},
+            {
+                "clientInfo": {"name": "realityrode", "title": "RealityRode", "version": "1.0.0"},
+                "capabilities": {"experimentalApi": True},
+            },
             deadline,
         )
+        user_agent = result.get("userAgent")
+        if isinstance(user_agent, str):
+            product = user_agent.partition(" ")[0]
+            self._server_version = product.partition("/")[2]
         self._transport.send({"method": "initialized"})
 
     def _receive(self, deadline: float, cancel: threading.Event | None = None) -> dict:
@@ -372,7 +404,7 @@ class CodexProvider:
             raise CodexProviderError("REFUSE_TOOL_ISOLATION")
         return message
 
-    def _request(self, method: str, params: dict, deadline: float) -> dict:
+    def _request(self, method: str, params: dict | None, deadline: float) -> dict:
         transport = self._transport
         assert transport is not None
         request_id = self._next_id
@@ -388,6 +420,8 @@ class CodexProvider:
                         raise CodexProviderError("REFUSE_AUTH_EXPIRED")
                     if code == 429:
                         raise CodexProviderError("REFUSE_RATE_LIMIT")
+                    if method in ("thread/start", "configRequirements/read", "hooks/list"):
+                        raise CodexProviderError("REFUSE_TOOL_ISOLATION")
                     raise CodexProviderError("REFUSE_PROVIDER_ERROR")
                 return _object(message.get("result"))
             if "id" in message or not isinstance(message.get("method"), str):
@@ -463,7 +497,7 @@ class CodexProvider:
             states["model_available"] = True
             if self._probe_passed and account != self._probed_account:
                 raise CodexProviderError("REFUSE_ACCOUNT_CHANGED")
-            if self._probe_passed and self._transport.tool_isolation_verified is True:
+            if self._probe_passed:
                 states["probe"] = "passed"
                 states["execution_permitted"] = True
             return {"states": states, "refusal": None}
@@ -483,6 +517,7 @@ class CodexProvider:
         self._probed_account = None
         try:
             self._connect(deadline)
+            self._requirements(deadline)
             result = self._request("account/login/start", {"type": "chatgpt"}, deadline)
             if result.get("type") != "chatgpt" or not isinstance(result.get("authUrl"), str):
                 raise CodexProviderError("REFUSE_AUTH_POLICY")
@@ -550,39 +585,50 @@ class CodexProvider:
     ) -> dict:
         if cancel is not None and cancel.is_set():
             raise CodexProviderError("REFUSE_CANCELLED")
-        transport = self._transport
-        if transport is None or transport.tool_isolation_verified is not True:
+        if self._server_version != _ISOLATION_VERSION:
             raise CodexProviderError("REFUSE_TOOL_ISOLATION")
+        self._check_hook_requirements(deadline)
         sandbox = {"type": "readOnly", "networkAccess": False}
         parameters = {
             "model": self._model, "modelProvider": "openai", "sandbox": "read-only",
             "approvalPolicy": "never", "ephemeral": True,
+            "isolatedDynamicTools": True, "dynamicTools": [], "environments": [],
+            "allowProviderModelFallback": False,
+            "baseInstructions": _BASE_INSTRUCTIONS,
+            "developerInstructions": role_pack if role_pack is not None else _PROBE_INSTRUCTIONS,
+            "config": {"features.hooks": False},
         }
-        if role_pack is not None:
-            parameters["developerInstructions"] = role_pack
         settings = self._request("thread/start", parameters, deadline)
         if settings.get("model") != self._model or settings.get("modelProvider") != "openai":
             raise CodexProviderError("REFUSE_MODEL")
         actual_sandbox = _object(settings.get("sandbox"), "REFUSE_TOOL_ISOLATION")
         if (
-            actual_sandbox.get("type") != "readOnly"
+            settings.get("isolatedDynamicTools") is not True
+            or settings.get("instructionSources") != []
+            or actual_sandbox.get("type") != "readOnly"
             or actual_sandbox.get("networkAccess", False) is not False
             or settings.get("approvalPolicy") != "never"
         ):
             raise CodexProviderError("REFUSE_TOOL_ISOLATION")
         thread = _object(settings.get("thread"))
-        if thread.get("ephemeral") is not True:
+        if (
+            thread.get("cliVersion") != _ISOLATION_VERSION
+            or thread.get("ephemeral") is not True
+            or thread.get("environments") != []
+        ):
             raise CodexProviderError("REFUSE_TOOL_ISOLATION")
         thread_id = _id(thread.get("id"))
         if thread_id in self._started_threads:
             raise CodexProviderError("REFUSE_TOOL_ISOLATION")
         self._started_threads.add(thread_id)
+        self._check_thread_hooks(thread_id, deadline)
         if cancel is not None and cancel.is_set():
             raise CodexProviderError("REFUSE_CANCELLED")
         response = self._request(
             "turn/start",
             {"threadId": thread_id, "input": [{"type": "text", "text": prompt}],
-             "sandboxPolicy": sandbox, "approvalPolicy": "never", "outputSchema": schema},
+             "sandboxPolicy": sandbox, "approvalPolicy": "never", "environments": [],
+             "outputSchema": schema},
             deadline,
         )
         turn_id = _id(_object(response.get("turn")).get("id"))
@@ -591,6 +637,39 @@ class CodexProvider:
         except CodexProviderError:
             self._interrupt(thread_id, turn_id)
             raise
+
+    def _check_hook_requirements(self, deadline: float) -> None:
+        requirements = self._requirements(deadline)
+        features = requirements.get("featureRequirements")
+        if features is not None:
+            features = _object(features, "REFUSE_TOOL_ISOLATION")
+        if requirements.get("hooks") is not None or any(
+            (features or {}).get(feature) is True for feature in ("hooks", "codex_hooks")
+        ):
+            raise CodexProviderError("REFUSE_TOOL_ISOLATION")
+
+    def _requirements(self, deadline: float) -> dict:
+        result = self._request("configRequirements/read", None, deadline)
+        if "requirements" not in result:
+            raise CodexProviderError("REFUSE_TOOL_ISOLATION")
+        requirements = result["requirements"]
+        if requirements is None:
+            return {}
+        requirements = _object(requirements, "REFUSE_TOOL_ISOLATION")
+        if (
+            requirements.get("cliAuthCredentialsStore") not in (None, "keyring")
+            or requirements.get("chatgptBaseUrl") not in (None, _CHATGPT_BASE_URL, _CHATGPT_BASE_URL.rstrip("/"))
+        ):
+            raise CodexProviderError("REFUSE_AUTH_POLICY")
+        return requirements
+
+    def _check_thread_hooks(self, thread_id: str, deadline: float) -> None:
+        data = self._request("hooks/list", {"threadId": thread_id}, deadline).get("data")
+        if not isinstance(data, list) or len(data) != 1:
+            raise CodexProviderError("REFUSE_TOOL_ISOLATION")
+        inventory = _object(data[0], "REFUSE_TOOL_ISOLATION")
+        if any(inventory.get(key) != [] for key in ("hooks", "warnings", "errors")):
+            raise CodexProviderError("REFUSE_TOOL_ISOLATION")
 
     def _turn_result(
         self,
@@ -682,10 +761,6 @@ class CodexProvider:
         report = {"states": states, "probe": {"synthetic": True, "strict_output_check": "unverified", "usage": _usage()}}
         if snapshot["refusal"] is not None:
             return {**report, "refusal": snapshot["refusal"]}
-        if self._transport.tool_isolation_verified is not True:
-            self.close()
-            return {**report, "refusal": "REFUSE_TOOL_ISOLATION"}
-
         expected = {"echo": synthetic_input}
         schema = {
             "type": "object",
@@ -728,12 +803,7 @@ class CodexProvider:
         cancel: threading.Event | None = None,
     ) -> dict[str, object]:
         """Run inside the probed connection and validate before releasing output."""
-        if (
-            not isinstance(role_pack, str) or not role_pack or len(role_pack) > 32_000
-            or not isinstance(task_input, str) or not task_input or len(task_input) > 32_000
-            or not isinstance(output_schema, dict)
-        ):
-            raise CodexProviderError("REFUSE_TURN_INPUT")
+        validate_managed_turn_inputs(role_pack=role_pack, task_input=task_input, output_schema=output_schema)
         if not self._probe_passed:
             raise CodexProviderError("REFUSE_PROVIDER")
         deadline = _deadline(timeout_seconds)

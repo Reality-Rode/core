@@ -19,6 +19,7 @@ from .injector import _parse_frontmatter
 from .redaction import redact_obj, redact_text
 from .role_injection_export import discover_active_docs
 from .workflow_channels import deliver_message
+from .workflow_checks import CHECK_KINDS, TrustedChecks
 from .workflow_guard import build_assignment_pack, validate_result_envelope
 from .workflow_spec import (
     WorkflowConflictError,
@@ -147,6 +148,8 @@ class WorkflowController:
         hooks: Mapping[str, Hook] | None = None,
         codex_connection: Callable[[Record], CodexProvider] = CodexProvider,
         authorization: Authorization | None = None,
+        patch_storage: Path | None = None,
+        trusted_checks: TrustedChecks | None = None,
     ):
         self.organization_id = organization_id
         self.repository = Path(repository).resolve()
@@ -160,6 +163,8 @@ class WorkflowController:
         self.codex_connection = codex_connection
         self.authorization = authorization
         self._store_path = Path(data_dir) / STORE_FILENAME
+        self.patch_storage = Path(patch_storage) if patch_storage is not None else Path(data_dir) / "workflow-patches"
+        self.trusted_checks = trusted_checks
 
     @cached_property
     def store(self) -> WorkflowStore:
@@ -170,6 +175,11 @@ class WorkflowController:
                 "CREATE TABLE IF NOT EXISTS broker_results ("
                 "assignment_id TEXT REFERENCES assignments(assignment_id), result_id TEXT,"
                 " request_digest TEXT, result TEXT, PRIMARY KEY (assignment_id, result_id))"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS broker_patch_applications ("
+                "assignment_id TEXT REFERENCES assignments(assignment_id), artifact_digest TEXT, "
+                "application TEXT NOT NULL, PRIMARY KEY (assignment_id, artifact_digest))"
             )
         return store
 
@@ -255,13 +265,21 @@ class WorkflowController:
         safe_task = redact_text(task)
         if not safe_task.strip() or len(safe_task.encode()) > PACK_BYTES:
             _refuse("REFUSE_WORKFLOW", "task is missing or exceeds its size limit")
-        baseline = digest({
-            "repository": snapshot(self.repository), "catalog": catalog_digest, "task": safe_task,
-        })
+        broker_task = safe_task
+        if self._uses_patch_contract(spec):
+            from .workflow_patch import capture_patch_baseline
+
+            baseline_head = capture_patch_baseline(self.repository, storage_root=self.patch_storage)
+            baseline_repository = {"patch_baseline_head": baseline_head}
+            # Store the pin in the same transaction that creates the run, alongside its existing broker task.
+            broker_task = "\x00" + canonical_json({"task": safe_task, "patch_baseline_head": baseline_head})
+        else:
+            baseline_repository = snapshot(self.repository)
+        baseline = digest({"repository": baseline_repository, "catalog": catalog_digest, "task": safe_task})
         run = engine.create_run(
             self.store, organization_id=self.organization_id, repository_id=self.repository_id,
             root_session_id=run_id, spec=spec, baseline_digest=baseline,
-            broker_metadata=(catalog_digest, safe_task),
+            broker_metadata=(catalog_digest, broker_task),
             plan_only=preview["plan_only"],
         )
         return run
@@ -288,7 +306,119 @@ class WorkflowController:
                     reason="workflow or required knowledge changed or is unavailable",
                 )
             _refuse("REFUSE_POLICY", "workflow or required knowledge changed or is unavailable")
-        return saved[1]
+        task = saved[1]
+        if self._uses_patch_contract(run["spec"]) and task.startswith("\x00"):
+            return self._patch_metadata(run, saved)["task"]
+        return task
+
+    @staticmethod
+    def _contract_version(contract: object) -> object:
+        return contract.get("version") if isinstance(contract, Mapping) else contract
+
+    def _uses_patch_contract(self, spec: Record) -> bool:
+        return any(self._contract_version(step["output_contract"]) == "patch-v1" for step in spec["steps"])
+
+    @staticmethod
+    def _patch_metadata(run: Record, saved: tuple[str, str] | None) -> Record:
+        if not saved or not saved[1].startswith("\x00"):
+            _refuse("REFUSE_PATCH", "the run has no pinned patch baseline")
+        catalog, stored = saved
+        try:
+            metadata = json.loads(stored[1:])
+            baseline = digest({"repository": {"patch_baseline_head": metadata["patch_baseline_head"]},
+                               "catalog": catalog, "task": metadata["task"]})
+        except (KeyError, ValueError, TypeError, RecursionError):
+            _refuse("REFUSE_PATCH", "the run's patch baseline metadata is invalid")
+        if baseline != run["baseline_digest"]:
+            _refuse("REFUSE_PATCH", "the patch baseline does not match the authoritative run")
+        return metadata
+
+    def _patch_baseline(self, run: Record) -> str:
+        with self.store.transaction(write=False) as db:
+            saved = db.execute(
+                "SELECT catalog_digest, task FROM broker_runs WHERE run_id = ?", (run["run_id"],),
+            ).fetchone()
+        return self._patch_metadata(run, saved)["patch_baseline_head"]
+
+    def _patch_kwargs(self, run: Record, assignment: Record, content: bytes) -> Record:
+        permissions = self._pack(assignment, assignment["role_id"], "")["permissions"]
+        if "propose_patch" not in permissions["allowed_actions"]:
+            _refuse("REFUSE_PATCH", "the assignment cannot propose a patch")
+        return {
+            "storage_root": self.patch_storage, "baseline_head": self._patch_baseline(run),
+            "assignment": assignment, "permissions": permissions, "payload": content,
+        }
+
+    def _require_checks(self, step: Record) -> None:
+        reserved = set(CHECK_KINDS)
+        registered = set(self.checks) - reserved
+        if self.trusted_checks is not None:
+            registered.update(self.trusted_checks.issuers)
+        missing = set(step["required_checks"]) - registered
+        if missing:
+            _refuse("REFUSE_RESULT", "no trusted runner for " + ", ".join(sorted(missing)))
+
+    def _gate_challenge(self, run: Record, step: Record) -> Record:
+        gate = engine.feature_gate(run, step)
+        if not gate or run["active_step_id"] != step["step_id"] or run["status"] not in {"ready", "running"}:
+            _refuse("REFUSE_EVIDENCE", "the run is not at a current feature-delivery gate")
+        self._require_checks(step)
+        from .workflow_patch import verify_patch_application
+
+        _, check_id = gate
+        index, _ = self._step(run, step["step_id"])
+        previous_id = run["spec"]["steps"][index - 1]["step_id"]
+        previous = list(run["accepted"].get(previous_id, {}).values())
+        implementations = list(run["accepted"].get("implement", {}).values())
+        if not previous or not implementations:
+            _refuse("REFUSE_EVIDENCE", "the gate has no accepted input and patch candidate")
+        bindings = []
+        workspaces = []
+        for submission in implementations:
+            assignment_id = submission["assignment_id"]
+            assignment = self.store.get_assignment(assignment_id)
+            if len(submission["artifacts"]) != 1 or self._contract_version(assignment["output_contract"]) != "patch-v1":
+                _refuse("REFUSE_EVIDENCE", "implementation must produce a broker-verified patch")
+            artifact = submission["artifacts"][0]
+            application = verify_patch_application(**self._patch_kwargs(run, assignment, self._content(artifact["digest"])))
+            recorded = self._saved_patch(assignment_id, artifact["digest"])
+            if recorded != self._patch_summary(application):
+                _refuse("REFUSE_EVIDENCE", "candidate does not match its sealed application receipt")
+            bindings.append({"submission_id": submission["submission_id"], "artifact": artifact, **recorded})
+            workspaces.append(str(application.workspace))
+        binding = {
+            "organization_id": run["organization_id"], "repository_id": run["repository_id"],
+            "workflow_id": run["workflow_id"], "run_id": run["run_id"], "revision": run["revision"],
+            "baseline_digest": run["baseline_digest"], "step_id": step["step_id"], "check_id": check_id,
+            "candidates": bindings,
+            "predecessor_submission_ids": [item["submission_id"] for item in previous],
+            "input_artifact_digests": [artifact["digest"] for item in previous for artifact in item["artifacts"]],
+        }
+        return {"binding": binding, "candidate_workspaces": workspaces,
+                "issuer": self.trusted_checks.issuers[check_id], "kind": CHECK_KINDS[check_id]}
+
+    def gate_challenge(self, run_id: str) -> Record:
+        """Expose host-only evidence inputs to the authorized local operator."""
+        run = self.inspect(run_id)
+        self._policy(run)
+        _, step = self._step(run, run["active_step_id"])
+        return self._gate_challenge(run, step)
+
+    def _gate_dispatch_context(self, run: Record, step: Record, *, live: bool) -> Record | None:
+        if not engine.feature_gate(run, step):
+            return None
+        challenge = self._gate_challenge(run, step)
+        if live:
+            # Obtain host evidence before opening a provider turn. Missing evidence consumes no attempt.
+            challenge["observation"] = self.trusted_checks.observe(challenge["binding"])
+        return challenge
+
+    def _observe_gate(self, run: Record, step: Record, assignment: Record) -> Record:
+        binding = self._gate_challenge(run, step)["binding"]
+        for key in ("predecessor_submission_ids", "input_artifact_digests"):
+            if binding[key] != assignment[key]:
+                _refuse("REFUSE_EVIDENCE", "the assignment inputs do not match the gate binding")
+        return self.trusted_checks.observe(binding)
 
     def _pack(
         self, assignment: Record, role_id: str, task: str, *,
@@ -357,10 +487,9 @@ class WorkflowController:
         binding = engine._provider(run, provider)
         if binding["transport_kind"] == "mock" and binding["provider_id"] != "mock":
             _refuse("REFUSE_PROVIDER", "offline mock must be selected explicitly")
-        engine.feature_gate(run, step)
-        missing = set(step["required_checks"]) - self.checks.keys()
-        if missing:
-            _refuse("REFUSE_RESULT", "no trusted runner for " + ", ".join(sorted(missing)))
+        self._require_checks(step)
+        live = binding["transport_kind"] == "app_server_stdio"
+        challenge = self._gate_dispatch_context(run, step, live=live)
         steps = run["spec"]["steps"]
         previous = list(run["accepted"].get(steps[index - 1]["step_id"], {}).values()) if index else []
         artifacts = [entry for submission in previous for entry in submission["artifacts"]]
@@ -381,7 +510,7 @@ class WorkflowController:
         if "submit" not in preview_pack["permissions"]["allowed_actions"]:
             _refuse("REFUSE_POLICY", "the role cannot submit from this assignment")
         connection = None
-        if binding["transport_kind"] == "app_server_stdio":
+        if live:
             connection = stack.enter_context(self.codex_connection(binding))
             self._require_live(connection)
         self._policy(self.inspect(run_id))
@@ -390,7 +519,7 @@ class WorkflowController:
             step_id=step["step_id"], agent_id=worker, provider=binding,
             input_artifact_ids=[entry["artifact_id"] for entry in artifacts],
         )
-        dispatch = self._dispatch_payload(run, assignment, task, handoff=handoff)
+        dispatch = self._dispatch_payload(run, assignment, task, handoff=handoff, challenge=challenge)
         self._policy(self.inspect(run_id))
         if connection is not None:
             return self._execute_live(connection, dispatch, expected_version=assignment["run_version"])
@@ -400,6 +529,7 @@ class WorkflowController:
 
     def _dispatch_payload(
         self, run: Record, assignment: Record, task: str, *, handoff: str | None = None,
+        challenge: Record | None = None,
     ) -> Record:
         # Keep the transmitted pack limited to this assignment and redacted dependencies.
         pack_assignment = dict(assignment)
@@ -417,10 +547,41 @@ class WorkflowController:
         for old in assignment["rejected_submissions"]:
             prior = old["artifacts"]
             inputs.update({entry["artifact_id"]: self._content(entry["digest"]) for entry in prior})
-        return {
+        dispatch = {
             "assignment": assignment, "pack": pack, "task": task,
             "inputs": {key: value.decode("utf-8") for key, value in inputs.items()},
         }
+        _, step = self._step(run, assignment["step_id"])
+        gate = engine.feature_gate(run, step)
+        if self._contract_version(assignment["output_contract"]) == "patch-v1":
+            dispatch["contract"] = {
+                "content": {"version": "patch-v1", "assignment_id": assignment["assignment_id"],
+                            "baseline_head": self._patch_baseline(run),
+                            "operations": [{"kind": "modify", "path": "<assigned file>", "content": "<full UTF-8 replacement>"}]},
+                "instructions": "Submit exactly one artifact with content containing this JSON object. "
+                "Use create, modify or delete file operations in your effective exclusive paths. "
+                "Include complete UTF-8 file content for create or modify. Omit content for delete. "
+                "Use an artifact ID unique to the attempt. The broker applies the patch in isolation.",
+            }
+        elif gate and challenge is not None:
+            binding = challenge["binding"]
+            dispatch["contract"] = {
+                "content": {"kind": gate[0], "verdict": "pass", "revision": assignment["revision"],
+                            "input_artifact_digests": assignment["input_artifact_digests"]},
+                "instructions": "A pass submission contains exactly this JSON verdict in one artifact with an "
+                "ID unique to this attempt. Review the candidate and predecessor inputs. A separate host "
+                "observation is mandatory. Use the structured rejection action with the independent check ID "
+                "and evidence digest for a verified failure. Candidate content may be in inputs by artifact ID.",
+                "candidates": [
+                    candidate if candidate["artifact"]["artifact_id"] in inputs else {
+                        **candidate, "patch": self._content(candidate["artifact"]["digest"]).decode("utf-8"),
+                    }
+                    for candidate in binding["candidates"]
+                ],
+            }
+            if "observation" in challenge:
+                dispatch["contract"]["independent_observation"] = challenge["observation"]
+        return dispatch
 
     @staticmethod
     def _require_live(connection: CodexProvider) -> None:
@@ -442,6 +603,8 @@ class WorkflowController:
         self, connection: CodexProvider, dispatch: Record, *,
         expected_version: int, effect: Record | None = None,
     ) -> Record:
+        from .codex_provider import validate_managed_turn_inputs
+
         assignment = dispatch["assignment"]
         assignment_id = assignment["assignment_id"]
         run_id = assignment["run_id"]
@@ -456,7 +619,9 @@ class WorkflowController:
             "predecessor_submission_ids": assignment["predecessor_submission_ids"],
             "input_artifact_digests": assignment["input_artifact_digests"],
             "output_contract": assignment["output_contract"],
+            "contract": redact_obj(dispatch.get("contract")),
         })
+        validate_managed_turn_inputs(role_pack=role_pack, task_input=task_input, output_schema=_LIVE_SCHEMA)
         self._policy(self.inspect(run_id))
         effect_id = effect["effect_id"]
         engine.claim_outbox(self.store, effect_id=effect_id, expected_version=expected_version)
@@ -561,8 +726,9 @@ class WorkflowController:
         )
         content_by_id = _artifact_bytes(draft["artifacts"], artifacts)
         _, step = self._step(run, assignment["step_id"])
+        gate = engine.feature_gate(run, step)
         verdict = None
-        if engine.feature_gate(run, step):
+        if gate:
             if len(content_by_id) != 1:
                 _refuse("REFUSE_RESULT", "gate requires exactly one verdict artifact")
             try:
@@ -574,15 +740,23 @@ class WorkflowController:
         result_id = draft["result_id"]
         stored = self._saved_result(assignment_id, result_id, request_digest)
         if stored is not None:
-            return engine.submit_result(self.store, assignment_id=assignment_id, result=stored)
-        if (
-            assignment_id not in run["assignment_ids"].values()
-            or assignment["revision"] != run["revision"] or run["status"] != "running"
-        ):
-            _refuse("REFUSE_STALE", "assignment is not current")
+            with self.store.transaction(write=False) as db:
+                committed = db.execute("SELECT 1 FROM events WHERE event_id = ?", (result_id,)).fetchone()
+            if committed:
+                return self._submit_verified(assignment_id, stored)
+        engine._current(run, assignment, "submit")
+        self._require_checks(step)
         inputs = self._inputs(assignment)
         observations = []
         for check_id in assignment["required_checks"]:
+            if check_id in CHECK_KINDS:
+                if not gate or check_id != gate[1]:
+                    _refuse("REFUSE_EVIDENCE", "independent feature evidence belongs to its exact gate")
+                observation = self._observe_gate(run, step, assignment)
+                if observation["observed_result"] != "pass":
+                    _refuse("REFUSE_RESULT", f"required server check did not pass: {check_id}")
+                observations.append(observation)
+                continue
             check = self.checks.get(check_id)
             if check is None:
                 _refuse("REFUSE_RESULT", f"no trusted runner for {check_id}")
@@ -603,6 +777,15 @@ class WorkflowController:
         )
         if verdict is not None:
             verified["gate_verdict"] = verdict
+        engine._validate_submission(verified, run, assignment)
+        patch = None
+        if self._contract_version(assignment["output_contract"]) == "patch-v1":
+            from .workflow_patch import apply_managed_patch
+
+            if len(content_by_id) != 1:
+                _refuse("REFUSE_PATCH", "a patch submission requires exactly one artifact")
+            application = apply_managed_patch(**self._patch_kwargs(run, assignment, next(iter(content_by_id.values()))))
+            patch = self._patch_summary(application)
         self._policy(self.inspect(run_id))
         with self.store.transaction() as db:
             for entry in draft["artifacts"]:
@@ -610,12 +793,41 @@ class WorkflowController:
                     "INSERT OR IGNORE INTO broker_artifacts VALUES (?, ?)",
                     (entry["digest"], content_by_id[entry["artifact_id"]]),
                 )
+            if patch is not None:
+                db.execute(
+                    "INSERT OR IGNORE INTO broker_patch_applications VALUES (?, ?, ?)",
+                    (assignment_id, draft["artifacts"][0]["digest"], canonical_json(patch)),
+                )
             db.execute(
                 "INSERT OR IGNORE INTO broker_results VALUES (?, ?, ?, ?)",
                 (assignment_id, result_id, request_digest, canonical_json(verified)),
             )
         stored = self._saved_result(assignment_id, result_id, request_digest)
-        return engine.submit_result(self.store, assignment_id=assignment_id, result=stored)
+        if stored != verified:
+            _refuse("REFUSE_RESULT", "the stored result differs from current independent verification")
+        return self._submit_verified(assignment_id, stored)
+
+    def _submit_verified(self, assignment_id: str, result: Record) -> Record:
+        patch = None
+        if self._contract_version(result["output_contract_version"]) == "patch-v1":
+            patch = self._saved_patch(assignment_id, result["artifacts"][0]["digest"])
+            if patch is None:
+                _refuse("REFUSE_PATCH", "the submitted patch has no sealed application receipt")
+        receipt = engine.submit_result(self.store, assignment_id=assignment_id, result=result)
+        return {**receipt, "patch": patch} if patch is not None else receipt
+
+    @staticmethod
+    def _patch_summary(application) -> Record:
+        return {"application_digest": application.digest, "baseline_head": application.baseline_head,
+                "changed_paths": list(application.changed_paths)}
+
+    def _saved_patch(self, assignment_id: str, artifact_digest: str) -> Record | None:
+        with self.store.transaction(write=False) as db:
+            row = db.execute(
+                "SELECT application FROM broker_patch_applications WHERE assignment_id = ? AND artifact_digest = ?",
+                (assignment_id, artifact_digest),
+            ).fetchone()
+        return json.loads(row[0]) if row else None
 
     def _saved_result(self, assignment_id: str, result_id: str, request_digest: str) -> Record | None:
         with self.store.transaction(write=False) as db:
@@ -642,10 +854,28 @@ class WorkflowController:
     ) -> Record:
         run = self.inspect(run_id)
         self._policy(run)
-        self._actor(run, assignment_id, session_id, "reject", trusted_live=trusted_live)
+        assignment = self._actor(run, assignment_id, session_id, "reject", trusted_live=trusted_live)
+        _, step = self._step(run, assignment["step_id"])
+        gate = engine.feature_gate(run, step)
+        packet = redact_obj(rejection)
+        if gate and isinstance(packet, Mapping):
+            event_id = packet.get("event_id")
+            with self.store.transaction(write=False) as db:
+                replay = isinstance(event_id, str) and db.execute(
+                    "SELECT 1 FROM events WHERE event_id = ?", (event_id,),
+                ).fetchone()
+            if not replay:
+                engine._current(run, assignment, "reject")
+                observation = self._observe_gate(run, step, assignment)
+                evidence = packet.get("sanitized_evidence")
+                if (
+                    observation["observed_result"] != "fail" or packet.get("failed_check") != gate[1]
+                    or not isinstance(evidence, Mapping) or evidence.get("evidence_digest") != observation["evidence_digest"]
+                ):
+                    _refuse("REFUSE_EVIDENCE", "gate rejection requires its current failed independent observation")
         return engine.reject_submission(
             self.store, reviewer_assignment_id=assignment_id,
-            submission_id=submission_id, rejection=redact_obj(rejection),
+            submission_id=submission_id, rejection=packet,
         )
 
     def assign_peer(
@@ -730,15 +960,14 @@ class WorkflowController:
         assignment = self.store.get_assignment(effect["payload"]["assignment_id"])
         engine._current(run, assignment, "submit")
         _, step = self._step(run, assignment["step_id"])
-        engine.feature_gate(run, step)
-        missing = set(assignment["required_checks"]) - self.checks.keys()
-        if missing:
-            _refuse("REFUSE_RESULT", "no trusted runner for " + ", ".join(sorted(missing)))
+        self._require_checks(step)
+        live = assignment["provider"]["transport_kind"] == "app_server_stdio"
+        challenge = self._gate_dispatch_context(run, step, live=live)
         predecessors = [run["submissions"][key] for key in assignment["predecessor_submission_ids"]]
         payload = {"predecessors": predecessors, "findings": assignment["rejection_findings"]}
         handoff = canonical_json(redact_obj(payload)) if predecessors or payload["findings"] else None
-        dispatch = self._dispatch_payload(run, assignment, task, handoff=handoff)
-        if assignment["provider"]["transport_kind"] == "app_server_stdio":
+        dispatch = self._dispatch_payload(run, assignment, task, handoff=handoff, challenge=challenge)
+        if live:
             with self.codex_connection(assignment["provider"]) as connection:
                 self._require_live(connection)
                 return self._execute_live(connection, dispatch, expected_version=expected_version, effect=effect)

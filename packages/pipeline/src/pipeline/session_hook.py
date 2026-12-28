@@ -11,6 +11,7 @@ import datetime
 import json
 import re
 from collections import Counter
+from contextlib import contextmanager
 import os
 import sys
 import time
@@ -1980,6 +1981,17 @@ _WORKFLOW_REQUEST_FIELDS = {
 _WORKFLOW_WORKER_OPERATIONS = {"record", "reject", "message"}
 
 
+@contextmanager
+def _cli_codex_connection(binding: dict[str, Any]):
+    from .codex_provider import CodexProvider, CodexProviderError
+
+    with CodexProvider(binding) as connection:
+        report = connection.probe(synthetic_input="rr_managed_dispatch", timeout_seconds=30)
+        if report["states"].get("execution_permitted") is not True:
+            raise CodexProviderError(report["refusal"] or "REFUSE_TOOL_ISOLATION")
+        yield connection
+
+
 def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     from .workflow_access import WorkflowAccess
 
@@ -1989,7 +2001,10 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         access.require_operator()
     if command in {"preview", "start", "inspect"}:
         access.authorization()
-    controller = access.controller()
+    options = {}
+    if command in {"dispatch", "retry-dispatch"} and args.provider == "codex-local":
+        options["codex_connection"] = _cli_codex_connection
+    controller = access.controller(**options)
     if command in ("preview", "start") and not args.task:
         raise ValueError("REFUSE_WORKFLOW: --task is required")
     if command == "preview":
