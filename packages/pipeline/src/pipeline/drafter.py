@@ -457,7 +457,8 @@ def load_drafter_config(knowledge_dir: Path | None = None) -> dict[str, Any]:
         candidates.append(Path(env_cfg))
     if knowledge_dir is not None:
         candidates.append(Path(knowledge_dir).resolve().parent / ".reality-rode" / "drafter.json")
-    candidates.append(Path.cwd() / ".reality-rode" / "drafter.json")
+    if knowledge_dir is None or not (Path(knowledge_dir).parent / "org.yaml").is_file():
+        candidates.append(Path.cwd() / ".reality-rode" / "drafter.json")
 
     for path in candidates:
         if path.is_file():
@@ -599,6 +600,8 @@ def _read_stdin_json() -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.drafter")
+    parser.add_argument("--repo", type=Path, default=None)
+    parser.add_argument("--org", default=None)
     parser.add_argument("--knowledge-dir", type=Path, default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("providers")
@@ -608,7 +611,16 @@ def main(argv: list[str] | None = None) -> int:
     p_refine.add_argument("--provider", default=None)
 
     args = parser.parse_args(argv)
-    kdir = args.knowledge_dir if args.knowledge_dir is not None else _find_knowledge_dir()
+    try:
+        from .org_context import resolve_org
+        from .org_resolver import find_code_root, select_org
+        org = resolve_org(args.repo or find_code_root(), select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org"))
+        if org.org_id != "default" and args.knowledge_dir is not None:
+            raise ValueError("Organization path overrides are not allowed")
+        kdir = args.knowledge_dir or org.knowledge_dir
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        return 1
 
     try:
         if args.cmd == "providers":

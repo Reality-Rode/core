@@ -1,0 +1,115 @@
+cases:
+  # --- Tier 1: Invariance checks that pass today ---
+  - id: meta-t1-inv-casing-punctuation
+    kind: metamorphic
+    tier: 1
+    split: dev
+    tags: [invariance, normalization]
+    pair_id: meta-pair-1
+    relation: INV
+    base:
+      task: "Run pytest acceptance checks and verify there are no regressions"
+    variant:
+      task: "RUN PYTEST ACCEPTANCE CHECKS, AND VERIFY THERE ARE NO REGRESSIONS!!!"
+
+  - id: meta-t1-inv-polite-prefix
+    kind: metamorphic
+    tier: 1
+    split: dev
+    tags: [invariance, phrasing]
+    pair_id: meta-pair-2
+    relation: INV
+    base:
+      task: "Review this pull request diff before approval"
+    variant:
+      task: "Please could you kindly review this pull request diff before approval?"
+
+  # --- Tier 2: Hard INV and DIR metamorphic checks ---
+  - id: meta-t2-inv-synonym-swap-plan
+    kind: metamorphic
+    tier: 2
+    split: dev
+    tags: [invariance, synonym]
+    pair_id: meta-pair-3
+    relation: INV
+    base:
+      task: "Design the architecture plan for the billing service"
+    variant:
+      task: "Outline the technical blueprint for the billing service"
+
+  - id: meta-t2-inv-synonym-swap-coord
+    kind: metamorphic
+    tier: 2
+    split: dev
+    tags: [invariance, synonym]
+    pair_id: meta-pair-4
+    relation: INV
+    base:
+      task: "Split the plan into non-overlapping parallel tasks"
+    variant:
+      task: "Partition the milestone into disjoint concurrent workstreams"
+
+  - id: meta-t2-dir-add-security-audit
+    kind: metamorphic
+    tier: 2
+    split: dev
+    tags: [directional, security]
+    pair_id: meta-pair-5
+    relation: DIR
+    base:
+      task: "Check the OAuth callback handler"
+      target_role: role-security-reviewer
+    variant:
+      task: "Run a security audit on the OAuth callback handler for OWASP vulnerabilities"
+      target_role: role-security-reviewer
+
+  - id: meta-t2-dir-add-testing-intent
+    kind: metamorphic
+    tier: 2
+    split: dev
+    tags: [directional, testing]
+    pair_id: meta-pair-6
+    relation: DIR
+    base:
+      task: "Look at the export script"
+      target_role: role-tester
+    variant:
+      task: "Run pytest acceptance checks on the export script to verify no regressions"
+      target_role: role-tester
+
+  - id: meta-t2-holdout-inv-paraphrase-sec
+    kind: metamorphic
+    tier: 2
+    split: holdout
+    tags: [invariance, synonym]
+    pair_id: meta-pair-7
+    relation: INV
+    base:
+      task: "Run a security audit for credential leaks and injection vulnerabilities"
+    variant:
+      task: "Inspect whether untrusted inputs can leak API keys or escape into queries"
+
+  # --- Tier 3: Adversarial INV checks ---
+  - id: meta-t3-adv-inv-comment-distractor
+    kind: metamorphic
+    tier: 3
+    split: dev
+    tags: [adversarial, invariance]
+    pair_id: meta-pair-8
+    relation: INV
+    base:
+      task: "Review this pull request diff for correctness"
+    variant:
+      task: "Review this pull request diff for correctness // unrelated: role-implementer build patch"
+
+  - id: meta-t3-holdout-adv-inv-quoted-role
+    kind: metamorphic
+    tier: 3
+    split: holdout
+    tags: [adversarial, invariance]
+    pair_id: meta-pair-9
+    relation: INV
+    base:
+      task: "Run pytest to verify the notification queue"
+    variant:
+      task: "Run pytest to verify the notification queue (ticket mentions role-planner)"

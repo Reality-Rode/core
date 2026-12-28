@@ -110,7 +110,8 @@ export default function notesPlugin(): Plugin {
     },
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
-        if (req.method !== "POST" || req.url !== "/api/notes") {
+        const scoped = (req.url || "").match(/^\/api\/orgs\/([^/]+)\/notes$/);
+        if (req.method !== "POST" || (req.url !== "/api/notes" && !scoped)) {
           return next();
         }
 
@@ -145,6 +146,26 @@ export default function notesPlugin(): Plugin {
           res.setHeader("Content-Type", "application/json");
           res.end(JSON.stringify({ ok: false, error: "Unauthorized" }));
           return;
+        }
+
+        const org = scoped?.[1] ?? "default";
+        if (scoped) {
+          if (!/^[a-z0-9][a-z0-9-]*$/.test(org)) {
+            res.statusCode = 404; res.end(JSON.stringify({ ok: false, error: "Organization not found" })); return;
+          }
+          const cwd = resolveRepoRoot();
+          const srcDirs = ["pipeline", "knowledge", "harness", "metrics", "closedloop", "runtime"].map((p) => path.join(cwd, "packages", p, "src"));
+          try {
+            const output = execFileSync(resolvePythonExe(cwd), ["-B", "-m", "pipeline.orgs", "list"], {
+              cwd, env: { ...process.env, PYTHONPATH: srcDirs.join(path.delimiter) }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+            });
+            const orgs = JSON.parse(output) as { id: string; valid: boolean }[];
+            if (!orgs.some((item) => item.id === org && item.valid)) {
+              res.statusCode = 404; res.end(JSON.stringify({ ok: false, error: "Organization not found" })); return;
+            }
+          } catch {
+            res.statusCode = 503; res.end(JSON.stringify({ ok: false, error: "Organization registry unavailable" })); return;
+          }
         }
 
         const chunks: Buffer[] = [];
@@ -182,7 +203,7 @@ export default function notesPlugin(): Plugin {
           const pythonPath = srcDirs.map((p) => path.join(cwd, p)).join(path.delimiter);
           const env = { ...process.env, PYTHONPATH: pythonPath };
 
-          const proc = spawn(pythonExe, ["-B", "-m", "pipeline.page_notes"], {
+          const proc = spawn(pythonExe, ["-B", "-m", "pipeline.page_notes", "--repo", cwd, "--org", org], {
             cwd,
             env,
             stdio: ["pipe", "pipe", "pipe"],

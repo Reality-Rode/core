@@ -57,25 +57,32 @@ export function KnowledgePage() {
     return headers;
   };
 
+  const saveNote = async (payload: object): Promise<boolean> => {
+    try {
+      const response = await fetch(`/api/orgs/${window.location.pathname.split("/")[2]}/notes`, {
+        method: "POST",
+        headers: getNotesHeaders(),
+        body: JSON.stringify(payload),
+      });
+      const result = await response.json();
+      if (!response.ok || result.ok === false) throw new Error(result.error || `HTTP ${response.status}`);
+      return true;
+    } catch (err) {
+      setError(`Unable to save note: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  };
+
   const submitCreate = async () => {
     if (!title.trim() || !body.trim()) return;
-    await fetch("/api/notes", {
-      method: "POST",
-      headers: getNotesHeaders(),
-      body: JSON.stringify({ action: "create", title: title.trim(), body: body.trim() }),
-    });
+    if (!await saveNote({ action: "create", title: title.trim(), body: body.trim() })) return;
     setTitle("");
     setBody("");
     reload();
   };
 
   const acceptProposal = async (id: string) => {
-    await fetch("/api/notes", {
-      method: "POST",
-      headers: getNotesHeaders(),
-      body: JSON.stringify({ action: "accept", id }),
-    });
-    reload();
+    if (await saveNote({ action: "accept", id })) reload();
   };
 
   const types = useMemo(() => {

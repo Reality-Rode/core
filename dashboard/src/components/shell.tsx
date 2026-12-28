@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
@@ -31,6 +31,15 @@ const NAV = [
 ];
 
 export function Shell() {
+  const [orgs, setOrgs] = useState<{ id: string; name: string }[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const orgId = decodeURIComponent(window.location.pathname.split("/")[2] || "default");
+  useEffect(() => {
+    fetch("/api/orgs").then(async (res) => {
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      setOrgs(await res.json());
+    }).catch((err) => setError(String(err)));
+  }, []);
   return (
     <div className="flex min-h-screen bg-page text-fg">
       <aside className="hidden w-56 shrink-0 border-r border-border bg-sidebar md:sticky md:top-0 md:flex md:h-screen md:flex-col md:overflow-y-auto">
@@ -59,8 +68,18 @@ export function Shell() {
         </nav>
       </aside>
       <main className="min-w-0 flex-1">
-        <div className="sticky top-0 z-20 flex h-14 items-center gap-3 border-b border-border bg-surface/95 px-3 backdrop-blur-sm sm:gap-4 sm:px-6">
+        <div className="sticky top-0 z-20 flex min-h-14 flex-wrap items-center py-2 sm:flex-nowrap gap-3 border-b border-border bg-surface/95 px-3 backdrop-blur-sm sm:gap-4 sm:px-6">
           <img src="/reality-rode-mark.png" alt="RealityRode" className="size-9 shrink-0 object-contain md:hidden" />
+          <label className="min-w-0 max-w-[calc(100%-3rem)] text-sm sm:max-w-[40%]"><span className="sr-only lg:not-sr-only">Organization </span>
+            <select className="max-w-full" aria-label="Organization" value={orgId} onChange={(event) => {
+              const suffix = window.location.pathname.replace(/^\/o\/[^/]+/, "");
+              window.location.assign(`/o/${encodeURIComponent(event.target.value)}${suffix}${window.location.search}${window.location.hash}`);
+            }}>
+              {!orgs.some((org) => org.id === orgId) && <option value={orgId}>{orgId}</option>}
+              {orgs.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+            </select>
+          </label>
+          {error && <span role="alert">Unable to load organizations: {error}</span>}
           <SearchInput />
         </div>
         <Outlet />
@@ -113,12 +132,12 @@ export function Page({ title, lede, children }: { title: string; lede?: string; 
 function SearchInput() {
   const navigate = useNavigate();
   return (
-    <div className="relative flex min-w-0 flex-1 items-center sm:flex-none">
+    <div className="relative flex min-w-0 flex-1 basis-40 items-center sm:basis-auto sm:max-w-64">
       <Search size={14} className="pointer-events-none absolute left-2.5 text-muted" />
       <input
         type="text"
         placeholder="Search evals…"
-        className="w-full min-w-0 rounded-control border border-border bg-page py-1.5 pr-3 pl-8 text-sm sm:w-64"
+        className="w-full min-w-0 rounded-control border border-border bg-page py-1.5 pr-3 pl-8 text-sm"
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             const q = (e.target as HTMLInputElement).value.trim();

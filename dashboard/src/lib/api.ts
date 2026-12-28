@@ -1,3 +1,9 @@
+export function orgDataUrl(url: string): string {
+  const org = window.location.pathname.match(/^\/o\/([^/]+)(?:\/|$)/)?.[1];
+  if (!org) throw new Error("Organization is missing from URL");
+  return url.replace(/^\/data\//, `/data/orgs/${org}/`);
+}
+
 export type LoadResult<T> = {
   data: T;
   error: string | null;
@@ -225,7 +231,7 @@ export type ExperimentsPayload = {
 
 async function fetchJson<T>(url: string, fallback: T): Promise<LoadResult<T>> {
   try {
-    const res = await fetch(url);
+    const res = await fetch(orgDataUrl(url));
     if (!res.ok) {
       return { data: fallback, error: `Failed to load ${url} (HTTP ${res.status})` };
     }
@@ -238,7 +244,7 @@ async function fetchJson<T>(url: string, fallback: T): Promise<LoadResult<T>> {
 
 async function fetchText(url: string, fallback: string): Promise<LoadResult<string>> {
   try {
-    const res = await fetch(url);
+    const res = await fetch(orgDataUrl(url));
     if (!res.ok) {
       return { data: fallback, error: `Failed to load ${url} (HTTP ${res.status})` };
     }
@@ -508,7 +514,7 @@ async function authorFetch<T>(url: string, init?: RequestInit): Promise<T> {
     "Content-Type": "application/json",
     Authorization: `Bearer ${token}`,
   };
-  const res = await fetch(url, { ...init, headers });
+  const res = await fetch(url.replace(/^\/api\/author\//, `/api/orgs/${window.location.pathname.split("/")[2]}/author/`), { ...init, headers });
   const contentType = res.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) {
     throw new Error(

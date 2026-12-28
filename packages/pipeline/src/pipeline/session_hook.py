@@ -50,15 +50,38 @@ EDIT_TOOLS = {"write", "edit"}
 
 
 def find_core_root() -> Path:
-    here = Path(__file__).resolve()
-    for p in here.parents:
-        if (p / "knowledge" / "policy-auth.md").exists():
-            return p
-    cwd = Path.cwd().resolve()
-    for p in [cwd] + list(cwd.parents):
-        if (p / "knowledge" / "policy-auth.md").exists():
-            return p
-    return cwd
+    from .org_resolver import find_code_root
+    return find_code_root()
+
+
+def _custom_org(knowledge_dir: Path) -> bool:
+    return (Path(knowledge_dir).parent / "org.yaml").is_file()
+
+
+def _default_workflow(knowledge_dir: Path) -> str:
+    if not _custom_org(knowledge_dir):
+        return DEFAULT_WORKFLOW_ID
+    from knowledge.org_schema import load_manifest
+    manifest = load_manifest(Path(knowledge_dir).parent / "org.yaml")
+    return manifest.default_workflow
+
+
+def _workflow_path(knowledge_dir: Path, workflow_id: str) -> Path:
+    from knowledge.org_schema import validate_slug
+    validate_slug(workflow_id)
+    root = Path(knowledge_dir).resolve()
+    directory = (root / "workflows").resolve()
+    path = (directory / (workflow_id + ".md")).resolve()
+    if not directory.is_relative_to(root) or not path.is_relative_to(directory):
+        raise ValueError("Workflow path escapes knowledge directory")
+    return path
+
+
+def _org_active_roles(knowledge_dir: Path) -> set[str] | None:
+    if not _custom_org(knowledge_dir):
+        return None
+    from knowledge.org_schema import load_manifest
+    return set(load_manifest(Path(knowledge_dir).parent / "org.yaml").active_roles)
 
 
 def load_workflow_config(
@@ -66,12 +89,14 @@ def load_workflow_config(
     workflow_id: str = DEFAULT_WORKFLOW_ID,
 ) -> dict[str, Any]:
     """Load workflow configuration (steps, rework_roles, rework_target, on_complete)."""
-    wf_path = knowledge_dir / "workflows" / f"{workflow_id}.md"
+    wf_path = _workflow_path(knowledge_dir, workflow_id)
     fm: dict[str, Any] = {}
     if wf_path.exists():
         fm = _parse_frontmatter(wf_path.read_text(encoding="utf-8")) or {}
 
     raw_steps = fm.get("steps")
+    if _custom_org(knowledge_dir) and (not wf_path.is_file() or not isinstance(raw_steps, list) or not raw_steps or any(not isinstance(s, str) or not s.strip() for s in raw_steps)):
+        raise ValueError(f"Organization workflow {workflow_id!r} is missing or has no valid steps")
     steps = [str(s) for s in raw_steps if str(s).strip()] if isinstance(raw_steps, list) and raw_steps else list(DEFAULT_STEPS)
 
     raw_rework_roles = fm.get("rework_roles")
@@ -193,7 +218,7 @@ def load_workflow_on_complete(
     workflow_id: str = DEFAULT_WORKFLOW_ID,
 ) -> dict[str, Any] | None:
     """Load optional on_complete mapping from a workflow document's frontmatter."""
-    wf_path = knowledge_dir / "workflows" / f"{workflow_id}.md"
+    wf_path = _workflow_path(knowledge_dir, workflow_id)
     if not wf_path.exists():
         return None
     content = wf_path.read_text(encoding="utf-8")
@@ -375,6 +400,7 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         "ok": True,
         "workflow_id": state.get("workflow_id", DEFAULT_WORKFLOW_ID),
         "workflow_run_id": state.get("workflow_run_id"),
+        "org_id": state.get("org_id", "default"),
         "completed": bool(state.get("completed", False)),
         "role_id": state.get("role_id"),
         "step": state.get("step", 0),
@@ -693,7 +719,7 @@ def _name_phrases(role_id: str) -> list[str]:
     return [p for p in phrases if p]
 
 
-def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]:
+def suggest_role(task: str, knowledge_dir: Path | None = None, workflow_id: str | None = None) -> dict[str, Any]:
     """Suggest the active role whose metadata best matches the task context."""
     from .role_injection_export import discover_active_docs
 
@@ -701,9 +727,19 @@ def suggest_role(task: str, knowledge_dir: Path | None = None) -> dict[str, Any]
     kdir = Path(knowledge_dir) if knowledge_dir is not None else (core_root / "knowledge")
     docs = discover_active_docs(kdir)
     roles = [d for d in docs if d.get("type") == "role"]
+    allowed = _org_active_roles(kdir)
+    if allowed is not None:
+        roles = [d for d in roles if d["id"] in allowed]
     by_id = {d["id"]: d for d in docs}
-    steps = load_workflow_steps(kdir)
+    try:
+        steps = load_workflow_steps(kdir, workflow_id or _default_workflow(kdir))
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     role_ids = {r["id"] for r in roles}
+    if _custom_org(kdir) and not roles:
+        return {"ok": False, "error": "Organization has no active roles"}
+    if _custom_org(kdir) and any(role not in role_ids for role in steps):
+        return {"ok": False, "error": "Organization workflow references missing or inactive roles"}
     fallback = next((s for s in steps if s in role_ids), None) or (roles[0]["id"] if roles else "role-planner")
 
     active_task = _sanitize_task_for_routing(task)
@@ -969,21 +1005,28 @@ def admit_session(
     experiment_id: str | None = None,
     provider: str | None = None,
     workflow_run_id: str | None = None,
+    org_id: str = "default",
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
 
     state = _load_state(ddir, session_id)
+    if state is not None and state.get("org_id", "default") != org_id:
+        return {"ok": False, "error": "Session organization does not match selected organization"}
     refusal = _reset_refusal(state)
     if refusal is not None:
         return refusal
-    effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else DEFAULT_WORKFLOW_ID)
-    steps = load_workflow_steps(kdir, effective_wf)
+    try:
+        effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else _default_workflow(kdir))
+        steps = load_workflow_steps(kdir, effective_wf)
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
 
     if state is None:
         state = {
             "session_id": session_id,
+            "org_id": org_id,
             "workflow_id": effective_wf,
             "step": 0,
             "role_id": steps[0],
@@ -997,7 +1040,9 @@ def admit_session(
     if workflow_run_id:
         state["workflow_run_id"] = workflow_run_id
 
-    suggestion = suggest_role(task, kdir)
+    suggestion = suggest_role(task, kdir, effective_wf)
+    if not suggestion.get("ok"):
+        return suggestion
 
     if state.get("completed") and not (
         auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
@@ -1021,6 +1066,9 @@ def admit_session(
                 step = steps.index(suggested)
     handoff = state.get("handoff")
 
+    allowed = _org_active_roles(kdir)
+    if allowed is not None and role_id not in allowed:
+        return {"ok": False, "error": f"Organization role is not active: {role_id}"}
     active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
     pack = build_pack(kdir, role_id, task, budget_notes=4, handoff=handoff, provider=active_provider)
     if not pack.get("ok"):
@@ -1091,6 +1139,7 @@ def switch_session(
     repo: Path | None = None,
     experiment_id: str | None = None,
     provider: str | None = None,
+    org_id: str = "default",
 ) -> dict[str, Any]:
     """Switch a session to an active role without advancing the workflow via /handoff."""
     from .role_injection_export import discover_roles
@@ -1107,14 +1156,23 @@ def switch_session(
     else:
         ddir = data_dir or (core_root / "data")
     active_roles = {d["id"] for d in discover_roles(kdir)}
+    allowed = _org_active_roles(kdir)
+    if allowed is not None:
+        active_roles &= allowed
 
     state = _load_state(ddir, session_id)
-    effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else DEFAULT_WORKFLOW_ID)
-    steps = load_workflow_steps(kdir, effective_wf)
+    if state is not None and state.get("org_id", "default") != org_id:
+        return {"ok": False, "error": "Session organization does not match selected organization"}
+    try:
+        effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else _default_workflow(kdir))
+        steps = load_workflow_steps(kdir, effective_wf)
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     prev_role = state.get("role_id") if state is not None else None
     if state is None:
         state = {
             "session_id": session_id,
+            "org_id": org_id,
             "workflow_id": effective_wf,
             "step": 0,
             "role_id": steps[0],
@@ -1130,7 +1188,7 @@ def switch_session(
     if target.lower() == "auto":
         target = str(state.get("suggested_role") or "")
         if not target:
-            suggestion = suggest_role(str(state.get("task") or ""), kdir)
+            suggestion = suggest_role(str(state.get("task") or ""), kdir, effective_wf)
             target = str(suggestion.get("suggested_role") or "")
     if target not in active_roles:
         return {"ok": False, "error": f"unknown role: {role_id}", "role_id": state.get("role_id")}
@@ -1212,16 +1270,27 @@ def handoff_session(
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
-    steps = load_workflow_steps(kdir, workflow_id)
-
     state = _load_state(ddir, session_id)
     refusal = _reset_refusal(state)
     if refusal is not None:
         return refusal
+    try:
+        resolved_workflow = str(state.get("workflow_id")) if state and state.get("workflow_id") else (_default_workflow(kdir) if workflow_id == DEFAULT_WORKFLOW_ID else workflow_id)
+        steps = load_workflow_steps(kdir, resolved_workflow)
+        allowed = _org_active_roles(kdir)
+        if allowed is not None:
+            from .role_injection_export import discover_roles
+            active = {role["id"] for role in discover_roles(kdir)} & allowed
+            if any(role not in active for role in steps):
+                return {"ok": False, "error": "Organization workflow references missing or inactive roles"}
+            if state and state.get("role_id") and state["role_id"] not in active:
+                return {"ok": False, "error": "Current organization role is missing or inactive"}
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     if state is None:
         state = {
             "session_id": session_id,
-            "workflow_id": workflow_id,
+            "workflow_id": resolved_workflow,
             "step": 0,
             "role_id": steps[0],
             "task": "",
@@ -1358,11 +1427,25 @@ def rework_session(
         return {"ok": False, "error": "missing session"}
 
     wf_id = str(state.get("workflow_id") or workflow_id)
-    wf_cfg = load_workflow_config(kdir, wf_id)
+    try:
+        wf_cfg = load_workflow_config(kdir, wf_id)
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     allowed_rework = set(wf_cfg["rework_roles"])
     steps = list(wf_cfg["steps"])
 
     from_role = str(state.get("role_id") or "")
+    try:
+        allowed = _org_active_roles(kdir)
+        if allowed is not None:
+            from .role_injection_export import discover_roles
+            active = {role["id"] for role in discover_roles(kdir)} & allowed
+            if any(role not in active for role in steps):
+                return {"ok": False, "error": "Organization workflow references missing or inactive roles"}
+            if from_role not in active:
+                return {"ok": False, "error": "Current organization role is missing or inactive"}
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     if from_role not in allowed_rework:
         allowed_str = ", ".join(sorted(allowed_rework))
         return {
@@ -1704,6 +1787,7 @@ def record_session(
 
     row = {
         "id": run_id,
+        "org_id": state.get("org_id", "default"),
         "outcome": outcome,
         "meter": state["meter"],
         "usage_status": "unavailable" if unmetered else "available",
@@ -1866,7 +1950,34 @@ def main(argv: list[str] | None = None) -> int:
     p_show = sub.add_parser("show")
     p_show.add_argument("--session", required=True)
 
+    for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion, p_record, p_watchdog, p_show):
+        command_parser.add_argument("--org", default=None)
     args = parser.parse_args(argv)
+
+    from .org_context import resolve_org
+    from .org_resolver import select_org
+    try:
+        selected = select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org")
+        root = find_core_root()
+        repo_arg = getattr(args, "repo", None)
+        if repo_arg and (repo_arg / "packages" / "pipeline" / "src" / "pipeline").is_dir():
+            root = repo_arg
+        org = resolve_org(root, selected)
+        if selected != "default":
+            if args.knowledge_dir is not None or args.data_dir is not None or args.worktree is not None or getattr(args, "sessions_dir", None) is not None:
+                raise ValueError("Organization path overrides are not allowed")
+            args.knowledge_dir, args.data_dir = org.knowledge_dir, org.data_dir
+            if hasattr(args, "repo"):
+                args.repo = org.target_repo_root
+        if args.cmd not in ("admit", "suggest-role", "switch"):
+            state = _load_state(_resolve_session_data_dir(data_dir=args.data_dir, worktree=args.worktree), args.session)
+            if state is None:
+                raise ValueError("missing session in selected organization")
+            if state is not None and state.get("org_id", "default") != selected:
+                raise ValueError("Session organization does not match selected organization")
+    except (ValueError, OSError) as exc:
+        print(json.dumps({"ok": False, "error": str(exc)}))
+        return 1
 
     if args.cmd == "admit":
         out = admit_session(
@@ -1882,6 +1993,7 @@ def main(argv: list[str] | None = None) -> int:
             experiment_id=args.experiment_id,
             provider=args.provider,
             workflow_run_id=args.workflow_run_id,
+            org_id=selected,
         )
     elif args.cmd == "suggest-role":
         out = suggest_role(args.task, knowledge_dir=args.knowledge_dir or args.knowledge_dir)
@@ -1899,6 +2011,7 @@ def main(argv: list[str] | None = None) -> int:
             repo=args.repo,
             experiment_id=args.experiment_id,
             provider=args.provider,
+            org_id=selected,
         )
     elif args.cmd == "handoff":
         out = handoff_session(

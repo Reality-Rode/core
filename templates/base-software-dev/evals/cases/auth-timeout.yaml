@@ -1,0 +1,8 @@
+id: auth-timeout
+task: external API auth timeout
+agent_id: policy
+expected:
+  auth_policy: oauth2
+faults:
+  - timeout
+k: 1

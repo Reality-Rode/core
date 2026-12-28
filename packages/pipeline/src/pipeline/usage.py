@@ -153,10 +153,10 @@ def _log_scopes(root):
     return checkouts, None
 
 
-def collect(root):
+def collect(root, *, org_id=None, data_dir=None):
     from .economics import load_prices, price
     from .redaction import redact_text
-    data = root/"data"
+    data = Path(data_dir) if data_dir is not None else root/"data"
     rates = load_prices(data)
     checkouts, workspace = _log_scopes(root)
     cache = data/"experiments"/"usage"
@@ -165,16 +165,21 @@ def collect(root):
     workflow_runs = defaultdict(set)
     roles = defaultdict(set)
     missing = []
-    session_files = {}
-    for directory in _session_dirs(root, data):
-        for file in (directory/"role-sessions").glob("*.json"):
-            session_files.setdefault(file.stem, file)
+    session_files = []
+    for directory in ([data] if org_id not in (None, "default") else _session_dirs(root, data)):
+        session_files.extend((directory/"role-sessions").glob("*.json"))
     unmeasured = {}
-    for file in session_files.values():
+    seen_sessions = set()
+    for file in session_files:
         try:
             state = json.loads(file.read_bytes())
         except (OSError, ValueError):
             continue
+        if org_id is not None and state.get("org_id", "default") != org_id:
+            continue
+        if file.stem in seen_sessions:
+            continue
+        seen_sessions.add(file.stem)
         turn_ids = {str(turn) for turn in state.get("usage_turns", []) if turn is not None}
         for turn in turn_ids:
             labels[turn].append(file.stem)
@@ -233,7 +238,10 @@ def collect(root):
                 key = [stat.st_size, stat.st_mtime_ns]
                 receipt = cache/(path.stem+".json")
                 saved = json.loads(receipt.read_bytes()) if receipt.exists() else {}
-                if saved.get("key") != key:
+                if org_id is not None:
+                    # Do not cache receipts belonging to other organizations.
+                    saved = dict(turns=[t for t in turns(f) if t.get("turn") in labels])
+                elif saved.get("key") != key:
                     saved = dict(key=key, turns=list(turns(f)))
                     atomic(receipt, saved)
                 child = isinstance(meta.get("source"), dict) and "subagent" in meta["source"]
@@ -245,6 +253,8 @@ def collect(root):
                                    if t.get("usage") is not None or i == len(child_turns)-1]
                 for t in child_turns:
                     ident = t["turn"]
+                    if org_id is not None and ident not in labels:
+                        continue
                     direct[ident] = dict(**t, stage="direct", id=ident, provider=meta.get("model_provider"), sessions=labels.pop(ident, []), tasks=tasks.pop(ident, []), workflow_run_ids=sorted(workflow_runs.get(ident, set())), roles=sorted(roles.get(ident, set())))
         except (OSError, ValueError, KeyError):
             continue

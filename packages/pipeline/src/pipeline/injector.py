@@ -770,6 +770,8 @@ def build_pack(
         for f in sorted(files):
             if f.endswith(".md"):
                 p = Path(root) / f
+                if not p.resolve().is_relative_to(knowledge_dir.resolve()):
+                    return {"ok": False, "error": f"Knowledge document escapes its root: {p}"}
                 doc = _parse_md(p)
                 if doc["id"] == role_id and doc["type"] == "role":
                     role_doc = doc

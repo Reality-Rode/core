@@ -1,3 +1,4 @@
+import { orgDataUrl } from "@/lib/api";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { TokenLedger } from "@/components/TokenLedger";
@@ -69,12 +70,12 @@ export function EconomicsPage() {
     const ctrl = new AbortController();
     async function refresh() {
       try {
-        const response = await fetch("/data/economics.json", {cache:"no-store",signal:ctrl.signal});
+        const response = await fetch(orgDataUrl("/data/economics.json"), {cache:"no-store",signal:ctrl.signal});
         if (!response.ok) throw Error();
         const data = await response.json();
         setRuns(data);
         setStatus(data.length ? "" : "No routed tasks yet.");
-        const ledger = await fetch("/data/usage.json", {cache:"no-store",signal:ctrl.signal});
+        const ledger = await fetch(orgDataUrl("/data/usage.json"), {cache:"no-store",signal:ctrl.signal});
         if (!ledger.ok) throw Error();
         const usage = await ledger.json();
         setDirect(usage.rows.filter((row:Direct)=>row.stage === "direct"));

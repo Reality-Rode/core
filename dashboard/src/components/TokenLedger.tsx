@@ -1,3 +1,4 @@
+import { orgDataUrl } from "@/lib/api";
 import { useEffect, useState } from "react";
 import { PaginationBar } from "@/components/ui";
 
@@ -27,7 +28,7 @@ export function TokenLedger() {
     const controller = new AbortController();
     async function load() {
       try {
-        const response = await fetch("/data/usage.json",{cache:"no-store",signal:controller.signal});
+        const response = await fetch(orgDataUrl("/data/usage.json"),{cache:"no-store",signal:controller.signal});
         if (!response.ok) throw Error();
         setData(await response.json());
         setError(false);

@@ -21,7 +21,7 @@ except ImportError:
 def _find_knowledge_dir() -> Path:
     here = Path(__file__).resolve()
     for p in here.parents:
-        if (p / "knowledge" / "policy-auth.md").exists():
+        if (p / "pyproject.toml").is_file() and (p / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             return p / "knowledge"
     return Path("knowledge")
 
@@ -53,6 +53,8 @@ def discover_active_docs(knowledge_dir: Path | None = None) -> list[dict[str, An
     for md_path in sorted(kdir.rglob("*.md"), key=lambda p: p.relative_to(kdir).as_posix()):
         if "proposals" in md_path.relative_to(kdir).parts:
             continue
+        if not md_path.resolve().is_relative_to(kdir.resolve()):
+            raise ValueError(f"Knowledge document escapes its root: {md_path}")
         text = md_path.read_text(encoding="utf-8")
         fm = _parse_frontmatter(text)
         doc_id = fm.get("id")

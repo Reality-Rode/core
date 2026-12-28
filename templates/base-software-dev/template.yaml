@@ -1,0 +1,5 @@
+schema_version: 1
+id: base-software-dev
+name: Base Software Development
+version: "1.0.0"
+default_workflow: feature-delivery
