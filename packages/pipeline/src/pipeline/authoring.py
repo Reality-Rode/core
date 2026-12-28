@@ -34,7 +34,7 @@ from .role_injection_export import (
     records as role_records,
     traces as role_traces,
 )
-from .workflow_spec import parse_workflow_spec, validate_workflow_spec
+from .workflow_spec import parse_workflow_spec
 
 try:
     from knowledge.schema import validate_frontmatter
@@ -164,6 +164,21 @@ def _detect_security_weakening(
     for forb in removed_forb:
         warnings.append(f"Security weakening: removes forbidden action '{forb}'")
 
+    if old_fm.get("type") == "workflow" and old_fm.get("schema_version") == 2:
+        if new_fm.get("schema_version") != 2:
+            raise ValueError("A managed workflow cannot be replaced by a legacy definition")
+        updated = {step["step_id"]: step for step in new_fm["steps"]}
+        for previous in old_fm["steps"]:
+            step_id = previous["step_id"]
+            current = updated.get(step_id, {})
+            removed = (set(previous["required_policy_ids"]) & PROTECTED_SECURITY_POLICIES).difference(
+                current.get("required_policy_ids", [])
+            )
+            for policy in sorted(removed):
+                warnings.append(f"Step {step_id} loses protected policy {policy}")
+            for check in sorted(set(previous["required_checks"]).difference(current.get("required_checks", []))):
+                warnings.append(f"Step {step_id} loses required check {check}")
+
     return bool(warnings), warnings
 
 
@@ -266,23 +281,9 @@ def preview_proposal(
 
     workflow = None
     if kind == "workflow" and "schema_version" in new_fm:
-        from knowledge.org_schema import load_manifest
+        from .workflow_draft import validate_candidate
 
-        manifest_path = kdir.parent / "org.yaml"
-        manifest = load_manifest(manifest_path) if manifest_path.is_file() else None
-        workflow = parse_workflow_spec(new_fm, organization_id=manifest.id if manifest else "default")
-        docs = [
-            doc for doc in discover_active_docs(kdir)
-            if (not manifest or doc["id"] not in manifest.excluded_ids)
-            and doc["effective_from"] <= datetime.date.today().isoformat()
-        ]
-        roles = {doc["id"] for doc in docs if doc["type"] == "role"}
-        if manifest:
-            roles.intersection_update(manifest.active_roles)
-        validate_workflow_spec(
-            workflow, active_role_ids=roles,
-            known_policy_ids={doc["id"] for doc in docs if doc["type"] == "policy"},
-        )
+        workflow = validate_candidate(kdir, new_fm)
 
     clean_eval = _validate_eval_yaml(eval_yaml)
     attach_list = [_validate_id(r, "attach_role") for r in (attach_roles or [])]
@@ -575,6 +576,8 @@ def get_proposal(
         "artifact_markdown": artifact,
         "eval_yaml": eval_yaml,
     }
+    if include_preview and meta["kind"] == "workflow" and not artifact.strip():
+        raise ValueError("The workflow proposal has no definition to validate")
     if include_preview and artifact:
         prev = preview_proposal(
             kind=meta["kind"],
@@ -780,6 +783,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evals-dir", type=Path, default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    sub.add_parser("workflow-draft")
     sub.add_parser("preview")
     sub.add_parser("stage")
 
@@ -816,7 +820,11 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        if args.cmd == "preview":
+        if args.cmd == "workflow-draft":
+            from .workflow_draft import workflow_draft
+
+            out = workflow_draft(kdir, _read_stdin_json())
+        elif args.cmd == "preview":
             payload = _read_stdin_json()
             out = preview_proposal(
                 kind=str(payload["kind"]),
@@ -871,7 +879,10 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(redact_obj({"ok": False, "error": str(exc)})))
         return 1
 
-    if args.cmd == "get-doc" and isinstance(out, dict) and out.get("ok") is not False:
+    if args.cmd == "workflow-draft":
+        # Local editor round trip, like get-doc. Do not rewrite the owner's source.
+        print(json.dumps(out))
+    elif args.cmd == "get-doc" and isinstance(out, dict) and out.get("ok") is not False:
         printable = {
             **redact_obj({k: v for k, v in out.items() if k not in ("markdown", "eval_yaml")}),
             "markdown": out.get("markdown", ""),

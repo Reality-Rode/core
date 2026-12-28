@@ -401,3 +401,95 @@ Example assignment {secret_line}
     assert role_out["ok"] is True
     assert secret_line in role_out["eval_yaml"]
     assert "[REDACTED]" not in role_out["eval_yaml"]
+
+
+def _managed_route(workflow_id="custom-route"):
+    return f"""---
+id: {workflow_id}
+type: workflow
+owner: team
+source: studio
+confidence: 0.9
+effective_from: 2025-01-01
+schema_version: 2
+steps:
+- step_id: coordinate
+  role_id: role-coordinator
+  required_policy_ids: [policy-auth]
+  required_checks: [artifact-nonempty]
+  exclusive_paths: []
+  output_contract: report
+  attempt_limit: 1
+budgets:
+  max_corrective_retries_per_edge: 2
+  max_rejection_events: 4
+  max_transport_retries: 2
+completion: {{hook_id: none, require_all_steps_accepted: true}}
+---
+
+A synthetic route.
+"""
+
+
+def test_workflow_proposal_rechecks_gates_even_without_visual_editor(tmp_path):
+    kdir, edir = _seed_kdir(tmp_path)
+    name = "feature-delivery-v2"
+    args = dict(kind="workflow", target_id=name, knowledge_dir=kdir, evals_dir=edir,
+                artifact_markdown=_managed_route(name))
+    for operation in (preview_proposal, stage_proposal):
+        with pytest.raises(ValueError, match="ordered planning"):
+            operation(**args)
+    assert not (kdir / "proposals").exists()
+
+
+def test_workflow_promote_rechecks_staged_source_and_current_scope(tmp_path):
+    kdir, edir = _seed_kdir(tmp_path)
+    live = kdir / "workflows" / "custom-route.md"
+    live.write_text(_managed_route(), encoding="utf-8")
+    edited = _managed_route().replace("[policy-auth]", "[]").replace("[artifact-nonempty]", "[]")
+    result = stage_proposal(kind="workflow", target_id="custom-route", knowledge_dir=kdir,
+                            evals_dir=edir, artifact_markdown=edited)
+    pid = result["proposal"]["id"]
+    denied = promote_proposal(kdir, pid, evals_dir=edir)
+    assert not denied["ok"] and denied["security_weakening_detected"]
+    assert any("policy-auth" in warning for warning in denied["warnings"])
+    assert any("artifact-nonempty" in warning for warning in denied["warnings"])
+    assert live.read_text(encoding="utf-8") == _managed_route()
+
+    artifact = kdir / "proposals" / pid / "artifact.md"
+    for content in ("", edited.replace("role-coordinator", "role-missing")):
+        artifact.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError):
+            promote_proposal(kdir, pid, evals_dir=edir, confirm_security_weakening=True)
+        assert live.read_text(encoding="utf-8") == _managed_route()
+
+
+def test_visual_workflow_cli_uses_loaded_path_and_only_stages_on_request(tmp_path, monkeypatch, capsys):
+    kdir, edir = _seed_kdir(tmp_path)
+    nested = kdir / "delivery" / "team.md"
+    nested.parent.mkdir()
+    nested.write_text(_managed_route(), encoding="utf-8")
+    doc = get_live_doc(kdir, edir, "workflow", "custom-route")
+
+    def request(command, payload):
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        rc = authoring_main(["--knowledge-dir", str(kdir), "--evals-dir", str(edir), command])
+        response = json.loads(capsys.readouterr().out)
+        assert rc == 0 and response["ok"], response
+        return response
+
+    original = {"target_id": doc["target_id"], "artifact_markdown": doc["markdown"]}
+    draft = request("workflow-draft", original)["draft"]
+    draft["budgets"]["max_transport_retries"] = 0
+    edited = request("workflow-draft", {**original, "draft": draft})
+    payload = {**original, "kind": "workflow", "target_relpath": doc["target_relpath"],
+               "artifact_markdown": edited["artifact_markdown"]}
+    preview = request("preview", payload)
+    assert "delivery/team.md" in preview["diffs"]
+    assert not (kdir / "proposals").exists()
+    staged = request("stage", payload)["proposal"]
+    assert staged["target_relpath"] == "delivery/team.md"
+    assert nested.read_text(encoding="utf-8") == _managed_route()
+    assert not (kdir / "workflows" / "custom-route.md").exists()
+    assert promote_proposal(kdir, staged["id"], evals_dir=edir)["ok"]
+    assert "max_transport_retries: 0" in nested.read_text(encoding="utf-8")

@@ -46,6 +46,20 @@ Managed runs show accepted work, pending checks, revisions, attempts and reasons
 
 Managed runs must match the workflow ID and ordered step IDs and roles. For an active legacy session, the recorded role must match the recorded index in the current workflow. This cannot establish that the original workflow was identical. Missing or incompatible records leave the definition visible without progress. The overlay cannot start, resume or modify a run.
 
+### Editing a workflow
+
+On the local dashboard, choose **Edit workflow** on an installed managed workflow in **Work in progress**, or use **Review changes → Workflows → Edit visually**. The editor acts on the workflow definition across the organization. It never modifies an existing run. Static views and template examples have no visual editing action. Legacy workflows keep their Markdown editor.
+
+- **Handoffs** selects a step by ID. Choose an active role, set its output, attempts and paths, or change its policies and checks. You can add, reorder and remove steps in custom workflows. Remove a step’s incoming and outgoing message permissions before deleting it. Managed Feature Delivery keeps its fixed order. The visual editor locks its review roles, contracts and trusted checks.
+- **Communication** uses sender rows and recipient columns. Select a cell to inspect it. Choose a message type to grant that direction and set its limits. The reverse direction stays unchanged.
+- **Retry limits** controls retries for corrections, rejections and transport failures. Zero is valid. Reset edits restores the draft you opened.
+
+**Check changes** validates the candidate against the selected organization’s active roles and policies, ordered delivery gates, worker path restrictions, message rules and limits. It runs the existing proposal preview. No workflow starts. A successful definition check does not establish that local rollout, providers, issuers or completion hooks are configured.
+
+Review the changes and full diff. **Use in proposal** returns the checked draft to Studio. Editing the source or evaluation invalidates that preview. **Stage Proposal** saves a proposal for review. Staging and promotion repeat validation against current knowledge. Removing protected step policies or required checks triggers a confirmation before promotion. Existing proposals still require an explicit promotion decision.
+
+The visual editor handles version 2 workflows with block-style frontmatter. Changed sections are rewritten as YAML and can lose inline comments and formatting. The editor preserves surrounding metadata, unchanged sections and the Markdown body. Use the source editor for worker assignments or advanced YAML such as anchors. Resolve duplicate keys and unsupported values before visual editing.
+
 ### Optional teams
 
 Add a `teams` list to a named organization's `orgs/<id>/org.yaml`. The legacy Default organization uses a local, gitignored `data/teams.yaml` with the same list. For example, two teams can share a reviewer.
