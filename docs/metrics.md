@@ -1,35 +1,29 @@
-# RealityRode Metrics Framework
+# What the metrics measure
 
-Metrics are chosen to prove progress toward reliable agentic AI infrastructure, specifically correlation between evaluation improvements and production outcomes.
+Use the [dashboard calculation](../packages/pipeline/src/pipeline/dashboard_export.py#L449-L530) to interpret local snapshots. Use the [metrics library](../packages/metrics/src/metrics/metrics.py) for labeled datasets. Similar names have different denominators.
 
-## Primary Metrics
+## Current dashboard
 
-### Retrospective Catch Rate
-Percentage of production failures that the harness would have caught before deployment (via replay or similar conditions).
+| Display or field | Meaning in the export |
+| --- | --- |
+| Verified task success | Recorded passes divided by live runs after filtering workflow-completion markers. A compliant run can pass with an unknown outcome. |
+| Role eval pass rate | Passing role evaluation records divided by all role evaluation records. |
+| Knowledge consultation | Knowledge documents with positive consultation counts divided by documents in the snapshot. This measures coverage of documents. |
+| Eval–pass correlation | Pearson correlation between score and recorded pass across role evaluations and live runs. The legacy field name is `eval_to_prod_correlation`. These points do not pair evals with independent production outcomes. |
+| Catch rate, silent failures and judge calibration | No independent production failure or human judge labels in the local export. A count of zero or an unavailable value provides no rate estimate. |
 
-### Replay / Eval-to-Production Correlation
-Statistical correlation (Pearson/Spearman) between eval scores on a task and the verified production outcome of the same or similar task.
+The [session recorder](../packages/pipeline/src/pipeline/session_hook.py#L1709-L1717) keeps policy compliance and declared outcome separate. Do not convert legacy pass flags into verified external events. See the [UI reference](ui-spec.md) for current views.
 
-### Knowledge Consultation Rate
-Fraction of agent runs that successfully retrieved and used relevant knowledge from the context stack.
+## Metrics on labeled data
 
-### Verified Task Success Rate
-Percentage of tasks that completed with outcome verified against a system of record (not model self-report).
+- **Catch rate** asks which known failures an evaluation or replay would have detected. Identify the failure population, pairing rule and replay window.
+- **Eval-to-production correlation** compares evaluation scores with independently labeled outcomes for matched tasks. Report the number of matched observations, label coverage and variation.
+- **Knowledge consultation by run** counts distinct runs with reported knowledge use. Pass all eligible run IDs to include runs with no consult log in the denominator.
+- **Verified success and silent failure** use the fractions of supplied production outcomes marked verified or silently failed. Track missing labels separately.
+- **Judge calibration** compares judge scores with reference labels. Include sample count, bias and variance.
 
-### Silent Failure Rate
-Percentage of runs that appeared successful to the agent but failed outcome verification or produced incorrect side effects.
+See [fixture thresholds](baselines.md) for CI. They do not authorize customer deployments.
 
-### Judge Calibration
-Agreement between LLM judge scores and human or system-of-record ground truth. Track bias and variance over time.
+## Proposed job and studio reporting
 
-## Secondary / Supporting
-- Multi-run consistency (pass^k)
-- Fault injection coverage
-- Mean time to detect regression
-- Knowledge freshness (age of consulted documents)
-
-## Measurement Principles
-- Prefer system-of-record verification over model self-assessment.
-- Track both absolute numbers and correlation with production.
-- Publish baselines and targets in the repo.
-- Gate CI on regressions against key metrics where feasible.
+The [runtime proposal](plans/organization-runtime.md#evidence-before-automation) adds intake reconciliation, independent verification and approval state. The [studio benchmark](plans/studio-benchmarks.md) reports repeated technical success, creative acceptance, rework, owner minutes and total cost per accepted change. Include unsuccessful work in costs. Use unavailable values for missing prices or empty denominators. Keep raw clips and private records out of shared reports.

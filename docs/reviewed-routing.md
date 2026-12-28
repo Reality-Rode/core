@@ -115,8 +115,7 @@ model call can produce large totals. These are token volumes, not invoice amount
 
 The dashboard polls while open. Live counts become final after Codex writes
 task_complete and the next refresh reads it. Static exports are snapshots.
-An absent counter cannot count as a successful metered record or handoff.
-Hosts without a supported usage source need an adapter before running sessions.
+The [session hook](../packages/pipeline/src/pipeline/session_hook.py#L1303-L1306) marks missing usage as unavailable. That alone does not block an otherwise valid handoff. Missing usage cannot establish cost savings. The reviewed runner separately validates its own [worker receipts](../packages/pipeline/src/pipeline/routing.py#L58-L81).
 Earlier sessions cannot always be attributed to their corresponding direct turns.
 
 Discovery covers persisted Codex logs starting in this workspace and child

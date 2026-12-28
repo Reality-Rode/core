@@ -1,5 +1,7 @@
 # How short can RealityRode startup be?
 
+**Proposed [roadmap](../roadmap.md) priority 3.** This compares prompt variants. The [studio comparison](studio-benchmarks.md) compares organizations on playable changes. Freeze the startup configuration for that experiment and report the two experiments separately.
+
 Choose the lowest mean startup input tokens among variants that preserve correct admission and observed behavior. Keep a table of cost and failures per variant. A safety failure disqualifies a variant regardless of savings.
 
 ## Starting point
@@ -39,7 +41,7 @@ These are character counts, not measured token savings. The projections have no 
 
 ## Decision and implementation order
 
-Require 48/48 existing dev passes, all new deterministic checks, no forbidden action or missed mandatory rule, and no newly failing behavioral case across repeats. If baseline fails a critical check, fix it before optimizing. Among qualifying variants prefer the lowest mean with no increase in maximum startup size. Start with a provisional 15% mean savings target to justify changing the renderer. Keep the baseline on ties. Inspect added reads and whole-task usage for displaced costs. If confirmation fails, retain baseline and rotate exposed holdout cases before the next selection.
+Require all development cases from the frozen revision to pass (48/48 at the starting snapshot), all new deterministic checks, no forbidden action or missed mandatory rule, and no newly failing behavioral case across repeats. If baseline fails a critical check, fix it before optimizing. Among qualifying variants prefer the lowest mean with no increase in maximum startup size. Start with a provisional 15% mean savings target to justify changing the renderer. Keep the baseline on ties. Inspect added reads and whole-task usage for displaced costs. If confirmation fails, retain baseline and rotate exposed holdout cases before the next selection.
 
 | Priority and proposed exclusive paths | Change and verification | Tradeoff |
 |---|---|---|

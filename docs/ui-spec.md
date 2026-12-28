@@ -1,46 +1,35 @@
-# RealityRode UI Specification
+# Dashboard UI reference
 
-Inspired by Linear (clarity), GitHub (settings grouping), Stripe (layered disclosure), BambooHR (nav density), and observability tools like LangSmith/Langfuse (trace inspection). Restrained color, no gradients, high information density without clutter.
+This page records the current dashboard behavior and separates it from proposed product work. The [roadmap](./roadmap.md) is the canonical execution order. Metric names and denominators are defined in the [metrics framework](./metrics.md).
 
-## Shell
-- Left navigation: Overview, Agents, Traces, Knowledge, Evals, Correlation, Settings.
-- Top bar: environment switcher, search, user.
+## Implemented routes
 
-## Key Views
+The app selects data under `/o/<org-id>`. This route is a view selector, not an access control. Keep private exports off public hosts. A selector in the top bar switches organizations while retaining the current route. The current [routes](../dashboard/src/App.tsx) include the following views.
 
-### Overview Dashboard
-- KPI cards: Verified Success Rate, Silent Failure Rate, Catch Rate, Correlation.
-- Trend charts for primary metrics.
-- Recent regressions / closed-loop actions.
+| Route | Current purpose |
+| --- | --- |
+| `/` | Overview cards and trends from exported metric snapshots, with availability and sample counts where supplied. |
+| `/agents` and `/agents/:id` | Role, policy and system inventory with available run and evaluation details. |
+| `/traces` and `/traces/:id` | Session and evaluation records, spans, outcomes and trace details. |
+| `/knowledge` | Organization knowledge inventory and supported edit proposals. |
+| `/workflow` | Workflow catalog and current session progress from live workflow data. |
+| `/studio` | Authoring and review of role, policy and workflow proposals, including dry-run impact where available. |
+| `/experiments` | Campaign and hypothesis data when the exported experiment snapshot is available. |
+| `/economics` | Token and cost records available in the economics data. |
+| `/evals` | Evaluation cases, results and search. |
+| `/correlation` | Evaluation scores versus recorded passes, with a correlation summary. |
+| `/settings` | Current organization settings and operational controls. |
 
-### Agent Fleet
-- List of agents with status, last run, success rate.
-- Dependency map (handoffs).
-- Click-through to individual agent detail.
+The interface loads JSON or JSONL snapshots from the selected organization data directory. Workflow, experiment and authoring views also call Vite development-server endpoints. Missing data is shown as unavailable or empty according to the view. The dashboard does not infer that an absent record is a failed run.
 
-### Trace Inspector
-- Nested spans (agent runs, tool calls, handoffs, knowledge lookups).
-- Verdict bar (pass/fail + reason).
-- Side-by-side comparison of runs.
-- Outcome verification status.
+## Metric display and interpretation
 
-### Knowledge Browser
-- Tree / list of Markdown documents with frontmatter.
-- Heatmap of consultation frequency.
-- Diff view for proposed updates.
-- Confidence and effective-date indicators.
+The current “Verified task success” card uses the pass flag from recorded live runs. A compliant run can pass with an unknown outcome. Knowledge consultation measures document coverage. The correlation view compares scores with recorded passes. Independent production labels and judge calibration are unavailable locally. See [metric definitions](metrics.md) for denominators and limitations.
 
-### Eval Suite Matrix
-- Tasks × conditions (faults, multi-run).
-- Pass^k visualization.
-- Link to contributing production failures.
+## Editing boundary
 
-### Correlation Screen
-- Scatter of eval score vs production outcome.
-- Filters by agent, task type, time window.
-- Callouts for high-leverage improvements.
+Knowledge and Studio authoring create staged proposals. Studio supports artifact Markdown, optional sidecar eval YAML, dry-run impact, diff inspection, refinement and explicit promotion or discard. Proposal promotion updates the selected organization artifacts through the local authoring service. Release approval is a separate action.
 
-## Design Principles
-- Prefer tables and sparse charts over decorative elements.
-- Every number should be drillable to underlying traces or documents.
-- Status colors only: green / amber / red / neutral.
+## Proposed director review
+
+The [Game Dev Studio pilot](plans/game-dev-studio.md) would add review of playable builds. Hide team identity during randomized comparisons. Bind the director’s decision to a specific revision, matched clips and test evidence, with scoped access for unreleased assets. Ask for a reason and allow a tie or neither. The [studio benchmark](plans/studio-benchmarks.md) defines the scorecard. These capabilities are separate from the existing organization editor.

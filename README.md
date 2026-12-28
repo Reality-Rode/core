@@ -2,94 +2,60 @@
 
 > **Your agents' road to the reality you choose.**
 
-Production-reality evaluation harness and knowledge stack for agentic AI.
+RealityRode organizes agent work around versioned knowledge, roles, policies and workflows. It records what agents do and helps teams check whether the work produced the intended result.
 
-RealityRode helps teams measure and close the gap between agent evaluations and real production behavior. It combines a realistic evaluation harness (fault injection, multi-run consistency, outcome verification against systems of record) with a Git-backed, MCP-served knowledge/context layer so agents have enforceable, versioned context and teams can track whether better context and better evals actually improve production outcomes.
+## Start here
 
-## Why
+- **[Current roadmap](docs/roadmap.md)** sets the order of work. RealityRode Engineering remains the default organization. [Game Dev Studio](docs/plans/game-dev-studio.md) is the first proposed specialist pilot.
+- **[Architecture today](docs/architecture.md)** explains the session hook, knowledge server, evaluation harness and dashboard. The [runtime proposal](docs/plans/organization-runtime.md) describes future authorization and independent verification.
+- **[Organizations](docs/plans/multi-organization-architecture.md)** covers the existing software template, project selection and separate data directories.
+- **[Benchmark guide](docs/injection-benchmark.md)** explains the existing checks. The [startup comparison](docs/plans/startup-benchmark-plan.md) and [playable studio trials](docs/plans/studio-benchmarks.md) are proposed experiments.
 
-Most agent pilots fail in production. The usual gaps are:
-- Evals that do not reflect real tool behavior, failure modes, or multi-step consistency.
-- Missing or unenforceable company knowledge/context.
-- No clear signal connecting eval improvements to production success rates, silent failures, or verified task completion.
+## What you can run today
 
-RealityRode is built to make those gaps measurable and actionable.
+Admit a task, inspect the injected role and policies, record actions and review the resulting [dashboard](dashboard/README.md). The harness supports fault injection, repeated trials and checks against a supplied system of record. The default judge is a stub. A recorded session pass can include an unknown outcome. See [metric definitions](docs/metrics.md) before interpreting a score.
 
-## Core pieces
+## Installing the harness
 
-### Evaluation harness
-- Realistic tool mocks and fault injection (timeouts, partial failures, schema drift, rate limits, etc.).
-- Multi-run consistency scoring (`pass^k`).
-- Outcome assertions against systems of record (not just model self-reports).
-- Deterministic checks + calibrated LLM judges.
-- CI gates that block on regression against production-correlated metrics.
-
-### Knowledge / context stack
-- Git-backed structured Markdown with YAML frontmatter (id, type, source, owner, confidence, effective dates, supersedes, tags).
-- Served via MCP so agents can retrieve and reason over versioned, attributable knowledge.
-- Closed loop: production failures can propose knowledge updates or new eval cases.
-
-### Measurement focus
-We prioritize metrics that correlate with production reality:
-- Retrospective catch rate (failures caught by the harness before they ship).
-- Eval-to-production correlation / replay correlation.
-- Knowledge consultation rate.
-- Verified task success rate.
-- Silent failure rate.
-- Judge calibration against human or system-of-record ground truth.
-
-## Status
-
-First slices of runtime, knowledge MCP, eval harness, metrics, closedloop, and pipeline exist under `packages/`. The product UI is `dashboard/` (data from `python -m pipeline.export_ui`). Policy-agent eval cases live in `evals/cases/`. The next-work plan is [docs/product-roadmap.md](docs/product-roadmap.md). The product UI is `dashboard/` only.
-
-## Installing the Harness for Agent Injection
-
-RealityRode is platform-agnostic: any coding agent (**OpenCode**, **Claude Code**, **Codex**, **Cursor**, or a custom CLI/MCP agent) can attach to the harness to receive role/policy injection packs, enforce forbidden actions, and record run telemetry.
+Use Python 3.12 or later. Install the six workspace packages from the same checkout. Use the virtual environment's interpreter for the CLI and MCP server.
 
 ### 1. Install the Python packages once
 
-Clone this repo and install the six workspace packages in editable mode into `.venv` so `pipeline.session_hook` and `knowledge.mcp_server` run cleanly from any directory:
+**macOS / Linux**
 
-**macOS / Linux:**
 ```bash
 git clone https://github.com/Reality-Rode/core.git reality-rode
 cd reality-rode
 python3 -m venv .venv
 .venv/bin/pip install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
+source .venv/bin/activate
 ```
 
-**Windows (PowerShell):**
+**Windows (PowerShell)**
+
 ```powershell
 git clone https://github.com/Reality-Rode/core.git D:\reality-rode\core
 cd D:\reality-rode\core
 python -m venv .venv
 .venv\Scripts\pip.exe install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
+.\.venv\Scripts\Activate.ps1
 ```
 
-### 2. Core CLI Injection Loop (works on every platform)
+### 2. Admit and record a task
 
-Before acting on a task, the agent calls `admit` to get its injected role + policy pack; after finishing, it calls `record` and `export_ui`:
+Use a fresh session ID, a short non-sensitive task summary and the same organization throughout. Run these examples from the repository root with the environment activated. Replace the example ID for each new run. The provider selects a model hint.
 
-```bash
-# 1) Admit a session and emit the injected role + policy pack
-/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook admit \
-  --session <session-id> \
-  --task "<user task description>" \
-  --auto-role
-
-# Optional: inspect which role fits a task before admitting
-/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook suggest-role \
-  --task "<user task description>"
-
-# 2) After completing work, record the turn and refresh dashboard data
-/path/to/reality-rode/.venv/bin/python -B -m pipeline.session_hook record \
-  --session <session-id> \
-  --actions "read_file,edit_file,run_tests" \
-  --shell-ran
-/path/to/reality-rode/.venv/bin/python -B -m pipeline.export_ui
+```sh
+python -B -m pipeline.session_hook suggest-role --task "Review the project README" --org default
+python -B -m pipeline.session_hook admit --session review-001 --workflow-run-id review-001 --task "Review the project README" --auto-role --provider openai --org default
 ```
 
-*(On Windows, replace `/path/to/reality-rode/.venv/bin/python` with `D:\reality-rode\core\.venv\Scripts\python.exe`.)*
+Read the returned role, required policies and forbidden actions before working. After the task, record only the actions taken. Use `--outcome passed` or `--outcome failed` for a known result, otherwise use `unknown`. Add `--shell-ran` when shell commands ran.
+
+```sh
+python -B -m pipeline.session_hook record --session review-001 --actions read_file --outcome unknown --org default
+python -B -m pipeline.export_ui --org default
+```
 
 #### Using a shared Python environment with a worktree
 
@@ -106,19 +72,16 @@ $env:PYTHONPATH = (Get-ChildItem (Join-Path $rrCheckout 'packages') -Directory |
     ForEach-Object { Join-Path $_.FullName 'src' }) -join ';'
 
 & $rrPython -B -m pipeline.session_hook admit --session '<session-id>' `
-    --task '<task summary>' --auto-role --provider openai
+    --task '<task summary>' --auto-role --provider openai --org default --repo $rrCheckout
 ```
 
-Use the same setup and session ID for `record` and `export_ui` in later shell
-invocations. The provider flag selects the provider-specific model hint; it does
-not install or select a model. Exports default to the selected worktree's
-`dashboard/public/data`; pass `--out <existing-dashboard-data-directory>` if
-your dashboard keeps its history in a different checkout. Keep runtime session
-and dashboard data out of source commits.
+Repeat the setup in each new shell. Pass the same session ID to `record` and use the same organization and repository for admission, recording and export. Use `--out` only for an intentional export destination. Keep session records and dashboard exports out of source commits.
 
 ### 3. Connect the Knowledge MCP Server by Platform
 
-Replace `/path/to/reality-rode` with your local clone path (and use `.venv/Scripts/python.exe` on Windows).
+Replace `/path/to/reality-rode` with the RealityRode checkout and use `.venv/Scripts/python.exe` on Windows. Match the organization in the CLI, export and MCP configuration. For a named organization, replace `default` everywhere and restart the MCP server. The server binds once at startup.
+
+If the interpreter is shared, point its executable at the shared environment, set the host’s `PYTHONPATH` to the same package sources as the CLI, and leave `--repo` pointing at the intended RealityRode checkout. The game project belongs in the organization manifest.
 
 #### OpenCode (`opencode.json`)
 ```json
@@ -127,7 +90,7 @@ Replace `/path/to/reality-rode` with your local clone path (and use `.venv/Scrip
   "mcp": {
     "realityrode-knowledge": {
       "type": "local",
-      "command": ["/path/to/reality-rode/.venv/bin/python", "-B", "-m", "knowledge.mcp_server"],
+      "command": ["/path/to/reality-rode/.venv/bin/python", "-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path/to/reality-rode"],
       "enabled": true
     }
   }
@@ -136,7 +99,7 @@ Replace `/path/to/reality-rode` with your local clone path (and use `.venv/Scrip
 
 #### Claude Code (CLI or `.mcp.json`)
 ```bash
-claude mcp add realityrode-knowledge -- /path/to/reality-rode/.venv/bin/python -B -m knowledge.mcp_server
+claude mcp add realityrode-knowledge -- /path/to/reality-rode/.venv/bin/python -B -m knowledge.mcp_server --org default --repo /path/to/reality-rode
 ```
 Or in `.mcp.json` at your project root:
 ```json
@@ -144,7 +107,7 @@ Or in `.mcp.json` at your project root:
   "mcpServers": {
     "realityrode-knowledge": {
       "command": "/path/to/reality-rode/.venv/bin/python",
-      "args": ["-B", "-m", "knowledge.mcp_server"]
+      "args": ["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path/to/reality-rode"]
     }
   }
 }
@@ -154,7 +117,7 @@ Or in `.mcp.json` at your project root:
 ```toml
 [mcp_servers.realityrode-knowledge]
 command = "/path/to/reality-rode/.venv/bin/python"
-args = ["-B", "-m", "knowledge.mcp_server"]
+args = ["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path/to/reality-rode"]
 ```
 
 #### Cursor (`.cursor/mcp.json`)
@@ -163,42 +126,19 @@ args = ["-B", "-m", "knowledge.mcp_server"]
   "mcpServers": {
     "realityrode-knowledge": {
       "command": "/path/to/reality-rode/.venv/bin/python",
-      "args": ["-B", "-m", "knowledge.mcp_server"]
+      "args": ["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path/to/reality-rode"]
     }
   }
 }
 ```
 
-### 4. Drop-in Agent Instructions (`AGENTS.md` / `CLAUDE.md` / Skill)
+### 4. Instructions for a host agent
 
-Add this snippet to your project's `AGENTS.md` (OpenCode, Codex, Cursor) or `CLAUDE.md` (Claude Code) so the agent automatically pulls its injected pack on every task:
+Adapt the [CLI sequence](#2-admit-and-record-a-task) in the project’s agent instructions. Give each worker its own session ID and share the parent’s workflow-run ID. Specify the approved checkout, provider and organization. Require the host to read the pack, obey its boundaries, report alignment failures and record the actual outcome. Follow the [experiment contract](docs/experiment-loop.md) when working in an isolated campaign.
 
-```markdown
-## RealityRode Role & Policy Injection
-1. At the start of every task, run:
-   `python -B -m pipeline.session_hook admit --session <session-id> --task "<task>" --auto-role`
-2. Obey the injected role, required policies, and forbidden rules returned by `admit`.
-3. Before finishing, log your turn and refresh telemetry:
-   `python -B -m pipeline.session_hook record --session <session-id> --actions "<comma-separated-actions>" --shell-ran`
-   `python -B -m pipeline.export_ui`
-```
+## Run the dashboard
 
-## Run Dashboard Locally
-
-From `core` with Node 22 and the venv at `.venv`:
-
-```powershell
-# export UI data
-$env:PYTHONPATH = "packages/pipeline/src;packages/knowledge/src;packages/harness/src;packages/metrics/src;packages/closedloop/src;packages/runtime/src"
-.venv\Scripts\python.exe -B -m pipeline.export_ui
-
-# dashboard (localhost with Authoring Studio enabled)
-cd dashboard
-npm install
-npm run dev
-```
-
-Open http://localhost:5173 (or run `npm run dev:lan` for read-only LAN preview on port `5174`). See also [docs/roadmap.md](docs/roadmap.md).
+See the [dashboard guide](dashboard/README.md) for setup and the [UI reference](docs/ui-spec.md) for routes and data boundaries.
 
 ## License
 
