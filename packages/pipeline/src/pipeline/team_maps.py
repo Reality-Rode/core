@@ -263,6 +263,27 @@ def export_teams(teams: list[OrgTeam], current_map: dict) -> list[dict]:
     return exported
 
 
+def build_template_map(template: Path) -> dict[str, Any]:
+    """Add display-only examples to a validated starter preview, outside installed knowledge."""
+    team = build_team_map(template / "knowledge")
+    previews = template / "previews"
+    if not previews.is_dir() or _linked(previews):
+        return team
+    roles = {role["id"]: role for role in team["roles"]}
+    policies = {policy["id"] for policy in team["policies"]}
+    installed = {flow["id"] for flow in team["workflows"]}
+    for doc_id, (fm, body) in _current_documents(previews.resolve(), "default").items():
+        if (fm["type"] != "workflow" or fm.get("preview_only") is not True or doc_id in installed
+                or fm.get("schema_version") != 2 or fm.get("workflow_id", doc_id) != doc_id):
+            continue
+        try:
+            flow = _managed_flow(fm, roles, policies, "default")
+        except ValueError:
+            continue
+        team["workflows"].append({"id": doc_id, "guidance": _plain(body, 1000), "preview_only": True, **flow})
+    return team
+
+
 def build_team_map(
     kdir: Path, *, active_role_ids: Collection[str] | None = None, organization_id: str = "default",
 ) -> dict[str, Any]:

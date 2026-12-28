@@ -9,6 +9,7 @@ import sys
 from threading import Barrier
 
 import pytest
+import yaml
 
 from pipeline.workflow_engine import (
     cancel_run,
@@ -23,7 +24,7 @@ from pipeline.workflow_engine import (
     send_message,
     submit_result,
 )
-from pipeline.workflow_spec import WorkflowConflictError, WorkflowContractError
+from pipeline.workflow_spec import WorkflowConflictError, WorkflowContractError, parse_workflow_spec
 from pipeline.workflow_store import WorkflowStore
 
 
@@ -293,6 +294,44 @@ def test_revocation_and_uncertain_dispatch_need_audited_reconciliation(tmp_path)
     assert receipt["status"] == "ready"
     attempt = assign(store, "implement")
     assert attempt["session_id"] != original["session_id"] and attempt["attempt"] == 2
+
+
+def test_studio_all_pairs_can_exchange_feedback_without_advancing_delivery(tmp_path):
+    workflow = (Path(__file__).resolve().parents[3] / "templates/game-dev-studio"
+                / "previews/game-delivery-collaborative.md")
+    raw = yaml.safe_load(workflow.read_text(encoding="utf-8").split("---", 2)[1])
+    spec = parse_workflow_spec(raw, organization_id=ORG)
+    store = new_run(tmp_path, spec)
+    assignments = {"producer": assign(store, "producer", agent="producer")}
+    for step in spec["steps"][1:]:
+        peer = step["step_id"]
+        assignments[peer] = create_message_assignment(
+            store, run_id=RUN, expected_version=store.get_run(RUN)["version"],
+            step_id=peer, agent_id=peer, provider=PROVIDER,
+        )
+        assert assignments[peer]["allowed_actions"] == ["message"]
+
+    before = store.get_run(RUN)
+    now = datetime.now(UTC)
+    for sender, assignment in assignments.items():
+        for target in assignments:
+            if sender == target:
+                continue
+            key = f"{sender}-to-{target}"
+            message = {
+                "message_id": key, "sender_assignment_id": assignment["assignment_id"],
+                "recipient_step_id": target, "correlation_id": key, "kind": "feedback",
+                "revision": before["revision"], "body": "The readiness signal is visible in replay.",
+                "created_at": now.isoformat(), "expires_at": (now + timedelta(minutes=5)).isoformat(),
+            }
+            send_message(store, sender_assignment_id=assignment["assignment_id"],
+                         recipient_step_id=target, message=message)
+
+    after = store.get_run(RUN)
+    assert len(after["messages"]) == 42
+    assert after["active_step_id"] == "producer"
+    assert after["assignment_ids"] == before["assignment_ids"]
+    assert after["version"] == before["version"]
 
 
 def test_collaboration_requires_live_reverse_edge_and_does_not_change_gate(tmp_path):

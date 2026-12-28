@@ -6,7 +6,7 @@ import shutil
 
 import pytest
 
-from pipeline.team_maps import build_team_map
+from pipeline.team_maps import build_team_map, build_template_map
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -85,8 +85,11 @@ def test_managed_communication_projection_preserves_direction_and_deny_default(t
 
 
 def test_studio_template_workflow_uses_only_its_own_roles_and_returns():
-    team = build_team_map(ROOT / "templates" / "game-dev-studio" / "knowledge")
-    studio, = team["workflows"]
+    template = ROOT / "templates" / "game-dev-studio"
+    team = build_template_map(template)
+    studio, collaborative = team["workflows"]
+    assert build_team_map(template / "knowledge")["workflows"] == [studio]
+    assert collaborative["preview_only"] is True
     assert studio["id"] == "game-delivery"
     assert [step["id"] for step in studio["steps"]] == [
         "role-producer", "role-game-designer", "role-gameplay-engineer", "role-ui-effects-artist",
@@ -98,6 +101,27 @@ def test_studio_template_workflow_uses_only_its_own_roles_and_returns():
         {"from": "role-security-reviewer", "to": "role-producer"},
     ]
     assert "human director's playtest and decision" in studio["guidance"]
+    assert collaborative["id"] == "game-delivery-collaborative"
+    assert [step["id"] for step in collaborative["steps"]] == [
+        "producer", "game-designer", "gameplay-engineer", "ui-effects-artist",
+        "qa-tester", "reviewer", "security-reviewer",
+    ]
+    assert [step["role"] for step in collaborative["steps"]] == [
+        "role-producer", "role-game-designer", "role-gameplay-engineer", "role-ui-effects-artist",
+        "role-qa-tester", "role-reviewer", "role-security-reviewer",
+    ]
+    assert collaborative["returns"] == []
+    assert len(collaborative["communication"]) == 42
+    expected_edges = {
+        (source, target)
+        for source in [step["id"] for step in collaborative["steps"]]
+        for target in [step["id"] for step in collaborative["steps"]]
+        if source != target
+    }
+    assert {(edge["from"], edge["to"]) for edge in collaborative["communication"]} == expected_edges
+    assert all(edge["kinds"] == ["question", "answer", "feedback"]
+               and edge["max_rounds"] == 4 and edge["max_body_bytes"] == 4096
+               for edge in collaborative["communication"])
     assert {role["id"] for role in team["roles"]} == {step["role"] for step in studio["steps"]}
     assert "policy-studio-authorization" in {policy["id"] for policy in team["policies"]}
 

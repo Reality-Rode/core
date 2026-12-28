@@ -4,6 +4,7 @@ export type Route = { from: string; to: string };
 export type Grant = Route & { kinds: string[]; max_rounds: number; max_body_bytes: number };
 export type TeamFlow = {
   id: string;
+  preview_only?: boolean;
   steps: TeamStep[];
   returns: Route[];
   communication?: Grant[] | null;

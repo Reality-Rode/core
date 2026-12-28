@@ -30,7 +30,11 @@ On **Team**, arrows connect each role to the next recipient of work. Select a ro
 
 **Workflow map → Communication** shows configured message permissions between steps. Each arrowhead represents a permitted direction for the selected message type. Expand the view with **Show matrix** for larger teams. Rows send to columns. Selecting a row filters the connections and shows limits in each direction. A managed definition with no grants denies all messages. Older definitions without a communication map show permissions as unavailable. Handoffs and rework never imply message grants. Runtime checks still apply to each message.
 
-On Default, **Explore templates** opens separate read-only examples. In Engineering, select **Feature Delivery V2** to see two-way routes from the implementer to the tester and reviewer. In Game Dev Studio, select QA Tester to see the handoff to the reviewer and the rework route to the producer. These previews leave the organization and its history unchanged. Named organizations and custom exports use their own knowledge only. Older snapshots without maps still show run history.
+On Default, **Explore templates** opens separate read-only examples. In Engineering, select **Feature Delivery V2** to see two-way routes from the implementer to the tester and reviewer. These previews leave the organization and its history unchanged. Named organizations and custom exports use their own knowledge only. Older snapshots without maps still show run history.
+
+The Game Dev Studio preview opens **Game Delivery Collaborative**. The seven roles share 21 two-way connections. Select QA Tester to isolate its six connections, inspect per-direction limits or use **Show matrix** to see all 42 permissions. Each role may ask questions, answer open questions and send feedback. Messaging leaves task ownership, independent reviews and the director's final decision unchanged. **Handoffs** shows the delivery order.
+
+The [collaborative example](../templates/game-dev-studio/previews/game-delivery-collaborative.md) is available only in the preview. Studio installations use **Game Delivery** with rework to the producer. Running the collaborative example would require controller support for independent studio checks and live messaging peers.
 
 ### Optional teams
 

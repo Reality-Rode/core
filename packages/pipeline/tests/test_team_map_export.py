@@ -37,14 +37,17 @@ def test_examples_are_separate_from_the_current_team_and_absent_from_scoped_expo
             assert set(maps) == {"current", "base-software-dev", "game-dev-studio"}
             assert maps["current"] == maps["base-software-dev"]
             assert "role-producer" not in json.dumps(maps["current"])
-            assert maps["game-dev-studio"]["workflows"][0]["id"] == "game-delivery"
+            assert {flow["id"] for flow in maps["game-dev-studio"]["workflows"]} == {
+                "game-delivery", "game-delivery-collaborative",
+            }
         else:
             if name == "other":
                 assert payload["teams"] == []
             else:
                 assert "teams" not in payload
             assert set(maps) == {"current"}
-            assert maps["current"]["workflows"][0]["id"] == "game-delivery"
+            assert [flow["id"] for flow in maps["current"]["workflows"]] == ["game-delivery"]
+            assert "game-delivery-collaborative" not in json.dumps(payload)
             assert "role-planner" not in json.dumps(maps)
 
 

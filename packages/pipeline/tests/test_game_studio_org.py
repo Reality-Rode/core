@@ -61,6 +61,7 @@ def test_studio_cli_copies_only_its_own_template(workspace, capsys):
     knowledge = published / "knowledge"
     assert {path.stem for path in (knowledge / "roles").glob("*.md")} == set(STUDIO_ROLES)
     assert {path.stem for path in (knowledge / "workflows").glob("*.md")} == {"game-delivery"}
+    assert not (published / "previews").exists()
     assert (knowledge / "policy-studio-authorization.md").is_file()
     workflow = load_workflow_config(knowledge, "game-delivery")
     assert workflow["steps"] == STUDIO_ROLES

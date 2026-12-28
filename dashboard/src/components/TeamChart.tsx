@@ -39,7 +39,7 @@ export function TeamChart(props: Props) {
   return (
     <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(280px,340px)]">
       <section className="min-w-0 space-y-4" aria-label="Team connections">
-        {flow?.communication && <ChannelMap {...props} flow={flow} onSelect={inspect} />}
+        {flow?.communication && <ChannelMap {...props} flow={flow} onInspect={inspect} />}
         <div className="rounded-xl border border-border bg-surface p-3 sm:p-5">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-semibold">{flow ? "Task handoffs" : "Team roles"}</h2>

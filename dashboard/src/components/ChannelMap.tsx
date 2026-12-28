@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { ArrowLeftRight, ArrowRight, Check, MessagesSquare } from "lucide-react";
 import { channelPairs, channels, stepName, type Grant, type MapProps, type TeamStep } from "@/lib/teamMap";
+import { CommunicationGraph } from "./CommunicationGraph";
 
 function Limits({ grant, from, to }: { grant: Grant; from: string; to: string }) {
   return (
@@ -23,8 +24,8 @@ function Connector({ both }: { both: boolean }) {
   );
 }
 
-export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, showInspectorLink = false }:
-  MapProps & {showInspectorLink?: boolean}) {
+export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspect }:
+  MapProps & {onInspect?: MapProps["onSelect"]}) {
   const heading = useRef<HTMLHeadingElement>(null);
   const [kind, setKind] = useState("");
   const [matrix, setMatrix] = useState(false);
@@ -33,7 +34,11 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, showIns
   const links = channels(flow, kind);
   const name = (step: TeamStep) => stepName(flow, step);
   const active = steps.find(s => s.id === stepId) ?? steps.find(s => s.role === selected);
-  const pick = (step: TeamStep) => onSelect(step.role, step.id);
+  function focusStep(id: string) {
+    setFocus(id);
+    const step = steps.find(item => item.id === id);
+    if (step) onSelect(step.role, step.id);
+  }
 
   if (!communication?.length) return (
     <div className="rounded-xl border border-border bg-surface p-4 text-sm">
@@ -47,11 +52,29 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, showIns
 
   const pairs = channelPairs(flow, links).filter(pair =>
     !focus || pair.from.id === focus || pair.to.id === focus);
+  const dense = steps.length >= 5 && steps.length <= 8 && communication.length >= steps.length * 2;
+  const inspect = active;
   const node = (step: TeamStep) => (
-    <button type="button" aria-pressed={active === step} onClick={() => pick(step)}
+    <button type="button" aria-pressed={active === step} onClick={() => (onInspect ?? onSelect)(step.role, step.id)}
       className="min-h-14 rounded-lg border border-border bg-page px-2 py-3 text-xs font-semibold hover:border-accent aria-pressed:border-accent aria-pressed:bg-accent-tint aria-pressed:text-accent-mid sm:text-sm">
       {name(step)}
     </button>
+  );
+
+  const connections = (
+    <ul className="divide-y divide-border px-4">
+      {pairs.map(({from, to, forward, reverse}) => (
+        <li key={from.id + "/" + to.id} className="space-y-3 py-4">
+          <div className="grid grid-cols-[1fr_18%_1fr] items-center">
+            {node(from)}<Connector both={Boolean(reverse)} />{node(to)}
+          </div>
+          <div className="space-y-2 text-secondary">
+            <Limits grant={forward} from={name(from)} to={name(to)} />
+            {reverse && <Limits grant={reverse} from={name(to)} to={name(from)} />}
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 
   return (
@@ -74,7 +97,7 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, showIns
         </label>
         {!matrix && <label className="min-w-0 max-w-full">Step
           <select className="ml-2 max-w-[85%] rounded-control border border-border bg-surface p-2"
-            value={focus} onChange={e => setFocus(e.target.value)}>
+            value={focus} onChange={e => focusStep(e.target.value)}>
             <option value="">All steps</option>
             {steps.map(step => <option key={step.id} value={step.id}>{name(step)}</option>)}
           </select>
@@ -93,7 +116,7 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, showIns
               <tr key={from.id}>
                 <th scope="row" className="sticky left-0 bg-surface pr-3 text-left font-medium">
                   <button type="button" className="min-w-24 py-2 text-left hover:underline" onClick={() => {
-                    setFocus(from.id);
+                    focusStep(from.id);
                     setMatrix(false);
                     heading.current?.focus();
                     heading.current?.scrollIntoView({block: "nearest"});
@@ -112,28 +135,20 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, showIns
           <p className="mt-3 text-xs text-muted">Select a sender to see its incoming and outgoing limits.</p>
         </div>
       ) : <>
-        <div className="flex flex-wrap items-center gap-3 px-4 pt-4 text-xs text-secondary">
+        {dense && <CommunicationGraph flow={flow} pairs={pairs} focus={focus} onFocus={focusStep} />}
+        {!dense && <div className="flex flex-wrap items-center gap-3 px-4 pt-4 text-xs text-secondary">
           <span className="flex items-center gap-1"><ArrowRight size={16} /> One way</span>
           <span className="flex items-center gap-1"><ArrowLeftRight size={16} /> Both ways</span>
           <span>Unlisted directions are denied.</span>
-        </div>
-        <ul className="divide-y divide-border px-4">
-          {pairs.map(({from, to, forward, reverse}) => (
-            <li key={from.id + "/" + to.id} className="space-y-3 py-4">
-              <div className="grid grid-cols-[1fr_18%_1fr] items-center">
-                {node(from)}<Connector both={Boolean(reverse)} />{node(to)}
-              </div>
-              <div className="space-y-2 text-secondary">
-                <Limits grant={forward} from={name(from)} to={name(to)} />
-                {reverse && <Limits grant={reverse} from={name(to)} to={name(from)} />}
-              </div>
-            </li>
-          ))}
-        </ul>
+        </div>}
+        {dense && pairs.length > 0 ? <details className="group">
+          <summary className="cursor-pointer px-4 py-3 text-xs font-medium text-accent-mid">Message types and limits by direction</summary>
+          {connections}
+        </details> : connections}
         {!pairs.length && <p className="p-4 text-xs text-muted">No messages match these filters.</p>}
-        {showInspectorLink && active && pairs.some(pair => pair.from === active || pair.to === active) &&
+        {inspect && (!onInspect || dense) && pairs.some(pair => pair.from === inspect || pair.to === inspect) &&
           <button type="button" className="m-4 mt-1 text-xs font-semibold text-accent-mid hover:underline"
-            onClick={() => onSwitch(active.role, active.id)}>Inspect {name(active)} →</button>}
+            onClick={() => (onInspect ?? onSwitch)(inspect.role, inspect.id)}>Inspect {name(inspect)} →</button>}
       </>}
     </section>
   );

@@ -74,7 +74,7 @@ def _dedupe_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _team_views(kdir: Path, examples: Path | None, active_roles, org_id: str) -> dict:
     """Project definitions independently of run history and of other organizations."""
     from .orgs import validate_template_tree
-    from .team_maps import build_team_map
+    from .team_maps import build_team_map, build_template_map
 
     views = {}
     try:
@@ -87,7 +87,7 @@ def _team_views(kdir: Path, examples: Path | None, active_roles, org_id: str) ->
             try:
                 validate_template_tree(template)
                 if (template / "template.yaml").is_file():
-                    views[name] = build_team_map(template / "knowledge")
+                    views[name] = build_template_map(template)
             except (OSError, ValueError):
                 continue
     return views
