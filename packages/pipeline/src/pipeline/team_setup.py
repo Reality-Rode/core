@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -123,6 +125,36 @@ def _team_scope(root: Path, org_id: str) -> tuple[Path, OrgManifest | None]:
     return org_root, manifest
 
 
+@contextmanager
+def _team_data_lock(root: Path, org_root: Path, *, create: bool = False) -> Iterator[Path]:
+    data = org_root / "data"
+    path = data / "teams.yaml"
+    control = data / ".team-setup"
+    orgs._require_untracked(root, path)
+    orgs._require_untracked(root, control)
+    if create:
+        data.mkdir(exist_ok=True)
+    try:
+        _stat(data, directory=True)
+    except FileNotFoundError:
+        raise SetupError("Choose a local team with derived roles") from None
+    if not create and not os.path.lexists(path):
+        raise SetupError("Choose a local team with derived roles")
+    orgs._local_storage(control)
+    with orgs._CreationLock(control / "lock"):
+        yield path
+
+
+def _write_team_data(path: Path, updated: TeamDirectory) -> None:
+    content = yaml.safe_dump(updated.model_dump(mode="json", exclude_defaults=True), sort_keys=False, allow_unicode=True)
+    if len(content.encode("utf-8")) > TEAM_DIRECTORY_LIMIT:
+        raise SetupError("Local team data exceeds the size limit")
+    _stat(path.parent, directory=True)
+    if os.path.lexists(path):
+        _stat(path)
+    _atomic_write_text(path, content)
+
+
 def create_team(root: Path, selected_org: str, request: dict) -> dict:
     if request.keys() != {"id", "name", "role_ids", "workflow_ids"}:
         raise SetupError("Invalid team setup fields")
@@ -148,41 +180,71 @@ def create_team(root: Path, selected_org: str, request: dict) -> dict:
     if set(team.role_ids) != required_roles:
         raise SetupError("Team roles must match the participants of its selected workflows")
 
-    data = org_root / "data"
-    path = data / "teams.yaml"
-    orgs._require_untracked(root, path)
-    data.mkdir(exist_ok=True)
-    _stat(data, directory=True)
-    control = data / ".team-setup"
-    orgs._local_storage(control)
-    with orgs._CreationLock(control / "lock"):
+    with _team_data_lock(root, org_root, create=True) as path:
         local = local_team_directory(org_root, require_valid=True) or TeamDirectory()
         registered = manifest.teams if manifest is not None else []
         if any(existing.id == team.id for existing in (*registered, *local.teams)):
             raise SetupError("Team ID already exists")
-        updated = TeamDirectory(teams=[*local.teams, team])
-        content = yaml.safe_dump(updated.model_dump(mode="json", exclude_defaults=True), sort_keys=False, allow_unicode=True)
-        if len(content.encode("utf-8")) > TEAM_DIRECTORY_LIMIT:
-            raise SetupError("Local team data exceeds the size limit")
-        _stat(data, directory=True)
-        if os.path.lexists(path):
-            _stat(path)
-        _atomic_write_text(path, content)
+        _write_team_data(path, TeamDirectory(teams=[*local.teams, team]))
     return {"ok": True, "id": team.id, "team": export_teams([team], current_map)[0]}
 
 
+def add_team_workflow(root: Path, selected_org: str, request: dict) -> dict:
+    if request.keys() != {"team_id", "workflow_id"}:
+        raise SetupError("Invalid team workflow fields")
+    team_id = _slug(request["team_id"])
+    workflow_id = _slug(request["workflow_id"])
+    org_id = _slug(selected_org)
+    org_root, manifest = _team_scope(root, org_id)
+    if manifest is not None:
+        if manifest.status != "active":
+            raise SetupError("Choose an active organization")
+        if any(team.id == team_id for team in manifest.teams):
+            raise SetupError("Choose a local team with derived roles")
+        if workflow_id in manifest.excluded_ids:
+            raise SetupError("Choose an existing workflow with active participants")
+
+    with _team_data_lock(root, org_root) as path:
+        local = local_team_directory(org_root, require_valid=True) or TeamDirectory()
+        team = next((team for team in local.teams if team.id == team_id), None)
+        if team is None or not team.derive_roles:
+            raise SetupError("Choose a local team with derived roles")
+        knowledge = org_root / "knowledge"
+        _stat(knowledge, directory=True)
+        current_map = build_team_map(
+            knowledge, active_role_ids=manifest.active_roles if manifest is not None else None,
+            organization_id=org_id,
+        )
+        workflow_ids = list(dict.fromkeys([*team.workflow_ids, workflow_id]))
+        projected = export_teams([team.model_copy(update={"workflow_ids": workflow_ids})], current_map)[0]
+        if workflow_id not in projected["workflow_ids"]:
+            raise SetupError("Choose an existing workflow with active participants")
+        updated = OrgTeam.model_validate({
+            **team.model_dump(), "workflow_ids": workflow_ids, "role_ids": projected["role_ids"],
+        })
+        if updated != team:
+            _write_team_data(path, TeamDirectory(teams=[
+                updated if entry.id == team_id else entry for entry in local.teams
+            ]))
+    return {"ok": True, "team": projected}
+
+
 def main(argv=None) -> int:
+    actions = {
+        "create-organization": create_organization,
+        "create-team": create_team,
+        "add-team-workflow": add_team_workflow,
+    }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--org", required=True)
-    parser.add_argument("command", choices=("create-organization", "create-team"))
+    parser.add_argument("command", choices=actions)
     args = parser.parse_args(argv)
     try:
         root = Path.cwd().resolve()
         if find_code_root(root) != root:
             raise SetupError("Run team setup from the checkout root")
         request = _read_request()
-        action = create_organization if args.command == "create-organization" else create_team
-        result = action(root, _slug(args.org), request)
+        result = actions[args.command](root, _slug(args.org), request)
     except SetupError as exc:
         result = {"ok": False, "error": str(exc)}
     except orgs.TrackedSetupPathError:

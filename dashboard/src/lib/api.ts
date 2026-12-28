@@ -1,3 +1,5 @@
+import { generation, pendingDraft } from "./studioJobs.ts";
+
 export function orgDataUrl(url: string): string {
   const org = window.location.pathname.match(/^\/o\/([^/]+)(?:\/|$)/)?.[1];
   if (!org) throw new Error("Organization is missing from URL");
@@ -230,6 +232,7 @@ export type WorkflowPayload = {
   managed_runs?: import("./execution").ManagedRun[];
   team_maps?: Record<string, import("./teamMap").TeamMap>;
   teams?: import("./teamMap").TeamGroup[];
+  workflow_assignment_team_ids?: string[];
   ok?: boolean;
   error?: string;
   session_id?: string;
@@ -629,6 +632,12 @@ export function createTeam(input: import("./teamMap").TeamGroup) {
   });
 }
 
+export function addTeamWorkflow(organization: string, team_id: string, workflow_id: string) {
+  return authorFetch<{ok: true; team: import("./teamMap").TeamGroup}>(`/api/orgs/${organization}/author/add-team-workflow`, {
+    method: "POST", body: JSON.stringify({ team_id, workflow_id }),
+  });
+}
+
 type TeamDirectorySettings = {ok: true; teams: Record<string, string[]>; version: string};
 
 export function listTeamDirectories() {
@@ -719,6 +728,21 @@ export async function listDrafterProviders(): Promise<DrafterProvider[]> {
   return out.providers || [];
 }
 
+function draftJob(command: "draft" | "refine", payload: object | undefined, signal: AbortSignal) {
+  const token = getAuthorToken();
+  if (!token) throw new Error("Local Studio authoring is unavailable.");
+  return generation<{ draft: DraftProposal }>(window.location.pathname.split("/")[2], token, command, payload, signal)
+    .then(({ draft }) => draft);
+}
+
+export function hasPendingDraft(): boolean {
+  return pendingDraft(window.location.pathname.split("/")[2]);
+}
+
+export async function resumeDraft(signal: AbortSignal): Promise<DraftProposal> {
+  return draftJob("draft", undefined, signal);
+}
+
 export async function draftWithAgent(payload: {
   provider?: string;
   model?: string;
@@ -726,12 +750,8 @@ export async function draftWithAgent(payload: {
   target_id?: string;
   prompt: string;
   attach_roles?: string[];
-}): Promise<DraftProposal> {
-  const out = await authorFetch<{ ok: boolean; draft: DraftProposal }>("/api/author/draft", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-  return out.draft;
+}, signal: AbortSignal): Promise<DraftProposal> {
+  return draftJob("draft", payload, signal);
 }
 
 export async function refineWithAgent(payload: {
@@ -744,12 +764,8 @@ export async function refineWithAgent(payload: {
     attach_roles?: string[];
   };
   feedback: string;
-}): Promise<DraftProposal> {
-  const out = await authorFetch<{ ok: boolean; draft: DraftProposal }>("/api/author/refine", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
-  return out.draft;
+}, signal: AbortSignal): Promise<DraftProposal> {
+  return draftJob("refine", payload, signal);
 }
 
 export type AuthorLiveDoc = {

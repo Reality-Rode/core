@@ -1,6 +1,6 @@
 import { deepEqual, equal } from "node:assert/strict";
 import { test } from "node:test";
-import { scopedDefinitions, studioDraftDefaults } from "../src/lib/studioScope.ts";
+import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "../src/lib/studioScope.ts";
 
 const definitions = (...ids) => ids.map((id) => ({ id }));
 
@@ -36,4 +36,9 @@ test("the complete starter still uses its existing workflow and required policie
   deepEqual(defaults.workflowPolicyIds, ["policy-auth"]);
   equal(defaults.mockRoleAvailable, true);
   equal(defaults.mockWorkflowAvailable, true);
+});
+
+test("new active roles can be assigned without listing another team's members", () => {
+  const teams = [{ role_ids: ["ours"] }, { role_ids: ["theirs"] }];
+  deepEqual(unassignedRoles(definitions("ours", "new", "theirs"), teams), definitions("new"));
 });

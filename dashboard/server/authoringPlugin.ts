@@ -1,3 +1,4 @@
+import { GENERATION, studioJobs, type StudioReply } from "./studioJobs.ts";
 import type { Plugin } from "vite";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -174,6 +175,7 @@ function runPythonModule(
   moduleName: string,
   args: string[],
   stdinPayload?: string,
+  timeout?: number,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const py = resolvePythonExe(repoRoot);
@@ -183,6 +185,8 @@ function runPythonModule(
       cwd: repoRoot,
       env,
       shell: false,
+      timeout,
+      windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
 
@@ -209,7 +213,7 @@ function runPythonModule(
   });
 }
 
-type StudioReply = { status: number; payload: Record<string, unknown> };
+const GENERATION_WATCHDOG_MS = 330_000;
 
 function studioWorker(repoRoot: string) {
   let child: ReturnType<typeof spawn> | undefined;
@@ -286,7 +290,7 @@ function studioWorker(repoRoot: string) {
       return new Promise((resolve) => {
         const worker = child ?? start();
         pending = resolve;
-        const wait = command === "workflow/dispatch" ? 915_000 : 75_000;
+        const wait = command === "workflow/dispatch" ? 915_000 : GENERATION.has(command) ? GENERATION_WATCHDOG_MS : 75_000;
         timeout = setTimeout(stop, wait);
         worker.stdin?.write(JSON.stringify({ org, command, payload }) + "\n");
       });
@@ -324,6 +328,7 @@ export default function authoringPlugin(): Plugin {
     },
     configureServer(server) {
       const studio = studioWorker(repoRoot);
+      const jobs = studioJobs();
       server.httpServer?.once("close", studio.stop);
       server.middlewares.use(async (req, res, next) => {
         let rawUrl = req.url || "";
@@ -386,18 +391,20 @@ export default function authoringPlugin(): Plugin {
         const baseAuthorArgs = orgArgs;
         const baseDrafterArgs = orgArgs;
 
-        const forwardPython = async (mod: string, args: string[], body?: string) => {
-          const result = await runPythonModule(repoRoot, mod, args, body);
+        const pythonReply = async (mod: string, args: string[], body?: string): Promise<StudioReply> => {
+          const timeout = GENERATION.has(command) ? GENERATION_WATCHDOG_MS : undefined;
+          const result = await runPythonModule(repoRoot, mod, args, body, timeout);
           try {
             const parsedOut = JSON.parse(result.stdout.trim());
             const status = result.code === 0 && parsedOut?.ok !== false ? 200 : 400;
-            return sendJson(res, status, parsedOut);
+            return { status, payload: parsedOut };
           } catch {
-            return sendJson(res, 500, {
-              ok: false,
-              error: "Authoring backend failed",
-            });
+            return { status: 500, payload: { ok: false, error: "Authoring backend failed" } };
           }
+        };
+        const forwardPython = async (mod: string, args: string[], body?: string) => {
+          const reply = await pythonReply(mod, args, body);
+          return sendJson(res, reply.status, reply.payload);
         };
 
         const forwardStudio = async (payload: Record<string, unknown> = {}) => {
@@ -454,17 +461,28 @@ export default function authoringPlugin(): Plugin {
 
         if (method === "POST") {
           const directories = command === "team-directories" || command === "save-team-directories";
-          const isSetup = directories || command === "create-organization" || command === "create-team";
+          const isSetup = directories || command === "create-organization" || command === "create-team" || command === "add-team-workflow";
           const readRes = await readBody(req, isSetup ? 16 * 1024 : MAX_BODY_BYTES);
           if (!readRes.ok) {
             return sendJson(res, readRes.status, { ok: false, error: readRes.error });
           }
 
-          if (STUDIO_POST.has(command) || command === "draft" || command === "refine") {
+          if (STUDIO_POST.has(command) || GENERATION.has(command) || command === "jobs/status") {
             try {
               const payload = JSON.parse(readRes.body || "{}") as Record<string, unknown>;
               if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
                 return sendJson(res, 400, { ok: false, error: "REFUSE_REQUEST" });
+              }
+              const jobId = req.headers["x-studio-job"];
+              if (command === "jobs/status" || jobId !== undefined) {
+                if (!scoped) return sendJson(res, 404, { ok: false, error: "Not found" });
+                const reply = command === "jobs/status"
+                  ? jobs.status(org, payload.command, payload.id)
+                  : jobs.submit(org, command, typeof jobId === "string" ? jobId : "", readRes.body, () =>
+                      command === "shadow/scenarios" || payload.provider === "codex-local"
+                        ? studio.request(org, command, payload)
+                        : pythonReply("pipeline.drafter", [...baseDrafterArgs, command], readRes.body));
+                return sendJson(res, reply.status, reply.payload);
               }
               if (STUDIO_POST.has(command) || payload.provider === "codex-local") {
                 return forwardStudio(payload);

@@ -13,7 +13,7 @@ import {
 } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { CodexModelPicker, CodexSetup, useCodexSetup } from "@/components/CodexSetup";
-import { MessagesSquare, Undo2 } from "lucide-react";
+import { LoaderCircle, MessagesSquare, Undo2 } from "lucide-react";
 import { ShadowInterview } from "@/components/ShadowInterview";
 import { applyPreferences, type Preference } from "@/lib/shadowing";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
@@ -21,14 +21,16 @@ import { RecordType, typeClass } from "@/components/RecordType";
 import { displayName } from "@/lib/displayNames";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
 import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
-import { scopedDefinitions, studioDraftDefaults } from "@/lib/studioScope";
-import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
+import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "@/lib/studioScope";
+import { deliveryChoices, type TeamGroup, type TeamMap } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
 import {
+  addTeamWorkflow,
   discardAuthorProposal,
   draftWithAgent,
   fetchAuthorDoc,
   getAuthorProposal,
+  hasPendingDraft,
   isAuthoringAvailable,
   listAuthorProposals,
   listDrafterProviders,
@@ -37,10 +39,12 @@ import {
   previewAuthorProposal,
   promoteAuthorProposal,
   refineWithAgent,
+  resumeDraft,
   stageAuthorProposal,
   type AuthoringPreviewResponse,
   type AuthoringProposal,
   type AuthoringProposalDetail,
+  type DraftProposal,
   type DrafterProvider,
   type KnowledgeRow,
   type WorkflowCatalogRow,
@@ -48,6 +52,8 @@ import {
 
 type StudioTab = "policies" | "roles" | "workflows" | "proposals";
 type ArtifactKind = "policy" | "role" | "workflow";
+type AgentJob = "draft" | "resume" | "refine";
+type ReadyDraft = { draft: DraftProposal; editorVersion: number; tab: StudioTab; recovered: boolean };
 const codexProvider = "codex-local";
 const mockProvider: DrafterProvider = {
   id: "mock",
@@ -56,6 +62,26 @@ const mockProvider: DrafterProvider = {
   available: true,
   is_default: true,
 };
+
+function jobError(message: string, subject: string): string | undefined {
+  switch (message) {
+    case "REFUSE_JOB_EXPIRED":
+      return `The saved ${subject} expired. Submit the request again to start over.`;
+    case "REFUSE_JOB_OFFLINE":
+      return `Studio lost contact with the ${subject} job. Check the local connection, then try again.`;
+    case "REFUSE_BACKEND_BUSY":
+      return "The local Studio worker is busy. Try again when the current request finishes.";
+  }
+}
+
+function JobStatus({ children }: { children: string }) {
+  return (
+    <p role="status" className="flex items-center gap-2 text-sm text-secondary">
+      <LoaderCircle size={16} aria-hidden="true" className="motion-safe:animate-spin" />
+      {children}
+    </p>
+  );
+}
 
 function starterTemplate(kind: ArtifactKind, id: string, defaults: ReturnType<typeof studioDraftDefaults>): string {
   const today = new Date().toISOString().slice(0, 10);
@@ -284,17 +310,24 @@ export function StudioPage() {
 function OrganizationStudio({ organization, map, scopeLabel }: { organization: string; map?: TeamMap; scopeLabel: string }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const mounted = useRef(false);
+  const agentJob = useRef<{ kind: AgentJob; controller: AbortController } | null>(null);
+  const editorVersion = useRef(0);
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      agentJob.current?.controller.abort();
+      agentJob.current = null;
+    };
   }, []);
   const rawTab = searchParams.get("tab") as StudioTab | null;
   const activeTab: StudioTab =
     rawTab && ["policies", "roles", "workflows", "proposals"].includes(rawTab)
       ? rawTab
       : "policies";
+  const initialTab = useRef(activeTab);
 
-  const setTab = (id: string, replace = false) => {
+  const setTab = useCallback((id: string, replace = false) => {
     if (!mounted.current) return;
     setSearchParams((current) => {
       const next = new URLSearchParams(current);
@@ -302,11 +335,12 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
       next.delete("edit");
       return next;
     }, { replace });
-  };
+  }, [setSearchParams]);
 
   const [knowledge, setKnowledge] = useState<KnowledgeRow[]>([]);
   const [catalogWorkflows, setCatalogWorkflows] = useState<WorkflowCatalogRow[]>([]);
   const [activeRoles, setActiveRoles] = useState<TeamMap["roles"]>();
+  const [availableToAssign, setAvailableToAssign] = useState<{ id: string }[]>([]);
   const [catalogReady, setCatalogReady] = useState(false);
   const policies = useMemo(() => scopedDefinitions(knowledge.filter((row) => row.type === "policy"), map?.policies), [knowledge, map]);
   const roles = useMemo(() => scopedDefinitions(knowledge.filter((row) => row.type === "role"), map?.roles), [knowledge, map]);
@@ -319,7 +353,11 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
   const [configuredProviders, setConfiguredProviders] = useState<DrafterProvider[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [authoringBusy, setBusy] = useState(false);
+  const [pendingJob, setPendingJob] = useState<AgentJob | null>(null);
+  const busy = authoringBusy || pendingJob !== null;
+  const [readyDraft, setReadyDraft] = useState<ReadyDraft | null>(null);
+  const [resumeError, setResumeError] = useState<string | null>(null);
 
   const initialKind = activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy";
   const initialId = initialKind === "role" ? "role-custom" : initialKind === "workflow" ? "wf-custom" : "policy-new-rule";
@@ -359,24 +397,50 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
   const [draftKind, setDraftKind] = useState<ArtifactKind>("policy");
   const [draftTargetId, setDraftTargetId] = useState("");
   const [draftPrompt, setDraftPrompt] = useState("");
+  const [draftError, setDraftError] = useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [proposalDetail, setProposalDetail] = useState<AuthoringProposalDetail | null>(null);
+  const [groups, setGroups] = useState<TeamGroup[]>([]);
+  const [assignableTeams, setAssignableTeams] = useState<string[]>([]);
+  const [teamChoice, setTeamChoice] = useState<string>();
+  const [teamError, setTeamError] = useState<string | null>(null);
   const [confirmWeakening, setConfirmWeakening] = useState(false);
   const [refineFeedback, setRefineFeedback] = useState("");
   const [refineProvider, setRefineProvider] = useState("mock");
+  const [refineError, setRefineError] = useState<string | null>(null);
+
+  const beginAgentJob = useCallback((kind: AgentJob) => {
+    if (agentJob.current) return null;
+    const controller = new AbortController();
+    agentJob.current = { kind, controller };
+    setPendingJob(kind);
+    return controller;
+  }, []);
+
+  const finishAgentJob = useCallback((controller: AbortController) => {
+    if (agentJob.current?.controller !== controller) return;
+    agentJob.current = null;
+    setPendingJob(null);
+  }, []);
 
   const shadowKind = editorKind === "role" && activeTab === "roles" ? "role"
     : editorKind === "policy" && activeTab === "policies" ? "policy" : null;
   const shadowAvailable = authoringEnabled && shadowKind !== null;
+  const showShadow = shadow && shadowAvailable && shadow.kind === shadowKind &&
+    shadow.id === targetId.trim() && shadow.markdown === artifactMd;
   const closeShadow = () => setShadow(null);
+  useEffect(() => {
+    if (shadow && !showShadow) setShadow(null);
+  }, [shadow, showShadow]);
   const addPreferences = (preferences: Preference[]) => {
     if (!shadow || !shadowAvailable || shadow.kind !== shadowKind ||
         shadow.id !== targetId.trim() || shadow.markdown !== artifactMd || busy) {
       throw new Error("The draft changed. Close this interview and reopen it for the current draft.");
     }
     const after = applyPreferences(artifactMd, preferences);
+    editorVersion.current += 1;
     setUndoShadow({before: artifactMd, after});
     setArtifactMd(after);
     setPreview(null);
@@ -404,7 +468,12 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
     setKnowledge(kRes.data);
     setCatalogWorkflows(wRes.data?.workflows ?? []);
     setDefaultWorkflow(wRes.data?.default_workflow);
-    setActiveRoles(wRes.data?.team_maps?.current?.roles);
+    const active = wRes.data?.team_maps?.current?.roles;
+    setActiveRoles(active);
+    // Read eligibility and existing links from one catalog revision.
+    setGroups(wRes.data?.teams ?? []);
+    setAssignableTeams(wRes.data?.workflow_assignment_team_ids ?? []);
+    setAvailableToAssign(active && wRes.data?.teams ? unassignedRoles(active, wRes.data.teams) : []);
     setCatalogReady(!kRes.error && !wRes.error);
     if (kRes.error || wRes.error) setError(kRes.error || wRes.error);
 
@@ -439,6 +508,7 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
   const [loadingDoc, setLoadingDoc] = useState(false);
 
   const openExistingDoc = useCallback(async (kind: ArtifactKind, id: string, visual = false) => {
+    editorVersion.current += 1;
     const reqId = ++docLoadReqRef.current;
     setLoadingDoc(true);
     setBusy(true);
@@ -484,7 +554,60 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
     };
   }, [requestedWorkflow, requestedWorkflowVisible, authoringEnabled, openExistingDoc]);
 
+  useEffect(() => {
+    if (!authoringEnabled) return;
+    let current = true;
+    let controller: AbortController | null = null;
+    queueMicrotask(() => {
+      if (!current || !hasPendingDraft()) return;
+      const job = beginAgentJob("resume");
+      if (!job) return;
+      controller = job;
+      void resumeDraft(job.signal).then((draft) => {
+        if (job.signal.aborted) return;
+        setReadyDraft({ draft, editorVersion: 0, tab: initialTab.current, recovered: true });
+      }).catch((err: unknown) => {
+        if (job.signal.aborted) return;
+        const message = err instanceof Error ? err.message : "";
+        setResumeError(jobError(message, "draft") || "Studio could not recover the draft. Open Draft with Agent to try again.");
+      }).finally(() => finishAgentJob(job));
+    });
+    return () => {
+      current = false;
+      controller?.abort();
+    };
+  }, [authoringEnabled, beginAgentJob, finishAgentJob]);
+
+  const applyAgentDraft = useCallback(({ draft, recovered }: ReadyDraft) => {
+    editorVersion.current += 1;
+    setEditorKind(draft.kind);
+    setUndoShadow(null);
+    setWorkflowPath(undefined);
+    setTargetId(draft.target_id);
+    setArtifactMd(draft.artifact_markdown);
+    setEvalYaml(draft.eval_yaml || "");
+    setAttachRolesRaw((draft.attach_roles || []).filter((id) => !map || roles.some((role) => role.id === id)).join(", "));
+    setSummary(draft.summary || `Drafted ${draft.target_id}`);
+    setPreview(null);
+    setPreviewError(null);
+    setDraftOpen(false);
+    setReadyDraft(null);
+    setBanner(recovered
+      ? `Recovered draft ${draft.target_id}. Review, preview, and stage below.`
+      : `Drafted ${draft.target_id} via ${draft.provider}. Review, preview, and stage below.`);
+    setTab(draft.kind === "policy" ? "policies" : draft.kind === "role" ? "roles" : "workflows");
+  }, [map, roles, setTab]);
+
+  const canOpenAgentDraft = !busy && catalogReady && !loadingDoc && !visualOpen && !showShadow && !selectedProposalId;
+  useEffect(() => {
+    if (!readyDraft || !canOpenAgentDraft || requestedWorkflow ||
+        (readyDraft.recovered && activeTab === "proposals") ||
+        readyDraft.tab !== activeTab || readyDraft.editorVersion !== editorVersion.current) return;
+    applyAgentDraft(readyDraft);
+  }, [readyDraft, canOpenAgentDraft, requestedWorkflow, activeTab, applyAgentDraft]);
+
   const openEditorForKind = (kind: ArtifactKind) => {
+    editorVersion.current += 1;
     docLoadReqRef.current += 1;
     setLoadingDoc(false);
     setBusy(false);
@@ -533,16 +656,30 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
     }
   };
 
+  const proposalRequest = useRef(0);
+  const stopRefinement = useCallback(() => {
+    const job = agentJob.current;
+    if (job?.kind !== "refine") return;
+    job.controller.abort();
+    finishAgentJob(job.controller);
+  }, [finishAgentJob]);
+  useEffect(() => () => stopRefinement(), [activeTab, stopRefinement]);
   const handleOpenProposal = async (id: string) => {
+    const request = ++proposalRequest.current;
+    stopRefinement();
     setSelectedProposalId(id);
+    setTeamChoice(undefined);
+    setTeamError(null);
+    setProposalDetail((current) => current?.proposal.id === id ? current : null);
     setConfirmWeakening(false);
     setRefineFeedback("");
+    setRefineError(null);
     setError(null);
     try {
       const detail = await getAuthorProposal(id, true);
-      setProposalDetail(detail);
+      if (mounted.current && request === proposalRequest.current) setProposalDetail(detail);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (mounted.current && request === proposalRequest.current) setError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -581,9 +718,13 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
   };
 
   const handleDraftWithAgent = async () => {
-    if (!canGenerateDraft || !draftPrompt.trim() || !providerAvailable(draftProvider)) return;
-    setBusy(true);
+    if (busy || !canGenerateDraft || !draftPrompt.trim() || !providerAvailable(draftProvider)) return;
+    const controller = beginAgentJob("draft");
+    if (!controller) return;
+    const version = editorVersion.current;
     setError(null);
+    setDraftError(null);
+    setResumeError(null);
     setBanner(null);
     try {
       const draft = await draftWithAgent({
@@ -592,29 +733,21 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
         kind: draftKind,
         target_id: draftTargetId.trim() || undefined,
         prompt: draftPrompt.trim(),
-      });
-      setEditorKind(draft.kind);
-      setUndoShadow(null);
-      setWorkflowPath(undefined);
-      setTargetId(draft.target_id);
-      setArtifactMd(draft.artifact_markdown);
-      setEvalYaml(draft.eval_yaml || "");
-      setAttachRolesRaw((draft.attach_roles || []).filter((id) => !map || roles.some((role) => role.id === id)).join(", "));
-      setSummary(draft.summary || `Drafted ${draft.target_id}`);
-      setPreview(null);
-      setDraftOpen(false);
-      setBanner(`Drafted ${draft.target_id} via ${draft.provider}. Review, preview, and stage below.`);
-      if (draft.kind === "policy") setTab("policies");
-      else if (draft.kind === "role") setTab("roles");
-      else setTab("workflows");
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      setReadyDraft({ draft, editorVersion: version, tab: activeTab, recovered: false });
     } catch (err) {
+      if (controller.signal.aborted) return;
       const message = err instanceof Error ? err.message : "";
-      if (draftProvider !== codexProvider) {
-        setError(message || "Draft failed. Check the selected provider.");
+      const failedJob = jobError(message, "draft");
+      if (failedJob) {
+        setDraftError(failedJob);
+      } else if (draftProvider !== codexProvider) {
+        setDraftError(message || "Draft failed. Check the selected provider.");
       } else if (message === "REFUSE_WORKFLOW_DRAFT") {
-        setError("The workflow failed validation. Check the roles and communication paths in your prompt and try again. Your prompt is saved in this form.");
+        setDraftError("The workflow failed validation. Check the roles and communication paths in your prompt and try again. Your prompt is still in this form.");
       } else if (message === "REFUSE_WORKFLOW_ROLES") {
-        setError("Add an active role to this organization before drafting a workflow.");
+        setDraftError("Add an active role to this organization before drafting a workflow.");
       } else {
         // A transport or account failure clears the provider probe. Refresh
         // readiness without silently resending the prompt or running a probe.
@@ -622,28 +755,56 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
           : message === "REFUSE_RESULT" ? "Codex returned an unreadable draft."
           : message === "REFUSE_TIMEOUT" ? "Codex timed out."
           : "Codex could not complete the draft.";
-        setError(detail + " Check the connection status and run the live probe if needed. Your prompt is still here.");
+        setDraftError(detail + " Check the connection status and run the live probe if needed. Your prompt is still here.");
         await codexSetup.updateConnection("provider/status");
       }
     } finally {
-      setBusy(false);
+      finishAgentJob(controller);
     }
   };
 
-  const {snapshot: teamSnapshot} = useTeamScope();
+  const { snapshot: teamSnapshot } = useTeamScope();
+  const workflowProposal = proposalDetail?.proposal.kind === "workflow" ? proposalDetail.proposal : null;
+  const linked = groups.filter(team => workflowProposal && team.workflow_ids.includes(workflowProposal.target_id));
+  const choices = groups.filter(team => assignableTeams.includes(team.id) && !linked.includes(team));
+  const destination = choices.find(team => team.id === (teamChoice ?? searchParams.get("group")));
+
   const handlePromote = async () => {
-    if (!proposalDetail) return;
+    if (!proposalDetail || busy) return;
+    const { kind, target_id, status, id } = proposalDetail.proposal;
+    const promote = status === "staged";
+    const team = kind === "workflow" ? destination : undefined;
+    if (!promote && (status !== "promoted" || !team)) return;
+    const request = proposalRequest.current;
     setBusy(true);
     setError(null);
+    setTeamError(null);
     try {
-      await promoteAuthorProposal({
-        id: proposalDetail.proposal.id,
-        confirm_security_weakening: confirmWeakening,
-      });
+      if (promote) await promoteAuthorProposal({ id, confirm_security_weakening: confirmWeakening });
+      // Assignment is separately retryable. Stay bound to the organization
+      // approved above even if the user navigates during promotion.
+      let linkError: string | null = null;
+      if (team) {
+        try {
+          await addTeamWorkflow(organization, team.id, target_id);
+        } catch (err) {
+          linkError = "The workflow is live. Could not confirm assignment to " + team.name +
+            ". " + (err instanceof Error ? err.message : "Check the team and retry.");
+        }
+      }
+      if (!mounted.current) return;
       teamSnapshot.refresh();
-      setBanner(`Promoted ${proposalDetail.proposal.target_id} to live knowledge.`);
+      const message = promote ? `Promoted ${target_id} to live knowledge.` : `${target_id} is live.`;
+      setBanner(linkError ?? (message + (team ? ` Added to ${team.name}.` :
+        kind === "role" && map ? " Check the role picker when editing a workflow step." : "")));
       await refreshAll();
-      await handleOpenProposal(proposalDetail.proposal.id);
+      if (mounted.current && proposalRequest.current === request) {
+        await handleOpenProposal(id);
+        if (linkError && proposalRequest.current === request + 1) {
+          setTeamChoice(team?.id);
+          setTeamError(linkError);
+        }
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -671,9 +832,11 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
   };
 
   const handleRefineProposal = async () => {
-    if (!proposalDetail || !refineFeedback.trim() || !providerAvailable(refineProvider)) return;
-    setBusy(true);
+    if (busy || !proposalDetail || !refineFeedback.trim() || !providerAvailable(refineProvider)) return;
+    const controller = beginAgentJob("refine");
+    if (!controller) return;
     setError(null);
+    setRefineError(null);
     try {
       const refined = await refineWithAgent({
         provider: refineProvider,
@@ -685,7 +848,8 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
           attach_roles: proposalDetail.proposal.attach_roles,
         },
         feedback: refineFeedback.trim(),
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       await stageAuthorProposal({
         proposal_id: proposalDetail.proposal.id,
         kind: refined.kind,
@@ -695,14 +859,19 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
         attach_roles: refined.attach_roles,
         summary: refined.summary,
       });
+      if (controller.signal.aborted) return;
       setRefineFeedback("");
       setBanner(`Refined and re-staged ${proposalDetail.proposal.id}.`);
       await refreshAll();
-      await handleOpenProposal(proposalDetail.proposal.id);
+      if (!controller.signal.aborted) await handleOpenProposal(proposalDetail.proposal.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (controller.signal.aborted) return;
+      const message = err instanceof Error ? err.message : "";
+      setRefineError(jobError(message, "refinement") || (message === "REFUSE_RESULT"
+        ? "The agent did not return a valid refinement. Check your feedback and try again."
+        : message || "Studio could not refine the proposal. Try again."));
     } finally {
-      setBusy(false);
+      finishAgentJob(controller);
     }
   };
 
@@ -727,6 +896,23 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
         </div>
       ) : null}
       <ErrorBanner message={error} title="Authoring error" />
+      <ErrorBanner message={resumeError} title="Draft recovery error" />
+      {pendingJob === "resume" && (
+        <div className="mb-4 rounded-control border border-border bg-surface-subtle px-4 py-2.5">
+          <JobStatus>Recovering your draft…</JobStatus>
+        </div>
+      )}
+      {readyDraft && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface-subtle px-4 py-2.5 text-sm">
+          <p role="status">
+            {readyDraft.recovered ? "Your recovered draft is ready." : "Your agent draft is ready."} Opening it will replace what is in the editor.
+          </p>
+          <button type="button" disabled={!canOpenAgentDraft} onClick={() => applyAgentDraft(readyDraft)}
+            className="rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium disabled:opacity-50">
+            {readyDraft.recovered ? "Open recovered draft" : "Open agent draft"}
+          </button>
+        </div>
+      )}
       {requestedWorkflow && catalogReady && !requestedWorkflowVisible && (
         <ErrorBanner message="Choose a workflow from this team to edit." title="Workflow outside this team" />
       )}
@@ -737,6 +923,7 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
           if (requestedWorkflow) setTab("workflows", true);
         }}
         onApply={(markdown, checked) => {
+          editorVersion.current += 1;
           setVisualOpen(false);
           if (requestedWorkflow) setTab("workflows", true);
           setArtifactMd(markdown);
@@ -767,6 +954,11 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
           ariaLabel="Studio sections"
           active={activeTab}
           onChange={(id) => {
+            if (id !== activeTab) {
+              editorVersion.current += 1;
+              stopRefinement();
+              closeShadow();
+            }
             // Only follow a tab change while the initial starter is untouched.
             if (id !== "proposals" && !busy && !summary && !evalYaml && !attachRolesRaw && draftMarkdown === undefined) {
               const kind = id === "roles" ? "role" : id === "workflows" ? "workflow" : "policy";
@@ -791,13 +983,14 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
         />
         <button
           type="button"
+          disabled={busy}
           onClick={() => {
             setDraftKind(
               activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy",
             );
             setDraftOpen((v) => !v);
           }}
-          className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+          className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
         >
           <Sparkles size={14} />
           Draft with Agent
@@ -817,85 +1010,92 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
             </h2>
             <button
               type="button"
+              disabled={pendingJob === "draft"}
               onClick={() => setDraftOpen(false)}
-              className="text-xs text-muted hover:text-fg"
+              className="text-xs text-muted hover:text-fg disabled:opacity-50"
             >
               Close
             </button>
           </div>
-          <div className="grid gap-3 md:grid-cols-3">
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="font-medium text-secondary">Provider</span>
-              <select
-                value={draftProvider}
-                onChange={(e) => setDraftProvider(e.target.value)}
-                className="rounded-control border border-border bg-page px-2.5 py-1.5 text-sm"
-              >
-                {providers.map((p) => (
-                  <option key={p.id} value={p.id} disabled={!p.available && p.id !== codexProvider}>
-                    {p.label} ({p.adapter}){p.available ? "" : p.id === codexProvider ? " — setup required" : " — unavailable"}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="font-medium text-secondary">Artifact Kind</span>
-              <select
-                value={draftKind}
-                onChange={(e) => setDraftKind(e.target.value as ArtifactKind)}
-                className="rounded-control border border-border bg-page px-2.5 py-1.5 text-sm"
-              >
-                <option value="policy">Policy</option>
-                <option value="role">Role</option>
-                <option value="workflow">Workflow</option>
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-xs">
-              <span className="font-medium text-secondary">Target ID (optional slug)</span>
-              <input
-                type="text"
-                value={draftTargetId}
-                onChange={(e) => setDraftTargetId(e.target.value)}
-                placeholder="e.g. policy-audit-log"
-                className="rounded-control border border-border bg-page px-2.5 py-1.5 font-mono text-sm"
+          <fieldset disabled={pendingJob === "draft" || pendingJob === "resume"}
+            aria-busy={pendingJob === "draft" || pendingJob === "resume"}
+            className="min-w-0 disabled:opacity-50">
+            <div className="grid gap-3 md:grid-cols-3">
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-secondary">Provider</span>
+                <select
+                  value={draftProvider}
+                  onChange={(e) => setDraftProvider(e.target.value)}
+                  className="rounded-control border border-border bg-page px-2.5 py-1.5 text-sm"
+                >
+                  {providers.map((p) => (
+                    <option key={p.id} value={p.id} disabled={!p.available && p.id !== codexProvider}>
+                      {p.label} ({p.adapter}){p.available ? "" : p.id === codexProvider ? " — setup required" : " — unavailable"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-secondary">Artifact Kind</span>
+                <select
+                  value={draftKind}
+                  onChange={(e) => setDraftKind(e.target.value as ArtifactKind)}
+                  className="rounded-control border border-border bg-page px-2.5 py-1.5 text-sm"
+                >
+                  <option value="policy">Policy</option>
+                  <option value="role">Role</option>
+                  <option value="workflow">Workflow</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-xs">
+                <span className="font-medium text-secondary">Target ID (optional slug)</span>
+                <input
+                  type="text"
+                  value={draftTargetId}
+                  onChange={(e) => setDraftTargetId(e.target.value)}
+                  placeholder="e.g. policy-audit-log"
+                  className="rounded-control border border-border bg-page px-2.5 py-1.5 font-mono text-sm"
+                />
+              </label>
+            </div>
+            {inlineModelPicker && (
+              <div className="mt-3 space-y-2">
+                <CodexModelPicker setup={codexSetup} disabled={busy} />
+                {codexSetup.error && <p className="text-xs text-warn" role="alert">{codexSetup.error}</p>}
+                {!codexSetup.status?.available_models?.length && !codexSetup.busy && (
+                  <a href="#codex-setup" className="text-xs underline">Check the Codex connection</a>
+                )}
+              </div>
+            )}
+            <label className="mt-3 flex flex-col gap-1 text-xs">
+              <span className="font-medium text-secondary">Describe what you want to enforce or automate</span>
+              <textarea
+                rows={3}
+                value={draftPrompt}
+                onChange={(e) => setDraftPrompt(e.target.value)}
+                placeholder="e.g. Require all API routes to validate request schemas and redact PII from error logs..."
+                className="rounded-control border border-border bg-page p-2.5 text-sm"
               />
             </label>
-          </div>
-          {inlineModelPicker && (
-            <div className="mt-3 space-y-2">
-              <CodexModelPicker setup={codexSetup} disabled={busy} />
-              {codexSetup.error && <p className="text-xs text-warn" role="alert">{codexSetup.error}</p>}
-              {!codexSetup.status?.available_models?.length && !codexSetup.busy && (
-                <a href="#codex-setup" className="text-xs underline">Check the Codex connection</a>
-              )}
+            {catalogReady && draftKind === "workflow" && !canDraftWorkflow ? (
+              <p className="mt-2 text-xs text-secondary">Create and promote a role before starting a workflow draft.</p>
+            ) : catalogReady && mockDraftUnavailable ? (
+              <p className="mt-2 text-xs text-secondary">Mock uses starter definitions that are unavailable in this scope. Use the manual editor or choose another provider.</p>
+            ) : null}
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={busy || !canGenerateDraft || !draftPrompt.trim() || !providerAvailable(draftProvider)}
+                onClick={handleDraftWithAgent}
+                className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+              >
+                <Sparkles size={14} />
+                {pendingJob === "draft" ? "Drafting…" : "Generate Draft"}
+              </button>
             </div>
-          )}
-          <label className="mt-3 flex flex-col gap-1 text-xs">
-            <span className="font-medium text-secondary">Describe what you want to enforce or automate</span>
-            <textarea
-              rows={3}
-              value={draftPrompt}
-              onChange={(e) => setDraftPrompt(e.target.value)}
-              placeholder="e.g. Require all API routes to validate request schemas and redact PII from error logs..."
-              className="rounded-control border border-border bg-page p-2.5 text-sm"
-            />
-          </label>
-          {catalogReady && draftKind === "workflow" && !canDraftWorkflow ? (
-            <p className="mt-2 text-xs text-secondary">Create and promote a role before starting a workflow draft.</p>
-          ) : catalogReady && mockDraftUnavailable ? (
-            <p className="mt-2 text-xs text-secondary">Mock uses starter definitions that are unavailable in this scope. Use the manual editor or choose another provider.</p>
-          ) : null}
-          <div className="mt-3 flex justify-end gap-2">
-            <button
-              type="button"
-              disabled={busy || !canGenerateDraft || !draftPrompt.trim() || !providerAvailable(draftProvider)}
-              onClick={handleDraftWithAgent}
-              className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-            >
-              <Sparkles size={14} />
-              {busy ? "Drafting…" : "Generate Draft"}
-            </button>
-          </div>
+          </fieldset>
+          {pendingJob === "draft" && <div className="mt-3"><JobStatus>Generating your draft…</JobStatus></div>}
+          {draftError && <div className="mt-3"><ErrorBanner message={draftError} title="Draft generation error" /></div>}
         </section>
       ) : null}
 
@@ -1053,9 +1253,17 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
                 ))}
               </div>
             )}
+            {map && activeTab === "roles" && availableToAssign.length > 0 && (
+              <div className="mt-4 border-t border-border pt-4">
+                <h3 className="text-sm font-semibold">Unassigned roles</h3>
+                <p className="my-2 text-xs text-secondary">These roles are available for workflow steps. Teams with fixed membership require a roster update first.</p>
+                <ChipList items={availableToAssign.map(role => role.id)} limit={availableToAssign.length} />
+              </div>
+            )}
           </section>
 
-          <section ref={editor} className="min-w-0 scroll-mt-20 space-y-4 rounded-control border border-border bg-surface p-4 lg:col-span-7">
+          <section ref={editor} onChangeCapture={() => { editorVersion.current += 1; }}
+            className="min-w-0 scroll-mt-20 space-y-4 rounded-control border border-border bg-surface p-4 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <FileText size={15} />
@@ -1105,6 +1313,7 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
                   <div className="flex w-full flex-wrap items-center justify-between gap-2 border-t border-accent/15 pt-2 text-xs">
                     <span role="status">Preferences added to this draft. Nothing has been staged.</span>
                     <button type="button" disabled={busy} onClick={() => {
+                      editorVersion.current += 1;
                       setArtifactMd(undoShadow.before);
                       setUndoShadow(null);
                       setPreview(null);
@@ -1115,7 +1324,7 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
                 )}
               </div>
             )}
-            {shadow && shadowAvailable && shadow.kind === shadowKind && (
+            {shadow && showShadow && (
               <ShadowInterview
                 organization={organization} kind={shadow.kind} targetId={shadow.id} markdown={shadow.markdown}
                 initialBrief={/^(?:Author |Edit |Drafted )/.test(summary) ? "" : summary.slice(0, 500)}
@@ -1158,7 +1367,10 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
                   .split(",")
                   .map((s) => s.trim())
                   .filter(Boolean)}
-                onChange={(next) => setAttachRolesRaw(next.join(", "))}
+                onChange={(next) => {
+                  editorVersion.current += 1;
+                  setAttachRolesRaw(next.join(", "));
+                }}
                 availableRoles={roles.map((r) => ({ id: r.id, title: r.owner }))}
                 scoped={Boolean(map)}
               />
@@ -1184,6 +1396,7 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
                 markdown={artifactMd}
                 disabled={busy}
                 onChange={(next) => {
+                  editorVersion.current += 1;
                   setArtifactMd(next);
                   setPreview(null);
                 }}
@@ -1245,6 +1458,8 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
       <Drawer
         open={selectedProposalId !== null}
         onClose={() => {
+          proposalRequest.current += 1;
+          stopRefinement();
           setSelectedProposalId(null);
           setProposalDetail(null);
         }}
@@ -1264,6 +1479,36 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
               <div className="mt-3 flex flex-wrap items-center gap-2"><span className="text-xs text-muted">Affected record</span><RecordType kind={proposalDetail.proposal.kind} compact /><span className="text-sm">{displayName({ kind: proposalDetail.proposal.kind, id: proposalDetail.proposal.target_id })}</span></div>
               <details className="mt-3 rounded-lg border border-border p-3"><summary className="cursor-pointer text-xs font-semibold">Technical identifiers and source</summary><dl className="mt-2 grid gap-1 text-xs"><dt className="text-muted">Proposal reference</dt><dd className="num break-all">{proposalDetail.proposal.id}</dd><dt className="mt-1 text-muted">Affected record reference</dt><dd className="num break-all">{proposalDetail.proposal.target_id}</dd><dt className="mt-1 text-muted">Source path</dt><dd className="num break-all">{proposalDetail.proposal.target_relpath}</dd></dl></details>
             </section>
+
+            {workflowProposal && workflowProposal.status !== "discarded" && (
+              <section className="space-y-2 rounded-control border border-border bg-page p-3">
+                <h3 className="text-sm font-semibold">Workflow teams</h3>
+                <p className="text-xs text-secondary">{linked.length
+                  ? "Assigned to " + linked.map(team => team.name).join(", ")
+                  : "This workflow has no team yet. You can find live workflows under All teams."}</p>
+                {choices.length > 0 && (
+                  <>
+                    <label className="grid gap-1 text-xs font-medium">
+                      {workflowProposal.status === "staged" ? "Add to team on promotion" : "Add live workflow to team"}
+                      <select aria-label="Workflow team" disabled={busy} value={destination?.id ?? ""}
+                        className="rounded-control border border-border bg-surface px-2 py-2 text-sm"
+                        onChange={event => setTeamChoice(event.target.value)}>
+                        <option value="">{linked.length ? "Keep current teams" : "Organization only"}</option>
+                        {choices.map(team => <option key={team.id} value={team.id}>{team.name}</option>)}
+                      </select>
+                    </label>
+                    {destination && <p className="text-xs text-secondary">The team will include the workflow’s roles. Its default workflow will stay the same.</p>}
+                    {workflowProposal.status === "promoted" && (
+                      <button type="button" disabled={busy || !destination} onClick={handlePromote}
+                        className="rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50">
+                        Add to team
+                      </button>
+                    )}
+                  </>
+                )}
+                {teamError && <p role="alert" className="text-xs text-fail">{teamError}</p>}
+              </section>
+            )}
 
             {drySummary ? (
               <section className="rounded-control border border-border bg-page p-3 text-xs">
@@ -1355,34 +1600,40 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
                   <Sparkles size={13} className="text-accent-mid" />
                   Refine with Agent
                 </h3>
-                <select
-                  aria-label="Refinement provider"
-                  value={refineProvider}
-                  onChange={(e) => setRefineProvider(e.target.value)}
-                  className="w-full rounded-control border border-border bg-surface px-2 py-1 text-xs"
-                >
-                  {providers.map((p) => (
-                    <option key={p.id} value={p.id} disabled={!p.available}>
-                      {p.label} ({p.adapter})
-                    </option>
-                  ))}
-                </select>
-                <textarea
-                  rows={2}
-                  value={refineFeedback}
-                  onChange={(e) => setRefineFeedback(e.target.value)}
-                  placeholder="Describe refinements for the agent..."
-                  className="w-full rounded-control border border-border bg-surface p-2 text-xs"
-                />
-                <button
-                  type="button"
-                  disabled={busy || !refineFeedback.trim() || !providerAvailable(refineProvider)}
-                  onClick={handleRefineProposal}
-                  className="inline-flex items-center gap-1 rounded-control border border-accent bg-accent-tint px-2.5 py-1 text-xs font-medium text-accent-mid disabled:opacity-50"
-                >
-                  <Sparkles size={12} />
-                  Refine & Re-stage
-                </button>
+                <fieldset disabled={pendingJob === "refine"} aria-busy={pendingJob === "refine"}
+                  className="min-w-0 space-y-2 disabled:opacity-50">
+                  <select
+                    aria-label="Refinement provider"
+                    value={refineProvider}
+                    onChange={(e) => setRefineProvider(e.target.value)}
+                    className="w-full rounded-control border border-border bg-surface px-2 py-1 text-xs"
+                  >
+                    {providers.map((p) => (
+                      <option key={p.id} value={p.id} disabled={!p.available}>
+                        {p.label} ({p.adapter})
+                      </option>
+                    ))}
+                  </select>
+                  <textarea
+                    aria-label="Refinement feedback"
+                    rows={2}
+                    value={refineFeedback}
+                    onChange={(e) => setRefineFeedback(e.target.value)}
+                    placeholder="Describe refinements for the agent..."
+                    className="w-full rounded-control border border-border bg-surface p-2 text-xs"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || !refineFeedback.trim() || !providerAvailable(refineProvider)}
+                    onClick={handleRefineProposal}
+                    className="inline-flex items-center gap-1 rounded-control border border-accent bg-accent-tint px-2.5 py-1 text-xs font-medium text-accent-mid disabled:opacity-50"
+                  >
+                    <Sparkles size={12} />
+                    {pendingJob === "refine" ? "Refining…" : "Refine & Re-stage"}
+                  </button>
+                </fieldset>
+                {pendingJob === "refine" && <JobStatus>Refining and re-staging the proposal…</JobStatus>}
+                {refineError && <ErrorBanner message={refineError} title="Refinement error" />}
               </section>
             ) : null}
 
@@ -1404,7 +1655,7 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
                   className="inline-flex items-center gap-1 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
                   <CheckCircle2 size={14} />
-                  Promote to Live
+                  {workflowProposal && destination ? `Promote to Live and add to ${destination.name}` : "Promote to Live"}
                 </button>
               </div>
             ) : null}

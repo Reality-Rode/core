@@ -63,10 +63,10 @@ class FakeConnection:
             "probe": {"strict_output_check": "passed" if self.passed else "unverified"},
         }
 
-    def run_turn(self, *, task_input, validate_result, **kwargs):
+    def run_turn(self, *, task_input, validate_result, timeout_seconds, **kwargs):
         if not self.passed:
             raise CodexProviderError("REFUSE_PROVIDER")
-        self.calls.append(("draft", task_input))
+        self.calls.append(("draft", task_input, timeout_seconds))
         inputs = json.loads(task_input)
         proposal = inputs.get("proposal", inputs)
         artifact = document({"id": proposal["target_id"], "type": proposal["kind"]})
@@ -170,6 +170,7 @@ def test_managed_draft_and_refine_return_proposals_without_writes_or_fallback(tm
             "provider": "codex-local", "proposal": draft, "feedback": "Clarify it",
         })["draft"]
         assert refined["target_id"] == draft["target_id"]
+        assert [call[2] for call in connection.calls if call[0] == "draft"] == [300, 300]
         changed = service.request("alpha", "provider/configure", {"model": "other-model"})
         assert changed["model"] == "other-model"
         assert changed["states"]["execution_permitted"] is False

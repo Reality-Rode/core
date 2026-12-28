@@ -563,6 +563,7 @@ def list_providers(knowledge_dir: Path | None = None) -> list[dict[str, Any]]:
 
 
 _MANAGED_ID = "codex-local"
+_MANAGED_GENERATION_TIMEOUT_SECS = 300
 _REFUSAL = re.compile(r"REFUSE_[A-Z_]+")
 _PROPOSAL_SCHEMA = {
     "type": "object",
@@ -684,12 +685,20 @@ class StudioProvider:
             result = {"scenarios": shadow_scenarios.generate(**request)}
         else:
             self._require_model(org)
+
+            def validate_result(candidate: Mapping[str, object]) -> dict:
+                try:
+                    return validate_scenarios(candidate, request)
+                except ValueError:
+                    # Discard rejected content without invalidating the probed connection.
+                    return {"error": "REFUSE_RESULT"}
+
             turn = self._connection(org).run_turn(
                 role_pack=SCENARIO_INSTRUCTIONS,
                 task_input=json.dumps(request),
                 output_schema=SCENARIO_SCHEMA,
-                validate_result=lambda candidate: validate_scenarios(candidate, request),
-                timeout_seconds=60,
+                validate_result=validate_result,
+                timeout_seconds=_MANAGED_GENERATION_TIMEOUT_SECS,
             )
             result = turn["result"]
         return {"provider": provider, **validate_scenarios(result, request)}
@@ -769,7 +778,7 @@ class StudioProvider:
             task_input=json.dumps(redact_obj({
                 **request, "knowledge_ids": context, "today": datetime.date.today().isoformat(),
             })),
-            output_schema=schema, validate_result=validate_result, timeout_seconds=60,
+            output_schema=schema, validate_result=validate_result, timeout_seconds=_MANAGED_GENERATION_TIMEOUT_SECS,
         )
         if new_workflow and "error" in turn["result"]:
             raise ValueError("REFUSE_WORKFLOW_DRAFT")

@@ -119,6 +119,15 @@ def test_local_default_groups_are_optional_and_excluded_from_overrides(tmp_path)
         return json.loads((dest / "workflow.json").read_text(encoding="utf-8"))
 
     assert snapshot()["teams"] == teams
+    unsafe_id = "sk-" + "b" * 20
+    settings.write_text(yaml.safe_dump({"teams": [
+        *teams, {"id": unsafe_id, "name": "Sensitive", "role_ids": [], "workflow_ids": [], "derive_roles": True},
+    ]}), encoding="utf-8")
+    protected = snapshot()
+    assert protected["teams"] == teams
+    assert protected["workflow_assignment_team_ids"] == []
+    assert unsafe_id not in json.dumps(protected)
+    settings.write_text(yaml.safe_dump({"teams": teams}), encoding="utf-8")
     assert "teams" not in snapshot(knowledge_dir=repo / "knowledge")
     assert "teams" not in snapshot(data_dir=repo / "data")
     settings.write_text("teams: [invalid", encoding="utf-8")

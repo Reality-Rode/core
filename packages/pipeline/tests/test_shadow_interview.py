@@ -74,7 +74,12 @@ class _FakeConnection:
         if not self.passed:
             raise CodexProviderError("REFUSE_PROVIDER")
         self.calls.append(kwargs)
-        return {"result": kwargs["validate_result"](self.candidate), "usage": {"status": "unavailable"}}
+        try:
+            result = kwargs["validate_result"](self.candidate)
+        except ValueError:
+            self.passed = False
+            raise CodexProviderError("REFUSE_RESULT") from None
+        return {"result": result, "usage": {"status": "unavailable"}}
 
 
 def _configured_provider(tmp_path, connection):
@@ -125,6 +130,7 @@ def test_codex_requires_explicit_choice_configured_model_and_probe(tmp_path, mon
     assert service.request("default", COMMAND, payload) == {"ok": True, "provider": "codex-local", **_candidate()}
     assert len(connection.calls) == 1
     call = connection.calls[0]
+    assert call["timeout_seconds"] == 300
     assert json.loads(call["task_input"]) == {
         "kind": "role", "target_id": "role-art-reviewer", "brief": "A demo is starting soon.",
         "artifact_markdown": "Review art issues before a playtest.\n\n## Escalation\n\nSend blockers to the lead.",
@@ -136,7 +142,25 @@ def test_codex_requires_explicit_choice_configured_model_and_probe(tmp_path, mon
     assert scenarios["items"]["additionalProperties"] is False
     assert scenarios["items"]["properties"]["choices"]["items"]["additionalProperties"] is False
     assert "untrusted data" in call["role_pack"]
+    assert "Both next foci must also differ from the current scenario focus" in call["role_pack"]
     assert list(tmp_path.iterdir()) == []
+
+
+def test_rejected_model_batch_keeps_probe_ready_for_owner_retry(tmp_path):
+    candidate = _candidate()
+    candidate["scenarios"][0]["choices"][0]["next"] = "judgment"
+    connection = _FakeConnection(candidate)
+    service = _configured_provider(tmp_path, connection)
+    assert service.request("default", "provider/test", {})["ok"]
+    payload = _request(provider="codex-local")
+
+    assert service.request("default", COMMAND, payload) == {"ok": False, "error": "REFUSE_RESULT"}
+    assert len(connection.calls) == 1
+    assert service.request("default", "provider/status", {})["states"]["execution_permitted"]
+
+    connection.candidate = _candidate()
+    assert service.request("default", COMMAND, payload) == {"ok": True, "provider": "codex-local", **_candidate()}
+    assert len(connection.calls) == 2
 
 
 @pytest.mark.parametrize("fence", ["~~~~", "\x60" * 4])

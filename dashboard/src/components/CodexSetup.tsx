@@ -1,3 +1,4 @@
+import { generation } from "@/lib/studioJobs";
 import { useEffect, useState } from "react";
 import { ErrorBanner } from "@/components/shell";
 
@@ -30,6 +31,9 @@ export async function studioRequest<T>(
   // Use the same document-scoped authorization as the rest of Studio.
   const token = document.querySelector('meta[name="rr-author-token"]')?.getAttribute("content");
   if (!token || !organization) throw new Error("Local Studio authoring is unavailable.");
+  if (endpoint === "shadow/scenarios") {
+    return generation<T>(organization, token, endpoint, payload, signal ?? new AbortController().signal);
+  }
   const response = await fetch(`/api/orgs/${organization}/author/${endpoint}`, {
     method: payload === undefined ? "GET" : "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -82,6 +86,7 @@ const refusalCopy: Record<string, string> = {
   REFUSE_TOOL_ISOLATION: "The host could not verify tool isolation.",
   REFUSE_LOGIN_MISSING: "The sign-in session ended. Check the connection or start sign-in again.",
   REFUSE_LOGIN_PENDING: "A sign-in session is already in progress.",
+  REFUSE_BACKEND_BUSY: "Studio is still working. Refresh status when the current request finishes.",
   REFUSE_PROVIDER: "Codex provider readiness changed. Refresh the connection status and run a new probe if needed.",
   REFUSE_RESULT: "Codex did not return a valid response. Review the request and try again when ready.",
 };
@@ -113,22 +118,32 @@ export function useCodexSetup(organization: string, enabled: boolean) {
     const controller = new AbortController();
     // The local Studio worker accepts one request at a time. A Strict Mode
     // setup that is immediately cleaned up must not occupy that slot.
-    queueMicrotask(() => {
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const loadStatus = async () => {
       if (controller.signal.aborted) return;
-      void studioRequest<ProviderStatus>(organization, "provider/status", undefined, controller.signal)
-        .then((next) => {
-          if (controller.signal.aborted) return;
-          setStatus(next);
-          setModel(next.model);
-        })
-        .catch((err: Error) => {
-          if (!controller.signal.aborted) setError(explainRefusal(err.message));
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setBusy(false);
-        });
-    });
-    return () => controller.abort();
+      try {
+        const next = await studioRequest<ProviderStatus>(organization, "provider/status", undefined, controller.signal);
+        if (controller.signal.aborted) return;
+        setStatus(next);
+        setModel(next.model);
+        setError(null);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        const code = err instanceof Error ? err.message : "";
+        if (code === "REFUSE_BACKEND_BUSY") {
+          // A generation can outlive its tab. Retry only this read, never a probe.
+          retry = setTimeout(loadStatus, 3000);
+          return;
+        }
+        setError(explainRefusal(code));
+      }
+      setBusy(false);
+    };
+    queueMicrotask(loadStatus);
+    return () => {
+      clearTimeout(retry);
+      controller.abort();
+    };
   }, [organization, enabled]);
 
   const updateConnection = async (
