@@ -236,7 +236,8 @@ def test_studio_rejects_edits_in_external_data_with_empty_grant(studio):
 def test_studio_rechecks_candidate_after_passing_record_and_preserves_literal_paths(studio):
     cli, project, _ = studio
     unexpected = project / " movement.txt"
-    unexpected.write_text("original\n", encoding="utf-8")
+    # Explicit LF keeps fixture blobs consistent with passive Git on Windows.
+    unexpected.write_bytes(b"original\n")
     subprocess.run(["git", "-C", str(project), "add", "--", unexpected.name], check=True)
     subprocess.run(
         ["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.test",
@@ -249,11 +250,11 @@ def test_studio_rechecks_candidate_after_passing_record_and_preserves_literal_pa
     record_pass(cli)
     assert cli("handoff", "--text", "Design accepted", "--assigned-paths", "movement.txt")["role_id"] == STAGES[2]
     record_pass(cli)
-    unexpected.write_text("different file\n", encoding="utf-8")
+    unexpected.write_bytes(b"different file\n")
     denied = cli("handoff", "--text", "Whitespace prefix is a different path", ok=False)
     assert denied["git_check"]["changed"] == [" movement.txt"]
     assert "assigned-paths" in denied["git_check"]["violations"]
-    unexpected.write_text("original\n", encoding="utf-8")
+    unexpected.write_bytes(b"original\n")
     (project / "movement.txt").write_text("assigned edit\n", encoding="utf-8")
     denied = cli("handoff", "--text", "Scope alone cannot validate the changed candidate", ok=False)
     assert "changed after the passing record" in denied["error"]
