@@ -220,6 +220,10 @@ def export_ui(
         from .studio_playtest import eval_rows as studio_playtest_evals
 
         eval_dicts.extend(studio_playtest_evals(repo_root, org=org))
+        if org_id == "default" and (org is None or org.data_dir == repo_root / "data"):
+            from harness.studio_evaluation import controls as studio_evaluation_controls
+
+            eval_dicts.extend(studio_evaluation_controls())
     _write_json(dest / "evals.json", eval_dicts)
     for e in eval_dicts:
         EvalRow.model_validate(e)
