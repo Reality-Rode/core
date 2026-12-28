@@ -27,7 +27,7 @@ from typing import Any, Literal, Optional, Protocol, runtime_checkable
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from . import shadow_scenarios
+from . import shadow_scenarios, workflow_proposal
 from .authoring import ID_RE, _parse_doc, _validate_eval_yaml, _validate_id, studio_workflow
 from .codex_provider import CodexProvider, CodexProviderError, UNCONFIGURED_MODEL, valid_model_id
 from .org_context import resolve_org
@@ -698,12 +698,6 @@ class StudioProvider:
         self._require_model(org.org_id)
         if command == "draft" and "model" in payload and payload["model"] != self.models[org.org_id]:
             raise ValueError("REFUSE_MODEL_CHANGED")
-        context = _build_read_only_context(org.knowledge_dir)
-        if org.manifest:
-            roles = set(org.manifest.active_roles)
-            excluded = set(org.manifest.excluded_ids)
-            context = {key: [item for item in ids if item not in excluded] for key, ids in context.items()}
-            context["roles"] = [role for role in context["roles"] if role in roles]
         if command == "draft":
             if payload.keys() - {"provider", "model", "kind", "target_id", "prompt"}:
                 raise ValueError("REFUSE_REQUEST")
@@ -724,7 +718,37 @@ class StudioProvider:
             base = DraftProposal.model_validate(payload["proposal"]).model_dump()
             request = {"proposal": base, "feedback": feedback}
 
+        # A new workflow needs structured steps, not a model-authored YAML
+        # document. Refinements keep the existing document, including its
+        # worker assignments, checks, limits and any custom completion hook.
+        new_workflow = command == "draft" and base["kind"] == "workflow"
+        if new_workflow:
+            context = workflow_proposal.available_ids(org.knowledge_dir)
+            schema = workflow_proposal.suggestion_schema(**context)
+        else:
+            schema = _PROPOSAL_SCHEMA
+            context = _build_read_only_context(org.knowledge_dir)
+            if org.manifest:
+                roles = set(org.manifest.active_roles)
+                excluded = set(org.manifest.excluded_ids)
+                context = {key: [item for item in ids if item not in excluded] for key, ids in context.items()}
+                context["roles"] = [role for role in context["roles"] if role in roles]
+
         def validate_result(candidate: Mapping[str, object]) -> dict:
+            if new_workflow:
+                try:
+                    # Redact scalar values before YAML serialization. A replacement
+                    # like [REDACTED] needs quoting to stay a string in YAML.
+                    suggestion = workflow_proposal.WorkflowSuggestion.model_validate(redact_obj(dict(candidate)))
+                    rendered = workflow_proposal.render_proposal(org.knowledge_dir, base["target_id"], suggestion)
+                    result = DraftProposal.model_validate({**base, **rendered, "provider": _MANAGED_ID}).model_dump()
+                    if redact_obj(result) != result:
+                        raise ValueError("Unsafe serialized workflow")
+                    return result
+                except (ValueError, yaml.YAMLError):
+                    # A proposal rejected by the local editor is not an account
+                    # failure. Release only a fixed refusal, never model output.
+                    return {"error": "REFUSE_WORKFLOW_DRAFT"}
             if set(candidate) != set(_PROPOSAL_SCHEMA["required"]):
                 raise ValueError("REFUSE_RESULT")
             proposed = DraftProposal.model_validate({**base, **candidate, "provider": _MANAGED_ID})
@@ -734,7 +758,7 @@ class StudioProvider:
             return proposed.model_dump()
 
         turn = self._connection(org.org_id).run_turn(
-            role_pack=(
+            role_pack=workflow_proposal.INSTRUCTIONS if new_workflow else (
                 "Draft a knowledge article as a proposal. Use the requested kind and ID as the document's "
                 "frontmatter type and id. Return Markdown with YAML frontmatter and a summary as structured "
                 "data. Include source, owner, confidence between zero and one, and effective_from "
@@ -745,8 +769,10 @@ class StudioProvider:
             task_input=json.dumps(redact_obj({
                 **request, "knowledge_ids": context, "today": datetime.date.today().isoformat(),
             })),
-            output_schema=_PROPOSAL_SCHEMA, validate_result=validate_result, timeout_seconds=60,
+            output_schema=schema, validate_result=validate_result, timeout_seconds=60,
         )
+        if new_workflow and "error" in turn["result"]:
+            raise ValueError("REFUSE_WORKFLOW_DRAFT")
         return {"draft": turn["result"], "usage": turn["usage"]}
 
     def request(self, org_id: str, command: str, payload: dict) -> dict:

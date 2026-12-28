@@ -79,11 +79,16 @@ try:
             inputs = json.loads(task_input)
             if inputs.get("kind") == "workflow":
                 assert self.passed
-                fields = json.loads(Path(__file__).with_name("draft-workflow.json").read_text(encoding="utf-8"))
-                fields["id"] = inputs["target_id"]
-                return {"result": validate_result({"artifact_markdown": document(fields),
-                                                   "summary": "Drafted an offline workflow fixture"}),
-                        "usage": {"status": "unavailable"}}
+                assert set(kwargs["output_schema"]["required"]) == {"steps", "channels", "guidance", "summary"}
+                fields = {
+                    "steps": [{"step_id": step, "role_id": "role-smoke", "output_contract": "report",
+                               "required_policy_ids": ["policy-smoke"]} for step in ("test", "review")],
+                    "channels": [{"senders": ["test"], "recipients": ["review"], "kinds": ["question"]}],
+                    "summary": "Drafted an offline workflow fixture", "guidance": "Check the synthetic role."
+                }
+                if inputs["prompt"] == "Use an unavailable role":
+                    fields["steps"][0]["role_id"] = "role-missing"
+                return {"result": validate_result(fields), "usage": {"status": "unavailable"}}
             if "proposal" not in inputs:
                 return super().run_turn(task_input=task_input, validate_result=validate_result, **kwargs)
             assert self.passed
@@ -123,7 +128,6 @@ except Exception:
       completion: { hook_id: "none", require_all_steps_accepted: true },
     };
     await writeFile(path.join(knowledge, "workflows", `${workflow}.md`), doc(definition));
-    if (id === "alpha") await writeFile(path.join(root, "draft-workflow.json"), JSON.stringify(definition));
   }
   return authoringPlugin();
 }
@@ -439,7 +443,13 @@ async function browserChecks(root, origin, request) {
     await input('select:has(option[value="workflow"])', "workflow");
     await input('input[placeholder="e.g. policy-audit-log"]', workflowDraft);
     const proposedTask = { body: { task: task.task, workflow_id: workflowDraft } };
-    await input('textarea[placeholder^="e.g. Require all API routes"]', "Draft a managed workflow that uses the synthetic role");
+    const promptSelector = 'textarea[placeholder^="e.g. Require all API routes"]';
+    await input(promptSelector, "Use an unavailable role");
+    await click("Generate Draft");
+    await visible("The workflow failed validation.");
+    assert.equal(await evaluate(selector => document.querySelector(selector).value, promptSelector), "Use an unavailable role");
+    assert.equal((await request("alpha", "provider/status")).states.execution_permitted, true);
+    await input(promptSelector, "Draft a managed workflow that uses the synthetic role");
     await click("Generate Draft");
     await visible(`Drafted ${workflowDraft} via codex-local`);
     await click("Preview Dry-Run");
