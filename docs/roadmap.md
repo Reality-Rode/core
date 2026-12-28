@@ -38,6 +38,9 @@ This document is the top-level directory and execution order for RealityRode. De
 | **9** | **Mobile-Responsive Dashboard View** | *Planned (`docs/plans/`)* | Responsive phone/narrow-viewport layout with a collapsible navigation drawer so the sidebar no longer clips on mobile screens. |
 | **10** | **Visual Drag-and-Drop Workflow Tree Builder** | *Planned (`docs/plans/`)* | Create and edit workflows visually as a drag-and-drop tree/graph instead of linear YAML only—for example, placing `Coordinator` as the root branching to all workers, or wiring direct branches between `Implementer` and `Reviewer`/`Security Reviewer` (or between roles in non-technical small-business orgs) to define allowed communication paths, handoffs, and rework loops. |
 | **11 (Future)** | **Verified Industry Organization Packs** | *Planned (`docs/plans/`)* | Once user adoption grows, aggregate anonymized, benchmark-validated best practices on what improves agent accuracy and package them as versioned, verified, subscription-based industry organizations. |
+| **12** | **Path-aware documentation edits** | [Plan](./plans/path-aware-edits.md) | Allow assigned prose edits while protecting agent instructions, policies and workflow inputs. |
+| **13** | **Startup cost and adherence benchmark** | [Plan](./plans/startup-benchmark-plan.md) | Compare rendered startup tokens against correct routing, policy enforcement and observed workflow behavior. |
+| **14** | **Scoped generalist for one-off requests** | [Plan](./plans/generalist-role.md) | Handle mixed research and documentation tasks within explicit scope. Gate automatic routing on the preceding checks. |
 
 ---
 
@@ -45,6 +48,9 @@ This document is the top-level directory and execution order for RealityRode. De
 
 ### Architecture & Implementation Plans (`docs/plans/`)
 - [`docs/plans/multi-organization-architecture.md`](./plans/multi-organization-architecture.md) — Full architecture, coupling audit, schema, isolation design, dashboard UX, and 4-phase implementation plan for multi-organization support.
+- [Path-aware documentation edits](./plans/path-aware-edits.md) — Allow assigned prose edits while protecting agent instructions, policies and workflow inputs.
+- [Startup cost and adherence benchmark](./plans/startup-benchmark-plan.md) — Compare rendered startup tokens against correct routing, policy enforcement and observed workflow behavior.
+- [Scoped generalist for one-off requests](./plans/generalist-role.md) — Handle mixed research and documentation tasks within explicit scope. Gate automatic routing on the preceding checks.
 
 ### Reference & Historical Docs (`docs/`)
 - [`docs/product-roadmap.md`](./product-roadmap.md) — Historical Waves 0–5 product build log and UI JSON contract.
