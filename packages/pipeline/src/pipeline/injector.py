@@ -1,3 +1,7 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
 import datetime
 import math
 import os
@@ -14,6 +18,9 @@ except ImportError:
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 _HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
+_frontmatter_cache: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
+    "frontmatter_cache", default=None,
+)
 
 _STOPWORDS = frozenset({
     "the", "and", "for", "with", "that", "this", "from", "into", "have",
@@ -26,6 +33,16 @@ _STOPWORDS = frozenset({
 })
 
 
+@contextmanager
+def reuse_frontmatter() -> Iterator[None]:
+    """Share parsed frontmatter across one synchronous export."""
+    token = _frontmatter_cache.set({})
+    try:
+        yield
+    finally:
+        _frontmatter_cache.reset(token)
+
+
 def _parse_frontmatter(text: str) -> dict[str, Any]:
     if not text.startswith("---"):
         return {}
@@ -33,6 +50,16 @@ def _parse_frontmatter(text: str) -> dict[str, Any]:
     if len(parts) < 3:
         return {}
     fm = parts[1].strip()
+    cache = _frontmatter_cache.get()
+    if cache is None:
+        return _load_frontmatter(fm)
+    if fm not in cache:
+        cache[fm] = _load_frontmatter(fm)
+    # Callers get independent metadata even when they mutate nested fields.
+    return deepcopy(cache[fm])
+
+
+def _load_frontmatter(fm: str) -> dict[str, Any]:
     if HAS_YAML:
         try:
             return yaml.safe_load(fm) or {}

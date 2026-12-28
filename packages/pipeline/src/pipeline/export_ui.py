@@ -35,7 +35,7 @@ from .injection_benchmark import (
     run_benchmark as run_injection_benchmark,
     write_report as write_injection_benchmark_report,
 )
-from .injector import build_pack
+from .injector import build_pack, reuse_frontmatter
 from .org_resolver import confined_path
 from .outcomes import load_outcomes, outcome_evals
 from .redaction import redact_obj, redact_text
@@ -71,6 +71,7 @@ def _dedupe_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+@reuse_frontmatter()
 def export_ui(
     dest: Path,
     *,

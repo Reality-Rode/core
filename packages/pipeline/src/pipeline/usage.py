@@ -112,12 +112,8 @@ def _session_dirs(root, data):
     return dirs
 
 
-def _recorded_session_roles(session_file, session_id, turn_ids):
-    """Load role labels only from runs for this session and exact metered turn."""
-    if not turn_ids:
-        return {}
-    safe_session = re.sub(r"[^A-Za-z0-9._-]", "_", str(session_id).strip()) or "default"
-    runs_file = session_file.parent.parent/"role-runs.jsonl"
+def _index_recorded_roles(runs_file):
+    """Index Codex role labels by recorded session and exact metered turn."""
     roles = defaultdict(set)
     try:
         lines = runs_file.read_text(encoding="utf-8").splitlines()
@@ -131,15 +127,15 @@ def _recorded_session_roles(session_file, session_id, turn_ids):
         if not isinstance(record, dict):
             continue
         run_match = re.fullmatch(r"run-(.+)-\d+", str(record.get("id") or ""))
-        if not run_match or run_match.group(1) != safe_session:
+        if not run_match:
             continue
         meter = record.get("meter")
         if not isinstance(meter, dict) or meter.get("source") != "codex":
             continue
         turn_id = meter.get("id")
         role_id = record.get("agent_id")
-        if isinstance(turn_id, str) and turn_id in turn_ids and isinstance(role_id, str) and role_id:
-            roles[turn_id].add(role_id)
+        if isinstance(turn_id, str) and isinstance(role_id, str) and role_id:
+            roles[(run_match.group(1), turn_id)].add(role_id)
     return roles
 
 
@@ -158,7 +154,6 @@ def collect(root, *, org_id=None, data_dir=None):
     from .redaction import redact_text
     data = Path(data_dir) if data_dir is not None else root/"data"
     rates = load_prices(data)
-    checkouts, workspace = _log_scopes(root)
     cache = data/"experiments"/"usage"
     labels = defaultdict(list)
     tasks = defaultdict(list)
@@ -170,6 +165,7 @@ def collect(root, *, org_id=None, data_dir=None):
         session_files.extend((directory/"role-sessions").glob("*.json"))
     unmeasured = {}
     seen_sessions = set()
+    recorded_roles_by_file = {}
     for file in session_files:
         try:
             state = json.loads(file.read_bytes())
@@ -180,26 +176,31 @@ def collect(root, *, org_id=None, data_dir=None):
         if file.stem in seen_sessions:
             continue
         seen_sessions.add(file.stem)
+        meter = state.get("meter") if isinstance(state.get("meter"), dict) else {}
+        if meter.get("source") == "unavailable":
+            missing.append(file.stem)
+            unmeasured[file.stem] = state
         turn_ids = {str(turn) for turn in state.get("usage_turns", []) if turn is not None}
+        if not turn_ids:
+            continue
+        runs_file = file.parent.parent/"role-runs.jsonl"
+        if runs_file not in recorded_roles_by_file:
+            recorded_roles_by_file[runs_file] = _index_recorded_roles(runs_file)
+        recorded_roles = recorded_roles_by_file[runs_file]
+        safe_session = re.sub(r"[^A-Za-z0-9._-]", "_", file.stem.strip()) or "default"
+        explicit_roles = state.get("usage_turn_roles") or {}
         for turn in turn_ids:
             labels[turn].append(file.stem)
             if state.get("workflow_run_id"):
                 workflow_runs[turn].add(str(state["workflow_run_id"]))
             if state.get("task"):
                 tasks[turn].append(redact_text(str(state["task"]))[:240])
-        explicit_roles = state.get("usage_turn_roles") or {}
-        for turn in turn_ids:
             saved_roles = explicit_roles.get(turn, [])
             if isinstance(saved_roles, str):
                 saved_roles = [saved_roles]
             if isinstance(saved_roles, list):
                 roles[turn].update(str(role) for role in saved_roles if isinstance(role, str) and role)
-        for turn, saved_roles in _recorded_session_roles(file, file.stem, turn_ids).items():
-            roles[turn].update(saved_roles)
-        meter = state.get("meter") if isinstance(state.get("meter"), dict) else {}
-        if meter.get("source") == "unavailable":
-            missing.append(file.stem)
-            unmeasured[file.stem] = state
+            roles[turn].update(recorded_roles.get((safe_session, turn), ()))
     rows = []
     used = set()
     for file in (data/"experiments"/"routing").glob("route-*.json"):
@@ -222,7 +223,11 @@ def collect(root, *, org_id=None, data_dir=None):
             missing.append(file.stem)
     # Read only the initial metadata for other workspaces. Cache just numeric receipts.
     direct = {}
-    for path in logs():
+    log_paths = ()
+    if org_id is None or labels:
+        checkouts, workspace = _log_scopes(root)
+        log_paths = logs()
+    for path in log_paths:
         try:
             with path.open("rb") as f:
                 meta = json.loads(f.readline()).get("payload", {})
