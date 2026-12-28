@@ -28,10 +28,10 @@ test("grouping preserves opposite attempts and counts each record once", () => {
 test("completion, controls, shadowing and unknown legacy rows stay in separate groups", () => {
   const rows = [
     run, practice, { ...run, source: "completion" }, { ...run, source: undefined },
-    { ...run, source: "verification" }, { ...run, source: "future-source" }, { ...run, source: "shadowing" }, { ...run, source: "portability" }, { ...run, source: "trials" },
+    { ...run, source: "verification" }, { ...run, source: "future-source" }, { ...run, source: "shadowing" }, { ...run, source: "portability" }, { ...run, source: "trial" },
   ];
   const groups = groupSources(rows);
-  assert.deepEqual([...groups.keys()], ["live_run", "role_check", "completion", "unknown", "verification", "shadowing", "portability", "trials"]);
+  assert.deepEqual([...groups.keys()], ["live_run", "role_check", "completion", "unknown", "verification", "shadowing", "portability", "trial"]);
   assert.deepEqual(groups.get("unknown"), [rows[3], rows[5]]);
 });
 

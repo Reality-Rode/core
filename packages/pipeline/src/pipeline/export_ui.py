@@ -287,7 +287,7 @@ def export_ui(
                 add_controls("approval", action_approval_controls())
                 add_controls("shadowing", shadowing_controls())
                 add_controls("portability", portability_controls())
-                add_controls("trials", trial_controls())
+                add_controls("trial", trial_controls())
 
     # 4. agents.json derived from evals + live run status/timestamps
     _write_json(dest / "agents.json", agents_list)

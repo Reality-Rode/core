@@ -125,7 +125,7 @@ def test_eval_sources_preserve_counts_and_require_exact_public_evidence(tmp_path
     assert len([row for row in evals if row["source"] == "verification"]) == 4
     expected_sources = {"role_check", "live_run", "completion", "verification"}
     if not override:
-        expected_sources.update({"playtest", "studio", "recovery", "memory", "approval", "shadowing", "portability", "trials"})
+        expected_sources.update({"playtest", "studio", "recovery", "memory", "approval", "shadowing", "portability", "trial"})
     if startup:
         expected_sources.add("startup")
     assert {row["source"] for row in evals} == expected_sources

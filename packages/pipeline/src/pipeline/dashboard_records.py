@@ -36,7 +36,7 @@ _SOURCE_DESCRIPTIONS = {
     "approval": ("Approval control", "Check how action approval limits are enforced."),
     "shadowing": ("Shadowing control", "Check how a practice scenario responds to the owner's choices."),
     "portability": ("Cross-industry check", "Check whether a delivery workflow remains portable across industries."),
-    "trials": ("Trial evidence check", "Test how the comparison handles synthetic evidence. Private project results stay local."),
+    "trial": ("Trial evidence check", "Test how the comparison handles synthetic evidence. Private project results stay local."),
     "unknown": ("Unclassified record", "This record has no recognized source."),
 }
 
@@ -111,7 +111,7 @@ _CONTROL_DESCRIPTIONS = {
             "Checking independent evidence", "Keep missing or stale evidence pending and reject an incorrect result.",
         ),
     },
-    "trials": {
+    "trial": {
         "trial-binding": (
             "Trial evidence binding", "Use synthetic inputs to check that a different revision or trial cannot reuse earlier evidence.",
         ),
@@ -164,7 +164,7 @@ def display_metadata(
         fields["observed_text"] = (
             "The run passed its recorded checks." if passed else "The run failed its recorded checks."
         )
-    elif source in {"role_check", "verification", "startup", "playtest", "studio", "recovery", "memory", "approval", "shadowing", "portability", "trials"}:
+    elif source in {"role_check", "verification", "startup", "playtest", "studio", "recovery", "memory", "approval", "shadowing", "portability", "trial"}:
         fields["expected_text"] = "The check should meet its stated criteria."
         if isinstance(passed, bool):
             fields["observed_text"] = "The check passed." if passed else "The check failed."

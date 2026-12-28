@@ -11,7 +11,7 @@ def test_trial_controls_have_synthetic_only_labels():
         "trial-independence": "Trial independence screening",
     }
     for task_id, title in expected.items():
-        metadata = display_metadata("trials", {"task_id": task_id, "passed": True}, org_id="default")
+        metadata = display_metadata("trial", {"task_id": task_id, "passed": True}, org_id="default")
         assert metadata["display_title"] == title
         assert "synthetic inputs" in metadata["purpose"]
         assert metadata["observed_text"] == "The check passed."
@@ -29,7 +29,7 @@ def test_trial_controls_export_only_for_default_without_live_metrics(tmp_path):
         dest = tmp_path / label
         export_ui.export_ui(dest, org=org)
         rows = json.loads((dest / "evals.json").read_text(encoding="utf-8"))
-        trials = [row for row in rows if row["source"] == "trials"]
+        trials = [row for row in rows if row["source"] == "trial"]
         assert len(trials) == (2 if label == "default" else 0)
         assert {row["task_id"] for row in trials} == (
             {"trial-binding", "trial-independence"} if label == "default" else set()

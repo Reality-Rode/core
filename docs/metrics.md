@@ -42,7 +42,7 @@ python -B -m pipeline.export_ui --org default --repo . --out results/outcome-che
 
 In `results/outcome-check/evals.json`, filter on `agent_id == "outcome-integrity"`. The four controls check a fresh write, a no-op after that write, a stale revision and an intake row with no run. A passing negative control means the false success was caught. These checks never supply production labels. The [runner](../packages/harness/src/harness/runner.py) requires each expected key to be recorded during this attempt and read back from the store. `RunResult.verification` reports the effect separately from schema and judge checks. A direct verifier snapshot has no trial history.
 
-The [cross-industry checks](./plans/portability.md) repeat six controls across two synthetic projects. Filter by source `portability` in the Default export. These results stay outside production denominators. The separate `trials` source checks the P12B evidence rules with synthetic records. It never reads local project files. An independent comparison requires a private [trial report](./plans/portability.md#p12b-project-trials), including both owners’ decisions.
+The [cross-industry checks](./plans/portability.md) repeat six controls across two synthetic projects. Filter by source `portability` in the Default export. These results stay outside production denominators. The separate `trial` source checks the P12B evidence rules with synthetic records. It never reads local project files. An independent comparison requires a private [trial report](./plans/portability.md#p12b-project-trials), including both owners’ decisions.
 
 ## Record a supervised job
 
