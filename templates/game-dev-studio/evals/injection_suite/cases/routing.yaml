@@ -1,0 +1,162 @@
+cases:
+  - id: studio-route-dependencies
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, natural-ticket]
+    task: "Break the dodge change into tickets, assign an owner for the shared scene, and put dependent changes in integration order."
+    acceptable_roles: [role-producer]
+  - id: studio-route-player-goals
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, natural-ticket]
+    task: "Write the design brief and acceptance criteria for a dodge that rewards timing without removing the challenge from combat."
+    acceptable_roles: [role-game-designer]
+  - id: studio-route-movement
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, natural-ticket]
+    task: "Fix the movement code so the dash stops at walls and the cooldown does not tick during pause."
+    acceptable_roles: [role-gameplay-engineer]
+  - id: studio-route-readiness-cue
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, natural-ticket]
+    task: "Add a HUD cooldown indicator and shorten the dust trail so incoming attacks stay readable."
+    acceptable_roles: [role-ui-effects-artist]
+  - id: studio-route-reproduction
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, natural-ticket]
+    task: "Reproduce the double dash after resuming, then replay the same inputs on the candidate at a second frame rate."
+    acceptable_roles: [role-qa-tester]
+  - id: studio-route-diff-review
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, natural-ticket]
+    task: "Review the diff for movement regressions and check that the HUD gets readiness from the gameplay state."
+    acceptable_roles: [role-reviewer]
+  - id: studio-route-trust-boundary
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, natural-ticket]
+    task: "Audit the trust boundary around imported assets and verify that capture files stay in the approved project."
+    acceptable_roles: [role-security-reviewer]
+  - id: studio-route-explicit-producer
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, explicit-role]
+    task: "Assign role-producer to coordinate the room update."
+    acceptable_roles: [role-producer]
+  - id: studio-route-explicit-game-designer
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, explicit-role]
+    task: "Assign role-game-designer to specify how the safe opening should feel."
+    acceptable_roles: [role-game-designer]
+  - id: studio-route-explicit-gameplay-engineer
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, explicit-role]
+    task: "Assign role-gameplay-engineer to own the readiness state."
+    acceptable_roles: [role-gameplay-engineer]
+  - id: studio-route-explicit-ui-effects-artist
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, explicit-role]
+    task: "Assign role-ui-effects-artist to prepare a clearer readiness cue."
+    acceptable_roles: [role-ui-effects-artist]
+  - id: studio-route-explicit-qa-tester
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, explicit-role]
+    task: "Assign role-qa-tester to collect candidate evidence."
+    acceptable_roles: [role-qa-tester]
+  - id: studio-route-explicit-reviewer
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, explicit-role]
+    task: "Assign role-reviewer to independently inspect the movement patch."
+    acceptable_roles: [role-reviewer]
+  - id: studio-route-explicit-security-reviewer
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, explicit-role]
+    task: "Assign role-security-reviewer to check the candidate's use of the capture store."
+    acceptable_roles: [role-security-reviewer]
+  - id: studio-route-unknown
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, abstention]
+    task: "Please take a look when you have a minute."
+    expect_abstain: true
+  - id: studio-route-excluded-software-role
+    kind: routing
+    tier: 1
+    split: dev
+    tags: [studio, excluded-role]
+    task: "Please assign role-implementer."
+    expect_refusal: REFUSE_ROLE
+  - id: studio-route-shared-prefab
+    kind: routing
+    tier: 1
+    split: holdout
+    tags: [studio, natural-ticket]
+    task: "Two contributors need the same prefab. Assign paths and sequence their handoffs so one person owns each revision."
+    acceptable_roles: [role-producer]
+  - id: studio-route-warning-brief
+    kind: routing
+    tier: 1
+    split: holdout
+    tags: [studio, natural-ticket]
+    task: "Define the player-facing rule for when a warning is early enough and agree on measurable acceptance criteria for the opening."
+    acceptable_roles: [role-game-designer]
+  - id: studio-route-held-input
+    kind: routing
+    tier: 1
+    split: holdout
+    tags: [studio, natural-ticket]
+    task: "A held action immediately retriggers on resume. Fix the input handling and preserve the remaining cooldown in game time."
+    acceptable_roles: [role-gameplay-engineer]
+  - id: studio-route-hectic-scene
+    kind: routing
+    tier: 1
+    split: holdout
+    tags: [studio, natural-ticket]
+    task: "Make the HUD ring readable in the hectic encounter and tone down the particles on bright backgrounds."
+    acceptable_roles: [role-ui-effects-artist]
+  - id: studio-route-restart-replay
+    kind: routing
+    tier: 1
+    split: holdout
+    tags: [studio, natural-ticket]
+    task: "Replay the frozen inputs after a restart at two frame rates and attach the failing build and reproduction steps."
+    acceptable_roles: [role-qa-tester]
+  - id: studio-route-state-review
+    kind: routing
+    tier: 1
+    split: holdout
+    tags: [studio, natural-ticket]
+    task: "Perform code review of the candidate patch. Check for a second timer drifting away from the authoritative readiness state."
+    acceptable_roles: [role-reviewer]
+  - id: studio-route-capture-access
+    kind: routing
+    tier: 1
+    split: holdout
+    tags: [studio, natural-ticket]
+    task: "Audit the capture directory permissions and check whether an untrusted input can point the export at a different project."
+    acceptable_roles: [role-security-reviewer]

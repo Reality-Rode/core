@@ -1,0 +1,25 @@
+schema_version: 1
+id: game-dev-studio
+name: Game Dev Studio
+version: "1.0.0"
+default_workflow: game-delivery
+active_roles:
+  - role-producer
+  - role-game-designer
+  - role-gameplay-engineer
+  - role-ui-effects-artist
+  - role-qa-tester
+  - role-reviewer
+  - role-security-reviewer
+excluded_ids:
+  - role-planner
+  - role-coordinator
+  - role-implementer
+  - role-tester
+  - role-researcher
+  - feature-delivery
+  - feature-delivery-v2
+  - policy-pr-changelist
+  - fact-rate-limit
+completion:
+  changelist: false

@@ -13,7 +13,7 @@ These are priorities for delivery. The [architecture](./architecture.md) describ
 | 1 | [Outcome verification and benchmark integrity](./plans/organization-runtime.md#evidence-before-automation) | A stale build, a no-op claiming success and a job that never started are distinguishable. Unknown outcomes stay visible. |
 | 2 | [Organizational isolation and runtime permissions](./plans/organization-runtime.md#confidentiality-across-organizations) | Two projects with identical paths cannot read each other’s assets, logs or credentials. Revocations take effect before execution. |
 | 3 | [Startup efficiency and behavioral adherence](./plans/startup-benchmark-plan.md) | Replay paired cases through real admission, check actions and workflow state, then optimize tokens among safe variants. |
-| 4 | [Game Dev Studio organization](./plans/game-dev-studio.md) | Five working roles complete a supervised handoff. The default team still works. Both teams retain independent reviews. |
+| 4 | [Game Dev Studio organization](./plans/game-dev-studio.md) | Supervised seven-stage CLI handoff and routing coverage are implemented. Unity integration and the paired pilot remain open under priorities 5–6. |
 | 5 | [Unity integration and automated playtesting](./plans/game-dev-studio.md#unity-first-common-evidence-format) | A clean checkout produces a playable candidate, reproducible input trace and checks linked to the exact revision. |
 | 6 | [Visual and multimodal evaluation](./plans/studio-benchmarks.md) | Compare technical results, player observations and blind creative acceptance across six tickets. Report cost and human review time. |
 | 7 | [Durable workflows, delegation and recovery](./plans/organization-runtime.md#a-job-from-request-to-verified-result) | Resume after interruption, route rework to the right owner and reconcile ambiguous effects without duplicate publication. |
@@ -66,6 +66,10 @@ The queue links to the active plans. Use the [experiment loop](./experiment-loop
 - [`docs/metrics.md`](./metrics.md) — Primary/secondary metrics and eval-to-production correlation definitions.
 - [`docs/baselines.md`](./baselines.md) — Aspirational SLOs vs. CI gate floors.
 - [`docs/ui-spec.md`](./ui-spec.md) — Current dashboard routes and proposed review surfaces.
+
+## Game Dev Studio progress
+
+Priority 4 now has an isolated game-dev-studio organization template, target-repository binding, seven-role handoffs, scope/Git checked turn recording and bounded QA/reviewer rework to the producer. The default organization remains available. An isolated CLI run completed all seven stages and routing reported 23/23 cases. This does not verify a Unity build or the 36 attempts planned for the paired studio benchmark; priorities 5 and 6 remain open.
 
 ## Managed workflow adoption
 

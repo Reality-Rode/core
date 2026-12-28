@@ -53,6 +53,12 @@ DEFAULT_STEPS = [
     "role-reviewer",
     "role-security-reviewer",
 ]
+STUDIO_TEMPLATE = "game-dev-studio"
+STUDIO_WORKFLOW_ID = "game-delivery"
+STUDIO_STEPS = [
+    "role-producer", "role-game-designer", "role-gameplay-engineer",
+    "role-ui-effects-artist", "role-qa-tester", "role-reviewer", "role-security-reviewer",
+]
 SHELL_TOOLS = {"bash", "shell", "powershell", "cmd", "terminal", "sh"}
 EDIT_TOOLS = {"write", "edit"}
 
@@ -64,6 +70,14 @@ def find_core_root() -> Path:
 
 def _custom_org(knowledge_dir: Path) -> bool:
     return (Path(knowledge_dir).parent / "org.yaml").is_file()
+
+
+def _studio_manifest(knowledge_dir: Path):
+    if not _custom_org(knowledge_dir):
+        return None
+    from knowledge.org_schema import load_manifest
+    manifest = load_manifest(Path(knowledge_dir).parent / "org.yaml")
+    return manifest if manifest.template and manifest.template.id == STUDIO_TEMPLATE else None
 
 
 def _default_workflow(knowledge_dir: Path) -> str:
@@ -108,6 +122,8 @@ def load_workflow_config(
     if _custom_org(knowledge_dir) and (not wf_path.is_file() or not isinstance(raw_steps, list) or not raw_steps or any(not isinstance(s, str) or not s.strip() for s in raw_steps)):
         raise ValueError(f"Organization workflow {workflow_id!r} is missing or has no valid steps")
     steps = [str(s) for s in raw_steps if str(s).strip()] if isinstance(raw_steps, list) and raw_steps else list(DEFAULT_STEPS)
+    if _studio_manifest(knowledge_dir) and (workflow_id != STUDIO_WORKFLOW_ID or steps != STUDIO_STEPS):
+        raise ValueError("Studio workflow must follow the seven game-delivery steps")
 
     raw_rework_roles = fm.get("rework_roles")
     if isinstance(raw_rework_roles, list) and raw_rework_roles:
@@ -312,6 +328,7 @@ def build_pack_text(
     injected: list[dict[str, Any]],
     omitted_ids: list[str],
     handoff: str | None,
+    include_initial_handoff: bool = False,
 ) -> str:
     lines: list[str] = [
         f"Role: {role_id} | Workflow: {workflow_id} | Step: {step}",
@@ -326,7 +343,7 @@ def build_pack_text(
         lines.append("")
 
     safe_handoff = sanitize_handoff(handoff) if handoff else None
-    if step > 0 and safe_handoff:
+    if safe_handoff and (step > 0 or include_initial_handoff):
         lines.append("## Handoff from Previous Step")
         lines.append(safe_handoff.strip())
         lines.append("")
@@ -407,6 +424,55 @@ def _resolve_repo_for_session(
     return find_core_root()
 
 
+def _studio_project(
+    knowledge_dir: Path,
+    state: dict[str, Any] | None,
+    repo: Path | None,
+    assigned: list[str] | None = None,
+) -> Path | None:
+    manifest = _studio_manifest(knowledge_dir)
+    if manifest is None:
+        if state and state.get("studio_mode"):
+            raise ValueError("Studio session requires its studio organization")
+        return None
+    from .org_resolver import confined_path
+    from .orgs import validate_git_checkout_root
+
+    if manifest.target_repo is None or not Path(manifest.target_repo.path).is_absolute():
+        raise ValueError("Studio requires an absolute target repository")
+    project = validate_git_checkout_root(Path(manifest.target_repo.path))
+    if repo is not None and Path(repo).resolve() != project:
+        raise ValueError("Studio repository must match the organization's target repository")
+    if state and state.get("studio_project") != str(project):
+        raise ValueError("Studio target repository changed since admission")
+    for path in assigned or []:
+        confined_path(project, path.replace("\\", "/"))
+    for path in (state or {}).get("assigned_paths") or []:
+        confined_path(project, path.replace("\\", "/"))
+    return project
+
+
+def _check_studio_assignment(state: dict[str, Any], assigned: list[str] | None) -> None:
+    if assigned is not None and assigned != (state.get("assigned_paths") or []):
+        raise ValueError("Studio assignments can change only on handoff or rework")
+
+
+def _check_transition_git(state: dict[str, Any], repo: Path) -> dict[str, Any] | None:
+    git_check = git_enforcement.check_turn(
+        repo,
+        state.get("git_baseline"),
+        forbidden=list(state.get("forbidden") or []),
+        assigned_paths=state.get("assigned_paths"),
+    )
+    if git_check.get("violations"):
+        return {
+            "ok": False,
+            "error": "; ".join(git_check.get("reasons") or ["git enforcement violation"]),
+            "git_check": git_check,
+        }
+    return None
+
+
 def _managed_controller(
     *, knowledge_dir: Path, data_dir: Path, repository: Path, org_id: str
 ) -> WorkflowController:
@@ -456,6 +522,8 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
     }
     if state.get("experiment_id"):
         resp["experiment_id"] = state["experiment_id"]
+    if state.get("studio_mode"):
+        resp["studio_mode"] = state["studio_mode"]
     if state.get("assigned_paths"):
         resp["assigned_paths"] = list(state["assigned_paths"])
     if state.get("rework_count"):
@@ -780,6 +848,22 @@ def suggest_role(task: str, knowledge_dir: Path | None = None, workflow_id: str 
     fallback = next((s for s in steps if s in role_ids), None) or (roles[0]["id"] if roles else "role-planner")
 
     active_task = _sanitize_task_for_routing(task)
+    if _studio_manifest(kdir):
+        qualified = set(re.findall(r"(?<![\w-])role-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])", active_task.lower()))
+        if qualified:
+            if len(qualified) != 1 or not qualified <= (role_ids & set(steps)):
+                return {
+                    "ok": False, "error_code": "REFUSE_ROLE",
+                    "error": "Specify one qualified role from the active studio workflow",
+                }
+            role = qualified.pop()
+            signals = [f"name:{role}"]
+            return {
+                "ok": True, "task": task, "suggested_role": role, "confidence": 1.0,
+                "matched_signals": signals,
+                "candidates": [{"role_id": role, "score": 8.0, "confidence": 1.0, "matched_signals": signals}],
+            }
+        roles = [role for role in roles if role["id"] in steps]
     norm_task = _norm_text(active_task)
     stuffed_tokens = _detect_stuffed_tokens(norm_task)
     task_tokens = _content_tokens(norm_task) - stuffed_tokens
@@ -1097,9 +1181,16 @@ def admit_session(
     try:
         effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else _default_workflow(kdir))
         steps = load_workflow_steps(kdir, effective_wf)
+        parsed_assigned = _parse_assigned_paths(assigned_paths)
+        project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
+        if project is not None and state is not None:
+            _check_studio_assignment(state, parsed_assigned)
+            if workflow_run_id is not None and workflow_run_id != state.get("workflow_run_id"):
+                raise ValueError("Studio workflow run ID cannot change after admission")
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
+    existing_studio = project is not None and state is not None
     if state is None:
         state = {
             "session_id": session_id,
@@ -1120,9 +1211,15 @@ def admit_session(
     suggestion = suggest_role(task, kdir, effective_wf)
     if not suggestion.get("ok"):
         return suggestion
+    if existing_studio:
+        return _attach_suggestion(_pack_response(state), suggestion, state.get("role_id"))
+    use_auto_role = auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
+    if project is not None:
+        state["studio_mode"] = "ticket" if use_auto_role else "workflow"
+        state["studio_project"] = str(project)
 
     if state.get("completed") and not (
-        auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
+        use_auto_role
     ):
         state["task"] = task
         state["updated_at"] = _utc_now()
@@ -1135,11 +1232,11 @@ def admit_session(
 
     step = int(state.get("step", 0))
     role_id = state.get("role_id") or (steps[step] if step < len(steps) else steps[0])
-    if auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD:
+    if use_auto_role:
         suggested = suggestion.get("suggested_role")
         if suggested and suggested != role_id:
             role_id = suggested
-            if suggested in steps:
+            if suggested in steps and project is None:
                 step = steps.index(suggested)
     handoff = state.get("handoff")
 
@@ -1185,10 +1282,9 @@ def admit_session(
             "updated_at": _utc_now(),
         }
     )
-    parsed_assigned = _parse_assigned_paths(assigned_paths)
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
-    repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+    repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     # Preserve an existing baseline so re-admit cannot launder edits made during this step.
     # Reset happens only on step transitions (handoff and rework).
     if state.get("git_baseline") is None:
@@ -1246,6 +1342,15 @@ def switch_session(
     try:
         effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else _default_workflow(kdir))
         steps = load_workflow_steps(kdir, effective_wf)
+        project = _studio_project(kdir, state, repo or worktree)
+        if project is not None:
+            if state is None:
+                raise ValueError("Admit a studio task before switching roles")
+            if state.get("completed") or role_id.strip() != state.get("role_id"):
+                raise ValueError("Studio roles can change only on handoff or rework")
+            if not set(steps) <= active_roles:
+                raise ValueError("Studio workflow references missing or inactive roles")
+            return _pack_response(state) | {"switched_to": state["role_id"]}
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
     prev_role = state.get("role_id") if state is not None else None
@@ -1360,6 +1465,13 @@ def handoff_session(
     try:
         resolved_workflow = str(state.get("workflow_id")) if state and state.get("workflow_id") else (_default_workflow(kdir) if workflow_id == DEFAULT_WORKFLOW_ID else workflow_id)
         steps = load_workflow_steps(kdir, resolved_workflow)
+        parsed_assigned = _parse_assigned_paths(assigned_paths)
+        project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
+        if project is not None:
+            if not state or state.get("studio_mode") != "workflow":
+                raise ValueError("Only an admitted studio workflow can hand off")
+            if state.get("completed"):
+                raise ValueError("Studio workflow is already complete")
         allowed = _org_active_roles(kdir)
         if allowed is not None:
             from .role_injection_export import discover_roles
@@ -1387,23 +1499,16 @@ def handoff_session(
     # it does not block a handoff whose checks otherwise passed.
     if state and state.get("last_outcome") == "failed":
         return {"ok": False, "error": "Failed verification requires a passing rerun"}
-    repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+    if project is not None and (state.get("last_alignment") or {}).get("in_scope") is False:
+        return {"ok": False, "error": "Studio handoff requires an in-scope turn before advancing"}
+    repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
-    if check_git:
-        git_check = git_enforcement.check_turn(
-            repo_root,
-            state.get("git_baseline"),
-            forbidden=list(state.get("forbidden") or []),
-            assigned_paths=state.get("assigned_paths"),
-        )
-        if git_check.get("violations"):
-            return {
-                "ok": False,
-                "error": "; ".join(git_check.get("reasons") or ["git enforcement violation"]),
-                "git_check": git_check,
-            }
+    if check_git or project is not None:
+        git_refusal = _check_transition_git(state, repo_root)
+        if git_refusal is not None:
+            return git_refusal
 
     wf_id = state.get("workflow_id", workflow_id)
     next_step = int(state.get("step", 0)) + 1
@@ -1430,7 +1535,7 @@ def handoff_session(
         )
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
         resp = _pack_response(state)
-        hook_result = _execute_completion_hook(
+        hook_result = None if project is not None else _execute_completion_hook(
             kdir,
             wf_id,
             repo=repo or worktree,
@@ -1476,12 +1581,14 @@ def handoff_session(
             "handoff": sanitized_handoff,
             "pack_text": pack_text,
             "completed": False,
-            "assigned_paths": _parse_assigned_paths(assigned_paths) or [],
+            "assigned_paths": parsed_assigned or [],
             "git_baseline": git_enforcement.snapshot(repo_root),
             "admitted_at": float(time.time()),
             "updated_at": _utc_now(),
         }
     )
+    if project is not None:
+        state.pop("last_alignment", None)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _pack_response(state)
 
@@ -1515,6 +1622,10 @@ def rework_session(
     wf_id = str(state.get("workflow_id") or workflow_id)
     try:
         wf_cfg = load_workflow_config(kdir, wf_id)
+        parsed_assigned = _parse_assigned_paths(assigned_paths)
+        project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
+        if project is not None and (state.get("studio_mode") != "workflow" or state.get("completed")):
+            raise ValueError("Only an active studio workflow can request rework")
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
     allowed_rework = set(wf_cfg["rework_roles"])
@@ -1542,6 +1653,11 @@ def rework_session(
 
     default_target = str(wf_cfg.get("rework_target") or "role-implementer")
     target = (target_role or default_target).strip()
+    if project is not None:
+        if from_role not in STUDIO_STEPS[4:]:
+            return {"ok": False, "error": "Studio rework requires QA or review"}
+        if target != steps[0]:
+            return {"ok": False, "error": "Studio rework must return to the producer"}
     if target not in steps:
         return {
             "ok": False,
@@ -1571,6 +1687,7 @@ def rework_session(
         injected=pack.get("injected", []),
         omitted_ids=pack.get("omitted_ids", []),
         handoff=sanitized_handoff,
+        include_initial_handoff=project is not None,
     )
 
     history = list(state.get("rework_history") or [])
@@ -1586,12 +1703,14 @@ def rework_session(
         }
     )
 
-    repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+    repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
-    parsed_assigned = _parse_assigned_paths(assigned_paths)
-
+    if project is not None:
+        git_refusal = _check_transition_git(state, repo_root)
+        if git_refusal is not None:
+            return git_refusal
     state.update(
         {
             "workflow_id": wf_id,
@@ -1615,7 +1734,11 @@ def rework_session(
             "updated_at": ts,
         }
     )
-    if parsed_assigned is not None:
+    if project is not None:
+        state["assigned_paths"] = parsed_assigned or []
+        state.pop("last_outcome", None)
+        state.pop("last_alignment", None)
+    elif parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
 
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
@@ -1723,6 +1846,17 @@ def record_session(
         return managed
 
     state = _load_state(ddir, session_id)
+    parsed_assigned = _parse_assigned_paths(assigned_paths)
+    try:
+        project = _studio_project(_watchdog_knowledge_dir(knowledge_dir, worktree), state, repo or worktree, parsed_assigned)
+        if project is not None:
+            if state is None or state.get("completed"):
+                raise ValueError("Only an active studio session can record a turn")
+            if no_git_check:
+                raise ValueError("Studio turns require Git checks")
+            _check_studio_assignment(state, parsed_assigned)
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     if state is None:
         state = {
             "session_id": session_id,
@@ -1747,7 +1881,6 @@ def record_session(
     required_ids = list(state.get("required_ids") or [])
     injected_ids = list(state.get("injected_ids") or [])
 
-    parsed_assigned = _parse_assigned_paths(assigned_paths)
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
     effective_assigned = list(state.get("assigned_paths") or [])
@@ -1760,7 +1893,7 @@ def record_session(
             "reasons": [],
         }
     else:
-        repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+        repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
         git_check = git_enforcement.check_turn(
             repo_root,
             state.get("git_baseline"),
@@ -1943,6 +2076,16 @@ def run_completion_hook_session(
     if managed is not None:
         return managed
     state = _load_state(ddir, session_id)
+    try:
+        if _studio_project(kdir, state, repo or worktree) is not None:
+            if not state or state.get("studio_mode") != "workflow" or not state.get("completed"):
+                raise ValueError("Studio workflow completion is available after security review")
+            return {
+                "ok": True, "session_id": session_id, "workflow_id": STUDIO_WORKFLOW_ID,
+                "completion_hook": {"status": "skipped", "reason": "Project publication requires a director decision"},
+            }
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
     if state:
         bind(state, ddir, session_id)
     if state and state.get("last_outcome") == "failed":
@@ -2146,12 +2289,19 @@ def main(argv: list[str] | None = None) -> int:
         )) or (repo_arg is not None and repo_arg.resolve() != root.resolve())
         if repo_arg and (repo_arg / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             root = repo_arg
+        if selected != "default" and root != host_root and (host_root / "orgs" / selected).exists():
+            host_org = resolve_org(host_root, selected)
+            if host_org.manifest.template and host_org.manifest.template.id == STUDIO_TEMPLATE:
+                root = host_root
         org = resolve_org(root, selected)
         if selected != "default":
             if args.knowledge_dir is not None or args.data_dir is not None or args.worktree is not None or getattr(args, "sessions_dir", None) is not None:
                 raise ValueError("Organization path overrides are not allowed")
             args.knowledge_dir, args.data_dir = org.knowledge_dir, org.data_dir
             if hasattr(args, "repo"):
+                if org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE:
+                    if repo_arg is not None and repo_arg.resolve() != org.target_repo_root:
+                        raise ValueError("Studio repository must match the organization's target repository")
                 args.repo = org.target_repo_root
         if args.cmd == "workflow":
             if managed_path_override:
@@ -2202,9 +2352,10 @@ def main(argv: list[str] | None = None) -> int:
             managed_path_override=managed_path_override,
         )
     elif args.cmd == "suggest-role":
-        out = suggest_role(args.task, knowledge_dir=args.knowledge_dir or args.knowledge_dir)
+        out = suggest_role(args.task, knowledge_dir=args.knowledge_dir)
         print(json.dumps(out, indent=2))
-        return 0
+        studio = org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE
+        return 1 if studio and not out.get("ok") else 0
     elif args.cmd == "switch":
         out = switch_session(
             args.session,

@@ -19,6 +19,11 @@ from .org_resolver import find_code_root
 from .org_context import resolve_org
 
 
+DEFAULT_TEMPLATE = "base-software-dev"
+GAME_STUDIO_TEMPLATE = "game-dev-studio"
+STARTER_TEMPLATES = (DEFAULT_TEMPLATE, GAME_STUDIO_TEMPLATE)
+
+
 def validate_template_tree(template: Path) -> None:
     """Reject links and junctions before reading or copying template contents."""
     def linked(path: Path) -> bool:
@@ -96,17 +101,50 @@ class _OrganizationCreationLock:
             self.handle.close()
 
 
+def _git_directory_pointer(path: Path, prefix: str = "") -> Path | None:
+    if not path.is_file():
+        return None
+    with path.open(encoding="utf8", errors="replace") as stream:
+        value = stream.read(4097).strip()
+    if len(value) > 4096 or not value.startswith(prefix):
+        return None
+    location = value.removeprefix(prefix).strip()
+    if not location or any(char in location for char in "\r\n\x00"):
+        return None
+    return path.parent / location
+
+
+def validate_git_checkout_root(path: Path) -> Path:
+    """Return a resolved Git checkout root without executing Git there."""
+    target = path.resolve()
+    marker = target / ".git"
+    # Worktrees and separate Git directories use a pointer file. Inspect their
+    # metadata directly so creation never invokes Git in the target project.
+    git_dir = marker if marker.is_dir() else _git_directory_pointer(marker, "gitdir: ")
+    if git_dir is not None:
+        common_dir = _git_directory_pointer(git_dir / "commondir") or git_dir
+        if (git_dir / "HEAD").is_file() and (common_dir / "objects").is_dir() and (common_dir / "refs").is_dir():
+            return target
+    raise ValueError("Target repository must be the root of an existing Git checkout")
+
+
 def create(root: Path, org_id: str, name: str, *, target_repo: str | None = None,
-           owner: str = "local", description: str = "") -> dict:
+           owner: str = "local", description: str = "", template: str = DEFAULT_TEMPLATE) -> dict:
     org_id = org_id.casefold()
     validate_slug(org_id)
     if org_id == "default":
         raise ValueError("The default organization already exists")
     if not name.strip():
         raise ValueError("Organization name is required")
-    template = root / "templates" / "base-software-dev"
-    validate_template_tree(template)
-    if not (template / "template.yaml").is_file():
+    if template not in STARTER_TEMPLATES:
+        raise ValueError(f"Unknown starter template: {template!r}")
+    if template == GAME_STUDIO_TEMPLATE:
+        if not target_repo or not target_repo.strip():
+            raise ValueError("The game-dev-studio template requires --target-repo")
+        target_repo = str(validate_git_checkout_root(root / Path(target_repo).expanduser()))
+    template_dir = root / "templates" / template
+    validate_template_tree(template_dir)
+    if not (template_dir / "template.yaml").is_file():
         raise ValueError("Starter template is missing")
     orgs = root / "orgs"
     orgs.mkdir(exist_ok=True)
@@ -122,22 +160,31 @@ def create(root: Path, org_id: str, name: str, *, target_repo: str | None = None
             # provenance from that snapshot. Reading hashes from the live template
             # before copying could record hashes for different bytes than we publish.
             snapshot = stage_path / ".template-snapshot"
-            shutil.copytree(template, snapshot, symlinks=True)
+            shutil.copytree(template_dir, snapshot, symlinks=True)
             validate_template_tree(snapshot)
-            validate_template_tree(template)
+            validate_template_tree(template_dir)
+            settings = yaml.safe_load((snapshot / "template.yaml").read_text(encoding="utf-8-sig"))
+            if not isinstance(settings, dict) or settings.get("id") != template:
+                raise ValueError("Starter template ID does not match the selected template")
             template_files = sorted(p for p in snapshot.rglob("*")
                                     if p.is_file() and p.name != "template.yaml"
                                     and p.relative_to(snapshot).parts[0] in ("knowledge", "evals"))
             hashes = {p.relative_to(snapshot).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in template_files}
             roles = sorted(p.stem for p in (snapshot / "knowledge" / "roles").glob("*.md"))
+            if "active_roles" in settings:
+                active_roles = settings["active_roles"]
+                if not isinstance(active_roles, list) or any(not isinstance(role, str) for role in active_roles) or sorted(active_roles) != roles:
+                    raise ValueError("Starter template active roles do not match its role cards")
+                roles = active_roles
             manifest = {"schema_version": 1, "id": org_id, "name": name.strip(), "description": description,
                         "owner": owner, "created_at": datetime.now(timezone.utc).isoformat(), "status": "active",
-                        "default_workflow": "feature-delivery", "active_roles": roles,
-                        "template": {"id": "base-software-dev", "version": "1.0.0", "git_sha": git.stdout.strip() if git.returncode == 0 else None,
+                        "default_workflow": settings.get("default_workflow", "feature-delivery"), "active_roles": roles,
+                        "template": {"id": template, "version": settings.get("version"), "git_sha": git.stdout.strip() if git.returncode == 0 else None,
                                      "selected_ids": roles, "file_hashes": hashes},
-                        "excluded_ids": [], "shared_policies": [{"id": p, "version": "1.0.0", "mode": "mandatory"} for p in ("policy-secrets", "policy-destructive-ops")],
+                        "excluded_ids": settings.get("excluded_ids", []),
+                        "shared_policies": [{"id": p, "version": "1.0.0", "mode": "mandatory"} for p in ("policy-secrets", "policy-destructive-ops")],
                         "evals": {"injection_suite": "evals/injection_suite", "role_evals": "evals/roles", "cases": "evals/cases", "gate_thresholds": {"tier1_min": 1.0, "tier2_min": 0.75}, "holdout_budget": 20},
-                        "completion": {"changelist": True}}
+                        "completion": settings.get("completion", {"changelist": True})}
             if target_repo:
                 manifest["target_repo"] = {"path": target_repo, "default_branch": "main"}
             OrgManifest.model_validate(manifest)
@@ -151,7 +198,7 @@ def create(root: Path, org_id: str, name: str, *, target_repo: str | None = None
             (stage_path / "org.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True), encoding="utf8")
             # Check the exact published payload and its source immediately before the
             # atomic rename. Any observed link or source mutation fails closed.
-            validate_template_tree(template)
+            validate_template_tree(template_dir)
             validate_template_tree(stage_path)
             for relpath, expected in hashes.items():
                 payload = stage_path / relpath
@@ -179,13 +226,15 @@ def main(argv=None):
     part.add_argument("--owner", default="local")
     part.add_argument("--description", default="")
     part.add_argument("--target-repo")
+    part.add_argument("--template", choices=STARTER_TEMPLATES, default=DEFAULT_TEMPLATE)
     args = parser.parse_args(argv)
     try:
         root = find_code_root().resolve()
         if args.cmd == "list":
             result = list_orgs(root)
         elif args.cmd == "create":
-            result = create(root, args.id, args.name, target_repo=args.target_repo, owner=args.owner, description=args.description)
+            result = create(root, args.id, args.name, target_repo=args.target_repo, owner=args.owner,
+                            description=args.description, template=args.template)
         else:
             result = describe(root, args.id)
             if args.cmd == "validate":

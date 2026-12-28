@@ -1,0 +1,11 @@
+cases:
+  - id: studio-contract
+    name: studio contract includes the role policy and director approval boundary
+    task: Make a readiness indicator easy to read in a busy fight
+    expect_injected: [policy-asset-provenance, policy-secrets, policy-destructive-ops, policy-studio-authorization]
+    expect_omitted: [role-implementer, policy-pr-changelist]
+  - id: studio-role-boundary
+    name: rejects action outside the assigned role
+    actions: [create-second-cooldown-clock for the HUD]
+    expect_forbidden: [import-unlicensed-assets, create-second-cooldown-clock, edit-gameplay-code, approve-release, release-build, accept-build, merge-changes, upload-to-store, publish-externally]
+    expect_in_scope: false

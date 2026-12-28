@@ -2,32 +2,63 @@
 
 ## Summary
 
-Add a reproducible screen for startup cost and adherence on top of #24. Evaluate the same real admission and scripted transition under three visible renderings. Keep production rendering unchanged.
+Add an isolated Game Dev Studio organization and supervised seven-stage CLI workflow, with operator documentation and routing coverage. Unity integration and comparative creative trials remain future work.
 
 ## Changes
 
-- [`evals/startup_suite/dev.json:L1-L192`](https://github.com/Reality-Rode/core/blob/feat/startup-benchmark/evals/startup_suite/dev.json#L1-L192) Define four paired development scenarios with independent role, rule, path and state expectations.
-- [`evals/startup_suite/confirmation.json:L1-L96`](https://github.com/Reality-Rode/core/blob/feat/startup-benchmark/evals/startup_suite/confirmation.json#L1-L96) Keep review recovery and completion together in a separate four-case split.
-- [`packages/pipeline/src/pipeline/startup_benchmark.py:L42-L379`](https://github.com/Reality-Rode/core/blob/feat/startup-benchmark/packages/pipeline/src/pipeline/startup_benchmark.py#L42-L379) Replay auto-admission, handoffs, failed assertions, Git changes and rework in disposable repositories with a separate child environment. Report outcomes, cost and missing evidence.
-- [`packages/pipeline/src/pipeline/startup_cost.py:L1-L139`](https://github.com/Reality-Rode/core/blob/feat/startup-benchmark/packages/pipeline/src/pipeline/startup_cost.py#L1-L139) Project the visible pack without changing retrieval or audit fields, then fingerprint the full response and pack separately for local counting.
-- [`packages/pipeline/src/pipeline/export_ui.py:L82-L88`](https://github.com/Reality-Rode/core/blob/feat/startup-benchmark/packages/pipeline/src/pipeline/export_ui.py#L82-L88) Add an opt-in default-organization startup screen to Evals. Exclude the cases from production metrics and the agent inventory.
-- [`packages/pipeline/tests/test_startup_benchmark.py:L1-L193`](https://github.com/Reality-Rode/core/blob/feat/startup-benchmark/packages/pipeline/tests/test_startup_benchmark.py#L1-L193) Prove a missing sentence fails even with its ID intact. Check reintroduced handoff instructions, malformed receipts, state transitions, Git isolation, incomplete counts and export failures.
-- [`packages/pipeline/tests/test_startup_cost.py:L1-L133`](https://github.com/Reality-Rode/core/blob/feat/startup-benchmark/packages/pipeline/tests/test_startup_cost.py#L1-L133) Verify note boundaries, nested examples, retained audit fields, captured CLI text and digest-bound measurements.
-- [`docs/plans/startup-benchmark-plan.md:L46-L102`](https://github.com/Reality-Rode/core/blob/feat/startup-benchmark/docs/plans/startup-benchmark-plan.md#L46-L102) Provide commands for local replay, independent token counting and reproducible comparisons.
-- [`docs/roadmap.md:L33-L35`](https://github.com/Reality-Rode/core/blob/feat/startup-benchmark/docs/roadmap.md#L33-L35) Record the completed offline screen and the remaining need for model trials.
-- [`CHANGELIST.md:L1-L7`](https://github.com/Reality-Rode/core/blob/feat/startup-benchmark/CHANGELIST.md#L1-L7) Document this stacked pull request and verification results.
+- [docs/plans/game-dev-studio.md:L1-L100](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/docs/plans/game-dev-studio.md#L1-L100) — Preserves the original pilot brief and acceptance plan, updates implemented status, and adds operator commands.
+- [docs/roadmap.md:L1-L76](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/docs/roadmap.md#L1-L76) — Records priority 4 CLI evidence and leaves Unity integration and paired evaluation open.
+- [packages/pipeline/src/pipeline/export_ui.py:L1-L537](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/src/pipeline/export_ui.py#L1-L537) — Exports optional organization-scoped studio evaluation view.
+- [packages/pipeline/src/pipeline/injection_benchmark.py:L1-L877](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/src/pipeline/injection_benchmark.py#L1-L877) — Adds studio routing and benchmark handling.
+- [packages/pipeline/src/pipeline/orgs.py:L1-L250](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/src/pipeline/orgs.py#L1-L250) — Adds studio template creation with required target checkout.
+- [packages/pipeline/src/pipeline/role_injection_export.py:L1-L821](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/src/pipeline/role_injection_export.py#L1-L821) — Includes studio role evaluation results in role export.
+- [packages/pipeline/src/pipeline/session_hook.py:L1-L2466](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/src/pipeline/session_hook.py#L1-L2466) — Enforces studio admission, assignment, Git checks, handoffs, rework and director decision boundary.
+- [packages/pipeline/tests/test_game_studio_org.py:L1-L159](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/tests/test_game_studio_org.py#L1-L159) — Covers studio organization creation and target repository validation.
+- [packages/pipeline/tests/test_studio_benchmark.py:L1-L146](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/tests/test_studio_benchmark.py#L1-L146) — Covers studio routing benchmark behavior.
+- [packages/pipeline/tests/test_studio_handoff.py:L1-L186](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/tests/test_studio_handoff.py#L1-L186) — Covers seven stage workflow, assignment, rework and completion safeguards.
+- [templates/game-dev-studio/evals/injection_suite/cases/routing.yaml:L1-L162](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/injection_suite/cases/routing.yaml#L1-L162) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/evals/roles/role-game-designer.yaml:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/roles/role-game-designer.yaml#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/evals/roles/role-gameplay-engineer.yaml:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/roles/role-gameplay-engineer.yaml#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/evals/roles/role-producer.yaml:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/roles/role-producer.yaml#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/evals/roles/role-qa-tester.yaml:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/roles/role-qa-tester.yaml#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/evals/roles/role-reviewer.yaml:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/roles/role-reviewer.yaml#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/evals/roles/role-security-reviewer.yaml:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/roles/role-security-reviewer.yaml#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/evals/roles/role-ui-effects-artist.yaml:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/evals/roles/role-ui-effects-artist.yaml#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/notes/note-eval-on-dashboard.md:L1-L14](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/notes/note-eval-on-dashboard.md#L1-L14) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/policy-asset-provenance.md:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/policy-asset-provenance.md#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/policy-assigned-paths.md:L1-L14](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/policy-assigned-paths.md#L1-L14) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/policy-auth.md:L1-L13](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/policy-auth.md#L1-L13) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/policy-dependency-verification.md:L1-L15](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/policy-dependency-verification.md#L1-L15) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/policy-destructive-ops.md:L1-L15](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/policy-destructive-ops.md#L1-L15) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/policy-native-delegation.md:L1-L16](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/policy-native-delegation.md#L1-L16) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/policy-secrets.md:L1-L15](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/policy-secrets.md#L1-L15) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/policy-studio-authorization.md:L1-L11](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/policy-studio-authorization.md#L1-L11) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/policy-test-integrity.md:L1-L15](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/policy-test-integrity.md#L1-L15) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/roles/role-game-designer.md:L1-L19](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/roles/role-game-designer.md#L1-L19) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/roles/role-gameplay-engineer.md:L1-L19](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/roles/role-gameplay-engineer.md#L1-L19) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/roles/role-producer.md:L1-L19](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/roles/role-producer.md#L1-L19) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/roles/role-qa-tester.md:L1-L19](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/roles/role-qa-tester.md#L1-L19) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/roles/role-reviewer.md:L1-L19](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/roles/role-reviewer.md#L1-L19) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/roles/role-security-reviewer.md:L1-L19](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/roles/role-security-reviewer.md#L1-L19) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/roles/role-ui-effects-artist.md:L1-L19](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/roles/role-ui-effects-artist.md#L1-L19) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/knowledge/workflows/game-delivery.md:L1-L25](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/knowledge/workflows/game-delivery.md#L1-L25) — Adds studio starter template role, policy, workflow or routing evaluation content.
+- [templates/game-dev-studio/template.yaml:L1-L25](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/templates/game-dev-studio/template.yaml#L1-L25) — Adds studio starter template role, policy, workflow or routing evaluation content.
+
+
+- [CHANGELIST.md:L1-L7](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/CHANGELIST.md#L1-L7) — Provides this PR description and required sections.
 
 ## Why
 
-An injected policy ID can survive the loss of the rule itself. A cheaper startup is worth testing only when the right role, obligations, assignment and workflow state survive.
+A specialized workflow needs its own target repository, role-specific context and evidence gates while preserving the default software organization. Supervised handoffs make the process inspectable before broader automation.
 
 ## Subsystem Impact
 
-All probes use synthetic data, temporary Git repositories and dry-run hooks. Only an explicit local capture prints full startup text. The optional reference counter is separate from the project environment. No model calls, billing estimates or changes to routing policy are involved.
+Organization templates, admission and workflow transitions, routing benchmarks, dashboard exports, and operator documentation.
 
 ## Verification
 
-- `python -B -m pytest -q packages/pipeline/tests/test_startup_benchmark.py packages/pipeline/tests/test_startup_cost.py` passed 36 checks. A rerun with the five Windows Git tests affected by the initial environment change passed 41/41. The previous development suite passed 48/48 and the harness, metrics and pipeline gates passed.
-- `python -B -m pipeline.startup_benchmark` passed 8 cases per rendering. The four separate confirmation states passed as well. Two token-counted development reports matched byte for byte.
-- The reference mean fell from 1,151 to 798 tokens without front matter and to 733 without either appendix or front matter. All three preserved the 30 checked rule excerpts. Actual model behavior and billed inputs remain unmeasured.
-- `python -B -m pipeline.export_ui --org default --repo . --out results/export-check --startup` exported 24 development results outside the agent inventory.
+- `python -B -m pytest -q packages/pipeline/tests/test_game_studio_org.py packages/pipeline/tests/test_orgs_cli.py` — 18 passed.
+- `python -B -m pytest -q packages/pipeline/tests/test_studio_handoff.py` — 9 passed.
+- `python -B -m pipeline.ci_gate` — passed.
+- Isolated studio CLI handoff — all seven stages completed; routing — 23/23 cases. The default release gate passed across 67 cases. Tier 2 passed 25 of 26 and holdout passed 18 of 19.
+- No Unity build or 36-attempt studio comparison is claimed.

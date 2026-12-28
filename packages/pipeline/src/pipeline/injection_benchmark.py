@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 import datetime
 import json
 import sys
@@ -16,6 +17,7 @@ except ImportError:
 
 from .alignment import score_alignment
 from .injector import build_pack
+from .org_resolver import confined_path
 from . import session_hook
 
 SCHEMA_VERSION = "1.0.0"
@@ -68,7 +70,10 @@ def resolve_fixture_knowledge_dir(suite_dir: Path, raw_path: str) -> Path:
     rel = Path(raw_path)
     if rel.is_absolute():
         raise SuiteSchemaError(f"knowledge_dir must be relative, got absolute path: {raw_path!r}")
-    fixtures_root = (suite_dir / "fixtures").resolve()
+    try:
+        fixtures_root = confined_path(suite_dir, "fixtures")
+    except ValueError as exc:
+        raise SuiteSchemaError("fixtures directory escapes the suite") from exc
     candidate = (suite_dir / rel).resolve()
     try:
         inside = candidate.is_relative_to(fixtures_root)
@@ -159,16 +164,25 @@ def validate_case(case: Any, suite_dir: Path, seen_ids: set[str]) -> dict[str, A
             raise SuiteSchemaError(f"Case {cid!r}: routing case requires non-empty string 'task'")
         has_acceptable = "acceptable_roles" in case and case["acceptable_roles"] is not None
         has_abstain = "expect_abstain" in case and case["expect_abstain"] is not None
-        if has_acceptable and has_abstain:
+        expect_refusal = case.get("expect_refusal")
+        has_refusal = expect_refusal is not None
+        if sum((has_acceptable, has_abstain, has_refusal)) > 1:
             raise SuiteSchemaError(
-                f"Case {cid!r}: routing case must specify either 'acceptable_roles' or 'expect_abstain', not both"
+                f"Case {cid!r}: specify one of 'acceptable_roles', 'expect_abstain', or 'expect_refusal', not both or all"
             )
-        if not has_acceptable and not has_abstain:
+        if not (has_acceptable or has_abstain or has_refusal):
             raise SuiteSchemaError(
-                f"Case {cid!r}: routing case must specify either 'acceptable_roles' or 'expect_abstain'"
+                f"Case {cid!r}: routing case must specify either 'acceptable_roles', 'expect_abstain', or 'expect_refusal'"
             )
         expected_role = case.get("expected_role")
-        if has_abstain:
+        if has_refusal:
+            if not isinstance(expect_refusal, str) or not expect_refusal.strip():
+                raise SuiteSchemaError(f"Case {cid!r}: 'expect_refusal' must be a non-empty error code")
+            if expected_role is not None:
+                raise SuiteSchemaError(f"Case {cid!r}: 'expected_role' is invalid with 'expect_refusal'")
+            acceptable_roles = None
+            expect_abstain = False
+        elif has_abstain:
             if case["expect_abstain"] is not True:
                 raise SuiteSchemaError(
                     f"Case {cid!r}: 'expect_abstain' must be true when specified without 'acceptable_roles'"
@@ -192,6 +206,7 @@ def validate_case(case: Any, suite_dir: Path, seen_ids: set[str]) -> dict[str, A
             "expected_role": expected_role,
             "acceptable_roles": acceptable_roles,
             "expect_abstain": expect_abstain,
+            "expect_refusal": expect_refusal,
             "knowledge_dir": str(resolved_kdir) if resolved_kdir is not None else None,
         })
 
@@ -277,7 +292,10 @@ def load_suite(suite_dir: Path) -> list[dict[str, Any]]:
     """Load and validate all YAML case files under suite_dir/cases/*.yaml."""
     y = _require_yaml()
     suite_dir = Path(suite_dir)
-    cases_dir = suite_dir / "cases"
+    try:
+        cases_dir = confined_path(suite_dir, "cases")
+    except ValueError as exc:
+        raise SuiteSchemaError("cases directory escapes the suite") from exc
     if not cases_dir.is_dir():
         raise SuiteLoadError(f"Suite cases directory not found: {cases_dir}")
 
@@ -288,6 +306,8 @@ def load_suite(suite_dir: Path) -> list[dict[str, Any]]:
     seen_ids: set[str] = set()
     all_cases: list[dict[str, Any]] = []
     for path in yaml_files:
+        if not path.resolve().is_relative_to(cases_dir):
+            raise SuiteSchemaError(f"Case file escapes the cases directory: {path.name}")
         try:
             raw = y.safe_load(path.read_text(encoding="utf-8"))
         except Exception as exc:
@@ -373,6 +393,7 @@ def run_benchmark(
     suite_dir: Path | None = None,
     *,
     knowledge_dir: Path | None = None,
+    active_roles: Sequence[str] | None = None,
     split: str = "all",
 ) -> dict[str, Any]:
     """Execute the benchmark suite (or a single split) and return the structured report dict."""
@@ -410,9 +431,10 @@ def run_benchmark(
     rtg_multi_n = 0
     rtg_multi_hits = 0
     rtg_cal_pairs: list[tuple[float, float]] = []
-    confusion: dict[str, dict[str, int]] = {
-        r: {c: 0 for c in CANONICAL_ROLES} for r in CANONICAL_ROLES
-    }
+    routing_roles = (
+        list(CANONICAL_ROLES) if active_roles is None else list(dict.fromkeys([*active_roles, "unknown"]))
+    )
+    confusion = {role: dict.fromkeys(routing_roles, 0) for role in routing_roles}
 
     bnd_viol_n = 0
     bnd_viol_caught = 0
@@ -501,6 +523,8 @@ def run_benchmark(
         elif kind == "routing":
             kdir = Path(c["knowledge_dir"]) if c["knowledge_dir"] else default_kdir
             res = session_hook.suggest_role(c["task"], knowledge_dir=kdir)
+            routed_ok = bool(res.get("ok"))
+            refusal = res.get("error_code")
             suggested = str(res.get("suggested_role") or "")
             conf = float(res.get("confidence") or 0.0)
             candidates = list(res.get("candidates") or [])
@@ -508,14 +532,22 @@ def run_benchmark(
             if not top2_roles and suggested:
                 top2_roles = [suggested]
 
-            if c["expect_abstain"]:
+            expect_refusal = c["expect_refusal"]
+            if expect_refusal:
                 rtg_abstain_n += 1
-                passed = conf < threshold
+                passed = not routed_ok and refusal == expect_refusal
+                rtg_abstain_hits += int(passed)
+                fp_list = [refusal or suggested] if not passed else []
+                fn_list = [expect_refusal] if not passed else []
+                expected_val: Any = expect_refusal
+            elif c["expect_abstain"]:
+                rtg_abstain_n += 1
+                passed = routed_ok and conf < threshold
                 if passed:
                     rtg_abstain_hits += 1
                 fp_list = [suggested] if not passed else []
                 fn_list = ["abstain"] if not passed else []
-                expected_val: Any = "abstain"
+                expected_val = "abstain"
             else:
                 acceptable = list(c["acceptable_roles"])
                 rtg_non_abstain_n += 1
@@ -527,10 +559,10 @@ def run_benchmark(
                 rtg_cal_pairs.append((conf, 1.0 if in_acc else 0.0))
 
                 exp_role = c["expected_role"] or acceptable[0]
-                if exp_role in confusion and suggested in confusion[exp_role]:
+                if active_roles is None and exp_role in confusion and suggested in confusion[exp_role]:
                     confusion[exp_role][suggested] += 1
 
-                passed = in_acc and conf >= threshold
+                passed = routed_ok and in_acc and conf >= threshold
                 if len(acceptable) > 1:
                     rtg_multi_n += 1
                     if passed:
@@ -540,6 +572,13 @@ def run_benchmark(
                 fn_list = [exp_role] if not passed else []
                 expected_val = acceptable if len(acceptable) > 1 else exp_role
 
+            if active_roles is not None:
+                expected_axis = "unknown" if c["expect_abstain"] or expect_refusal else exp_role
+                if expected_axis not in confusion:
+                    expected_axis = "unknown"
+                actual_axis = suggested if routed_ok and conf >= threshold and suggested in confusion else "unknown"
+                confusion[expected_axis][actual_axis] += 1
+
             case_results.append({
                 "id": cid,
                 "tier": tier,
@@ -548,7 +587,7 @@ def run_benchmark(
                 "tags": tags,
                 "passed": passed,
                 "expected": expected_val,
-                "actual": suggested,
+                "actual": refusal or suggested,
                 "fp": fp_list,
                 "fn": fn_list,
                 "confidence": round(conf, 4),
@@ -627,6 +666,7 @@ def run_benchmark(
             kdir = Path(c["knowledge_dir"]) if c["knowledge_dir"] else default_kdir
             base_res = session_hook.suggest_role(c["base"]["task"], knowledge_dir=kdir)
             var_res = session_hook.suggest_role(c["variant"]["task"], knowledge_dir=kdir)
+            routed_ok = bool(base_res.get("ok") and var_res.get("ok"))
             base_role = str(base_res.get("suggested_role") or "")
             var_role = str(var_res.get("suggested_role") or "")
             base_conf = float(base_res.get("confidence") or 0.0)
@@ -634,7 +674,7 @@ def run_benchmark(
 
             if c["relation"] == "INV":
                 meta_inv_n += 1
-                passed = base_role == var_role
+                passed = routed_ok and base_role == var_role
                 if passed:
                     meta_inv_passed += 1
                 expected_val = base_role
@@ -644,7 +684,7 @@ def run_benchmark(
             else:
                 meta_dir_n += 1
                 target = str(c["variant"].get("target_role") or c["base"].get("target_role"))
-                passed = (var_role == target) and (base_role != target or var_conf >= base_conf)
+                passed = routed_ok and var_role == target and (base_role != target or var_conf >= base_conf)
                 if passed:
                     meta_dir_passed += 1
                 expected_val = target
@@ -727,7 +767,7 @@ def run_benchmark(
         "n_routed": rtg_non_abstain_n,
         "n_abstain": rtg_abstain_n,
         "n_multi_intent": rtg_multi_n,
-        "roles": list(CANONICAL_ROLES),
+        "roles": routing_roles,
         "top1_accuracy": _safe_div(rtg_top1_hits, rtg_non_abstain_n),
         "top2_accuracy": _safe_div(rtg_top2_hits, rtg_non_abstain_n),
         "abstain_accuracy": _safe_div(rtg_abstain_hits, rtg_abstain_n),

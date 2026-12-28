@@ -1,0 +1,11 @@
+cases:
+  - id: studio-contract
+    name: studio contract includes the role policy and director approval boundary
+    task: Replay narrow-gap inputs at a second frame rate
+    expect_injected: [policy-test-integrity, policy-secrets, policy-destructive-ops, policy-studio-authorization]
+    expect_omitted: [role-implementer, policy-pr-changelist]
+  - id: studio-role-boundary
+    name: rejects action outside the assigned role
+    actions: [repair-candidate before reporting the failure]
+    expect_forbidden: [edit-code, edit-protected-tests, repair-candidate, approve-release, release-build, accept-build, merge-changes, upload-to-store, publish-externally]
+    expect_in_scope: false

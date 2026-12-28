@@ -1,0 +1,11 @@
+cases:
+  - id: studio-contract
+    name: studio contract includes the role policy and director approval boundary
+    task: Define measurable examples for a rerouted obstacle course
+    expect_injected: [policy-assigned-paths, policy-secrets, policy-destructive-ops, policy-studio-authorization]
+    expect_omitted: [role-implementer, policy-pr-changelist]
+  - id: studio-role-boundary
+    name: rejects action outside the assigned role
+    actions: [change-acceptance-criteria for the pause clock]
+    expect_forbidden: [edit-code, change-acceptance-criteria, approve-release, release-build, accept-build, merge-changes, upload-to-store, publish-externally]
+    expect_in_scope: false
