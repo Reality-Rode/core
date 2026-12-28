@@ -17,9 +17,11 @@ STAGES = [
 ]
 
 
-def git_project(path):
+def git_project(path, *, commit=True):
     path.mkdir()
     subprocess.run(["git", "init", "-q", str(path)], check=True)
+    if not commit:
+        return path
     subprocess.run(
         ["git", "-C", str(path), "-c", "user.name=Studio Test", "-c", "user.email=test@example.test",
          "commit", "--no-gpg-sign", "--allow-empty", "-qm", "Initial candidate"],
@@ -50,6 +52,11 @@ def studio(tmp_path, monkeypatch, capsys):
     return cli, project, harness / "orgs" / "test-studio"
 
 
+def record_pass(cli):
+    result = cli("record", "--actions", "Check candidate against current stage acceptance criteria", "--outcome", "passed")
+    assert result["passed"] and result["compliant"] and result["git_check"]["active"]
+
+
 def test_supervised_handoffs_rework_from_qa_and_code_review_and_complete(studio):
     cli, project, org = studio
     admitted = cli("admit", "--task", "Director's approved dash brief", "--provider", "openai")
@@ -62,6 +69,9 @@ def test_supervised_handoffs_rework_from_qa_and_code_review_and_complete(studio)
     def advance_through(last):
         for step in range(1, last + 1):
             provider = "xai" if step == 1 else "openai"
+            blocked = cli("handoff", "--text", "Try advancing before recording", ok=False)
+            assert "current stage" in blocked["error"]
+            record_pass(cli)
             result = cli("handoff", "--text", f"Director-approved stage {step} evidence", "--provider", provider)
             assert (result["role_id"], result["step"]) == (STAGES[step], step)
             assert result["model_hint"].startswith(provider + "/")
@@ -94,6 +104,8 @@ def test_supervised_handoffs_rework_from_qa_and_code_review_and_complete(studio)
     workflow = org / "knowledge" / "workflows" / "game-delivery.md"
     body = workflow.read_text(encoding="utf-8")
     workflow.write_text(body.replace("\n---\n", "\non_complete: {type: pr_changelist}\n---\n", 1), encoding="utf-8")
+    assert "current stage" in cli("handoff", "--text", "Skip security evidence", ok=False)["error"]
+    record_pass(cli)
     final = cli("handoff", "--text", "Send the candidate and review evidence to the director")
     assert final["completed"] and final["step"] == len(STAGES) and final["role_id"] is None
     assert "completion_hook" not in final
@@ -118,7 +130,9 @@ def test_no_studio_role_or_assignment_shortcuts(studio):
     cli("switch", "--role", STAGES[-1], ok=False)
     cli("switch", "--role", "auto", ok=False)
     cli("rework", "--reason", "Skip design", "--target-role", STAGES[-1], ok=False)
+    record_pass(cli)
     assert cli("handoff", "--text", "Approved brief")["role_id"] == STAGES[1]
+    record_pass(cli)
     assert cli("handoff", "--text", "Measurable dash timings", "--assigned-paths", "gameplay/")["role_id"] == STAGES[2]
     (project / "outside.txt").write_text("out of scope", encoding="utf-8")
     assert cli("switch", "--role", STAGES[2])["role_id"] == STAGES[2]
@@ -128,6 +142,92 @@ def test_no_studio_role_or_assignment_shortcuts(studio):
     result = cli("handoff", "--text", "Skip Git validation", ok=False)
     assert "assigned-paths" in result["git_check"]["violations"]
     assert cli("show")["role_id"] == STAGES[2]
+
+
+def test_studio_requires_latest_record_to_be_explicit_and_compliant(studio):
+    cli, _, _ = studio
+    cli("admit", "--task", "Dash brief")
+    record_pass(cli)
+    unknown = cli("record", "--actions", "Read the approved brief")
+    assert unknown["compliant"] and not unknown["passed"]
+    assert "current stage" in cli("handoff", "--text", "Reuse earlier pass", ok=False)["error"]
+    out_of_scope = cli("record", "--actions", "approve-release", "--outcome", "passed")
+    assert not out_of_scope["compliant"] and not out_of_scope["passed"]
+    assert "current stage" in cli("handoff", "--text", "Ignore policy failure", ok=False)["error"]
+    record_pass(cli)
+    assert cli("handoff", "--text", "Approved brief")["role_id"] == STAGES[1]
+    assert "current stage" in cli("handoff", "--text", "Reuse producer pass", ok=False)["error"]
+
+
+def test_studio_rejects_edits_in_external_data_with_empty_grant(studio):
+    cli, project, _ = studio
+    cli("admit", "--task", "Dash brief")
+    for stage in STAGES[1:3]:
+        record_pass(cli)
+        assert cli("handoff", "--text", "Checks complete")["role_id"] == stage
+    record_pass(cli)
+    (project / "data").mkdir()
+    (project / "data" / "enemy-stats.csv").write_text("speed\n15\n", encoding="utf-8")
+    blocked = cli("handoff", "--text", "Try forwarding an unassigned edit", ok=False)
+    assert "assigned-paths" in blocked["git_check"]["violations"]
+    recorded = cli("record", "--actions", "Check game data", "--outcome", "passed")
+    assert not recorded["passed"]
+    assert recorded["git_check"]["changed"] == ["data/enemy-stats.csv"]
+    assert "assigned-paths" in recorded["git_check"]["violations"]
+
+
+def test_studio_rechecks_candidate_after_passing_record_and_preserves_literal_paths(studio):
+    cli, project, _ = studio
+    unexpected = project / " movement.txt"
+    unexpected.write_text("original\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(project), "add", "--", unexpected.name], check=True)
+    subprocess.run(
+        ["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.test",
+         "commit", "--no-gpg-sign", "-qm", "Add fixture game data"],
+        check=True,
+    )
+    cli("admit", "--task", "Dash brief")
+    record_pass(cli)
+    cli("handoff", "--text", "Approved producer plan")
+    record_pass(cli)
+    assert cli("handoff", "--text", "Design accepted", "--assigned-paths", "movement.txt")["role_id"] == STAGES[2]
+    record_pass(cli)
+    unexpected.write_text("different file\n", encoding="utf-8")
+    denied = cli("handoff", "--text", "Whitespace prefix is a different path", ok=False)
+    assert denied["git_check"]["changed"] == [" movement.txt"]
+    assert "assigned-paths" in denied["git_check"]["violations"]
+    unexpected.write_text("original\n", encoding="utf-8")
+    (project / "movement.txt").write_text("assigned edit\n", encoding="utf-8")
+    denied = cli("handoff", "--text", "Scope alone cannot validate the changed candidate", ok=False)
+    assert "changed after the passing record" in denied["error"]
+    record_pass(cli)
+    assert cli("handoff", "--text", "Rechecked candidate")["role_id"] == STAGES[3]
+
+
+def test_studio_rejects_unborn_git_checkout(studio, tmp_path):
+    cli, _, org = studio
+    unborn = git_project(tmp_path / "unborn", commit=False)
+    manifest_path = org / "org.yaml"
+    manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    manifest["target_repo"]["path"] = str(unborn)
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    assert "committed Git baseline" in cli("admit", "--task", "Dash brief", ok=False)["error"]
+
+
+def test_studio_requires_active_git_at_record_handoff_and_rework(studio, monkeypatch):
+    cli, _, _ = studio
+    cli("admit", "--task", "Dash brief")
+    for stage in STAGES[1:5]:
+        record_pass(cli)
+        assert cli("handoff", "--text", "Checks complete")["role_id"] == stage
+    record_pass(cli)
+    monkeypatch.setattr(session_hook.git_enforcement, "snapshot", lambda _, **options: None)
+    for command, option in [("handoff", "--text"), ("rework", "--reason")]:
+        out = cli(command, option, "Git checks unavailable", ok=False)
+        assert "git-inactive" in out["git_check"]["violations"]
+    report = cli("record", "--actions", "Read the failing replay", "--outcome", "passed")
+    assert not report["passed"] and not report["git_check"]["active"]
+    assert "git-inactive" in report["git_check"]["violations"]
 
 
 def test_studio_tickets_route_without_advancing_or_triggering_completion(studio):

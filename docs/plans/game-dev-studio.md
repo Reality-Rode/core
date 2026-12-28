@@ -64,14 +64,14 @@ A successful Unity pilot must end with a build the director can play, a traceabl
 
 ## Operator instructions
 
-Create a separate organization from the installed template and point it at an existing Git checkout. Keep the project’s `data` local. Run from the RealityRode checkout with the project interpreter and package source paths configured:
+Create a separate organization from the installed template and point it at an operator-trusted local Git checkout. The trust boundary includes checkout contents, Git attributes and Git configuration. Require at least one commit before work starts. This is a local trust model with no OS sandbox and no independent actor identity. The operator remains responsible for the checkout and its configuration. Run from the RealityRode checkout with the project interpreter and package source paths configured:
 
 ```powershell
 python -B -m pipeline.orgs create studio-sandbox --name "Studio sandbox" --template game-dev-studio --target-repo D:\games\sample-game
 python -B -m pipeline.orgs validate studio-sandbox
 ```
 
-Start a supervised workflow admission in the target checkout. Use one session ID for the supervised ticket and one workflow-run ID; the session advances through each role. The producer records an approved brief, acceptance checks, dependencies, budget and non-overlapping assigned paths. Handoff only after the turn is recorded and passes scope and Git checks:
+Start a supervised workflow admission in the target checkout. Use one session ID for the supervised ticket and one workflow-run ID; the session advances through each role. The producer records an approved brief, acceptance checks, dependencies, budget and non-overlapping assigned paths. At every stage, record an explicit passing in-scope turn before handoff. Handoff checks require unchanged HEAD and report observed dirty files. Keep the grant empty and read-only. Include `game data/` and `traces/` in assigned paths when needed:
 
 ```powershell
 $session = 'dash-pilot-01'
@@ -89,7 +89,7 @@ QA and either reviewer may return a defect to the producer for bounded rework:
 python -B -m pipeline.session_hook rework --session $session --reason "<defect and evidence>" --target-role role-producer --assigned-paths "Docs/design.md" --repo D:\games\sample-game --org studio-sandbox
 ```
 
-After rework, rebuild and rerun affected and integrated checks against the new revision. Completion after security review records the director-decision boundary. The director reviews the exact candidate and evidence, resolves creative ambiguity and decides acceptance. Agents cannot merge, upload to a store, publish externally or release a build.
+The director decides whether to retry or stop after defects. After rework, rebuild and rerun affected and integrated checks against the new revision. Set the record outcome and shell flag to match checks actually run. Completion after security review records the director-decision boundary. The director reviews the exact candidate and evidence, resolves creative ambiguity and decides acceptance. Agents cannot merge, upload to a store, publish externally or release a build.
 
 To reproduce the dashboard view, set `PYTHONPATH` to every `packages/*/src` directory and export outside the checkout:
 
@@ -97,4 +97,4 @@ To reproduce the dashboard view, set `PYTHONPATH` to every `packages/*/src` dire
 python -B -m pipeline.export_ui --org studio-sandbox --out D:\reality-rode\output\dashboard-main\studio-sandbox
 ```
 
-The targeted organization suite passed 18 tests, the handoff suite passed 9, the CI gate passed, the isolated CLI exercised all seven stages and routing reported 23/23. No Unity build or 36-attempt paired pilot is claimed. Priority 5 still requires a Unity adapter, playable candidate, revision-bound input trace and checks. Priority 6 still requires six paired tickets with blind creative acceptance, player observations, cost and review-time reporting.
+Reproduce checks with `python -B -m pytest -q packages/pipeline/tests/test_game_studio_org.py packages/pipeline/tests/test_orgs_cli.py`, `python -B -m pytest -q packages/pipeline/tests/test_studio_handoff.py` and `python -B -m pipeline.ci_gate`. The latest pilot blocked all seven premature handoffs, advanced on seven recorded passes, covered 23 routing cases and reported 117/117 evals. No Unity build or 36-attempt paired pilot is claimed. Priority 5 still requires a Unity adapter, playable candidate, revision-bound input trace and checks. Priority 6 still requires six paired tickets with blind creative acceptance, player observations, cost and review-time reporting.

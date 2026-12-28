@@ -131,6 +131,11 @@ def test_studio_accepts_a_git_worktree(workspace):
 
 def test_studio_cli_admits_all_roles_with_openai_hints(workspace, monkeypatch, capsys):
     code, game = workspace
+    subprocess.run(
+        ["git", "-C", str(game), "-c", "user.name=Test", "-c", "user.email=test@example.test",
+         "commit", "--no-gpg-sign", "--allow-empty", "-m", "fixture"],
+        check=True, capture_output=True,
+    )
     orgs.create(code, "studio", "Studio", target_repo=str(game), template="game-dev-studio")
     monkeypatch.setattr(session_hook, "find_core_root", lambda: code)
     for role in STUDIO_ROLES:
