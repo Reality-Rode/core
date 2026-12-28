@@ -3,12 +3,119 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import re
 from pathlib import Path
 from typing import Any
 
 from .alignment import score_alignment
 from .injector import _parse_frontmatter, build_pack, normalize_model_hints
+from .redaction import redact_text
+
+
+_PUBLIC_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
+_PAUSE_CODES = {
+    "REFUSE_BUDGET", "REFUSE_FINDINGS_OPEN", "REFUSE_HOOK", "REFUSE_NO_PREDECESSOR",
+    "REFUSE_NO_PROGRESS", "REFUSE_POLICY", "REFUSE_TIMEOUT", "REFUSE_TRANSPORT", "cancelled",
+}
+_PROVIDER_METHODS = {"mock", "app_server_stdio"}
+_RUN_STATES = {"ready", "running", "paused", "completion_pending", "complete", "hook_failed", "cancelled"}
+
+
+def _public_workflow_id(value: str) -> str:
+    if _PUBLIC_ID.fullmatch(value) and redact_text(value) == value:
+        return value
+    return "id-" + hashlib.sha256(value.encode()).hexdigest()
+
+
+def managed_workflow_trace(
+    run: dict[str, Any],
+    assignments: dict[str, dict[str, Any]],
+    events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Project the controller snapshot and ordered history onto public metadata."""
+    accepted = {
+        submission["submission_id"]
+        for workers in run["accepted"].values()
+        for submission in workers.values()
+    }
+    pending = {
+        submission["submission_id"] for submission in run["pending_submissions"].values()
+    }
+    run_status = run["status"] if run["status"] in _RUN_STATES else "unavailable"
+    current = set(run["assignment_ids"].values())
+    attempts = [assignments[e["data"]["assignment_id"]] for e in events if e["type"] == "assigned"]
+    submissions = {s["assignment_id"]: s for s in run["submissions"].values()}
+    # Submission identifiers originate in result envelopes. Publish references
+    # derived from attempt order so an identifier cannot disclose worker content.
+    submission_refs = {
+        submissions[a["assignment_id"]]["submission_id"]: f"submission-{index}"
+        for index, a in enumerate(attempts, start=1)
+        if a["assignment_id"] in submissions
+    }
+    rejections = {
+        e["actor_assignment_id"]: e["data"].get("submission_id")
+        for e in events
+        if e["type"] == "rejected"
+        or (e["type"] == "paused" and e["data"].get("refusal") == "REFUSE_NO_PREDECESSOR")
+    }
+    rejected = set(rejections.values())
+    attempt_rows = []
+    for assignment in attempts:
+        assignment_id = assignment["assignment_id"]
+        submission = submissions.get(assignment_id, {})
+        submission_id = submission.get("submission_id")
+        if assignment_id in rejections or (submission_id is not None and submission_id in rejected):
+            status = "rejected"
+        elif submission_id in accepted:
+            status = "accepted"
+        elif submission_id in pending:
+            status = "submitted"
+        elif assignment_id in current:
+            status = run_status
+        else:
+            status = "invalidated"
+        provider_method = assignment["provider"].get("transport_kind")
+        attempt_rows.append({
+            "step_id": _public_workflow_id(assignment["step_id"]),
+            "role_id": _public_workflow_id(assignment["role_id"]),
+            "attempt": assignment["attempt"],
+            "revision": assignment["revision"],
+            "status": status,
+            "provider_method": provider_method if provider_method in _PROVIDER_METHODS else "unavailable",
+            "usage_status": "available" if submission.get("usage", {}).get("status") == "available" else "unavailable",
+            "predecessor_submission_ids": [submission_refs[s] for s in assignment["predecessor_submission_ids"]],
+            "submission_id": submission_refs.get(submission_id),
+            "rejected_submission_id": submission_refs.get(rejections.get(assignment_id)),
+            "supersedes_submission_id": submission_refs.get(submission.get("supersedes_submission_id")),
+        })
+
+    active = run["active_step_id"]
+    steps = []
+    pending_checks = []
+    for step in run["spec"]["steps"]:
+        step_id = step["step_id"]
+        steps.append({
+            "step_id": _public_workflow_id(step_id),
+            "role_id": _public_workflow_id(step["role_id"]),
+            "status": "done" if step_id in run["accepted"] else "current" if step_id == active else "pending",
+        })
+        if step_id == active and run_status != "cancelled":
+            pending_checks = [_public_workflow_id(c) for c in step["required_checks"]]
+
+    pause_reason = run.get("pause_reason")
+    return {
+        "run_id": _public_workflow_id(run["run_id"]),
+        "workflow_id": _public_workflow_id(run["workflow_id"]),
+        "status": run_status,
+        "revision": run["revision"],
+        "version": run["version"],
+        "active_step_id": _public_workflow_id(active) if active else None,
+        "pause_reason": pause_reason if pause_reason in _PAUSE_CODES else None,
+        "steps": steps,
+        "pending_checks": pending_checks,
+        "attempts": attempt_rows,
+    }
 
 try:
     import yaml
@@ -110,7 +217,13 @@ def discover_policies(knowledge_dir: Path | None = None) -> list[dict[str, Any]]
 
 
 def discover_workflows(knowledge_dir: Path | None = None) -> list[dict[str, Any]]:
-    return [d for d in discover_active_docs(knowledge_dir) if d["type"] == "workflow"]
+    """Return workflow documents with role IDs in the catalog's steps field."""
+    workflows = [d for d in discover_active_docs(knowledge_dir) if d["type"] == "workflow"]
+    for doc in workflows:
+        if doc["frontmatter"].get("schema_version") == 2:
+            doc["steps"] = [step.get("role_id", step) if isinstance(step, dict) else step
+                            for step in doc["steps"]]
+    return workflows
 
 
 def _load_sidecar_cases(doc_id: str, evals_dir: Path) -> list[dict[str, Any]]:
@@ -478,10 +591,11 @@ def _evaluate_all(
     from .session_hook import load_workflow_on_complete
 
     wf_docs = discover_workflows(kdir)
-    wf_ids_to_check: list[str] = ["feature-delivery"]
+    managed_ids = {doc["id"] for doc in wf_docs if doc["frontmatter"].get("schema_version") is not None}
+    wf_ids_to_check: list[str] = [] if "feature-delivery" in managed_ids else ["feature-delivery"]
     for wdoc in wf_docs:
         wid = wdoc["id"]
-        if wid not in wf_ids_to_check and (
+        if wid not in managed_ids and wid not in wf_ids_to_check and (
             isinstance(wdoc.get("on_complete"), dict) or load_workflow_on_complete(kdir, wid) is not None
         ):
             wf_ids_to_check.append(wid)

@@ -100,3 +100,43 @@ def test_invalid_rework_target_not_in_steps():
     }
     with pytest.raises(Exception):
         validate_frontmatter(fm)
+
+
+@pytest.fixture
+def managed_workflow():
+    return {
+        "id": "wf-managed",
+        "type": "workflow",
+        "source": "internal",
+        "owner": "team",
+        "confidence": 0.9,
+        "effective_from": "2026-01-01",
+        "schema_version": 2,
+        "steps": [{
+            "step_id": "plan",
+            "role_id": "role-planner",
+            "required_policy_ids": ["policy-auth"],
+            "exclusive_paths": [],
+            "output_contract": "plan-v1",
+            "required_checks": ["artifact-nonempty"],
+            "attempt_limit": 3,
+        }],
+    }
+
+
+def test_preserves_managed_workflow_step_identity(managed_workflow):
+    doc = validate_frontmatter(managed_workflow)
+    assert doc.steps[0].step_id == "plan"
+    assert doc.steps[0].role_id == "role-planner"
+
+
+@pytest.mark.parametrize("overrides, error", [
+    ({"schema_version": None}, "slug strings"),
+    ({"schema_version": 3}, "unsupported workflow schema version"),
+    ({"steps": ["role-planner"]}, "structured steps"),
+    ({"steps": []}, "structured steps"),
+    ({"steps": [{"step_id": "plan"}]}, "role_id"),
+])
+def test_rejects_invalid_managed_workflow_steps(managed_workflow, overrides, error):
+    with pytest.raises(ValueError, match=error):
+        validate_frontmatter({**managed_workflow, **overrides})

@@ -4,11 +4,17 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 const MAX_BODY_BYTES = 262_144;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+const STUDIO_GET = new Set(["provider/status", "workflow/run"]);
+const STUDIO_POST = new Set([
+  "provider/configure", "provider/login/start", "provider/login/poll", "provider/login/cancel",
+  "provider/test", "workflow/preview", "workflow/start", "workflow/dispatch", "workflow/demo",
+]);
 
 function resolveRepoRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -110,6 +116,22 @@ function verifyBearerToken(authHeader: string | undefined, expectedToken: string
   return crypto.timingSafeEqual(a, b);
 }
 
+function isLocalOrigin(req: IncomingMessage, host: string): boolean {
+  if (req.headers["sec-fetch-site"] === "cross-site" || req.headers.forwarded ||
+      Object.keys(req.headers).some((key) => key.startsWith("x-forwarded-"))) {
+    return false;
+  }
+  if (req.headers.origin === undefined) return true;
+  try {
+    const encrypted = (req.socket as { encrypted?: boolean }).encrypted === true;
+    const protocol = encrypted ? "https:" : "http:";
+    const expected = new URL(protocol + "//" + host);
+    return req.headers.origin === expected.origin;
+  } catch {
+    return false;
+  }
+}
+
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -138,10 +160,10 @@ function readBody(req: IncomingMessage): Promise<{ ok: true; body: string } | { 
       settled = true;
       resolve({ ok: true, body: Buffer.concat(chunks).toString("utf-8") });
     });
-    req.on("error", (err) => {
+    req.on("error", () => {
       if (settled) return;
       settled = true;
-      resolve({ ok: false, status: 400, error: String(err) });
+      resolve({ ok: false, status: 400, error: "Could not read request body" });
     });
   });
 }
@@ -154,9 +176,11 @@ function runPythonModule(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const py = resolvePythonExe(repoRoot);
+    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot) };
+    delete env.RR_WORKFLOW_OPERATOR_TOKEN;
     const child = spawn(py, ["-B", "-m", moduleName, ...args], {
       cwd: repoRoot,
-      env: { ...process.env, PYTHONPATH: buildPythonPath(repoRoot) },
+      env,
       shell: false,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -181,6 +205,91 @@ function runPythonModule(
     }
     child.stdin.end();
   });
+}
+
+type StudioReply = { status: number; payload: Record<string, unknown> };
+
+function studioWorker(repoRoot: string) {
+  let child: ReturnType<typeof spawn> | undefined;
+  let pending: ((reply: StudioReply) => void) | undefined;
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const error = (status: number, message: string): StudioReply => ({
+    status, payload: { ok: false, error: message },
+  });
+
+  const finish = (reply: StudioReply) => {
+    clearTimeout(timeout);
+    const complete = pending;
+    pending = undefined;
+    complete?.(reply);
+  };
+
+  const stop = () => {
+    const worker = child;
+    child = undefined;
+    if (worker) {
+      worker.stdin?.end();
+      // EOF lets Python close its owned provider process before a forced stop.
+      const deadline = setTimeout(() => worker.kill(), 5_000);
+      deadline.unref();
+      worker.once("close", () => clearTimeout(deadline));
+    }
+    finish(error(503, "REFUSE_BACKEND"));
+  };
+
+  const start = () => {
+    const worker = spawn(resolvePythonExe(repoRoot), [
+      "-B", "-m", "pipeline.drafter", "--repo", repoRoot, "studio-worker",
+    ], {
+      cwd: repoRoot,
+      env: { ...process.env, PYTHONPATH: buildPythonPath(repoRoot), PYTHONIOENCODING: "utf-8" },
+      shell: false,
+      stdio: ["pipe", "pipe", "ignore"],
+      windowsHide: true,
+    });
+    child = worker;
+    const output = createInterface({ input: worker.stdout, crlfDelay: Infinity });
+    const unavailable = () => {
+      if (child === worker) stop();
+    };
+    worker.once("error", unavailable);
+    worker.once("close", () => {
+      if (child === worker) {
+        child = undefined;
+        finish(error(503, "REFUSE_BACKEND"));
+      }
+    });
+    worker.stdin.on("error", unavailable);
+    output.on("line", (line) => {
+      if (child !== worker) return;
+      try {
+        const payload = JSON.parse(line) as Record<string, unknown>;
+        if (!pending || typeof payload?.ok !== "boolean") {
+          stop();
+          return;
+        }
+        const status = payload.ok ? 200 : payload.error === "REFUSE_ORGANIZATION" ? 404 : 400;
+        finish({ status, payload });
+      } catch {
+        stop();
+      }
+    });
+    return worker;
+  };
+
+  return {
+    stop,
+    request(org: string, command: string, payload: Record<string, unknown>): Promise<StudioReply> {
+      if (pending) return Promise.resolve(error(503, "REFUSE_BACKEND_BUSY"));
+      return new Promise((resolve) => {
+        const worker = child ?? start();
+        pending = resolve;
+        const wait = command === "workflow/dispatch" ? 915_000 : 75_000;
+        timeout = setTimeout(stop, wait);
+        worker.stdin?.write(JSON.stringify({ org, command, payload }) + "\n");
+      });
+    },
+  };
 }
 
 export default function authoringPlugin(): Plugin {
@@ -212,6 +321,8 @@ export default function authoringPlugin(): Plugin {
       };
     },
     configureServer(server) {
+      const studio = studioWorker(repoRoot);
+      server.httpServer?.once("close", studio.stop);
       server.middlewares.use(async (req, res, next) => {
         let rawUrl = req.url || "";
         const scoped = rawUrl.match(/^\/api\/orgs\/([^/]+)\/author\/(.*)$/);
@@ -244,17 +355,8 @@ export default function authoringPlugin(): Plugin {
           return sendJson(res, 403, { ok: false, error: "Forbidden host" });
         }
 
-        // Loopback-only Origin check when present
-        const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
-        if (originHeader) {
-          try {
-            const originUrl = new URL(originHeader);
-            if (!isAllowedHost(originUrl.hostname)) {
-              return sendJson(res, 403, { ok: false, error: "Forbidden origin" });
-            }
-          } catch {
-            return sendJson(res, 403, { ok: false, error: "Invalid origin" });
-          }
+        if (!isLocalOrigin(req, hostHeader)) {
+          return sendJson(res, 403, { ok: false, error: "Forbidden origin" });
         }
 
         // Constant-time per-boot Bearer token verification
@@ -274,6 +376,7 @@ export default function authoringPlugin(): Plugin {
           } catch { return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" }); }
         }
         const method = (req.method || "GET").toUpperCase();
+        const command = pathname.slice("/api/author/".length);
         const orgArgs = ["--repo", repoRoot, "--org", org];
         const baseAuthorArgs = orgArgs;
         const baseDrafterArgs = orgArgs;
@@ -287,10 +390,19 @@ export default function authoringPlugin(): Plugin {
           } catch {
             return sendJson(res, 500, {
               ok: false,
-              error: result.stderr.trim() || result.stdout.trim() || "Authoring backend failed",
+              error: "Authoring backend failed",
             });
           }
         };
+
+        const forwardStudio = async (payload: Record<string, unknown> = {}) => {
+          const reply = await studio.request(org, command, payload);
+          return sendJson(res, reply.status, reply.payload);
+        };
+
+        if (method === "GET" && STUDIO_GET.has(command)) {
+          return forwardStudio(command === "workflow/run" ? { id: parsed.searchParams.get("id") } : {});
+        }
 
         if (method === "GET" && pathname === "/api/author/proposals") {
           const idParam = parsed.searchParams.get("id");
@@ -339,6 +451,20 @@ export default function authoringPlugin(): Plugin {
           const readRes = await readBody(req);
           if (!readRes.ok) {
             return sendJson(res, readRes.status, { ok: false, error: readRes.error });
+          }
+
+          if (STUDIO_POST.has(command) || command === "draft" || command === "refine") {
+            try {
+              const payload = JSON.parse(readRes.body || "{}") as Record<string, unknown>;
+              if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+                return sendJson(res, 400, { ok: false, error: "REFUSE_REQUEST" });
+              }
+              if (STUDIO_POST.has(command) || payload.provider === "codex-local") {
+                return forwardStudio(payload);
+              }
+            } catch {
+              return sendJson(res, 400, { ok: false, error: "REFUSE_REQUEST" });
+            }
           }
 
           if (pathname === "/api/author/preview") {

@@ -13,8 +13,135 @@ import {
 const TURNS_PAGE_SIZE = 15;
 const LEGACY_WORKFLOW_RUN = "__legacy__";
 
+type ManagedAttempt = {
+  step_id: string;
+  role_id: string;
+  attempt: number;
+  revision: number;
+  status: string;
+  predecessor_submission_ids: string[];
+  submission_id: string | null;
+  rejected_submission_id: string | null;
+  supersedes_submission_id: string | null;
+  provider_method: string;
+  usage_status: "available" | "unavailable";
+};
+
+type ManagedRun = {
+  run_id: string;
+  workflow_id: string;
+  revision: number;
+  status: string;
+  active_step_id: string | null;
+  pause_reason: string | null;
+  steps: { step_id: string; role_id: string; status: "done" | "current" | "pending" }[];
+  pending_checks: string[];
+  attempts: ManagedAttempt[];
+};
+
+const PAUSE_REASONS: Record<string, string> = {
+  REFUSE_BUDGET: "Retry budget exhausted",
+  REFUSE_FINDINGS_OPEN: "Open findings require verification",
+  REFUSE_HOOK: "Completion hook failed",
+  REFUSE_NO_PREDECESSOR: "No predecessor submission",
+  REFUSE_NO_PROGRESS: "Repeated evidence without progress",
+  REFUSE_POLICY: "Workflow policy revoked",
+  REFUSE_TIMEOUT: "Assignment timed out",
+  REFUSE_TRANSPORT: "Provider transport failed",
+  cancelled: "Run cancelled",
+};
+
+const PROVIDER_METHODS: Record<string, string> = {
+  mock: "Offline mock",
+  app_server_stdio: "Local Codex App Server (stdio)",
+};
+
+function ManagedWorkflow({ run }: { run: ManagedRun }) {
+  return (
+    <>
+      <section className="space-y-4 rounded-control border border-border bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">{run.workflow_id}</h2>
+          <span className="capitalize text-muted">{run.status.replaceAll("_", " ")}</span>
+        </div>
+        <dl className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <dt className="text-xs text-muted">Active step</dt>
+            <dd className="font-medium">{run.active_step_id ?? "None"}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted">Revision</dt>
+            <dd className="num font-medium">{run.revision}</dd>
+          </div>
+          <div>
+            <dt className="text-xs text-muted">Pending checks</dt>
+            <dd>{run.pending_checks.join(", ") || "None"}</dd>
+          </div>
+          {run.pause_reason && (
+            <div className="sm:col-span-3">
+              <dt className="text-xs text-muted">Pause reason</dt>
+              <dd className="font-medium">{PAUSE_REASONS[run.pause_reason] ?? run.pause_reason}</dd>
+            </div>
+          )}
+        </dl>
+        <ol aria-label="Workflow steps" className="grid gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          {run.steps.map((step) => (
+            <li key={step.step_id} className="rounded-control border border-border bg-page px-3 py-2 text-xs">
+              <div className="break-words font-medium">{step.step_id}</div>
+              <div className="mb-1 break-words text-muted">{step.role_id}</div>
+              <StatusBadge status={step.status} />
+            </li>
+          ))}
+        </ol>
+      </section>
+      <section className="rounded-control border border-border bg-surface p-4">
+        <h2 className="mb-3 font-semibold">Attempts ({run.attempts.length})</h2>
+        {run.attempts.length === 0 ? (
+          <p className="text-xs text-muted">No attempts dispatched yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="table-mid w-full text-left text-xs">
+              <thead className="text-muted">
+                <tr className="border-b border-border">
+                  {["Step", "Attempt", "Revision", "Status", "Submission", "Predecessor", "Provider method", "Usage"].map((heading) => (
+                    <th key={heading} scope="col" className="py-2 pr-3 font-medium">{heading}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {run.attempts.map((attempt, index) => (
+                  <tr key={`${attempt.step_id}-${index}`} className="border-b border-border">
+                    <td className="py-2 pr-3 font-medium">{attempt.step_id}</td>
+                    <td className="num py-2 pr-3">{attempt.attempt}</td>
+                    <td className="num py-2 pr-3">{attempt.revision}</td>
+                    <td className="py-2 pr-3 capitalize">{attempt.status.replaceAll("_", " ")}</td>
+                    <td className="py-2 pr-3">
+                      {attempt.submission_id ?? "—"}
+                      {attempt.supersedes_submission_id && (
+                        <div className="text-muted">Replaces {attempt.supersedes_submission_id}</div>
+                      )}
+                    </td>
+                    <td className="py-2 pr-3">
+                      {attempt.predecessor_submission_ids.join(", ") || "—"}
+                      {attempt.rejected_submission_id && (
+                        <div className="text-muted">Rejected {attempt.rejected_submission_id}</div>
+                      )}
+                    </td>
+                    <td className="py-2 pr-3">{PROVIDER_METHODS[attempt.provider_method] ?? "Unavailable"}</td>
+                    <td className="py-2 pr-3 capitalize">{attempt.usage_status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </>
+  );
+}
+
 export function WorkflowPage() {
-  const [payload, setPayload] = useState<WorkflowPayload | null>(null);
+  const [payload, setPayload] = useState<(WorkflowPayload & { managed_runs?: ManagedRun[] }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [handoffExpanded, setHandoffExpanded] = useState(false);
@@ -70,17 +197,21 @@ export function WorkflowPage() {
 
   const requestedId = searchParams.get("session");
   const requestedRunId = searchParams.get("run");
+  const managedRuns = payload?.managed_runs ?? [];
   const workflowRunIds = [...new Set(sessions.map((s) => s.workflow_run_id).filter((id): id is string => Boolean(id)))].sort();
   const hasLegacySessions = sessions.some((s) => !s.workflow_run_id);
   const requestedSession = sessions.find((s) => s.session_id === requestedId);
   const requestedRunIsValid = requestedRunId === LEGACY_WORKFLOW_RUN
     ? hasLegacySessions
-    : Boolean(requestedRunId && workflowRunIds.includes(requestedRunId));
+    : Boolean(requestedRunId && (
+      workflowRunIds.includes(requestedRunId) || managedRuns.some((run) => run.run_id === requestedRunId)
+    ));
   const activeWorkflowRunId = requestedRunIsValid
     ? requestedRunId!
     : requestedSession
       ? requestedSession.workflow_run_id ?? LEGACY_WORKFLOW_RUN
-      : sessions[0]?.workflow_run_id ?? LEGACY_WORKFLOW_RUN;
+      : managedRuns[0]?.run_id ?? sessions[0]?.workflow_run_id ?? LEGACY_WORKFLOW_RUN;
+  const activeManagedRun = managedRuns.find((run) => run.run_id === activeWorkflowRunId);
   const groupSessions = sessions.filter((s) => activeWorkflowRunId === LEGACY_WORKFLOW_RUN
     ? !s.workflow_run_id
     : s.workflow_run_id === activeWorkflowRunId);
@@ -107,6 +238,7 @@ export function WorkflowPage() {
     const next = new URLSearchParams(searchParams);
     next.set("run", workflowRunId);
     if (selectedSessions[0]) next.set("session", selectedSessions[0].session_id);
+    else next.delete("session");
     setSearchParams(next);
     setHandoffExpanded(false);
     setTurnsPage(1);
@@ -138,13 +270,13 @@ export function WorkflowPage() {
   return (
     <Page
       title="Workflow"
-      lede="Active and completed feature-delivery sessions, injected notes, and turn history."
+      lede="Workflow steps, attempt history, and legacy role sessions."
     >
       <ErrorBanner message={error} />
 
       {!loaded ? (
         <p className="text-sm text-muted">Loading…</p>
-      ) : !activeSession ? (
+      ) : !activeSession && !activeManagedRun ? (
         <EmptyState
           title="No workflow sessions yet"
           hint="Run pipeline.export_ui after starting a session."
@@ -154,7 +286,7 @@ export function WorkflowPage() {
           {/* Session Picker */}
           <div className="flex flex-wrap items-center gap-3 rounded-control border border-border bg-surface p-4">
             <label htmlFor="workflow-run-select" className="text-xs font-medium text-muted">
-              Feature / workflow run ({workflowRunIds.length + (hasLegacySessions ? 1 : 0)})
+              Feature / workflow run ({managedRuns.length + workflowRunIds.length + (hasLegacySessions ? 1 : 0)})
             </label>
             <select
               id="workflow-run-select"
@@ -162,6 +294,9 @@ export function WorkflowPage() {
               onChange={(e) => handleSelectWorkflowRun(e.target.value)}
               className="rounded-control border border-border bg-page px-3 py-1.5 text-sm font-medium"
             >
+              {managedRuns.map((run) => (
+                <option key={run.run_id} value={run.run_id}>{run.run_id}</option>
+              ))}
               {workflowRunIds.map((runId) => (
                 <option key={runId} value={runId}>
                   {runId} ({sessions.filter((s) => s.workflow_run_id === runId).length} role sessions)
@@ -169,6 +304,8 @@ export function WorkflowPage() {
               ))}
               {hasLegacySessions ? <option value={LEGACY_WORKFLOW_RUN}>Unlinked / legacy sessions ({sessions.filter((s) => !s.workflow_run_id).length})</option> : null}
             </select>
+            {!activeManagedRun && activeSession && (
+              <>
             <label htmlFor="session-select" className="text-xs font-medium text-muted">
               Role / session ({groupSessions.length})
             </label>
@@ -194,6 +331,8 @@ export function WorkflowPage() {
             {activeSession.updated_at ? (
               <span className="num text-xs text-muted">updated {activeSession.updated_at}</span>
             ) : null}
+              </>
+            )}
             {payload?.workflows && payload.workflows.length > 0 ? (
               <span className="rounded border border-border bg-page px-2 py-0.5 font-mono text-xs text-secondary">
                 {payload.workflows.length} workflow{payload.workflows.length === 1 ? "" : "s"} defined
@@ -207,6 +346,8 @@ export function WorkflowPage() {
             </Link>
           </div>
 
+          {activeManagedRun ? <ManagedWorkflow run={activeManagedRun} /> : activeSession && (
+          <>
           {/* 6-step Feature Delivery Stepper */}
           {activeSession.steps.length > 0 && (
             <section className="rounded-control border border-border bg-surface p-4">
@@ -390,6 +531,8 @@ export function WorkflowPage() {
               </>
             )}
           </section>
+          </>
+          )}
         </div>
       )}
     </Page>

@@ -60,3 +60,7 @@ The queue links to the active plans. Use the [experiment loop](./experiment-loop
 - [`docs/metrics.md`](./metrics.md) — Primary/secondary metrics and eval-to-production correlation definitions.
 - [`docs/baselines.md`](./baselines.md) — Aspirational SLOs vs. CI gate floors.
 - [`docs/ui-spec.md`](./ui-spec.md) — Current dashboard routes and proposed review surfaces.
+
+## Managed workflow adoption
+
+The existing unversioned `feature-delivery` workflow remains the legacy default. Managed version 2 delivery is opt-in through the sibling `feature-delivery-v2` definition; users preview the selected workflow before starting a run. Skill invocation, plain-language requests that select the managed workflow, and direct CLI calls use the same controller preview and run gates. The skill documents controller operations without copying role or policy definitions. Formal managed rejections follow the exact submission's author and create a fresh attempt; manual role switching does not route managed work. Keep the template and repository definitions in parity. This adoption step precedes the separately queued visual workflow builder.

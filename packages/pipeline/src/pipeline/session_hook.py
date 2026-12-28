@@ -11,6 +11,7 @@ import datetime
 import json
 import re
 from collections import Counter
+from contextlib import contextmanager
 import os
 import sys
 import time
@@ -23,6 +24,13 @@ from .injector import _parse_frontmatter, build_pack, normalize_provider, saniti
 from . import git_enforcement
 from .pr_changelist_hook import run_on_complete
 from .redaction import redact_obj, redact_text
+from .workflow_controller import (
+    WorkflowController,
+    has_managed_definitions,
+    managed_session,
+    provider_binding,
+    refusal as workflow_refusal,
+)
 from .watchdog import (
     acknowledge_reset,
     build_monitor_payload,
@@ -93,6 +101,8 @@ def load_workflow_config(
     fm: dict[str, Any] = {}
     if wf_path.exists():
         fm = _parse_frontmatter(wf_path.read_text(encoding="utf-8")) or {}
+    if fm.get("schema_version") is not None:
+        raise ValueError("REFUSE_MANAGED: use the managed workflow controller")
 
     raw_steps = fm.get("steps")
     if _custom_org(knowledge_dir) and (not wf_path.is_file() or not isinstance(raw_steps, list) or not raw_steps or any(not isinstance(s, str) or not s.strip() for s in raw_steps)):
@@ -222,6 +232,9 @@ def load_workflow_on_complete(
     if not wf_path.exists():
         return None
     content = wf_path.read_text(encoding="utf-8")
+    metadata = _parse_frontmatter(content)
+    if isinstance(metadata, dict) and metadata.get("schema_version") is not None:
+        raise ValueError("REFUSE_MANAGED: use the managed workflow controller")
     match = re.match(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", content, re.DOTALL)
     if not match:
         return None
@@ -392,6 +405,30 @@ def _resolve_repo_for_session(
     if data_dir is not None:
         return Path(data_dir)
     return find_core_root()
+
+
+def _managed_controller(
+    *, knowledge_dir: Path, data_dir: Path, repository: Path, org_id: str
+) -> WorkflowController:
+    manifest_path = Path(knowledge_dir).parent / "org.yaml"
+    manifest = None
+    if manifest_path.is_file():
+        from knowledge.org_schema import load_manifest
+        manifest = load_manifest(manifest_path)
+        if manifest.id != org_id:
+            raise ValueError("REFUSE_RUN: knowledge organization does not match selected organization")
+    return WorkflowController(
+        organization_id=org_id, repository=repository, knowledge_dir=knowledge_dir, data_dir=data_dir,
+        active_role_ids=manifest.active_roles if manifest else None,
+        default_workflow_id=manifest.default_workflow if manifest else DEFAULT_WORKFLOW_ID,
+        excluded_ids=manifest.excluded_ids if manifest else (),
+    )
+
+
+def _managed_refusal(data_dir: Path, *identifiers: str | None) -> dict[str, Any] | None:
+    if managed_session(data_dir, *identifiers):
+        return {"ok": False, "error": "REFUSE_MANAGED: use the managed workflow controller"}
+    return None
 
 
 def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
@@ -1006,6 +1043,8 @@ def admit_session(
     provider: str | None = None,
     workflow_run_id: str | None = None,
     org_id: str = "default",
+    managed_access: Any = None,
+    managed_path_override: bool = False,
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -1014,6 +1053,44 @@ def admit_session(
     state = _load_state(ddir, session_id)
     if state is not None and state.get("org_id", "default") != org_id:
         return {"ok": False, "error": "Session organization does not match selected organization"}
+    try:
+        canonical_data = managed_access.org.data_dir if managed_access else ddir
+        managed = _managed_refusal(canonical_data, session_id, workflow_run_id) or _managed_refusal(
+            ddir, session_id, workflow_run_id,
+        )
+        if managed is not None:
+            if managed_path_override or session_id != (workflow_run_id or session_id) or assigned_paths is not None:
+                return managed
+            if managed_access:
+                managed_access.require_operator()
+                managed_access.authorization()
+            controller = managed_access.controller() if managed_access else _managed_controller(
+                knowledge_dir=kdir, data_dir=ddir, org_id=org_id,
+                repository=_resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir),
+            )
+            run = controller.inspect(session_id)
+            if workflow_id is not None and workflow_id != run["workflow_id"]:
+                return managed
+            return {"ok": True, "managed": True, "run": run}
+        if state is None and has_managed_definitions(Path(kdir)):
+            controller = _managed_controller(
+                knowledge_dir=kdir, data_dir=ddir, org_id=org_id,
+                repository=_resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir),
+            )
+            preview = controller.preview(task, workflow_id=workflow_id)
+            if not preview["workflow"]["legacy"]:
+                if assigned_paths is not None or workflow_run_id not in (None, session_id):
+                    return {"ok": False, "error": "REFUSE_ASSIGNMENT: managed assignments are server-issued"}
+                if managed_path_override:
+                    return {"ok": False, "error": "REFUSE_REQUEST: managed commands require canonical organization paths"}
+                if managed_access:
+                    managed_access.require_operator()
+                    managed_access.authorization()
+                    controller = managed_access.controller()
+                return {"ok": True, "managed": True, "run": controller.start(session_id, task, preview["workflow_id"])}
+            workflow_id = preview["workflow_id"]
+    except (ValueError, OSError) as exc:
+        return workflow_refusal(exc)
     refusal = _reset_refusal(state)
     if refusal is not None:
         return refusal
@@ -1155,6 +1232,9 @@ def switch_session(
             ddir = sd
     else:
         ddir = data_dir or (core_root / "data")
+    managed = _managed_refusal(ddir, session_id)
+    if managed is not None:
+        return managed
     active_roles = {d["id"] for d in discover_roles(kdir)}
     allowed = _org_active_roles(kdir)
     if allowed is not None:
@@ -1270,6 +1350,9 @@ def handoff_session(
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
+    managed = _managed_refusal(ddir, session_id)
+    if managed is not None:
+        return managed
     state = _load_state(ddir, session_id)
     refusal = _reset_refusal(state)
     if refusal is not None:
@@ -1421,6 +1504,9 @@ def rework_session(
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
+    managed = _managed_refusal(ddir, session_id)
+    if managed is not None:
+        return managed
 
     state = _load_state(ddir, session_id)
     if state is None:
@@ -1569,6 +1655,9 @@ def watchdog_session(
 ) -> dict[str, Any]:
     """Inspect or update watchdog state without switching the session role."""
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
+    managed = _managed_refusal(ddir, session_id)
+    if managed is not None:
+        return managed
     state = _load_state(ddir, session_id)
     if state is None:
         return {"ok": False, "error": "missing session"}
@@ -1629,6 +1718,9 @@ def record_session(
     experiment_id: str | None = None,
 ) -> dict[str, Any]:
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
+    managed = _managed_refusal(ddir, session_id)
+    if managed is not None:
+        return managed
 
     state = _load_state(ddir, session_id)
     if state is None:
@@ -1847,6 +1939,9 @@ def run_completion_hook_session(
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
+    managed = _managed_refusal(ddir, session_id)
+    if managed is not None:
+        return managed
     state = _load_state(ddir, session_id)
     if state:
         bind(state, ddir, session_id)
@@ -1871,6 +1966,79 @@ def run_completion_hook_session(
         "workflow_id": wf_id,
         "completion_hook": hook_result,
     }
+
+
+_WORKFLOW_REQUEST_FIELDS = {
+    "dispatch": {"expected_version", "worker_id"},
+    "assign-peer": {"expected_version", "step_id", "worker_id"},
+    "record": {"assignment_id", "session_id", "result", "artifacts"},
+    "reject": {"assignment_id", "session_id", "submission_id", "rejection"},
+    "message": {"assignment_id", "session_id", "recipient_step_id", "message"},
+    "resume": {"expected_version", "reason", "event_id"},
+    "reconcile": {"expected_version", "effect_id", "outcome", "reason", "event_id"},
+    "retry-dispatch": {"expected_version", "effect_id"},
+}
+_WORKFLOW_WORKER_OPERATIONS = {"record", "reject", "message"}
+
+
+@contextmanager
+def _cli_codex_connection(binding: dict[str, Any]):
+    from .codex_provider import CodexProvider, CodexProviderError
+
+    with CodexProvider(binding) as connection:
+        report = connection.probe(synthetic_input="rr_managed_dispatch", timeout_seconds=30)
+        if report["states"].get("execution_permitted") is not True:
+            raise CodexProviderError(report["refusal"] or "REFUSE_TOOL_ISOLATION")
+        yield connection
+
+
+def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
+    from .workflow_access import WorkflowAccess
+
+    access = WorkflowAccess(org)
+    command = args.operation
+    if command not in _WORKFLOW_WORKER_OPERATIONS:
+        access.require_operator()
+    if command in {"preview", "start", "inspect"}:
+        access.authorization()
+    options = {}
+    if command in {"dispatch", "retry-dispatch"} and args.provider == "codex-local":
+        options["codex_connection"] = _cli_codex_connection
+    controller = access.controller(**options)
+    if command in ("preview", "start") and not args.task:
+        raise ValueError("REFUSE_WORKFLOW: --task is required")
+    if command == "preview":
+        return {"ok": True, "preview": controller.preview(args.task, args.workflow)}
+    if not args.run:
+        raise ValueError("REFUSE_RUN: --run is required")
+    if command == "start":
+        return {"ok": True, "run": controller.start(args.run, args.task, args.workflow)}
+    if command == "inspect":
+        run = controller.inspect(args.run)
+        effects = [
+            {key: effect[key] for key in ("effect_id", "kind", "status")}
+            for effect in controller.store.list_outbox(args.run)
+        ]
+        return {"ok": True, "run": run, "effects": effects}
+    if command == "complete":
+        return {"ok": True, "run": controller.complete(args.run)}
+    request_json = sys.stdin.read(512 * 1024 + 1) if args.request_json == "-" else args.request_json
+    if len(request_json) > 512 * 1024:
+        raise ValueError("REFUSE_REQUEST: managed workflow request is too large")
+    request = json.loads(request_json)
+    if not isinstance(request, dict) or set(request) - _WORKFLOW_REQUEST_FIELDS[command]:
+        raise ValueError("REFUSE_REQUEST: unexpected managed workflow request fields")
+    if command in {"dispatch", "assign-peer"}:
+        if args.provider == "mock":
+            access.require_mock()
+        request["provider"] = provider_binding(org.org_id, args.provider, args.model)
+    if command in _WORKFLOW_WORKER_OPERATIONS:
+        access.require_worker(args.run, request)
+    method = getattr(controller, command.replace("-", "_"))
+    try:
+        return {"ok": True, **method(args.run, **request)}
+    except TypeError as exc:
+        raise ValueError("REFUSE_REQUEST: invalid managed workflow request arguments") from exc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1950,16 +2118,32 @@ def main(argv: list[str] | None = None) -> int:
     p_show = sub.add_parser("show")
     p_show.add_argument("--session", required=True)
 
-    for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion, p_record, p_watchdog, p_show):
+    p_workflow = sub.add_parser("workflow")
+    p_workflow.add_argument("operation", choices=[
+        "preview", "start", "inspect", "complete", *_WORKFLOW_REQUEST_FIELDS,
+    ])
+    p_workflow.add_argument("--run")
+    p_workflow.add_argument("--task")
+    p_workflow.add_argument("--workflow")
+    p_workflow.add_argument("--provider", choices=["mock", "codex-local"])
+    p_workflow.add_argument("--model")
+    p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
+
+    for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion,
+                           p_record, p_watchdog, p_show, p_workflow):
         command_parser.add_argument("--org", default=None)
     args = parser.parse_args(argv)
 
     from .org_context import resolve_org
     from .org_resolver import select_org
+    from .workflow_access import WorkflowAccess
     try:
         selected = select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org")
-        root = find_core_root()
+        host_root = root = find_core_root()
         repo_arg = getattr(args, "repo", None)
+        managed_path_override = any(path is not None for path in (
+            args.knowledge_dir, args.data_dir, args.worktree, getattr(args, "sessions_dir", None),
+        )) or (repo_arg is not None and repo_arg.resolve() != root.resolve())
         if repo_arg and (repo_arg / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             root = repo_arg
         org = resolve_org(root, selected)
@@ -1969,14 +2153,34 @@ def main(argv: list[str] | None = None) -> int:
             args.knowledge_dir, args.data_dir = org.knowledge_dir, org.data_dir
             if hasattr(args, "repo"):
                 args.repo = org.target_repo_root
+        if args.cmd == "workflow":
+            if managed_path_override:
+                raise ValueError("REFUSE_REQUEST: managed commands require canonical organization paths")
+            out = _managed_command(args, org)
+            print(json.dumps(out))
+            return 0 if out.get("ok", True) else 1
+        if args.cmd != "suggest-role":
+            # A legacy override must not hide an authoritative managed session.
+            canonical_data = org.data_dir
+            if root != host_root and selected == "default":
+                canonical_data = host_root / "data"
+            managed = _managed_refusal(canonical_data, args.session, getattr(args, "workflow_run_id", None))
+            if managed is not None and (args.cmd != "admit" or managed_path_override):
+                print(json.dumps(managed))
+                return 1
         if args.cmd not in ("admit", "suggest-role", "switch"):
-            state = _load_state(_resolve_session_data_dir(data_dir=args.data_dir, worktree=args.worktree), args.session)
+            ddir = _resolve_session_data_dir(data_dir=args.data_dir, worktree=args.worktree)
+            managed = _managed_refusal(ddir, args.session)
+            if managed is not None:
+                print(json.dumps(managed))
+                return 1
+            state = _load_state(ddir, args.session)
             if state is None:
                 raise ValueError("missing session in selected organization")
             if state is not None and state.get("org_id", "default") != selected:
                 raise ValueError("Session organization does not match selected organization")
     except (ValueError, OSError) as exc:
-        print(json.dumps({"ok": False, "error": str(exc)}))
+        print(json.dumps(workflow_refusal(exc)))
         return 1
 
     if args.cmd == "admit":
@@ -1994,6 +2198,8 @@ def main(argv: list[str] | None = None) -> int:
             provider=args.provider,
             workflow_run_id=args.workflow_run_id,
             org_id=selected,
+            managed_access=WorkflowAccess(org),
+            managed_path_override=managed_path_override,
         )
     elif args.cmd == "suggest-role":
         out = suggest_role(args.task, knowledge_dir=args.knowledge_dir or args.knowledge_dir)

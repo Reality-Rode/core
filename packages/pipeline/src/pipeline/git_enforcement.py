@@ -7,8 +7,11 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import ntpath
+import re
+import stat
 import subprocess
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Iterable
 
 RUNTIME_PREFIXES: tuple[str, ...] = (
@@ -17,6 +20,83 @@ RUNTIME_PREFIXES: tuple[str, ...] = (
     "traces",
     "results",
 )
+
+_RESERVED_WINDOWS_PATH = getattr(ntpath, "isreserved", lambda value: PureWindowsPath(value).is_reserved())
+
+
+def broker_relative_path(value: object, *, allow_directory: bool = False) -> str:
+    """Parse a portable exact file path or a directory claim ending in a slash."""
+    if not isinstance(value, str) or not value:
+        raise ValueError("broker path must be a non-empty relative path")
+    path = value.replace("\\", "/")
+    directory = allow_directory and path.endswith("/")
+    parts = (path[:-1] if directory else path).split("/")
+    for part in parts:
+        if (
+            not part or part in (".", "..") or part.endswith((" ", "."))
+            or re.search(r'[\x00-\x1f\x7f<>:"|?*\[\]~]', part)
+            or _RESERVED_WINDOWS_PATH(part)
+        ):
+            raise ValueError("broker path contains an unsafe component")
+    return path
+
+
+def inspect_broker_path(root: Path, path: str) -> bool:
+    """Check each component without following links. Return whether the file exists."""
+    path = broker_relative_path(path)
+    current = root.absolute()
+    parts = path.split("/")
+    for directory in (*reversed(current.parents), current):
+        if not _broker_path_stat(directory, directory=True):
+            if directory == current:
+                raise ValueError("broker workspace does not exist")
+    for index, part in enumerate(parts):
+        current /= part
+        directory = index < len(parts) - 1
+        if not _broker_path_stat(current, directory=directory):
+            if directory:
+                raise ValueError("broker destination parent does not exist")
+            return False
+    return True
+
+
+def _broker_path_stat(path: Path, *, directory: bool) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise ValueError("broker could not inspect path") from exc
+    if stat.S_ISLNK(info.st_mode) or (
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise ValueError("broker path contains a link or reparse point")
+    if directory:
+        if not stat.S_ISDIR(info.st_mode):
+            raise ValueError("broker parent is not a directory")
+    elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError("broker target must be a regular file without hard links")
+    return True
+
+
+def broker_changes(repo: Path, *, baseline_head: str) -> list[str]:
+    """Inspect all tracked and untracked changes in a trusted isolated Git worktree."""
+    root = _resolve_worktree_root(repo)
+    if root is None or root != repo.absolute():
+        raise ValueError("broker inspection requires the exact Git worktree root")
+    head = _run_git(root, ["rev-parse", "HEAD"])
+    if head is None or head.returncode or not baseline_head or head.stdout.strip() != baseline_head:
+        raise ValueError("broker worktree HEAD differs from its baseline")
+    status = _run_git(root, [
+        "status", "--porcelain=v1", "-z", "-uno", "--no-renames", "--ignore-submodules=none",
+    ], strict_encoding=True)
+    # Omitting exclusion options includes ignored files.
+    extras = _run_git(root, ["ls-files", "--others", "-z"], strict_encoding=True)
+    if status is None or status.returncode or extras is None or extras.returncode:
+        raise ValueError("broker could not inspect Git worktree changes")
+    tracked = [entry[3:] for entry in status.stdout.split("\0") if entry]
+    untracked = [entry for entry in extras.stdout.split("\0") if entry]
+    return sorted({broker_relative_path(path) for path in tracked + untracked})
 
 
 def _norm_path(path: str) -> str:
@@ -27,7 +107,7 @@ def _norm_path(path: str) -> str:
     return p.lstrip("/") if p.startswith("/") else p
 
 
-def _run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str] | None:
+def _run_git(repo: Path, args: list[str], *, strict_encoding: bool = False) -> subprocess.CompletedProcess[str] | None:
     """Run git with list arguments (never shell=True). Returns None if git is unavailable."""
     try:
         return subprocess.run(
@@ -36,10 +116,10 @@ def _run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str] | 
             capture_output=True,
             text=True,
             encoding="utf-8",
-            errors="replace",
+            errors="strict" if strict_encoding else "replace",
             check=False,
         )
-    except (FileNotFoundError, OSError):
+    except (OSError, UnicodeError):
         return None
 
 

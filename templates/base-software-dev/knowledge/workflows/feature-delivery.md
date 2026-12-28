@@ -21,4 +21,4 @@ on_complete:
   protected_branches: [main, master, exp/staging]
 ---
 
-The feature delivery workflow sequences six roles: role-planner, role-coordinator, role-implementer, role-tester, role-reviewer, and role-security-reviewer. Each /handoff carries the prior step's output forward to the next role. If the tester, reviewer, or security reviewer fails or blocks, the session returns to role-implementer (via /role role-implementer) to fix the reported issues before re-running verification. It maintains separation of concerns throughout delivery.
+The unversioned feature delivery workflow preserves the established six-role legacy sequence. Each /handoff carries the prior step's output forward. Existing legacy sessions follow legacy admission and rework behavior. For new managed runs, explicitly select and preview `feature-delivery-v2`; its controller routes a rejection of an exact submission to that submission's author in a fresh attempt. Do not use a manual `/role` switch to route a managed rejection.

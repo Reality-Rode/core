@@ -1,0 +1,19 @@
+{
+  "assignment_id": "asgn-01-implement-1",
+  "organization_id": "org-fixture",
+  "run_id": "run-fixture-01",
+  "run_version": 2,
+  "revision": 1,
+  "step_id": "implement",
+  "attempt": 1,
+  "session_id": "session-implement-1",
+  "agent_id": "agent-implementer-01",
+  "allowed_actions": ["read", "propose_patch", "submit"],
+  "exclusive_paths": ["src/"],
+  "policy_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "input_artifact_digests": [],
+  "required_checks": ["unit"],
+  "deadline": "2026-12-27T18:00:00Z",
+  "provider": {"provider_id": "codex-local", "model": "codex-default", "auth_mode": "managed_oauth"},
+  "remaining_budget": {"attempts": 3, "seconds": 900}
+}

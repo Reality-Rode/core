@@ -30,7 +30,8 @@ async def consult_stdio(query: str) -> str:
         raise RuntimeError("knowledge src not found")
 
     env = os.environ.copy()
-    env["PYTHONPATH"] = str(knowledge_src)
+    # The knowledge server resolves organization scope through this checkout's pipeline.
+    env["PYTHONPATH"] = os.pathsep.join((str(knowledge_src), str(repo / "packages" / "pipeline" / "src")))
 
     server_params = StdioServerParameters(
         command=sys.executable,

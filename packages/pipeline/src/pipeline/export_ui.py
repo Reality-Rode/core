@@ -23,6 +23,7 @@ from .dashboard_export import (
     is_demo_trace,
     load_experiments_payload,
     load_live_runs,
+    load_managed_workflow_traces,
     load_sessions,
     load_workflow_steps,
     load_workflows_catalog,
@@ -82,15 +83,19 @@ def export_ui(
         data_dir, knowledge_dir = org.data_dir, org.knowledge_dir
     dest = Path(dest)
     dest.mkdir(parents=True, exist_ok=True)
+    org_id = org.org_id if org is not None else "default"
     repo_root = org.code_root if org is not None else _find_core_root()
     from .economics import export_economics
     if data_dir is None or (org is not None and org.org_id != "default"):
         from .usage import atomic, collect
-        payload = collect(repo_root, org_id=org.org_id if org is not None else "default",
+        payload = collect(repo_root, org_id=org_id,
                           data_dir=org.data_dir if org is not None else repo_root / "data")
         atomic(dest / "usage.json", payload)
     _write_json(dest / "economics.json", redact_obj(export_economics(data_dir or repo_root / "data")))
     data_dirs = discover_data_dirs(repo_root, data_dir=data_dir)
+    managed_runs, managed_ids = load_managed_workflow_traces(
+        data_dirs, org_id=org_id,
+    )
 
     from .flow import find_knowledge_dir
 
@@ -100,7 +105,13 @@ def export_ui(
     role_evals_dir = org.org_root / org.manifest.evals.role_evals if org is not None and org.manifest else None
     role_evals = role_injection_records(knowledge_dir=kdir, evals_dir=role_evals_dir)
     role_traces = role_injection_traces(knowledge_dir=kdir, evals_dir=role_evals_dir)
-    live_runs = load_live_runs(data_dirs, org_id=org.org_id if org is not None else None)
+    live_runs = load_live_runs(data_dirs, org_id=org_id)
+    if managed_ids:
+        live_runs = [
+            row for row in live_runs
+            if str(row.get("workflow_run_id") or "") not in managed_ids
+            and split_run_id(str(row.get("id") or ""))[0] not in managed_ids
+        ]
 
     # 1. knowledge.json with real per-doc consult_count
     consult_counts = compute_consult_counts(role_traces, live_runs)
@@ -400,18 +411,23 @@ def export_ui(
     for t in traces_out:
         TraceRow.model_validate(t)
 
-    # 6. workflow.json: backward-compatible top-level fields + sessions[] + workflows[]
+    # 6. workflow.json: managed run traces and compatibility views for legacy sessions
     try:
         workflow_id = org.manifest.default_workflow if org is not None and org.manifest else "feature-delivery"
-        workflow_steps = load_workflow_steps(kdir, workflow_id)
-        workflows_catalog = load_workflows_catalog(kdir)
-        sessions = load_sessions(data_dirs, live_runs, workflow_steps, knowledge_dir=kdir, org_id=org.org_id if org is not None else None)
+        workflows_catalog = load_workflows_catalog(kdir, org_id=org_id)
+        workflow_steps = next(
+            (workflow["steps"] for workflow in workflows_catalog if workflow["id"] == workflow_id),
+            load_workflow_steps(kdir, workflow_id),
+        )
+        sessions = load_sessions(
+            data_dirs, live_runs, workflow_steps, knowledge_dir=kdir,
+            org_id=org_id,
+            managed_ids=managed_ids, workflows_catalog=workflows_catalog,
+        )
+        wf: dict[str, Any] = {}
         if sessions:
-            newest = sessions[0]
-            wf: dict[str, Any] = dict(newest)
-            wf["sessions"] = sessions
-            wf["workflows"] = workflows_catalog
-        else:
+            wf = dict(sessions[0])
+        elif not managed_runs:
             pack = build_pack(kdir, role_id=workflow_steps[0], task="plan a feature", budget_notes=4)
             forbidden = pack.get("forbidden", [])
             alignment = score_alignment(
@@ -434,9 +450,8 @@ def export_ui(
                     for idx, role in enumerate(workflow_steps)
                 ],
                 "turns": [],
-                "sessions": [],
-                "workflows": workflows_catalog,
             }
+        wf.update(sessions=sessions, workflows=workflows_catalog, managed_runs=managed_runs)
         _write_json(dest / "workflow.json", redact_obj(wf))
     except Exception as exc:
         _write_json(dest / "workflow.json", redact_obj({"ok": False, "error": str(exc)}))
