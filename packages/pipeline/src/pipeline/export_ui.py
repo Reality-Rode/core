@@ -228,9 +228,11 @@ def export_ui(
             if knowledge_dir is None:
                 from .creative_memory_checks import controls as creative_memory_controls
                 from .workflow_recovery_checks import controls as workflow_recovery_controls
+                from .action_checks import controls as action_approval_controls
 
                 eval_dicts.extend(workflow_recovery_controls())
                 eval_dicts.extend(creative_memory_controls())
+                eval_dicts.extend(action_approval_controls())
     _write_json(dest / "evals.json", eval_dicts)
     for e in eval_dicts:
         EvalRow.model_validate(e)

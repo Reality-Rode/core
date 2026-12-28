@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from pipeline import creative_memory, workflow_access
+from pipeline import creative_memory, operator_store, workflow_access
 from pipeline.creative_memory import CreativeMemory, CreativeMemoryError
 from pipeline.org_context import resolve_org
 
@@ -209,7 +209,7 @@ def test_private_permissions_required_before_staging_or_recall(project, monkeypa
     ledger = project.ledger()
     original = ledger.read_bytes()
     checked = []
-    check = creative_memory._stat
+    check = operator_store._stat
 
     def deny_private(path, *, directory=False, private=False):
         result = check(path, directory=directory, private=private)
@@ -218,7 +218,7 @@ def test_private_permissions_required_before_staging_or_recall(project, monkeypa
             raise ValueError("Insecure permissions")
         return result
 
-    monkeypatch.setattr(creative_memory, "_stat", deny_private)
+    monkeypatch.setattr(operator_store, "_stat", deny_private)
     denied = "ledger.json"
     with pytest.raises(CreativeMemoryError):
         store.recall("movement")
@@ -253,7 +253,7 @@ def test_failed_publication_preserves_entry_and_retry(project, monkeypatch):
         raise OSError("Synthetic publication failure")
 
     with monkeypatch.context() as failure:
-        failure.setattr(creative_memory, "_replace", fail_publication)
+        failure.setattr(operator_store, "_replace", fail_publication)
         with pytest.raises(CreativeMemoryError, match="unavailable"):
             store.withdraw(created["memory_id"], 1)
     assert ledger.read_bytes() == original
