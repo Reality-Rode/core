@@ -2004,7 +2004,7 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     options = {}
     if command in {"dispatch", "retry-dispatch"} and args.provider == "codex-local":
         options["codex_connection"] = _cli_codex_connection
-    controller = access.controller(**options)
+    controller = access.controller(private_dispatch=command in {"dispatch", "retry-dispatch"}, **options)
     if command in ("preview", "start") and not args.task:
         raise ValueError("REFUSE_WORKFLOW: --task is required")
     if command == "preview":

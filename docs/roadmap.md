@@ -27,7 +27,9 @@ These are priorities for delivery. The [architecture](./architecture.md) describ
 
 ## First release decision
 
-**Priority 1 progress.** The [supervised outcome checks](./metrics.md#reproduce-the-integrity-checks) exercise a fresh write, a false success, a stale build and a missing run. Overview separates recorded passes from independently labeled jobs. Intake, observations and owner decisions still rely on trusted local writers. Next, enforce project boundaries for those writers and test revocation before enabling unattended actions.
+**Priority 1 progress.** The [supervised outcome checks](./metrics.md#reproduce-the-integrity-checks) exercise a fresh write, a false success, a stale build and a missing run. Overview separates recorded passes from independently labeled jobs. Intake, observations and owner decisions still rely on trusted local writers.
+
+**Priority 2 progress.** [Supervised input delivery](./plans/workflow-v2.md#supervised-project-inputs) isolates operator-staged text by organization, repository and assignment. Managed delivery checks for revocation after claiming queued work, including retries. Local trace callbacks are scoped to one sink. Continue testing with synthetic data. Separate worker identities, protected evidence writers, credential mediation and enforced network isolation remain prerequisites for unattended use.
 
 Start with a supervised pilot. Use manual approvals and bounded rework until automated recovery and delegation have passed their own checks. The [studio comparison](./plans/studio-benchmarks.md#proposed-decision-rule) uses **6 tickets × 2 organizations × 3 attempts = 36 attempts**. Keep the simpler team unless specialization earns its coordination cost. A passing studio experiment does not certify a second industry.
 

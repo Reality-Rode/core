@@ -2,39 +2,36 @@
 
 ## Summary
 
-Make the first roadmap milestone reproducible. Each trial needs fresh write evidence. The dashboard accounts for expected jobs, including those that never ran, and shows policy, declarations, independent results and approval separately.
+Limit staged project text to the exact approved offline assignment, recheck permissions at delivery and prevent local SDK traces from reaching other registered project files. This is the supervised isolation step following #23.
 
 ## Changes
 
-- [`packages/harness/src/harness/runner.py:L36-L110`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/packages/harness/src/harness/runner.py#L36-L110) Check each attempt independently and report the effect even when schema or judge checks fail.
-- [`packages/harness/src/harness/verifier.py:L18-L116`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/packages/harness/src/harness/verifier.py#L18-L116) Track writes by attempt, including joined worker threads. Confirm values against memory or disk and distinguish booleans from numbers.
-- [`packages/harness/tests/test_trial_evidence.py:L1-L86`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/packages/harness/tests/test_trial_evidence.py#L1-L86) Exercise stale and repeated writes, missing keys, mutation, nulls, concurrent writes and file readback.
-- [`packages/pipeline/src/pipeline/outcomes.py:L1-L195`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/packages/pipeline/src/pipeline/outcomes.py#L1-L195) Match intake, worker turns, observations and owner decisions. Compute coverage, silent failures and paired correlation.
-- [`packages/pipeline/src/pipeline/dashboard_export.py:L514-L583`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/packages/pipeline/src/pipeline/dashboard_export.py#L514-L583) Name recorded passes accurately, keep the legacy alias and detect constant scores before averaging.
-- [`packages/pipeline/src/pipeline/export_ui.py:L150-L190`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/packages/pipeline/src/pipeline/export_ui.py#L150-L190) Publish scoped job summaries and real control results. Keep synthetic controls out of the agent inventory and source records out of public feeds.
-- [`packages/pipeline/tests/test_outcomes.py:L1-L132`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/packages/pipeline/tests/test_outcomes.py#L1-L132) Cover exact binding, missing runs, ambiguity, isolation, constant scores, independent denominators and a real admission through export.
-- [`dashboard/src/lib/api.ts:L19-L60`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/dashboard/src/lib/api.ts#L19-L60) Type the new report while keeping older snapshots readable.
-- [`dashboard/src/pages/Overview.tsx:L52-L290`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/dashboard/src/pages/Overview.tsx#L52-L290) Show evidence, sample counts and owner decisions separately from legacy pass history.
-- [`dashboard/src/pages/Agents.tsx:L133`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/dashboard/src/pages/Agents.tsx#L133) Label pass rates without implying independent verification.
-- [`docs/metrics.md:L3-L59`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/docs/metrics.md#L3-L59) Document how to reproduce the controls, supply independent labels and interpret each denominator.
-- [`docs/ui-spec.md:L27`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/docs/ui-spec.md#L27) Describe Overview and Evals behavior.
-- [`docs/plans/organization-runtime.md:L9-L11`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/docs/plans/organization-runtime.md#L9-L11) Separate supervised evidence from the planned enforcement boundary.
-- [`docs/roadmap.md:L30`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/docs/roadmap.md#L30) Record progress and identify the next isolation checks.
-- [`CHANGELIST.md:L1-L7`](https://github.com/Reality-Rode/core/blob/feat/outcome-verification/CHANGELIST.md#L1-L7) Capture the delivery scope and verification record.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1995-L2007`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/packages/pipeline/src/pipeline/session_hook.py#L1995-L2007) Enable private responses only for operator CLI dispatch and retry.
+- [`.github/workflows/ci.yml:L8-L11`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/.github/workflows/ci.yml#L8-L11) Run the existing PR checks when a change targets a feature branch in a stack.
+- [`packages/pipeline/src/pipeline/workflow_access.py:L174-L236`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/packages/pipeline/src/pipeline/workflow_access.py#L174-L236) Load grants from the operator profile, protect harness control paths and bind storage to the organization and target repository.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L498-L587`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/packages/pipeline/src/pipeline/workflow_controller.py#L498-L587) Pin grants to the run and recheck authorization after claiming an initial dispatch or retry. Block live transport for runs with project inputs.
+- [`packages/pipeline/src/pipeline/workflow_inputs.py:L31-L177`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/packages/pipeline/src/pipeline/workflow_inputs.py#L31-L177) Validate exact assignment identity, size, expiry, portable names and the contents of a private, unlinked file.
+- [`packages/pipeline/tests/test_dispatch_boundaries.py:L51-L287`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/packages/pipeline/tests/test_dispatch_boundaries.py#L51-L287) Test identical paths across repositories and organizations, private CLI and Studio, recovered dispatches, role denials and revocation with test transports.
+- [`packages/pipeline/tests/test_workflow_inputs.py:L1-L159`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/packages/pipeline/tests/test_workflow_inputs.py#L1-L159) Exercise malformed grants, stale snapshots, tampering, file links, expiry and byte limits.
+- [`packages/runtime/src/realityrode_runtime/tracing.py:L90-L198`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/packages/runtime/src/realityrode_runtime/tracing.py#L90-L198) Require a matching active trace for registered sinks and reject linked destinations.
+- [`packages/runtime/src/realityrode_runtime/hello.py:L23-L79`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/packages/runtime/src/realityrode_runtime/hello.py#L23-L79) Bind the stub and live example to explicit local trace scopes.
+- [`packages/runtime/tests/test_trace_isolation.py:L1-L248`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/packages/runtime/tests/test_trace_isolation.py#L1-L248) Cover duplicate trace IDs, explicit foreign parents, threads, nested scopes, task inheritance and linked destinations.
+- [`docs/plans/workflow-v2.md:L85-L117`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/docs/plans/workflow-v2.md#L85-L117) Explain provisioning, the mock-only delivery contract and how to reproduce the checks.
+- [`docs/plans/organization-runtime.md:L45-L51`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/docs/plans/organization-runtime.md#L45-L51) Document what shared-process trace routing and managed grants protect.
+- [`docs/roadmap.md:L30-L33`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/docs/roadmap.md#L30-L33) Record supervised progress and the remaining deployment controls.
+- [`CHANGELIST.md:L1-L7`](https://github.com/Reality-Rode/core/blob/feat/project-boundaries/CHANGELIST.md#L1-L7) Capture the scope and test results for this revision.
 
 ## Why
 
-A repeated trial could report success by reading a prior trial's write. A compliant turn with an unknown result also appeared as verified. Both problems inflated confidence and hid missing work.
+A queued delivery can outlive operator approval. Separate local trace destinations also received each other’s events in a shared process. These changes test both boundaries using synthetic markers and temporary operator profiles.
 
 ## Subsystem Impact
 
-The harness checks in-memory and file-backed effects. Pipeline export reads operator-controlled snapshots for the selected organization and checkout. Overview and Evals surface the results. Legacy histories remain readable. This change does not grant execution permissions or authenticate evidence writers.
+The managed controller binds the policy to the run. Changes to the protected path policy can require a fresh managed run. Input grants are optional and unavailable to Studio and live providers. Worker OS isolation, credential mediation, secure evidence writers and network enforcement remain future work. Existing external SDK exporters are unchanged.
 
 ## Verification
 
-- From each package directory, `python -B -m pytest -q --tb=line -p no:cacheprovider` passed all six suites before review. The focused checks below include the subsequent review fixes.
-- `python -B -m pytest -q --import-mode=importlib packages/harness/tests/test_trial_evidence.py packages/pipeline/tests/test_outcomes.py` passed 39 focused checks.
-- `python -B -m harness.ci_gate` passed with pass^3 of 1.00. `python -B -m metrics.ci_gate` passed the fixture baselines.
-- `python -B -m pipeline.ci_gate` passed the policy and injection gates. Tier 2 scored 25/26, Tier 3 scored 20/20 and holdout scored 18/19.
-- `python -B -m pipeline.export_ui --org default --repo . --out results/outcome-check` produced four passing integrity controls and no invented production labels.
-- In `dashboard`, `npm ci --include=optional --no-audit --no-fund --prefer-offline` and `npm run build` passed on Node 22.20.0. Chromium checks covered 1360 px and 390 px, expanded job detail, empty intake, legacy snapshots and the Evals filter.
+- `python -B -m pytest -q packages/pipeline/tests/test_dispatch_boundaries.py packages/pipeline/tests/test_workflow_inputs.py packages/runtime/tests/test_trace_isolation.py` passed 71 boundary checks.
+- `python -B -m pytest -q packages/runtime/tests` passed 19 tests, including shared-process routing and link checks.
+- `python -B -m harness.ci_gate`, `python -B -m metrics.ci_gate` and `python -B -m pipeline.ci_gate` passed. Tier 2 scored 25/26, Tier 3 scored 20/20 and the holdout scored 18/19.
+- `python -B -m pipeline.export_ui --org default --repo . --out results/export-check` preserved all four passing outcome controls.

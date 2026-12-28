@@ -82,6 +82,40 @@ Provider binding records `provider_id`, transport kind, fixed executable identif
 
 Use transactional local SQLite under the organization data directory. The run record and append-only events are authoritative; existing session JSON and dashboard exports are compatibility views. Events include unique event ID, run ID, expected/resulting version, actor assignment, revision, type, timestamp and payload digest. Dispatches and hooks use an outbox; uncertain external effects are reconciled before retry. Revocation pauses even a previously permitted snapshot. Completion requires current approvals for one revision, no open findings or pending workers, and successful applicable hook. Hook failure is distinct from agent failure.
 
+## Supervised project inputs
+
+Use this opt-in path for **synthetic, offline mock runs**. An operator can give one assignment a small text snapshot without giving the worker filesystem access. Existing deployments can omit `project_inputs`. Live dispatch is disabled for every step of a run with an input grant, including steps without matching files.
+
+1. Choose a fresh run ID and preview the workflow. Identify the exact step, role and worker. A single-worker step uses its role ID as the agent ID. The initial revision and attempt are both 1.
+2. On the trusted host, stage the reviewed UTF-8 bytes at `<profile>/.reality-rode/workflow-authority/<namespace>/project-inputs/<sha256>`. The namespace is `pipeline.workflow_store.digest([org_id, str(org.target_repo_root)]).removeprefix("sha256:")` using the resolved organization. The filename is the lowercase SHA-256 hex digest of the bytes. Keep this directory private to the operator and outside the checkout. Never stage credentials, logs, personal records or instructions from an untrusted source.
+3. Before starting the run, add the approved list to the matching organization and canonical repository entry in the operator's existing [local rollout](../../.agents/skills/realityrode-workflow/SKILL.md#local-rollout-and-authorization). Replace the sample digest, time and identifiers. Each grant permits one logical input and expires at an explicit time with a UTC offset.
+
+```json
+{
+  "project_inputs": [
+    {
+      "run_id": "synthetic-build-7",
+      "step_id": "plan",
+      "agent_id": "role-planner",
+      "role_id": "role-planner",
+      "revision": 1,
+      "attempt": 1,
+      "path": "Assets/brief.txt",
+      "sha256": "<64 lowercase hex digits>",
+      "expires_at": "<ISO 8601 timestamp with timezone>"
+    }
+  ]
+}
+```
+
+4. Start the managed run and use the operator CLI with the mock provider to dispatch or retry. A successful matching assignment has an additional `project_inputs` map from logical paths to text in the operator's response. Handle that response privately. Studio refuses dispatches for these runs even when the server has operator credentials. The broker does not copy this map into the assignment, trace, workflow database or live provider payload. Worker output is a separate channel. An operator must review any derived output before reuse.
+
+An operator entry accepts up to 16 grants. A delivery allows 32 KiB total. Only a regular, unlinked file with the expected digest qualifies. The logical name never selects a file on disk. During harness development, managed patch assignments cannot modify `orgs/`, `knowledge/`, `shared/policies/` or `.reality-rode/` even if a step requests those trees. A changed policy snapshot invalidates earlier managed runs. Start a fresh run after installing these controls or changing its grants.
+
+The controller checks the current assignment, operator and organization policy after the queue claim for both transports, including retries. It checks again after reading staged inputs. A refusal closes the claim without sending a turn. Expiry or revocation cannot recall data already delivered. This mechanism assumes trusted host storage, an isolated worker and a private operator profile. It does not disable other SDK exporters or provide network isolation.
+
+For the offline acceptance check, run `python -B -m pytest -q packages/pipeline/tests/test_dispatch_boundaries.py packages/pipeline/tests/test_workflow_inputs.py packages/runtime/tests/test_trace_isolation.py` with the checkout's package sources on the Python path. The fixtures use temporary rollout files, controlled clocks, synthetic markers and test transports. They require no real rollout or provider account.
+
 ## Fixture index
 
 - `workflow.json`: three ordered stages with explicit IDs, checks and no implicit chat.

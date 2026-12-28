@@ -48,7 +48,9 @@ Persist waiting, denied, cancelled, failed and recovery states as well as succes
 
 Start with separate worker processes, stores, credential scopes, model contexts and log destinations per organization. Enforce resource ownership at access time even if two projects have identical paths or record IDs. The dashboard selection and the filesystem resolver alone cannot authorize a request.
 
-The [trace processor](../../packages/runtime/src/realityrode_runtime/tracing.py#L74-L106) registers globally. In a local diagnostic with other exporters removed, a second synthetic trace reached both registered files in a shared process. This demonstrates a shared-process risk. It does not establish an external disclosure. The [SDK tracing documentation](https://openai.github.io/openai-agents-python/tracing/) distinguishes adding a processor from replacing default exporters.
+The [trace processor](../../packages/runtime/src/realityrode_runtime/tracing.py) still registers with the SDK globally. Earlier, a second synthetic trace reached both registered files. Registered RealityRode processors now require an active `trace_sink(path, selected_trace)` context and a matching trace. The scope closes on return or exception, including for tasks that inherited it. Unscoped SDK events produce no local writes. Directly constructed processors remain usable for explicit local calls. This change leaves other SDK exporters in place. The [SDK tracing documentation](https://openai.github.io/openai-agents-python/tracing/) distinguishes adding a processor from replacing default exporters.
+
+The [managed workflow](workflow-v2.md#supervised-project-inputs) checks the run and assignment again after claiming each dispatch. A supervised mock assignment can receive bounded, approved project text from a host-owned store. Live providers cannot open a run with these grants. The operator still controls the host, contents and file permissions. These checks provide no OS sandbox and no protection against a process running with the operator's own authority. Keep customer records and real credentials outside this exercise.
 
 | Input | Default routing rule |
 | --- | --- |
