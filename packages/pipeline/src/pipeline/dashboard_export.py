@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .dashboard_records import agent_title, parse_event_time
 from .redaction import redact_obj, redact_text
 
 from .alignment import score_alignment
@@ -612,9 +613,24 @@ def build_agents(
             latest_live[aid] = r
 
     agents: dict[str, dict[str, Any]] = {}
+    counts: dict[str, dict[str, dict[str, int]]] = {}
+    latest_eligible: dict[str, tuple[datetime, dict[str, Any]]] = {}
+    count_keys = {"live_run": "live_counts", "role_check": "practice_counts"}
     for e in eval_dicts:
         aid = str(e["agent_id"])
         passed = bool(e["passed"])
+        count_key = count_keys.get(e.get("source"))
+        if count_key:
+            role_counts = counts.setdefault(aid, {
+                "live_counts": {"passed": 0, "total": 0},
+                "practice_counts": {"passed": 0, "total": 0},
+            })
+            role_counts[count_key]["passed"] += int(passed)
+            role_counts[count_key]["total"] += 1
+        if count_key == "live_counts":
+            occurred = parse_event_time(e.get("occurred_at")) or parse_event_time(e.get("timestamp"))
+            if occurred is not None and (aid not in latest_eligible or occurred >= latest_eligible[aid][0]):
+                latest_eligible[aid] = (occurred, e)
         if aid not in agents:
             agents[aid] = {
                 "id": aid,
@@ -633,6 +649,16 @@ def build_agents(
             )
 
     for aid, a in agents.items():
+        title = agent_title(aid)
+        if title is not None:
+            a["display_title"] = title
+        if aid in counts:
+            a.update(counts[aid])
+        if aid in latest_eligible:
+            occurred, eligible = latest_eligible[aid]
+            a["latest_live_at"] = occurred.astimezone(timezone.utc).isoformat()
+            a["latest_live_status"] = "passed" if bool(eligible["passed"]) else "failed"
+            a["latest_live_title"] = "Recorded run"
         live = latest_live.get(aid)
         if live is None:
             a["status"] = "no-live-run"

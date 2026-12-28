@@ -17,6 +17,8 @@ import { MessagesSquare, Undo2 } from "lucide-react";
 import { ShadowInterview } from "@/components/ShadowInterview";
 import { applyPreferences, type Preference } from "@/lib/shadowing";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
+import { RecordType, typeClass } from "@/components/RecordType";
+import { displayName } from "@/lib/displayNames";
 import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import {
   discardAuthorProposal,
@@ -306,6 +308,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
   const [undoShadow, setUndoShadow] = useState<{before: string; after: string} | null>(null);
   const [evalYaml, setEvalYaml] = useState("");
   const [preview, setPreview] = useState<AuthoringPreviewResponse | null>(null);
+  const [previewError, setPreviewError] = useState<string | null>(null);
 
   const [draftOpen, setDraftOpen] = useState(false);
   const [draftProvider, setDraftProvider] = useState("mock");
@@ -434,6 +437,8 @@ function OrganizationStudio({ organization }: { organization: string }) {
   const handlePreview = async () => {
     setBusy(true);
     setError(null);
+    setPreview(null);
+    setPreviewError(null);
     setBanner(null);
     try {
       const attach_roles =
@@ -452,7 +457,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
       });
       setPreview(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setPreviewError("The change preview could not be generated. The draft is still available for review; no change was staged.");
     } finally {
       setBusy(false);
     }
@@ -617,8 +622,8 @@ function OrganizationStudio({ organization }: { organization: string }) {
 
   return (
     <Page
-      title="Authoring Studio"
-      lede="Proposal-first authoring for policies, roles, and workflows with dry-run eval impact, anti-weakening guards, and swappable agent drafters."
+      title="Review changes"
+      lede="Inspect proposed instructions and their test impact before deciding what to do next."
     >
       {!authoringEnabled ? (
         <div className="mb-4 flex items-center gap-2 rounded-control border border-border bg-surface-subtle px-4 py-2.5 text-sm text-ink-2">
@@ -798,10 +803,10 @@ function OrganizationStudio({ organization }: { organization: string }) {
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-border bg-page text-xs text-muted">
                   <tr>
-                    <th className="px-4 py-2.5">Proposal</th>
-                    <th className="px-4 py-2.5">Kind</th>
+                    <th className="px-4 py-2.5">Proposed change</th>
+                    <th className="px-4 py-2.5">Affected record</th>
                     <th className="px-4 py-2.5">Status</th>
-                    <th className="px-4 py-2.5">Eval Delta</th>
+                    <th className="px-4 py-2.5">Test results</th>
                     <th className="px-4 py-2.5">Updated</th>
                   </tr>
                 </thead>
@@ -809,12 +814,11 @@ function OrganizationStudio({ organization }: { organization: string }) {
                   {filteredProposals.map((p) => (
                     <tr
                       key={p.id}
-                      onClick={() => handleOpenProposal(p.id)}
-                      className="cursor-pointer hover:bg-page"
+                      className={`${typeClass("proposal")} cursor-pointer border-l-4 border-l-[var(--rr-edge)] hover:bg-page`}
                     >
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2">
-                          <span className="font-mono text-xs font-semibold">{p.target_id}</span>
+                          <button type="button" onClick={() => handleOpenProposal(p.id)} className="rr-focus min-h-10 min-w-0 break-words rounded-control text-left text-sm font-semibold underline decoration-border underline-offset-4 hover:decoration-current">{displayName({ kind: "proposal", title: p.summary, id: p.id })}</button>
                           {p.security_weakening_detected ? (
                             <span className="inline-flex items-center gap-1 rounded border border-warn/40 bg-warn-tint px-1.5 py-0.5 text-[11px] text-warn">
                               <AlertTriangle size={12} />
@@ -822,16 +826,14 @@ function OrganizationStudio({ organization }: { organization: string }) {
                             </span>
                           ) : null}
                         </div>
-                        <p className="mt-0.5 text-xs text-muted">{p.summary}</p>
+                        <div className="mt-1 flex items-center gap-2"><RecordType kind="proposal" compact /><span className="text-xs text-secondary">Previewed change</span></div>
                       </td>
-                      <td className="px-4 py-3 font-mono text-xs">{p.kind}</td>
+                      <td className="px-4 py-3"><RecordType kind={p.kind} compact /></td>
                       <td className="px-4 py-3">
                         <StatusBadge status={p.status} />
                       </td>
                       <td className="num px-4 py-3 text-xs">
-                        {p.dry_run_summary
-                          ? `${p.dry_run_summary.before_passed}/${p.dry_run_summary.before_total} → ${p.dry_run_summary.after_passed}/${p.dry_run_summary.after_total}`
-                          : "—"}
+                        {p.dry_run_summary ? <><div>{p.dry_run_summary.before_passed} of {p.dry_run_summary.before_total} passed before</div><div className="mt-1">{p.dry_run_summary.after_passed} of {p.dry_run_summary.after_total} passed after</div><div className="mt-1 flex flex-wrap gap-x-2"><span className="text-pass">+{p.dry_run_summary.newly_passing.length} newly pass</span><span className="text-fail">−{p.dry_run_summary.newly_failing.length} newly fail</span></div></> : "No preview results reported"}
                       </td>
                       <td className="num px-4 py-3 text-xs text-muted">{p.updated_at}</td>
                     </tr>
@@ -1066,12 +1068,10 @@ function OrganizationStudio({ organization }: { organization: string }) {
             {preview ? (
               <div className="space-y-3 rounded-control border border-border bg-page p-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-semibold">Dry-Run Impact</span>
-                  <span className="num">
-                    {preview.dry_run_summary.before_passed}/{preview.dry_run_summary.before_total} →{" "}
-                    {preview.dry_run_summary.after_passed}/{preview.dry_run_summary.after_total} passing
-                  </span>
+                  <span className="flex items-center gap-2 font-semibold"><RecordType kind="check" compact /> Test preview</span>
+                  <span className="num">{preview.dry_run_summary.before_passed} of {preview.dry_run_summary.before_total} passed before · {preview.dry_run_summary.after_passed} of {preview.dry_run_summary.after_total} passed after</span>
                 </div>
+                <div className="grid gap-2 sm:grid-cols-2"><div className="rounded-lg border border-border bg-surface p-3"><p className="font-semibold text-pass">Newly passing checks · {preview.dry_run_summary.newly_passing.length}</p>{preview.dry_run_summary.newly_passing.length ? <ChipList items={preview.dry_run_summary.newly_passing} limit={20} /> : <p className="mt-1 text-secondary">None reported</p>}</div><div className="rounded-lg border border-border bg-surface p-3"><p className="font-semibold text-fail">Newly failing checks · {preview.dry_run_summary.newly_failing.length}</p>{preview.dry_run_summary.newly_failing.length ? <ChipList items={preview.dry_run_summary.newly_failing} limit={20} /> : <p className="mt-1 text-secondary">None reported</p>}</div></div>
                 {preview.security_weakening_detected ? (
                   <div className="rounded border border-warn/40 bg-warn-tint p-2 text-warn">
                     <p className="font-semibold">Security weakening detected:</p>
@@ -1082,16 +1082,11 @@ function OrganizationStudio({ organization }: { organization: string }) {
                     </ul>
                   </div>
                 ) : null}
-                {Object.entries(preview.diffs).map(([file, diff]) => (
-                  <div key={file}>
-                    <p className="mb-1 font-mono text-[11px] text-muted">{file}</p>
-                    <pre className="max-h-48 overflow-auto rounded border border-border bg-surface p-2 font-mono text-[11px]">
-                      {diff}
-                    </pre>
-                  </div>
-                ))}
+                <details><summary className="cursor-pointer font-semibold">Technical diff and source</summary>{Object.entries(preview.diffs).map(([file, diff]) => (
+                  <div key={file} className="mt-2"><p className="mb-1 font-mono text-[11px] text-muted">{file}</p><pre className="max-h-48 overflow-auto rounded border border-border bg-surface p-2 font-mono text-[11px]">{diff}</pre></div>
+                ))}</details>
               </div>
-            ) : null}
+            ) : previewError ? <p role="alert" className="rounded-xl border border-fail/30 bg-fail-tint p-3 text-sm text-fail">{previewError}</p> : <p role="status" className="rounded-xl border border-dashed border-border bg-surface p-3 text-sm text-secondary">No preview results yet. Generate a preview to inspect test changes; this does not stage or promote the proposal.</p>}
           </section>
         </div>
       )}
@@ -1102,8 +1097,8 @@ function OrganizationStudio({ organization }: { organization: string }) {
           setSelectedProposalId(null);
           setProposalDetail(null);
         }}
-        title={proposalDetail?.proposal.target_id || selectedProposalId || "Proposal"}
-        subtitle={proposalDetail ? `${proposalDetail.proposal.id} · ${proposalDetail.proposal.kind}` : undefined}
+        title={proposalDetail ? displayName({ kind: "proposal", title: proposalDetail.proposal.summary, id: proposalDetail.proposal.id }) : "Proposal details"}
+        subtitle={proposalDetail ? `${proposalDetail.proposal.author || "Author unavailable"} · ${proposalDetail.proposal.updated_at}` : undefined}
         headerActions={
           proposalDetail ? <StatusBadge status={proposalDetail.proposal.status} /> : undefined
         }
@@ -1112,9 +1107,16 @@ function OrganizationStudio({ organization }: { organization: string }) {
           <p className="text-sm text-muted">Loading proposal details…</p>
         ) : (
           <div className="space-y-5 text-sm">
+            <section className={`rounded-xl border border-border border-l-4 border-l-[var(--rr-edge)] bg-surface p-4 ${typeClass("proposal")}`}>
+              <div className="flex flex-wrap items-center justify-between gap-3"><RecordType kind="proposal" /><StatusBadge status={proposalDetail.proposal.status} /></div>
+              <p className="mt-3 text-sm leading-6">This is a {proposalDetail.proposal.status === "staged" ? "staged proposal" : proposalDetail.proposal.status === "promoted" ? "promoted change" : "proposal record"}. A preview describes test results; staging records a proposal; promotion applies a change. Release approval is a separate decision and is not shown as granted here.</p>
+              <div className="mt-3 flex flex-wrap items-center gap-2"><span className="text-xs text-muted">Affected record</span><RecordType kind={proposalDetail.proposal.kind} compact /><span className="text-sm">{displayName({ kind: proposalDetail.proposal.kind, id: proposalDetail.proposal.target_id })}</span></div>
+              <details className="mt-3 rounded-lg border border-border p-3"><summary className="cursor-pointer text-xs font-semibold">Technical identifiers and source</summary><dl className="mt-2 grid gap-1 text-xs"><dt className="text-muted">Proposal reference</dt><dd className="num break-all">{proposalDetail.proposal.id}</dd><dt className="mt-1 text-muted">Affected record reference</dt><dd className="num break-all">{proposalDetail.proposal.target_id}</dd><dt className="mt-1 text-muted">Source path</dt><dd className="num break-all">{proposalDetail.proposal.target_relpath}</dd></dl></details>
+            </section>
+
             {drySummary ? (
               <section className="rounded-control border border-border bg-page p-3 text-xs">
-                <h3 className="font-semibold text-fg">Dry-Run Eval / Trace Impact</h3>
+                <div className="flex items-center gap-2"><RecordType kind="check" compact /><h3 className="font-semibold text-fg">Preview test results</h3></div>
                 <div className="mt-2 grid grid-cols-2 gap-2">
                   <div>
                     <span className="text-muted">Before:</span>{" "}
@@ -1131,16 +1133,16 @@ function OrganizationStudio({ organization }: { organization: string }) {
                 </div>
                 {drySummary.newly_passing.length > 0 ? (
                   <div className="mt-2">
-                    <span className="font-medium text-pass">Newly passing ({drySummary.newly_passing.length}):</span>
-                    <div className="mt-1">
+                    <span className="font-medium text-pass">Newly passing checks ({drySummary.newly_passing.length}):</span>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
                       <ChipList items={drySummary.newly_passing} limit={5} />
                     </div>
                   </div>
                 ) : null}
                 {drySummary.newly_failing.length > 0 ? (
                   <div className="mt-2">
-                    <span className="font-medium text-fail">Newly failing ({drySummary.newly_failing.length}):</span>
-                    <div className="mt-1">
+                    <span className="font-medium text-fail">Newly failing checks ({drySummary.newly_failing.length}):</span>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
                       <ChipList items={drySummary.newly_failing} limit={5} />
                     </div>
                   </div>

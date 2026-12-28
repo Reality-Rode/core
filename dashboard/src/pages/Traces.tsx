@@ -1,3 +1,5 @@
+import {RecordType} from "@/components/RecordType";
+import {Layers} from "@/components/icons";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -17,10 +19,9 @@ import {
   StatusBadge,
   SubTabs,
 } from "@/components/ui";
-import { TraceDetailView } from "@/pages/TraceInspector";
+import { TraceDetailView, activitySource, activityTitle, roleTitle } from "@/pages/TraceInspector";
 import { loadTracesResult, type TraceRow, type TraceSource } from "@/lib/api";
 import {
-  SOURCE_LABELS,
   formatLocalTimestamp,
   parsePatternKey,
   patternKeyOf,
@@ -105,8 +106,8 @@ function PatternGroupCard({
 
   const spanRange =
     group.minSpans === group.maxSpans
-      ? `${group.minSpans} ${group.minSpans === 1 ? "span" : "spans"}`
-      : `${group.minSpans}–${group.maxSpans} spans`;
+      ? `${group.minSpans} ${group.minSpans === 1 ? "step" : "steps"}`
+      : `${group.minSpans}–${group.maxSpans} steps`;
 
   return (
     <div className="rounded-control border border-border bg-surface p-4">
@@ -114,7 +115,7 @@ function PatternGroupCard({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <span className="truncate text-sm font-semibold text-fg">
-              {group.agent} · {group.template} · {group.status}
+              {roleTitle(group.agent)} · {activityTitle(group.members[0])}
             </span>
             <span className="num rounded-full bg-accent-tint px-2 py-0.5 text-xs font-semibold text-accent-mid">
               ×{group.members.length}
@@ -126,7 +127,7 @@ function PatternGroupCard({
               pass {group.passCount} · fail {group.failCount} · unknown {group.unknownCount}
             </span>
             <span className="num">{spanRange}</span>
-            <span>{SOURCE_LABELS[group.source as TraceSource] ?? group.source}</span>
+            <span>{activitySource[group.source as TraceSource] ?? group.source}</span>
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -153,10 +154,10 @@ function PatternGroupCard({
             <table className="w-full text-xs">
               <thead>
                 <tr className="border-b border-border text-left text-muted">
-                  <th className="py-1.5 pr-3 font-medium">Trace</th>
-                  <th className="py-1.5 pr-3 font-medium">Agent</th>
+                  <th className="py-1.5 pr-3 font-medium">Activity</th>
+                  <th className="py-1.5 pr-3 font-medium">Role or rule</th>
                   <th className="py-1.5 pr-3 font-medium">Status</th>
-                  <th className="py-1.5 pr-3 font-medium">Spans</th>
+                  <th className="py-1.5 pr-3 font-medium">Steps</th>
                   <th className="py-1.5 font-medium">Time</th>
                 </tr>
               </thead>
@@ -168,9 +169,9 @@ function PatternGroupCard({
                     className="cursor-pointer border-b border-border last:border-b-0 hover:bg-page/70"
                   >
                     <td className="py-1.5 pr-3 font-mono text-accent-mid">
-                      {m.name || m.id}
+                      {activityTitle(m)}
                     </td>
-                    <td className="py-1.5 pr-3 text-secondary">{m.agent_id ?? "—"}</td>
+                    <td className="py-1.5 pr-3 text-secondary">{roleTitle(m.agent_id)}</td>
                     <td className="py-1.5 pr-3">
                       <StatusBadge status={traceStatus(m)} />
                     </td>
@@ -287,7 +288,7 @@ export function TracesPage() {
       if (statusFilter === "unknown" && t.passed != null) return false;
       if (needle) {
         const sid = traceSessionId(t) ?? "";
-        const hay = `${t.id} ${t.name ?? ""} ${t.agent_id ?? ""} ${t.task_id ?? ""} ${t.reason ?? ""} ${sid} ${src}`.toLowerCase();
+        const hay = `${activityTitle(t)} ${roleTitle(t.agent_id)} ${t.id} ${t.name ?? ""} ${t.agent_id ?? ""} ${t.task_id ?? ""} ${t.reason ?? ""} ${sid} ${src}`.toLowerCase();
         if (!hay.includes(needle)) return false;
       }
       return true;
@@ -417,13 +418,14 @@ export function TracesPage() {
   const pagedAll = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   const selectedTrace = useMemo(
-    () => (selectedTraceId ? traces.find((t) => t.id === selectedTraceId) ?? null : null),
+    () => {const matches=selectedTraceId ? traces.filter(t=>t.id===selectedTraceId) : [];return matches.length===1?matches[0]:null;},
     [traces, selectedTraceId],
   );
 
   return (
-    <Page title="Traces" lede="Session timelines, clustered trace patterns, and span inspection">
+    <Page title="Activity history" lede="Find a session, follow its steps or compare similar work. Completion markers record progress only.">
       <ErrorBanner message={error} />
+      {loaded && selectedTraceId && !selectedTrace && <p role="status">This activity reference is missing or ambiguous. <button className="underline" onClick={()=>updateParams({trace:null})}>Return to the list</button></p>}
 
       {/* 4-KPI strip */}
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -433,7 +435,7 @@ export function TracesPage() {
           className="rounded-control border border-border bg-surface p-3 text-left transition hover:border-border-strong"
         >
           <div className="flex items-center justify-between text-xs text-muted">
-            <span>Total traces</span>
+            <span>Total records</span>
             <Activity size={14} className="text-accent-mid" />
           </div>
           <div className="num mt-1 text-2xl font-semibold text-fg">{kpis.total}</div>
@@ -486,7 +488,7 @@ export function TracesPage() {
         tabs={[
           { id: "sessions", label: "Sessions", count: sessionGroups.length },
           { id: "groups", label: "Similar groups", count: patternGroups.length },
-          { id: "all", label: "All traces", count: filtered.length },
+          { id: "all", label: "All activity", count: filtered.length },
         ]}
         className="mb-4"
       />
@@ -502,7 +504,7 @@ export function TracesPage() {
             type="search"
             value={q}
             onChange={(e) => updateParams({ q: e.target.value || null }, true)}
-            placeholder="Search trace, session, agent, task…"
+            placeholder="Search activity, session, role or task…"
             aria-label="Search traces"
             className="w-full rounded-control border border-border bg-page py-1.5 pl-8 pr-2.5 text-sm text-fg placeholder:text-muted focus:border-accent focus:outline-none"
           />
@@ -516,8 +518,8 @@ export function TracesPage() {
         >
           <option value="all">All sources</option>
           <option value="live_session">Live session</option>
-          <option value="injector_eval">Injector eval</option>
-          <option value="runtime_span">Runtime span</option>
+          <option value="injector_eval">Practice check</option>
+          <option value="runtime_span">System step</option>
         </select>
 
         <select
@@ -526,10 +528,10 @@ export function TracesPage() {
           onChange={(e) => updateParams({ agent: e.target.value }, true)}
           className="rounded-control border border-border bg-page px-2.5 py-1.5 text-xs text-fg"
         >
-          <option value="all">All agents</option>
+          <option value="all">All roles and rules</option>
           {agents.map((a) => (
             <option key={a} value={a}>
-              {a}
+              {roleTitle(a)}
             </option>
           ))}
         </select>
@@ -558,11 +560,11 @@ export function TracesPage() {
       </div>
 
       {!loaded ? (
-        <p className="text-sm text-muted">Loading traces…</p>
+        <p className="text-sm text-muted">Loading activity…</p>
       ) : filtered.length === 0 ? (
         <EmptyState
-          title="No matching traces"
-          hint="Try clearing filters or run pipeline.export_ui to refresh traces.json."
+          title="No matching activity"
+          hint="Clear the filters or check when activity was last updated."
         />
       ) : view === "sessions" ? (
         <div className="space-y-4">
@@ -576,7 +578,7 @@ export function TracesPage() {
                   onClick={() => updateParams({ view: "all", source: "injector_eval" }, true)}
                   className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-xs text-secondary hover:border-accent hover:text-accent-mid"
                 >
-                  <span>Injector evals</span>
+                  <span>Practice checks</span>
                   <span className="num rounded-full bg-page px-1.5 py-0.5 text-[11px] text-muted">
                     {nonSessionCounts.injector_eval}
                   </span>
@@ -588,7 +590,7 @@ export function TracesPage() {
                   onClick={() => updateParams({ view: "all", source: "runtime_span" }, true)}
                   className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface px-3 py-1 text-xs text-secondary hover:border-accent hover:text-accent-mid"
                 >
-                  <span>Runtime spans</span>
+                  <span>System steps</span>
                   <span className="num rounded-full bg-page px-1.5 py-0.5 text-[11px] text-muted">
                     {nonSessionCounts.runtime_span}
                   </span>
@@ -600,7 +602,7 @@ export function TracesPage() {
           {pagedSessions.length === 0 && unassignedLive.length === 0 ? (
             <EmptyState
               title="No live sessions in this filter"
-              hint="Switch to All traces or click a source pill above to inspect non-session traces."
+              hint="Select All activity to include records outside live sessions."
             />
           ) : (
             <>
@@ -608,17 +610,17 @@ export function TracesPage() {
                 {pagedSessions.map((sg) => (
                   <CollapsibleSection
                     key={sg.sessionId}
-                    title={sg.sessionId}
-                    icon={GitBranch}
+                    title={activityTitle(sg.turns[0])}
+                    icon={Layers}
                     defaultOpen={pagedSessions.length <= 3}
                     summary={
                       <>
                         <span className="num rounded bg-page px-1.5 py-0.5 text-[11px] font-medium text-secondary">
                           {sg.passedCount}/{sg.turns.length} passed
                         </span>
-                        <ChipList items={sg.roles} limit={3} />
+                        <ChipList items={sg.roles.map(roleTitle)} limit={3} />
                         <span className="num text-[11px] text-muted">
-                          {sg.totalSpans} {sg.totalSpans === 1 ? "span" : "spans"}
+                          {sg.totalSpans} {sg.totalSpans === 1 ? "step" : "steps"}
                         </span>
                         <span className="text-[11px] text-muted">
                           {formatLocalTimestamp(sg.latestTimestamp)}
@@ -626,6 +628,7 @@ export function TracesPage() {
                       </>
                     }
                   >
+                    <details className="mb-2 break-all text-xs text-secondary"><summary className="cursor-pointer">Session reference</summary>{sg.sessionId}</details>
                     <ol className="space-y-1.5">
                       {sg.turns.map((row, idx) => {
                         const turnNum = traceTurn(row);
@@ -642,19 +645,19 @@ export function TracesPage() {
                                 </span>
                                 <span className="text-muted">→</span>
                                 <span className="rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-secondary">
-                                  {row.agent_id ?? "unknown-role"}
+                                  {roleTitle(row.agent_id)}
                                 </span>
                                 <StatusBadge status={traceStatus(row)} />
                                 {row.task_id ? (
                                   <span className="max-w-md truncate text-muted">
-                                    {row.task_id}
+                                    {activityTitle(row)}
                                   </span>
                                 ) : null}
                               </div>
                               <div className="flex items-center gap-3 text-muted">
                                 <span className="num">
                                   {row.spans?.length ?? 0}{" "}
-                                  {(row.spans?.length ?? 0) === 1 ? "span" : "spans"}
+                                  {(row.spans?.length ?? 0) === 1 ? "step" : "steps"}
                                 </span>
                                 <span>{formatLocalTimestamp(row.timestamp)}</span>
                               </div>
@@ -686,8 +689,8 @@ export function TracesPage() {
                         className="flex w-full flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-page px-3 py-2 text-left text-xs hover:border-accent"
                       >
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-accent-mid">{row.name || row.id}</span>
-                          <span className="text-secondary">{row.agent_id ?? "—"}</span>
+                          <span className="font-mono text-accent-mid">{activityTitle(row)}</span>
+                          <span className="text-secondary">{roleTitle(row.agent_id)}</span>
                           <StatusBadge status={traceStatus(row)} />
                         </div>
                         <span className="num text-muted">
@@ -734,11 +737,11 @@ export function TracesPage() {
                 <tr className="border-b border-border text-left text-xs text-muted">
                   <th className="py-2 pr-3 font-medium">Trace</th>
                   <th className="py-2 pr-3 font-medium">Source</th>
-                  <th className="py-2 pr-3 font-medium">Agent</th>
+                  <th className="py-2 pr-3 font-medium">Role or rule</th>
                   <th className="py-2 pr-3 font-medium">Status</th>
-                  <th className="py-2 pr-3 font-medium">Spans</th>
+                  <th className="py-2 pr-3 font-medium">Steps</th>
                   <th className="py-2 pr-3 font-medium">Time</th>
-                  <th className="py-2 font-medium">Task</th>
+                  <th className="py-2 font-medium">Turn</th>
                 </tr>
               </thead>
               <tbody>
@@ -751,12 +754,12 @@ export function TracesPage() {
                       className="cursor-pointer border-b border-border last:border-b-0 hover:bg-page/70"
                     >
                       <td className="py-2 pr-3 font-mono text-xs text-accent-mid">
-                        {row.name || row.id}
+                        <button type="button" onClick={e=>{e.stopPropagation();openTrace(row);}} className="text-left underline">{activityTitle(row)}</button>
                       </td>
                       <td className="py-2 pr-3 text-xs text-muted">
-                        {SOURCE_LABELS[src]}
+                        <RecordType kind={src==="injector_eval"?"check":src==="live_session"?"run":"system"} compact/>
                       </td>
-                      <td className="py-2 pr-3 text-xs text-secondary">{row.agent_id ?? "—"}</td>
+                      <td className="py-2 pr-3 text-xs text-secondary">{roleTitle(row.agent_id)}</td>
                       <td className="py-2 pr-3">
                         <StatusBadge status={traceStatus(row)} />
                       </td>
@@ -767,7 +770,7 @@ export function TracesPage() {
                         {formatLocalTimestamp(row.timestamp)}
                       </td>
                       <td className="max-w-xs truncate py-2 text-xs text-muted">
-                        {row.task_id ?? "—"}
+                        {traceTurn(row) ?? "—"}
                       </td>
                     </tr>
                   );
@@ -788,10 +791,10 @@ export function TracesPage() {
       <Drawer
         open={Boolean(selectedTrace)}
         onClose={() => updateParams({ trace: null })}
-        title={selectedTrace?.name || selectedTrace?.id || "Trace"}
+        title={selectedTrace ? activityTitle(selectedTrace) : "Activity"}
         subtitle={
           selectedTrace
-            ? `${selectedTrace.spans?.length ?? 0} span events`
+            ? `${selectedTrace.spans?.length ?? 0} steps`
             : undefined
         }
         headerActions={

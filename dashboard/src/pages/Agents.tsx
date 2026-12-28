@@ -1,27 +1,34 @@
+import { RecordType } from "@/components/RecordType";
+import { displayName, timeLabel } from "@/lib/displayNames";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Cog, ShieldCheck, UserCheck, type IconComponent } from "@/components/icons";
+import { Cog, Gavel, UserRound, type IconComponent } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { CollapsibleSection, StatusBadge } from "@/components/ui";
-import { loadAgentsResult, pct, type AgentRow } from "@/lib/api";
+import { loadAgentsResult, type AgentRow } from "@/lib/api";
 
 const CATEGORY_ORDER = ["role", "policy", "system"] as const;
 
 const CATEGORY_LABELS: Record<string, string> = {
   role: "Roles",
   policy: "Policies",
-  system: "System & Workflows",
+  system: "System and workflows",
 };
 
 const CATEGORY_ICONS: Record<string, IconComponent> = {
-  role: UserCheck,
-  policy: ShieldCheck,
+  role: UserRound,
+  policy: Gavel,
   system: Cog,
 };
 
 type StatusFilter = "all" | "passed" | "failed" | "no-live-run";
 
+export const entryName = (row:AgentRow) => displayName({kind:row.category ?? "system",id:row.id,title:row.display_title ?? row.name});
+export const entryStatus = (row:AgentRow) => row.live_counts ? row.live_counts.total ? row.latest_live_status ?? "unknown" : "no-live-run" : row.status ?? "no-live-run";
+export const entryCount = (counts?: AgentRow["live_counts"]) => counts ? counts.total ? counts.passed + " of " + counts.total : "No records" : "Unavailable";
+
 export function AgentsPage() {
+  const [query,setQuery]=useState("");
   const [rows, setRows] = useState<AgentRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
@@ -35,14 +42,14 @@ export function AgentsPage() {
 
   const filteredRows = useMemo(() => {
     if (!rows) return [];
-    if (statusFilter === "all") return rows;
-    return rows.filter((r) => (r.status ?? "no-live-run") === statusFilter);
-  }, [rows, statusFilter]);
+    return rows.filter(r=>(statusFilter==="all" || entryStatus(r)===statusFilter) &&
+      (entryName(r)+" "+r.id).toLowerCase().includes(query.trim().toLowerCase()));
+  }, [rows, statusFilter,query]);
 
   const grouped = useMemo(() => {
-    const buckets: Record<string, AgentRow[]> = {};
+    const buckets: Record<string, AgentRow[]> = Object.create(null);
     for (const row of filteredRows) {
-      const cat = row.category || "system";
+      const cat = row.category && Object.hasOwn(CATEGORY_LABELS,row.category) ? row.category : "system";
       if (!buckets[cat]) buckets[cat] = [];
       buckets[cat].push(row);
     }
@@ -54,8 +61,8 @@ export function AgentsPage() {
     ];
     return keys.map((cat) => {
       const items = buckets[cat].sort((a, b) => a.id.localeCompare(b.id));
-      const passedCount = items.filter((i) => i.status === "passed").length;
-      const failedCount = items.filter((i) => i.status === "failed").length;
+      const passedCount = items.filter((i) => entryStatus(i) === "passed").length;
+      const failedCount = items.filter((i) => entryStatus(i) === "failed").length;
       return {
         category: cat,
         label: CATEGORY_LABELS[cat] ?? cat,
@@ -68,10 +75,11 @@ export function AgentsPage() {
   }, [filteredRows]);
 
   return (
-    <Page title="Agents" lede="Grouped by category from eval runs and live turns. No mock fleet.">
+    <Page title="Roles and rules" lede="Find who handles work and which rules apply. Compare recorded runs and practice checks separately.">
       <ErrorBanner message={error} />
 
       <div className="mb-4 flex flex-wrap items-center gap-2">
+        <input className="max-w-full rounded-control border border-border px-3 py-1.5 text-sm" placeholder="Find by name or ID" aria-label="Find by name or ID" value={query} onChange={e=>setQuery(e.target.value)}/>
         {(["all", "passed", "failed", "no-live-run"] as StatusFilter[]).map((st) => (
           <button
             key={st}
@@ -83,20 +91,20 @@ export function AgentsPage() {
                 : "border-border bg-surface text-secondary hover:bg-page"
             }`}
           >
-            {st === "all" ? "All status" : st}
+            {st === "all" ? "All results" : st==="no-live-run"?"No live runs":st}
           </button>
         ))}
         <div className="ml-auto flex items-center gap-3">
           {rows ? (
             <span className="num text-xs text-muted">
-              {filteredRows.length} of {rows.length} agents
+              {filteredRows.length} of {rows.length} entries
             </span>
           ) : null}
           <Link
             to="/studio?tab=roles"
             className="rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium text-accent-mid hover:bg-accent-tint"
           >
-            Author Roles →
+            Review roles →
           </Link>
         </div>
       </div>
@@ -104,9 +112,9 @@ export function AgentsPage() {
       {rows == null ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : rows.length === 0 ? (
-        <EmptyState title="No agents" hint="Run the pipeline export after evals exist." />
+        <EmptyState title="No roles or rules" hint="No roles or rules were found in this snapshot." />
       ) : grouped.length === 0 ? (
-        <EmptyState title="No matching agents" hint="Change the status filter above." />
+        <EmptyState title="No matching entries" hint="Change the status filter above." />
       ) : (
         <div className="space-y-4">
           {grouped.map((group) => (
@@ -116,22 +124,21 @@ export function AgentsPage() {
               icon={group.icon}
               summary={
                 <>
-                  <StatusBadge status="passed" label={`${group.passedCount} pass`} />
+                  {group.passedCount > 0 && <StatusBadge status="passed" label={`${group.passedCount} passed`} />}
                   {group.failedCount > 0 ? (
-                    <StatusBadge status="failed" label={`${group.failedCount} fail`} />
+                    <StatusBadge status="failed" label={`${group.failedCount} failed`} />
                   ) : null}
                 </>
               }
             >
               <div className="overflow-x-auto">
-                <table className="table-mid w-full text-sm">
+                <table className="rr-entry-list table-mid w-full text-sm">
                   <thead className="sticky top-0 bg-surface">
                     <tr className="border-b border-border text-left text-xs text-muted">
-                      <th className="py-2 pr-3 font-medium">Id</th>
-                      <th className="py-2 pr-3 font-medium">Status</th>
-                      <th className="py-2 pr-3 font-medium">Last task</th>
-                      <th className="py-2 pr-3 font-medium">Recorded pass</th>
-                      <th className="py-2 pr-3 font-medium">n</th>
+                      <th className="py-2 pr-3 font-medium">Name</th>
+                      <th className="py-2 pr-3 font-medium">Latest run</th>
+                      <th className="py-2 pr-3 font-medium">Live passes</th>
+                      <th className="py-2 pr-3 font-medium">Practice passes</th>
                       <th className="py-2 font-medium">Last live run</th>
                     </tr>
                   </thead>
@@ -141,23 +148,20 @@ export function AgentsPage() {
                         <td className="py-2 pr-3 font-medium">
                           <Link
                             to={`/agents/${encodeURIComponent(row.id)}`}
-                            className="text-accent-mid hover:underline"
+                            className="inline-flex flex-wrap items-center gap-2 text-accent-mid hover:underline"
                           >
-                            {row.name || row.id}
+                            <RecordType kind={row.category ?? "system"} compact /> {entryName(row)}
                           </Link>
                         </td>
                         <td className="py-2 pr-3">
-                          <StatusBadge status={row.status ?? "no-live-run"} />
+                          <StatusBadge status={entryStatus(row)} />
                         </td>
-                        <td className="py-2 pr-3 text-secondary">{row.last_task ?? "—"}</td>
                         <td className="num py-2 pr-3">
-                          {row.verified_success_rate != null
-                            ? pct(row.verified_success_rate)
-                            : "—"}
+                          <span className="font-sans text-secondary md:hidden">Live passes · </span>{entryCount(row.live_counts)}
                         </td>
-                        <td className="num py-2 pr-3">{row.n ?? "—"}</td>
-                        <td className="num py-2 text-xs text-muted">
-                          {row.last_run_at ?? "—"}
+                        <td className="num py-2 pr-3"><span className="font-sans text-secondary md:hidden">Practice passes · </span>{entryCount(row.practice_counts)}</td>
+                        <td className={row.latest_live_at ? "num py-2 text-xs text-muted" : "hidden md:table-cell"}>
+                          {row.latest_live_at ? timeLabel(row.latest_live_at) : "—"}
                         </td>
                       </tr>
                     ))}

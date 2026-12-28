@@ -772,6 +772,7 @@ def records(
     evals_dir: Path | None = None,
     *,
     active_roles: Collection[str] | None = None,
+    include_trace_candidate: bool = False,
 ) -> list[dict[str, Any]]:
     return [
         {
@@ -781,6 +782,8 @@ def records(
             "score": item["score"],
             "faults": item["faults"],
             "timestamp": item["timestamp"],
+            **({"_trace_candidate": item["trace_id"]}
+               if include_trace_candidate and item.get("trace_id") else {}),
         }
         for item in _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir, active_roles=active_roles)
     ]

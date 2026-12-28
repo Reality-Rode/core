@@ -1,9 +1,13 @@
 import { orgDataUrl } from "@/lib/api";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { displayName, timeLabel } from "@/lib/displayNames";
+import { RecordType } from "@/components/RecordType";
+import { EfficiencySummary } from "@/components/EfficiencySummary";
+import { summarizeEfficiency, comparedCost } from "@/lib/efficiency";
 import { TokenLedger } from "@/components/TokenLedger";
 import { Page } from "@/components/shell";
-import { PaginationBar } from "@/components/ui";
+import { PaginationBar, StatusBadge } from "@/components/ui";
 
 type Call = { tier: string; model: string; tokens: number; thread: string; cost?: number | null };
 type Attempt = {
@@ -19,17 +23,20 @@ type Run = {
 type Direct = { id:string; stage:string; created:string; status:string; model:string|null; tier:string|null; provider?:string|null; sessions:string[]; tasks?:string[]; workflow_run_ids?:string[]; roles?:string[]; usage:{total:number;cached:number;reasoning:number}|null; cost:number|null; usage_status?:string };
 type HistoryItem = { key:string; date:string; title:string; searchText:string; kind:"direct"|"routed"; row?:Direct; rows?:Direct[]; workflowRunId?:string; run?:Run };
 const fmt = (value: number) => value.toLocaleString("en-US");
-const complete = (run: Run) => run.status === "COMPLETED";
+function RunState({status}: {status:string}) {
+  const label = new Map([["COMPLETED","Completed"],["BLOCKED","Blocked"],["INVALIDATED","Invalidated"],["ERROR","Error"]]).get(status);
+  return <StatusBadge status={status==="INVALIDATED"?"attention":status} label={label} />;
+}
 const panel = "rounded-lg border border-border bg-surface p-5";
 
 function RunCard({ run }: { run: Run }) {
   const t = run.totals;
   return <article className={panel}>
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="font-semibold">{run.item ? "Individual task "+run.item : run.baseline ? "High reasoning control" : (run.batch_size ?? 1)>1 ? "Batch of "+run.batch_size : "Routed worker"}</h3>
-      <span className={complete(run) ? "text-pass" : "text-warn"}>{run.status}</span>
+      <h3 className="font-semibold">{run.item ? "Individual task "+run.item : run.baseline ? "Comparison run" : (run.batch_size ?? 1)>1 ? "Batch of "+run.batch_size : "Reviewed run"}</h3>
+      <RunState status={run.status}/>
     </div>
-    <p className="mt-1 text-sm text-secondary">{run.role} · {run.host === "native" ? "Suggested tier " : ""}{run.tier} · {run.signal}{run.host === "native" ? " · Native sub-agents" : ""}</p>
+    <p className="mt-1 text-sm text-secondary">{displayName({kind:"role",role:run.role})} · {run.host === "native" ? "Suggested tier " : ""}{run.tier}{run.host === "native" ? " · Native sub-agents" : ""}</p>
     {run.pack_chars && <p className="mt-1 text-xs text-muted">{run.compact ? "Compact" : "Full"} context · Worker + reviewer packs {Object.values(run.pack_chars).reduce((sum,v)=>sum+v[1],0).toLocaleString()} characters</p>}
     <div className="mt-5 text-2xl font-semibold tabular-nums">{fmt(t.total)} tokens</div>
     <div className="my-2 flex h-2 overflow-hidden rounded-full bg-page">
@@ -42,7 +49,7 @@ function RunCard({ run }: { run: Run }) {
     </div>
     <p className="my-3 text-xs text-secondary">Includes {fmt(t.cached)} cached input · {fmt(t.reasoning)} reasoning · {fmt(t.retry)} retry tokens</p>
     <p>{run.cost != null ? "Estimated cost $"+run.cost.toFixed(4) : "Cost unavailable · configure model rates"}</p>
-    {run.attempts.map(a => <div key={a.number} className="mt-4 border-t border-border pt-3 text-sm">
+    {run.attempts?.map(a => <div key={a.number} className="mt-4 border-t border-border pt-3 text-sm">
       <div className="flex items-center justify-between gap-2 font-medium">
         <span>Attempt {a.number} · {a.tier}</span>
         <span className={a.verified ? "text-pass" : "text-warn"}>{a.verified == null ? "Pending" : a.verified ? "Verified" : "Check failed"}</span>
@@ -54,12 +61,14 @@ function RunCard({ run }: { run: Run }) {
       </details>}
     </div>)}
     {run.error && <p className="text-fail">{run.error}</p>}
-    <p className="mt-4 text-xs leading-5 text-secondary">{run.events.join(" → ")}</p>
-    <Link className="mt-3 block font-mono text-xs text-accent" to={"/traces?q="+encodeURIComponent(run.id)}>{run.id} ↗</Link>
+    <details className="mt-3 text-xs"><summary className="cursor-pointer">Technical details</summary><code className="break-all">{run.id} · {run.role} · {run.signal} · {run.status}</code>
+    <p className="mt-2 text-xs leading-5 text-secondary">{run.events?.join(" → ")}</p>
+    <Link className="mt-2 block text-accent underline" to={"/traces?q="+encodeURIComponent(run.id)}>Search activity by run ID ↗</Link></details>
   </article>;
 }
 
 export function EconomicsPage() {
+  const [hasData,setHasData] = useState(false);
   const [runs,setRuns] = useState<Run[]>([]);
   const [status,setStatus] = useState("Loading runs…");
   const [direct,setDirect] = useState<Direct[]>([]);
@@ -73,31 +82,21 @@ export function EconomicsPage() {
         const response = await fetch(orgDataUrl("/data/economics.json"), {cache:"no-store",signal:ctrl.signal});
         if (!response.ok) throw Error();
         const data = await response.json();
+        if (!Array.isArray(data)) throw Error();
         setRuns(data);
-        setStatus(data.length ? "" : "No routed tasks yet.");
+        setHasData(true);
+        setStatus(data.length ? "" : "No reviewed work yet.");
         const ledger = await fetch(orgDataUrl("/data/usage.json"), {cache:"no-store",signal:ctrl.signal});
         if (!ledger.ok) throw Error();
         const usage = await ledger.json();
         setDirect(usage.rows.filter((row:Direct)=>row.stage === "direct"));
-      } catch { if (!ctrl.signal.aborted) setStatus("Could not refresh execution data."); }
+      } catch { if (!ctrl.signal.aborted) setStatus("Refresh failed. Any values still visible may be out of date."); }
     }
     void refresh();
     const timer = setInterval(refresh,15000);
     return () => { clearInterval(timer); ctrl.abort(); };
   },[]);
   const routed = runs.filter(r => !r.baseline);
-  const matched = routed.filter(r => r.saved != null);
-  const saved = matched.reduce((sum,r) => sum + (r.saved ?? 0),0);
-  const base = matched.reduce((sum,r) => sum + r.totals.total, saved);
-  const done = routed.filter(complete);
-  const closed = routed.filter(r => ["COMPLETED","BLOCKED","INVALIDATED","ERROR"].includes(r.status));
-  const spend = closed.reduce((s,r) => s+(r.cost ?? 0),0);
-  const stats = [
-    ["Accepted", done.length+" / "+closed.length],
-    ["First pass", done.filter(r => r.attempts.length===1).length+" / "+closed.length],
-    ["Escalated", routed.filter(r => r.events.includes("ESCALATED")).length],
-    ["Cost per accepted task", done.length && closed.every(r=>r.cost!=null) ? "$"+(spend/done.length).toFixed(4) : "Unpriced"],
-  ];
   const directById = new Map<string,Direct>();
   for (const row of direct) {
     const old = directById.get(row.id);
@@ -118,64 +117,55 @@ export function EconomicsPage() {
   }
   const directHistory:HistoryItem[] = [
     ...[...workflowGroups.entries()].map(([workflowRunId,rows])=>{
-      const title="Workflow run "+workflowRunId;
+      const title=displayName({kind:"workflow", title:rows.flatMap(r=>r.tasks ?? [])[0], id:workflowRunId, timestamp:rows[0].created});
       const date=rows.map(row=>row.created).sort().at(-1) ?? "";
       const searchText=[workflowRunId,title,...rows.flatMap(row=>[row.id,...row.sessions,...(row.tasks ?? []),...(row.roles ?? [])])].join(" ");
       return {key:"workflow-"+workflowRunId,date,title,searchText,kind:"direct" as const,row:rows[0],rows,workflowRunId};
     }),
     ...standalone.map(row=>{
-      const title=row.tasks?.join(" · ") || row.sessions.join(" · ") || "Direct session "+row.id.slice(-8);
-      return {key:"direct-"+row.id,date:row.created,title,searchText:[title,row.id,...row.sessions,...(row.roles ?? []),...(row.workflow_run_ids ?? [])].join(" "),kind:"direct" as const,row,rows:[row]};
+      const title=displayName({kind:"session",title:row.tasks?.[0],id:row.id,timestamp:row.created});
+      return {key:"direct-"+row.id,date:row.created,title,searchText:[title,row.id,...(row.tasks ?? []),...row.sessions,...(row.roles ?? []),...(row.workflow_run_ids ?? [])].join(" "),kind:"direct" as const,row,rows:[row]};
     }),
   ];
   const history:HistoryItem[] = [
     ...directHistory,
-    ...routed.map(run => ({key:"run-"+run.id,date:run.created,title:run.task,searchText:run.task+" "+run.id,kind:"routed" as const,run})),
+    ...routed.map(run => ({key:"run-"+run.id,date:run.created,title:displayName({kind:"run",title:run.task,id:run.id,timestamp:run.created}),searchText:run.task+" "+run.id,kind:"routed" as const,run})),
   ].filter(item => (kind === "all" || item.kind === kind) && (item.searchText).toLowerCase().includes(query.toLowerCase()))
    .sort((a,b)=>b.date.localeCompare(a.date));
   const safePage = Math.min(page, Math.max(1, Math.ceil(history.length/10)));
-  return <Page title="Execution economics" lede="Review usage and task outcomes across direct sessions and routed work.">
-    <TokenLedger />
-    {status && <p>{status}</p>}
-    <h2 className="mb-1 text-lg font-semibold">Routed work summary</h2>
-    <p className="mb-3 text-sm text-secondary">These metrics cover reviewed routing runs. Direct sessions are listed in recent work below.</p>
-    <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-      {stats.map(([name,value]) => <div key={name} className={panel}><div className="text-sm text-secondary">{name}</div><div className="mt-1 text-xl font-semibold">{value}</div></div>)}
-    </div>
-    <div className="my-5 rounded-lg bg-accent-tint p-5 text-accent-mid">
-      <h2 className="text-lg font-semibold">{base ? fmt(Math.abs(saved))+" tokens "+(saved<0?"extra":"saved")+" ("+(100*Math.abs(saved)/base).toFixed(2)+"%)" : "Awaiting a completed pair"}</h2>
-      <p className="text-sm">{matched.length} completed pairs · Input plus output, including cached input. Token differences do not imply equal billing differences.</p>
-      <p className="text-sm">{matched.some(r=>r.cost_saved != null) ? "Estimated savings $" + matched.reduce((s,r)=>s+(r.cost_saved ?? 0),0).toFixed(4) + " across " + matched.filter(r=>r.cost_saved != null).length + " priced comparisons" : "Dollar savings unavailable until model rates are configured."}</p>
-    </div>
+  return <Page title="Cost and efficiency" lede="Explore completed work, repeated attempts and estimated model charges.">
+    {status && <p role="status" className="mb-3 text-sm text-secondary">{status}</p>}
+    {hasData && <EfficiencySummary summary={summarizeEfficiency(runs)} />}
+    <div className="my-5"><TokenLedger /></div>
     <div className="mb-4 flex flex-wrap items-end gap-3">
-      <div className="mr-auto"><h2 className="text-lg font-semibold">Recent work</h2><p className="text-sm text-secondary">Direct turns and routed tasks, newest first. Expand an entry for details.</p></div>
+      <div className="mr-auto"><h2 className="text-lg font-semibold">Recent work</h2><p className="text-sm text-secondary">Direct sessions and reviewed runs, newest first. Expand an entry for details.</p></div>
       <label className="text-sm">Search <input className="ml-2 rounded-control border border-border p-2" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} placeholder="Task or session ID" /></label>
-      <label className="text-sm">Type <select className="ml-2 rounded-control border border-border p-2" value={kind} onChange={e=>{setKind(e.target.value);setPage(1);}}><option value="all">All work</option><option value="direct">Direct sessions</option><option value="routed">Routed tasks</option></select></label>
+      <label className="text-sm">Type <select className="ml-2 rounded-control border border-border p-2" value={kind} onChange={e=>{setKind(e.target.value);setPage(1);}}><option value="all">All work</option><option value="direct">Direct sessions</option><option value="routed">Reviewed runs</option></select></label>
     </div>
     {history.slice((safePage-1)*10,safePage*10).map(item => item.row ? (() => {
       const receipts=item.rows ?? [item.row!];
       const measured=receipts.filter(receipt=>receipt.usage);
       const tokens=measured.reduce((total,receipt)=>total+(receipt.usage?.total ?? 0),0);
-      const measuredLabel=measured.length ? fmt(tokens)+" measured tokens"+(measured.length<receipts.length ? " · measured only" : "") : "token usage Unavailable";
+      const measuredLabel=measured.length ? fmt(tokens)+" measured tokens"+(measured.length<receipts.length ? " · measured only" : "") : "Usage unavailable";
       const ambiguous=item.row!.workflow_run_ids && item.row!.workflow_run_ids.length>1 ? item.row!.workflow_run_ids : [];
       return <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4">
-        <summary className="cursor-pointer"><span className="font-medium">{item.title}</span> <span className="text-sm text-secondary">· {item.workflowRunId ? "Workflow run "+item.workflowRunId : "Direct session"} · {new Date(item.date).toLocaleString()} · {receipts.length} unique receipt{receipts.length===1?"":"s"} · {measuredLabel}</span></summary>
+        <summary className="cursor-pointer"><span className="font-medium"><RecordType kind={item.workflowRunId ? "workflow" : "session"} compact /> {item.title}</span> <span className="text-sm text-secondary">· {timeLabel(item.date)} · {receipts.length} unique receipt{receipts.length===1?"":"s"} · {measuredLabel}</span></summary>
         {item.workflowRunId && <p className="mt-2 text-xs text-muted">Feature workflow run {item.workflowRunId}</p>}
         {ambiguous.length>1 && <p className="mt-2 text-sm text-warn">Ambiguous receipt link: {ambiguous.join(", ")}. Kept as a standalone entry.</p>}
         <div className="mt-3 space-y-2">{receipts.map(receipt=><div key={receipt.id} className="rounded border border-border p-3">
-          <p className="font-medium">{receipt.roles?.length ? receipt.roles.join(", ") : "Role unrecorded"} <span className="text-sm font-normal text-secondary">· {receipt.stage==="direct" ? "Direct receipt" : receipt.stage} · {new Date(receipt.created).toLocaleString()} · {receipt.status}</span></p>
+          <p className="font-medium">{receipt.roles?.length ? receipt.roles.map(id=>displayName({kind:"role",id,role:id})).join(", ") : "Role unrecorded"} <span className="text-sm font-normal text-secondary">· {receipt.stage==="direct" ? "Direct receipt" : receipt.stage} · {timeLabel(receipt.created)} · {receipt.status}</span></p>
           {receipt.tasks?.map(task=><p key={task} className="mt-1 text-sm text-secondary">{task}</p>)}
           <p className="mt-1 text-sm text-secondary">{receipt.usage ? fmt(receipt.usage.total)+" tokens" : "Token usage Unavailable"} · {receipt.status === "unavailable" ? "No token receipt collected" : (receipt.provider || "Unknown provider") + " · " + (receipt.model || "Unknown model") + " · " + (receipt.tier || "Unknown effort")} · {receipt.cost == null ? "Cost unavailable" : "Estimated $"+receipt.cost.toFixed(4)}</p>
           <p className="mt-1 break-all font-mono text-xs text-muted">{receipt.status === "unavailable" ? "Session" : "Turn"} {receipt.status === "unavailable" ? receipt.sessions.join(", ") || receipt.id : receipt.id}{receipt.sessions.length ? " · Sessions "+receipt.sessions.join(", ") : " · No linked harness session"}</p>
         </div>)}</div>
       </details>;
-    })() : item.run && <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4"><summary className="cursor-pointer"><span className="font-medium">{item.title}</span> <span className="text-sm text-secondary">· Routed task · {new Date(item.date).toLocaleString()} · {item.run.status} · {fmt(item.run.totals.total)} tokens</span></summary>{(() => { const run=item.run!; return <section className="mt-4">
-      <div className="mb-1 text-xs text-muted">{new Date(run.created).toLocaleString()}</div>
+    })() : item.run && <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4"><summary className="cursor-pointer"><span className="font-medium"><RecordType kind="run" compact /> {item.title}</span> <span className="text-sm text-secondary">· Reviewed run · {timeLabel(item.date)} · <RunState status={item.run.status}/> · {fmt(item.run.totals.total)} tokens</span></summary>{(() => { const run=item.run!; return <section className="mt-4">
+      <div className="mb-1 text-xs text-muted">{timeLabel(run.created)}</div>
       <h2 className="mb-3 font-medium">{run.task}</h2>
       {run.saved != null && <div className="mb-3 rounded-control border border-border bg-surface p-4 text-sm">
-        <b>{fmt(Math.abs(run.saved))} tokens {run.saved < 0 ? "extra" : "saved"} ({(100*Math.abs(run.saved)/(run.totals.total+run.saved)).toFixed(2)}%)</b>
+        <b>{fmt(Math.abs(run.saved))} tokens {run.saved < 0 ? "extra" : "saved"} {run.totals.total+run.saved>0 ? "("+ (100*Math.abs(run.saved)/(run.totals.total+run.saved)).toFixed(2)+"%)" : ""}</b>
         <span className="ml-3 text-secondary">{fmt(run.totals.total+run.saved)} {(run.batch_size ?? 1)>1 ? "individual" : "control"} → {fmt(run.totals.total)} routed</span>
-        <div>{run.cost_saved == null ? "Dollar savings unavailable · configure all model rates" : "Estimated " + (run.cost_saved < 0 ? "extra cost $" : "savings $") + Math.abs(run.cost_saved).toFixed(4)}</div>
+        <div>{run.cost_saved == null ? "Dollar savings unavailable · configure all model rates" : "Estimated difference · " + comparedCost(run.cost_saved)}</div>
       </div>}
       {run.saved == null && <p className="mb-2 text-sm text-warn">Excluded from savings until both runs complete.</p>}
       <div className="grid items-start gap-4 lg:grid-cols-2">
@@ -183,7 +173,7 @@ export function EconomicsPage() {
         <div className="space-y-3">{runs.filter(r => r.baseline && r.pair===run.pair).sort((a,b)=>(a.item??0)-(b.item??0)).map(r => <RunCard key={r.id} run={r}/>)}</div>
       </div>
     </section>; })()}</details>)}
-    {!history.length && <p className="py-4 text-sm text-secondary">No work matches these filters.</p>}
+    {hasData && !history.length && <p className="py-4 text-sm text-secondary">No work matches these filters.</p>}
     <PaginationBar total={history.length} page={safePage} pageSize={10} onPageChange={setPage} />
   </Page>;
 }

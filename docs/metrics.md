@@ -17,6 +17,20 @@ Use the [dashboard calculation](../packages/pipeline/src/pipeline/dashboard_expo
 
 The [session recorder](../packages/pipeline/src/pipeline/session_hook.py) keeps policy compliance and declared outcome separate. A missing denominator gives an unavailable rate. See the [UI reference](ui-spec.md) for current views.
 
+## Interpreting the dashboard
+
+A verified job needs both policy compliance and an independently confirmed effect. Track failed, pending and missing runs separately. Approval is a separate owner decision. With no registered jobs, the success rate is unknown. A recorded run can pass while the intended effect is unknown. A workflow completion marker belongs to technical history. Practice checks, verification controls and other checks remain separate from live activity. The benchmark's required subset contains basic development scenarios. A pass on that subset can coexist with failures elsewhere.
+
+A snapshot covers the records available at export time. Consecutive snapshots can include the same work. Document coverage means a document was supplied at least once. Its inclusion cannot establish that it was followed. If every score repeats the recorded pass flag, agreement alone cannot establish predictive performance.
+
+## Cost and efficiency
+
+- Count closed reviewed runs with status `COMPLETED`, `BLOCKED`, `INVALIDATED` or `ERROR`. Exclude baseline runs. Count a batch once. Direct session usage has its own ledger.
+- First-try completions require one recorded attempt. Repeated runs have more than one attempt, including unsuccessful runs. An absent or empty attempt list leaves the attempt count unknown.
+- Divide the estimated cost of **all closed runs** by the number completed. Missing any closed price or having no completions makes this figure unavailable. For example, two synthetic completions costing $0.10 and $0.15 and a blocked run costing $0.05 give $0.30 / 2 = $0.15 per completion.
+- Compare completed runs with a recorded baseline difference once each. Positive savings mean lower usage or cost, negative savings mean higher usage or cost, and zero means no change. Token comparisons include all matches. Cost comparisons cover only priced matches. A token is a unit of model text. Token volume alone cannot establish price.
+- Estimates use available model rates. Actual invoices, labor, time saved and cost per verified job would require additional evidence.
+
 ## Reproduce the integrity checks
 
 With the workspace packages on the Python path, run these commands at the checkout root. The tests use temporary stores and synthetic data.
