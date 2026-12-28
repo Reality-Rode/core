@@ -27,6 +27,8 @@ These are priorities for delivery. The [architecture](./architecture.md) describ
 
 ## First release decision
 
+**Priority 1 progress.** The [supervised outcome checks](./metrics.md#reproduce-the-integrity-checks) exercise a fresh write, a false success, a stale build and a missing run. Overview separates recorded passes from independently labeled jobs. Intake, observations and owner decisions still rely on trusted local writers. Next, enforce project boundaries for those writers and test revocation before enabling unattended actions.
+
 Start with a supervised pilot. Use manual approvals and bounded rework until automated recovery and delegation have passed their own checks. The [studio comparison](./plans/studio-benchmarks.md#proposed-decision-rule) uses **6 tickets × 2 organizations × 3 attempts = 36 attempts**. Keep the simpler team unless specialization earns its coordination cost. A passing studio experiment does not certify a second industry.
 
 ## Where earlier work fits

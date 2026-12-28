@@ -36,6 +36,7 @@ from .injection_benchmark import (
     write_report as write_injection_benchmark_report,
 )
 from .injector import build_pack
+from .outcomes import load_outcomes, outcome_evals
 from .redaction import redact_obj, redact_text
 from .role_injection_export import records as role_injection_records, traces as role_injection_traces
 from .schema import AgentRow, EvalRow, KnowledgeRow, MetricsFile, TraceRow
@@ -147,10 +148,17 @@ def export_ui(
         live_runs=live_runs,
         knowledge_docs=kdocs,
     )
+    # Independent evidence belongs only to the selected checkout and organization.
+    dashboard.update(load_outcomes(data_dir or repo_root / "data", org_id))
+    if dashboard["silent_failure_rate"] is not None:
+        dashboard["unavailable_reasons"].pop("silent_failure_rate", None)
     _write_json(dest / "metrics.json", dashboard)
     MetricsFile.model_validate(dashboard)
 
     history_entry = dict(dashboard)
+    history_entry["job_outcomes"] = {
+        key: value for key, value in dashboard["job_outcomes"].items() if key != "jobs"
+    }
     try:
         suite_dir = (org.org_root / org.manifest.evals.injection_suite) if org is not None and org.manifest else None
         bench_report = run_injection_benchmark(suite_dir=suite_dir, knowledge_dir=kdir)
@@ -172,10 +180,10 @@ def export_ui(
         _write_json(dest / "injection_benchmark.json", {"ok": False, "error": str(exc)})
     append_history(history_entry, dest / "history.jsonl")
 
-    # Keep production.jsonl present (empty when no verified production outcomes exist)
+    # Never publish source records. Only metrics.json contains safe per-job detail.
     (dest / "production.jsonl").write_text("", encoding="utf-8")
 
-    # 3. evals.json from role-injection suite + live role-runs
+    # 3. Keep integrity controls separate from role-eval and production denominators.
     eval_dicts: list[dict[str, Any]] = [
         {**e, "task_id": redact_text(str(e.get("task_id") or ""))} for e in role_evals
     ]
@@ -191,12 +199,14 @@ def export_ui(
                 "timestamp": r.get("timestamp"),
             }
         )
+    # An integrity control is an evaluation, never a member of the agent inventory.
+    agents_list = build_agents(eval_dicts, live_runs)
+    eval_dicts.extend(outcome_evals())
     _write_json(dest / "evals.json", eval_dicts)
     for e in eval_dicts:
         EvalRow.model_validate(e)
 
     # 4. agents.json derived from evals + live run status/timestamps
-    agents_list = build_agents(eval_dicts, live_runs)
     _write_json(dest / "agents.json", agents_list)
     for a in agents_list:
         AgentRow.model_validate(a)

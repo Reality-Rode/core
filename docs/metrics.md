@@ -1,18 +1,61 @@
 # What the metrics measure
 
-Use the [dashboard calculation](../packages/pipeline/src/pipeline/dashboard_export.py#L449-L530) to interpret local snapshots. Use the [metrics library](../packages/metrics/src/metrics/metrics.py) for labeled datasets. Similar names have different denominators.
+Use the [dashboard calculation](../packages/pipeline/src/pipeline/dashboard_export.py) and [job reconciliation](../packages/pipeline/src/pipeline/outcomes.py) to interpret local snapshots. Use the [metrics library](../packages/metrics/src/metrics/metrics.py) for labeled datasets. Similar names have different denominators.
 
 ## Current dashboard
 
 | Display or field | Meaning in the export |
 | --- | --- |
-| Verified task success | Recorded passes divided by live runs after filtering workflow-completion markers. A compliant run can pass with an unknown outcome. |
+| Recorded pass rate | Recorded passes divided by live runs after filtering workflow-completion markers. A compliant run can pass with an unknown outcome. Both `recorded_pass_rate` and the legacy `verified_task_success_rate` carry this value. |
 | Role eval pass rate | Passing role evaluation records divided by all role evaluation records. |
 | Knowledge consultation | Knowledge documents with positive consultation counts divided by documents in the snapshot. This measures coverage of documents. |
 | Eval–pass correlation | Pearson correlation between score and recorded pass across role evaluations and live runs. The legacy field name is `eval_to_prod_correlation`. These points do not pair evals with independent production outcomes. |
-| Catch rate, silent failures and judge calibration | No independent production failure or human judge labels in the local export. A count of zero or an unavailable value provides no rate estimate. |
+| Label coverage | Jobs with a matching run and an independent effect label divided by all expected jobs. A policy failure can coexist with a successful effect. |
+| Silent failure rate | Workers declaring success when the independent effect failed, divided by all labeled jobs with an explicit pass or fail declaration. Unknown declarations are excluded. |
+| Independent correlation | Pearson correlation of the intake's prespecified evaluation score and the matched independent effect (pass = 1, fail = 0). The export shows the pair count. A missing score, missing label or ambiguous match contributes no pair. A constant series or fewer than two pairs gives no estimate. |
+| Catch rate and judge calibration | The local export lacks replay and human judge labels. A zero sample count gives no rate estimate. |
 
-The [session recorder](../packages/pipeline/src/pipeline/session_hook.py#L1709-L1717) keeps policy compliance and declared outcome separate. Do not convert legacy pass flags into verified external events. See the [UI reference](ui-spec.md) for current views.
+The [session recorder](../packages/pipeline/src/pipeline/session_hook.py) keeps policy compliance and declared outcome separate. A missing denominator gives an unavailable rate. See the [UI reference](ui-spec.md) for current views.
+
+## Reproduce the integrity checks
+
+With the workspace packages on the Python path, run these commands at the checkout root. The tests use temporary stores and synthetic data.
+
+```sh
+python -B -m pytest -q --import-mode=importlib packages/harness/tests/test_trial_evidence.py packages/pipeline/tests/test_outcomes.py
+python -B -m pipeline.export_ui --org default --repo . --out results/outcome-check
+```
+
+In `results/outcome-check/evals.json`, filter on `agent_id == "outcome-integrity"`. The four controls check a fresh write, a no-op after that write, a stale revision and an intake row with no run. A passing negative control means the false success was caught. These checks never supply production labels. The [runner](../packages/harness/src/harness/runner.py) requires each expected key to be recorded during this attempt and read back from the store. `RunResult.verification` reports the effect separately from schema and judge checks. A direct verifier snapshot has no trial history.
+
+## Record a supervised job
+
+Use a **trusted local operator** and a fresh job and run ID for every attempt. Protect the files from workers and keep them out of source control. This reporting path assumes trusted writers. It cannot authenticate a writer, detect edited history or restrict a worker's filesystem access. Use synthetic projects until those controls exist.
+
+1. Before execution, write one row per expected attempt to `data/production/intake.jsonl`. For a named organization, use its own `orgs/<org>/data/production/`. Bind the exact session turn ID from the [recorder](../packages/pipeline/src/pipeline/session_hook.py), the operation and an immutable target revision. Omit `eval_score` unless a separate evaluation already exists. Scores range from 0 to 1.
+
+   ```json
+   {"org_id":"default","job_id":"job-7","run_id":"run-build7-1","operation_id":"build-7","revision":"rev-b","approval_required":true,"eval_score":0.8}
+   ```
+
+2. Run the assignment through normal admission and recording. The exporter reads `compliant` and `outcome` from that checkout's `data/role-runs.jsonl`. It ignores workflow completion markers and any worker-supplied verification fields.
+3. Have a separate reader check the actual result against the operation and revision. Save its observation in `evidence.jsonl` beside the intake. Use `passed` or `failed`. Omit the row if the effect is unknown. A prior build of `rev-a` cannot validate `rev-b`.
+
+   ```json
+   {"org_id":"default","job_id":"job-7","run_id":"run-build7-1","operation_id":"build-7","revision":"rev-b","effect":"passed"}
+   ```
+
+4. If owner approval is required, record a separate row in `decisions.jsonl` with the same five identifiers and `"approval":"accepted"` or `"approval":"rejected"` in place of `effect`. Until then the decision stays pending. Technical verification never grants permission to publish.
+5. Run the export above for the selected organization. Inspect `metrics.json` → `job_outcomes` or the dashboard Overview. Only the selected data directory supplies job evidence, even when legacy pass history spans worktrees. Job detail uses intake order and fixed labels. Raw evidence stays local.
+
+Treat these three files as snapshots with one row per job in each file. Conflicting job or run IDs block verification. Multiple observations or decisions for the same job make that label unavailable. Invalid records are counted separately. Correct the input before drawing conclusions. Every valid intake row falls into exactly one group.
+
+| Group | Rule |
+| --- | --- |
+| Missing | No run matched the expected ID. |
+| Pending | Ambiguous identity, missing or stale evidence, or unknown policy with no confirmed failure. |
+| Failed | A matched run failed policy or its independent effect check failed. |
+| Verified | The policy passed and the independent reader confirmed the exact effect. Owner approval is separate. |
 
 ## Metrics on labeled data
 
@@ -24,6 +67,6 @@ The [session recorder](../packages/pipeline/src/pipeline/session_hook.py#L1709-L
 
 See [fixture thresholds](baselines.md) for CI. They do not authorize customer deployments.
 
-## Proposed job and studio reporting
+## Proposed studio reporting
 
-The [runtime proposal](plans/organization-runtime.md#evidence-before-automation) adds intake reconciliation, independent verification and approval state. The [studio benchmark](plans/studio-benchmarks.md) reports repeated technical success, creative acceptance, rework, owner minutes and total cost per accepted change. Include unsuccessful work in costs. Use unavailable values for missing prices or empty denominators. Keep raw clips and private records out of shared reports.
+The [studio benchmark](plans/studio-benchmarks.md) will add repeated technical success, creative acceptance, rework, owner minutes and total cost per accepted change. Include unsuccessful work in costs. Keep raw clips and private records out of shared reports.

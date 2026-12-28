@@ -29,7 +29,7 @@ DEFAULT_WORKFLOW_STEPS: list[str] = [
 DEMO_SPAN_NAMES: frozenset[str] = frozenset({"auth-happy", "auth-timeout"})
 
 UNAVAILABLE_REASONS: dict[str, str] = {
-    "silent_failure_rate": "No verified production outcome labels are collected yet.",
+    "silent_failure_rate": "No independent results paired with a known worker declaration.",
     "judge_calibration": "No human judge ground-truth labels are collected yet.",
 }
 
@@ -491,6 +491,9 @@ def _pearson_or_none(xs: list[float], ys: list[float]) -> float | None:
     n = len(xs)
     if n < 2 or len(ys) != n:
         return None
+    # Repeated decimal scores can differ from their rounded arithmetic mean.
+    if min(xs) == max(xs) or min(ys) == max(ys):
+        return None
     mx = sum(xs) / n
     my = sum(ys) / n
     vx = sum((x - mx) ** 2 for x in xs)
@@ -511,7 +514,7 @@ def compute_dashboard_metrics(
     real_live = [r for r in live_runs if not is_workflow_complete_run(r)]
     live_n = len(real_live)
     live_passed = sum(1 for r in real_live if bool(r.get("passed", False)))
-    verified_rate = live_passed / live_n if live_n > 0 else 0.0
+    recorded = {"value": live_passed / live_n if live_n else 0.0, "n": live_n, "passed": live_passed}
 
     role_n = len(role_eval_records)
     role_passed = sum(1 for r in role_eval_records if bool(r.get("passed", False)))
@@ -572,13 +575,14 @@ def compute_dashboard_metrics(
     eval_to_prod = {"value": round(corr_val, 6), "n": len(scatter)} if corr_val is not None else None
 
     return {
-        "verified_task_success_rate": {"value": verified_rate, "n": live_n, "passed": live_passed},
+        "recorded_pass_rate": recorded,
+        "verified_task_success_rate": recorded,  # Compatibility only. No independent labels here.
         "role_eval_pass_rate": {"value": role_rate, "n": role_n, "passed": role_passed},
         "knowledge_consultation_rate": {"value": k_rate, "n": k_n, "consulted": k_consulted},
         "retrospective_catch_rate": {"value": 0.0, "n": 0},
         "silent_failure_rate": None,
         "judge_calibration": None,
-        "unavailable_reason": "Verified production failure and human judge calibration labels are not collected locally.",
+        "unavailable_reason": "No matching labels for this metric.",
         "unavailable_reasons": dict(UNAVAILABLE_REASONS),
         "eval_to_prod_correlation": eval_to_prod,
         "correlation_scatter": scatter,

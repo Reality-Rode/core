@@ -18,6 +18,7 @@ import {
   pct,
   type EvalRow,
   type MetricsFile,
+  type JobOutcome,
   type ProposalRow,
 } from "@/lib/api";
 
@@ -55,7 +56,8 @@ export function OverviewPage() {
           .map((l) => {
             try {
               const o = JSON.parse(l);
-              return o.verified_task_success_rate?.value;
+              const metric = o.recorded_pass_rate ?? o.verified_task_success_rate;
+              return metric?.n === 0 ? null : metric?.value;
             } catch {
               return null;
             }
@@ -78,22 +80,26 @@ export function OverviewPage() {
     metrics?.unavailable_reasons?.judge_calibration ??
     metrics?.unavailable_reason ??
     "Human judge ground-truth labels are not collected.";
+  const outcomes = metrics?.job_outcomes;
+  const recordedPass = metrics?.recorded_pass_rate ?? metrics?.verified_task_success_rate;
+  const jobStatusLabel = (job: JobOutcome) =>
+    job.status === "verified" ? "Verified" : job.status[0].toUpperCase() + job.status.slice(1);
 
   const cards: KpiCard[] = [
     {
       id: "verified",
-      label: "Verified task success",
+      label: "Recorded pass rate",
       href: "/evals",
       icon: CheckCircle2,
       value:
-        metrics?.verified_task_success_rate != null
-          ? pct(metrics.verified_task_success_rate.value)
-          : "—",
+        recordedPass != null && recordedPass.n > 0
+          ? pct(recordedPass.value)
+          : "unavailable",
       sub:
-        metrics?.verified_task_success_rate != null
-          ? `n = ${metrics.verified_task_success_rate.n} live runs`
-          : null,
-      unavailable: false,
+        recordedPass != null
+          ? `n = ${recordedPass.n} recorded runs`
+          : "No recorded pass data",
+      unavailable: recordedPass == null || recordedPass.n === 0,
     },
     {
       id: "role-eval",
@@ -131,15 +137,14 @@ export function OverviewPage() {
       href: "/correlation",
       icon: Activity,
       value:
-        metrics?.eval_to_prod_correlation != null &&
-        Number.isFinite(metrics.eval_to_prod_correlation.value)
+        metrics?.eval_to_prod_correlation != null && metrics.eval_to_prod_correlation.n > 0 && Number.isFinite(metrics.eval_to_prod_correlation.value)
           ? metrics.eval_to_prod_correlation.value.toFixed(2)
           : "—",
       sub:
-        metrics?.eval_to_prod_correlation != null
-          ? `n = ${metrics.eval_to_prod_correlation.n}`
-          : "insufficient variance",
-      unavailable: false,
+        metrics?.eval_to_prod_correlation != null && metrics.eval_to_prod_correlation.n > 0
+          ? `n = ${metrics.eval_to_prod_correlation.n} recorded-pass pairs`
+          : "unavailable",
+      unavailable: metrics?.eval_to_prod_correlation == null || metrics.eval_to_prod_correlation.n === 0,
     },
     {
       id: "silent",
@@ -180,7 +185,7 @@ export function OverviewPage() {
   return (
     <Page
       title="Overview"
-      lede="Verified outcomes from the local pipeline. Empty until you export UI data."
+      lede="Recorded policy results and independently checked task outcomes from the local pipeline."
     >
       <ErrorBanner message={error} />
 
@@ -237,13 +242,58 @@ export function OverviewPage() {
         )}
       </div>
 
+      {outcomes ? (
+        <section className="mt-8 rounded-control border border-border bg-surface p-4 sm:p-5" aria-labelledby="outcomes-heading">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 id="outcomes-heading" className="text-sm font-semibold">Task outcome verification</h2>
+              <p className="mt-1 text-xs text-muted">Each expected job appears once. Verification requires a policy pass and an independent check.</p>
+            </div>
+            <span className="num rounded-full border border-border px-2.5 py-1 text-xs text-secondary">{outcomes.expected} expected jobs</span>
+          </div>
+          {outcomes.expected === 0 ? <p className="mt-3 text-sm text-muted">No jobs were present in the intake.</p> : <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {([
+              ["Verified", outcomes.verified, "text-pass"], ["Failed", outcomes.failed, "text-fail"], ["Pending", outcomes.pending, "text-warn"],
+              ["Missing", outcomes.missing, "text-muted"],
+            ] as const).map(([label, value, tone]) => (
+              <div key={label} className="rounded-control border border-border px-3 py-2">
+                <div className={`num text-lg ${tone}`}>{value}</div><div className={`text-[11px] ${tone}`}>{label}</div>
+              </div>
+            ))}
+          </div>
+          }
+          {outcomes.expected > 0 ? <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 border-t border-border pt-3 text-xs">
+            <span className="text-secondary">{outcomes.label_coverage == null ? "Label coverage unavailable" : `${pct(outcomes.label_coverage)} label coverage · ${outcomes.labeled} of ${outcomes.expected}`}</span>
+            <span className="text-secondary">{outcomes.correlation == null || outcomes.paired === 0 ? "Independent correlation unavailable" : `Independent correlation ${outcomes.correlation.toFixed(2)}`} · n = {outcomes.paired} pairs</span>
+          </div>
+          : null}
+          {outcomes.invalid_rows > 0 ? <p className="mt-3 rounded-control border border-warn/40 bg-warn-tint px-3 py-2 text-xs text-warn">Warning: {outcomes.invalid_rows} invalid outcome row(s) were excluded from labeled comparisons.</p> : null}
+          {outcomes.expected > 0 && outcomes.jobs.length > 0 ? (
+            <details className="mt-4 border-t border-border pt-3">
+              <summary className="cursor-pointer text-xs font-medium text-accent-mid">Per-job evidence ({outcomes.jobs.length})</summary>
+              <div className="mt-3 space-y-2">
+                {outcomes.jobs.map((job) => (
+                  <article key={job.number} className="grid gap-2 rounded-control border border-border px-3 py-2 text-xs sm:grid-cols-[7rem_1fr] sm:items-start">
+                    <strong>Job {job.number}: {jobStatusLabel(job)}</strong>
+                    <div className="grid grid-cols-2 gap-1.5 text-secondary sm:grid-cols-4">
+                      <span className="rounded-full bg-page px-2 py-1">Policy · {job.policy}</span><span className="rounded-full bg-page px-2 py-1">Declared · {job.declared}</span><span className="rounded-full bg-page px-2 py-1">Effect · {job.effect}</span><span className="rounded-full bg-page px-2 py-1">Approval · {job.approval.replaceAll("_", " ")}</span>
+                      {job.reason ? <span className="basis-full pt-1 text-muted">{job.reason}</span> : null}
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </details>
+          ) : outcomes.expected > 0 ? <p className="mt-3 text-xs text-muted">No per-job records are available.</p> : null}
+        </section>
+      ) : null}
+
       {history.length > 1 && (
         <div className="mt-8">
-          <h2 className="mb-2 text-sm font-medium">Verified task success trend</h2>
+          <h2 className="mb-2 text-sm font-medium">Recorded pass rate trend</h2>
           <div className="inline-flex items-center gap-3 rounded-control border border-border bg-surface px-4 py-3">
-            <svg width="200" height="44" className="text-accent-mid" role="img" aria-label="Verified task success sparkline">
+            <svg width="200" height="44" className="text-accent-mid" role="img" aria-label="Recorded pass rate sparkline">
               <title>
-                {`Verified task success across ${history.length} exports: min ${pct(minHist)}, max ${pct(maxHist)}, latest ${pct(history[history.length - 1])}`}
+                {`Recorded pass rate across ${history.length} exports: min ${pct(minHist)}, max ${pct(maxHist)}, latest ${pct(history[history.length - 1])}`}
               </title>
               <polyline
                 fill="none"
