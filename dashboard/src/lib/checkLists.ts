@@ -12,6 +12,7 @@ export const checkSources = {
   approval: "Approval checks",
   shadowing: "Shadowing checks",
   portability: "Cross-industry checks",
+  trial: "Trial evidence checks",
   unknown: "Unclassified records",
   completion: "Technical history",
 } as const;

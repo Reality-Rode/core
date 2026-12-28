@@ -280,12 +280,14 @@ def export_ui(
                 from .action_checks import controls as action_approval_controls
                 from .shadow_scenarios import controls as shadowing_controls
                 from .portability_checks import controls as portability_controls
+                from .independent_trials import controls as trial_controls
 
                 add_controls("recovery", workflow_recovery_controls())
                 add_controls("memory", creative_memory_controls())
                 add_controls("approval", action_approval_controls())
                 add_controls("shadowing", shadowing_controls())
                 add_controls("portability", portability_controls())
+                add_controls("trial", trial_controls())
 
     # 4. agents.json derived from evals + live run status/timestamps
     _write_json(dest / "agents.json", agents_list)
