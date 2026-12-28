@@ -261,10 +261,18 @@ export default function liveDataPlugin(): Plugin {
       };
       const onChange = (dir: string, filename: string) => {
         if (dir === "data" || dir === "traces") {
+          if (dir === "data" && filename === "teams.yaml") {
+            const state = exports.get("default");
+            if (state) invalidate(state);
+          }
           markDirty("default");
         } else if (dir === "orgs") {
           const [org, section, file] = filename.split(/[\\/]/);
           if (file && (section === "data" || section === "traces")) {
+            if (section === "data" && file === "teams.yaml") {
+              const state = exports.get(org);
+              if (state) invalidate(state);
+            }
             markDirty(org);
             return;
           }

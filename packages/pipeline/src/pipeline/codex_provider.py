@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from .redaction import redact_text
 from .workflow_spec import WorkflowContractError
 
 
@@ -50,6 +51,17 @@ _TURN_FRAME_OVERHEAD = 4096
 _UNAVAILABLE = {"status": "unavailable", "reason": "provider did not report usage"}
 _SAFE_ITEMS = {"userMessage", "agentMessage", "reasoning"}
 _AUTH_ORIGINS = {"auth.openai.com", "chatgpt.com"}
+UNCONFIGURED_MODEL = "rr-model-not-configured"
+_MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
+
+
+def valid_model_id(value: object) -> bool:
+    return (
+        isinstance(value, str)
+        and _MODEL_ID.fullmatch(value) is not None
+        and value != UNCONFIGURED_MODEL
+        and redact_text(value) == value
+    )
 
 
 class CodexProviderError(WorkflowContractError):
@@ -458,29 +470,38 @@ class CodexProvider:
         email = account.get("email")
         return "email:" + email if isinstance(email, str) and email else None
 
-    def _check_model(self, deadline: float) -> None:
+    def _available_models(self, deadline: float) -> list[str]:
         params: dict[str, object] = {"limit": 100, "modelProvider": "openai"}
-        seen = set()
+        seen_cursors = set()
+        available: dict[str, None] = {}
         while True:
             result = self._request("model/list", params, deadline)
             models = result.get("data")
-            if not isinstance(models, list):
+            if not isinstance(models, list) or len(models) > params["limit"]:
                 raise CodexProviderError("REFUSE_PROTOCOL")
-            if any(_object(model).get("id") == self._model for model in models):
-                return
+            for entry in models:
+                model = _object(entry)
+                model_id = model.get("id")
+                if valid_model_id(model_id) and model.get("hidden") is not True:
+                    available[model_id] = None
             cursor = result.get("nextCursor")
             if cursor is None:
-                raise CodexProviderError("REFUSE_MODEL")
+                return list(available)
             cursor = _id(cursor)
-            if cursor in seen or len(seen) >= 9:
+            if cursor in seen_cursors or len(seen_cursors) >= 9:
                 raise CodexProviderError("REFUSE_PROTOCOL")
-            seen.add(cursor)
+            seen_cursors.add(cursor)
             params["cursor"] = cursor
 
     def status(self, *, timeout_seconds: int = 10) -> dict[str, object]:
         return self._status(_deadline(timeout_seconds))
 
-    def _status(self, deadline: float) -> dict[str, object]:
+    def select_model(self, model: str, *, timeout_seconds: int = 10) -> dict[str, object]:
+        if not valid_model_id(model):
+            raise CodexProviderError("REFUSE_MODEL")
+        return self._status(_deadline(timeout_seconds), select_model=model)
+
+    def _status(self, deadline: float, *, select_model: str | None = None) -> dict[str, object]:
         states = {
             "installed": False,
             "signed_in": False,
@@ -493,20 +514,31 @@ class CodexProvider:
             states["installed"] = True
             account = self._account(deadline)
             states["signed_in"] = True
-            self._check_model(deadline)
-            states["model_available"] = True
+            available_models = self._available_models(deadline)
             if self._probe_passed and account != self._probed_account:
                 raise CodexProviderError("REFUSE_ACCOUNT_CHANGED")
+            model = self._model if select_model is None else select_model
+            report = {"states": states, "available_models": available_models, "refusal": None}
+            if model not in available_models:
+                if select_model is None:
+                    self._probe_passed = False
+                    self._probed_account = None
+                return {**report, "refusal": "REFUSE_MODEL"}
+            if model != self._model:
+                self._model = model
+                self._probe_passed = False
+                self._probed_account = None
+            states["model_available"] = True
             if self._probe_passed:
                 states["probe"] = "passed"
                 states["execution_permitted"] = True
-            return {"states": states, "refusal": None}
+            return report
         except CodexProviderError as exc:
             if exc.reason != "REFUSE_NOT_INSTALLED":
                 states["installed"] = True
             if self._pending_login is None:
                 self.close()
-            return {"states": states, "refusal": exc.reason}
+            return {"states": states, "available_models": [], "refusal": exc.reason}
 
     def start_login(self, *, timeout_seconds: int = 10) -> dict[str, object]:
         """Begin managed browser OAuth. Keep this connection open through completion."""
@@ -750,6 +782,7 @@ class CodexProvider:
         synthetic_input: str,
         timeout_seconds: int,
         cancel: threading.Event | None = None,
+        include_models: bool = False,
     ) -> dict[str, object]:
         if not isinstance(synthetic_input, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", synthetic_input):
             raise CodexProviderError("REFUSE_PROBE_INPUT")
@@ -758,7 +791,9 @@ class CodexProvider:
         deadline = _deadline(timeout_seconds)
         snapshot = self._status(deadline)
         states = snapshot["states"]
-        report = {"states": states, "probe": {"synthetic": True, "strict_output_check": "unverified", "usage": _usage()}}
+        if not include_models:
+            snapshot.pop("available_models")
+        report = {**snapshot, "probe": {"synthetic": True, "strict_output_check": "unverified", "usage": _usage()}}
         if snapshot["refusal"] is not None:
             return {**report, "refusal": snapshot["refusal"]}
         expected = {"echo": synthetic_input}
@@ -784,6 +819,8 @@ class CodexProvider:
         except CodexProviderError as exc:
             if exc.reason == "REFUSE_RESULT":
                 report["probe"]["strict_output_check"] = "failed"
+            if include_models and exc.reason in {"REFUSE_ACCOUNT_CHANGED", "REFUSE_AUTH_EXPIRED", "REFUSE_SIGNED_OUT"}:
+                report["available_models"] = []
             states["probe"] = "failed"
             self.close()
             return {**report, "refusal": exc.reason}

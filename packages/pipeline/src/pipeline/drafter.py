@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import shadow_scenarios
 from .authoring import ID_RE, _parse_doc, _validate_eval_yaml, _validate_id, studio_workflow
-from .codex_provider import CodexProvider, CodexProviderError
+from .codex_provider import CodexProvider, CodexProviderError, UNCONFIGURED_MODEL, valid_model_id
 from .org_context import resolve_org
 from .org_resolver import OrgPaths
 from .redaction import redact_obj, redact_text
@@ -563,8 +563,6 @@ def list_providers(knowledge_dir: Path | None = None) -> list[dict[str, Any]]:
 
 
 _MANAGED_ID = "codex-local"
-_UNCONFIGURED_MODEL = "rr-model-not-configured"
-_MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}")
 _REFUSAL = re.compile(r"REFUSE_[A-Z_]+")
 _PROPOSAL_SCHEMA = {
     "type": "object",
@@ -601,7 +599,7 @@ class StudioProvider:
             connection.close()
 
     def _binding(self, org: str) -> dict:
-        return provider_binding(org, _MANAGED_ID, self.models.get(org, _UNCONFIGURED_MODEL))
+        return provider_binding(org, _MANAGED_ID, self.models.get(org, UNCONFIGURED_MODEL))
 
     def _connection(self, org: str) -> CodexProvider:
         if org not in self.connections:
@@ -610,26 +608,28 @@ class StudioProvider:
 
     def _status(self, org: str, result: dict | None = None) -> dict:
         report = self._connection(org).status() if result is None else result
+        model = self.models.get(org, "")
+        available_models = report["available_models"] if self.login_owner is None else []
+        refusal = report["refusal"]
+        if not model and refusal == "REFUSE_MODEL":
+            refusal = None
         return {
-            **report, "provider": _MANAGED_ID, "model": self.models.get(org, ""),
-            "login_pending": self.login_owner == org,
+            **report, "provider": _MANAGED_ID, "model": model,
+            "available_models": available_models, "refusal": refusal, "login_pending": self.login_owner == org,
         }
 
     def _provider(self, org: str, command: str, payload: dict) -> dict:
         if command == "provider/configure":
             model = payload.get("model")
-            if (
-                set(payload) != {"model"} or not isinstance(model, str)
-                or not _MODEL_ID.fullmatch(model) or redact_text(model) != model
-                or model == _UNCONFIGURED_MODEL
-            ):
+            if set(payload) != {"model"} or not valid_model_id(model):
                 raise ValueError("REFUSE_MODEL")
             if self.login_owner is not None:
                 raise ValueError("REFUSE_LOGIN_PENDING")
-            if self.models.get(org) != model:
-                self._close_connection(org)
-                self.models[org] = model
-            return self._status(org)
+            report = self._connection(org).select_model(model)
+            if report["refusal"] is not None:
+                raise ValueError(report["refusal"])
+            self.models[org] = model
+            return self._status(org, report)
         if payload:
             raise ValueError("REFUSE_REQUEST")
         if command == "provider/status":
@@ -668,7 +668,7 @@ class StudioProvider:
         if command == "provider/test":
             self._require_model(org)
             return self._status(org, self._connection(org).probe(
-                synthetic_input="realityrode-studio-probe", timeout_seconds=30,
+                synthetic_input="realityrode-studio-probe", timeout_seconds=30, include_models=True,
             ))
         raise ValueError("REFUSE_REQUEST")
 
@@ -696,6 +696,8 @@ class StudioProvider:
 
     def _draft(self, org: OrgPaths, command: str, payload: dict) -> dict:
         self._require_model(org.org_id)
+        if command == "draft" and "model" in payload and payload["model"] != self.models[org.org_id]:
+            raise ValueError("REFUSE_MODEL_CHANGED")
         context = _build_read_only_context(org.knowledge_dir)
         if org.manifest:
             roles = set(org.manifest.active_roles)
@@ -703,7 +705,7 @@ class StudioProvider:
             context = {key: [item for item in ids if item not in excluded] for key, ids in context.items()}
             context["roles"] = [role for role in context["roles"] if role in roles]
         if command == "draft":
-            if payload.keys() - {"provider", "kind", "target_id", "prompt"}:
+            if payload.keys() - {"provider", "model", "kind", "target_id", "prompt"}:
                 raise ValueError("REFUSE_REQUEST")
             kind, prompt = payload.get("kind"), payload.get("prompt")
             if kind not in ("policy", "role", "workflow") or not isinstance(prompt, str) or not prompt.strip():

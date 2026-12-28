@@ -57,6 +57,7 @@ type ProbeUsage = {
 
 type ProviderStatus = {
   model: string;
+  available_models: string[];
   login_pending: boolean;
   refusal: string | null;
   states: {
@@ -74,7 +75,8 @@ const buttonClass =
 
 const refusalCopy: Record<string, string> = {
   REFUSE_NOT_INSTALLED: "The approved Codex CLI was unavailable.",
-  REFUSE_MODEL: "Save a model ID available to your Codex account.",
+  REFUSE_MODEL: "Choose a model available to your Codex account.",
+  REFUSE_SIGNED_OUT: "Connect a ChatGPT account to list available models.",
   REFUSE_AUTH_POLICY: "Sign in with a supported ChatGPT account.",
   REFUSE_ACCOUNT_CHANGED: "The Codex account changed. Check the connection and run a new probe.",
   REFUSE_TOOL_ISOLATION: "The host could not verify tool isolation.",
@@ -97,15 +99,7 @@ function verifiedAuthorizationUrl(value: string): string {
   return url.href;
 }
 
-export function CodexSetup({
-  organization,
-  authoringBusy,
-  onExecutionPermitted,
-}: {
-  organization: string;
-  authoringBusy: boolean;
-  onExecutionPermitted: (permitted: boolean) => void;
-}) {
+export function useCodexSetup(organization: string, enabled: boolean) {
   const [status, setStatus] = useState<ProviderStatus | null>(null);
   const [model, setModel] = useState("");
   const [authorizationUrl, setAuthorizationUrl] = useState<string | null>(null);
@@ -113,8 +107,8 @@ export function CodexSetup({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
-    onExecutionPermitted(false);
     // The local Studio worker accepts one request at a time. A Strict Mode
     // setup that is immediately cleaned up must not occupy that slot.
     queueMicrotask(() => {
@@ -124,7 +118,6 @@ export function CodexSetup({
           if (controller.signal.aborted) return;
           setStatus(next);
           setModel(next.model);
-          onExecutionPermitted(next.states.execution_permitted && !next.login_pending);
         })
         .catch((err: Error) => {
           if (!controller.signal.aborted) setError(explainRefusal(err.message));
@@ -134,19 +127,19 @@ export function CodexSetup({
         });
     });
     return () => controller.abort();
-  }, [organization, onExecutionPermitted]);
+  }, [organization, enabled]);
 
   const updateConnection = async (
     endpoint: Extract<StudioEndpoint, `provider/${string}`>,
   ) => {
     setBusy(true);
     setError(null);
-    onExecutionPermitted(false);
     try {
       if (endpoint === "provider/login/start") {
         const login = await studioRequest<{ authorization_url: string }>(organization, endpoint, {});
         setStatus((current) => current && {
           ...current,
+          available_models: [],
           login_pending: true,
           refusal: null,
           probe: undefined,
@@ -162,12 +155,11 @@ export function CodexSetup({
       } else {
         const payload: Record<string, string> | undefined = endpoint === "provider/status"
           ? undefined
-          : endpoint === "provider/configure" ? { model: model.trim() } : {};
+          : endpoint === "provider/configure" ? { model } : {};
         const next = await studioRequest<ProviderStatus>(organization, endpoint, payload);
         setStatus(next);
-        if (endpoint === "provider/configure" || !status) setModel(next.model);
+        setModel(next.model);
         if (!next.login_pending) setAuthorizationUrl(null);
-        onExecutionPermitted(next.states.execution_permitted && !next.login_pending);
       }
     } catch (err) {
       setError(explainRefusal(err instanceof Error ? err.message : String(err)));
@@ -176,13 +168,68 @@ export function CodexSetup({
     }
   };
 
+  const executionPermitted = Boolean(
+    enabled && !busy && !error && !status?.login_pending && status?.states.execution_permitted &&
+    model === status.model && status.available_models?.includes(model),
+  );
+  return { status, model, setModel, authorizationUrl, busy, error, updateConnection, executionPermitted };
+}
+
+type ConnectionSetup = ReturnType<typeof useCodexSetup>;
+
+export function CodexModelPicker({
+  setup,
+  disabled,
+}: {
+  setup: ConnectionSetup;
+  disabled: boolean;
+}) {
+  const { status, model, setModel, updateConnection, busy } = setup;
+  const models = status?.available_models ?? [];
+  const unavailableSelection = model && !models.includes(model);
+  const selectionDisabled = disabled || busy || status?.login_pending;
+  return (
+    <div className="flex flex-wrap items-end gap-2 text-xs">
+      <label className="flex flex-col gap-1">
+        <span className="font-medium text-secondary">Codex model</span>
+        <select
+          value={model}
+          onChange={(event) => setModel(event.target.value)}
+          disabled={selectionDisabled || models.length === 0}
+          className="rounded-control border border-border bg-page px-2.5 py-1.5"
+        >
+          <option value="" disabled>{models.length ? "Choose a model" : "No models available"}</option>
+          {unavailableSelection && <option value={model} disabled>{model} (unavailable)</option>}
+          {models.map((id) => <option key={id} value={id}>{id}</option>)}
+        </select>
+      </label>
+      <button type="button" className={buttonClass}
+        disabled={selectionDisabled || !models.includes(model) || model === status?.model}
+        onClick={() => void updateConnection("provider/configure")}>Save model</button>
+      <button type="button" className={buttonClass}
+        disabled={selectionDisabled || !models.includes(model) || model !== status?.model || !status?.states.model_available}
+        onClick={() => void updateConnection("provider/test")}>Run live probe</button>
+    </div>
+  );
+}
+
+export function CodexSetup({
+  setup,
+  authoringBusy,
+  showModelPicker,
+}: {
+  setup: ConnectionSetup;
+  authoringBusy: boolean;
+  showModelPicker: boolean;
+}) {
+  const { status, authorizationUrl, busy, error, updateConnection, executionPermitted } = setup;
   const states = status?.states;
   const statusRows = [
     ["Installed", states?.installed === undefined ? "Unknown" : states.installed ? "Yes" : "Unavailable"],
     ["Signed in", status?.login_pending ? "Pending" : states?.signed_in ? "Yes" : "Unverified"],
     ["Model available", states?.model_available ? "Yes" : "Unverified"],
     ["Live probe", states?.probe ?? "Unverified"],
-    ["Execution permitted", !busy && states?.execution_permitted && !error ? "Yes" : "Blocked"],
+    ["Execution permitted", executionPermitted ? "Yes" : "Blocked"],
   ];
   const disabled = busy || authoringBusy;
   const usage = status?.probe?.usage;
@@ -204,19 +251,7 @@ export function CodexSetup({
         ))}
       </dl>
       <div className="flex flex-wrap items-end gap-2 text-xs">
-        <label className="flex flex-col gap-1">
-          <span className="font-medium text-secondary">Codex model ID</span>
-          <input
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-            disabled={disabled || status?.login_pending}
-            maxLength={128}
-            className="rounded-control border border-border bg-page px-2.5 py-1.5 font-mono"
-          />
-        </label>
-        <button type="button" className={buttonClass}
-          disabled={disabled || !model.trim() || model.trim() === status?.model || status?.login_pending}
-          onClick={() => void updateConnection("provider/configure")}>Save model</button>
+        {showModelPicker && <CodexModelPicker setup={setup} disabled={disabled} />}
         <button type="button" className={buttonClass} disabled={disabled}
           onClick={() => void updateConnection("provider/status")}>Refresh status</button>
         {status?.login_pending ? (
@@ -237,10 +272,6 @@ export function CodexSetup({
             {states?.signed_in ? "Reconnect Codex" : "Connect Codex"}
           </button>
         )}
-        <button type="button" className={buttonClass}
-          disabled={disabled || !status?.model || model.trim() !== status.model ||
-            !states?.signed_in || !states.model_available || status.login_pending}
-          onClick={() => void updateConnection("provider/test")}>Run live probe</button>
       </div>
       {busy && <p role="status" className="text-xs text-muted">Checking the Codex connection…</p>}
       {status?.probe && (

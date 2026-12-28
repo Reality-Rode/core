@@ -19,7 +19,7 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Callable
-from contextlib import AbstractContextManager
+from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -124,12 +124,16 @@ def _render_doc(frontmatter: dict[str, Any], body: str) -> str:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def _atomic_write_bytes(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(content)
         os.replace(tmp_path, path)
     except Exception:
         try:
@@ -598,6 +602,70 @@ def get_proposal(
     return result
 
 
+def _authoring_lock(org: OrgPaths | None):
+    if org is None or org.manifest is None:
+        return nullcontext()
+
+    from .operator_store import _stat
+    from .orgs import _CreationLock
+
+    data = org.org_root / "data"
+    data.mkdir(exist_ok=True)
+    _stat(data, directory=True)
+    return _CreationLock(data / ".authoring.lock")
+
+
+def _new_role_manifest_update(org: OrgPaths, meta: dict, target: Path) -> tuple[Path, bytes, bytes] | None:
+    from knowledge.org_schema import OrgManifest
+    from .operator_store import _stat
+
+    if meta["kind"] != "role" or meta["status"] != "staged" or target.exists():
+        return None
+    path = org.org_root / "org.yaml"
+    _stat(path)
+    original = path.read_bytes()
+    raw = yaml.safe_load(original)
+    manifest = OrgManifest.model_validate(raw)
+    if manifest.id != org.org_id:
+        raise ValueError("Organization scope changed before promotion")
+    role_id = meta["target_id"]
+    if (manifest.status != "active" or manifest.template is not None or manifest.default_workflow is not None
+            or role_id in manifest.active_roles or role_id in manifest.excluded_ids):
+        return None
+    try:
+        # Older role documents can live outside knowledge/roles. Editing a disabled role must not activate it.
+        get_live_doc(org.knowledge_dir, None, "role", role_id)
+    except FileNotFoundError:
+        raw["active_roles"] = [*manifest.active_roles, role_id]
+        OrgManifest.model_validate(raw)
+        return path, original, yaml.safe_dump(raw, sort_keys=False, allow_unicode=True).encode("utf-8")
+    return None
+
+
+def _activate_promoted_role(writes: list[tuple[Path, bytes]], manifest_update: tuple[Path, bytes, bytes]) -> None:
+    from .operator_store import _stat
+
+    manifest, original, updated = manifest_update
+    snapshots = [(path, path.read_bytes() if path.exists() else None) for path, _ in writes]
+    written = 0
+    try:
+        for path, content in writes:
+            _atomic_write_bytes(path, content)
+            written += 1
+        # Commit the role activation last, after all of its files are ready.
+        _stat(manifest)
+        if manifest.read_bytes() != original:
+            raise ValueError("Organization manifest changed before promotion")
+        _atomic_write_bytes(manifest, updated)
+    except BaseException:
+        for path, content in reversed(snapshots[:written]):
+            if content is None:
+                path.unlink()
+            else:
+                _atomic_write_bytes(path, content)
+        raise
+
+
 def promote_proposal(
     knowledge_dir: Path,
     proposal_id: str,
@@ -605,8 +673,21 @@ def promote_proposal(
     evals_dir: Path | None = None,
     confirm_security_weakening: bool = False,
     author: str = "studio",
+    org: OrgPaths | None = None,
 ) -> dict[str, Any]:
     """Atomically promote a staged proposal into live knowledge/ and evals/."""
+    with _authoring_lock(org):
+        return _promote_proposal(knowledge_dir, proposal_id, evals_dir, confirm_security_weakening, author, org)
+
+
+def _promote_proposal(
+    knowledge_dir: Path,
+    proposal_id: str,
+    evals_dir: Path | None,
+    confirm_security_weakening: bool,
+    author: str,
+    org: OrgPaths | None,
+) -> dict[str, Any]:
     kdir = Path(knowledge_dir).resolve()
     edir = Path(evals_dir).resolve() if evals_dir is not None else _find_evals_roles_dir(kdir).resolve()
 
@@ -629,18 +710,11 @@ def promote_proposal(
 
     relpath = str(meta.get("target_relpath") or default_target_relpath(meta["kind"], meta["target_id"]))
     live_target = _confined_path(kdir, relpath)
-    _atomic_write_text(live_target, str(bundle["artifact_markdown"]))
-
-    attached: list[str] = []
-    if meta.get("attach_roles"):
-        changes = _apply_attach_roles(kdir, meta["target_id"], list(meta["attach_roles"]))
-        attached = sorted(changes.keys())
-
-    eval_written: str | None = None
-    if bundle.get("eval_yaml"):
-        eval_target = _confined_path(edir, f"{meta['target_id']}.yaml")
-        _atomic_write_text(eval_target, str(bundle["eval_yaml"]))
-        eval_written = str(eval_target)
+    if org is not None and org.manifest is not None and kdir != org.knowledge_dir:
+        raise ValueError("Promotion does not match the organization knowledge directory")
+    manifest_update = _new_role_manifest_update(org, meta, live_target) if org and org.manifest else None
+    artifact = str(bundle["artifact_markdown"])
+    eval_target = _confined_path(edir, f"{meta['target_id']}.yaml") if bundle.get("eval_yaml") else None
 
     now = _utc_now()
     meta["status"] = "promoted"
@@ -660,15 +734,32 @@ def promote_proposal(
     )
     meta["revision_history"] = rev
 
-    pdir = _proposal_dir(kdir, proposal_id)
-    _atomic_write_text(pdir / "proposal.json", json.dumps(meta, indent=2) + "\n")
+    meta_path = _proposal_dir(kdir, proposal_id) / "proposal.json"
+    meta_text = json.dumps(meta, indent=2) + "\n"
+    attached: list[str] = []
+    if manifest_update:
+        if not artifact.strip() or meta.get("attach_roles"):
+            raise ValueError("The role proposal has no valid definition to activate")
+        writes = [(live_target, artifact.encode("utf-8"))]
+        if eval_target:
+            writes.append((eval_target, str(bundle["eval_yaml"]).encode("utf-8")))
+        writes.append((meta_path, meta_text.encode("utf-8")))
+        _activate_promoted_role(writes, manifest_update)
+    else:
+        _atomic_write_text(live_target, artifact)
+        if meta.get("attach_roles"):
+            changes = _apply_attach_roles(kdir, meta["target_id"], list(meta["attach_roles"]))
+            attached = sorted(changes.keys())
+        if eval_target:
+            _atomic_write_text(eval_target, str(bundle["eval_yaml"]))
+        _atomic_write_text(meta_path, meta_text)
 
     return {
         "ok": True,
         "proposal": meta,
         "written_path": str(live_target),
         "attached_role_files": attached,
-        "eval_written": eval_written,
+        "eval_written": str(eval_target) if eval_target else None,
     }
 
 
@@ -838,19 +929,20 @@ def main(argv: list[str] | None = None) -> int:
             )
         elif args.cmd == "stage":
             payload = _read_stdin_json()
-            out = stage_proposal(
-                kind=str(payload["kind"]),
-                target_id=str(payload["target_id"]),
-                artifact_markdown=str(payload["artifact_markdown"]),
-                knowledge_dir=kdir,
-                evals_dir=edir,
-                proposal_id=payload.get("proposal_id"),
-                target_relpath=payload.get("target_relpath"),
-                attach_roles=payload.get("attach_roles"),
-                eval_yaml=payload.get("eval_yaml"),
-                author=str(payload.get("author") or "studio"),
-                summary=str(payload.get("summary") or ""),
-            )
+            with _authoring_lock(org):
+                out = stage_proposal(
+                    kind=str(payload["kind"]),
+                    target_id=str(payload["target_id"]),
+                    artifact_markdown=str(payload["artifact_markdown"]),
+                    knowledge_dir=kdir,
+                    evals_dir=edir,
+                    proposal_id=payload.get("proposal_id"),
+                    target_relpath=payload.get("target_relpath"),
+                    attach_roles=payload.get("attach_roles"),
+                    eval_yaml=payload.get("eval_yaml"),
+                    author=str(payload.get("author") or "studio"),
+                    summary=str(payload.get("summary") or ""),
+                )
         elif args.cmd == "list":
             out = {"ok": True, "proposals": list_proposals(kdir, status=args.status)}
         elif args.cmd == "get":
@@ -867,12 +959,14 @@ def main(argv: list[str] | None = None) -> int:
                 evals_dir=edir,
                 confirm_security_weakening=allow_weak,
                 author=str(payload.get("author") or "studio"),
+                org=org,
             )
         elif args.cmd == "discard":
             payload = _read_stdin_json() if not args.id else {}
             pid = args.id or str(payload["id"])
             reason = args.reason or str(payload.get("reason") or "")
-            out = discard_proposal(kdir, pid, reason=reason, author=str(payload.get("author") or "studio"))
+            with _authoring_lock(org):
+                out = discard_proposal(kdir, pid, reason=reason, author=str(payload.get("author") or "studio"))
         else:
             return 2
     except Exception as exc:

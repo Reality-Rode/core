@@ -1,0 +1,227 @@
+"""Per-operator team routing. Never read preferences from a project being opened."""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import yaml
+
+from . import operator_store as store, orgs, workflow_access
+from .org_resolver import find_code_root
+from .team_maps import build_team_map, export_teams, local_team_directory
+from .team_setup import SetupError, _read_request, _slug, _team_scope
+
+
+@dataclass(frozen=True)
+class TeamRoute:
+    org_id: str
+    team_id: str
+    workflow_ids: tuple[str, ...]
+    role_ids: tuple[str, ...]
+    policy_ids: tuple[str, ...]
+    directory: Path
+
+
+def _scope(root: Path) -> list[str]:
+    return ["team-directories", os.path.normcase(str(root.resolve()))]
+
+
+def _registry_path(root: Path) -> Path:
+    profile = workflow_access._profile_directory()
+    digest = hashlib.sha256(os.fsencode(_scope(root)[1])).hexdigest()
+    return profile / "team-directories" / (digest + ".json")
+
+
+def _prepare(path: Path, *, create: bool = False) -> bool:
+    profile = path.parent.parent
+    home = profile.parent
+    if not home.is_absolute() or str(home).startswith(("//", "\\\\")):
+        raise ValueError("Expected a local profile")
+    if os.name == "nt":
+        from ctypes import windll
+        if windll.kernel32.GetDriveTypeW(home.anchor) not in (2, 3, 6):
+            raise ValueError("Expected a local profile")
+    store._plain_directory(home)
+    if create:
+        if any(store._checkout_or_org(entry) for entry in (*home.parents, home)):
+            raise ValueError("Expected a profile outside a checkout")
+        profile.mkdir(mode=0o700, exist_ok=True)
+    try:
+        store._stat(profile, directory=True)
+        if create:
+            if store._checkout_or_org(profile):
+                raise ValueError("Expected a profile outside a checkout")
+            store._private_directory(path.parent)
+        store._stat(path.parent, directory=True, private=True)
+    except FileNotFoundError:
+        if create:
+            raise
+        return False
+    return True
+
+
+def _path(value: object) -> Path:
+    if not isinstance(value, str) or not value.isprintable() or not 1 <= len(value) <= 4096:
+        raise SetupError("Enter an absolute local folder path")
+    path = Path(value)
+    if not path.is_absolute() or path == Path(path.anchor) or ".." in path.parts or value.startswith(("//", "\\\\")):
+        raise SetupError("Choose a local folder below the drive root without parent traversal")
+    return path
+
+
+def _local(value: str) -> Path:
+    try:
+        return orgs._local_target_path(_path(value)).resolve(strict=True)
+    except (OSError, ValueError, RuntimeError):
+        raise SetupError("Choose an existing local directory without links or junctions") from None
+
+
+def _routes(entries: dict) -> dict[Path, tuple[str, str]]:
+    routes = {}
+    for org_id, teams in entries.items():
+        _slug(org_id)
+        if not isinstance(teams, dict):
+            raise SetupError("Invalid team directory settings")
+        for team_id, directories in teams.items():
+            _slug(team_id)
+            if not isinstance(directories, list) or not 1 <= len(directories) <= 64:
+                raise SetupError("Expected up to 64 directory paths per team")
+            for value in directories:
+                path = _path(value)
+                if path in routes:
+                    raise SetupError("A directory can only be assigned once")
+                routes[path] = (org_id, team_id)
+    return routes
+
+
+def _settings(entries: dict, org_id: str) -> dict:
+    _routes(entries)
+    teams = entries.get(org_id, {})
+    version = hashlib.sha256(json.dumps(teams, sort_keys=True).encode()).hexdigest()
+    return {"ok": True, "teams": teams, "version": version}
+
+
+def list_directories(root: Path, org_id: str) -> dict:
+    _team_scope(root, _slug(org_id))
+    path = _registry_path(root)
+    return _settings(store._load(path, _scope(root)) if _prepare(path) else {}, org_id)
+
+
+def _team(root: Path, org_id: str, team_id: str, folders: list[Path]) -> TeamRoute:
+    org_root, manifest = _team_scope(root, org_id)
+    if manifest and manifest.status != "active":
+        raise SetupError("Select an active organization")
+    if manifest and manifest.template and manifest.template.id == orgs.GAME_STUDIO_TEMPLATE:
+        if not manifest.target_repo:
+            raise SetupError("Game studio requires a target repository")
+        target = _local(str(root / manifest.target_repo.path))
+        if any(not folder.is_relative_to(target) for folder in folders):
+            raise SetupError("Choose directories inside the studio's target repository")
+    local = local_team_directory(org_root, require_valid=True)
+    teams = [*(manifest.teams if manifest else []), *(local.teams if local else [])]
+    matching = [team for team in teams if team.id == team_id]
+    if len(matching) != 1:
+        raise SetupError("Select an installed team with a unique ID")
+    current = build_team_map(org_root / "knowledge", organization_id=org_id,
+                             active_role_ids=manifest.active_roles if manifest else None)
+    projected = export_teams(matching, current)
+    if (not projected or not projected[0]["workflow_ids"] or not projected[0]["role_ids"]
+            or projected[0]["workflow_ids"] != matching[0].workflow_ids):
+        raise SetupError("The team needs valid workflows and active participants")
+    # Only legacy workflows have a session-hook entry point. Managed workflows
+    # must be started through the separately authorized workflow controller.
+    managed = {flow["id"] for flow in current["workflows"] if flow["communication"] is not None}
+    workflows = tuple(item for item in projected[0]["workflow_ids"] if item not in managed)
+    if not workflows:
+        raise SetupError("Managed workflows require the workflow controller. Choose a team with a session workflow.")
+    roles = tuple(projected[0]["role_ids"])
+    policies = {policy for role in current["roles"] if role["id"] in roles for policy in role["policies"]}
+    policies.update(policy for flow in current["workflows"] if flow["id"] in workflows
+                    for step in flow["steps"] for policy in step["policies"])
+    return TeamRoute(org_id, team_id, workflows, roles, tuple(sorted(policies)), folders[0])
+
+
+def save_directories(root: Path, org_id: str, request: dict) -> dict:
+    if request.keys() != {"team_id", "directories", "version"}:
+        raise SetupError("Invalid team directory fields")
+    team_id = _slug(request["team_id"])
+    _team_scope(root, _slug(org_id))
+    values = request["directories"]
+    if not isinstance(values, list) or len(values) > 64:
+        raise SetupError("Expected up to 64 directory paths per team")
+    folders = [_local(value) for value in values]
+    if folders:
+        _team(root, org_id, team_id, folders)
+    path = _registry_path(root)
+    _prepare(path, create=True)
+    with store._lock(path.with_suffix(".lock")):
+        entries = store._load(path, _scope(root))
+        if _settings(entries, org_id)["version"] != request["version"]:
+            raise SetupError("Directory assignments changed. Reload before saving.")
+        if folders:
+            entries.setdefault(org_id, {})[team_id] = [str(folder) for folder in folders]
+        else:
+            entries.get(org_id, {}).pop(team_id, None)
+            if not entries.get(org_id):
+                entries.pop(org_id, None)
+        result = _settings(entries, org_id)
+        store._save(path, path.with_suffix(".tmp"), _scope(root), entries)
+    return result
+
+
+def match_team(root: Path, directory: Path) -> TeamRoute | None:
+    try:
+        path = _registry_path(root)
+        if not _prepare(path):
+            return None
+        routes = _routes(store._load(path, _scope(root)))
+        if not routes:
+            return None
+        # Do not let an alias or a replaced assigned folder silently redirect a chat.
+        lexical = directory.absolute()
+        here = directory.resolve(strict=True)
+        assigned = next((entry for entry in (lexical, *lexical.parents) if entry in routes), None)
+        canonical = next((entry for entry in (here, *here.parents) if entry in routes), None)
+        if assigned != canonical:
+            raise SetupError("Conflicting directory assignments")
+        if assigned is None:
+            return None
+        if _local(str(lexical)) != here:
+            raise SetupError("Directory alias is not supported")
+        org_id, team_id = routes[assigned]
+        return _team(root, org_id, team_id, [assigned])
+    except (OSError, ValueError, RuntimeError, yaml.YAMLError):
+        raise ValueError("Cannot safely resolve local team assignments. Check dashboard settings.") from None
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--org", required=True)
+    parser.add_argument("command", choices=("team-directories", "save-team-directories"))
+    args = parser.parse_args(argv)
+    try:
+        root = Path.cwd().resolve()
+        if find_code_root(root) != root:
+            raise SetupError("Run team setup from the checkout root")
+        request = _read_request()
+        if args.command == "team-directories":
+            if request:
+                raise SetupError("Unexpected directory query fields")
+            result = list_directories(root, args.org)
+        else:
+            result = save_directories(root, args.org, request)
+    except SetupError as exc:
+        result = {"ok": False, "error": str(exc)}
+    except (OSError, ValueError, RuntimeError, yaml.YAMLError):
+        result = {"ok": False, "error": "Check private folder permissions and local team configuration."}
+    print(json.dumps(result))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

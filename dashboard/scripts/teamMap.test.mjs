@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { messageCounts, channels, channelPairs, groupMap, stepName } from "../src/lib/teamMap.ts";
+import { matchesTeamRun, deliveryChoices, messageCounts, channels, channelPairs, groupMap, stepName, rolePolicies, teamSelectionFromQuery } from "../src/lib/teamMap.ts";
 
 const steps = [
   { id: "plan", role: "role-planner", policies: ["brief"] },
@@ -68,4 +68,51 @@ test("recorded counts respect type and direction, with missing data distinct fro
   assert.equal(messageCounts(rows, "question")("plan", "build"), 3);
   assert.equal(messageCounts(rows, "question")("build", "plan"), 0);
   assert.equal(messageCounts(rows)("build", "plan"), 1);
+});
+
+test("team selection follows the organization and does not borrow live roles for starter previews", () => {
+  const a = {id: "alice", policies: ["studio"]};
+  const b = {id: "bob", policies: ["build"]};
+  const workflows = [{id:"play", steps:[{role:"alice", policies:["review"]}]}];
+  const current = {roles:[a,b], policies:["studio","review","build"].map(id=>({id})), workflows};
+  const example = {roles:[a], policies:[{id:"studio"}], workflows};
+  const teams = [{id:"build", name:"Build", role_ids:["alice"], workflow_ids:["play"]}];
+  const starters = [{id:"build", name:"Starter"}];
+  const select = q => teamSelectionFromQuery(new URLSearchParams(q), {current,build:example}, teams, starters);
+  assert.deepEqual(select("group=build").map.roles, [a]);
+  assert.deepEqual(select("group=build").map.policies.map(p=>p.id), ["studio","review"]);
+  assert.equal(select("group=build").preview, false);
+  assert.equal(select("team=build").map, example);
+  assert.equal(select("example=build").map, example);
+  assert.equal(select("group=missing").map, undefined);
+  assert.equal(select("group=missing").scopeQuery, "group=missing");
+  assert.equal(select("").scopeQuery, "");
+});
+
+test("role detail combines role and workflow rules only for the current participant", () => {
+  const role = {id: "writer", policies: ["shared"]};
+  const flows = [{steps: [{role: "writer", policies: ["verify", "shared"]}, {role: "reader", policies: ["other"]}]}];
+  assert.deepEqual(rolePolicies(role, flows), ["shared", "verify"]);
+  assert.deepEqual(role.policies, ["shared"]);
+});
+
+test("one delivery choice follows the installed default and keeps version-specific teams", () => {
+  const legacy = {id: "feature-delivery"};
+  const v2 = {id: "feature-delivery-v2"};
+  const other = {id: "custom-v2"};
+  const rows = [legacy, v2, other];
+  assert.deepEqual(deliveryChoices(rows), [legacy, other]);
+  assert.deepEqual(deliveryChoices(rows, v2.id), [v2, other]);
+  assert.deepEqual(deliveryChoices([v2, other]), [v2, other]);
+  assert.deepEqual(deliveryChoices([legacy], v2.id), [legacy]);
+  assert.equal(rows.length, 3);
+});
+
+test("shared workflows do not mix team run histories", () => {
+  const run = {workflow_id: "build", team_id: "first"};
+  assert.equal(matchesTeamRun(run, "first", false), true);
+  assert.equal(matchesTeamRun(run, "second", false), false);
+  assert.equal(matchesTeamRun(run, null, true), false);
+  assert.equal(matchesTeamRun({workflow_id: "build"}, "first", false), false);
+  assert.equal(matchesTeamRun({workflow_id: "build"}, null, false), true);
 });

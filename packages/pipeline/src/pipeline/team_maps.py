@@ -15,6 +15,7 @@ import yaml
 from knowledge.org_schema import OrgTeam, TeamDirectory
 
 from .injector import _superseded_targets
+from .operator_store import _stat
 from .redaction import redact_text
 from .session_hook import REWORK_ALLOWED_ROLES
 from .watchdog import normalize_config
@@ -25,6 +26,7 @@ from .workflow_spec import parse_workflow_spec, validate_workflow_spec
 _FRONTMATTER = re.compile(r"\A---[ \t]*\n(.*?)\n---[ \t]*(?:\n|\Z)", re.DOTALL)
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _KINDS = {"role", "policy", "workflow"}
+TEAM_DIRECTORY_LIMIT = 256 * 1024
 
 
 def _safe_id(value: object) -> bool:
@@ -41,16 +43,48 @@ def _linked(path: Path) -> bool:
     )
 
 
-def default_team_directory(root: Path) -> TeamDirectory | None:
-    """Default has no organization manifest. Only inspect its local display settings."""
+class _TeamDirectoryLoader(yaml.SafeLoader):
+    alias_count = 0
+
+    def compose_node(self, parent, index):
+        if self.check_event(yaml.AliasEvent):
+            self.alias_count += 1
+            if self.alias_count > 32:
+                raise ValueError("Team data contains too many YAML aliases")
+        return super().compose_node(parent, index)
+
+    def construct_mapping(self, node, deep=False):
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise ValueError("Team data must not contain duplicate YAML keys")
+        return mapping
+
+
+def local_team_directory(root: Path, *, require_valid: bool = False) -> TeamDirectory | None:
+    """Read local display settings for an organization without following links."""
     path = root / "data" / "teams.yaml"
-    if _linked(path.parent) or _linked(path) or not path.is_file():
-        return None
     try:
-        return TeamDirectory.model_validate(yaml.safe_load(path.read_text(encoding="utf-8-sig")))
+        _stat(path.parent, directory=True)
+        expected = _stat(path)
+        with path.open("rb") as stream:
+            if not os.path.samestat(os.fstat(stream.fileno()), expected):
+                raise ValueError("Team data changed while opening")
+            raw = stream.read(TEAM_DIRECTORY_LIMIT + 1)
+        if len(raw) > TEAM_DIRECTORY_LIMIT:
+            raise ValueError("Team data exceeds the size limit")
+        return TeamDirectory.model_validate(yaml.load(raw.decode("utf-8-sig"), Loader=_TeamDirectoryLoader))
+    except FileNotFoundError:
+        if require_valid and os.path.lexists(path):
+            raise ValueError("Team data changed while opening") from None
     except (OSError, ValueError, RecursionError, yaml.YAMLError):
-        # Optional display settings must not break the workflow or its history.
-        return None
+        if require_valid:
+            raise ValueError("Local team data is invalid or unsafe") from None
+    # Optional display settings must not break the workflow or its history.
+    return None
+
+
+def default_team_directory(root: Path) -> TeamDirectory | None:
+    return local_team_directory(root)
 
 
 def _documents(kdir: Path, organization_id: str) -> Iterator[tuple[dict, str]]:
@@ -242,22 +276,31 @@ def _managed_flow(fm: dict, roles: dict[str, dict], policy_ids: Collection[str],
 def export_teams(teams: list[OrgTeam], current_map: dict) -> list[dict]:
     current_roles = {role["id"] for role in current_map.get("roles", [])}
     workflow_roles = {
-        workflow["id"]: {step["role"] for step in workflow["steps"]}
+        workflow["id"]: [step["role"] for step in workflow["steps"]]
         for workflow in current_map.get("workflows", [])
     }
     exported = []
     for team in teams:
         if not _safe_id(team.id):
             continue
-        role_ids = [role_id for role_id in team.role_ids if role_id in current_roles]
+        workflow_ids = [
+            workflow_id for workflow_id in team.workflow_ids
+            if workflow_id in workflow_roles and current_roles.issuperset(workflow_roles[workflow_id])
+        ]
+        if team.derive_roles:
+            role_ids = list(dict.fromkeys(
+                role_id for workflow_id in workflow_ids for role_id in workflow_roles[workflow_id]
+            ))
+        else:
+            role_ids = [role_id for role_id in team.role_ids if role_id in current_roles]
         role_set = set(role_ids)
         exported.append({
             "id": team.id,
             "name": _plain(team.name, 100) or team.id,
             "role_ids": role_ids,
             "workflow_ids": [
-                workflow_id for workflow_id in team.workflow_ids
-                if workflow_id in workflow_roles and workflow_roles[workflow_id] <= role_set
+                workflow_id for workflow_id in workflow_ids
+                if role_set.issuperset(workflow_roles[workflow_id])
             ],
         })
     return exported
@@ -310,7 +353,7 @@ def build_team_map(
 
     flows = []
     for doc_id, (fm, body) in docs.items():
-        if fm["type"] != "workflow":
+        if fm["type"] != "workflow" or fm.get("preview_only") is True:
             continue
         try:
             version = fm.get("schema_version")

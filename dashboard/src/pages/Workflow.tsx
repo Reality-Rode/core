@@ -3,7 +3,8 @@ import {displayName,timeLabel} from "@/lib/displayNames";
 import { useMemo, useState } from "react";
 import { executions, type ManagedRun } from "@/lib/execution";
 import { workflowPause } from "@/lib/workflowPause";
-import { useWorkflowSnapshot } from "@/lib/useWorkflowSnapshot";
+import { deliveryChoices, matchesTeamRun } from "@/lib/teamMap";
+import { useTeamScope } from "@/lib/teamScope";
 import { Link, useSearchParams  } from "react-router-dom";
 import { CheckCircle2, CircleDot, MinusCircle } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
@@ -130,11 +131,9 @@ export function WorkflowPage() {
   const [turnsPage, setTurnsPage] = useState(1);
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const following = searchParams.has("execution") && !searchParams.has("example") &&
-    !searchParams.has("team") && explorerView(searchParams) !== "runs";
-  const { payload, loaded, error, refreshing, refresh } = useWorkflowSnapshot(following);
-
-  const sessions: WorkflowSession[] = useMemo(() => {
+  const {snapshot, preview, map, groups, scopeQuery} = useTeamScope();
+  const {payload, loaded, error, refreshing, refresh} = snapshot;
+  const availableSessions: WorkflowSession[] = useMemo(() => {
     if (!payload) return [];
     if (Array.isArray(payload.sessions) && payload.sessions.length > 0) {
       return payload.sessions;
@@ -143,6 +142,7 @@ export function WorkflowPage() {
       return [
         {
           session_id: payload.session_id,
+          team_id: payload.team_id,
           task: payload.task ?? "",
           workflow_run_id: payload.workflow_run_id,
           workflow_id: payload.workflow_id ?? "feature-delivery",
@@ -170,7 +170,11 @@ export function WorkflowPage() {
 
   const requestedId = searchParams.get("session");
   const requestedRunId = searchParams.get("run");
-  const managedRuns = payload?.managed_runs ?? [];
+  const groupId = searchParams.get("group");
+  const matches = (row: {workflow_id: string; team_id?: string}) => matchesTeamRun(row, groupId, preview);
+  const sessions = availableSessions.filter(matches);
+  const managedRuns = (payload?.managed_runs ?? []).filter(matches);
+  const workflowCount = deliveryChoices<{id: string}>(map?.workflows ?? payload?.workflows ?? [], payload?.default_workflow).length;
   const workflowRunIds = [...new Set(sessions.map((s) => s.workflow_run_id).filter((id): id is string => Boolean(id)))].sort();
   const hasLegacySessions = sessions.some((s) => !s.workflow_run_id);
   const requestedSession = sessions.find((s) => s.session_id === requestedId);
@@ -251,14 +255,14 @@ export function WorkflowPage() {
 
   return (
     <Page
-      title="Work in progress"
-      lede="See who is responsible, how the team communicates and which steps needed another attempt."
+      title="Teams and workflows"
+      lede="An organization contains teams. Each team groups workflows, which assign roles and the policies those roles follow."
     >
       <ErrorBanner message={error} />
 
       {loaded && error && <button type="button" disabled={refreshing} onClick={refresh}
         className="rr-focus mb-3 text-sm font-semibold text-accent-mid hover:underline">Retry update</button>}
-      {loaded && payload?.team_maps && <TeamExplorer maps={payload.team_maps} groups={payload.teams}
+      {loaded && payload?.team_maps && <TeamExplorer maps={payload.team_maps} groups={groups}
         sessions={sessions} runs={managedRuns} generatedAt={payload.generated_at}
         refreshing={refreshing} refresh={refresh} />}
       {!loaded ? (
@@ -267,7 +271,7 @@ export function WorkflowPage() {
         : !activeSession && !activeManagedRun ? (
         <EmptyState
           title="No workflow sessions yet"
-          hint="There is no recorded work in this organization yet."
+          hint={preview ? "Starter previews have no recorded runs." : "No recorded work for this selection yet."}
         />
       ) : (
         <div className="space-y-6 text-sm">
@@ -322,18 +326,18 @@ export function WorkflowPage() {
             ) : null}
               </>
             )}
-            {payload?.workflows && payload.workflows.length > 0 ? (
+            {workflowCount > 0 ? (
               <span className="rounded border border-border bg-page px-2 py-0.5 font-mono text-xs text-secondary">
-                {payload.workflows.length} workflow{payload.workflows.length === 1 ? "" : "s"} defined
+                {workflowCount} workflow{workflowCount === 1 ? "" : "s"} defined
               </span>
             ) : null}
             {canMap && <button type="button"
               className="rr-focus rounded-control bg-accent px-3 py-2 text-xs font-semibold text-white"
-              onClick={() => setSearchParams({view: "flow", flow: historyFlow.id, execution: historyKey})}>
+              onClick={() => setSearchParams({...Object.fromEntries(new URLSearchParams(scopeQuery)), view: "flow", flow: historyFlow.id, execution: historyKey})}>
               View on map →
             </button>}
             <Link
-              to="/studio?tab=workflows"
+              to={"/studio?tab=workflows" + (scopeQuery ? "&" + scopeQuery : "")}
               className="ml-auto rounded-control border border-border bg-page px-2.5 py-1 text-xs font-medium text-accent-mid hover:bg-accent-tint"
             >
               Author Workflows →

@@ -46,6 +46,20 @@ export function displayName(id: string) {
   ).join(" ");
 }
 
+// Only collapse the two built-in delivery definitions after resolving membership.
+// Old links and recorded executions can still request their exact version.
+export function deliveryChoices<T extends {id: string}>(rows: T[], preferred?: string | null): T[] {
+  const legacy = "feature-delivery";
+  const managed = "feature-delivery-v2";
+  if (!rows.some(row => row.id === legacy) || !rows.some(row => row.id === managed)) return rows;
+  return rows.filter(row => row.id !== (preferred === managed ? legacy : managed));
+}
+
+export function deliveryMap(map: TeamMap, preferred?: string | null): TeamMap {
+  const workflows = deliveryChoices(map.workflows, preferred);
+  return workflows === map.workflows ? map : {...map, workflows};
+}
+
 export function groupMap(map: TeamMap, group: TeamGroup): TeamMap {
   const roles = map.roles.filter(role => group.role_ids.includes(role.id));
   const known = new Set(roles.map(role => role.id));
@@ -84,4 +98,42 @@ export function channelPairs(flow: TeamFlow, links: ReturnType<typeof channels>)
     }
   }
   return pairs;
+}
+
+// The URL identifies the selection. Only IDs found in this organization's
+// current snapshot can resolve to a team or starter.
+export function teamSelectionFromQuery(
+  query: URLSearchParams, maps: Record<string, TeamMap>, groups: TeamGroup[],
+  starters: ReadonlyArray<{id: string; name: string}>,
+) {
+  const example = query.get("example") ?? query.get("team");
+  const group = query.get("group");
+  if (example) {
+    const starter = starters.find(entry => entry.id === example);
+    return {scopeQuery: new URLSearchParams({example}).toString(), preview: true,
+      label: starter?.name ?? "Unavailable starter", map: starter && maps[starter.id] ? deliveryMap(maps[starter.id], "feature-delivery-v2") : undefined};
+  }
+  if (group) {
+    const team = groups.find(entry => entry.id === group);
+    return {scopeQuery: new URLSearchParams({group}).toString(), preview: false,
+      label: team?.name ?? "Unavailable team", map: team && maps.current ? groupMap(maps.current, team) : undefined};
+  }
+  return {scopeQuery: "", preview: false, label: "All teams", map: undefined};
+}
+
+/** Role requirements plus the additional rules on each of its workflow steps. */
+export function rolePolicies(role: TeamRole, workflows: TeamFlow[]) {
+  const required = new Set(role.policies);
+  for (const flow of workflows) {
+    for (const step of flow.steps) {
+      if (step.role === role.id) for (const policy of step.policies) required.add(policy);
+    }
+  }
+  return [...required];
+}
+
+// A shared workflow does not establish which team owned a run.
+// Historical sessions without a team stay in the organization-wide history.
+export function matchesTeamRun(row: {workflow_id: string; team_id?: string}, group: string | null, preview: boolean) {
+  return !preview && (!group || row.team_id === group);
 }

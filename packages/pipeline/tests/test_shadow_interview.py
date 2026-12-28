@@ -56,7 +56,15 @@ class _FakeConnection:
         self.calls = []
 
     def status(self):
-        return {"states": {"execution_permitted": self.passed}}
+        return {
+            "states": {"execution_permitted": self.passed},
+            "available_models": ["fixture-model"],
+            "refusal": None,
+        }
+
+    def select_model(self, model):
+        assert model == "fixture-model"
+        return self.status()
 
     def probe(self, **kwargs):
         self.passed = True

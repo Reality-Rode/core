@@ -6,11 +6,17 @@ import {
   GitBranch, LayoutDashboard, Search, Settings, UserRound, Wallet, X,
 } from "@/components/icons";
 import { cn } from "@/lib/cn";
+import { isAuthoringAvailable } from "@/lib/api";
+import { TeamScopeContext, useTeamScope } from "@/lib/teamScope";
+import { useWorkflowSnapshot } from "@/lib/useWorkflowSnapshot";
+import { teamSelectionFromQuery, type TeamGroup } from "@/lib/teamMap";
+import { starters } from "@/lib/teamSetup";
+import { TeamLibrary } from "./TeamLibrary";
 
 const GROUPS = [
   { title: "Start", items: [{ to: "/", label: "Overview", icon: LayoutDashboard, end: true }] },
   { title: "Daily work", items: [
-    { to: "/workflow", label: "Work in progress", icon: GitBranch },
+    { to: "/workflow", label: "Teams and workflows", icon: GitBranch },
     { to: "/traces", label: "Activity history", icon: Activity },
     { to: "/agents", label: "Roles and rules", icon: UserRound },
   ] },
@@ -22,17 +28,18 @@ const GROUPS = [
   ] },
   { title: "Administration", items: [
     { to: "/knowledge", label: "Instructions and policies", icon: BookOpenText },
-    { to: "/studio", label: "Review changes", icon: FilePenLine },
+    { to: "/studio", label: "Studio", icon: FilePenLine },
     { to: "/settings", label: "Data and settings", icon: Settings },
   ] },
 ];
 
 function Navigation({ onNavigate }: { onNavigate?: () => void }) {
+  const {scopeQuery} = useTeamScope();
   return <nav aria-label="Main navigation" className="flex flex-col gap-5 px-3 py-4">
     {GROUPS.map((group) => <section key={group.title} aria-label={group.title}>
       <h2 className="px-3 pb-1.5 text-[.6875rem] font-semibold uppercase tracking-[.12em] text-muted">{group.title}</h2>
       <div className="flex flex-col gap-0.5">{group.items.map((item) => <NavLink
-        key={item.to} to={item.to} end={"end" in item ? item.end : false} onClick={onNavigate}
+        key={item.to} to={item.to + (scopeQuery ? "?" + scopeQuery : "")} end={"end" in item ? item.end : false} onClick={onNavigate}
         className={({ isActive }) => cn(
           "rr-nav-link rr-focus flex min-h-10 items-center gap-3 rounded-control border-l-[3px] px-3 py-2 text-[.8125rem] transition-colors",
           isActive ? "border-accent-mid bg-white font-semibold text-fg shadow-sm" : "border-transparent text-secondary hover:bg-white/80 hover:text-fg",
@@ -53,6 +60,33 @@ export function Shell() {
   const menuButton = useRef<HTMLButtonElement>(null);
   const orgId = decodeURIComponent(window.location.pathname.split("/")[2] || "default");
   const location = useLocation();
+  const navigate = useNavigate();
+  const query = new URLSearchParams(location.search);
+  const onWorkflow = location.pathname === "/workflow";
+  const following = onWorkflow && query.has("execution") && !query.has("example") &&
+    !query.has("team") && !query.has("run") && !query.has("session") && query.get("view") !== "runs";
+  const snapshot = useWorkflowSnapshot(following);
+  const [created, setCreated] = useState<TeamGroup[]>([]);
+  const stored = snapshot.payload?.teams ?? [];
+  const groups = [...stored, ...created.filter(team => !stored.some(item => item.id === team.id))];
+  const maps = snapshot.payload?.team_maps ?? {};
+  const examples = orgId === "default" ? starters.filter(item => maps[item.id]) : [];
+  const selection = teamSelectionFromQuery(query, maps, groups, examples);
+  const { scopeQuery, map, preview } = selection;
+  const organizationName = orgs.find(org => org.id === orgId)?.name ?? (orgId === "default" ? "Default" : orgId);
+  const scope = { ...selection, snapshot, groups, organizationName,
+    addTeam: (team: TeamGroup) => setCreated(prev => [...prev.filter(item => item.id !== team.id), team]) };
+  const authoring = isAuthoringAvailable();
+  const catalog = ["/knowledge", "/studio", "/agents"].includes(location.pathname);
+  const changeTeam = (value: string) => {
+    if (value === "new") return navigate("/workflow?setup=team");
+    const params = new URLSearchParams(value);
+    if (location.pathname === "/studio" && query.has("tab")) params.set("tab", query.get("tab")!);
+    navigate({ pathname: catalog || (location.pathname === "/settings" && !params.has("example")) ? location.pathname : "/workflow", search: params.toString() });
+  };
+  // Re-entering the map after an approved change needs fresh definitions.
+  const { refresh } = snapshot;
+  useEffect(() => { if (onWorkflow) refresh(); }, [onWorkflow, refresh]);
   useEffect(() => {
     fetch("/api/orgs").then(async (res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -75,10 +109,15 @@ export function Shell() {
   }, [menuOpen]);
 
   const changeOrg = (next: string) => {
+    if (next === "+new") {
+      if (orgId === "default") navigate("/workflow?setup=organization");
+      else window.location.assign("/o/default/workflow?setup=organization");
+      return;
+    }
     window.location.assign(organizationPath(next, location.pathname));
   };
 
-  return <div className="flex min-h-screen bg-page text-fg">
+  return <TeamScopeContext.Provider value={scope}><div className="flex min-h-screen bg-page text-fg">
     <aside className="hidden w-[15.5rem] shrink-0 border-r border-border bg-sidebar md:sticky md:top-0 md:flex md:h-screen md:flex-col md:overflow-y-auto">
       <div className="flex h-[5.25rem] shrink-0 items-center border-b border-border px-5">
         <img src="/reality-rode-logo.png" alt="RealityRode" className="h-12 max-w-full object-contain object-left" />
@@ -92,13 +131,24 @@ export function Shell() {
           <button ref={menuButton} type="button" aria-controls="navigation-menu" aria-haspopup="dialog" className="rr-focus inline-flex size-11 shrink-0 items-center justify-center rounded-control border border-border bg-surface text-secondary md:hidden" aria-label={menuOpen ? "Close navigation menu" : "Open navigation menu"} aria-expanded={menuOpen} onClick={() => setMenuOpen((open) => !open)}>
             {menuOpen ? <X size={19} /> : <span className="flex flex-col gap-1" aria-hidden="true"><span className="h-0.5 w-4 rounded bg-current" /><span className="h-0.5 w-4 rounded bg-current" /><span className="h-0.5 w-4 rounded bg-current" /></span>}
           </button>
-          <div className="hidden size-9 shrink-0 place-items-center rounded-xl bg-page text-secondary md:grid"><Building2 size={18} aria-hidden="true" /></div>
-          <label className="flex min-w-0 max-w-[44%] items-center gap-1 text-sm sm:max-w-56">
-            <Building2 size={16} className="shrink-0 text-muted md:hidden" aria-hidden="true" />
-            <span className="sr-only">Organization</span>
-            <select className="rr-focus min-w-0 max-w-full border-0 bg-transparent py-2 pr-1 text-sm font-medium text-fg" aria-label="Organization" value={orgId} onChange={(event) => changeOrg(event.target.value)}>
-              {!orgs.some((org) => org.id === orgId) && <option value={orgId}>{orgId}</option>}
-              {orgs.map((org) => <option key={org.id} value={org.id}>{org.name}</option>)}
+          <label className="flex min-w-0 max-w-52 flex-1 flex-col gap-0.5">
+            <span className="flex items-center gap-1 text-[.6875rem] font-medium text-muted"><Building2 size={13} aria-hidden="true" />Organization</span>
+            <select className="rr-focus -ml-1 min-w-0 truncate bg-transparent text-sm font-semibold" aria-label="Organization" value={orgId} onChange={event => changeOrg(event.target.value)}>
+              {!orgs.some(org => org.id === orgId) && <option value={orgId}>{organizationName}</option>}
+              {orgs.map(org => <option key={org.id} value={org.id}>{org.name}</option>)}
+              {authoring && <option value="+new">+ New organization</option>}
+            </select>
+          </label>
+          <label className="flex min-w-0 max-w-56 flex-1 flex-col gap-0.5 border-l border-border pl-3 sm:pl-4">
+            <span className="text-[.6875rem] font-medium text-muted">{preview ? "Team · Preview" : "Team"}</span>
+            <select aria-label="Team" className="rr-focus -ml-1 min-w-0 truncate bg-transparent text-sm font-semibold" value={scopeQuery} onChange={event => changeTeam(event.target.value)}>
+              <option value="">All teams</option>
+              {scopeQuery && !map && <option value={scopeQuery}>{snapshot.loaded ? "Unavailable" : "Loading…"}</option>}
+              {groups.map(team => <option key={team.id} value={"group=" + team.id}>{team.name}</option>)}
+              {authoring && <option value="new">+ New team</option>}
+              {examples.length > 0 && <optgroup label="Starter previews">
+                {examples.map(item => <option key={item.id} value={"example=" + item.id}>{item.name}</option>)}
+              </optgroup>}
             </select>
           </label>
           {location.pathname !== "/evals" && <SearchInput orgId={orgId} />}
@@ -115,9 +165,15 @@ export function Shell() {
         </div>
         <Navigation onNavigate={() => setMenuOpen(false)} />
       </dialog>
-      <Outlet />
+      {scopeQuery && (catalog || onWorkflow) && !map
+        ? <div role="status" className="p-6 text-sm">{snapshot.loaded
+          ? <>This team is unavailable in {organizationName}. <button type="button" className="font-semibold text-accent-mid underline" onClick={() => changeTeam("")}>Show all teams</button></>
+          : "Loading team…"}</div>
+        : map && catalog && (preview || location.pathname !== "/studio")
+          ? <TeamLibrary key={scopeQuery} map={map} />
+          : <Outlet key={onWorkflow ? "workflow" : scopeQuery} />}
     </main>
-  </div>;
+  </div></TeamScopeContext.Provider>;
 }
 
 export function ErrorBanner({ message, title = "Data load error" }: { message: string | null | undefined; title?: string }) {
@@ -146,14 +202,15 @@ export function Page({ title, lede, children }: { title: string; lede?: string; 
 function SearchInput({ orgId }: { orgId: string }) {
   const navigate = useNavigate();
   const [query, setQuery] = useState("");
+  const {scopeQuery} = useTeamScope();
   useEffect(() => setQuery(""), [orgId]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const params = new URLSearchParams();
+    const params = new URLSearchParams(scopeQuery);
     if (query.trim()) params.set("q", query.trim());
     navigate(`/evals${params.size ? `?${params.toString()}` : ""}`);
   };
-  return <form onSubmit={submit} role="search" className="relative ml-auto flex min-w-0 max-w-[13rem] flex-1 items-center sm:max-w-sm">
+  return <form onSubmit={submit} role="search" className="relative ml-auto hidden min-w-0 max-w-sm flex-1 items-center sm:flex">
     <Search size={16} className="pointer-events-none absolute left-3 text-muted" aria-hidden="true" />
     <input aria-label="Find a check" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search" className="rr-focus h-10 w-full min-w-0 rounded-xl border border-border bg-page py-2 pl-9 pr-3 text-sm placeholder:text-muted" />
     <span className="sr-only">Press Enter to search Quality checks.</span>
