@@ -1,6 +1,6 @@
 import pytest
 from pipeline.session_hook import admit_session, load_workflow_config, suggest_role
-from packages.pipeline.tests.test_workflow_dynamic import _seed_custom_workflow
+from test_workflow_dynamic import _seed_custom_workflow
 
 
 def test_custom_default_workflow_and_missing_workflow_fail_closed(tmp_path):

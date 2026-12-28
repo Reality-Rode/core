@@ -44,7 +44,7 @@ jobs:
           cache: pip
       - name: Install
         run: |
-          pip install -e ".[test]"
+          pip install -e ".[test]" -e ../pipeline
       - name: Run tests
         run: |
           pytest -q --tb=line
