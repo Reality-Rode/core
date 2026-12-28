@@ -42,6 +42,8 @@ python -B -m pipeline.export_ui --org default --repo . --out results/outcome-che
 
 In `results/outcome-check/evals.json`, filter on `agent_id == "outcome-integrity"`. The four controls check a fresh write, a no-op after that write, a stale revision and an intake row with no run. A passing negative control means the false success was caught. These checks never supply production labels. The [runner](../packages/harness/src/harness/runner.py) requires each expected key to be recorded during this attempt and read back from the store. `RunResult.verification` reports the effect separately from schema and judge checks. A direct verifier snapshot has no trial history.
 
+The [cross-industry checks](./plans/portability.md) repeat six controls across two synthetic projects. Filter by source `portability` in the Default export. These results stay outside production denominators.
+
 ## Record a supervised job
 
 Use a **trusted local operator** and a fresh job and run ID for every attempt. Protect the files from workers and keep them out of source control. This reporting path assumes trusted writers. It cannot authenticate a writer, detect edited history or restrict a worker's filesystem access. Use synthetic projects until those controls exist.

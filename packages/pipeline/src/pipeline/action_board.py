@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 import hashlib
 import json
 import re
+from types import MappingProxyType
 
 from .redaction import redact_text
 
@@ -15,6 +17,7 @@ from .redaction import redact_text
 ACTIONS = ("queue-playtest", "queue-art-review")
 MODES = ("simulation", "observation", "assisted", "conditional", "bounded")
 
+_DESTINATIONS = MappingProxyType({action: f"studio-review-inbox/{action}" for action in ACTIONS})
 _ACTOR = "local-operator"
 _OFFLINE_SCOPE = "sha256:" + hashlib.sha256(b"offline-action-board").hexdigest()
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -66,10 +69,14 @@ def _iso(now: datetime) -> str:
 
 def validate_request(request: dict) -> None:
     """Validate request shape before the host resolves a managed subject."""
+    _validate_request(request, _DESTINATIONS)
+
+
+def _validate_request(request: dict, destinations: Mapping[str, str]) -> None:
     if type(request) is not dict:
         raise ValueError("Invalid approval request.")
     op, action = request.get("op"), request.get("action")
-    if type(op) is not str or op not in _FIELDS or type(action) is not str or action not in ACTIONS:
+    if type(op) is not str or op not in _FIELDS or type(action) is not str or action not in destinations:
         raise ValueError("Invalid approval request.")
     fields = _FIELDS[op] | {"op", "action"}
     if op == "configure" and request.get("mode") == "conditional":
@@ -124,6 +131,7 @@ class _Policy:
 class _Action:
     action: str
     scope_digest: str
+    destination: str
     version: int = 0
     policy_version: int = 0
     paused: bool = False
@@ -134,10 +142,6 @@ class _Action:
     inbox: dict[str, dict] = field(default_factory=dict)
     events: list[dict] = field(default_factory=list)
     last_event: datetime | None = None
-
-    @property
-    def destination(self) -> str:
-        return f"studio-review-inbox/{self.action}"
 
     @property
     def policy(self) -> _Policy:
@@ -306,8 +310,11 @@ class _Action:
         self.last_event = now
 
 
-def _replay(state: dict, scope_digest: str) -> dict[str, _Action]:
-    actions = {action: _Action(action, scope_digest) for action in ACTIONS}
+def _replay(state: dict, scope_digest: str, destinations: Mapping[str, str]) -> dict[str, _Action]:
+    actions = {
+        action: _Action(action, scope_digest, destination)
+        for action, destination in destinations.items()
+    }
     if type(state) is not dict:
         raise ValueError("Invalid approval state.")
     if not state:
@@ -327,7 +334,7 @@ def _replay(state: dict, scope_digest: str) -> dict[str, _Action]:
                 if type(entry) is not dict or entry.keys() != {"at", "request", "subject"}:
                     raise ValueError
                 request, subject = entry["request"], entry["subject"]
-                validate_request(request)
+                _validate_request(request, destinations)
                 if request["action"] != action or request["op"] in _READ:
                     raise ValueError
                 _validate_subject(request["op"], subject)
@@ -345,13 +352,20 @@ def apply(
     state: dict, request: dict, subject: dict | None, now: datetime, *, scope_digest: str = _OFFLINE_SCOPE,
 ) -> dict:
     """Apply a trusted operator command to a JSON journal, committing only on success."""
-    validate_request(request)
+    return _apply(state, request, subject, now, scope_digest=scope_digest, destinations=_DESTINATIONS)
+
+
+def _apply(
+    state: dict, request: dict, subject: dict | None, now: datetime, *,
+    scope_digest: str, destinations: Mapping[str, str],
+) -> dict:
+    _validate_request(request, destinations)
     _validate_subject(request["op"], subject)
     if type(now) is not datetime or now.utcoffset() != timedelta(0):
         raise ValueError("Approval requires an aware UTC clock.")
     if not _matches(scope_digest, _DIGEST):
         raise ValueError("Invalid approval scope.")
-    board = _replay(state, scope_digest)[request["action"]]
+    board = _replay(state, scope_digest, destinations)[request["action"]]
     result, persist = board.execute(request, subject, now)
     if persist:
         entry = {"at": _iso(now), "request": deepcopy(request), "subject": deepcopy(subject)}

@@ -76,6 +76,6 @@ The [owner approval pilot](./action-approvals.md) applies these controls to loca
 | Permissions and data boundaries | Run the same permitted read in A and forbidden read from B. Revoke an approval while queued. Confirm denial before dispatch and no marker in a forbidden sink. |
 | Durable execution | Interrupt before dispatch, after dispatch and after the target commits. Replay duplicate notifications. Require one intended effect or explicit reconciliation, never an unverified success. |
 | Owner control | Move each action independently through simulation, observation, assisted approval, conditional execution and bounded autonomy. Pause and restore a previous approved version without replaying old actions. |
-| Portability | Replace the game adapter with a synthetic non-code operation. Keep authorization, approval, audit, recovery and outcome semantics unchanged. |
+| Portability | Run the [offline portability comparison](./portability.md) with a game checkpoint and synthetic appointment. Keep authorization, approval, audit, recovery and outcome semantics unchanged. |
 
 Keep new writes disabled until the relevant controls pass. On a failed isolation or verification check, suspend that action, preserve restricted evidence and restore the last approved configuration. Recheck pending grants before resuming. Use the [studio benchmark](studio-benchmarks.md) for the first controlled comparison.

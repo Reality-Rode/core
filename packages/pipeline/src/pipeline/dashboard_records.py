@@ -35,6 +35,7 @@ _SOURCE_DESCRIPTIONS = {
     "memory": ("Saved preference control", "Check how saved preferences are handled."),
     "approval": ("Approval control", "Check how action approval limits are enforced."),
     "shadowing": ("Shadowing control", "Check how a practice scenario responds to the owner's choices."),
+    "portability": ("Cross-industry check", "Check whether a delivery workflow remains portable across industries."),
     "unknown": ("Unclassified record", "This record has no recognized source."),
 }
 
@@ -89,6 +90,26 @@ _CONTROL_DESCRIPTIONS = {
         "shadowing-scope": ("Distinguishing roles and policies", "Check whether roles and policies ask for distinct decisions."),
         "shadowing-branching": ("Following different choices", "Check whether choices lead to distinct available follow-ups."),
     },
+    "portability": {
+        "portability-scene-delivery": (
+            "Placing a game checkpoint", "Read back the approved checkpoint on a walkable tile in a synthetic room.",
+        ),
+        "portability-appointment-delivery": (
+            "Reserving an appointment", "Read back the approved service and slot in a synthetic schedule.",
+        ),
+        "portability-scope": (
+            "Keeping projects separate", "Refuse a different organization or project using the same job ID.",
+        ),
+        "portability-revocation": (
+            "Stopping revoked work", "Block pending, revised and revoked requests before delivery.",
+        ),
+        "portability-recovery": (
+            "Recovering interrupted delivery", "Resume the review and replay a lost acknowledgement without a second effect.",
+        ),
+        "portability-evidence": (
+            "Checking independent evidence", "Keep missing or stale evidence pending and reject an incorrect result.",
+        ),
+    },
 }
 
 
@@ -134,7 +155,7 @@ def display_metadata(
         fields["observed_text"] = (
             "The run passed its recorded checks." if passed else "The run failed its recorded checks."
         )
-    elif source in {"role_check", "verification", "startup", "playtest", "studio", "recovery", "memory", "approval", "shadowing"}:
+    elif source in {"role_check", "verification", "startup", "playtest", "studio", "recovery", "memory", "approval", "shadowing", "portability"}:
         fields["expected_text"] = "The check should meet its stated criteria."
         if isinstance(passed, bool):
             fields["observed_text"] = "The check passed." if passed else "The check failed."

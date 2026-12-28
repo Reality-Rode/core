@@ -5,6 +5,7 @@ import pytest
 from harness import studio_evaluation
 from pipeline import action_checks, creative_memory_checks, export_ui, shadow_scenarios
 from pipeline import startup_benchmark, studio_playtest, workflow_recovery_checks
+from pipeline import portability_checks
 
 
 def _eval(task, agent, passed=True, **extra):
@@ -86,6 +87,7 @@ def test_eval_sources_preserve_counts_and_require_exact_public_evidence(tmp_path
         (creative_memory_checks, "controls", "memory"),
         (action_checks, "controls", "approval"),
         (shadow_scenarios, "controls", "shadowing"),
+        (portability_checks, "controls", "portability"),
         (startup_benchmark, "eval_rows", "startup"),
     ]:
         monkeypatch.setattr(module, method, lambda *a, source=source, **kw: controls(source))
@@ -120,7 +122,7 @@ def test_eval_sources_preserve_counts_and_require_exact_public_evidence(tmp_path
     assert len([row for row in evals if row["source"] == "verification"]) == 4
     expected_sources = {"role_check", "live_run", "completion", "verification"}
     if not override:
-        expected_sources.update({"playtest", "studio", "recovery", "memory", "approval", "shadowing"})
+        expected_sources.update({"playtest", "studio", "recovery", "memory", "approval", "shadowing", "portability"})
     if startup:
         expected_sources.add("startup")
     assert {row["source"] for row in evals} == expected_sources

@@ -11,6 +11,7 @@ export const checkSources = {
   memory: "Saved preference checks",
   approval: "Approval checks",
   shadowing: "Shadowing checks",
+  portability: "Cross-industry checks",
   unknown: "Unclassified records",
   completion: "Technical history",
 } as const;
