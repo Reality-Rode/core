@@ -25,6 +25,7 @@ from . import git_enforcement
 from .pr_changelist_hook import run_on_complete
 from .redaction import redact_obj, redact_text
 from .workflow_controller import (
+    STORE_FILENAME,
     WorkflowController,
     has_managed_definitions,
     managed_session,
@@ -2157,6 +2158,7 @@ _WORKFLOW_REQUEST_FIELDS = {
     "record": {"assignment_id", "session_id", "result", "artifacts"},
     "reject": {"assignment_id", "session_id", "submission_id", "rejection"},
     "message": {"assignment_id", "session_id", "recipient_step_id", "message"},
+    "pause-expired": {"expected_version"},
     "resume": {"expected_version", "reason", "event_id"},
     "reconcile": {"expected_version", "effect_id", "outcome", "reason", "event_id"},
     "retry-dispatch": {"expected_version", "effect_id"},
@@ -2182,8 +2184,19 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     command = args.operation
     if command not in _WORKFLOW_WORKER_OPERATIONS:
         access.require_operator()
-    if command in {"preview", "start", "inspect"}:
+    if command in {"preview", "start", "inspect", "recovery", "pause-expired"}:
         access.authorization()
+    if command == "recovery":
+        from .workflow_recovery import recovery_plan
+
+        if not args.run:
+            raise ValueError("REFUSE_RUN: --run is required")
+        path = org.data_dir / STORE_FILENAME
+        if path.is_symlink() or path.resolve() != path:
+            raise ValueError("REFUSE_RUN: managed run is unavailable in this organization and repository")
+        return {"ok": True, "recovery": recovery_plan(
+            path, run_id=args.run, organization_id=org.org_id, repository_id=str(org.target_repo_root),
+        )}
     options = {}
     if command in {"dispatch", "retry-dispatch"} and args.provider == "codex-local":
         options["codex_connection"] = _cli_codex_connection
@@ -2303,7 +2316,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_workflow = sub.add_parser("workflow")
     p_workflow.add_argument("operation", choices=[
-        "preview", "start", "inspect", "complete", *_WORKFLOW_REQUEST_FIELDS,
+        "preview", "start", "inspect", "recovery", "complete", *_WORKFLOW_REQUEST_FIELDS,
     ])
     p_workflow.add_argument("--run")
     p_workflow.add_argument("--task")

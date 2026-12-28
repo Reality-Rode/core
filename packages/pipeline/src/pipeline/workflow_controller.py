@@ -29,7 +29,7 @@ from .workflow_spec import (
     resolve_workflow,
     validate_workflow_spec,
 )
-from .workflow_store import Record, WorkflowStore, canonical_json, digest
+from .workflow_store import Record, WorkflowStore, canonical_json, digest, read_effect
 
 STORE_FILENAME = "workflow-v2.sqlite3"
 PACK_BYTES = 32_000
@@ -557,7 +557,7 @@ class WorkflowController:
         assignment = dispatch["assignment"]
         run_id = assignment["run_id"]
         effect_id = effect["effect_id"]
-        engine.claim_outbox(self.store, effect_id=effect_id, expected_version=expected_version)
+        claimed = engine.claim_outbox(self.store, effect_id=effect_id, expected_version=expected_version)
         try:
             current = self.inspect(run_id)
             engine._current(current, assignment, "submit")
@@ -583,6 +583,10 @@ class WorkflowController:
             # claim or grant an automatic retry after an authorization failure.
             engine.reconcile_outbox(self.store, effect_id=effect_id, outcome="failed")
             raise
+        with self.store.transaction(write=False) as db:
+            if read_effect(db, effect_id) != claimed:
+                raise WorkflowConflictError("REFUSE_STALE: dispatch claim changed before delivery")
+        dispatch["operation_id"] = claimed["operation_id"]
 
     def _dispatch_payload(
         self, run: Record, assignment: Record, task: str, *, handoff: str | None = None,
@@ -975,6 +979,10 @@ class WorkflowController:
             self.store, assignment=assignment, recipient_step_id=recipient_step_id, message=message,
         )
 
+    def pause_expired(self, run_id: str, *, expected_version: int) -> Record:
+        self._policy(self.inspect(run_id))
+        return engine.pause_expired(self.store, run_id=run_id, expected_version=expected_version)
+
     def resume(self, run_id: str, *, expected_version: int, reason: str, event_id: str) -> Record:
         run = self.inspect(run_id)
         self._policy(run)
@@ -1054,10 +1062,10 @@ class WorkflowController:
             _refuse("REFUSE_HOOK", "completion hook has no trusted handler")
         effect_id = effect["effect_id"]
         self._policy(self.inspect(run_id))
-        engine.claim_outbox(self.store, effect_id=effect_id, expected_version=run["version"])
+        claimed = engine.claim_outbox(self.store, effect_id=effect_id, expected_version=run["version"])
         try:
             if hook is not None and hook_id != "none":
-                hook(run)
+                hook({**run, "operation_id": claimed["operation_id"]})
         except Exception:
             engine.reconcile_outbox(self.store, effect_id=effect_id, outcome="uncertain")
             _refuse("REFUSE_HOOK", "completion effect could not be verified")

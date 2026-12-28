@@ -44,6 +44,8 @@ Start with a single service and a transactional store for jobs, events and pendi
 
 Persist waiting, denied, cancelled, failed and recovery states as well as success. On restart, resume from the last durable decision. Provide an owner stop control per action, role and organization. Reconcile work already dispatched before resuming. Reversing an external action may require a separate authorized operation.
 
+For managed runs, use the [recovery view](./workflow-v2.md#recover-an-interrupted-run) to check the current worker, version and outstanding effects before resuming. The offline controls use a simulated receiver. Each live integration still needs a receiver-side delivery check and an operator procedure for unresolved actions.
+
 ## Confidentiality across organizations
 
 Start with separate worker processes, stores, credential scopes, model contexts and log destinations per organization. Enforce resource ownership at access time even if two projects have identical paths or record IDs. The dashboard selection and the filesystem resolver alone cannot authorize a request.
