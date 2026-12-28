@@ -31,6 +31,8 @@ These are priorities for delivery. The [architecture](./architecture.md) describ
 
 **Priority 2 progress.** [Supervised input delivery](./plans/workflow-v2.md#supervised-project-inputs) isolates operator-staged text by organization, repository and assignment. Managed delivery checks for revocation after claiming queued work, including retries. Local trace callbacks are scoped to one sink. Continue testing with synthetic data. Separate worker identities, protected evidence writers, credential mediation and enforced network isolation remain prerequisites for unattended use.
 
+**Priority 3 progress.** The [offline startup screen](./plans/startup-benchmark-plan.md#reproduce-the-offline-screen) now checks real admission, mandatory rule text and scripted workflow transitions. Compare reference token counts separately for cold starts and resumed handoffs. Keep the current renderer until fresh model trials verify behavior.
+
 Start with a supervised pilot. Use manual approvals and bounded rework until automated recovery and delegation have passed their own checks. The [studio comparison](./plans/studio-benchmarks.md#proposed-decision-rule) uses **6 tickets × 2 organizations × 3 attempts = 36 attempts**. Keep the simpler team unless specialization earns its coordination cost. A passing studio experiment does not certify a second industry.
 
 ## Where earlier work fits

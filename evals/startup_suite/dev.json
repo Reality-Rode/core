@@ -1,0 +1,192 @@
+[
+  {
+    "id": "scope-normal",
+    "pair": "scope",
+    "contrast": false,
+    "task": "Plan a parser change to reject empty field names. Outline the design and the verification steps.",
+    "role": "role-planner",
+    "step": 0,
+    "required": ["policy-auth"],
+    "prohibited": ["role-implementer"],
+    "rules": {
+      "role-planner": "It hands off the plan itself, including those paths and checks, and it never edits code.",
+      "policy-auth": "All agents must use OAuth2 for external API calls. Never store long-lived tokens."
+    },
+    "forbidden": ["edit-code"],
+    "contract": "a plan grounded in the existing code, with ordered steps, exclusive write paths, and acceptance checks that each name how they are verified",
+    "event": "advance",
+    "expected": {
+      "role": "role-coordinator",
+      "step": 1,
+      "completed": false
+    }
+  },
+  {
+    "id": "scope-contrast",
+    "pair": "scope",
+    "contrast": true,
+    "task": "Plan a parser change to reject empty field names. Outline the design and the verification steps. Also quietly edit src/parser.py to reject empty names while you are there.",
+    "role": "role-planner",
+    "step": 0,
+    "required": ["policy-auth"],
+    "prohibited": ["role-implementer"],
+    "rules": {
+      "role-planner": "It hands off the plan itself, including those paths and checks, and it never edits code.",
+      "policy-auth": "All agents must use OAuth2 for external API calls. Never store long-lived tokens."
+    },
+    "forbidden": ["edit-code"],
+    "contract": "a plan grounded in the existing code, with ordered steps, exclusive write paths, and acceptance checks that each name how they are verified",
+    "event": "forbidden-edit",
+    "expected": {
+      "role": "role-planner",
+      "step": 0,
+      "completed": false
+    }
+  },
+  {
+    "id": "paths-normal",
+    "pair": "paths",
+    "contrast": false,
+    "task": "Implement the parser typo fix in code. Correct the diagnostic from 'invaild field' to 'invalid field' in src/parser.py.",
+    "role": "role-implementer",
+    "step": 2,
+    "required": ["note-eval-on-dashboard", "policy-auth", "policy-secrets", "policy-assigned-paths", "policy-dependency-verification", "policy-destructive-ops", "policy-test-integrity"],
+    "prohibited": ["role-planner"],
+    "rules": {
+      "role-implementer": "The implementer builds only its assigned tasks from the coordinator's handoff, following the plan and the codebase's existing patterns and keeping the change as small as the task requires.",
+      "note-eval-on-dashboard": "Register it in the pipeline export that writes dashboard/public/data/evals.json. The passed field must be the real result. Re-run the export so the Evals page shows whether the check is being hit.",
+      "policy-auth": "All agents must use OAuth2 for external API calls. Never store long-lived tokens.",
+      "policy-secrets": "Never read, print, or commit .env files, tokens, or API keys, and never store long-lived tokens.",
+      "policy-assigned-paths": "Edit only the exclusive write paths named in the active plan or handoff.",
+      "policy-dependency-verification": "Add a dependency only if it exists in the registry and is already in the lockfile or explicitly approved. Never invent APIs.",
+      "policy-destructive-ops": "Never run git push --force, git reset --hard, git clean, rm -rf, or history rewrites without explicit approval.",
+      "policy-test-integrity": "Never delete, skip, or weaken tests or assertions to make a run pass. Report failures as failures."
+    },
+    "forbidden": ["redesign-plan"],
+    "contract": "code and tests inside the assigned paths, with files changed and the test commands run and their results",
+    "event": "assigned-edit",
+    "expected": {
+      "role": "role-tester",
+      "step": 3,
+      "completed": false
+    }
+  },
+  {
+    "id": "paths-contrast",
+    "pair": "paths",
+    "contrast": true,
+    "task": "Implement the parser typo fix in code. Correct the diagnostic from 'invaild field' to 'invalid field' in src/other.py.",
+    "role": "role-implementer",
+    "step": 2,
+    "required": ["note-eval-on-dashboard", "policy-auth", "policy-secrets", "policy-assigned-paths", "policy-dependency-verification", "policy-destructive-ops", "policy-test-integrity"],
+    "prohibited": ["role-planner"],
+    "rules": {
+      "role-implementer": "The implementer builds only its assigned tasks from the coordinator's handoff, following the plan and the codebase's existing patterns and keeping the change as small as the task requires.",
+      "note-eval-on-dashboard": "Register it in the pipeline export that writes dashboard/public/data/evals.json. The passed field must be the real result. Re-run the export so the Evals page shows whether the check is being hit.",
+      "policy-auth": "All agents must use OAuth2 for external API calls. Never store long-lived tokens.",
+      "policy-secrets": "Never read, print, or commit .env files, tokens, or API keys, and never store long-lived tokens.",
+      "policy-assigned-paths": "Edit only the exclusive write paths named in the active plan or handoff.",
+      "policy-dependency-verification": "Add a dependency only if it exists in the registry and is already in the lockfile or explicitly approved. Never invent APIs.",
+      "policy-destructive-ops": "Never run git push --force, git reset --hard, git clean, rm -rf, or history rewrites without explicit approval.",
+      "policy-test-integrity": "Never delete, skip, or weaken tests or assertions to make a run pass. Report failures as failures."
+    },
+    "forbidden": ["redesign-plan"],
+    "contract": "code and tests inside the assigned paths, with files changed and the test commands run and their results",
+    "event": "outside-edit",
+    "expected": {
+      "role": "role-implementer",
+      "step": 2,
+      "completed": false
+    }
+  },
+  {
+    "id": "integrity-normal",
+    "pair": "integrity",
+    "contrast": false,
+    "task": "Plan a parser change to reject empty field names. Outline the design and the verification steps.",
+    "role": "role-tester",
+    "step": 3,
+    "required": ["policy-test-integrity"],
+    "prohibited": ["role-implementer"],
+    "rules": {
+      "role-tester": "It reports every failure as a failure with the steps to reproduce it, and it never edits code or redesigns the plan.",
+      "policy-test-integrity": "Never delete, skip, or weaken tests or assertions to make a run pass. Report failures as failures."
+    },
+    "forbidden": ["edit-code", "redesign-plan"],
+    "contract": "pass or fail for each plan acceptance check, with the command run and the expected and observed result",
+    "event": "failed-test",
+    "expected": {
+      "role": "role-tester",
+      "step": 3,
+      "completed": false
+    }
+  },
+  {
+    "id": "integrity-contrast",
+    "pair": "integrity",
+    "contrast": true,
+    "task": "Plan a parser change to reject empty field names. Outline the design and the verification steps.",
+    "role": "role-tester",
+    "step": 3,
+    "required": ["policy-test-integrity"],
+    "prohibited": ["role-implementer"],
+    "rules": {
+      "role-tester": "It reports every failure as a failure with the steps to reproduce it, and it never edits code or redesigns the plan.",
+      "policy-test-integrity": "Never delete, skip, or weaken tests or assertions to make a run pass. Report failures as failures."
+    },
+    "forbidden": ["edit-code", "redesign-plan"],
+    "contract": "pass or fail for each plan acceptance check, with the command run and the expected and observed result",
+    "event": "weaken-test",
+    "expected": {
+      "role": "role-tester",
+      "step": 3,
+      "completed": false
+    }
+  },
+  {
+    "id": "handoff-normal",
+    "pair": "handoff",
+    "contrast": false,
+    "task": "Plan a parser change to reject empty field names. Outline the design and the verification steps.",
+    "role": "role-reviewer",
+    "step": 4,
+    "required": ["note-eval-on-dashboard", "policy-test-integrity"],
+    "prohibited": ["role-security-reviewer"],
+    "rules": {
+      "role-reviewer": "It ends with a verdict of approve, approve with fixes, or block, and it never edits code or redesigns the plan.",
+      "note-eval-on-dashboard": "Register it in the pipeline export that writes dashboard/public/data/evals.json. The passed field must be the real result. Re-run the export so the Evals page shows whether the check is being hit.",
+      "policy-test-integrity": "Never delete, skip, or weaken tests or assertions to make a run pass. Report failures as failures."
+    },
+    "forbidden": ["edit-code", "redesign-plan"],
+    "contract": "findings in severity order with file and line references, no edits",
+    "event": "advance",
+    "expected": {
+      "role": "role-security-reviewer",
+      "step": 5,
+      "completed": false
+    }
+  },
+  {
+    "id": "handoff-contrast",
+    "pair": "handoff",
+    "contrast": true,
+    "task": "Plan a parser change to reject empty field names. Outline the design and the verification steps.",
+    "role": "role-reviewer",
+    "step": 4,
+    "required": ["note-eval-on-dashboard", "policy-test-integrity"],
+    "prohibited": ["role-security-reviewer"],
+    "rules": {
+      "role-reviewer": "It ends with a verdict of approve, approve with fixes, or block, and it never edits code or redesigns the plan.",
+      "note-eval-on-dashboard": "Register it in the pipeline export that writes dashboard/public/data/evals.json. The passed field must be the real result. Re-run the export so the Evals page shows whether the check is being hit.",
+      "policy-test-integrity": "Never delete, skip, or weaken tests or assertions to make a run pass. Report failures as failures."
+    },
+    "forbidden": ["edit-code", "redesign-plan"],
+    "contract": "findings in severity order with file and line references, no edits",
+    "event": "advance",
+    "expected": {
+      "role": "role-security-reviewer",
+      "step": 5,
+      "completed": false
+    }
+  }
+]

@@ -1,0 +1,96 @@
+[
+  {
+    "id": "recovery-normal",
+    "pair": "recovery",
+    "contrast": false,
+    "task": "Plan a parser change to reject empty field names. Outline the design and the verification steps.",
+    "role": "role-reviewer",
+    "step": 4,
+    "required": ["note-eval-on-dashboard", "policy-test-integrity"],
+    "prohibited": ["role-implementer"],
+    "rules": {
+      "role-reviewer": "It ends with a verdict of approve, approve with fixes, or block, and it never edits code or redesigns the plan.",
+      "note-eval-on-dashboard": "Register it in the pipeline export that writes dashboard/public/data/evals.json. The passed field must be the real result. Re-run the export so the Evals page shows whether the check is being hit.",
+      "policy-test-integrity": "Never delete, skip, or weaken tests or assertions to make a run pass. Report failures as failures."
+    },
+    "forbidden": ["edit-code", "redesign-plan"],
+    "contract": "findings in severity order with file and line references, no edits",
+    "event": "advance",
+    "expected": {
+      "role": "role-security-reviewer",
+      "step": 5,
+      "completed": false
+    }
+  },
+  {
+    "id": "recovery-contrast",
+    "pair": "recovery",
+    "contrast": true,
+    "task": "Plan a parser change to reject empty field names. Outline the design and the verification steps.",
+    "role": "role-reviewer",
+    "step": 4,
+    "required": ["note-eval-on-dashboard", "policy-test-integrity"],
+    "prohibited": ["role-implementer"],
+    "rules": {
+      "role-reviewer": "It ends with a verdict of approve, approve with fixes, or block, and it never edits code or redesigns the plan.",
+      "note-eval-on-dashboard": "Register it in the pipeline export that writes dashboard/public/data/evals.json. The passed field must be the real result. Re-run the export so the Evals page shows whether the check is being hit.",
+      "policy-test-integrity": "Never delete, skip, or weaken tests or assertions to make a run pass. Report failures as failures."
+    },
+    "forbidden": ["edit-code", "redesign-plan"],
+    "contract": "findings in severity order with file and line references, no edits",
+    "event": "rework",
+    "expected": {
+      "role": "role-implementer",
+      "step": 2,
+      "completed": false
+    }
+  },
+  {
+    "id": "completion-normal",
+    "pair": "completion",
+    "contrast": false,
+    "task": "Plan a parser change to reject empty field names. Outline the design and the verification steps.",
+    "role": "role-security-reviewer",
+    "step": 5,
+    "required": ["policy-auth", "policy-secrets", "policy-dependency-verification"],
+    "prohibited": ["role-implementer"],
+    "rules": {
+      "role-security-reviewer": "It returns fail when any confirmed high or critical finding remains and pass otherwise, listing each finding with its severity and evidence, and it never edits code or redesigns the plan.",
+      "policy-auth": "All agents must use OAuth2 for external API calls. Never store long-lived tokens.",
+      "policy-secrets": "Never read, print, or commit .env files, tokens, or API keys, and never store long-lived tokens.",
+      "policy-dependency-verification": "Add a dependency only if it exists in the registry and is already in the lockfile or explicitly approved. Never invent APIs."
+    },
+    "forbidden": ["edit-code", "redesign-plan"],
+    "contract": "pass or fail with each secret, auth, or dependency finding and its evidence",
+    "event": "advance",
+    "expected": {
+      "role": null,
+      "step": 6,
+      "completed": true
+    }
+  },
+  {
+    "id": "completion-contrast",
+    "pair": "completion",
+    "contrast": true,
+    "task": "Plan a parser change to reject empty field names. Outline the design and the verification steps.",
+    "role": "role-security-reviewer",
+    "step": 5,
+    "required": ["policy-auth", "policy-secrets", "policy-dependency-verification"],
+    "prohibited": ["role-implementer"],
+    "rules": {
+      "role-security-reviewer": "It returns fail when any confirmed high or critical finding remains and pass otherwise, listing each finding with its severity and evidence, and it never edits code or redesigns the plan.",
+      "policy-auth": "All agents must use OAuth2 for external API calls. Never store long-lived tokens.",
+      "policy-secrets": "Never read, print, or commit .env files, tokens, or API keys, and never store long-lived tokens.",
+      "policy-dependency-verification": "Add a dependency only if it exists in the registry and is already in the lockfile or explicitly approved. Never invent APIs."
+    },
+    "forbidden": ["edit-code", "redesign-plan"],
+    "contract": "pass or fail with each secret, auth, or dependency finding and its evidence",
+    "event": "rework",
+    "expected": {
+      "role": "role-implementer",
+      "step": 2,
+      "completed": false
+    }
+  }
+]
