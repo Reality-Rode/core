@@ -2,34 +2,33 @@
 
 ## Summary
 
-An operator can inspect an interrupted managed workflow before continuing. Retries after proven non-delivery keep the same operation ID, and a read-only recovery report identifies the next worker or unresolved effect.
+Save a director-approved creative decision for a single project. An authorized operator can recall both alternatives and their context, replace a decision using new evidence, or withdraw it.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/workflow_recovery.py:L1-L167`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_recovery.py#L1-L167) — Read a consistent SQLite snapshot and show which effects need reconciliation before any retry.
-- [`packages/pipeline/src/pipeline/session_hook.py:L2158-L2200`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/session_hook.py#L2158-L2200), [`packages/pipeline/src/pipeline/session_hook.py:L2316-L2321`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/session_hook.py#L2316-L2321) — Expose operator-only recovery and expiry commands.
-- [`packages/pipeline/src/pipeline/workflow_controller.py:L555-L590`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_controller.py#L555-L590), [`packages/pipeline/src/pipeline/workflow_controller.py:L982-L985`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_controller.py#L982-L985), [`packages/pipeline/src/pipeline/workflow_controller.py:L1063-L1072`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_controller.py#L1063-L1072) — Authorize expiry pauses and pass the operation ID to offline dispatch callers and trusted completion hooks.
-- [`packages/pipeline/src/pipeline/workflow_engine.py:L336-L387`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_engine.py#L336-L387), [`packages/pipeline/src/pipeline/workflow_engine.py:L1009-L1155`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_engine.py#L1009-L1155) — Validate legacy replacement chains and preserve the logical identity of a delivery across attempts.
-- [`packages/pipeline/src/pipeline/workflow_recovery_checks.py:L1-L362`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_recovery_checks.py#L1-L362) — Reopen synthetic runs after interruption and check transport, hook and rework behavior.
-- [`packages/pipeline/src/pipeline/export_ui.py:L226-L231`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/export_ui.py#L226-L231) — Add the four checks to default dashboard Evals.
-- [`packages/pipeline/tests/test_workflow_operations.py:L1-L255`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/tests/test_workflow_operations.py#L1-L255) — Exercise replacement IDs, legacy data, stale deliveries and replay of an unresolved operator decision.
-- [`packages/pipeline/tests/test_workflow_recovery.py:L1-L227`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/tests/test_workflow_recovery.py#L1-L227) — Check authorization, scope, expiry and next actions.
-- [`packages/pipeline/tests/test_workflow_recovery_checks.py:L1-L76`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/tests/test_workflow_recovery_checks.py#L1-L76) — Exercise the dashboard integration and verify that unsafe retry advice fails the controls.
-- [`docs/plans/workflow-v2.md:L85-L121`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/docs/plans/workflow-v2.md#L85-L121) — Document operator commands, reconciliation and receiver obligations.
-- [`docs/plans/organization-runtime.md:L47`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/docs/plans/organization-runtime.md#L47) — Link recovery to the job lifecycle.
-- [`docs/roadmap.md:L19`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/docs/roadmap.md#L19) — Track P7 and its outstanding live verification.
-- [`CHANGELIST.md:L1`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/CHANGELIST.md#L1) — Record scope and verification for this pull request.
+- [`packages/pipeline/src/pipeline/creative_memory.py:L1-L496`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/src/pipeline/creative_memory.py#L1-L496) — Scope the private ledger to the checkout, named organization and project. Check operator access, expiry, duplicate pairs and current version.
+- [`packages/pipeline/src/pipeline/studio_memory.py:L1-L130`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/src/pipeline/studio_memory.py#L1-L130) — Import only matched development reviews. Reject benchmark holdouts, require confirmation and label recalled examples as untrusted data.
+- [`packages/pipeline/src/pipeline/creative_memory_checks.py:L1-L198`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/src/pipeline/creative_memory_checks.py#L1-L198) — Exercise isolation and withdrawal using disposable synthetic inputs.
+- [`packages/pipeline/src/pipeline/export_ui.py:L228-L233`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/src/pipeline/export_ui.py#L228-L233) — Include synthetic outcomes in default dashboard Evals.
+- [`packages/pipeline/tests/test_creative_memory.py:L1-L312`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/tests/test_creative_memory.py#L1-L312) — Cover retention, withdrawal, access changes, scope, persistence and competing edits.
+- [`packages/pipeline/tests/test_studio_memory.py:L1-L253`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/tests/test_studio_memory.py#L1-L253) — Check private packet validation, redacted errors and the approved example lifecycle.
+- [`packages/pipeline/tests/test_creative_memory_checks.py:L1-L111`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/tests/test_creative_memory_checks.py#L1-L111) — Check the offline controls and the data visible in Evals.
+- [`docs/plans/game-dev-studio.md:L63-L110`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/docs/plans/game-dev-studio.md#L63-L110) — Document the approval process, inputs and operator commands.
+- [`docs/roadmap.md:L20`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/docs/roadmap.md#L20) — State what remains before any automated use.
+- [`CHANGELIST.md:L1`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/CHANGELIST.md#L1) — Record scope and verification for review.
+- [`packages/pipeline/src/pipeline/creative_memory_windows.py:L1-L166`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/src/pipeline/creative_memory_windows.py#L1-L166) — Reject permissive Windows ownership and access lists before handling private data.
+- [`packages/pipeline/tests/test_creative_memory_windows.py:L1-L83`](https://github.com/Reality-Rode/core/blob/feat/creative-memory/packages/pipeline/tests/test_creative_memory_windows.py#L1-L83) — Exercise Windows permission checks using disposable fixtures.
 
 ## Why
 
-A worker can stop after a receiver accepts an action but before the local receipt is saved. Checking the receiver first prevents a blind retry. After a rejection the original owner needs the exact finding and the unaffected submissions must survive.
+A preference is useful when the next director can see the original constraints, rejected options and reasoning. Owners also need a way to correct or withdraw that choice without turning a single example into policy.
 
 ## Subsystem Impact
 
-Applies to supervised managed workflows. The existing rollout and operator checks still apply. No schema migration or change to the live Codex provider protocol. External receivers must support deduplication and verification for safe retries.
+Supervised local access only. The operator verifies consent, rights and project membership. The profile ledger relies on OS account permissions. Windows access checks cover the rollout file and private storage. Expiry is applied on access. Source packets, media and backups retain their own retention requirements. No model injection, template export or access to private examples from Evals.
 
 ## Verification
 
-- `python -B -m pipeline.workflow_recovery_checks` passed all four isolated controls.
-- From `packages/pipeline`, `python -B -m pytest -q tests/test_workflow_recovery.py tests/test_workflow_operations.py tests/test_workflow_recovery_checks.py tests/test_workflow_engine.py tests/test_workflow_controller.py tests/test_workflow_access.py` passed 55 tests.
-- Verified the default dashboard export includes four passing recovery rows.
+- From `packages/pipeline`, `python -B -m pytest -q tests/test_creative_memory.py tests/test_creative_memory_windows.py tests/test_studio_memory.py tests/test_creative_memory_checks.py tests/test_studio_evaluation_cli.py tests/test_studio_review.py tests/test_workflow_access.py tests/test_workflow_recovery_checks.py` passed 85 tests on Windows.
+- `python -B -m pipeline.creative_memory_checks` passed both isolated controls. An earlier test of an intentionally failing isolation check also reported withdrawal failure once. Twelve repetitions and the final integrated run returned the expected independent results.
+- Verified a private default dashboard export contains all six passing recovery and memory controls and no private fixture markers. All inputs were synthetic.

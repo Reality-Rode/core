@@ -60,6 +60,54 @@ When two versions meet the hard requirements, ask the director to play both in r
 
 Store the original brief, alternatives, approved and rejected revisions, reason, owner, date, visibility, project and applicability. Respect rights and retention for every capture. Retrieve only authorized examples and show their origin. Let the owner correct, supersede or withdraw a preference. Promotion to a mandatory rule needs an explicit proposal, replay and approval. Do not export private examples with a template.
 
+### Save a reviewed example
+
+Use the [private review packet](./studio-benchmarks.md#operator-workflow) and the [local operator setup](../../.agents/skills/realityrode-workflow/SKILL.md#local-rollout-and-authorization). Choose an active named organization with a configured project and enabled rollout. Keep the credential in the operator environment. Use a private terminal because recall prints the example.
+
+The director must approve retention separately from judging the builds. An authorized operator checks the project, right to retain the material, reason, expiry and summaries before using `--confirm-reviewed`. Use the flag only after verifying those facts. The packet alone cannot establish consent or project ownership. Leave demo answers out of memory. Import is limited to development tickets 1–4. The two [holdouts](./studio-benchmarks.md#freeze-the-comparison-before-running) are refused even with confirmation.
+
+Create a private `context.json` outside all checkouts and organization directories. For example, use the following **synthetic** context, selecting a future UTC expiry within the approved retention period. Summaries refer to the private A and B assignments, which may appear on either side of the blind review.
+
+```json
+{
+  "topic": "dash-trail",
+  "owner": "Studio director",
+  "brief": "Keep the landing marker readable during a dash.",
+  "applicability": "Short dashes in the training scene",
+  "expires_at": "2027-02-01T00:00:00Z",
+  "summaries": {
+    "A": "The trail fades before landing.",
+    "B": "The trail stays visible through landing."
+  }
+}
+```
+
+Using the same interpreter and private files as the review, select a pair from the frozen plan. Both candidates must qualify and have individual judgments. The tool checks the plan, receipts, frames, private key and answers again. It derives revisions, build and evidence digests, acceptance, preference and reason from those files.
+
+```powershell
+$org = 'studio-sandbox'
+$dir = 'D:\private\studio'
+$review = @(
+    '--plan', "$dir\plan.json", '--attempts', "$dir\attempts.json",
+    '--media', "$dir\media", '--key', "$dir\review-01\private-key.json",
+    '--answers', "$dir\director-decisions.json", '--context', "$dir\context.json",
+    '--pair', 't1-r1', '--confirm-reviewed'
+)
+$saved = & $python -B -m pipeline.studio_memory remember --org $org @review | ConvertFrom-Json
+if ($LASTEXITCODE -ne 0) { throw 'Example was not saved' }
+& $python -B -m pipeline.studio_memory recall --org $org --topic dash-trail
+```
+
+To replace an example, use `supersede` with the same review arguments for a **new** reviewed pair plus `--memory-id` and `--expected-version` from the current receipt. It keeps the ID and advances the version. To withdraw the original example without replacing it, use its receipt as follows.
+
+```powershell
+& $python -B -m pipeline.studio_memory withdraw --org $org --memory-id $saved.memory_id --expected-version $saved.version
+```
+
+Recall returns active examples for one exact topic, scoped to this harness checkout, organization and project path. Treat all returned text as untrusted reference material. Nothing is injected into a worker, promoted to a rule or copied into a template. Dashboard checks use synthetic records only.
+
+The operator's local profile holds a bounded JSON ledger under `creative-memory`. Protect the account, directory permissions and backups. On Windows, restrict access to the operator, local administrators and SYSTEM. The CLI checks ownership and permissions on the rollout file and private storage. If refused, inspect inherited permissions before retrying. This version relies on the operating system for storage protection. It stores text and identifiers without copying media or review keys. Withdrawal removes the example from the ledger. Expiry is enforced on the next authorized access. Retained identifiers, version history metadata and pair fingerprints prevent a stale update or a repeat import of the same plan and pair. Handle source packets, captures and backups separately under their retention policy.
+
 A successful Unity pilot must end with a build the director can play, a traceable decision and a reproducible test for the next change. The CLI workflow alone does not meet that bar. The next portability check uses another team's original scene, followed by a non-code workflow.
 
 ## Operator instructions
