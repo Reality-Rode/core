@@ -2,6 +2,8 @@
 
 This document defines the operating contract, isolation rules, gates, and publishing workflow for the Reality Rode experimentation loop harness in `D:\reality-rode\core`.
 
+This contract covers injection hypothesis campaigns. The [studio trials](plans/studio-benchmarks.md) and [startup comparisons](plans/startup-benchmark-plan.md) are separate proposals. When all development cases already pass, the strict improvement requirement cannot be met on that frozen set. Extend coverage in a separate review before starting a new campaign.
+
 ## Core Principles & Dev-Only Iteration Rules
 
 1. **Primary checkout stays untouched on `main`:**
@@ -41,7 +43,7 @@ D:\reality-rode\core\.venv\Scripts\python.exe -B -m pipeline.injection_benchmark
 ## Exact Dev-Gate `pytest` Command
 
 `experiment_runner.py gate-dev` verifies:
-1. Tier 1 dev == `13/13` (zero Tier 1 dev failures).
+1. Every Tier 1 development case passes and the split is nonempty. Use the [actual suite totals](injection-benchmark.md).
 2. Tier 2 and Tier 3 dev scores are non-decreasing vs. the `exp/staging` baseline, with at least one strictly rising.
 3. Git diff / commits are strictly inside `hypothesis.write_paths`.
 4. Per-package dev-gate `pytest` passes:
@@ -61,7 +63,7 @@ D:\reality-rode\core\.venv\Scripts\python.exe -B -m pipeline.injection_benchmark
 - Attempting a 7th holdout query exits with code `3` and prints `HOLDOUT_BUDGET_EXHAUSTED`.
 - Before merging into staging, `promote` asserts `git -C <staging-wt> rev-parse --abbrev-ref HEAD == exp/staging` and merges via `git -C <staging-wt> merge --no-ff exp/<id>` (aborting cleanly on merge conflict).
 - Holdout gate requires:
-  - Tier 1 holdout == `6/6` (zero Tier 1 holdout failures)
+  - Every Tier 1 holdout case passes and the split is nonempty
   - Tier 2 and Tier 3 holdout non-decreasing vs. staging baseline
   - Tier 3 overall non-decreasing
   - No Tier 1 dev regression
@@ -69,7 +71,7 @@ D:\reality-rode\core\.venv\Scripts\python.exe -B -m pipeline.injection_benchmark
 ## Stop Conditions
 
 The campaign stops automatically when any of the following conditions is reached:
-1. **`TARGET_MET`:** Combined Tier 2 overall `dev_t2_passed + holdout_t2_passed >= 19` (out of `25`), computed directly from that single promotion's dev and holdout reports with zero extra holdout queries.
+1. **`TARGET_MET`:** Combined Tier 2 overall `dev_t2_passed + holdout_t2_passed >= 19` (an absolute target in the [controller](../packages/pipeline/src/pipeline/experiment_loop.py#L18-L23)), computed directly from that single promotion's dev and holdout reports with zero extra holdout queries.
 2. **Iteration cap:** `12` total iterations completed.
 3. **Stagnation cap:** `4` consecutive non-promotions.
 4. **Holdout budget cap:** `6/6` holdout queries used.

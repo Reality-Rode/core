@@ -1,39 +1,18 @@
-# RealityRode Architecture
+# RealityRode architecture today
 
-## High-Level Components
+Use the [roadmap](roadmap.md) for delivery order and the [organization runtime proposal](plans/organization-runtime.md) for the future authorization, recovery and verification model. This page describes the existing software harness.
 
-### Knowledge Stack
-- Storage: Git repository of structured Markdown + YAML frontmatter.
-- Serving: MCP server exposing tools for retrieval, search, and metadata.
-- Schema: id, type, source, owner, confidence, effective_from, effective_to, supersedes, tags.
-- Update flow: Production signal or human → proposed PR → review → merge.
+## From a task to a recorded result
 
-### Evaluation Harness
-- Runner: Orchestrates agent runs with configurable fault injection.
-- Fault library: timeouts, partial responses, schema drift, rate limits, tool unavailability.
-- Scorers: Deterministic checks, multi-run consistency (pass^k), calibrated LLM judges.
-- Outcome verifier: Asserts against systems of record (databases, APIs, expected side effects).
-- CI integration: Gates that fail builds on metric regression.
+1. **Select an organization.** The [resolver](plans/multi-organization-architecture.md) separates the code checkout, organization files and target project. The default organization uses the root knowledge and evals.
+2. **Admit a session.** The [session hook](../packages/pipeline/src/pipeline/session_hook.py) loads workflow steps, suggests a role and calls the [injector](../packages/pipeline/src/pipeline/injector.py). The agent receives required instructions, a contract and forbidden actions. A provider hint alone does not run a model.
+3. **Work and hand off.** The host executes actions. The hook records turn evidence, compares actions with the role, checks Git changes when enabled, and handles workflow progression and rework. These checks can detect violations after a write. They do not mediate every external operation.
+4. **Measure.** The [evaluation harness](../packages/harness/src/harness/runner.py) supports fault injection, repeated runs and result checks against a supplied record. Its default judge is a stub. The [pipeline gate](../packages/pipeline/src/pipeline/ci_gate.py) exercises policy examples and the deterministic injection suite.
+5. **Inspect and improve.** [Dashboard export](../packages/pipeline/src/pipeline/export_ui.py) writes snapshots from evaluations and recorded runs. The [dashboard](ui-spec.md) includes local authoring and workflow views. Review [proposals](../packages/pipeline/src/pipeline/authoring.py) before promoting changes and check the next run.
 
-### Instrumentation (OpenAI Agents SDK)
-- Custom span processors for tracing.
-- Function tools that log knowledge consultation and outcome checks.
-- Export of traces + scores to telemetry backend.
+## Boundaries to keep in mind
 
-### Measurement Layer
-- Aggregates traces, scores, and production outcomes.
-- Computes the primary metrics (catch rate, correlation, etc.).
-- Feeds the UI and CI gates.
-
-## Data Flow
-1. Agent run (production or eval) → traces + knowledge lookups.
-2. Outcome verification against system of record.
-3. Metrics computation.
-4. Failures can generate proposed knowledge updates or new eval cases.
-5. Updated knowledge or evals feed back into subsequent runs.
-
-## Initial Stack
-- Runtime: OpenAI Agents SDK
-- Knowledge: Git + MCP
-- Tracing: OpenAI Agents spans + custom processors
-- Storage for metrics: To be decided (start with local/JSON, move to proper backend)
+- The [knowledge server](../packages/knowledge/src/knowledge/mcp_server.py) exposes organization context. Git versions definitions. Keep session history, confidential assets and provider credentials out of shared definitions.
+- Local [runtime tracing](../packages/runtime/README.md) and [secret redaction](../packages/pipeline/src/pipeline/redaction.py) serve different purposes. Neither proves that every data destination is authorized.
+- [Metrics](metrics.md) distinguish fixture checks, recorded passes and independent outcomes. [Baseline thresholds](baselines.md) apply to specific datasets.
+- The proposed [game studio](plans/game-dev-studio.md) extends the existing [software workflow](../knowledge/workflows/feature-delivery.md). Its playable comparisons are future work.
