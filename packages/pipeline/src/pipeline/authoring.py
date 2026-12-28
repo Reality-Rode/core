@@ -629,8 +629,7 @@ def _new_role_manifest_update(org: OrgPaths, meta: dict, target: Path) -> tuple[
     if manifest.id != org.org_id:
         raise ValueError("Organization scope changed before promotion")
     role_id = meta["target_id"]
-    if (manifest.status != "active" or manifest.template is not None or manifest.default_workflow is not None
-            or role_id in manifest.active_roles or role_id in manifest.excluded_ids):
+    if manifest.status != "active" or role_id in manifest.active_roles or role_id in manifest.excluded_ids:
         return None
     try:
         # Older role documents can live outside knowledge/roles. Editing a disabled role must not activate it.

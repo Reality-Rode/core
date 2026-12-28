@@ -22,6 +22,8 @@ from pipeline.authoring import (
 )
 from pipeline.org_context import resolve_org
 from pipeline.orgs import create
+from pipeline.team_maps import build_team_map, export_teams
+from pipeline.workflow_draft import workflow_draft
 
 
 def _seed_kdir(tmp_path: Path) -> tuple[Path, Path]:
@@ -518,6 +520,66 @@ def test_promoting_blank_org_roles_activates_them_at_promotion(tmp_path, capsys)
     disabled_edit = _stage_blank_org_role(org, "role-first")
     assert promote_proposal(org.knowledge_dir, disabled_edit["id"], org=org)["ok"]
     assert resolve_org(tmp_path, "blank").manifest.active_roles == ["role-second"]
+
+
+def test_promoting_starter_org_role_exposes_it_to_workflow_authoring(tmp_path, capsys):
+    org_root = tmp_path / "orgs" / "studio"
+    kdir, _ = _seed_kdir(org_root)
+    manifest_path = org_root / "org.yaml"
+    manifest_before = {
+        "id": "studio",
+        "name": "Synthetic Studio",
+        "default_workflow": "feature-delivery",
+        "active_roles": ["role-coordinator"],
+        "template": {"id": "base-software-dev", "version": "1.0.0", "git_sha": "synthetic"},
+        "teams": [{"id": "engineering", "name": "Engineering", "role_ids": ["role-coordinator"],
+                   "workflow_ids": ["feature-delivery"], "derive_roles": True}],
+    }
+    manifest_path.write_text(yaml.safe_dump(manifest_before), encoding="utf-8")
+    org = resolve_org(tmp_path, "studio")
+    proposal = _stage_blank_org_role(org, "role-studio-artist")
+    workflow = dict(kind="workflow", target_id="custom-route", knowledge_dir=kdir,
+                    artifact_markdown=_managed_route().replace("role-coordinator", "role-studio-artist"))
+    with pytest.raises(ValueError, match="Choose an active role"):
+        preview_proposal(**workflow)
+
+    assert authoring_main(["--repo", str(tmp_path), "--org", "studio", "promote", "--id", proposal["id"]]) == 0
+    assert json.loads(capsys.readouterr().out)["ok"]
+    assert yaml.safe_load(manifest_path.read_bytes()) == {
+        **manifest_before, "active_roles": ["role-coordinator", "role-studio-artist"],
+    }
+    assert preview_proposal(**workflow)["ok"]
+    manifest = resolve_org(tmp_path, "studio").manifest
+    current = build_team_map(kdir, active_role_ids=manifest.active_roles, organization_id=manifest.id)
+    assert {role["id"] for role in current["roles"]} == {"role-coordinator", "role-studio-artist"}
+    assert export_teams(manifest.teams, current) == [{
+        "id": "engineering", "name": "Engineering", "role_ids": ["role-coordinator"],
+        "workflow_ids": ["feature-delivery"],
+    }]
+
+    def choices():
+        return workflow_draft(kdir, {
+            "target_id": "feature-delivery", "artifact_markdown": _managed_route("feature-delivery"),
+        })["roles"]
+
+    assert choices() == ["role-coordinator", "role-studio-artist"]
+    fixed = yaml.safe_load(manifest_path.read_bytes())
+    fixed["teams"][0]["derive_roles"] = False
+    manifest_path.write_text(yaml.safe_dump(fixed), encoding="utf-8")
+    assert choices() == ["role-coordinator"]
+
+
+@pytest.mark.parametrize("settings", [{"excluded_ids": ["role-first"]}, {"status": "archived"}])
+def test_promoting_role_preserves_manifest_activation_restrictions(tmp_path, settings):
+    create(tmp_path, "blank", "Blank", template="empty")
+    org = resolve_org(tmp_path, "blank")
+    manifest_path = org.org_root / "org.yaml"
+    manifest_before = {**yaml.safe_load(manifest_path.read_bytes()), **settings}
+    manifest_path.write_text(yaml.safe_dump(manifest_before), encoding="utf-8")
+    proposal = _stage_blank_org_role(org, "role-first")
+
+    assert promote_proposal(org.knowledge_dir, proposal["id"], org=org)["ok"]
+    assert yaml.safe_load(manifest_path.read_bytes()) == manifest_before
 
 
 def test_blank_org_concurrent_promotions_retain_both_roles(tmp_path):

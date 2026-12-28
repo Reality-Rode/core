@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { request as sendHttpRequest } from "node:http";
@@ -51,6 +51,7 @@ async function fixture(root) {
   const plugin = path.join(root, "dashboard", "server", "authoringPlugin.ts");
   await mkdir(path.dirname(plugin), { recursive: true });
   await cp(path.join(dashboard, "server", "authoringPlugin.ts"), plugin);
+  await cp(path.join(dashboard, "server", "studioJobs.ts"), path.join(path.dirname(plugin), "studioJobs.ts"));
   await cp(path.join(repo, "packages", "pipeline", "tests", "test_workflow_provider_api.py"),
     path.join(root, "studio_fixture.py"));
   await writeFile(path.join(root, "sitecustomize.py"), `
@@ -77,6 +78,10 @@ try:
 
         def run_turn(self, *, task_input, validate_result, **kwargs):
             inputs = json.loads(task_input)
+            if inputs.get("prompt") == "Recover this synthetic policy":
+                # Make the page's initial provider status read race the active job.
+                import time
+                time.sleep(5)
             if inputs.get("kind") == "workflow":
                 assert self.passed
                 assert set(kwargs["output_schema"]["required"]) == {"steps", "channels", "guidance", "summary"}
@@ -132,6 +137,7 @@ except Exception:
   return authoringPlugin();
 }
 
+const smokeTeam = { id: "delivery", name: "Delivery", workflow_ids: [workflow], role_ids: ["role-smoke"] };
 const syntheticDashboardData = {
   name: "rr-workflow-smoke-data",
   configureServer(server) {
@@ -141,7 +147,10 @@ const syntheticDashboardData = {
         pathname.endsWith("/knowledge.json") ? [
           policyDocument("role-smoke", "role"), policyDocument("policy-smoke", "policy"),
         ] :
-          pathname.endsWith("/workflow.json") ? { workflows: [{ id: workflow }] } : undefined;
+          pathname.endsWith("/workflow.json") ? {
+            ok: true, workflows: [{ id: workflow }],
+            ...(pathname.includes("/orgs/alpha/") && { teams: [smokeTeam], workflow_assignment_team_ids: [smokeTeam.id] }),
+          } : undefined;
       if (data === undefined) return next();
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(data));
@@ -162,11 +171,34 @@ async function httpChecks(origin) {
       signal: AbortSignal.timeout(20_000),
     });
     const result = await response.json();
+    if (command === "jobs/status" && response.status === 202 && status === 200) {
+      assert.deepEqual(result, { ok: true, pending: true });
+      return result;
+    }
     assert.equal(response.status, status, `${command} returned ${result.error ?? "an unexpected status"}`);
-    assert.equal(result.ok, status === 200, `${command} response outcome`);
+    assert.equal(result.ok, status === 200 || status === 202, `${command} response outcome`);
     return result;
   }
 
+  const id = randomUUID();
+  const body = { provider: "mock", kind: "policy", target_id: "policy-async", prompt: "Make a smoke policy" };
+  const headers = { "X-Studio-Job": id };
+  const ticket = { body: { id, command: "draft" } };
+  await request("alpha", "draft", { body, headers, status: 202 });
+  await request("alpha", "jobs/status", { ...ticket, headers: { Authorization: "" }, status: 401 });
+  await request("beta", "jobs/status", { ...ticket, status: 404 });
+  await request("alpha", "draft", { body: { ...body, prompt: "Conflicting request" }, headers, status: 409 });
+  const result = await until("background mock result", async () => {
+    const reply = await request("alpha", "jobs/status", ticket);
+    return reply.pending ? undefined : reply;
+  });
+  assert.equal(result.draft.target_id, body.target_id);
+  assert.deepEqual(await request("alpha", "draft", { body, headers }), result);
+
+  await request("alpha", "create-team", { body: smokeTeam });
+  const assignment = { body: { team_id: smokeTeam.id, workflow_id: workflowDraft } };
+  await request("alpha", "add-team-workflow", { ...assignment, status: 401, headers: { Authorization: "" } });
+  await request("alpha", "add-team-workflow", { ...assignment, status: 400 });
   const start = { body: task };
   await request("alpha", "workflow/start", { ...start, status: 401, headers: { Authorization: "" } });
   await request("alpha", "workflow/start", { ...start, status: 401, headers: { Authorization: "Bearer invalid" } });
@@ -298,7 +330,8 @@ async function browserChecks(root, origin, request) {
       try {
         return (await readFile(path.join(profile, "DevToolsActivePort"), "utf8")).split("\n")[0];
       } catch (error) {
-        if (error.code !== "ENOENT") throw error;
+        // Chromium briefly holds this file exclusively during Windows startup.
+        if (error.code !== "ENOENT" && error.code !== "EBUSY") throw error;
       }
     });
     const studioTab = await until("Studio DevTools target", async () => {
@@ -342,6 +375,7 @@ async function browserChecks(root, origin, request) {
     }
     const pageErrors = [];
     const requests = new Map();
+    let acceptedDrafts = 0;
     socket.addEventListener("message", ({ data }) => {
       const { method, params } = JSON.parse(data);
       if (method === "Runtime.exceptionThrown") {
@@ -353,6 +387,8 @@ async function browserChecks(root, origin, request) {
       if (method === "Network.loadingFailed" && !params.canceled) {
         pageErrors.push(`${requests.get(params.requestId)} · ${params.errorText}`);
       }
+      if (method === "Network.responseReceived" && params.response.status === 202 &&
+          requests.get(params.requestId)?.endsWith("/author/draft")) acceptedDrafts++;
       if (method === "Network.responseReceived" && params.response.status >= 400) {
         pageErrors.push(`${requests.get(params.requestId)} · HTTP ${params.response.status}`);
       }
@@ -416,11 +452,33 @@ async function browserChecks(root, origin, request) {
     assert.equal(provider.states.execution_permitted, true);
     assert.equal(provider.model, "smoke-model");
 
+    // Reload after the initial acknowledgement, before polling the result.
+    await input('select:has(option[value="policy"][value]:not(:disabled))', "policy");
+    await input('input[placeholder="e.g. policy-audit-log"]', "policy-reload-smoke");
+    await input('textarea[placeholder^="e.g. Require all API routes"]', "Recover this synthetic policy");
+    await click("Generate Draft");
+    await until("accepted draft", () => acceptedDrafts === 1);
+    await cdp("Page.reload", {});
+    await visible("Recovered draft policy-reload-smoke");
+    assert.equal(acceptedDrafts, 1);
+
+    await click("Draft with Agent");
+    await input('select:has(option[value="codex-local"]:not(:disabled))', "codex-local");
+
     await input('select:has(option[value="policy"][value]:not(:disabled))', "policy");
     await input('input[placeholder="e.g. policy-audit-log"]', "policy-studio-smoke");
     await input('textarea[placeholder^="e.g. Require all API routes"]', "Draft a synthetic policy");
     await click("Generate Draft");
+    await visible("Generating your draft");
+    assert.ok(await evaluate(() => document.querySelector('textarea[placeholder^="e.g. Require all API routes"]').matches(":disabled")));
     await visible("Drafted policy-studio-smoke via codex-local");
+    await click("Start shadowing");
+    await input("dialog.shadow-interview input", "A customer requests a refund after the deadline");
+    await click("Start on this device");
+    await visible("Preparing scenarios");
+    assert.ok(await evaluate(() => document.querySelector("dialog.shadow-interview input").matches(":disabled")));
+    await visible("Skip");
+    await click("Close Shadowing");
     await click("Preview Dry-Run");
     await visible("Newly passing checks");
     await evaluate(() => [...document.querySelectorAll("summary")]
@@ -452,13 +510,29 @@ async function browserChecks(root, origin, request) {
     await input(promptSelector, "Draft a managed workflow that uses the synthetic role");
     await click("Generate Draft");
     await visible(`Drafted ${workflowDraft} via codex-local`);
+    assert.ok([...requests.values()].some(url => url.endsWith("/author/jobs/status")));
+    const newRole = "role-new-smoke";
+    const roleDoc = { ...policyDocument(newRole, "role"), required_ids: [], allowed_tags: ["custom"],
+      forbidden: [], output_contract: "Report findings" };
+    const { proposal } = await request("alpha", "stage", { body: {
+      kind: "role", target_id: newRole, artifact_markdown: `---\n${JSON.stringify(roleDoc)}\n---\nReport findings.\n`,
+    } });
+    await request("alpha", "promote", { body: { id: proposal.id } });
+    await click("Edit visually");
+    await input(`dialog select:has(option[value="${newRole}"])`, newRole);
+    await click("Close editor");
+    await click("Discard changes");
     await click("Preview Dry-Run");
     await visible("Newly passing checks");
     await click("Stage Proposal");
     await visible("Staged proposal");
     await request("alpha", "workflow/start", { ...proposedTask, status: 400 });
-    await click("Promote to Live");
+    await input('select[aria-label="Workflow team"]', smokeTeam.id);
+    await click("Promote to Live and add to Delivery");
     await visible(`Promoted ${workflowDraft} to live knowledge.`);
+    await visible("Added to Delivery.");
+    const teamFile = await readFile(path.join(root, "orgs", "alpha", "data", "teams.yaml"), "utf8");
+    assert.equal(teamFile.split(workflowDraft).length - 1, 1);
     const approved = await request("alpha", "workflow/preview", proposedTask);
     assert.deepEqual(approved.preview.workflow.steps.map(({ step_id }) => step_id), ["test", "review"]);
     await request("alpha", "workflow/start", proposedTask);

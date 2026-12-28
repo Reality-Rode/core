@@ -601,6 +601,14 @@ def export_ui(
             if directory is not None:
                 teams.extend(team for team in directory.teams if team.id not in manifest_ids)
             wf["teams"] = export_teams(teams, wf["team_maps"].get("current", {}))
+            # Only locally installed teams with workflow-derived membership
+            # can accept an explicit assignment from Studio.
+            writable = {
+                team.id for team in directory.teams if team.derive_roles and team.id not in manifest_ids
+            } if directory and (manifest is None or manifest.status == "active") else set()
+            wf["workflow_assignment_team_ids"] = [
+                team["id"] for team in wf["teams"] if team["id"] in writable
+            ]
     _write_json(dest / "workflow.json", wf)
 
     # 7. experiments.json

@@ -8,6 +8,13 @@ export function scopedDefinitions<T extends Definition>(rows: T[], scope?: Defin
   return rows.filter((row) => ids.has(row.id));
 }
 
+// Teams are derived from workflow assignments. A newly promoted role is
+// available to assign, but does not belong to any team until it has a step.
+export function unassignedRoles(active: Definition[], teams: { role_ids: string[] }[]) {
+  const assigned = new Set(teams.flatMap(team => team.role_ids));
+  return active.filter(role => !assigned.has(role.id));
+}
+
 const starterPolicies = ["policy-auth", "policy-secrets"];
 const starterSteps = [
   { step: "plan", role: "role-planner", contract: "plan-v1" },

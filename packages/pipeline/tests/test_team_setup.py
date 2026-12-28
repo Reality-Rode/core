@@ -11,7 +11,7 @@ import yaml
 from pipeline import orgs
 from pipeline.export_ui import export_ui
 from pipeline.org_context import resolve_org
-from pipeline.team_setup import SetupError, create_organization, create_team
+from pipeline.team_setup import SetupError, add_team_workflow, create_organization, create_team
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -173,6 +173,7 @@ def test_team_must_match_workflows_and_preserve_manifest_and_local_teams(checkou
     export_ui(dest, org=resolve_org(checkout, "studio"))
     snapshot = json.loads((dest / "workflow.json").read_text(encoding="utf8"))
     assert [team["id"] for team in snapshot["teams"]] == ["old", "saved", "release-team"]
+    assert snapshot["workflow_assignment_team_ids"] == ["release-team"]
     assert not (checkout / "data" / "teams.yaml").exists()
 
 
@@ -277,3 +278,120 @@ def test_concurrent_team_creators_preserve_both_updates(checkout):
         assert first.wait(timeout=30) == 0, first.stdout.read()
     data = yaml.safe_load((checkout / "orgs/studio/data/teams.yaml").read_text(encoding="utf8"))
     assert {team["id"] for team in data["teams"]} == {"first", "second"}
+
+
+def _workflow_link_setup(checkout):
+    studio = _named_org(checkout)
+    team = {"id": "local", "name": "Local", "role_ids": ["role-review"], "workflow_ids": ["audit"]}
+    create_team(checkout, "studio", team)
+    return studio, team
+
+
+def _studio_workflow(studio, workflow_id, **fields):
+    metadata = {"id": workflow_id, "type": "workflow", "steps": ["role-audio"], **fields}
+    (studio / "knowledge" / f"{workflow_id}.md").write_text(
+        f"---\n{yaml.safe_dump(metadata)}---\n", encoding="utf8",
+    )
+
+
+def test_link_workflow_refreshes_participants_and_preserves_membership_order(checkout, tmp_path):
+    studio, team = _workflow_link_setup(checkout)
+    other = {**team, "id": "other", "name": "Other"}
+    create_team(checkout, "studio", other)
+    _studio_workflow(
+        studio, "audio-review", schema_version=2,
+        steps=[{
+            "step_id": "listen", "role_id": "role-audio", "required_policy_ids": [],
+            "exclusive_paths": [], "output_contract": "audio-report-v1",
+            "required_checks": ["artifact-nonempty"], "attempt_limit": 1,
+        }],
+        budgets={"max_corrective_retries_per_edge": 1, "max_rejection_events": 2, "max_transport_retries": 1},
+        completion={"hook_id": "none", "require_all_steps_accepted": True},
+    )
+    settings = studio / "data" / "teams.yaml"
+    original_manifest = (studio / "org.yaml").read_bytes()
+    original_workflow = (studio / "knowledge/audio-review.md").read_bytes()
+    request = {"team_id": team["id"], "workflow_id": "audio-review"}
+    expected = {**team, "role_ids": ["role-review", "role-audio"], "workflow_ids": ["audit", "audio-review"]}
+
+    result = _run(checkout, "--org", "studio", "add-team-workflow", raw=json.dumps(request).encode())
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == {"ok": True, "team": expected}
+    stored = settings.read_bytes()
+    assert yaml.safe_load(stored)["teams"] == [{**expected, "derive_roles": True}, {**other, "derive_roles": True}]
+    assert add_team_workflow(checkout, "studio", request) == {"ok": True, "team": expected}
+    assert settings.read_bytes() == stored
+    assert (studio / "org.yaml").read_bytes() == original_manifest
+    assert (studio / "knowledge/audio-review.md").read_bytes() == original_workflow
+
+    out = tmp_path / "out"
+    org = resolve_org(checkout, "studio")
+    assert org.manifest.default_workflow == "feature-delivery"
+    export_ui(out, org=org)
+    snapshot = json.loads((out / "workflow.json").read_text(encoding="utf8"))
+    assert snapshot["teams"][1:] == [expected, other]
+
+
+def test_link_workflow_rejects_unavailable_definitions_and_nonlocal_or_fixed_teams(checkout):
+    studio, team = _workflow_link_setup(checkout)
+    manifest_path = studio / "org.yaml"
+    manifest = yaml.safe_load(manifest_path.read_bytes())
+    manifest["teams"][0]["derive_roles"] = True
+    manifest["excluded_ids"] = ["excluded"]
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf8")
+    settings = studio / "data" / "teams.yaml"
+    entries = yaml.safe_load(settings.read_bytes())
+    entries["teams"] += [{**team, "id": "fixed"}, {**team, "id": "old", "derive_roles": True}]
+    settings.write_text(yaml.safe_dump(entries), encoding="utf8")
+    stored = settings.read_bytes()
+    _studio_workflow(studio, "inactive", active=False)
+    _studio_workflow(studio, "excluded")
+    _studio_workflow(studio, "preview", preview_only=True)
+    _studio_workflow(studio, "other-org", organization_id="other-org")
+    _studio_workflow(studio, "invalid", steps=["missing-role"])
+    _studio_workflow(checkout, "default-only", steps=["role-implementer"])
+    for workflow in ("missing", "disabled", "inactive", "excluded", "preview", "other-org", "invalid", "default-only"):
+        with pytest.raises(SetupError, match="existing workflow with active participants"):
+            add_team_workflow(checkout, "studio", {"team_id": team["id"], "workflow_id": workflow})
+    for team_id in ("old", "fixed", "missing"):
+        with pytest.raises(SetupError, match="local team with derived roles"):
+            add_team_workflow(checkout, "studio", {"team_id": team_id, "workflow_id": "release"})
+    assert settings.read_bytes() == stored
+    assert not (checkout / "data" / "teams.yaml").exists()
+
+
+def test_link_workflow_leaves_tracked_settings_untouched(checkout, monkeypatch):
+    studio, team = _workflow_link_setup(checkout)
+    settings = studio / "data" / "teams.yaml"
+    stored = settings.read_bytes()
+
+    def tracked_path(args, **kwargs):
+        assert args[-1] == ":(icase,literal)orgs/studio/data/teams.yaml"
+        return subprocess.CompletedProcess(args, 0, stdout=b"orgs/studio/data/teams.yaml\0")
+
+    monkeypatch.setattr(orgs.subprocess, "run", tracked_path)
+    with pytest.raises(orgs.TrackedSetupPathError):
+        add_team_workflow(checkout, "studio", {"team_id": team["id"], "workflow_id": "release"})
+    assert settings.read_bytes() == stored
+
+
+def test_concurrent_workflow_links_preserve_both_updates(checkout):
+    studio, team = _workflow_link_setup(checkout)
+    _studio_workflow(studio, "audio-review")
+    args = [sys.executable, "-B", "-m", "pipeline.team_setup", "--org", "studio", "add-team-workflow"]
+    with (
+        subprocess.Popen(args, cwd=checkout, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as first,
+        subprocess.Popen(args, cwd=checkout, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as second,
+    ):
+        first.stdin.write(json.dumps({"team_id": team["id"], "workflow_id": "release"}).encode())
+        first.stdin.close()
+        second_result, _ = second.communicate(
+            json.dumps({"team_id": team["id"], "workflow_id": "audio-review"}).encode(), timeout=30,
+        )
+        assert second.returncode == 0, second_result
+        assert first.wait(timeout=30) == 0, first.stdout.read()
+    data = yaml.safe_load((studio / "data" / "teams.yaml").read_bytes())
+    [updated] = data["teams"]
+    assert updated["workflow_ids"][0] == "audit"
+    assert set(updated["workflow_ids"]) == {"audit", "release", "audio-review"}
+    assert set(updated["role_ids"]) == {"role-review", "role-play", "role-audio"}

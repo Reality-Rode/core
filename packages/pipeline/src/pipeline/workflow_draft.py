@@ -104,7 +104,7 @@ def _content_end(node: Node) -> int:
     return node.end_mark.index
 
 
-def _scope(knowledge_dir: Path) -> tuple[str, set[str], set[str]]:
+def _scope(knowledge_dir: Path, *, editing: str | None = None) -> tuple[str, set[str], set[str]]:
     root = Path(knowledge_dir).resolve()
     manifest_path = root.parent / "org.yaml"
     if manifest_path.is_symlink():
@@ -123,6 +123,19 @@ def _scope(knowledge_dir: Path) -> tuple[str, set[str], set[str]]:
     if manifest:
         roles.intersection_update(manifest.active_roles)
     policies = {doc["id"] for doc in docs if doc["type"] == "policy"}
+    if editing:
+        # A fixed team would lose this workflow from its map if the picker
+        # offered a participant outside its roster. Derived teams follow steps.
+        from .team_maps import local_team_directory
+
+        teams = {team.id: team for team in manifest.teams} if manifest else {}
+        directory = local_team_directory(root.parent)
+        if directory:
+            for team in directory.teams:
+                teams.setdefault(team.id, team)
+        for team in teams.values():
+            if not team.derive_roles and editing in team.workflow_ids:
+                roles.intersection_update(team.role_ids)
     return manifest.id if manifest else "default", roles, policies
 
 
@@ -266,7 +279,7 @@ def workflow_draft(knowledge_dir: Path, payload: dict) -> dict:
     frontmatter, spans = _parse_sections(source)
     target_id = payload.get("target_id")
     _check_identity(frontmatter, target_id)
-    scope = _scope(knowledge_dir)
+    scope = _scope(knowledge_dir, editing=target_id)
     organization_id, roles, policies = scope
     _check_organization(frontmatter, organization_id)
     draft = _read_editable(frontmatter)

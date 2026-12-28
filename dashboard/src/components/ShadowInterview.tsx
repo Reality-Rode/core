@@ -134,11 +134,27 @@ export function ShadowInterview({
       setTrail([first]);
       setSeen([first.id]);
       setStep("question");
-    } catch {
+    } catch (reason) {
       if (!controller.signal.aborted) {
-        setError(provider === "local"
-          ? "Couldn't prepare scenarios. Check the draft and try again."
-          : "Couldn't prepare scenarios with Codex. Check the connection or try on this device.");
+        const message = reason instanceof Error ? reason.message : "";
+        switch (message) {
+          case "REFUSE_RESULT":
+            setError("The scenarios failed validation. Try a different example or start on this device.");
+            break;
+          case "REFUSE_JOB_EXPIRED":
+            setError("The saved scenario request expired. Start again to prepare a fresh set.");
+            break;
+          case "REFUSE_JOB_OFFLINE":
+            setError("Studio lost contact with the scenario job. Check the local connection, then use the same example and provider to try again.");
+            break;
+          case "REFUSE_BACKEND_BUSY":
+            setError("The local Studio worker is busy. Try again when the current request finishes.");
+            break;
+          default:
+            setError(provider === "local"
+              ? "Couldn't prepare scenarios. Check the draft and try again."
+              : "Couldn't prepare scenarios with Codex. Check the connection or try on this device.");
+        }
       }
     } finally {
       if (request.current === controller) request.current = null;
@@ -220,33 +236,41 @@ export function ShadowInterview({
         <form className="shadow-interview__body shadow-interview__enter" onSubmit={(event) => { event.preventDefault(); void start("local"); }}>
           <h2 id={titleId} ref={heading} tabIndex={-1}>How would you handle it?</h2>
           <p>Talk through a few everyday decisions for this {kind}. Keep the preferences you want to add to the draft.</p>
-          <div className="shadow-interview__intro-field">
-            <label htmlFor={briefId}>Give us a situation to start with {!briefRequired && <span>(optional)</span>}</label>
-            <input
-              id={briefId}
-              type="text"
-              value={brief}
-              maxLength={briefLimit}
-              aria-required={briefRequired}
-              readOnly={pending !== null}
-              placeholder={kind === "role" ? "A playtest finds a visual issue just before a demo" : "A refund request arrives just outside the usual window"}
-              onChange={(event) => { setBrief(event.target.value); setError(""); }}
-            />
-          </div>
-          <div className="shadow-interview__local">
-            <button type="submit" className="shadow-interview__primary" disabled={pending !== null}>
-              <Laptop aria-hidden="true" size={17} /> Start on this device <ArrowRight aria-hidden="true" size={17} />
-            </button>
-          </div>
-          {codexPermitted && (
-            <div className="shadow-interview__codex">
-              <p>Codex may send the draft body, type, ID and example off this device. Use only approved details. Your answers stay here until you add them to the draft.</p>
-              <button type="button" className="shadow-interview__secondary" disabled={pending !== null} onClick={() => void start("codex-local")}>
-                <Sparkles aria-hidden="true" size={16} /> Start with Codex
+          <fieldset disabled={pending !== null} aria-busy={pending !== null} className="min-w-0">
+            <div className="shadow-interview__intro-field">
+              <label htmlFor={briefId}>Give us a situation to start with {!briefRequired && <span>(optional)</span>}</label>
+              <input
+                id={briefId}
+                type="text"
+                value={brief}
+                maxLength={briefLimit}
+                aria-required={briefRequired}
+                disabled={pending !== null}
+                className="disabled:opacity-50"
+                placeholder={kind === "role" ? "A playtest finds a visual issue just before a demo" : "A refund request arrives just outside the usual window"}
+                onChange={(event) => { setBrief(event.target.value); setError(""); }}
+              />
+            </div>
+            <div className="shadow-interview__local">
+              <button type="submit" className="shadow-interview__primary" disabled={pending !== null}>
+                <Laptop aria-hidden="true" size={17} /> Start on this device <ArrowRight aria-hidden="true" size={17} />
               </button>
             </div>
+            {codexPermitted && (
+              <div className="shadow-interview__codex">
+                <p>Codex may send the draft body, type, ID and example off this device. Use only approved details. Your answers stay here until you add them to the draft.</p>
+                <button type="button" className="shadow-interview__secondary" disabled={pending !== null} onClick={() => void start("codex-local")}>
+                  <Sparkles aria-hidden="true" size={16} /> Start with Codex
+                </button>
+              </div>
+            )}
+          </fieldset>
+          {pending && (
+            <div>
+              <p className="shadow-interview__status" role="status"><LoaderCircle size={16} aria-hidden="true" /> Preparing scenarios…</p>
+              <p className="mt-1 text-xs">If you close Shadowing, reopen it with the same example and provider to reconnect.</p>
+            </div>
           )}
-          {pending && <p className="shadow-interview__status" role="status"><LoaderCircle size={16} aria-hidden="true" /> Preparing scenarios…</p>}
           {error && <p className="shadow-interview__error" role="alert">{error}</p>}
         </form>
       )}
