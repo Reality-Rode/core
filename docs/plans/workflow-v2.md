@@ -82,6 +82,44 @@ Provider binding records `provider_id`, transport kind, fixed executable identif
 
 Use transactional local SQLite under the organization data directory. The run record and append-only events are authoritative; existing session JSON and dashboard exports are compatibility views. Events include unique event ID, run ID, expected/resulting version, actor assignment, revision, type, timestamp and payload digest. Dispatches and hooks use an outbox; uncertain external effects are reconciled before retry. Revocation pauses even a previously permitted snapshot. Completion requires current approvals for one revision, no open findings or pending workers, and successful applicable hook. Hook failure is distinct from agent failure.
 
+## Recover an interrupted run
+
+Use the existing [operator rollout](../../.agents/skills/realityrode-workflow/SKILL.md#local-rollout-and-authorization) for the organization and its project. The commands below assume the repository interpreter and package paths are configured. Keep the operator credential out of the command line. Read the current snapshot again after each change.
+
+```powershell
+$org = 'studio-sandbox'
+$run = 'reviewed-ticket-01'
+python -B -m pipeline.session_hook workflow recovery --org $org --run $run
+```
+
+The recovery view reads the saved run and outbox together. It returns identifiers, the run version and revision, the current step, rework owner when available, blockers and suggested actions. It leaves the workflow untouched. A suggestion never authorizes delivery. Every mutation still checks current state and permissions.
+
+| Observation | Operator action |
+| --- | --- |
+| Claimed or uncertain delivery, including on an older revision | Wait for active work. After an interruption, check the receiver using the operation ID. Reconcile before continuing. |
+| Pending dispatch | Confirm that the step and assignment are current. Use `retry-dispatch` for the indicated pending effect with its authorized provider. |
+| Worker active or missing | Wait for existing assignments. Dispatch only the indicated missing workers. After rejection, repair the exact superseded submission and rerun dependent checks. |
+| Expired assignment | Use `pause-expired` with the current version. Inspect the resulting pause and any outstanding effects before an audited resume. |
+| Revoked, exhausted or otherwise blocked | Resolve the policy or operational blocker first. A recovery report cannot grant more authority or budget. |
+| Pending hook | Check its stable operation ID before invoking `complete`. A finished or cancelled run requires no new delivery. |
+
+A retry after proven non-delivery receives a fresh `effect_id` and keeps the original `operation_id`. Trusted hooks and manual dispatch responses include this ID. The live model transport does not send an idempotency key to the provider. The engine checks the replacement chain, including earlier rows without an explicit operation ID. A receiver should durably deduplicate the operation and provide a way to verify its result. An external service without that capability can leave an operation unresolved. The harness cannot guarantee exactly-once delivery to such services.
+
+To pause an expired assignment, use the version just returned by recovery. The following example reads a fresh version and sends a bounded request on stdin.
+
+```powershell
+$state = python -B -m pipeline.session_hook workflow recovery --org $org --run $run | ConvertFrom-Json
+if ($state.ok -and 'pause-expired' -in $state.recovery.next_actions.action) {
+    @{expected_version=$state.recovery.version} | ConvertTo-Json -Compress |
+        python -B -m pipeline.session_hook workflow pause-expired --org $org --run $run --request-json -
+}
+```
+
+For `reconcile`, supply the current `expected_version`, `effect_id`, an audit `reason`, a unique `event_id` and the observed `outcome`. Reuse the same event ID and identical request when replaying a lost response. Use `succeeded` only for verified delivery, `failed` for a known failure and `uncertain` for an unresolved result. Only `not_delivered` with positive proof permits a replacement within the remaining retry budget. A timeout alone is insufficient.
+
+Run `python -B -m pipeline.workflow_recovery_checks` to reopen isolated SQLite stores after simulated interruptions. The four controls cover pending work, a retry after confirmed non-delivery, a committed target effect before local acknowledgment, and rejection back to the original worker. The default dashboard reports these synthetic checks in Evals separately from production runs. They require no rollout or external service.
+
+
 ## Supervised project inputs
 
 Use this opt-in path for **synthetic, offline mock runs**. An operator can give one assignment a small text snapshot without giving the worker filesystem access. Existing deployments can omit `project_inputs`. Live dispatch is disabled for every step of a run with an input grant, including steps without matching files.

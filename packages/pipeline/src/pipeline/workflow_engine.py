@@ -333,6 +333,43 @@ def _paths(step: Record, agent_id: str) -> list[str]:
     _fail("REFUSE_ASSIGNMENT", "agent is not assigned to the step")
 
 
+def operation_id(db: sqlite3.Connection, effect: Record) -> str:
+    """Resolve a delivery attempt to the root of its verified replacement chain."""
+    scope_fields = ("organization_id", "run_id", "kind", "revision", "payload")
+    scope = tuple(effect.get(field) for field in scope_fields)
+    for field in ("organization_id", "run_id"):
+        _require_text(effect.get(field), "REFUSE_OUTBOX", field)
+    kind = effect.get("kind")
+    payload = effect.get("payload")
+    if kind not in ("dispatch", "hook") or type(effect.get("revision")) is not int or not isinstance(payload, dict):
+        _fail("REFUSE_OUTBOX", "invalid effect scope")
+    payload_field = "assignment_id" if kind == "dispatch" else "hook_id"
+    _require_text(payload.get(payload_field), "REFUSE_OUTBOX", payload_field)
+
+    seen = set()
+    stored_ids = set()
+    while True:
+        effect_id = _require_text(effect.get("effect_id"), "REFUSE_OUTBOX", "effect_id")
+        if effect_id in seen:
+            _fail("REFUSE_OUTBOX", "cyclic effect replacement chain")
+        seen.add(effect_id)
+        if "operation_id" in effect:
+            stored_ids.add(_require_text(effect["operation_id"], "REFUSE_OUTBOX", "operation_id"))
+        if "replaces_effect_id" not in effect:
+            if stored_ids - {effect_id}:
+                _fail("REFUSE_OUTBOX", "operation ID does not match the root effect")
+            return effect_id
+        replaces = _require_text(effect["replaces_effect_id"], "REFUSE_OUTBOX", "replaces_effect_id")
+        previous = read_effect(db, replaces)
+        if (
+            previous is None or previous.get("effect_id") != replaces or previous.get("status") != "not_delivered"
+            or type(previous.get("revision")) is not int
+            or tuple(previous.get(field) for field in scope_fields) != scope
+        ):
+            _fail("REFUSE_OUTBOX", "invalid effect replacement chain")
+        effect = previous
+
+
 def _effect(
     db: sqlite3.Connection, run: Record, kind: str, payload: Record, *, replaces: str | None = None,
 ) -> Record:
@@ -347,6 +384,7 @@ def _effect(
     }
     if replaces is not None:
         effect["replaces_effect_id"] = replaces
+    effect["operation_id"] = operation_id(db, effect)
     enqueue(db, effect)
     return effect
 
@@ -978,7 +1016,7 @@ def pause_expired(store: WorkflowStore, *, run_id: str, expected_version: int) -
         ):
             _stale("no current assignment has expired")
         _pause(db, run, "REFUSE_TIMEOUT")
-        return _event(db, run, _key(), "timed_out", {"type": "timeout"})
+        return _event(db, run, _key(), "timed_out", {"type": "timeout"}, data={"pause_reason": run["pause_reason"]})
 
 
 def resume_run(
@@ -1022,15 +1060,20 @@ def claim_outbox(
     """Claim an effect once. A process restart leaves the claim for reconciliation."""
     with store.transaction() as db:
         effect = read_effect(db, effect_id)
-        if effect is None or effect["status"] != "pending":
+        if effect is None or effect.get("effect_id") != effect_id or effect.get("status") != "pending":
             _stale("outbox effect is not pending")
-        run = _run(db, effect["run_id"])
+        run = _run(db, _require_text(effect.get("run_id"), "REFUSE_OUTBOX", "run_id"))
+        if run["organization_id"] != effect.get("organization_id"):
+            _fail("REFUSE_OUTBOX", "effect does not belong to the run organization")
         if expected_version is not None:
             _version(run, expected_version)
-        if run["revoked"] or run["revision"] != effect["revision"]:
+        if run["revoked"] or run["revision"] != effect.get("revision"):
             _stale("outbox effect is no longer authorized")
+        effect["operation_id"] = operation_id(db, effect)
         if effect["kind"] == "dispatch":
             assignment = read_assignment(db, effect["payload"]["assignment_id"])
+            if assignment is None:
+                _fail("REFUSE_OUTBOX", "dispatch assignment is missing")
             _current(run, assignment, "submit")
         elif run["status"] != "completion_pending":
             _stale("completion effect is no longer authorized")
@@ -1058,20 +1101,28 @@ def reconcile_outbox(
         event_id = _key()
     with store.transaction() as db:
         effect = read_effect(db, effect_id)
-        if effect is None or (run_id is not None and effect["run_id"] != run_id):
+        if (
+            effect is None or effect.get("effect_id") != effect_id
+            or (run_id is not None and effect.get("run_id") != run_id)
+        ):
             _fail("REFUSE_OUTBOX", "unknown outbox effect")
-        run = _run(db, effect["run_id"])
+        run = _run(db, _require_text(effect.get("run_id"), "REFUSE_OUTBOX", "run_id"))
+        if run["organization_id"] != effect.get("organization_id"):
+            _fail("REFUSE_OUTBOX", "effect does not belong to the run organization")
         if decision is not None:
             replay = _replay(db, event_id, command)
             if replay is not None:
                 return replay["effect"]
             _version(run, expected_version)
-        if effect["status"] == outcome:
+        # A fresh operator decision needs an audit receipt even if delivery stays uncertain.
+        if decision is None and effect.get("status") == outcome:
             return effect
-        if effect["status"] not in {"claimed", "uncertain"}:
+        if effect.get("status") not in ("claimed", "uncertain"):
             _stale("outbox effect is not awaiting reconciliation")
+        effect["operation_id"] = operation_id(db, effect)
         current = run["revision"] == effect["revision"] and not run["revoked"]
         effect["status"] = outcome
+        write_effect(db, effect)
         retry = None
         changed_run = False
         retry_budget = run["transport_retries"] < run["spec"]["budgets"]["max_transport_retries"]
@@ -1088,18 +1139,20 @@ def reconcile_outbox(
                 changed_run = outcome != "uncertain"
         elif current and run["status"] == "running" and outcome in {"failed", "not_delivered"}:
             assignment = read_assignment(db, effect["payload"]["assignment_id"])
-            if outcome == "not_delivered" and retry_budget and (
-                _timestamp(assignment["deadline"], "REFUSE_ASSIGNMENT") > _now()
-            ):
-                run["transport_retries"] += 1
-                retry = _effect(db, run, "dispatch", effect["payload"], replaces=effect_id)
-            else:
-                reason = "REFUSE_TRANSPORT"
-                if outcome == "not_delivered":
-                    reason = "REFUSE_TIMEOUT" if retry_budget else "REFUSE_BUDGET"
-                _pause(db, run, reason)
-            changed_run = True
-        write_effect(db, effect)
+            if assignment is None:
+                _fail("REFUSE_OUTBOX", "dispatch assignment is missing")
+            if run["assignment_ids"].get(assignment["agent_id"]) == assignment["assignment_id"]:
+                if outcome == "not_delivered" and retry_budget and (
+                    _timestamp(assignment["deadline"], "REFUSE_ASSIGNMENT") > _now()
+                ):
+                    run["transport_retries"] += 1
+                    retry = _effect(db, run, "dispatch", effect["payload"], replaces=effect_id)
+                else:
+                    reason = "REFUSE_TRANSPORT"
+                    if outcome == "not_delivered":
+                        reason = "REFUSE_TIMEOUT" if retry_budget else "REFUSE_BUDGET"
+                    _pause(db, run, reason)
+                changed_run = True
         details = {"effect_id": effect_id, "outcome": outcome, "effect": effect}
         if retry is not None:
             details["retry_effect_id"] = retry["effect_id"]

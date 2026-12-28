@@ -224,6 +224,10 @@ def export_ui(
             from harness.studio_evaluation import controls as studio_evaluation_controls
 
             eval_dicts.extend(studio_evaluation_controls())
+            if knowledge_dir is None:
+                from .workflow_recovery_checks import controls as workflow_recovery_controls
+
+                eval_dicts.extend(workflow_recovery_controls())
     _write_json(dest / "evals.json", eval_dicts)
     for e in eval_dicts:
         EvalRow.model_validate(e)

@@ -2,33 +2,34 @@
 
 ## Summary
 
-Compare RealityRode Engineering and Game Dev Studio on six tickets with three attempts per team. The operator freezes the 36 slots, verifies the receipts, and prepares a private, randomized review page. The director can judge a playable build even when its counterpart fails. Missing evidence and failed checks stay visible in the scorecard.
+An operator can inspect an interrupted managed workflow before continuing. Retries after proven non-delivery keep the same operation ID, and a read-only recovery report identifies the next worker or unresolved effect.
 
 ## Changes
 
-- [`docs/plans/studio-benchmarks.md:L1-L156`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/docs/plans/studio-benchmarks.md#L1-L156) — Describes the six-ticket design, configuration, receipt fields, CLI steps, blind packet handling, evidence limits, separate validator controls and outstanding pilot work.
-- [`docs/roadmap.md:L17-L72`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/docs/roadmap.md#L17-L72) — Updates priority 6 with the frozen workflow and pending pilot requirements.
-- [`docs/plans/game-dev-studio.md:L131-L135`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/docs/plans/game-dev-studio.md#L131-L135) — Records available comparison tooling and separates offline validator coverage from pilot results.
-- [`packages/harness/src/harness/studio_evaluation.py:L1-L497`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/harness/src/harness/studio_evaluation.py#L1-L497) — Adds the deterministic plan, receipt validation, aggregate scoring and eight synthetic offline validator controls.
-- [`packages/harness/tests/test_studio_evaluation.py:L1-L304`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/harness/tests/test_studio_evaluation.py#L1-L304) — Covers schedule integrity, evidence classification, scoring and offline validator probes.
-- [`packages/pipeline/src/pipeline/studio_evaluation.py:L1-L283`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/src/pipeline/studio_evaluation.py#L1-L283) — Adds private local freeze, review, score and control commands with bounded input validation.
-- [`packages/pipeline/src/pipeline/studio_review.py:L1-L695`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/src/pipeline/studio_review.py#L1-L695) — Randomizes the offline review, lets the director inspect full-resolution images on desktop and mobile, and binds decisions to the private evidence.
-- [`packages/pipeline/tests/test_studio_evaluation_cli.py:L1-L357`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/tests/test_studio_evaluation_cli.py#L1-L357) — Covers operator command behavior, private paths, receipts, packet preparation and dashboard controls.
-- [`packages/pipeline/tests/test_studio_review.py:L1-L282`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/tests/test_studio_review.py#L1-L282) — Tests anonymized packets, image validation, accessible inspection controls, page security and answer binding.
-- [`packages/pipeline/src/pipeline/export_ui.py:L223-L226`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/src/pipeline/export_ui.py#L223-L226) — Registers the eight real offline validator controls in default Evals without adding trial receipts or candidate material.
-- [`CHANGELIST.md:L1-L34`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/CHANGELIST.md#L1-L34) — Provides the feature summary, file-level links, rationale, subsystem impact and verification record.
+- [`packages/pipeline/src/pipeline/workflow_recovery.py:L1-L167`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_recovery.py#L1-L167) — Read a consistent SQLite snapshot and show which effects need reconciliation before any retry.
+- [`packages/pipeline/src/pipeline/session_hook.py:L2158-L2200`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/session_hook.py#L2158-L2200), [`packages/pipeline/src/pipeline/session_hook.py:L2316-L2321`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/session_hook.py#L2316-L2321) — Expose operator-only recovery and expiry commands.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L555-L590`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_controller.py#L555-L590), [`packages/pipeline/src/pipeline/workflow_controller.py:L982-L985`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_controller.py#L982-L985), [`packages/pipeline/src/pipeline/workflow_controller.py:L1063-L1072`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_controller.py#L1063-L1072) — Authorize expiry pauses and pass the operation ID to offline dispatch callers and trusted completion hooks.
+- [`packages/pipeline/src/pipeline/workflow_engine.py:L336-L387`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_engine.py#L336-L387), [`packages/pipeline/src/pipeline/workflow_engine.py:L1009-L1155`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_engine.py#L1009-L1155) — Validate legacy replacement chains and preserve the logical identity of a delivery across attempts.
+- [`packages/pipeline/src/pipeline/workflow_recovery_checks.py:L1-L362`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/workflow_recovery_checks.py#L1-L362) — Reopen synthetic runs after interruption and check transport, hook and rework behavior.
+- [`packages/pipeline/src/pipeline/export_ui.py:L226-L231`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/src/pipeline/export_ui.py#L226-L231) — Add the four checks to default dashboard Evals.
+- [`packages/pipeline/tests/test_workflow_operations.py:L1-L255`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/tests/test_workflow_operations.py#L1-L255) — Exercise replacement IDs, legacy data, stale deliveries and replay of an unresolved operator decision.
+- [`packages/pipeline/tests/test_workflow_recovery.py:L1-L227`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/tests/test_workflow_recovery.py#L1-L227) — Check authorization, scope, expiry and next actions.
+- [`packages/pipeline/tests/test_workflow_recovery_checks.py:L1-L76`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/packages/pipeline/tests/test_workflow_recovery_checks.py#L1-L76) — Exercise the dashboard integration and verify that unsafe retry advice fails the controls.
+- [`docs/plans/workflow-v2.md:L85-L121`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/docs/plans/workflow-v2.md#L85-L121) — Document operator commands, reconciliation and receiver obligations.
+- [`docs/plans/organization-runtime.md:L47`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/docs/plans/organization-runtime.md#L47) — Link recovery to the job lifecycle.
+- [`docs/roadmap.md:L19`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/docs/roadmap.md#L19) — Track P7 and its outstanding live verification.
+- [`CHANGELIST.md:L1`](https://github.com/Reality-Rode/core/blob/feat/workflow-recovery/CHANGELIST.md#L1) — Record scope and verification for this pull request.
 
 ## Why
 
-Comparing only the pairs that both teams finished can reward a team for dropping difficult work. The scorecard keeps 18 scheduled attempts per team and reports technical results, player observations, acceptance, review time and spend separately. A new workspace, build, report or capture invalidates the associated judgment.
+A worker can stop after a receiver accepts an action but before the local receipt is saved. Checking the receiver first prevents a blind retry. After a rejection the original owner needs the exact finding and the unaffected submissions must survive.
 
 ## Subsystem Impact
 
-The harness checks receipts and scores the study. The pipeline adds local operator commands and an offline HTML review page. Only the eight synthetic integrity checks enter the default dashboard. Private trial evidence stays with the operator. Release decisions require separate live controls and director signoff.
+Applies to supervised managed workflows. The existing rollout and operator checks still apply. No schema migration or change to the live Codex provider protocol. External receivers must support deduplication and verification for safe retries.
 
 ## Verification
 
-- The focused harness, review, CLI, playtest and export tests passed.
-- `python -B -m pipeline.studio_evaluation check` ran all eight controls successfully.
-- A local Chromium rehearsal compared six Unity fixture captures, tested keyboard inspection on a phone-sized viewport, downloaded a decision offline and rejected stale evidence. A missing frame left the scheduled denominator intact.
-- The 36-attempt human study and live release controls remain pending.
+- `python -B -m pipeline.workflow_recovery_checks` passed all four isolated controls.
+- From `packages/pipeline`, `python -B -m pytest -q tests/test_workflow_recovery.py tests/test_workflow_operations.py tests/test_workflow_recovery_checks.py tests/test_workflow_engine.py tests/test_workflow_controller.py tests/test_workflow_access.py` passed 55 tests.
+- Verified the default dashboard export includes four passing recovery rows.
