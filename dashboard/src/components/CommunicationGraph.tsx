@@ -1,10 +1,11 @@
 import { useId, useState } from "react";
-import { Bug, ClipboardCheck, CodeXml, Gamepad2, Palette, ShieldCheck, Users, UserRound } from "lucide-react";
+import { ClipboardList, ClipboardCheck, CodeXml, Gamepad2, Palette, ShieldCheck, Users, UserRound } from "@/components/icons";
+import { typeClass } from "./RecordType";
 import { stepName, type TeamFlow, type channelPairs } from "@/lib/teamMap";
 
 const icons = new Map([
   ["role-producer", Users], ["role-game-designer", Gamepad2], ["role-gameplay-engineer", CodeXml],
-  ["role-ui-effects-artist", Palette], ["role-qa-tester", Bug], ["role-reviewer", ClipboardCheck],
+  ["role-ui-effects-artist", Palette], ["role-qa-tester", ClipboardList], ["role-reviewer", ClipboardCheck],
   ["role-security-reviewer", ShieldCheck],
 ]);
 
@@ -39,7 +40,7 @@ export function CommunicationGraph({ flow, pairs, focus, onFocus }: Props) {
       </div>
       <div role="group" aria-label="Team communication graph"
         className="relative mx-auto aspect-[480/380] w-full max-w-[520px]">
-        <svg className="absolute inset-0 size-full text-accent" viewBox="0 0 480 380" aria-hidden>
+        <svg className={typeClass("handoff") + " absolute inset-0 size-full text-[var(--rr-edge)]"} viewBox="0 0 480 380" aria-hidden>
           <defs>
             <marker id={marker} markerWidth="7" markerHeight="7" refX="7" refY="3.5"
               markerUnits="userSpaceOnUse" orient="auto-start-reverse">
@@ -56,7 +57,7 @@ export function CommunicationGraph({ flow, pairs, focus, onFocus }: Props) {
             const arrow = "url(#" + marker + ")";
             return <line key={from.id + "/" + to.id} x1={a.x + dx} y1={a.y + dy} x2={b.x - dx} y2={b.y - dy}
               markerStart={reverse ? arrow : undefined} markerEnd={arrow} stroke="currentColor"
-              strokeWidth={lit ? 2 : 1.4} opacity={lit ? 1 : highlight ? 0.10 : 0.52} />;
+              strokeWidth={lit ? 2 : 1.4} opacity={lit ? 1 : highlight ? 0.10 : 0.85} />;
           })}
         </svg>
         {flow.steps.map(step => {
@@ -70,7 +71,7 @@ export function CommunicationGraph({ flow, pairs, focus, onFocus }: Props) {
             onMouseEnter={() => setHover(step.id)} onMouseLeave={() => setHover("")}
             onClick={() => {setHover(""); onFocus(focus === step.id ? "" : step.id);}}
             style={{left: x / 4.8 + "%", top: y / 3.8 + "%", width: 44 / 4.8 + "%"}}
-            className="absolute flex aspect-square -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-accent bg-accent-tint text-accent-mid shadow-sm hover:bg-accent hover:text-white focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 aria-pressed:bg-accent aria-pressed:text-white">
+            className={typeClass("role") + " rr-focus absolute flex aspect-square -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[var(--rr-edge)] bg-[var(--rr-tint)] text-[var(--rr-ink)] shadow-sm hover:border-accent hover:bg-accent hover:text-white aria-pressed:border-accent aria-pressed:bg-accent aria-pressed:text-white"}>
             <Icon className="size-1/2" aria-hidden />
             <span className={"absolute w-[180%] text-[11px] font-semibold leading-tight text-fg sm:text-xs " + label}>
               {stepName(flow, step)}

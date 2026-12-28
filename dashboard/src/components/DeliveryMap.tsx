@@ -1,7 +1,8 @@
-import { ArrowDown, ArrowRight, ArrowUpLeft, CheckCircle2, CornerDownLeft, GitBranch, ShieldCheck } from "lucide-react";
+import { ArrowDown, ArrowRight, ArrowUpLeft, CheckCircle2, ClipboardList, CornerDownLeft, Gavel, GitBranch } from "@/components/icons";
 import { displayName, type MapProps, type TeamStep } from "@/lib/teamMap";
+import { typeClass } from "@/components/RecordType";
 
-const frame = "rounded-control border border-border bg-surface";
+const frame = `rounded-control border border-border border-l-4 border-l-[var(--rr-edge)] bg-surface ${typeClass("workflow")}`;
 
 
 function StepDetails({ step, index, roleName, rolePolicies, roleForbidden, policySummaries }: {
@@ -15,14 +16,14 @@ function StepDetails({ step, index, roleName, rolePolicies, roleForbidden, polic
   return <div className="grid gap-3 border-t border-border p-3 xl:grid-cols-2" id={`delivery-details-${index}`}>
     <section className="space-y-2">
       <h4 className="text-xs font-semibold text-fg">Required checks</h4>
-      {step.checks.length ? <ul className="space-y-1 text-xs text-secondary">{step.checks.map((check, i) => <li key={`${check}-${i}`} className="flex gap-2"><ShieldCheck size={14} className="mt-0.5 shrink-0 text-accent-mid" />{check}</li>)}</ul> : <p className="text-xs text-muted">No checks declared.</p>}
+      {step.checks.length ? <ul className="space-y-1 text-xs text-secondary">{step.checks.map((check, i) => <li key={`${check}-${i}`} className={`${typeClass("check")} flex gap-2`}><ClipboardList size={14} className="mt-0.5 shrink-0 text-[var(--rr-ink)]" />{check}</li>)}</ul> : <p className="text-xs text-muted">No checks declared.</p>}
       <h4 className="pt-1 text-xs font-semibold text-fg">Policies</h4>
       {step.policies.length || rolePolicies.length ? (
         <ul className="space-y-1 text-xs text-secondary">
           {[...new Set([...rolePolicies, ...step.policies])].map(id => (
             <li key={id}>
               <details>
-                <summary className="cursor-pointer text-accent-mid">{displayName(id)}</summary>
+                <summary className={typeClass("policy") + " cursor-pointer text-[var(--rr-ink)]"}><Gavel size={13} className="mr-1 inline" />{displayName(id)}</summary>
                 <p className="py-1 leading-5">{policySummaries.get(id) || "Summary unavailable."}</p>
               </details>
             </li>
@@ -54,14 +55,14 @@ export function DeliveryMap({ team, flow, selected, stepId, onSelect, onSwitch }
     <section className={`${frame} overflow-hidden`} aria-label={`Workflow ${flow.id}`}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-page px-4 py-3">
         <div className="min-w-0">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-accent-mid">Delivery route</p>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--rr-ink)]">Delivery route</p>
           <h3 className="mt-0.5 break-words text-sm font-semibold text-fg">{displayName(flow.id)}</h3>
         </div>
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/25 bg-accent-tint px-2.5 py-1 text-xs font-medium text-accent-mid"><GitBranch size={14} />{flow.steps.length} {flow.steps.length === 1 ? "step" : "steps"}</span>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--rr-edge)] bg-[var(--rr-tint)] px-2.5 py-1 text-xs font-medium text-[var(--rr-ink)]"><GitBranch size={14} />{flow.steps.length} {flow.steps.length === 1 ? "step" : "steps"}</span>
       </div>
       {flow.monitor && <p className="px-4 pt-3 text-xs text-secondary">Monitor · {flow.monitor}</p>}
       {guidance && <details className="border-b border-border bg-accent-tint/40 px-4 py-3">
-        <summary className="cursor-pointer text-xs font-semibold text-accent-mid">Workflow guidance and human decisions</summary>
+        <summary className="cursor-pointer text-xs font-semibold text-[var(--rr-state-active-ink)]">Workflow guidance and human decisions</summary>
         <p className="mt-1 whitespace-pre-wrap text-xs leading-relaxed text-secondary">{guidance}</p>
       </details>}
 
@@ -72,7 +73,7 @@ export function DeliveryMap({ team, flow, selected, stepId, onSelect, onSwitch }
             const target = flow.returns.find(route => route.from === step.id)?.to;
             return (
               <li key={step.id}>
-                {index > 0 && <ArrowDown className="ml-6 text-accent-mid" size={18} aria-hidden />}
+                {index > 0 && <ArrowDown className="ml-6 text-[var(--rr-ink)]" size={18} aria-hidden />}
                 <button type="button" aria-pressed={active} aria-controls="step-inspector"
                   onClick={() => {
                     onSelect(step.role, step.id);
@@ -80,20 +81,20 @@ export function DeliveryMap({ team, flow, selected, stepId, onSelect, onSwitch }
                       document.getElementById("step-inspector")?.focus();
                     }
                   }}
-                  className={"flex w-full items-center gap-3 rounded-lg border p-3 text-left " +
-                    (active ? "border-accent bg-accent-tint" : "border-border hover:border-accent/60")}>
+                  className={typeClass("handoff") + " flex w-full items-center gap-3 rounded-lg border border-l-4 border-l-[var(--rr-edge)] p-3 text-left " +
+                    (active ? "border-[var(--rr-state-active-ink)] bg-[var(--rr-state-active-tint)]" : "border-border hover:border-[var(--rr-state-active-ink)]")}>
                   <span className={"grid size-8 shrink-0 place-items-center rounded-full font-mono text-xs " +
-                    (active ? "bg-accent text-white" : "bg-page text-secondary")}>
+                    (active ? "bg-[var(--rr-state-active-ink)] text-white" : "bg-page text-secondary")}>
                     {String(index + 1).padStart(2, "0")}
                   </span>
                   <span className="min-w-0 grow">
                     <span className="block font-semibold">{displayName(step.id)}</span>
                     {step.role !== step.id && <span className="text-xs text-secondary">{displayName(step.role)}</span>}
-                    {target && <span className="mt-1 flex items-center gap-1 text-xs text-accent-mid">
+                    {target && <span className="mt-1 flex items-center gap-1 text-xs text-[var(--rr-ink)]">
                       <ArrowUpLeft size={14} /> Rework to {displayName(target)}
                     </span>}
                   </span>
-                  {step.checks.length > 0 && <ShieldCheck size={16} className="shrink-0 text-accent-mid" aria-label="Required checks" />}
+                  {step.checks.length > 0 && <ClipboardList className={typeClass("check") + " shrink-0 text-[var(--rr-ink)]"} aria-hidden={false} aria-label="Required checks" />}
                   <ArrowRight size={15} aria-hidden className="shrink-0 text-muted" />
                 </button>
               </li>
@@ -105,7 +106,7 @@ export function DeliveryMap({ team, flow, selected, stepId, onSelect, onSwitch }
           <div className="space-y-2 p-4">
             <h3 className="font-semibold">{displayName(current.role)}</h3>
             <p className="text-xs leading-relaxed text-secondary">{role?.responsibility}</p>
-            <button type="button" className="text-xs font-semibold text-accent-mid underline"
+            <button type="button" className="text-xs font-semibold text-[var(--rr-state-active-ink)] underline"
               disabled={!role} onClick={() => onSwitch(current.role, current.id)}>Inspect selected role</button>
           </div>
           <StepDetails key={current.id} step={current} index={safeActive} roleName={role?.id ?? ""}
@@ -118,7 +119,7 @@ export function DeliveryMap({ team, flow, selected, stepId, onSelect, onSwitch }
 
       <div className="grid gap-2 border-t border-border bg-page p-3 sm:grid-cols-2 sm:p-4">
         <div className="rounded-control border border-border bg-surface p-3">
-          <div className="flex items-center gap-2 text-xs font-semibold text-fg"><CornerDownLeft size={15} className="text-accent-mid" />Recovery</div>
+          <div className="flex items-center gap-2 text-xs font-semibold text-fg"><CornerDownLeft size={15} className="text-[var(--rr-ink)]" />Recovery</div>
           <p className="mt-1.5 whitespace-pre-wrap break-words text-xs leading-relaxed text-secondary">{flow.recovery || "No recovery guidance provided."}</p>
         </div>
         <div className="rounded-control border border-pass/25 bg-pass-tint/40 p-3">

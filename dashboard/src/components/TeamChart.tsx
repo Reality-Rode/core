@@ -1,4 +1,5 @@
-import { ArrowRight, ShieldCheck, Users } from "lucide-react";
+import { ArrowRight, Gavel, UserRound, Users } from "@/components/icons";
+import { typeClass } from "@/components/RecordType";
 import { displayName, stepName, type MapProps, type TeamRole } from "@/lib/teamMap";
 import { ChannelMap } from "./ChannelMap";
 
@@ -9,11 +10,11 @@ function RoleCard({ role, name, active, onClick }: {
 }) {
   return (
     <button type="button" onClick={onClick} aria-pressed={active}
-      className="h-full w-full min-w-0 rounded-lg border border-border bg-page p-2.5 text-left hover:border-accent focus-visible:ring-2 focus-visible:ring-accent aria-pressed:border-accent aria-pressed:bg-accent-tint sm:p-3">
-      <span className="block text-sm font-semibold text-fg">{name}</span>
+      className={`h-full w-full min-w-0 rounded-lg border border-border border-l-4 border-l-[var(--rr-edge)] bg-page p-2.5 text-left hover:border-[var(--rr-state-active-ink)] focus-visible:ring-2 focus-visible:ring-[var(--rr-state-active-ink)] aria-pressed:border-[var(--rr-state-active-ink)] aria-pressed:bg-[var(--rr-state-active-tint)] sm:p-3 ${typeClass("role")}`}>
+      <span className="flex items-center gap-1.5 text-sm font-semibold text-[var(--rr-ink)]"><UserRound size={14} />{name}</span>
       <span className="mt-1 hidden text-xs leading-5 text-secondary sm:line-clamp-2">{role.responsibility}</span>
       <span className="mt-2 flex items-center gap-1 text-xs text-muted">
-        <ShieldCheck size={13} />{role.policies.length} {role.policies.length === 1 ? "policy" : "policies"}
+        <Gavel size={13} className={typeClass("policy") + " text-[var(--rr-ink)]"} />{role.policies.length} {role.policies.length === 1 ? "policy" : "policies"}
       </span>
     </button>
   );
@@ -43,7 +44,7 @@ export function TeamChart(props: Props) {
         <div className="rounded-xl border border-border bg-surface p-3 sm:p-5">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-base font-semibold">{flow ? "Task handoffs" : "Team roles"}</h2>
-            <span className="flex items-center gap-1.5 text-xs text-muted"><Users size={15} />{team.roles.length} {team.roles.length === 1 ? "role" : "roles"}</span>
+            <span className={typeClass("role") + " flex items-center gap-1.5 text-xs text-[var(--rr-ink)]"}><Users size={15} />{team.roles.length} {team.roles.length === 1 ? "role" : "roles"}</span>
           </div>
           {flow && <>
             <p className="mb-4 text-xs leading-5 text-secondary">
@@ -51,7 +52,7 @@ export function TeamChart(props: Props) {
               {flow.communication == null && " This workflow does not specify who can message whom."}
             </p>
             {/* Each row reverses the previous one so the down arrow always meets the next card. */}
-            <ol aria-label="Handoff order">
+            <ol aria-label="Handoff order" className={typeClass("handoff")}>
               {steps.map((step, index) => {
                 if (index % 2) return null;
                 const second = steps[index + 1];
@@ -63,15 +64,15 @@ export function TeamChart(props: Props) {
                 };
                 return <li key={step.id}>
                   {index > 0 && <div aria-hidden className="grid h-7 grid-cols-[1fr_12%_1fr]">
-                    <span className={"relative mx-auto w-0.5 bg-accent " + (reverse ? "col-start-3" : "")}>
-                      <span className="absolute bottom-0 left-1/2 -translate-x-1/2 border-x-[5px] border-t-[9px] border-x-transparent border-t-accent" />
+                    <span className={"relative mx-auto w-0.5 bg-[var(--rr-edge)] " + (reverse ? "col-start-3" : "")}>
+                      <span className="absolute bottom-0 left-1/2 -translate-x-1/2 border-x-[5px] border-t-[9px] border-x-transparent border-t-[var(--rr-edge)]" />
                     </span>
                   </div>}
                   <div className={"flex items-stretch " + (reverse ? "flex-row-reverse" : "")}>
                     <div className="w-[44%]">{card(step)}</div>
                     {second && <>
-                      <span aria-hidden className={"relative h-0.5 w-[12%] self-center bg-accent " + (reverse ? "rotate-180" : "")}>
-                        <span className="absolute right-0 top-1/2 -translate-y-1/2 border-y-[5px] border-l-[9px] border-y-transparent border-l-accent" />
+                      <span aria-hidden className={"relative h-0.5 w-[12%] self-center bg-[var(--rr-edge)] " + (reverse ? "rotate-180" : "")}>
+                        <span className="absolute right-0 top-1/2 -translate-y-1/2 border-y-[5px] border-l-[9px] border-y-transparent border-l-[var(--rr-edge)]" />
                       </span>
                       <div className="w-[44%]">{card(second)}</div>
                     </>}
@@ -93,13 +94,13 @@ export function TeamChart(props: Props) {
         className="min-w-0 scroll-mt-20 space-y-4 rounded-xl border border-border bg-surface p-4 text-sm">
         {active ? <>
           <header>
-            <p className="text-xs font-semibold uppercase tracking-wider text-muted">Role details</p>
+            <p className={typeClass("role") + " text-xs font-semibold uppercase tracking-wider text-[var(--rr-ink)]"}>Role details</p>
             <h2 className="mt-1 text-lg font-semibold">{displayName(active.id)}</h2>
             <p className="text-xs text-muted">{active.id}</p>
           </header>
           <p className="leading-6 text-secondary">{active.responsibility || "No responsibility summary provided."}</p>
           {current && <button type="button" onClick={() => onSwitch(active.id, current.id)}
-            className="flex items-center gap-2 font-semibold text-accent-mid hover:underline">
+            className="flex items-center gap-2 font-semibold text-[var(--rr-state-active-ink)] hover:underline">
             View handoff <ArrowRight size={15} />
           </button>}
           <section>
@@ -111,7 +112,7 @@ export function TeamChart(props: Props) {
             {active.policies.map(id => {
               const shared = team.roles.filter(role => role.id !== active.id && role.policies.includes(id));
               return <details key={id} className="mb-1 rounded-lg border border-border px-3 py-2 text-xs">
-                <summary className="cursor-pointer font-medium">{displayName(id)}{shared.length > 0 && " · shared"}</summary>
+                <summary className={typeClass("policy") + " cursor-pointer font-medium text-[var(--rr-ink)]"}><Gavel size={13} className="mr-1 inline" />{displayName(id)}{shared.length > 0 && " · shared"}</summary>
                 <p className="mt-2 leading-5">{team.policies.find(policy => policy.id === id)?.summary || "No summary available."}</p>
                 {!!shared.length && <p className="mt-2 text-muted">Also required by {shared.map(role => displayName(role.id)).join(", ")}</p>}
               </details>;

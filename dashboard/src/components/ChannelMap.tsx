@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { ArrowLeftRight, ArrowRight, Check, MessagesSquare } from "lucide-react";
+import { ArrowRightLeft, ArrowRight, Check, MessagesSquare } from "@/components/icons";
+import { typeClass } from "./RecordType";
 import { channelPairs, channels, stepName, type Grant, type MapProps, type TeamStep } from "@/lib/teamMap";
 import { CommunicationGraph } from "./CommunicationGraph";
 
@@ -17,9 +18,9 @@ function Limits({ grant, from, to }: { grant: Grant; from: string; to: string })
 // Arrowheads are anchored to the card borders, independent of text wrapping.
 function Connector({ both }: { both: boolean }) {
   return (
-    <span className="relative block h-0.5 w-full bg-accent" aria-hidden>
-      {both && <span className="absolute left-0 top-1/2 -translate-y-1/2 border-y-[5px] border-r-[9px] border-y-transparent border-r-accent" />}
-      <span className="absolute right-0 top-1/2 -translate-y-1/2 border-y-[5px] border-l-[9px] border-y-transparent border-l-accent" />
+    <span className="relative block h-0.5 w-full bg-[var(--rr-edge)]" aria-hidden>
+      {both && <span className="absolute left-0 top-1/2 -translate-y-1/2 border-y-[5px] border-r-[9px] border-y-transparent border-r-[var(--rr-edge)]" />}
+      <span className="absolute right-0 top-1/2 -translate-y-1/2 border-y-[5px] border-l-[9px] border-y-transparent border-l-[var(--rr-edge)]" />
     </span>
   );
 }
@@ -56,7 +57,7 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
   const inspect = active;
   const node = (step: TeamStep) => (
     <button type="button" aria-pressed={active === step} onClick={() => (onInspect ?? onSelect)(step.role, step.id)}
-      className="min-h-14 rounded-lg border border-border bg-page px-2 py-3 text-xs font-semibold hover:border-accent aria-pressed:border-accent aria-pressed:bg-accent-tint aria-pressed:text-accent-mid sm:text-sm">
+      className={typeClass("role") + " rr-focus min-h-14 rounded-lg border border-[var(--rr-edge)] bg-[var(--rr-tint)] px-2 py-3 text-xs font-semibold text-[var(--rr-ink)] hover:border-accent aria-pressed:border-accent aria-pressed:bg-accent-tint aria-pressed:text-accent-mid sm:text-sm"}>
       {name(step)}
     </button>
   );
@@ -78,11 +79,11 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
   );
 
   return (
-    <section className="min-w-0 overflow-hidden rounded-xl border border-border bg-surface text-sm" aria-label="Communication permissions">
+    <section className={typeClass("handoff") + " min-w-0 overflow-hidden rounded-xl border border-border bg-surface text-sm"} aria-label="Communication permissions">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-4">
-        <h3 ref={heading} tabIndex={-1} className="flex scroll-mt-20 items-center gap-2 font-semibold"><MessagesSquare size={17} className="text-accent" />Allowed messages</h3>
+        <h3 ref={heading} tabIndex={-1} className="flex scroll-mt-20 items-center gap-2 font-semibold text-[var(--rr-ink)]"><MessagesSquare size={17} />Allowed messages</h3>
         <button type="button" onClick={() => {setMatrix(!matrix); setFocus("");}}
-          className="rounded-control border border-border px-3 py-1.5 text-xs font-medium hover:border-accent">
+          className="rr-focus rounded-control border border-border px-3 py-1.5 text-xs font-medium hover:border-accent">
           {matrix ? "Show connections" : "Show matrix"}
         </button>
       </div>
@@ -115,7 +116,7 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
             <tbody>{steps.map((from, i) => (
               <tr key={from.id}>
                 <th scope="row" className="sticky left-0 bg-surface pr-3 text-left font-medium">
-                  <button type="button" className="min-w-24 py-2 text-left hover:underline" onClick={() => {
+                  <button type="button" className={typeClass("role") + " rr-focus min-w-24 py-2 text-left text-[var(--rr-ink)] hover:underline"} onClick={() => {
                     focusStep(from.id);
                     setMatrix(false);
                     heading.current?.focus();
@@ -125,8 +126,8 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
                 {steps.map(to => {
                   const grant = links.get(from.id)?.get(to.id);
                   return <td key={to.id} className={"min-w-8 border border-border p-2 " +
-                    (grant ? "bg-accent-tint text-accent-mid" : "text-muted")}>
-                    {grant ? <Check size={16} className="mx-auto" aria-label="Allowed" /> : "—"}
+                    (grant ? "bg-[var(--rr-tint)] text-[var(--rr-ink)]" : "text-muted")}>
+                    {grant ? <Check className="mx-auto" aria-hidden={false} aria-label="Allowed" /> : "—"}
                   </td>;
                 })}
               </tr>
@@ -137,8 +138,8 @@ export function ChannelMap({ flow, selected, stepId, onSelect, onSwitch, onInspe
       ) : <>
         {dense && <CommunicationGraph flow={flow} pairs={pairs} focus={focus} onFocus={focusStep} />}
         {!dense && <div className="flex flex-wrap items-center gap-3 px-4 pt-4 text-xs text-secondary">
-          <span className="flex items-center gap-1"><ArrowRight size={16} /> One way</span>
-          <span className="flex items-center gap-1"><ArrowLeftRight size={16} /> Both ways</span>
+          <span className="flex items-center gap-1"><ArrowRight className="text-[var(--rr-ink)]" /> One way</span>
+          <span className="flex items-center gap-1"><ArrowRightLeft className="text-[var(--rr-ink)]" /> Both ways</span>
           <span>Unlisted directions are denied.</span>
         </div>}
         {dense && pairs.length > 0 ? <details className="group">

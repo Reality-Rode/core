@@ -129,6 +129,11 @@ def test_export_rechecks_private_replay_and_keeps_it_out_of_production(checkout,
         "score": 1.0,
         "task_id": "Studio Dash supervised replay",
         "timestamp": None,
+        "source": "playtest",
+        "display_title": "Studio Dash supervised replay",
+        "purpose": "Check the latest supervised replay against its expected behavior.",
+        "expected_text": "The check should meet its stated criteria.",
+        "observed_text": "The check passed.",
     }]
     for path in (after / "evals.json", after / "metrics.json", after / "production.jsonl"):
         text = path.read_text(encoding="utf-8")

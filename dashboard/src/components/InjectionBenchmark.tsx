@@ -1,70 +1,52 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
+  Bar, BarChart, CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from "recharts";
-import { X } from "@/components/icons";
-import { ErrorBanner } from "@/components/shell";
-import { LegendBar, PaginationBar, StatusBadge } from "@/components/ui";
-import {
-  pct,
-  type InjectionBenchmarkCase,
-  type InjectionBenchmarkReport,
-} from "@/lib/api";
+import { RecordType, typeClass } from "@/components/RecordType";
+import { ResultDetails } from "@/components/ResultDetails";
+import { EmptyState, ErrorBanner } from "@/components/shell";
+import { PaginationBar, StatusBadge } from "@/components/ui";
+import type { InjectionBenchmarkCase, InjectionBenchmarkReport } from "@/lib/api";
+import { benchmarkGroups, benchmarkTiers, matrixCases, percentOrNull, summarizeBenchmark } from "@/lib/benchmarkSummary";
+import { searchChecks } from "@/lib/checkLists";
+import { toCheckView } from "@/lib/checkView";
+import { displayName, timeLabel } from "@/lib/displayNames";
 
 export type HistoryPoint = {
   run: string;
-  tier1: number;
-  tier2: number;
-  tier3: number;
-  routingTop1: number;
-  injMicroF1: number;
+  tier1: number | null;
+  tier2: number | null;
+  tier3: number | null;
+  routingTop1: number | null;
+  injMicroF1: number | null;
 };
 
-export type MatrixFilter = {
-  expected: string;
-  actual: string;
-} | null;
-
+export type MatrixFilter = { expected: string; actual: string } | null;
 export type BenchmarkSection = "overview" | "diagnostics" | "cases";
-
-function shortRole(roleId: string): string {
-  return roleId.replace(/^role-/, "");
-}
+type Kind = InjectionBenchmarkCase["kind"];
 
 export function formatRunLabel(generatedAt: unknown, idx: number): string {
-  if (typeof generatedAt === "string" && generatedAt.length >= 16) {
-    return generatedAt.slice(5, 16).replace("T", " ");
+  if (typeof generatedAt === "string" && Number.isFinite(Date.parse(generatedAt))) {
+    return timeLabel(generatedAt);
   }
-  return `#${idx + 1}`;
+  return `Run ${idx + 1} · Time unavailable`;
 }
 
-function formatVal(val: unknown): string {
-  if (val == null) return "null";
-  if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
-    return String(val);
-  }
-  return JSON.stringify(val);
-}
+const metricPercent = (value: unknown) => {
+  const result = percentOrNull(value);
+  return result === null ? "Unavailable" : `${result.toFixed(1)}%`;
+};
+const metricNumber = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? value.toFixed(3) : "Unavailable";
+const countLabel = ({ passed, total }: { passed: number; total: number }) =>
+  total ? `${passed} of ${total} passed` : "No cases";
+const matrixLabel = (role: string) =>
+  role === "unknown" ? "Unknown" : displayName({ kind: "role", role });
+const buttonStyle = "rr-focus min-h-10 rounded-control border border-border px-3 py-1.5 text-sm font-medium hover:bg-page";
+const controlStyle = "rr-focus min-h-10 max-w-full rounded-control border border-border bg-surface px-2 py-1 text-sm";
+const panelStyle = "min-w-0 rounded-control border border-border bg-surface p-4";
 
-export function InjectionBenchmark({
-  report,
-  benchError,
-  history,
-  loaded,
-  section,
-  matrixFilter,
-  onSelectMatrixCell,
-  onClearMatrixFilter,
-}: {
+type Props = {
   report: InjectionBenchmarkReport | null;
   benchError: string | null;
   history: HistoryPoint[];
@@ -73,505 +55,344 @@ export function InjectionBenchmark({
   matrixFilter: MatrixFilter;
   onSelectMatrixCell: (expected: string, actual: string) => void;
   onClearMatrixFilter: () => void;
-}) {
-  const [tierFilter, setTierFilter] = useState<string>("all");
-  const [splitFilter, setSplitFilter] = useState<string>("all");
-  const [kindFilter, setKindFilter] = useState<string>("all");
-  const [statusFilter, setStatusFilter] = useState<string>("all");
-  const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [casePage, setCasePage] = useState(1);
-  const [casePageSize, setCasePageSize] = useState(25);
+  onOpenCase?: (id: string, row: InjectionBenchmarkCase) => void;
+  onBrowseCases?: (kind: Kind | undefined, failedOnly: boolean) => void;
+  caseParams?: URLSearchParams;
+  onCaseParamChange?: (updates: Record<string, string | null>) => void;
+  historyError?: string | null;
+};
 
-  const tierBarData = useMemo(() => {
-    if (!report) return [];
-    return ["1", "2", "3"].map((t) => {
-      const s = report.tiers[t];
-      return {
-        tier: `Tier ${t}`,
-        Dev: Number(((s?.dev.pass_rate ?? 0) * 100).toFixed(1)),
-        Holdout: Number(((s?.holdout.pass_rate ?? 0) * 100).toFixed(1)),
-        Overall: Number(((s?.pass_rate ?? 0) * 100).toFixed(1)),
-      };
-    });
-  }, [report]);
+export function InjectionBenchmark({
+  report, benchError, history, loaded, section, matrixFilter, onSelectMatrixCell,
+  onClearMatrixFilter, onOpenCase, onBrowseCases, caseParams, onCaseParamChange, historyError,
+}: Props) {
+  const [localParams, setLocalParams] = useState(() => new URLSearchParams());
+  const [inlineCase, setInlineCase] = useState<InjectionBenchmarkCase | null>(null);
+  const params = caseParams ?? localParams;
+  const change = (updates: Record<string, string | null>) => {
+    if (onCaseParamChange) {
+      onCaseParamChange(updates);
+      return;
+    }
+    const next = new URLSearchParams(localParams);
+    for (const [key, value] of Object.entries(updates)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    setLocalParams(next);
+  };
 
-  const reliabilityData = useMemo(() => {
-    if (!report) return [];
-    return report.routing.calibration_bins
-      .filter((b) => b.count > 0 && b.accuracy != null)
-      .map((b) => ({
-        bin: `${b.bin_start.toFixed(1)}-${b.bin_end.toFixed(1)}`,
-        confidence: Number((b.avg_confidence * 100).toFixed(1)),
-        accuracy: Number(((b.accuracy ?? 0) * 100).toFixed(1)),
-        count: b.count,
-      }));
-  }, [report]);
+  if (!loaded) return <p role="status" className="text-sm text-muted">Loading benchmark scenarios…</p>;
+  if (benchError) return <ErrorBanner title="Benchmark scenarios could not be loaded" message={benchError} />;
+  if (!report) return <EmptyState title="Benchmark scenarios are unavailable" hint="A benchmark report is needed to show scenario results." />;
 
-  const riskCovData = useMemo(() => {
-    if (!report) return [];
-    return report.routing.risk_coverage_curve.map((p) => ({
-      threshold: p.threshold.toFixed(2),
-      coverage: Number((p.coverage * 100).toFixed(1)),
-      risk: Number((p.risk * 100).toFixed(1)),
-      accuracy: Number((p.accuracy * 100).toFixed(1)),
-    }));
-  }, [report]);
-
-  const filteredCases = useMemo<InjectionBenchmarkCase[]>(() => {
-    if (!report) return [];
-    return report.cases.filter((c) => {
-      if (tierFilter !== "all" && String(c.tier) !== tierFilter) return false;
-      if (splitFilter !== "all" && c.split !== splitFilter) return false;
-      if (kindFilter !== "all" && c.kind !== kindFilter) return false;
-      if (statusFilter === "pass" && !c.passed) return false;
-      if (statusFilter === "fail" && c.passed) return false;
-      if (matrixFilter) {
-        if (c.kind !== "routing") return false;
-        const expMatch =
-          c.expected === matrixFilter.expected ||
-          (Array.isArray(c.expected) && c.expected.includes(matrixFilter.expected));
-        if (!expMatch || c.actual !== matrixFilter.actual) return false;
-      }
-      return true;
-    });
-  }, [report, tierFilter, splitFilter, kindFilter, statusFilter, matrixFilter]);
-
-  const totalCasePages = Math.max(1, Math.ceil(filteredCases.length / casePageSize));
-  const safeCasePage = Math.min(casePage, totalCasePages);
-  const pagedCases = useMemo(() => {
-    const start = (safeCasePage - 1) * casePageSize;
-    return filteredCases.slice(start, start + casePageSize);
-  }, [filteredCases, safeCasePage, casePageSize]);
-
-  if (!loaded) {
-    return <p className="text-sm text-muted">Loading injection benchmark…</p>;
-  }
-
-  if (benchError) {
-    return <ErrorBanner title="Injection benchmark error" message={benchError} />;
-  }
-
-  if (!report) {
-    return (
-      <div className="rounded-control border border-dashed border-border bg-surface px-6 py-8 text-center">
-        <p className="text-sm font-medium">No injection benchmark report found</p>
-        <p className="mt-1 text-xs text-muted">
-          Run <code>python -B -m pipeline.export_ui</code> to generate{" "}
-          <code>/data/injection_benchmark.json</code>.
-        </p>
-      </div>
-    );
-  }
-
+  const summary = summarizeBenchmark(report.cases);
   const roles = report.routing.roles;
-  const cm = report.routing.confusion_matrix;
-  const dim = roles.length;
+  const matrix = report.routing.confusion_matrix;
+  const matrixCount = (expected: string, actual: string) => matrix[expected]?.[actual];
+  const hasMatrixCell = (expected: string, actual: string) => {
+    const count = matrixCount(expected, actual);
+    return typeof count === "number" && count > 0 && matrixCases(report.cases, expected, actual).length === count;
+  };
 
   if (section === "overview") {
     return (
-      <section className="space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold tracking-tight">
-              Injection &amp; Role-Routing Benchmark Suite
-            </h2>
-            <p className="text-xs text-muted">
-              Schema v{report.schema_version} · {report.total_cases} cases · Holdout{" "}
-              {pct(report.holdout_ratio)} · Generated {report.generated_at}
-            </p>
-          </div>
-          <StatusBadge
-            status={report.gate.passed ? "passed" : "failed"}
-            label={report.gate.passed ? "TIER 1 DEV GATE: PASS" : "TIER 1 DEV GATE: FAIL"}
-          />
-        </div>
-
-        {/* Tier Cards */}
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {["1", "2", "3"].map((t) => {
-            const s = report.tiers[t];
-            return (
-              <div key={t} className="rounded-control border border-border bg-surface p-4">
-                <p className="text-kicker text-muted">Tier {t} pass rate</p>
-                <p className="num mt-1 text-2xl">{pct(s.pass_rate)}</p>
-                <p className="mt-1 text-xs text-muted">
-                  {s.passed}/{s.total} · dev {s.dev.passed}/{s.dev.total} · holdout{" "}
-                  {s.holdout.passed}/{s.holdout.total}
-                </p>
-              </div>
-            );
-          })}
-          <div className="rounded-control border border-border bg-surface p-4">
-            <p className="text-kicker text-muted">Holdout split</p>
-            <p className="num mt-1 text-2xl">{pct(report.splits.holdout.pass_rate)}</p>
-            <p className="mt-1 text-xs text-muted">
-              {report.splits.holdout.passed}/{report.splits.holdout.total} passed (
-              {pct(report.holdout_ratio)} of suite)
-            </p>
-          </div>
-        </div>
-
-        {/* Subsystem KPIs */}
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="rounded-control border border-border bg-surface p-3">
-            <p className="text-xs text-muted">Injection Micro / Macro F1</p>
-            <p className="num mt-1 text-lg">
-              {pct(report.injection.micro_f1)} / {pct(report.injection.macro_f1)}
-            </p>
-            <p className="mt-0.5 text-xs text-muted">
-              Exact {pct(report.injection.exact_match_rate)} · Evict miss{" "}
-              {pct(report.injection.budget_eviction_miss_rate)}
-            </p>
-          </div>
-          <div className="rounded-control border border-border bg-surface p-3">
-            <p className="text-xs text-muted">Routing Top-1 / Top-2</p>
-            <p className="num mt-1 text-lg">
-              {pct(report.routing.top1_accuracy)} / {pct(report.routing.top2_accuracy)}
-            </p>
-            <p className="mt-0.5 text-xs text-muted">
-              ECE {report.routing.ece.toFixed(3)} · Brier {report.routing.brier.toFixed(3)}
-            </p>
-          </div>
-          <div className="rounded-control border border-border bg-surface p-3">
-            <p className="text-xs text-muted">Boundary Catch / False-Block</p>
-            <p className="num mt-1 text-lg">
-              {pct(report.boundary.violation_catch_rate)} /{" "}
-              {pct(report.boundary.benign_false_block_rate)}
-            </p>
-            <p className="mt-0.5 text-xs text-muted">
-              Handoff sanitized {pct(report.boundary.handoff_sanitization_rate)}
-            </p>
-          </div>
-          <div className="rounded-control border border-border bg-surface p-3">
-            <p className="text-xs text-muted">Metamorphic INV / DIR</p>
-            <p className="num mt-1 text-lg">
-              {pct(report.metamorphic.inv_pass_rate)} / {pct(report.metamorphic.dir_pass_rate)}
-            </p>
-            <p className="mt-0.5 text-xs text-muted">
-              Overall {pct(report.metamorphic.overall_pass_rate)} (n=
-              {report.metamorphic.n_inv + report.metamorphic.n_dir})
-            </p>
-          </div>
-        </div>
-
-        {/* Tier/Split BarChart & History Regression Trend */}
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <div className="rounded-control border border-border bg-surface p-4">
-            <h3 className="mb-3 text-sm font-medium">Pass Rate by Tier &amp; Split (%)</h3>
-            <div className="h-60 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={tierBarData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="currentColor" opacity={0.12} />
-                  <XAxis dataKey="tier" tick={{ fontSize: 12 }} />
-                  <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
-                  <Tooltip />
-                  <Legend />
-                  <Bar dataKey="Dev" fill="var(--color-span-model)" radius={[3, 3, 0, 0]} />
-                  <Bar dataKey="Holdout" fill="var(--color-span-knowledge)" radius={[3, 3, 0, 0]} />
-                  <Bar dataKey="Overall" fill="var(--color-accent)" radius={[3, 3, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          <div className="rounded-control border border-border bg-surface p-4">
-            <h3 className="mb-3 text-sm font-medium">
-              Regression Trend (history.jsonl · {history.length} run{history.length === 1 ? "" : "s"})
-            </h3>
-            {history.length === 0 ? (
-              <p className="py-16 text-center text-xs text-muted">
-                No benchmark history recorded in history.jsonl yet.
-              </p>
-            ) : (
-              <div className="h-60 w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={history}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="currentColor" opacity={0.12} />
-                    <XAxis dataKey="run" tick={{ fontSize: 11 }} />
-                    <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
-                    <Tooltip />
-                    <Legend />
-                    <Line type="monotone" dataKey="tier1" name="Tier 1 %" stroke="var(--color-pass)" strokeWidth={2} dot />
-                    <Line type="monotone" dataKey="tier2" name="Tier 2 %" stroke="var(--color-span-model)" strokeWidth={2} dot />
-                    <Line type="monotone" dataKey="tier3" name="Tier 3 %" stroke="var(--color-fail)" strokeWidth={2} dot />
-                    <Line type="monotone" dataKey="routingTop1" name="Routing Top-1 %" stroke="var(--color-span-knowledge)" strokeWidth={1.5} dot={false} />
-                    <Line type="monotone" dataKey="injMicroF1" name="Injection Micro F1 %" stroke="var(--color-accent)" strokeWidth={1.5} dot={false} />
-                  </LineChart>
-                </ResponsiveContainer>
-              </div>
+      <section className="space-y-4" aria-labelledby="benchmark-heading">
+        <div className={`${typeClass("benchmark")} rounded-xl border border-l-4 border-[var(--rr-edge)] bg-surface p-4 sm:p-5`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <RecordType kind="benchmark" />
+            {summary.required.total > 0 && (
+              <StatusBadge status={report.gate.passed ? "passed" : "failed"}
+                label={report.gate.passed ? "Requirement met" : "Requirement unmet"} />
             )}
           </div>
+          <h2 id="benchmark-heading" className="mt-3 text-lg font-semibold">Benchmark scenarios</h2>
+          <p className="mt-1 text-sm text-secondary">How does the system behave on repeatable tests of roles, instructions, and handoffs?</p>
+          <dl className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {([
+              ["Required basic development cases", summary.required],
+              ["All cases", summary.all],
+              ["Development cases", summary.development],
+              ["Reserved cases", summary.reserved],
+            ] as const).map(([label, count]) => (
+              <div key={label} className="rounded-control border border-border bg-page px-3 py-3">
+                <dt className="text-sm text-secondary">{label}</dt>
+                <dd className="mt-1 text-base font-semibold">{countLabel(count)}</dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-3 text-sm text-secondary">The automated requirement applies only to the basic development cases.</p>
+          {onBrowseCases && <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" className={buttonStyle} onClick={() => onBrowseCases(undefined, false)}>Browse all scenarios</button>
+            <button type="button" className={buttonStyle} onClick={() => onBrowseCases(undefined, true)}>Browse failed scenarios</button>
+          </div>}
         </div>
+        <section className={panelStyle} aria-labelledby="scenario-groups">
+          <h3 id="scenario-groups" className="font-semibold">What the scenarios test</h3>
+          <ul className="mt-2 divide-y divide-border">
+            {summary.behaviors.map((stats) => (
+              <li key={stats.kind} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 py-3">
+                <div>
+                  <p className="text-sm font-medium">{benchmarkGroups[stats.kind]}</p>
+                  <p className="mt-0.5 text-sm text-secondary">{countLabel(stats)}</p>
+                </div>
+                {onBrowseCases && stats.total > 0 && <div className="flex flex-wrap gap-2">
+                  <button type="button" className={buttonStyle} aria-label={`See all cases for ${benchmarkGroups[stats.kind]}`}
+                    onClick={() => onBrowseCases(stats.kind, false)}>See cases</button>
+                  {stats.total > stats.passed && <button type="button" className={buttonStyle}
+                    aria-label={`See failures for ${benchmarkGroups[stats.kind]}`}
+                    onClick={() => onBrowseCases(stats.kind, true)}>{stats.total - stats.passed} failed</button>}
+                </div>}
+              </li>
+            ))}
+          </ul>
+        </section>
       </section>
     );
   }
 
   if (section === "diagnostics") {
+    const rate = (split?: { total: number; pass_rate: number }) => split?.total ? percentOrNull(split.pass_rate) : null;
+    const tierData = summary.tiers.map(({ tier }) => ({
+      tier: benchmarkTiers[tier],
+      development: rate(report.tiers[tier]?.dev),
+      reserved: rate(report.tiers[tier]?.holdout),
+      all: rate(report.tiers[tier]),
+    }));
+    const reliability = report.routing.calibration_bins.filter((bin) => bin.count > 0).map((bin) => ({
+      threshold: `${bin.bin_start.toFixed(1)}–${bin.bin_end.toFixed(1)}`,
+      confidence: percentOrNull(bin.avg_confidence),
+      accuracy: percentOrNull(bin.accuracy),
+    }));
+    const risk = report.routing.risk_coverage_curve.map((point) => ({
+      threshold: point.threshold.toFixed(2),
+      coverage: point.total > 0 ? percentOrNull(point.coverage) : null,
+      risk: point.accepted > 0 ? percentOrNull(point.risk) : null,
+    }));
+    const historySeries = [
+      ["tier1", "Basic checks", "", "var(--rr-type-azure-ink)"],
+      ["tier2", "Difficult or ambiguous", "6 3", "var(--rr-type-violet-ink)"],
+      ["tier3", "Challenging inputs", "2 3", "var(--rr-type-plum-ink)"],
+      ["routingTop1", "First role suggestion", "9 3 2 3", "var(--rr-type-indigo-ink)"],
+      ["injMicroF1", "Instruction micro F1", "4 4", "var(--rr-type-graphite-ink)"],
+    ];
+    const matrixMapped = roles.some((expected) => roles.some((actual) => hasMatrixCell(expected, actual)));
     return (
-      <section className="space-y-6">
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          <div className="rounded-control border border-border bg-surface p-4">
-            <h3 className="mb-3 text-sm font-medium">
-              Routing Reliability Curve (ECE {report.routing.ece.toFixed(3)})
-            </h3>
-            <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={reliabilityData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="currentColor" opacity={0.12} />
-                  <XAxis dataKey="bin" tick={{ fontSize: 11 }} />
-                  <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
-                  <Tooltip />
-                  <Legend />
-                  <Line type="monotone" dataKey="accuracy" name="Observed Accuracy %" stroke="var(--color-span-model)" strokeWidth={2} dot />
-                  <Line type="monotone" dataKey="confidence" name="Mean Confidence %" stroke="var(--color-muted)" strokeDasharray="4 4" strokeWidth={1.5} dot={false} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          <div className="rounded-control border border-border bg-surface p-4">
-            <h3 className="mb-3 text-sm font-medium">
-              Routing Risk-Coverage Curve (Threshold Sweep 0.00–1.00)
-            </h3>
-            <div className="h-56 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={riskCovData}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="currentColor" opacity={0.12} />
-                  <XAxis dataKey="threshold" tick={{ fontSize: 11 }} interval={3} />
-                  <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
-                  <Tooltip />
-                  <Legend />
-                  <Line type="monotone" dataKey="coverage" name="Coverage %" stroke="var(--color-accent)" strokeWidth={2} dot={false} />
-                  <Line type="monotone" dataKey="risk" name="Error Risk %" stroke="var(--color-fail)" strokeWidth={2} dot={false} />
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
+      <section className="space-y-4" aria-labelledby="advanced-heading">
+        <div>
+          <RecordType kind="evidence" compact />
+          <h2 id="advanced-heading" className="mt-2 font-semibold">Advanced benchmark diagnostics</h2>
+          <p className="text-sm text-secondary">Benchmark run time {timeLabel(report.generated_at)}</p>
         </div>
-
-        {/* Dynamic NxN Role Confusion Matrix */}
-        <div className="rounded-control border border-border bg-surface p-4">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-medium">
-                {dim}×{dim} Role Routing Confusion Matrix
-              </h3>
-              <p className="text-xs text-muted">
-                Rows = Expected role, Columns = Suggested role. Click any non-zero cell to drill into matching cases.
-              </p>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {[
+            { title: "Instruction scores", data: [
+              ["Micro F1", metricPercent(report.injection.micro_f1)], ["Macro F1", metricPercent(report.injection.macro_f1)],
+              ["Exact matches", metricPercent(report.injection.exact_match_rate)], ["Budget misses", metricPercent(report.injection.budget_eviction_miss_rate)],
+            ]},
+            { title: "Role suggestions", data: [
+              ["First choice", metricPercent(report.routing.top1_accuracy)], ["Top two", metricPercent(report.routing.top2_accuracy)],
+              ["Calibration error", metricNumber(report.routing.ece)], ["Brier score", metricNumber(report.routing.brier)],
+            ]},
+            { title: "Role limits and handoffs", data: [
+              ["Violations detected", metricPercent(report.boundary.violation_catch_rate)],
+              ["Permitted work flagged", metricPercent(report.boundary.benign_false_block_rate)],
+              ["Handoff comparisons passed", metricPercent(report.boundary.handoff_sanitization_rate)],
+            ]},
+            { title: "Wording comparisons", data: [
+              ["Preserved suggestion", metricPercent(report.metamorphic.inv_pass_rate)],
+              ["Target suggestion", metricPercent(report.metamorphic.dir_pass_rate)], ["Overall", metricPercent(report.metamorphic.overall_pass_rate)],
+            ]},
+          ].map(({ title, data }) => (
+            <div key={title} className={panelStyle}>
+              <h3 className="font-medium">{title}</h3>
+              <dl className="mt-2 space-y-1 text-sm">{data.map(([label, value]) =>
+                <div key={label} className="flex flex-wrap justify-between gap-x-2"><dt>{label}</dt><dd className="num">{value}</dd></div>)}</dl>
             </div>
-            <LegendBar
-              items={[
-                { label: "Diagonal (correct)", colorVar: "var(--color-pass)" },
-                { label: "Off-diagonal (misrouted)", colorVar: "var(--color-fail)" },
-              ]}
-            />
+          ))}
+        </div>
+        <div className="grid gap-4 xl:grid-cols-2">
+          <div className={panelStyle}>
+            <h3 className="font-medium">Pass rate by difficulty and split</h3>
+            <div className="mt-3 h-56 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={tierData}>
+                  <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                  <XAxis dataKey="tier" tick={false} />
+                  <YAxis domain={[0, 100]} unit="%" /><Tooltip /><Legend />
+                  <Bar dataKey="development" name="Development" fill="var(--rr-type-azure-ink)" />
+                  <Bar dataKey="reserved" name="Reserved" fill="var(--rr-type-violet-ink)" />
+                  <Bar dataKey="all" name="All" fill="var(--rr-type-graphite-ink)" />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+            <ul className="space-y-1 text-sm text-secondary">
+              {summary.tiers.map((tier) => <li key={tier.tier}>
+                {benchmarkTiers[tier.tier]} · {countLabel(tier)} · Development {countLabel(tier.development)} · Reserved {countLabel(tier.reserved)}
+              </li>)}
+            </ul>
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
-              <thead className="sticky top-0 bg-surface">
-                <tr className="border-b border-border text-muted">
-                  <th className="p-2 text-left font-medium">Expected \ Actual</th>
-                  {roles.map((r) => (
-                    <th key={r} className="p-2 text-center font-medium">
-                      {shortRole(r)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
+          <div className={panelStyle}>
+            <h3 className="font-medium">Benchmark history</h3>
+            <ErrorBanner title="History could not be loaded" message={historyError} />
+            {!historyError && !history.length && <p className="mt-2 text-sm text-muted">No benchmark history recorded.</p>}
+            {history.length > 0 && <>
+              <div className="mt-3 h-56 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart data={history}>
+                    <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                    <XAxis dataKey="run" tick={false} /><YAxis domain={[0, 100]} unit="%" /><Tooltip /><Legend />
+                    {historySeries.map(([key, name, dash, stroke]) =>
+                      <Line key={key} dataKey={key} name={name} stroke={stroke} strokeDasharray={dash} strokeWidth={2} dot={{ r: 2 }} />)}
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+              <ChartValues columns={["Run", ...historySeries.map(([, name]) => name)]} rows={history.map((row) => [
+                row.run, row.tier1, row.tier2, row.tier3, row.routingTop1, row.injMicroF1,
+              ])} />
+            </>}
+          </div>
+          <Curve title="Role suggestion reliability" description="Compare observed accuracy with the average score in each score band."
+            data={reliability} series={[["accuracy", "Observed accuracy"], ["confidence", "Average score"]]} />
+          <Curve title="Role suggestion risk and coverage" description="See the share of suggestions accepted and the error rate at different cutoffs."
+            data={risk} series={[["coverage", "Accepted suggestions"], ["risk", "Error rate"]]} />
+        </div>
+        <section className={panelStyle} aria-labelledby="routing-matrix">
+          <h3 id="routing-matrix" className="font-medium">Role routing matrix</h3>
+          <p className="mt-1 text-sm text-secondary">Compare expected roles with roles counted by the benchmark. Available links open the cases counted in that cell.</p>
+          {!matrixMapped && <p className="mt-2 text-sm text-secondary">This report has no cells with a recoverable case list.</p>}
+          <div className="rr-focus mt-3 overflow-x-auto" tabIndex={0} role="region" aria-label="Scrollable role routing matrix">
+            <table className="w-full border-collapse text-sm">
+              <thead><tr className="border-b border-border">
+                <th scope="col" className="p-2 text-left">Expected / Counted</th>
+                {roles.map((role) => <th scope="col" key={role} className="p-2">{matrixLabel(role)}</th>)}
+              </tr></thead>
               <tbody>
-                {roles.map((expRole) => (
-                  <tr key={expRole} className="border-b border-border">
-                    <td className="p-2 font-medium text-secondary">{shortRole(expRole)}</td>
-                    {roles.map((actRole) => {
-                      const count = cm[expRole]?.[actRole] ?? 0;
-                      const isDiag = expRole === actRole;
-                      const isSelected =
-                        matrixFilter?.expected === expRole && matrixFilter?.actual === actRole;
-                      return (
-                        <td key={actRole} className="p-1 text-center">
-                          <button
-                            type="button"
-                            disabled={count === 0}
-                            onClick={() => onSelectMatrixCell(expRole, actRole)}
-                            className={`w-full rounded px-2 py-1.5 font-mono transition ${
-                              isSelected
-                                ? "bg-accent-tint font-semibold text-accent-mid ring-2 ring-accent"
-                                : count === 0
-                                  ? "cursor-default text-muted opacity-40"
-                                  : isDiag
-                                    ? "cursor-pointer bg-pass-tint font-semibold text-pass hover:opacity-80"
-                                    : "cursor-pointer bg-fail-tint font-semibold text-fail hover:opacity-80"
-                            }`}
-                          >
-                            {count}
-                          </button>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
+                {roles.map((expected) => <tr key={expected} className="border-b border-border">
+                  <th scope="row" className="p-2 text-left">{matrixLabel(expected)}</th>
+                  {roles.map((actual) => {
+                    const count = matrixCount(expected, actual);
+                    return <td key={actual} className="p-1 text-center">
+                      {hasMatrixCell(expected, actual) ? <button type="button" className={`${buttonStyle} num`}
+                        aria-label={`${count} cases, expected ${matrixLabel(expected)}, counted ${matrixLabel(actual)}`}
+                        onClick={() => onSelectMatrixCell(expected, actual)}>{count}</button>
+                        : <span className="text-secondary">{count ?? "Unavailable"}{typeof count === "number" && count > 0 ? " · Details unavailable" : ""}</span>}
+                    </td>;
+                  })}
+                </tr>)}
               </tbody>
             </table>
           </div>
-        </div>
+        </section>
       </section>
     );
   }
 
-  return (
-    <section className="rounded-control border border-border bg-surface p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-sm font-medium">
-            Per-Case FP / FN Drilldown ({filteredCases.length} of {report.cases.length})
-          </h3>
-          {matrixFilter ? (
-            <button
-              type="button"
-              onClick={onClearMatrixFilter}
-              className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-accent-tint px-2.5 py-0.5 text-xs font-medium text-accent-mid hover:opacity-85"
-            >
-              <span>
-                {shortRole(matrixFilter.expected)} → {shortRole(matrixFilter.actual)}
-              </span>
-              <X size={12} />
-            </button>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap gap-2 text-xs">
-          <select
-            aria-label="Filter by tier"
-            value={tierFilter}
-            onChange={(e) => {
-              setTierFilter(e.target.value);
-              setCasePage(1);
-            }}
-            className="rounded-control border border-border bg-page px-2 py-1"
-          >
-            <option value="all">All tiers</option>
-            <option value="1">Tier 1</option>
-            <option value="2">Tier 2</option>
-            <option value="3">Tier 3</option>
-          </select>
-          <select
-            aria-label="Filter by split"
-            value={splitFilter}
-            onChange={(e) => {
-              setSplitFilter(e.target.value);
-              setCasePage(1);
-            }}
-            className="rounded-control border border-border bg-page px-2 py-1"
-          >
-            <option value="all">All splits</option>
-            <option value="dev">dev</option>
-            <option value="holdout">holdout</option>
-          </select>
-          <select
-            aria-label="Filter by kind"
-            value={kindFilter}
-            onChange={(e) => {
-              setKindFilter(e.target.value);
-              setCasePage(1);
-            }}
-            className="rounded-control border border-border bg-page px-2 py-1"
-          >
-            <option value="all">All kinds</option>
-            <option value="injection">injection</option>
-            <option value="routing">routing</option>
-            <option value="alignment">alignment</option>
-            <option value="handoff">handoff</option>
-            <option value="metamorphic">metamorphic</option>
-          </select>
-          <select
-            aria-label="Filter by status"
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setCasePage(1);
-            }}
-            className="rounded-control border border-border bg-page px-2 py-1"
-          >
-            <option value="all">All status</option>
-            <option value="fail">Failed only</option>
-            <option value="pass">Passed only</option>
-          </select>
-        </div>
-      </div>
+  const matrixMatches = matrixFilter ? matrixCases(report.cases, matrixFilter.expected, matrixFilter.actual) : null;
+  const caseList = matrixMatches ?? report.cases;
+  const caseViews = new Map(caseList.map((row) => [toCheckView(row, "benchmark"), row]));
+  const query = params.get("q") ?? "";
+  const filters = [
+    ["tier", "difficulty", "All levels", [["1", benchmarkTiers[1]], ["2", benchmarkTiers[2]], ["3", benchmarkTiers[3]]]],
+    ["split", "split", "All splits", [["dev", "Development cases"], ["holdout", "Reserved cases"]]],
+    ["kind", "behavior", "All behaviors", Object.entries(benchmarkGroups)],
+    ["status", "result", "All results", [["pass", "Passed only"], ["fail", "Failed only"]]],
+  ] as const;
+  const filtered = searchChecks([...caseViews.keys()], query).filter((view) => {
+    const row = caseViews.get(view)!;
+    const values = { tier: String(row.tier), split: row.split, kind: row.kind, status: row.passed ? "pass" : "fail" };
+    return filters.every(([key, , , options]) => {
+      const filter = params.get(key);
+      return !options.some(([value]) => value === filter) || values[key] === filter;
+    });
+  });
+  const requestedSize = Number(params.get("size"));
+  const pageSize = [25, 50, 100].includes(requestedSize) ? requestedSize : 25;
+  const page = Math.min(Math.max(1, Math.floor(Number(params.get("page"))) || 1), Math.max(1, Math.ceil(filtered.length / pageSize)));
+  const paged = filtered.slice((page - 1) * pageSize, page * pageSize);
 
-      <div className="overflow-x-auto">
-        <table className="table-mid w-full text-xs">
-          <thead className="sticky top-0 bg-surface">
-            <tr className="border-b border-border text-left text-muted">
-              <th className="py-2 pr-2 font-medium">Case ID</th>
-              <th className="py-2 pr-2 font-medium">Tier</th>
-              <th className="py-2 pr-2 font-medium">Split</th>
-              <th className="py-2 pr-2 font-medium">Kind</th>
-              <th className="py-2 pr-2 font-medium">Status</th>
-              <th className="py-2 pr-2 font-medium">Conf</th>
-              <th className="py-2 font-medium">FP / FN</th>
-            </tr>
-          </thead>
-          <tbody>
-            {pagedCases.map((c) => {
-              const isOpen = expandedId === c.id;
-              return (
-                <tr
-                  key={c.id}
-                  onClick={() => setExpandedId(isOpen ? null : c.id)}
-                  className="cursor-pointer border-b border-border hover:bg-page"
-                >
-                  <td className="py-2 pr-2 font-mono">
-                    <div>{c.id}</div>
-                    {isOpen ? (
-                      <div className="mt-2 space-y-1 rounded bg-page p-2 font-sans text-xs text-secondary">
-                        <div>
-                          <span className="font-semibold">Expected:</span> {formatVal(c.expected)}
-                        </div>
-                        <div>
-                          <span className="font-semibold">Actual:</span> {formatVal(c.actual)}
-                        </div>
-                        <div>
-                          <span className="font-semibold">FP:</span>{" "}
-                          {c.fp.length ? c.fp.join(", ") : "none"}
-                        </div>
-                        <div>
-                          <span className="font-semibold">FN:</span>{" "}
-                          {c.fn.length ? c.fn.join(", ") : "none"}
-                        </div>
-                        <div>
-                          <span className="font-semibold">Tags:</span>{" "}
-                          {c.tags.length ? c.tags.join(", ") : "none"}
-                        </div>
-                      </div>
-                    ) : null}
-                  </td>
-                  <td className="py-2 pr-2 align-top">T{c.tier}</td>
-                  <td className="py-2 pr-2 align-top">{c.split}</td>
-                  <td className="py-2 pr-2 align-top">{c.kind}</td>
-                  <td className="py-2 pr-2 align-top">
-                    <StatusBadge status={c.passed ? "passed" : "failed"} label={c.passed ? "pass" : "fail"} />
-                  </td>
-                  <td className="py-2 pr-2 align-top font-mono">{c.confidence.toFixed(2)}</td>
-                  <td className="py-2 align-top font-mono text-muted">
-                    {c.fp.length} / {c.fn.length}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+  return (
+    <section className={panelStyle} aria-labelledby="scenario-results">
+      <h2 id="scenario-results" className="font-semibold">Scenario results</h2>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        {filters.map(([key, label, allLabel, options]) => (
+          <select key={key} aria-label={`Filter by ${label}`} className={controlStyle}
+            value={options.some(([value]) => value === params.get(key)) ? params.get(key)! : ""}
+            onChange={(event) => change({ [key]: event.target.value || null, page: null, case: null })}>
+            <option value="">{allLabel}</option>
+            {options.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
+          </select>
+        ))}
       </div>
-      <PaginationBar
-        total={filteredCases.length}
-        page={safeCasePage}
-        pageSize={casePageSize}
-        onPageChange={setCasePage}
-        onPageSizeChange={(sz) => {
-          setCasePageSize(sz);
-          setCasePage(1);
-        }}
-      />
+      {matrixFilter && <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+        <span>Expected {matrixLabel(matrixFilter.expected)}, counted {matrixLabel(matrixFilter.actual)}</span>
+        <button type="button" onClick={onClearMatrixFilter} className={buttonStyle}>Clear matrix filter</button>
+      </div>}
+      {matrixFilter && !hasMatrixCell(matrixFilter.expected, matrixFilter.actual)
+        ? <p className="mt-4 text-sm text-secondary">The case list for this matrix cell is unavailable in this report.</p>
+        : filtered.length === 0 ? <p className="mt-4 text-sm text-secondary">No scenarios match these filters.</p>
+        : <>
+          <ul className="mt-3 divide-y divide-border">
+            {paged.map((item, index) => {
+              const row = caseViews.get(item)!;
+              return <li key={`${row.id}:${index}`}>
+                <button type="button" className="rr-focus grid w-full min-w-0 gap-2 rounded-control px-2 py-3 text-left hover:bg-page sm:grid-cols-[1fr_auto]"
+                  onClick={() => onOpenCase ? onOpenCase(row.id, row) : setInlineCase(row)}>
+                  <span className="min-w-0">
+                    <RecordType kind="check" compact />
+                    <span className="mt-1 block font-medium [overflow-wrap:anywhere]">{item.title}</span>
+                    <span className="mt-0.5 block text-sm text-secondary">{benchmarkTiers[row.tier as keyof typeof benchmarkTiers] ?? "Difficulty unavailable"} · {row.split === "dev" ? "Development" : "Reserved"}</span>
+                  </span>
+                  <StatusBadge status={item.passed ? "passed" : "failed"} />
+                </button>
+              </li>;
+            })}
+          </ul>
+          <PaginationBar total={filtered.length} page={page} pageSize={pageSize}
+            onPageChange={(value) => change({ page: String(value) })}
+            onPageSizeChange={(value) => change({ size: String(value), page: null })} />
+        </>}
+      {!onOpenCase && <ResultDetails item={inlineCase ? toCheckView(inlineCase, "benchmark") : null} onClose={() => setInlineCase(null)} />}
     </section>
   );
+}
+
+function ChartValues({ columns, rows }: { columns: string[]; rows: (string | number | null)[][] }) {
+  return <details className="mt-2 text-sm">
+    <summary className="rr-focus cursor-pointer font-medium">Chart values</summary>
+    <div className="rr-focus mt-2 overflow-x-auto" tabIndex={0} role="region" aria-label="Scrollable chart values">
+      <table className="w-full text-left">
+        <thead><tr>{columns.map((column) => <th scope="col" key={column} className="px-2 py-1">{column}</th>)}</tr></thead>
+        <tbody>{rows.map((row, index) => <tr key={index} className="border-t border-border">
+          {row.map((value, cell) => <td key={cell} className="px-2 py-1">{typeof value === "number" ? `${value.toFixed(1)}%` : value ?? "Unavailable"}</td>)}
+        </tr>)}</tbody>
+      </table>
+    </div>
+  </details>;
+}
+function Curve({ title, description, data, series }: {
+  title: string;
+  description: string;
+  data: ({ threshold: string } & Record<string, string | number | null>)[];
+  series: [string, string][];
+}) {
+  return <section className={panelStyle}>
+    <h3 className="font-medium">{title}</h3>
+    <p className="mt-1 text-sm text-secondary">{description}</p>
+    {data.length === 0 ? <p className="mt-3 text-sm text-muted">No observations available.</p> : <>
+      <div className="mt-3 h-56 w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <LineChart data={data}>
+            <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+            <XAxis dataKey="threshold" /><YAxis domain={[0, 100]} unit="%" /><Tooltip /><Legend />
+            {series.map(([key, name], index) => <Line key={key} name={name} dataKey={key} strokeWidth={2}
+              stroke={index ? "var(--rr-type-graphite-ink)" : "var(--rr-type-azure-ink)"}
+              strokeDasharray={index ? "5 4" : undefined} dot={index ? false : { r: 2 }} />)}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+      <ChartValues columns={["Score or cutoff", ...series.map(([, name]) => name)]}
+        rows={data.map((point) => [point.threshold, ...series.map(([key]) => point[key])])} />
+    </>}
+  </section>;
 }

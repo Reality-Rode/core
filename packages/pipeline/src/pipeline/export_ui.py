@@ -21,6 +21,7 @@ from .dashboard_export import (
     discover_data_dirs,
     epoch_to_iso,
     is_demo_trace,
+    is_workflow_complete_run,
     load_experiments_payload,
     load_live_runs,
     load_managed_workflow_traces,
@@ -31,6 +32,7 @@ from .dashboard_export import (
     sanitize_span,
     split_run_id,
 )
+from .dashboard_records import display_metadata, finalize_records
 from .injection_benchmark import (
     run_benchmark as run_injection_benchmark,
     write_report as write_injection_benchmark_report,
@@ -139,7 +141,10 @@ def export_ui(
     manifest = org.manifest if org is not None else None
     role_evals_dir = confined_path(org.org_root, manifest.evals.role_evals) if manifest else None
     active_roles = manifest.active_roles if manifest else None
-    role_evals = role_injection_records(knowledge_dir=kdir, evals_dir=role_evals_dir, active_roles=active_roles)
+    role_evals = role_injection_records(
+        knowledge_dir=kdir, evals_dir=role_evals_dir, active_roles=active_roles,
+        include_trace_candidate=True,
+    )
     role_traces = role_injection_traces(knowledge_dir=kdir, evals_dir=role_evals_dir, active_roles=active_roles)
     live_runs = load_live_runs(data_dirs, org_id=org_id)
     if managed_ids:
@@ -219,12 +224,32 @@ def export_ui(
     (dest / "production.jsonl").write_text("", encoding="utf-8")
 
     # 3. Keep integrity controls separate from role-eval and production denominators.
-    eval_dicts: list[dict[str, Any]] = [
-        {**e, "task_id": redact_text(str(e.get("task_id") or ""))} for e in role_evals
-    ]
+    eval_dicts: list[dict[str, Any]] = []
+    eval_candidates: dict[str, str] = {}
+
+    def add_eval(source: str, row: dict[str, Any], native_id: str | None = None) -> None:
+        metadata = display_metadata(source, row, org_id=org_id, native_id=native_id)
+        ref = metadata.get("record_ref")
+        if ref is not None and native_id is not None:
+            eval_candidates[ref] = native_id
+        eval_dicts.append({**row, **metadata})
+
+    def add_controls(source: str, rows: list[dict[str, Any]]) -> None:
+        for row in rows:
+            add_eval(source, row)
+
+    role_evidence: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in role_evals:
+        row = {**e, "task_id": redact_text(str(e.get("task_id") or ""))}
+        native_id = row.pop("_trace_candidate", None)
+        if isinstance(native_id, str) and native_id:
+            role_evidence[native_id].append(e)
+        add_eval("role_check", row, native_id)
     for r in live_runs:
         passed = bool(r.get("passed", False))
-        eval_dicts.append(
+        source = "completion" if is_workflow_complete_run(r) else "live_run"
+        add_eval(
+            source,
             {
                 "task_id": redact_text(str(r.get("task_id") or "")),
                 "agent_id": str(r.get("agent_id") or "unknown-role"),
@@ -232,34 +257,32 @@ def export_ui(
                 "score": float(r.get("score", 1.0 if passed else 0.0)),
                 "faults": list(r.get("faults") or ([] if passed else ["role-injection"])),
                 "timestamp": r.get("timestamp"),
-            }
+            },
+            r.get("id"),
         )
     # An integrity control is an evaluation, never a member of the agent inventory.
     agents_list = build_agents(eval_dicts, live_runs)
-    eval_dicts.extend(outcome_evals())
+    add_controls("verification", outcome_evals())
     if startup:
-        eval_dicts.extend(startup_evals)
+        add_controls("startup", startup_evals)
     if not data_dir_overridden:
         from .studio_playtest import eval_rows as studio_playtest_evals
 
-        eval_dicts.extend(studio_playtest_evals(repo_root, org=org))
+        add_controls("playtest", studio_playtest_evals(repo_root, org=org))
         if org_id == "default" and (org is None or org.data_dir == repo_root / "data"):
             from harness.studio_evaluation import controls as studio_evaluation_controls
 
-            eval_dicts.extend(studio_evaluation_controls())
+            add_controls("studio", studio_evaluation_controls())
             if knowledge_dir is None:
                 from .creative_memory_checks import controls as creative_memory_controls
                 from .workflow_recovery_checks import controls as workflow_recovery_controls
                 from .action_checks import controls as action_approval_controls
                 from .shadow_scenarios import controls as shadowing_controls
 
-                eval_dicts.extend(workflow_recovery_controls())
-                eval_dicts.extend(creative_memory_controls())
-                eval_dicts.extend(action_approval_controls())
-                eval_dicts.extend(shadowing_controls())
-    _write_json(dest / "evals.json", eval_dicts)
-    for e in eval_dicts:
-        EvalRow.model_validate(e)
+                add_controls("recovery", workflow_recovery_controls())
+                add_controls("memory", creative_memory_controls())
+                add_controls("approval", action_approval_controls())
+                add_controls("shadowing", shadowing_controls())
 
     # 4. agents.json derived from evals + live run status/timestamps
     _write_json(dest / "agents.json", agents_list)
@@ -368,19 +391,25 @@ def export_ui(
             )
             traces_out.append(row)
 
-    eval_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    for ev_rec in role_evals:
-        key = (str(ev_rec.get("agent_id") or ""), str(ev_rec.get("task_id") or ""))
-        if key not in eval_by_key:
-            eval_by_key[key] = ev_rec
-
+    linked_role_trace_ids: set[str] = set()
     for tr in role_traces:
         if is_demo_trace(str(tr.get("id") or ""), str(tr.get("name") or "")):
             continue
         agent_id = tr.get("agent_id")
         task_id = tr.get("task_id")
         passed = tr.get("passed")
-        ev_rec = eval_by_key.get((str(agent_id or ""), str(task_id or "")))
+        trace_id = str(tr.get("id") or "")
+        candidates = role_evidence.get(trace_id, [])
+        ev_rec = None
+        if (
+            len(candidates) == 1
+            and agent_id and candidates[0].get("agent_id") == agent_id
+            and task_id and candidates[0].get("task_id") == task_id
+            and isinstance(passed, bool) and candidates[0].get("passed") is passed
+            and (tr.get("timestamp") is None or tr["timestamp"] == candidates[0].get("timestamp"))
+        ):
+            ev_rec = candidates[0]
+            linked_role_trace_ids.add(trace_id)
         raw_score = ev_rec.get("score") if ev_rec else None
         if isinstance(raw_score, (int, float)) and not isinstance(raw_score, bool):
             score = float(raw_score)
@@ -393,7 +422,7 @@ def export_ui(
         raw_tr_reason = tr.get("reason")
         redacted_tr_task = redact_text(str(task_id)) if task_id is not None else None
         row = {
-            "id": str(tr.get("id") or ""),
+            "id": trace_id,
             "name": redact_text(str(tr.get("name") or "")),
             "agent_id": agent_id,
             "task_id": redacted_tr_task,
@@ -475,6 +504,32 @@ def export_ui(
     _write_json(dest / "traces.json", traces_out)
     for t in traces_out:
         TraceRow.model_validate(t)
+
+    # The trace URL identifies only an ID, so reject duplicates even across sources.
+    traces_by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for trace in traces_out:
+        traces_by_id[trace["id"]].append(trace)
+    eval_trace_sources = {"role_check": "injector_eval", "live_run": "live_session", "completion": "live_session"}
+    for row in eval_dicts:
+        candidate = eval_candidates.get(row.get("record_ref", ""))
+        matching = traces_by_id.get(candidate, []) if candidate else []
+        if len(matching) != 1:
+            continue
+        trace = matching[0]
+        source = row["source"]
+        if (
+            trace["source"] == eval_trace_sources.get(source)
+            and trace["agent_id"] == row["agent_id"]
+            and trace["task_id"] == row["task_id"]
+            and trace["passed"] is row["passed"]
+            and (source != "role_check" or candidate in linked_role_trace_ids)
+        ):
+            row["trace_ref"] = candidate
+
+    eval_dicts = finalize_records(eval_dicts)
+    _write_json(dest / "evals.json", eval_dicts)
+    for e in eval_dicts:
+        EvalRow.model_validate(e)
 
     # 6. workflow.json: managed run traces and compatibility views for legacy sessions
     try:

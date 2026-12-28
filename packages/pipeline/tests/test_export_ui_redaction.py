@@ -100,6 +100,10 @@ def test_export_ui_redacts_traces_and_evals(tmp_path: Path, monkeypatch) -> None
 
     traces_text = (out_dir / "traces.json").read_text(encoding="utf-8")
     evals_text = (out_dir / "evals.json").read_text(encoding="utf-8")
+    live = next(row for row in json.loads(evals_text) if row["source"] == "live_run")
+    assert live["display_title"] == "Recorded run"
+    assert live["trace_ref"] == "run-sec-1"
+    assert "_trace_candidate" not in evals_text
     for secret in [
         "AKIAIOSFODNN7EXAMPLE",
         "ghp_1234567890abcdefghij123456",

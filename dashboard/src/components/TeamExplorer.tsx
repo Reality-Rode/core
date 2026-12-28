@@ -1,5 +1,6 @@
 import { useSearchParams } from "react-router-dom";
-import { BookOpen, History, Users, Workflow } from "lucide-react";
+import { Activity, BookOpen, GitBranch, Users } from "@/components/icons";
+import { typeClass } from "./RecordType";
 import { TeamChart } from "./TeamChart";
 import { DeliveryMap } from "./DeliveryMap";
 import { ChannelMap } from "./ChannelMap";
@@ -7,9 +8,9 @@ import { displayName, groupMap, type TeamGroup, type TeamMap } from "@/lib/teamM
 
 const examples = [["base-software-dev", "Engineering"], ["game-dev-studio", "Game Dev Studio"]] as const;
 const views = [
-  ["team", "Team", Users],
-  ["flow", "Workflow map", Workflow],
-  ["runs", "Run history", History],
+  ["team", "Team", Users, "role"],
+  ["flow", "Workflow map", GitBranch, "workflow"],
+  ["runs", "Run history", Activity, "run"],
 ] as const;
 
 export function explorerView(query: URLSearchParams) {
@@ -57,12 +58,12 @@ export function TeamExplorer({ maps, groups = [] }: { maps: Record<string, TeamM
   return (
     <section className="mb-5 min-w-0 space-y-4">
       <nav aria-label="Workflow views" className="flex flex-wrap gap-1 border-b border-border">
-        {views.map(([id, label, Icon]) => (
+        {views.map(([id, label, Icon, kind]) => (
           <button type="button" key={id} aria-current={id === view ? "page" : undefined}
-            className={"flex items-center gap-1 border-b-2 px-1 py-3 text-xs sm:gap-2 sm:px-3 sm:text-sm font-medium " +
+            className={"rr-focus flex items-center gap-1 border-b-2 px-1 py-3 text-xs sm:gap-2 sm:px-3 sm:text-sm font-medium " +
               (id === view ? "border-accent text-accent-mid" : "border-transparent text-muted hover:text-fg")}
             onClick={() => change({ view: id })}>
-            <Icon size={16} aria-hidden />{label}
+            <Icon className={typeClass(kind) + " text-[var(--rr-ink)]"} />{label}
           </button>
         ))}
       </nav>

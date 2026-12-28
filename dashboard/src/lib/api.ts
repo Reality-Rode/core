@@ -75,6 +75,12 @@ export type AgentRow = {
   n?: number;
   status?: "passed" | "failed" | "no-live-run" | string;
   last_run_at?: string | null;
+  display_title?: string;
+  live_counts?: { passed: number; total: number };
+  practice_counts?: { passed: number; total: number };
+  latest_live_at?: string;
+  latest_live_status?: string;
+  latest_live_title?: string;
 };
 
 export type TraceSource = "live_session" | "injector_eval" | "runtime_span";
@@ -124,6 +130,32 @@ export type EvalRow = {
   score: number;
   faults: string[];
   timestamp?: string;
+  source?: string;
+  record_ref?: string;
+  display_title?: string;
+  purpose?: string;
+  expected_text?: string;
+  observed_text?: string;
+  reason_code?: string;
+  trace_ref?: string;
+  occurred_at?: string;
+};
+
+export type CheckView = {
+  collection: "benchmark" | "eval";
+  source: string;
+  title: string;
+  passed: boolean;
+  purpose: string;
+  expectedText: string;
+  observedText: string;
+  reason: string;
+  impact: string;
+  nextAction: string;
+  ref?: string;
+  traceRef?: string;
+  occurredAt?: string;
+  technical: { label: string; value: string }[];
 };
 
 export type ProposalRow = {
@@ -362,10 +394,22 @@ export type InjectionBenchmarkCase = {
   fp: string[];
   fn: string[];
   confidence: number;
+  display_title?: string;
+  purpose?: string;
+  rule?: string;
+  reason_code?: string;
+  threshold?: number;
+  relation?: string;
+  public_ref?: string;
+  response_kind?: "suggestion" | "refusal" | "routing_error";
+  acceptable_roles?: string[];
+  matrix_expected?: string;
+  matrix_actual?: string;
 };
 
 export type InjectionBenchmarkReport = {
   schema_version: string;
+  explanation_version?: number;
   generated_at: string;
   total_cases: number;
   holdout_ratio: number;

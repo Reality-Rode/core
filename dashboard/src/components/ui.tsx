@@ -19,6 +19,9 @@ import {
 } from "@/components/icons";
 import type { TraceSpan } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { stateFor } from "@/lib/visualKinds";
+import { StateMark } from "@/components/StateMark";
+import { RecordType } from "@/components/RecordType";
 
 export function StatusBadge({
   status,
@@ -29,58 +32,9 @@ export function StatusBadge({
   label?: string;
   className?: string;
 }) {
-  const norm = (status ?? "").trim().toLowerCase();
-  let Icon: IconComponent = AlertTriangle;
-  let tone = "border-warn/30 bg-warn-tint text-warn";
-  let text = label ?? (status && status.trim() ? status : "unknown");
-
-  if (
-    norm === "passed" ||
-    norm === "pass" ||
-    norm === "done" ||
-    norm === "promoted" ||
-    norm === "accepted"
-  ) {
-    Icon = CheckCircle2;
-    tone = "border-pass/30 bg-pass-tint text-pass";
-  } else if (
-    norm === "failed" ||
-    norm === "fail" ||
-    norm === "rejected" ||
-    norm === "reverted"
-  ) {
-    Icon = XCircle;
-    tone = "border-fail/30 bg-fail-tint text-fail";
-  } else if (
-    norm === "current" ||
-    norm === "in progress" ||
-    norm === "in-progress" ||
-    norm === "active"
-  ) {
-    Icon = CircleDot;
-    tone = "border-accent/35 bg-accent-tint text-accent-mid";
-  } else if (
-    !norm ||
-    norm === "pending" ||
-    norm === "no-live-run" ||
-    norm === "unknown"
-  ) {
-    Icon = MinusCircle;
-    tone = "border-border bg-page text-secondary";
-    if (!label && !norm) text = "no-live-run";
-  }
-
+  const state = stateFor(status);
   return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
-        tone,
-        className,
-      )}
-    >
-      <Icon size={13} className="shrink-0" />
-      <span>{text}</span>
-    </span>
+    <StateMark state={state.key} label={label ?? state.label} className={cn("shrink-0", className)} />
   );
 }
 
@@ -116,17 +70,16 @@ export function spanKindMeta(kind: string): SpanKindMeta {
 }
 
 export function SpanKindBadge({ kind, className }: { kind: string; className?: string }) {
-  const { colorVar, Icon } = spanKindMeta(kind);
+  const { category } = spanKindMeta(kind);
+  const normalized = category === "knowledge" ? "fact" : category === "handoff" ? "handoff" : category === "agent" ? "agent" : category;
+  const visualKind = normalized === "other" ? "other" : normalized;
   return (
     <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 font-mono text-xs whitespace-nowrap",
-        className,
-      )}
-      style={{ color: colorVar, borderColor: colorVar }}
+      className={cn("inline-flex max-w-full items-center rounded-xl border border-border bg-surface px-2 py-1", className)}
+      title={kind}
     >
-      <Icon size={13} className="shrink-0" />
-      <span>{kind}</span>
+      <RecordType kind={visualKind} compact />
+      <span className="sr-only">Recorded span kind: {kind}</span>
     </span>
   );
 }
@@ -373,7 +326,7 @@ export function CollapsibleSection({
           type="button"
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left text-sm font-semibold text-fg hover:text-accent-mid"
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left text-sm font-semibold text-fg hover:text-accent-mid"
         >
           {open ? (
             <ChevronDown size={16} className="shrink-0 text-muted" />
@@ -381,8 +334,8 @@ export function CollapsibleSection({
             <ChevronRight size={16} className="shrink-0 text-muted" />
           )}
           {Icon ? <Icon size={16} className="shrink-0 text-accent-mid" /> : null}
-          <span className="truncate">{title}</span>
-          {summary ? <span className="ml-2 flex flex-wrap items-center gap-1.5">{summary}</span> : null}
+          <span className="break-words">{title}</span>
+          {summary ? <span className="flex flex-wrap items-center gap-1.5">{summary}</span> : null}
         </button>
         {actions ? <div className="flex items-center gap-2">{actions}</div> : null}
       </div>
@@ -457,7 +410,10 @@ export function Drawer({
   children: ReactNode;
 }) {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
@@ -468,7 +424,16 @@ export function Drawer({
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
-        onClose();
+        onCloseRef.current();
+      } else if (e.key === "Tab") {
+        const focusable = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>(
+          'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary, [tabindex]:not([tabindex="-1"])',
+        ) ?? []).filter((element) => element.getClientRects().length > 0);
+        if (!focusable.length) { e.preventDefault(); dialogRef.current?.focus(); return; }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -476,7 +441,7 @@ export function Drawer({
       window.removeEventListener("keydown", onKeyDown);
       previousFocusRef.current?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
@@ -488,15 +453,17 @@ export function Drawer({
         onClick={onClose}
       />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label={title}
-        className="relative z-10 flex h-full w-full max-w-2xl flex-col border-l border-border bg-surface shadow-float"
+        aria-labelledby="rr-drawer-title"
+        tabIndex={-1}
+        className="relative z-10 flex h-full w-full max-w-2xl flex-col border-l border-border bg-surface shadow-float focus:outline-none"
       >
         <div className="flex items-start justify-between gap-3 border-b border-border bg-surface px-5 py-4">
           <div className="min-w-0">
-            <h2 className="truncate text-base font-semibold text-fg">{title}</h2>
-            {subtitle ? <p className="mt-0.5 truncate text-xs text-muted">{subtitle}</p> : null}
+            <h2 id="rr-drawer-title" className="break-words text-base font-semibold text-fg">{title}</h2>
+            {subtitle ? <p className="mt-0.5 break-words text-xs text-muted">{subtitle}</p> : null}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {headerActions}
@@ -505,7 +472,7 @@ export function Drawer({
               type="button"
               onClick={onClose}
               aria-label="Close drawer"
-              className="inline-flex items-center justify-center rounded-control border border-border bg-page p-1.5 text-secondary hover:bg-surface hover:text-fg"
+              className="rr-focus inline-flex size-11 items-center justify-center rounded-control border border-border bg-page text-secondary hover:bg-surface hover:text-fg"
             >
               <X size={16} />
             </button>

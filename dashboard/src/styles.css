@@ -36,6 +36,40 @@
   --color-span-handoff: #9a5416;
   --color-span-agent: #141414;
 
+  --rr-type-blue-ink: #164b99;
+  --rr-type-blue-edge: #2967c5;
+  --rr-type-blue-tint: #ebf3ff;
+  --rr-type-violet-ink: #6432a6;
+  --rr-type-violet-edge: #7c4bc1;
+  --rr-type-violet-tint: #f3edff;
+  --rr-type-plum-ink: #822b89;
+  --rr-type-plum-edge: #a341a7;
+  --rr-type-plum-tint: #fceeff;
+  --rr-type-azure-ink: #025576;
+  --rr-type-azure-edge: #0a749f;
+  --rr-type-azure-tint: #e4f6ff;
+  --rr-type-indigo-ink: #383e95;
+  --rr-type-indigo-edge: #545bc0;
+  --rr-type-indigo-tint: #eff0ff;
+  --rr-type-graphite-ink: #374151;
+  --rr-type-graphite-edge: #626d80;
+  --rr-type-graphite-tint: #f0f3f7;
+
+  --rr-state-pass-ink: #19653f;
+  --rr-state-pass-tint: #e5f5eb;
+  --rr-state-fail-ink: #9c302a;
+  --rr-state-fail-tint: #fdecea;
+  --rr-state-attention-ink: #80510d;
+  --rr-state-attention-tint: #fff2d9;
+  --rr-state-active-ink: #135e65;
+  --rr-state-active-tint: #e4f4f5;
+  --rr-state-wait-ink: #50504d;
+  --rr-state-wait-tint: #f3f3f0;
+  --rr-state-unknown-ink: #50504d;
+  --rr-state-unknown-tint: #f3f3f0;
+  --rr-state-neutral-ink: #50504d;
+  --rr-state-neutral-tint: #f3f3f0;
+
   --radius-control: 6px;
 
   --text-kicker: 0.6875rem;
@@ -87,6 +121,41 @@
 }
 
 @layer components {
+  .rr-type-blue { --rr-ink: var(--rr-type-blue-ink); --rr-edge: var(--rr-type-blue-edge); --rr-tint: var(--rr-type-blue-tint); }
+  .rr-type-violet { --rr-ink: var(--rr-type-violet-ink); --rr-edge: var(--rr-type-violet-edge); --rr-tint: var(--rr-type-violet-tint); }
+  .rr-type-plum { --rr-ink: var(--rr-type-plum-ink); --rr-edge: var(--rr-type-plum-edge); --rr-tint: var(--rr-type-plum-tint); }
+  .rr-type-azure { --rr-ink: var(--rr-type-azure-ink); --rr-edge: var(--rr-type-azure-edge); --rr-tint: var(--rr-type-azure-tint); }
+  .rr-type-indigo { --rr-ink: var(--rr-type-indigo-ink); --rr-edge: var(--rr-type-indigo-edge); --rr-tint: var(--rr-type-indigo-tint); }
+  .rr-type-graphite { --rr-ink: var(--rr-type-graphite-ink); --rr-edge: var(--rr-type-graphite-edge); --rr-tint: var(--rr-type-graphite-tint); }
+  .rr-record-type { display: inline-flex; align-items: center; gap: .5rem; color: var(--rr-ink); font-size: .8125rem; font-weight: 600; line-height: 1.25rem; }
+  .rr-record-type-icon { display: inline-grid; width: 2.125rem; height: 2.125rem; flex: none; place-items: center; border: 1px solid var(--rr-edge); border-radius: .625rem; background: var(--rr-tint); color: var(--rr-ink); }
+  .rr-record-type-compact { gap: .375rem; font-size: .75rem; }
+  .rr-record-type-compact .rr-record-type-icon { width: 1.75rem; height: 1.75rem; border-radius: .5rem; }
+  .rr-state-mark { display: inline-flex; min-width: 0; align-items: center; gap: .375rem; border: 1px solid currentColor; border-radius: 999px; padding: .2rem .55rem; font-size: .75rem; font-weight: 600; line-height: 1rem; }
+  .rr-state-mark > span { min-width: 0; overflow-wrap: anywhere; }
+  .rr-state-pass { color: var(--rr-state-pass-ink); background: var(--rr-state-pass-tint); }
+  .rr-state-fail { color: var(--rr-state-fail-ink); background: var(--rr-state-fail-tint); }
+  .rr-state-attention { color: var(--rr-state-attention-ink); background: var(--rr-state-attention-tint); }
+  .rr-state-active { color: var(--rr-state-active-ink); background: var(--rr-state-active-tint); }
+  .rr-state-wait, .rr-state-unknown, .rr-state-neutral { color: var(--rr-state-wait-ink); background: var(--rr-state-wait-tint); }
+
+  .rr-focus:focus-visible {
+    outline: 2px solid #141414;
+    outline-offset: 2px;
+    box-shadow: 0 0 0 2px #fff;
+  }
+
+  @media (forced-colors: active) {
+    .rr-focus:focus-visible { outline-color: CanvasText; }
+    .rr-record-type, .rr-state-mark { color: CanvasText; }
+    .rr-record-type-icon, .rr-state-mark { border-color: CanvasText; background: Canvas; }
+    .rr-nav-link[aria-current="page"] {
+      color: LinkText;
+      border-inline-start-color: Highlight;
+      background: Canvas;
+    }
+  }
+
   .num {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
@@ -145,4 +214,12 @@
     transition: none;
     animation: none;
   }
+}
+
+/* Put outcomes and denominators directly under the name on narrow screens. */
+@media (width < 48rem) {
+  .rr-entry-list, .rr-entry-list tbody { display: block; min-width: 0; }
+  .rr-entry-list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .rr-entry-list tbody tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: .375rem; padding: .875rem 0; }
+  .rr-entry-list tbody td { padding: 0; overflow-wrap: anywhere; }
 }

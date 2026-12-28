@@ -350,7 +350,10 @@ def test_check_and_dashboard_report_actual_controls_with_default_data_only(tmp_p
     ):
         export_ui.export_ui(dest, org=org, data_dir=data_dir)
         actual = _studio_rows(dest)
-        assert actual == expected
+        assert all(row["source"] == "studio" for row in actual)
+        added_fields = {"source", "display_title", "purpose", "expected_text", "observed_text"}
+        legacy = [{key: value for key, value in row.items() if key not in added_fields} for row in actual]
+        assert legacy == expected
         assert PRIVATE not in json.dumps(actual)
         assert "studio-evaluation" not in (dest / "agents.json").read_text(encoding="utf-8")
         assert "studio-evaluation" not in (dest / "metrics.json").read_text(encoding="utf-8")

@@ -108,6 +108,8 @@ def test_export_uses_manifest_role_evals(org_repo, tmp_path, monkeypatch):
     export_ui.export_ui(tmp_path / 'out', org=org)
     assert all(item['evals_dir'] == org.org_root / 'evals/custom-roles' for item in seen)
     assert all(item['knowledge_dir'] == org.knowledge_dir for item in seen)
+    assert seen[0]['include_trace_candidate'] is True
+    assert 'include_trace_candidate' not in seen[1]
 
 
 def test_export_cli_default_uses_selected_repo(org_repo, monkeypatch):
@@ -250,3 +252,32 @@ def test_default_usage_discovers_worktrees_and_filters_organizations(org_repo, t
     monkeypatch.setattr(usage, 'turns', lambda _: iter([{'turn': turn, 'created': '1', 'usage': None} for turn in ['legacy-default', 'default', 'foreign', 'foreign2']]))
     result = usage.collect(org_repo, org_id='default', data_dir=primary)
     assert {row['id'] for row in result['rows']} == {'legacy-default', 'default'}
+
+
+def test_named_eval_references_use_only_selected_org_activity(org_repo, tmp_path, monkeypatch):
+    from pipeline import export_ui
+    org = resolve_org(org_repo, 'studio')
+    org.data_dir.mkdir(exist_ok=True)
+    common = {'id': 'run-shared-1', 'agent_id': 'role-reviewer', 'passed': True}
+    rows = [
+        {**common, 'task_id': 'Foreign version', 'org_id': 'default'},
+        {**common, 'task_id': 'Local version', 'org_id': 'studio'},
+        {**common, 'id': 'run-foreign-2', 'task_id': 'Foreign record', 'org_id': 'default'},
+    ]
+    (org.data_dir / 'role-runs.jsonl').write_text(
+        ''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8',
+    )
+    monkeypatch.setattr(export_ui, 'role_injection_records', lambda **kw: [])
+    monkeypatch.setattr(export_ui, 'role_injection_traces', lambda **kw: [])
+    out = tmp_path / 'named'
+    export_ui.export_ui(out, org=org)
+    evals = json.loads((out / 'evals.json').read_text(encoding='utf-8'))
+    traces = json.loads((out / 'traces.json').read_text(encoding='utf-8'))
+    live = [row for row in evals if row['source'] == 'live_run']
+    assert [row['task_id'] for row in live] == ['Local version']
+    assert live[0]['record_ref'] == 'eval:studio:live_run:run-shared-1'
+    assert live[0]['trace_ref'] == 'run-shared-1'
+    assert [(row['id'], row['task_id']) for row in traces if row['source'] == 'live_session'] == [
+        ('run-shared-1', 'Local version'),
+    ]
+    assert {'studio', 'recovery', 'memory', 'approval', 'shadowing'}.isdisjoint(row['source'] for row in evals)
