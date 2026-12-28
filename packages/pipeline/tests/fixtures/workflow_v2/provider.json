@@ -1,0 +1,7 @@
+{
+  "provider_binding": {"provider_id": "codex-local", "transport_kind": "app_server_stdio", "executable_id": "approved-codex-cli", "approved_arguments": ["app-server"], "auth_mode": "managed_oauth", "organization_id": "org-fixture", "requested_model": "codex-default", "capabilities": ["fresh_thread", "tool_denial", "structured_result"]},
+  "states": {"installed": true, "signed_in": true, "model_available": true, "probe": "passed", "execution_permitted": true},
+  "probe": {"synthetic": true, "strict_output_check": "passed", "usage": {"status": "unavailable", "reason": "provider did not report usage"}},
+  "refusals": [{"condition": "incompatible authentication", "refusal": "REFUSE_AUTH_POLICY"}, {"condition": "probe failed or unverified", "refusal": "REFUSE_PROVIDER"}, {"condition": "host tool isolation cannot be verified", "refusal": "REFUSE_TOOL_ISOLATION"}],
+  "secrets": "none"
+}

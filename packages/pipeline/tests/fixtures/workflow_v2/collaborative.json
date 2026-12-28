@@ -1,0 +1,12 @@
+{
+  "channels": [
+    {"from_step_id": "test", "to_step_id": "review", "kinds": ["question"], "max_rounds": 2, "max_body_bytes": 2048},
+    {"from_step_id": "review", "to_step_id": "test", "kinds": ["answer"], "max_rounds": 2, "max_body_bytes": 2048}
+  ],
+  "messages": [
+    {"message_id": "msg-q1", "sender_assignment_id": "asgn-test-1", "recipient_step_id": "review", "correlation_id": "corr-1", "revision": 1, "kind": "question", "body": "Which acceptance condition should this report address?", "created_at": "2026-12-27T17:10:00Z", "expires_at": "2026-12-27T17:20:00Z"},
+    {"message_id": "msg-a1", "sender_assignment_id": "asgn-review-1", "recipient_step_id": "test", "correlation_id": "corr-1", "revision": 1, "kind": "answer", "body": "Include the observed exit code and check name.", "created_at": "2026-12-27T17:11:00Z", "expires_at": "2026-12-27T17:20:00Z"}
+  ],
+  "invariant": {"active_step_before": "test", "active_step_after": "test", "assignment_owner_after": "test", "submission_accepted_by_message": false},
+  "named_refusal": {"command": "message to undeclared implement→review edge", "refusal": "REFUSE_CHANNEL"}
+}

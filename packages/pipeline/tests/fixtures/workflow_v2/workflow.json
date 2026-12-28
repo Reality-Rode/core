@@ -1,0 +1,14 @@
+{
+  "schema_version": 2,
+  "workflow_id": "fixture.feature-delivery.v2",
+  "organization_id": "org-fixture",
+  "name": "Fixture feature delivery",
+  "steps": [
+    {"step_id": "implement", "role_id": "implementer", "required_policy_ids": ["policy-auth", "policy-secrets"], "exclusive_paths": ["src/"], "output_contract": "patch-v1", "required_checks": ["unit"], "attempt_limit": 3},
+    {"step_id": "test", "role_id": "tester", "required_policy_ids": ["policy-auth", "policy-test-integrity"], "exclusive_paths": [], "output_contract": "test-report-v1", "required_checks": ["unit"], "attempt_limit": 3},
+    {"step_id": "review", "role_id": "reviewer", "required_policy_ids": ["policy-auth"], "exclusive_paths": [], "output_contract": "review-v1", "required_checks": ["review"], "attempt_limit": 3}
+  ],
+  "communication": {"default": "deny", "edges": []},
+  "budgets": {"max_corrective_retries_per_edge": 2, "max_rejection_events": 6, "max_transport_retries": 2},
+  "completion": {"hook_id": "feature-complete", "require_all_steps_accepted": true}
+}

@@ -1,0 +1,19 @@
+{
+  "run_id": "run-nested-01",
+  "trace": [
+    {"n": 1, "state": "I1 submitted implementation artifact", "submission_id": "sub-i1", "next": "T1"},
+    {"n": 2, "state": "T1 rejects exact sub-i1 for missing test evidence", "finding_ids": ["F-TEST-1"], "next": "I2", "refusal_if_wrong_target": "REFUSE_NOT_PREDECESSOR"},
+    {"n": 3, "state": "I2 uses fresh session and submits corrected artifact", "submission_id": "sub-i2", "supersedes": "sub-i1", "next": "T2"},
+    {"n": 4, "state": "T2 reruns tests and observes code defect", "check": {"name": "unit", "exit_code": 1, "result": "fail"}, "next": "I3"},
+    {"n": 5, "state": "T2 rejects its exact input sub-i2; original finding is preserved", "submission_id": "sub-i2", "target": "implement", "finding_ids": ["F-TEST-1"], "evidence_appended": true, "next": "I3"},
+    {"n": 6, "state": "I3 fixes defect and submits new digest", "submission_id": "sub-i3", "supersedes": "sub-i2", "finding_disposition": {"F-TEST-1": "fixed"}, "next": "T3"},
+    {"n": 7, "state": "T3 reruns unit check successfully", "check": {"name": "unit", "exit_code": 0, "result": "pass"}, "next": "R2"},
+    {"n": 8, "state": "reviewer R1 approval is invalidated because input digest changed", "refusal": "REFUSE_STALE_APPROVAL", "next": "R2"},
+    {"n": 9, "state": "R2 accepts current revision after review check passes", "terminal_status": "complete", "completion_hook_runs": 1}
+  ],
+  "pause_cases": [
+    {"condition": "no predecessor exists for a rejected first-stage submission", "status": "paused", "refusal": "REFUSE_NO_PREDECESSOR", "required_actor": "coordinator_or_customer"},
+    {"condition": "same evidence repeats without progress", "status": "paused", "refusal": "REFUSE_NO_PROGRESS"},
+    {"condition": "corrective retry or rejection budget exhausted", "status": "paused", "refusal": "REFUSE_BUDGET"}
+  ]
+}

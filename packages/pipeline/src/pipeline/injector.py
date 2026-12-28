@@ -759,6 +759,7 @@ def build_pack(
     budget_notes: int = 4,
     handoff: str | None = None,
     provider: str | None = None,
+    strict_required_ids: tuple[str, ...] | None = None,
 ) -> dict:
     if not knowledge_dir.exists():
         return {"ok": False, "error": "missing role"}
@@ -783,9 +784,12 @@ def build_pack(
     now = datetime.date.today().isoformat()
     role_ids = {d["id"] for d in all_docs if d["type"] == "role"}
     docs_by_id: dict[str, dict] = {}
+    counts: dict[str, int] = {}
     for d in all_docs:
         if d["id"] and d["id"] not in docs_by_id:
             docs_by_id[d["id"]] = d
+        if d["id"]:
+            counts[d["id"]] = counts.get(d["id"], 0) + 1
 
     # Seed supersession only from temporally active docs, then follow each
     # marked doc's own supersedes links onward even through inactive
@@ -818,6 +822,14 @@ def build_pack(
 
     # required_ids (preserve role card order, respecting temporal & supersession validity)
     required_ids = list(role_doc.get("required_ids", []) or [])
+    if strict_required_ids is not None:
+        required_ids = list(dict.fromkeys([*required_ids, *strict_required_ids]))
+        for rid in (role_id, *required_ids):
+            doc = docs_by_id.get(rid)
+            if doc is None or counts.get(rid) != 1 or rid in superseded or not _is_temporally_active(doc, now):
+                return {"ok": False, "error": f"Required knowledge unavailable: {rid}"}
+            if rid in strict_required_ids and doc["type"] != "policy":
+                return {"ok": False, "error": f"Required policy has wrong type: {rid}"}
     for rid in required_ids:
         found = next((d for d in all_docs if d["id"] == rid), None)
         if found and found["id"] not in injected_ids:

@@ -1,0 +1,25 @@
+{
+  "run_id": "run-linear-01",
+  "events": [
+    {"event_id": "evt-a1", "type": "submission", "step_id": "A", "attempt": 1, "submission_id": "sub-a1", "artifact_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "next_step": "B"},
+    {"event_id": "evt-b1", "type": "submission", "step_id": "B", "attempt": 1, "submission_id": "sub-b1", "predecessor_submission_id": "sub-a1", "artifact_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "next_step": "C"},
+    {"event_id": "evt-c1-reject", "type": "rejection", "step_id": "C", "attempt": 1, "submission_id": "sub-b1", "target_step": "B", "next_attempt": 2, "finding_ids": ["F-1"]},
+    {"event_id": "evt-b2", "type": "submission", "step_id": "B", "attempt": 2, "submission_id": "sub-b2", "supersedes_submission_id": "sub-b1", "resolves": ["F-1"], "new_session": true, "next_step": "C"},
+    {"event_id": "evt-c2-accept", "type": "acceptance", "step_id": "C", "attempt": 2, "submission_id": "sub-b2", "verified_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "completion_hook_runs": 1, "terminal_status": "complete"}
+  ],
+  "rejection_packet": {
+    "finding_ids": ["F-1"],
+    "category": "test_failure",
+    "affected_artifact_id": "sub-b1",
+    "revision": 1,
+    "failed_check": "unit",
+    "expected": "all required assertions pass",
+    "observed": "one assertion failed",
+    "sanitized_evidence": {"exit_code": 1, "summary": "assertion mismatch"},
+    "acceptance_conditions": ["correct the defect", "rerun unit check with exit code 0"]
+  },
+  "named_refusals": [
+    {"command": "late C attempt 1 acceptance after B2 dispatch", "refusal": "REFUSE_STALE"},
+    {"command": "reject a submission other than current sub-b1", "refusal": "REFUSE_NOT_PREDECESSOR"}
+  ]
+}

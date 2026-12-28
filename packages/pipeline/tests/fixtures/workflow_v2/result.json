@@ -1,0 +1,12 @@
+{
+  "assignment_id": "asgn-01-implement-1",
+  "result_id": "result-implement-1",
+  "output_contract_version": "patch-v1",
+  "artifacts": [{"artifact_id": "artifact-patch-1", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "immutable": true}],
+  "finding_dispositions": [],
+  "checks": [{"check_id": "unit", "required": true, "exit_code": 0, "observed_result": "pass", "evidence_digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}],
+  "usage": {"status": "available", "input_tokens": 420, "output_tokens": 135},
+  "worker_claimed_role": "implementer",
+  "worker_claimed_verdict": "ready_for_test",
+  "acceptance_note": "Worker claims are descriptive; controller derives authority and next state from assignment and checks."
+}
