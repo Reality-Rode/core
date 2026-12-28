@@ -228,6 +228,32 @@ def test_empty_packet_does_not_read_frame():
     assert read_review(PLAN, [], key, {"schema": 1, "packet_id": key["packet_id"], "decisions": []}) == []
 
 
+def test_full_size_inspection_controls_have_accessible_names(comparisons):
+    pairs, by_digest = comparisons
+    html, _ = make_review(PLAN, pairs, by_digest.__getitem__)
+    for side in ("left", "right"):
+        button = re.search(rf'<button [^>]*id="{side}-inspect"[^>]*>', html)[0]
+        assert f'aria-label="Inspect {side.title()} capture at full size"' in button
+        assert 'aria-haspopup="dialog"' in button
+        assert " hidden>" in button
+    dialog = re.search(r'<dialog id="capture-dialog" aria-labelledby="inspect-title">(.*?)</dialog>', html, re.DOTALL)[1]
+    assert 'id="inspect-title"' in dialog
+    assert 'id="close-inspect" autofocus>Close' in dialog
+    assert 'id="inspect-scroll" tabindex="0" role="region"' in dialog
+    assert re.search(r'<img id="inspect-image"[^>]*>', dialog)[0] == '<img id="inspect-image" alt="">'
+
+
+def test_review_csp_hashes_allow_the_bundled_styles_and_script_only(comparisons):
+    pairs, by_digest = comparisons
+    html, _ = make_review(PLAN, pairs, by_digest.__getitem__)
+    csp = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', html)[1]
+    for tag in ("style", "script"):
+        source = re.search(rf'<{tag}>(.*?)</{tag}>', html, re.DOTALL)[1]
+        inline_hash = base64.b64encode(hashlib.sha256(source.encode()).digest()).decode()
+        assert f"{tag}-src 'sha256-{inline_hash}';" in csp
+    assert "default-src 'none'; img-src data:;" in csp
+
+
 def test_png_validation_checks_digest_structure_payload_and_size():
     raw = png()
     validate_frame(digest(raw), raw)

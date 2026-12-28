@@ -348,16 +348,22 @@ _PAGE = """<!doctype html>
         <button type="button" id="next-frame" aria-label="Next capture">›</button>
       </div>
     </div>
-    <div class="comparison-grid">
+    <div class="comparison-grid capture-grid">
       <figure>
-        <figcaption id="left-label">Left</figcaption>
+        <figcaption>
+          <span id="left-label">Left</span>
+          <button type="button" id="left-inspect" aria-label="Inspect Left capture at full size" aria-haspopup="dialog" hidden>Inspect</button>
+        </figcaption>
         <div class="capture">
           <img id="left-image" alt="" hidden><p id="left-missing" hidden></p>
           <p id="left-advisory" class="advisory" role="status" hidden></p>
         </div>
       </figure>
       <figure>
-        <figcaption id="right-label">Right</figcaption>
+        <figcaption>
+          <span id="right-label">Right</span>
+          <button type="button" id="right-inspect" aria-label="Inspect Right capture at full size" aria-haspopup="dialog" hidden>Inspect</button>
+        </figcaption>
         <div class="capture">
           <img id="right-image" alt="" hidden><p id="right-missing" hidden></p>
           <p id="right-advisory" class="advisory" role="status" hidden></p>
@@ -393,6 +399,15 @@ _PAGE = """<!doctype html>
     </section>
   </section>
 </main>
+<dialog id="capture-dialog" aria-labelledby="inspect-title">
+  <header class="inspect-header">
+    <h2 id="inspect-title"></h2>
+    <button type="button" id="close-inspect" autofocus>Close</button>
+  </header>
+  <div id="inspect-scroll" tabindex="0" role="region" aria-label="Scrollable full-size capture">
+    <img id="inspect-image" alt="">
+  </div>
+</dialog>
 <script type="application/json" id="review-data">__REVIEW_PAYLOAD__</script>
 <script>__REVIEW_SCRIPT__</script>
 </body>
@@ -442,7 +457,8 @@ button:not(:disabled):hover, select:hover { border-color: var(--muted); }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .comparison-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; }
 figure { background: var(--surface); border: 1px solid var(--line); border-radius: .6rem; overflow: hidden; }
-figcaption { font-weight: 650; padding: .6rem .8rem; }
+figcaption { display: flex; align-items: center; justify-content: space-between; gap: .5rem; font-weight: 650; padding: .6rem .8rem; }
+figcaption button { font-size: .9rem; }
 .capture {
   position: relative; display: grid; place-items: center; aspect-ratio: 16 / 9;
   background: #080b10; border-top: 1px solid var(--line); text-align: center;
@@ -464,9 +480,20 @@ input { accent-color: var(--accent); }
 textarea { display: block; width: 100%; padding: .6rem .7rem; resize: vertical; }
 textarea::placeholder { color: var(--muted); }
 #decision-status { min-height: 1.35rem; }
+#capture-dialog {
+  max-width: calc(100% - 1.5rem); padding: 0; overflow: hidden;
+  border: 1px solid var(--line); border-radius: .6rem; color: inherit; background: var(--surface);
+}
+#capture-dialog::backdrop { background: #080b10d9; }
+.inspect-header { display: flex; align-items: center; justify-content: space-between; gap: .65rem; padding: .5rem .7rem; }
+.inspect-header h2 { font-size: 1rem; }
+#inspect-scroll { max-height: calc(100dvh - 7rem); overflow: auto; background: #080b10; }
+#inspect-scroll:focus-visible { outline-offset: -3px; }
+#inspect-image { display: block; max-width: none; }
 @media (max-width: 650px) {
   .wrap { width: calc(100% - 1.5rem); }
   .comparison-grid { gap: .45rem; }
+  .capture-grid { grid-template-columns: minmax(0, 1fr); }
   .export { text-align: left; }
   .capture p { font-size: .85rem; }
 }
@@ -482,6 +509,9 @@ const chooser = element("comparison");
 const reason = element("reason");
 const preference = element("preference");
 const download = element("download");
+const captureDialog = element("capture-dialog");
+const inspectImage = element("inspect-image");
+let inspectButton = null;
 let comparisonIndex = 0;
 let captureIndex = 0;
 const draft = data.comparisons.map(() => ({left: null, right: null, preference: null, reason: ""}));
@@ -531,6 +561,7 @@ function renderCaptures() {
     const candidate = comparison[side];
     const frame = candidate?.frames[captureIndex];
     image.hidden = frame === undefined;
+    element(`${side}-inspect`).hidden = image.hidden;
     missing.hidden = !image.hidden;
     if (image.hidden) {
       image.removeAttribute("src");
@@ -541,6 +572,17 @@ function renderCaptures() {
       if (image.complete) inspectCapture(side);
     }
   }
+}
+
+function openInspection(side) {
+  const image = element(`${side}-image`);
+  if (image.hidden || captureDialog.open) return;
+  inspectButton = element(`${side}-inspect`);
+  element("inspect-title").textContent = `${element(`${side}-label`).textContent} · Capture ${captureIndex + 1}`;
+  inspectImage.src = image.src;
+  inspectImage.alt = image.alt;
+  captureDialog.showModal();
+  element("inspect-scroll").scrollTo(0, 0);
 }
 
 function renderProgress() {
@@ -586,7 +628,14 @@ element("empty").hidden = data.comparisons.length > 0;
 element("review").hidden = data.comparisons.length === 0;
 for (const side of sides) {
   element(`${side}-image`).addEventListener("load", () => inspectCapture(side));
+  element(`${side}-inspect`).addEventListener("click", () => openInspection(side));
 }
+element("close-inspect").addEventListener("click", () => captureDialog.close());
+captureDialog.addEventListener("close", () => {
+  inspectImage.removeAttribute("src");
+  inspectButton?.focus();
+  inspectButton = null;
+});
 data.comparisons.forEach((comparison, index) => {
   chooser.add(new Option(`${index + 1} of ${data.comparisons.length}`, String(index)));
 });

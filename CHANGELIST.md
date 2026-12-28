@@ -12,9 +12,9 @@ Compare RealityRode Engineering and Game Dev Studio on six tickets with three at
 - [`packages/harness/src/harness/studio_evaluation.py:L1-L497`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/harness/src/harness/studio_evaluation.py#L1-L497) — Adds the deterministic plan, receipt validation, aggregate scoring and eight synthetic offline validator controls.
 - [`packages/harness/tests/test_studio_evaluation.py:L1-L304`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/harness/tests/test_studio_evaluation.py#L1-L304) — Covers schedule integrity, evidence classification, scoring and offline validator probes.
 - [`packages/pipeline/src/pipeline/studio_evaluation.py:L1-L283`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/src/pipeline/studio_evaluation.py#L1-L283) — Adds private local freeze, review, score and control commands with bounded input validation.
-- [`packages/pipeline/src/pipeline/studio_review.py:L1-L646`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/src/pipeline/studio_review.py#L1-L646) — Adds digest-checked randomized offline review packets and private answer mapping.
+- [`packages/pipeline/src/pipeline/studio_review.py:L1-L695`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/src/pipeline/studio_review.py#L1-L695) — Randomizes the offline review, lets the director inspect full-resolution images on desktop and mobile, and binds decisions to the private evidence.
 - [`packages/pipeline/tests/test_studio_evaluation_cli.py:L1-L357`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/tests/test_studio_evaluation_cli.py#L1-L357) — Covers operator command behavior, private paths, receipts, packet preparation and dashboard controls.
-- [`packages/pipeline/tests/test_studio_review.py:L1-L256`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/tests/test_studio_review.py#L1-L256) — Covers anonymized packet content, review answers and image validation.
+- [`packages/pipeline/tests/test_studio_review.py:L1-L282`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/tests/test_studio_review.py#L1-L282) — Tests anonymized packets, image validation, accessible inspection controls, page security and answer binding.
 - [`packages/pipeline/src/pipeline/export_ui.py:L223-L226`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/packages/pipeline/src/pipeline/export_ui.py#L223-L226) — Registers the eight real offline validator controls in default Evals without adding trial receipts or candidate material.
 - [`CHANGELIST.md:L1-L34`](https://github.com/Reality-Rode/core/blob/feat/studio-evaluation/CHANGELIST.md#L1-L34) — Provides the feature summary, file-level links, rationale, subsystem impact and verification record.
 
@@ -30,5 +30,5 @@ The harness checks receipts and scores the study. The pipeline adds local operat
 
 - The focused harness, review, CLI, playtest and export tests passed.
 - `python -B -m pipeline.studio_evaluation check` ran all eight controls successfully.
-- A local Chromium rehearsal compared six synthetic Unity captures, downloaded a test judgment offline, rejected stale evidence and retained the denominator when a frame was missing.
+- A local Chromium rehearsal compared six Unity fixture captures, tested keyboard inspection on a phone-sized viewport, downloaded a decision offline and rejected stale evidence. A missing frame left the scheduled denominator intact.
 - The 36-attempt human study and live release controls remain pending.
