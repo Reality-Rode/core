@@ -8,6 +8,7 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import ntpath
+import os
 import re
 import stat
 import subprocess
@@ -107,12 +108,25 @@ def _norm_path(path: str) -> str:
     return p.lstrip("/") if p.startswith("/") else p
 
 
-def _run_git(repo: Path, args: list[str], *, strict_encoding: bool = False) -> subprocess.CompletedProcess[str] | None:
+def _run_git(repo: Path, args: list[str], *, strict_encoding: bool = False, passive: bool = False) -> subprocess.CompletedProcess[str] | None:
     """Run git with list arguments (never shell=True). Returns None if git is unavailable."""
     try:
+        command = ["git"]
+        env = None
+        if passive:
+            command.extend(["-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false"])
+            env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+            env.update(
+                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1",
+                GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0",
+                GIT_TERMINAL_PROMPT="0",
+            )
+            if args[0] == "diff":
+                args = ["diff", "--no-ext-diff", "--no-textconv", *args[1:]]
         return subprocess.run(
-            ["git", *args],
+            [*command, *args],
             cwd=str(repo),
+            env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -123,25 +137,37 @@ def _run_git(repo: Path, args: list[str], *, strict_encoding: bool = False) -> s
         return None
 
 
-def _resolve_worktree_root(repo: Path | None) -> Path | None:
+def _resolve_worktree_root(repo: Path | None, *, passive: bool = False) -> Path | None:
     """Return resolved git worktree root if repo is inside a git worktree, else None."""
     if repo is None:
         return None
     start = Path(repo)
     if not start.exists():
         return None
-    inside = _run_git(start, ["rev-parse", "--is-inside-work-tree"])
+    inside = _run_git(start, ["rev-parse", "--is-inside-work-tree"], passive=passive)
     if inside is None or inside.returncode != 0 or inside.stdout.strip().lower() != "true":
         return None
-    top = _run_git(start, ["rev-parse", "--show-toplevel"])
+    top = _run_git(start, ["rev-parse", "--show-toplevel"], passive=passive)
     if top is None or top.returncode != 0 or not top.stdout.strip():
         return None
-    return Path(top.stdout.strip()).resolve()
+    root = Path(top.stdout.rstrip("\r\n")).resolve()
+    return None if passive and root != start.resolve() else root
 
 
-def _hash_file(path: Path) -> str:
+def _hash_file(path: Path, *, passive_root: Path | None = None) -> str:
     """Return SHA-256 hex digest of a file, or a sentinel if missing/directory/unreadable."""
     try:
+        if passive_root is not None:
+            current = passive_root
+            for name in path.relative_to(passive_root).parts:
+                current /= name
+                info = current.lstat()
+                if stat.S_ISLNK(info.st_mode) or (
+                    getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                ):
+                    return "<unsafe>"
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+                return "<unsafe>"
         if not path.exists():
             return "<deleted>"
         if path.is_dir():
@@ -151,29 +177,32 @@ def _hash_file(path: Path) -> str:
             for chunk in iter(lambda: fh.read(65536), b""):
                 h.update(chunk)
         return h.hexdigest()
+    except FileNotFoundError:
+        return "<deleted>"
     except OSError:
         return "<unreadable>"
 
 
-def snapshot(repo: Path | None) -> dict[str, Any] | None:
+def snapshot(repo: Path | None, *, passive: bool = False) -> dict[str, Any] | None:
     """Capture HEAD SHA and dirty/untracked file hashes for a git worktree.
 
     Returns {"head_sha": <sha>, "dirty": {posix_path: sha256}} or None if not a git worktree.
     """
-    root = _resolve_worktree_root(repo)
+    root = _resolve_worktree_root(repo, passive=passive)
     if root is None:
         return None
 
-    head = _run_git(root, ["rev-parse", "HEAD"])
+    head = _run_git(root, ["rev-parse", "HEAD"], passive=passive)
     if head is None:
         return None
     head_sha = head.stdout.strip() if head.returncode == 0 else ""
 
-    status = _run_git(root, ["status", "--porcelain=v1", "-z", "-uall"])
+    status = _run_git(root, ["status", "--porcelain=v1", "-z", "-uall"], passive=passive)
     if status is None or status.returncode != 0:
         return None
 
     dirty: dict[str, str] = {}
+    passive_root = root if passive else None
     tokens = status.stdout.split("\0")
     i = 0
     while i < len(tokens):
@@ -182,40 +211,46 @@ def snapshot(repo: Path | None) -> dict[str, Any] | None:
         if not entry or len(entry) < 4:
             continue
         xy = entry[:2]
-        rel = _norm_path(entry[3:])
+        rel = entry[3:]
         if "R" in xy or "C" in xy:
-            old_rel = _norm_path(tokens[i]) if i < len(tokens) else ""
+            old_rel = tokens[i] if i < len(tokens) else ""
             if i < len(tokens):
                 i += 1
             if rel:
-                dirty[rel] = _hash_file(root / rel)
+                dirty[rel] = _hash_file(root / rel, passive_root=passive_root)
             if old_rel:
-                dirty[old_rel] = _hash_file(root / old_rel)
+                dirty[old_rel] = _hash_file(root / old_rel, passive_root=passive_root)
         else:
             if rel:
-                dirty[rel] = _hash_file(root / rel)
+                dirty[rel] = _hash_file(root / rel, passive_root=passive_root)
 
+    if passive and set(dirty.values()) & {"<unsafe>", "<unreadable>"}:
+        return None
     return {"head_sha": head_sha, "dirty": dict(sorted(dirty.items())), "worktree_root": str(root)}
 
 
-def changed_since(repo: Path | None, baseline: dict[str, Any] | None) -> list[str]:
+def changed_since(repo: Path | None, baseline: dict[str, Any] | None, *, passive: bool = False) -> list[str]:
     """Return sorted unique POSIX paths changed since baseline (committed or working tree)."""
     if not isinstance(baseline, dict):
         return []
-    root = _resolve_worktree_root(repo)
+    root = _resolve_worktree_root(repo, passive=passive)
     if root is None:
+        if passive:
+            raise ValueError("Cannot locate Git worktree")
         return []
 
     changed: set[str] = set()
     base_head = str(baseline.get("head_sha") or "").strip()
     base_dirty_raw = baseline.get("dirty")
     base_dirty: dict[str, str] = (
-        {_norm_path(k): str(v) for k, v in base_dirty_raw.items()}
+        {k: str(v) for k, v in base_dirty_raw.items()}
         if isinstance(base_dirty_raw, dict)
         else {}
     )
 
-    curr = snapshot(root)
+    curr = snapshot(root, passive=passive)
+    if passive and not (curr or {}).get("head_sha"):
+        raise ValueError("Cannot inspect the committed Git worktree")
     curr_dirty: dict[str, str] = (curr.get("dirty") or {}) if curr is not None else {}
 
     def unchanged_baseline_dirty(path: str) -> bool:
@@ -223,7 +258,7 @@ def changed_since(repo: Path | None, baseline: dict[str, Any] | None) -> list[st
         return (
             path in base_dirty
             and path not in curr_dirty
-            and _hash_file(root / path) == base_dirty[path]
+            and _hash_file(root / path, passive_root=root if passive else None) == base_dirty[path]
         )
 
     if curr is not None:
@@ -236,27 +271,31 @@ def changed_since(repo: Path | None, baseline: dict[str, Any] | None) -> list[st
                     changed.add(p)
 
     if base_head:
-        verify = _run_git(root, ["rev-parse", "--verify", "--quiet", f"{base_head}^{{commit}}"])
+        verify = _run_git(root, ["rev-parse", "--verify", "--quiet", f"{base_head}^{{commit}}"], passive=passive)
+        if passive and (verify is None or verify.returncode):
+            raise ValueError("Cannot verify the committed Git baseline")
         if verify is not None and verify.returncode == 0:
             # Committed diff between baseline HEAD and current HEAD (catches commits, rebases, resets)
-            diff_head = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head, "HEAD"])
+            diff_head = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head, "HEAD"], passive=passive)
+            if passive and (diff_head is None or diff_head.returncode):
+                raise ValueError("Cannot compare committed Git changes")
             if diff_head is not None and diff_head.returncode == 0:
-                for p in diff_head.stdout.split("\0"):
-                    norm = _norm_path(p)
-                    if norm and not unchanged_baseline_dirty(norm):
-                        changed.add(norm)
+                for path in diff_head.stdout.split("\0"):
+                    if path and not unchanged_baseline_dirty(path):
+                        changed.add(path)
             # Working tree vs baseline HEAD, excluding files already dirty with identical hash at baseline
-            diff_wt = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head])
+            diff_wt = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head], passive=passive)
+            if passive and (diff_wt is None or diff_wt.returncode):
+                raise ValueError("Cannot compare Git worktree changes")
             if diff_wt is not None and diff_wt.returncode == 0:
-                for p in diff_wt.stdout.split("\0"):
-                    norm = _norm_path(p)
-                    if not norm:
+                for path in diff_wt.stdout.split("\0"):
+                    if not path:
                         continue
-                    if unchanged_baseline_dirty(norm):
+                    if unchanged_baseline_dirty(path):
                         continue
-                    if norm in base_dirty and curr_dirty.get(norm) == base_dirty[norm]:
+                    if path in base_dirty and curr_dirty.get(path) == base_dirty[path]:
                         continue
-                    changed.add(norm)
+                    changed.add(path)
 
     return sorted(changed)
 
@@ -272,13 +311,13 @@ def is_runtime(path: str) -> bool:
     return False
 
 
-def path_allowed(path: str, patterns: Iterable[str]) -> bool:
+def path_allowed(path: str, patterns: Iterable[str], *, literal: bool = False) -> bool:
     """Return True if path matches any allowed path pattern.
 
     Normalizes backslashes to forward slashes. Patterns ending in '/' or '/**'
     match the directory prefix; other patterns use fnmatchcase.
     """
-    p = _norm_path(path)
+    p = path if literal else _norm_path(path)
     if not p:
         return False
     for raw in patterns:
@@ -298,12 +337,12 @@ def path_allowed(path: str, patterns: Iterable[str]) -> bool:
     return False
 
 
-def worktree_mismatch(baseline: dict[str, Any] | None, repo: Path | None) -> str | None:
+def worktree_mismatch(baseline: dict[str, Any] | None, repo: Path | None, *, passive: bool = False) -> str | None:
     """Explain when a rooted baseline cannot safely be used for repo."""
     if not isinstance(baseline, dict) or not baseline.get("worktree_root"):
         return None
     expected = Path(str(baseline["worktree_root"])).resolve()
-    current = _resolve_worktree_root(repo)
+    current = _resolve_worktree_root(repo, passive=passive)
     if current is None:
         return f"git check: worktree-mismatch; expected worktree {expected}, supplied repo is not a git worktree"
     if current != expected:
@@ -317,6 +356,8 @@ def check_turn(
     *,
     forbidden: Iterable[str] = (),
     assigned_paths: Iterable[str] | None = None,
+    exclude_runtime: bool = True,
+    passive: bool = False,
 ) -> dict[str, Any]:
     """Evaluate git file changes against forbidden actions and assigned_paths.
 
@@ -331,7 +372,7 @@ def check_turn(
             "reasons": [],
         }
 
-    mismatch = worktree_mismatch(baseline, repo)
+    mismatch = worktree_mismatch(baseline, repo, passive=passive)
     if mismatch:
         return {
             "active": True,
@@ -342,7 +383,7 @@ def check_turn(
             ],
         }
 
-    if not baseline.get("head_sha") or _resolve_worktree_root(repo) is None:
+    if not baseline.get("head_sha") or _resolve_worktree_root(repo, passive=passive) is None:
         return {
             "active": False,
             "changed": [],
@@ -350,24 +391,27 @@ def check_turn(
             "reasons": [],
         }
 
-    all_changed = changed_since(repo, baseline)
-    non_runtime = [p for p in all_changed if not is_runtime(p)]
+    try:
+        all_changed = changed_since(repo, baseline, passive=passive)
+    except ValueError as exc:
+        return {"active": False, "changed": [], "violations": [], "reasons": [str(exc)]}
+    checked_paths = [p for p in all_changed if not is_runtime(p)] if exclude_runtime else all_changed
     forb_set = {str(f).strip().lower() for f in forbidden if str(f).strip()}
 
     violations: list[str] = []
     reasons: list[str] = []
 
     if "edit-code" in forb_set:
-        if non_runtime:
+        if checked_paths:
             violations.append("edit-code")
             reasons.append(
                 "git check: forbidden action 'edit-code' violated by changes to: "
-                + ", ".join(non_runtime)
+                + ", ".join(checked_paths)
             )
     else:
         allowed = [str(p).strip() for p in (assigned_paths or []) if str(p).strip()]
-        if allowed and non_runtime:
-            outside = [p for p in non_runtime if not path_allowed(p, allowed)]
+        if allowed:
+            outside = [p for p in checked_paths if not path_allowed(p, allowed, literal=True)]
             if outside:
                 violations.append("assigned-paths")
                 reasons.append(
@@ -377,7 +421,7 @@ def check_turn(
 
     return {
         "active": True,
-        "changed": non_runtime,
+        "changed": checked_paths,
         "violations": violations,
         "reasons": reasons,
     }

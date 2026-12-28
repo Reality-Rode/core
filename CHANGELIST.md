@@ -47,6 +47,8 @@ Add an isolated Game Dev Studio organization and supervised seven-stage CLI work
 
 - [CHANGELIST.md:L1-L7](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/CHANGELIST.md#L1-L7) — Provides this PR description and required sections.
 
+- [packages/pipeline/src/pipeline/git_enforcement.py:L353-L427](https://github.com/Reality-Rode/core/blob/feat/game-dev-studio/packages/pipeline/src/pipeline/git_enforcement.py#L353-L427) — Enforces tracked Git state and assignment checks for supervised work.
+
 ## Why
 
 A specialized workflow needs its own target repository, role-specific context and evidence gates while preserving the default software organization. Supervised handoffs make the process inspectable before broader automation.
@@ -58,7 +60,7 @@ Organization templates, admission and workflow transitions, routing benchmarks, 
 ## Verification
 
 - `python -B -m pytest -q packages/pipeline/tests/test_game_studio_org.py packages/pipeline/tests/test_orgs_cli.py` — 18 passed.
-- `python -B -m pytest -q packages/pipeline/tests/test_studio_handoff.py` — 9 passed.
+- `python -B -m pytest -q packages/pipeline/tests/test_studio_handoff.py` — reproducible handoff check.
 - `python -B -m pipeline.ci_gate` — passed.
-- Isolated studio CLI handoff — all seven stages completed; routing — 23/23 cases. The default release gate passed across 67 cases. Tier 2 passed 25 of 26 and holdout passed 18 of 19.
+- The isolated pilot blocked seven premature handoffs, advanced on seven recorded passes, routed 23/23 cases correctly and reported 117/117 passing evaluations. The default release gate passed across 67 cases.
 - No Unity build or 36-attempt studio comparison is claimed.

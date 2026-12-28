@@ -457,20 +457,42 @@ def _check_studio_assignment(state: dict[str, Any], assigned: list[str] | None) 
         raise ValueError("Studio assignments can change only on handoff or rework")
 
 
-def _check_transition_git(state: dict[str, Any], repo: Path) -> dict[str, Any] | None:
+def _check_session_git(
+    state: dict[str, Any], repo: Path, *, studio: bool,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    before = git_enforcement.snapshot(repo, passive=True) if studio else None
     git_check = git_enforcement.check_turn(
         repo,
         state.get("git_baseline"),
         forbidden=list(state.get("forbidden") or []),
         assigned_paths=state.get("assigned_paths"),
+        exclude_runtime=not studio,
+        passive=studio,
     )
+    current = None
+    if studio:
+        current = git_enforcement.snapshot(repo, passive=True)
+        if not git_check.get("active") or not (current or {}).get("head_sha") or before != current:
+            git_check["active"] = False
+            git_check["violations"].append("git-inactive")
+            git_check["reasons"].append("Studio requires active Git checks against a committed checkout")
+        if not state.get("assigned_paths") and git_check.get("changed") and not git_check.get("violations"):
+            git_check["violations"].append("assigned-paths")
+            git_check["reasons"].append("Studio steps without assigned paths are read-only")
+    return git_check, current
+
+
+def _check_transition_git(
+    state: dict[str, Any], repo: Path, *, studio: bool,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    git_check, current = _check_session_git(state, repo, studio=studio)
     if git_check.get("violations"):
         return {
             "ok": False,
             "error": "; ".join(git_check.get("reasons") or ["git enforcement violation"]),
             "git_check": git_check,
-        }
-    return None
+        }, current
+    return None, current
 
 
 def _managed_controller(
@@ -1212,6 +1234,8 @@ def admit_session(
     if not suggestion.get("ok"):
         return suggestion
     if existing_studio:
+        if not (state.get("git_baseline") or {}).get("head_sha"):
+            return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
         return _attach_suggestion(_pack_response(state), suggestion, state.get("role_id"))
     use_auto_role = auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
     if project is not None:
@@ -1288,7 +1312,12 @@ def admit_session(
     # Preserve an existing baseline so re-admit cannot launder edits made during this step.
     # Reset happens only on step transitions (handoff and rework).
     if state.get("git_baseline") is None:
-        state["git_baseline"] = git_enforcement.snapshot(repo_root)
+        state["git_baseline"] = (
+            git_enforcement.snapshot(repo_root, passive=True) if project is not None
+            else git_enforcement.snapshot(repo_root)
+        )
+    if project is not None and not (state.get("git_baseline") or {}).get("head_sha"):
+        return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
     _remember_suggestion(state, suggestion)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _attach_suggestion(_pack_response(state), suggestion, role_id)
@@ -1499,16 +1528,26 @@ def handoff_session(
     # it does not block a handoff whose checks otherwise passed.
     if state and state.get("last_outcome") == "failed":
         return {"ok": False, "error": "Failed verification requires a passing rerun"}
-    if project is not None and (state.get("last_alignment") or {}).get("in_scope") is False:
-        return {"ok": False, "error": "Studio handoff requires an in-scope turn before advancing"}
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
-    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root, passive=project is not None)
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
+    current = None
     if check_git or project is not None:
-        git_refusal = _check_transition_git(state, repo_root)
+        git_refusal, current = _check_transition_git(state, repo_root, studio=project is not None)
         if git_refusal is not None:
             return git_refusal
+    if project is not None:
+        if (
+            state.get("last_outcome") != "passed"
+            or not (state.get("last_alignment") or {}).get("in_scope")
+            or not (state.get("last_git_check") or {}).get("active")
+        ):
+            return {"ok": False, "error": "Studio handoff requires an explicit passing, in-scope record for the current stage"}
+        if current != state.get("studio_passed_snapshot"):
+            return {"ok": False, "error": "Studio candidate changed after the passing record. Record the current candidate again."}
+        for key in ("last_outcome", "last_alignment", "last_git_check", "studio_passed_snapshot"):
+            state.pop(key, None)
 
     wf_id = state.get("workflow_id", workflow_id)
     next_step = int(state.get("step", 0)) + 1
@@ -1565,6 +1604,7 @@ def handoff_session(
         handoff=sanitized_handoff,
     )
 
+    baseline = current if project is not None else git_enforcement.snapshot(repo_root)
     state.update(
         {
             "workflow_id": wf_id,
@@ -1582,13 +1622,11 @@ def handoff_session(
             "pack_text": pack_text,
             "completed": False,
             "assigned_paths": parsed_assigned or [],
-            "git_baseline": git_enforcement.snapshot(repo_root),
+            "git_baseline": baseline,
             "admitted_at": float(time.time()),
             "updated_at": _utc_now(),
         }
     )
-    if project is not None:
-        state.pop("last_alignment", None)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _pack_response(state)
 
@@ -1704,13 +1742,15 @@ def rework_session(
     )
 
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
-    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root, passive=project is not None)
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     if project is not None:
-        git_refusal = _check_transition_git(state, repo_root)
+        git_refusal, baseline = _check_transition_git(state, repo_root, studio=True)
         if git_refusal is not None:
             return git_refusal
+    else:
+        baseline = git_enforcement.snapshot(repo_root)
     state.update(
         {
             "workflow_id": wf_id,
@@ -1729,15 +1769,15 @@ def rework_session(
             "completed": False,
             "rework_count": rework_count,
             "rework_history": history,
-            "git_baseline": git_enforcement.snapshot(repo_root),
+            "git_baseline": baseline,
             "admitted_at": float(time.time()),
             "updated_at": ts,
         }
     )
     if project is not None:
         state["assigned_paths"] = parsed_assigned or []
-        state.pop("last_outcome", None)
-        state.pop("last_alignment", None)
+        for key in ("last_outcome", "last_alignment", "last_git_check", "studio_passed_snapshot"):
+            state.pop(key, None)
     elif parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
 
@@ -1883,8 +1923,7 @@ def record_session(
 
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
-    effective_assigned = list(state.get("assigned_paths") or [])
-
+    candidate = None
     if no_git_check:
         git_check: dict[str, Any] = {
             "active": False,
@@ -1894,12 +1933,7 @@ def record_session(
         }
     else:
         repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
-        git_check = git_enforcement.check_turn(
-            repo_root,
-            state.get("git_baseline"),
-            forbidden=forbidden,
-            assigned_paths=effective_assigned or None,
-        )
+        git_check, candidate = _check_session_git(state, repo_root, studio=project is not None)
     state["last_git_check"] = git_check
 
     if pack_unavailable:
@@ -1934,11 +1968,17 @@ def record_session(
     compliant = bool(alignment["in_scope"])
     unmetered = state["meter"]["source"] == "unavailable"
     # Unavailable token telemetry is a non-fatal note, not a failing fault.
-    passed = compliant and outcome != "failed"
+    passed = compliant and (outcome == "passed" if project is not None else outcome != "failed")
     if unmetered:
         reasons.append("Token usage unavailable")
-    if outcome != "unknown":
+    if project is not None or outcome != "unknown":
         state["last_outcome"] = outcome
+    if project is not None and outcome == "unknown":
+        reasons.append("Studio outcome verification was not recorded")
+    if project is not None:
+        state.pop("studio_passed_snapshot", None)
+        if passed:
+            state["studio_passed_snapshot"] = candidate
     if outcome == "failed":
         reasons.append("Outcome verification failed")
     telemetry_data = parse_telemetry(telemetry)

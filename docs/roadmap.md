@@ -69,7 +69,7 @@ The queue links to the active plans. Use the [experiment loop](./experiment-loop
 
 ## Game Dev Studio progress
 
-Priority 4 now has an isolated game-dev-studio organization template, target-repository binding, seven-role handoffs, scope/Git checked turn recording and bounded QA/reviewer rework to the producer. The default organization remains available. An isolated CLI run completed all seven stages and routing reported 23/23 cases. This does not verify a Unity build or the 36 attempts planned for the paired studio benchmark; priorities 5 and 6 remain open.
+Priority 4 now has an isolated game-dev-studio organization template, target-repository binding, seven-role handoffs, scope/Git checked turn recording and bounded QA/reviewer rework to the producer. The default organization remains available. The latest pilot blocked all seven premature handoffs, advanced on seven explicit passing records, covered 23 routing cases and reported 117/117 evals. This does not verify a Unity build or the 36 attempts planned for the paired studio benchmark; priorities 5 and 6 remain open.
 
 ## Managed workflow adoption
 
