@@ -11,6 +11,7 @@ from .action_board import _apply
 _DESTINATIONS = MappingProxyType({
     "scene": "portable-offline-inbox/scene",
     "appointment": "portable-offline-inbox/appointment",
+    "non-code": "portable-offline-inbox/non-code",
 })
 
 

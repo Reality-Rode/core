@@ -38,7 +38,7 @@ def propose(state, action, *, scope=SCOPE):
     )
 
 
-@pytest.mark.parametrize("action", ("scene", "appointment"))
+@pytest.mark.parametrize("action", ("scene", "appointment", "non-code"))
 def test_portable_delivery_replays_to_its_fixed_offline_inbox(action):
     state = {}
     destination = f"portable-offline-inbox/{action}"
@@ -89,7 +89,7 @@ def test_live_and_portable_catalogs_reject_each_others_actions_and_journals():
         "reason": "Local configuration",
     }, None, NOW, scope_digest=SCOPE)
 
-    for action in ("scene", "appointment"):
+    for action in ("scene", "appointment", "non-code"):
         request = {"op": "status", "action": action}
         with pytest.raises(ValueError, match="Invalid approval request"):
             action_board.validate_request(request)
