@@ -19,6 +19,7 @@ import { applyPreferences, type Preference } from "@/lib/shadowing";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
 import { RecordType, typeClass } from "@/components/RecordType";
 import { displayName } from "@/lib/displayNames";
+import { WorkflowEditor } from "@/components/WorkflowEditor";
 import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import {
   discardAuthorProposal,
@@ -301,6 +302,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
   const initialId = initialKind === "role" ? "role-custom" : initialKind === "workflow" ? "wf-custom" : "policy-new-rule";
   const [editorKind, setEditorKind] = useState<ArtifactKind>(initialKind);
   const [targetId, setTargetId] = useState(initialId);
+  const [workflowPath, setWorkflowPath] = useState<string>();
   const [attachRolesRaw, setAttachRolesRaw] = useState("");
   const [summary, setSummary] = useState("");
   const [artifactMd, setArtifactMd] = useState(() => starterTemplate(initialKind, initialId));
@@ -310,6 +312,14 @@ function OrganizationStudio({ organization }: { organization: string }) {
   const [preview, setPreview] = useState<AuthoringPreviewResponse | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
+  const [visualOpen, setVisualOpen] = useState(false);
+  const [checkedSource, setCheckedSource] = useState("");
+  const workflowSource = JSON.stringify([targetId.trim(), workflowPath, artifactMd, evalYaml.trim()]);
+  const workflowChecked = preview?.kind === "workflow" && checkedSource === workflowSource;
+  const editor = useRef<HTMLElement>(null);
+  const authoringEnabled = isAuthoringAvailable();
+  const visualAvailable = authoringEnabled && editorKind === "workflow" &&
+    /^schema_version:[ \t]+2[ \t]*(?:#.*)?\r?$/m.test(artifactMd.split(/\r?\n---/)[0]);
   const [draftOpen, setDraftOpen] = useState(false);
   const [draftProvider, setDraftProvider] = useState("mock");
   const [draftKind, setDraftKind] = useState<ArtifactKind>("policy");
@@ -323,7 +333,6 @@ function OrganizationStudio({ organization }: { organization: string }) {
   const [refineFeedback, setRefineFeedback] = useState("");
   const [refineProvider, setRefineProvider] = useState("mock");
 
-  const authoringEnabled = isAuthoringAvailable();
   const shadowKind = editorKind === "role" && activeTab === "roles" ? "role"
     : editorKind === "policy" && activeTab === "policies" ? "policy" : null;
   const shadowAvailable = authoringEnabled && shadowKind !== null;
@@ -389,7 +398,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
   const docLoadReqRef = useRef(0);
   const [loadingDoc, setLoadingDoc] = useState(false);
 
-  const openExistingDoc = async (kind: ArtifactKind, id: string) => {
+  const openExistingDoc = useCallback(async (kind: ArtifactKind, id: string, visual = false) => {
     const reqId = ++docLoadReqRef.current;
     setLoadingDoc(true);
     setBusy(true);
@@ -401,10 +410,13 @@ function OrganizationStudio({ organization }: { organization: string }) {
       setEditorKind(kind);
       setUndoShadow(null);
       setTargetId(id);
+      setWorkflowPath(kind === "workflow" ? doc.target_relpath : undefined);
       setArtifactMd(doc.markdown);
       setEvalYaml(doc.eval_yaml || "");
       setAttachRolesRaw("");
       setSummary(`Edit ${kind} ${id}`);
+      setPreviewError(null);
+      setVisualOpen(visual);
       setPreview(null);
     } catch (err) {
       if (reqId !== docLoadReqRef.current) return;
@@ -415,7 +427,21 @@ function OrganizationStudio({ organization }: { organization: string }) {
         setBusy(false);
       }
     }
-  };
+  }, []);
+
+  const requestedWorkflow = activeTab === "workflows" ? searchParams.get("edit") : null;
+  useEffect(() => {
+    if (!requestedWorkflow || !authoringEnabled || !/^[a-z0-9][a-z0-9-]*$/.test(requestedWorkflow)) return;
+    void openExistingDoc("workflow", requestedWorkflow, true);
+    const loadId = docLoadReqRef.current;
+    return () => {
+      if (docLoadReqRef.current === loadId) {
+        docLoadReqRef.current += 1;
+        setLoadingDoc(false);
+        setBusy(false);
+      }
+    };
+  }, [requestedWorkflow, authoringEnabled, openExistingDoc]);
 
   const openEditorForKind = (kind: ArtifactKind, id?: string, md?: string) => {
     docLoadReqRef.current += 1;
@@ -425,6 +451,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
       id || (kind === "policy" ? "policy-custom" : kind === "role" ? "role-custom" : "wf-custom");
     setEditorKind(kind);
     setUndoShadow(null);
+    setWorkflowPath(undefined);
     setTargetId(nextId);
     setArtifactMd(md || starterTemplate(kind, nextId));
     setAttachRolesRaw("");
@@ -451,10 +478,12 @@ function OrganizationStudio({ organization }: { organization: string }) {
       const res = await previewAuthorProposal({
         kind: editorKind,
         target_id: targetId.trim(),
+        target_relpath: editorKind === "workflow" ? workflowPath : undefined,
         artifact_markdown: artifactMd,
         attach_roles,
         eval_yaml: evalYaml.trim() || null,
       });
+      if (editorKind === "workflow") setCheckedSource(workflowSource);
       setPreview(res);
     } catch (err) {
       setPreviewError("The change preview could not be generated. The draft is still available for review; no change was staged.");
@@ -477,6 +506,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
   };
 
   const handleStage = async () => {
+    if (editorKind === "workflow" && !workflowChecked) return;
     setBusy(true);
     setError(null);
     setBanner(null);
@@ -491,6 +521,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
       const res = await stageAuthorProposal({
         kind: editorKind,
         target_id: targetId.trim(),
+        target_relpath: editorKind === "workflow" ? workflowPath : undefined,
         artifact_markdown: artifactMd,
         attach_roles,
         eval_yaml: evalYaml.trim() || null,
@@ -522,6 +553,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
       });
       setEditorKind(draft.kind);
       setUndoShadow(null);
+      setWorkflowPath(undefined);
       setTargetId(draft.target_id);
       setArtifactMd(draft.artifact_markdown);
       setEvalYaml(draft.eval_yaml || "");
@@ -635,6 +667,23 @@ function OrganizationStudio({ organization }: { organization: string }) {
         </div>
       ) : null}
       <ErrorBanner message={error} title="Authoring error" />
+      {visualOpen && authoringEnabled && editorKind === "workflow" && <WorkflowEditor
+        id={targetId.trim()} path={workflowPath} markdown={artifactMd} evalYaml={evalYaml}
+        onClose={() => {
+          setVisualOpen(false);
+          if (requestedWorkflow) setSearchParams({tab: "workflows"}, {replace: true});
+        }}
+        onApply={(markdown, checked) => {
+          setVisualOpen(false);
+          if (requestedWorkflow) setSearchParams({tab: "workflows"}, {replace: true});
+          setArtifactMd(markdown);
+          setCheckedSource(JSON.stringify([targetId.trim(), workflowPath, markdown, evalYaml.trim()]));
+          setPreview(checked);
+          setPreviewError(null);
+          setBanner(null);
+          requestAnimationFrame(() => editor.current?.scrollIntoView({block: "start"}));
+        }}
+      />}
       {banner ? (
         <div className="mb-4 flex items-center gap-2 rounded-control border border-pass/30 bg-pass-tint px-4 py-2.5 text-sm text-pass">
           <CheckCircle2 size={16} />
@@ -661,6 +710,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
               const kind = id === "roles" ? "role" : id === "workflows" ? "workflow" : "policy";
               const nextId = kind === "role" ? "role-custom" : kind === "workflow" ? "wf-custom" : "policy-new-rule";
               setEditorKind(kind);
+              setWorkflowPath(undefined);
               setTargetId(nextId);
               setArtifactMd(starterTemplate(kind, nextId));
               setPreview(null);
@@ -925,7 +975,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
             )}
           </section>
 
-          <section className="min-w-0 space-y-4 rounded-control border border-border bg-surface p-4 lg:col-span-7">
+          <section ref={editor} className="min-w-0 scroll-mt-20 space-y-4 rounded-control border border-border bg-surface p-4 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 <FileText size={15} />
@@ -942,7 +992,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
                 </button>
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || (editorKind === "workflow" && !workflowChecked)}
                   onClick={handleStage}
                   className="rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
                 >
@@ -995,10 +1045,11 @@ function OrganizationStudio({ organization }: { organization: string }) {
                   value={targetId}
                   onChange={(e) => {
                     const id = e.target.value;
-                    if (editorKind !== "workflow" && artifactMd === starterTemplate(editorKind, targetId) &&
+                    if (artifactMd === starterTemplate(editorKind, targetId) &&
                         /^[a-z0-9-]*$/.test(id)) {
                       setArtifactMd(starterTemplate(editorKind, id));
                     }
+                    setWorkflowPath(undefined);
                     setTargetId(id);
                     setPreview(null);
                     setUndoShadow(null);
@@ -1029,7 +1080,22 @@ function OrganizationStudio({ organization }: { organization: string }) {
               />
             ) : null}
 
-            {editorKind === "workflow" && (
+            {visualAvailable && <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-page p-3">
+              <div className="min-w-36 flex-1">
+                <h3 className="font-semibold">{workflowChecked ? "Workflow checked" : "Visual editor"}</h3>
+                <p className="mt-1 text-xs text-secondary">{workflowChecked
+                  ? "Review the results below. Stage Proposal saves a draft for approval."
+                  : "Edit handoffs, message permissions and retries. Check your changes before staging."}</p>
+              </div>
+              <button type="button" disabled={busy} onClick={() => setVisualOpen(true)}
+                className="rr-focus inline-flex items-center gap-2 rounded-control border border-border bg-surface px-3 py-2 text-xs font-semibold text-accent-mid">
+                <GitBranch size={15} />Edit visually
+              </button>
+            </div>}
+
+            {visualAvailable && (
+              <details className="space-y-3">
+                <summary className="cursor-pointer text-xs font-semibold">Advanced workflow settings</summary>
               <WorkflowFields
                 markdown={artifactMd}
                 disabled={busy}
@@ -1038,6 +1104,7 @@ function OrganizationStudio({ organization }: { organization: string }) {
                   setPreview(null);
                 }}
               />
+              </details>
             )}
 
             <label className="flex flex-col gap-1 text-xs">
@@ -1059,13 +1126,13 @@ function OrganizationStudio({ organization }: { organization: string }) {
               <textarea
                 rows={4}
                 value={evalYaml}
-                onChange={(e) => setEvalYaml(e.target.value)}
+                onChange={(e) => { setEvalYaml(e.target.value); setPreview(null); }}
                 placeholder="cases: ..."
                 className="rounded-control border border-border bg-page p-2.5 font-mono text-xs"
               />
             </label>
 
-            {preview ? (
+            {preview && (editorKind !== "workflow" || workflowChecked) ? (
               <div className="space-y-3 rounded-control border border-border bg-page p-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="flex items-center gap-2 font-semibold"><RecordType kind="check" compact /> Test preview</span>

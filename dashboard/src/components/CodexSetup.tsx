@@ -115,19 +115,24 @@ export function CodexSetup({
   useEffect(() => {
     const controller = new AbortController();
     onExecutionPermitted(false);
-    void studioRequest<ProviderStatus>(organization, "provider/status", undefined, controller.signal)
-      .then((next) => {
-        if (controller.signal.aborted) return;
-        setStatus(next);
-        setModel(next.model);
-        onExecutionPermitted(next.states.execution_permitted && !next.login_pending);
-      })
-      .catch((err: Error) => {
-        if (!controller.signal.aborted) setError(explainRefusal(err.message));
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setBusy(false);
-      });
+    // The local Studio worker accepts one request at a time. A Strict Mode
+    // setup that is immediately cleaned up must not occupy that slot.
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return;
+      void studioRequest<ProviderStatus>(organization, "provider/status", undefined, controller.signal)
+        .then((next) => {
+          if (controller.signal.aborted) return;
+          setStatus(next);
+          setModel(next.model);
+          onExecutionPermitted(next.states.execution_permitted && !next.login_pending);
+        })
+        .catch((err: Error) => {
+          if (!controller.signal.aborted) setError(explainRefusal(err.message));
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setBusy(false);
+        });
+    });
     return () => controller.abort();
   }, [organization, onExecutionPermitted]);
 

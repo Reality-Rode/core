@@ -1,4 +1,4 @@
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Activity, BookOpen, GitBranch, Users } from "@/components/icons";
 import { typeClass } from "./RecordType";
 import { TeamChart } from "./TeamChart";
@@ -6,7 +6,7 @@ import { DeliveryMap } from "./DeliveryMap";
 import { ChannelMap } from "./ChannelMap";
 import { ExecutionBar } from "./ExecutionBar";
 import { executions, type ManagedRun } from "@/lib/execution";
-import type { WorkflowSession } from "@/lib/api";
+import { isAuthoringAvailable, type WorkflowSession } from "@/lib/api";
 import { displayName, groupMap, type TeamGroup, type TeamMap } from "@/lib/teamMap";
 
 const examples = [["base-software-dev", "Engineering"], ["game-dev-studio", "Game Dev Studio"]] as const;
@@ -108,6 +108,11 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
               {team.workflows.map(item => <option key={item.id} value={item.id}>{displayName(item.id)}</option>)}
             </select>
           </label>}
+          {!example && flow && !flow.preview_only && flow.communication != null && isAuthoringAvailable() &&
+            <Link className="rr-focus inline-flex items-center gap-1.5 py-2 font-semibold text-accent-mid hover:underline"
+              to={"/studio?tab=workflows&edit=" + encodeURIComponent(flow.id)}>
+              <GitBranch size={15} />Edit workflow
+            </Link>}
           {available.length > 0 && <button type="button" className="ml-auto flex items-center gap-2 py-2 font-semibold text-accent-mid hover:underline"
             onClick={() => switchTeam("", example ? "" : available[0][0])}>
             <BookOpen size={15} aria-hidden />{example ? "Back to organization" : "Explore templates"}

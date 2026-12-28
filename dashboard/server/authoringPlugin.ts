@@ -471,6 +471,9 @@ export default function authoringPlugin(): Plugin {
             }
           }
 
+          if (pathname === "/api/author/workflow-draft" && scoped) {
+            return forwardPython("pipeline.authoring", [...baseAuthorArgs, "workflow-draft"], readRes.body);
+          }
           if (pathname === "/api/author/preview") {
             return forwardPython("pipeline.authoring", [...baseAuthorArgs, "preview"], readRes.body);
           }

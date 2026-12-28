@@ -181,6 +181,17 @@ def _event(
     return receipt
 
 
+def validate_execution_constraints(spec: Record, *, plan_only: bool = False) -> None:
+    """Apply definition-only run checks without creating a run or accessing its store."""
+    validate_feature_gates(spec, plan_only=plan_only)
+    for step in spec["steps"]:
+        _validate_worker_paths(step)
+    for edge in spec["communication"].get("edges", []):
+        elapsed = edge.get("max_elapsed_seconds", 600)
+        if type(elapsed) is not int or not 0 < elapsed < timedelta.max.total_seconds():
+            _fail("REFUSE_CHANNEL", "message time limit must be a positive number of seconds")
+
+
 def create_run(
     store: WorkflowStore, *, organization_id: str, repository_id: str, root_session_id: str,
     spec: Mapping[str, object], baseline_digest: str,
@@ -205,14 +216,8 @@ def create_run(
         active_role_ids={step["role_id"] for step in spec["steps"]},
         known_policy_ids={policy for step in spec["steps"] for policy in step["required_policy_ids"]},
     )
-    validate_feature_gates(spec, plan_only=plan_only)
-    for step in spec["steps"]:
-        _validate_worker_paths(step)
+    validate_execution_constraints(spec, plan_only=plan_only)
     spec["communication"].setdefault("edges", [])
-    for edge in spec["communication"]["edges"]:
-        elapsed = edge.get("max_elapsed_seconds", 600)
-        if type(elapsed) is not int or not 0 < elapsed < timedelta.max.total_seconds():
-            _fail("REFUSE_CHANNEL", "message time limit must be a positive number of seconds")
     run = {
         "run_id": root_session_id,
         "root_session_id": root_session_id,

@@ -625,9 +625,17 @@ export async function getAuthorProposal(id: string, preview = true): Promise<Aut
   return authorFetch<AuthoringProposalDetail>(`/api/author/proposals${qs}`);
 }
 
+export function editWorkflowDraft(target_id: string, artifact_markdown: string,
+  draft?: import("./workflowDraft").WorkflowDraft, signal?: AbortSignal) {
+  return authorFetch<import("./workflowDraft").WorkflowDraftResult>("/api/author/workflow-draft", {
+    method: "POST", signal, body: JSON.stringify({ target_id, artifact_markdown, draft }),
+  });
+}
+
 export async function previewAuthorProposal(payload: {
   kind: "policy" | "role" | "workflow";
   target_id: string;
+  target_relpath?: string;
   artifact_markdown: string;
   attach_roles?: string[];
   eval_yaml?: string | null;
@@ -641,6 +649,7 @@ export async function previewAuthorProposal(payload: {
 export async function stageAuthorProposal(payload: {
   kind: "policy" | "role" | "workflow";
   target_id: string;
+  target_relpath?: string;
   artifact_markdown: string;
   proposal_id?: string;
   attach_roles?: string[];
