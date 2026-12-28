@@ -123,16 +123,21 @@ def _run_git(repo: Path, args: list[str], *, strict_encoding: bool = False, pass
             )
             if args[0] == "diff":
                 args = ["diff", "--no-ext-diff", "--no-textconv", *args[1:]]
-        return subprocess.run(
+        result = subprocess.run(
             [*command, *args],
             cwd=str(repo),
             env=env,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="strict" if strict_encoding else "replace",
+            text=not passive,
+            encoding=None if passive else "utf-8",
+            errors=None if passive else ("strict" if strict_encoding else "replace"),
             check=False,
         )
+        if passive:
+            return subprocess.CompletedProcess(
+                result.args, result.returncode, result.stdout.decode("utf-8"), result.stderr.decode("utf-8"),
+            )
+        return result
     except (OSError, UnicodeError):
         return None
 
@@ -166,7 +171,7 @@ def _hash_file(path: Path, *, passive_root: Path | None = None) -> str:
                     getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
                 ):
                     return "<unsafe>"
-            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            if not stat.S_ISREG(info.st_mode):
                 return "<unsafe>"
         if not path.exists():
             return "<deleted>"
@@ -197,11 +202,15 @@ def snapshot(repo: Path | None, *, passive: bool = False) -> dict[str, Any] | No
         return None
     head_sha = head.stdout.strip() if head.returncode == 0 else ""
 
-    status = _run_git(root, ["status", "--porcelain=v1", "-z", "-uall"], passive=passive)
+    status_args = ["status", "--porcelain=v1", "-z", "-uall"]
+    if passive:
+        status_args.extend(["--no-renames", "--ignore-submodules=none"])
+    status = _run_git(root, status_args, passive=passive)
     if status is None or status.returncode != 0:
         return None
 
     dirty: dict[str, str] = {}
+    index: dict[str, list[str]] = {}
     passive_root = root if passive else None
     tokens = status.stdout.split("\0")
     i = 0
@@ -212,6 +221,8 @@ def snapshot(repo: Path | None, *, passive: bool = False) -> dict[str, Any] | No
             continue
         xy = entry[:2]
         rel = entry[3:]
+        if passive:
+            index[rel] = [xy]
         if "R" in xy or "C" in xy:
             old_rel = tokens[i] if i < len(tokens) else ""
             if i < len(tokens):
@@ -224,9 +235,25 @@ def snapshot(repo: Path | None, *, passive: bool = False) -> dict[str, Any] | No
             if rel:
                 dirty[rel] = _hash_file(root / rel, passive_root=passive_root)
 
-    if passive and set(dirty.values()) & {"<unsafe>", "<unreadable>"}:
-        return None
-    return {"head_sha": head_sha, "dirty": dict(sorted(dirty.items())), "worktree_root": str(root)}
+    result = {"head_sha": head_sha, "dirty": dict(sorted(dirty.items())), "worktree_root": str(root)}
+    if passive:
+        if set(dirty.values()) & {"<unsafe>", "<unreadable>"}:
+            return None
+        staged = _run_git(root, ["ls-files", "--stage", "-z"], passive=True)
+        if staged is None or staged.returncode:
+            return None
+        # Keep index metadata for dirty paths only. Mode, blob ID and stage
+        # stay stable across Git's stat-cache refreshes.
+        for entry in staged.stdout.split("\0"):
+            if not entry:
+                continue
+            metadata, delimiter, path = entry.partition("\t")
+            if not delimiter or not path:
+                return None
+            if path in index:
+                index[path].append(metadata)
+        result["index"] = index
+    return result
 
 
 def changed_since(repo: Path | None, baseline: dict[str, Any] | None, *, passive: bool = False) -> list[str]:
@@ -251,6 +278,15 @@ def changed_since(repo: Path | None, baseline: dict[str, Any] | None, *, passive
     curr = snapshot(root, passive=passive)
     if passive and not (curr or {}).get("head_sha"):
         raise ValueError("Cannot inspect the committed Git worktree")
+    if passive:
+        base_index = baseline.get("index")
+        if not isinstance(base_index, dict):
+            raise ValueError("Cannot inspect the baseline Git index")
+        current_index = curr["index"]
+        changed.update(
+            path for path in base_index.keys() | current_index.keys()
+            if base_index.get(path) != current_index.get(path)
+        )
     curr_dirty: dict[str, str] = (curr.get("dirty") or {}) if curr is not None else {}
 
     def unchanged_baseline_dirty(path: str) -> bool:
@@ -281,7 +317,7 @@ def changed_since(repo: Path | None, baseline: dict[str, Any] | None, *, passive
                 raise ValueError("Cannot compare committed Git changes")
             if diff_head is not None and diff_head.returncode == 0:
                 for path in diff_head.stdout.split("\0"):
-                    if path and not unchanged_baseline_dirty(path):
+                    if path and (passive or not unchanged_baseline_dirty(path)):
                         changed.add(path)
             # Working tree vs baseline HEAD, excluding files already dirty with identical hash at baseline
             diff_wt = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head], passive=passive)
