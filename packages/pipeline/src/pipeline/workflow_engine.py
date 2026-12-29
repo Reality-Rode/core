@@ -235,6 +235,7 @@ def create_run(
     run = {
         "run_id": root_session_id,
         "root_session_id": root_session_id,
+        "plan_only": plan_only,
         "organization_id": organization_id,
         "team_id": team_id,
         "repository_id": repository_id,

@@ -1,37 +1,40 @@
 ## Summary
 
-Studio now shows which agent needs to stop, why Watchdog intervened and what the agent should do next. Operators can adjust warning and reset thresholds and monitor frequency for each workflow and role. Changing a limit leaves existing stops in place.
+Studio shows which managed runs prevent a proposal from being approved. Operators can inspect the affected step, cancel a run after confirmation or copy a recovery prompt into chat. A cancelled run can start again under the current workflow when its saved scope and previous deliveries permit it.
 
 ## Changes
 
-- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/dashboard/package.json#L8) Include Watchdog coverage in the dashboard test command.
-- [`dashboard/scripts/watchdog.test.mjs:L1-L140`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/dashboard/scripts/watchdog.test.mjs#L1-L140) Check role scoping, request validation and access to local settings.
-- [`dashboard/server/authoringPlugin.ts:L421-L532`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/dashboard/server/authoringPlugin.ts#L421-L532) Route authenticated, organization-specific Watchdog reads and updates through the local authoring server.
-- [`dashboard/src/components/WatchdogPanel.tsx:L1-L309`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/dashboard/src/components/WatchdogPanel.tsx#L1-L309) Surface warnings, required stops, recovery steps and a shortcut to the affected role’s limits.
-- [`dashboard/src/lib/studioRequest.ts:L21`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/dashboard/src/lib/studioRequest.ts#L21) Reuse Studio’s authenticated request helper for Watchdog.
-- [`dashboard/src/lib/watchdog.ts:L1-L64`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/dashboard/src/lib/watchdog.ts#L1-L64) Validate thresholds, filter by team and separate current alerts from completed sessions.
-- [`dashboard/src/pages/Studio.tsx:L951-L952`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/dashboard/src/pages/Studio.tsx#L951-L952) Show the panel in Studio for the selected organization and team.
-- [`docs/studio-watchdog.md:L1-L95`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/docs/studio-watchdog.md#L1-L95) Explain how to change a role’s settings, report progress and resume a ticket.
-- [`packages/pipeline/src/pipeline/git_enforcement.py:L26-L631`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/packages/pipeline/src/pipeline/git_enforcement.py#L26-L631) Bound passive Git commands, return specific inspection errors and reuse the checked snapshot to avoid redundant hashing.
-- [`packages/pipeline/src/pipeline/session_hook.py:L558-L2742`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/packages/pipeline/src/pipeline/session_hook.py#L558-L2742) Preserve ownership and the baseline across recovery, return checkpoint and policy changes, and classify failed Git checks separately.
-- [`packages/pipeline/src/pipeline/watchdog.py:L197-L553`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/packages/pipeline/src/pipeline/watchdog.py#L197-L553) Keep the last measured context, recognize advancing work and retain the original cause of a stop.
-- [`packages/pipeline/src/pipeline/watchdog_profiles.py:L1-L197`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/packages/pipeline/src/pipeline/watchdog_profiles.py#L1-L197) Persist validated settings locally for one workflow and role, and return redacted session summaries.
-- [`packages/pipeline/tests/test_git_enforcement.py:L39-L349`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/packages/pipeline/tests/test_git_enforcement.py#L39-L349) Exercise binary outputs, missing files, timeouts and unauthorized changes.
-- [`packages/pipeline/tests/test_watchdog_profiles.py:L1-L229`](https://github.com/Reality-Rode/core/blob/3ca4526fcdb0c3bd1bb538830879ea73f1ddc804/packages/pipeline/tests/test_watchdog_profiles.py#L1-L229) Exercise recovery with 81 files, policy changes, scope isolation and the reset requirement.
+- [`packages/pipeline/src/pipeline/run_management.py:L1-L317`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/src/pipeline/run_management.py#L1-L317) Use a single dependency check for approval and the blocker list. Report stale workflows and enforce operator and version checks on cancellation.
+- [`packages/pipeline/src/pipeline/authoring.py:L701-L741`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/src/pipeline/authoring.py#L701-L741) Check active runs while holding the organization lock before publishing a proposal.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L311-L316`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/src/pipeline/workflow_controller.py#L311-L316) Serialize new runs with publication so a run cannot start against an outdated review.
+- [`packages/pipeline/src/pipeline/workflow_engine.py:L238`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/src/pipeline/workflow_engine.py#L238) Record whether the run is limited to planning so recovery preserves its scope.
+- [`packages/pipeline/src/pipeline/run_restart.py:L1-L148`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/src/pipeline/run_restart.py#L1-L148) Restart a cancelled task under current permissions, check outstanding deliveries and reuse the replacement ID on retries.
+- [`dashboard/server/authoringPlugin.ts:L17-L561`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/server/authoringPlugin.ts#L17-L561) Route local run requests through the authenticated Studio bridge with a fixed Python entry point.
+- [`dashboard/src/lib/api.ts:L762-L794`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/src/lib/api.ts#L762-L794) Type the listing and cancellation requests and their responses.
+- [`dashboard/src/lib/runControls.ts:L1-L37`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/src/lib/runControls.ts#L1-L37) Scope results by team and workflow and build copyable prompts from validated references.
+- [`dashboard/src/components/RunControls.tsx:L1-L196`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/src/components/RunControls.tsx#L1-L196) Show run health and recovery actions, refresh while open and confirm cancellation against the displayed version.
+- [`dashboard/src/pages/Studio.tsx:L701-L1814`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/src/pages/Studio.tsx#L701-L1814) Show blockers during proposal review and wait for a successful check before enabling approval.
+- [`dashboard/src/pages/Workflow.tsx:L36-L368`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/src/pages/Workflow.tsx#L36-L368) Let operators find and manage runs from workflow history.
+- [`packages/pipeline/tests/test_run_management.py:L1-L210`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/tests/test_run_management.py#L1-L210) Cover stale configuration, policy replacement chains, approval and scoped cancellation.
+- [`packages/pipeline/tests/test_run_restart.py:L1-L255`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/tests/test_run_restart.py#L1-L255) Verify retry safety, team and task boundaries, ambiguous legacy runs and workflow changes.
+- [`dashboard/scripts/run-management.test.mjs:L1-L193`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/scripts/run-management.test.mjs#L1-L193) Exercise the local endpoint, selection, approval gating and safe chat prompts.
+- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/package.json#L8) Run the new tests alongside the Watchdog tests added on main.
+- [`docs/managed-run-recovery.md:L1-L54`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/docs/managed-run-recovery.md#L1-L54) Explain how to find blockers, cancel work and recover from chat.
+- [`CHANGELIST.md:L1-L3`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/CHANGELIST.md#L1-L3) Summarize the change and record verification for review.
 
 ## Why
 
-Long creative tasks can involve many requests and repeated checks on the same render. Cumulative inputs can overstate the active context, and repeated polls can represent real progress. A separate Git inspection failure can also prevent recording valid work. Operators need to see which condition requires action.
+A generic approval error left operators guessing which work to finish. Checking the current catalog and saved steps together also catches runs that depend on an earlier role or a superseded policy. A stale configuration is a reason to investigate. Reading the list never cancels work.
 
 ## Subsystem Impact
 
-The session hook applies organization-local profiles at the next check. Studio tickets retain their assignment and baseline through compaction and re-admission. Agents can provide milestone notes and progress counters. Existing loop, fan-out, scope and Git safeguards remain active. The desktop authoring API exposes summaries without task text, checkpoint notes or raw events. Managed workflows keep their separate controller.
+Studio and workflow history use a local organization-scoped endpoint. The pipeline shares a lock between approval and run creation. Cancellation preserves history and invalidates existing assignments. Restart creates a fresh run without inheriting approvals and refuses unresolved deliveries. Legacy snapshots with uncertain planning restrictions cannot silently expand into delivery.
 
 ## Verification
 
-- In `packages/pipeline`, `python -B -m pytest -q tests/test_watchdog_profiles.py tests/test_watchdog.py tests/test_team_admission.py tests/test_studio_handoff.py tests/test_git_enforcement.py --tb=short` passed 135 tests.
-- In the same directory, `python -B -m pytest -q --tb=line` during development reported 1,707 passes, one skip and three failures. The subsequent run of `python -B -m pytest -q tests/test_watchdog_profiles.py tests/test_watchdog.py tests/test_guided_setup.py::test_guided_project_first_chat tests/test_automatic_onboarding.py::test_distinct_live_clients_for_both_starters tests/test_git_enforcement.py::test_passive_check_turn_compares_many_assigned_binary_assets --tb=short` passed all 92 tests, including all three earlier failures.
-- After replacing a fixture measurement with a round synthetic value, `python -B -m pytest -q tests/test_watchdog_profiles.py --tb=short` passed all 23 tests.
-- In `dashboard`, `npm test` passed all 163 tests and `npm run build` completed under Node 24.
-- A local browser check confirmed that saving a higher limit and restoring defaults kept a previous stop visible with its original threshold.
-- `git diff --cached --check` and `python -B scripts/publication_guard.py staged` passed.
+Tested the merge with `main` at `7182169` on Windows using Python 3.13 and Node 24.
+
+- From `packages/pipeline`, ran `python -B -u -m pytest -vv --tb=short --disable-warnings -o cache_dir=<group-cache> --junitxml=<group-report> <group-files>` in eight disjoint groups covering all 134 test files. Matched every result against `python -B -m pytest --collect-only -q --disable-warnings -o cache_dir=<collection-cache>`. Of 1,757 cases, 1,756 passed and one POSIX execute-bit check skipped on Windows.
+- From `dashboard`, ran the test command in `package.json` with `node --experimental-strip-types --test` and all 26 listed scripts. All 169 passed. `node ./node_modules/typescript/bin/tsc --noEmit` and `node ./node_modules/vite/bin/vite.js build --outDir <build-directory>` passed. The build includes the required assets and excludes local data.
+- From the repository root, `python -B -m pipeline.ci_gate` passed the policy and injection gates. `python -B -m pipeline.export_ui --repo . --org default --out <export-directory>` wrote the UI data.
+- `python -B -m unittest discover -s scripts -p 'test_publication_guard.py'` passed all eight tests. `git diff --cached --check origin/main` and `python -B scripts/publication_guard.py staged` passed.

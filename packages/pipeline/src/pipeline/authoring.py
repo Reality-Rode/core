@@ -698,7 +698,8 @@ def promote_proposal(
     org: OrgPaths | None = None,
 ) -> dict[str, Any]:
     """Atomically promote a staged proposal into live knowledge/ and evals/."""
-    with _authoring_lock(org):
+    lock = _authoring_data_lock(org.data_dir) if org is not None else nullcontext()
+    with lock:
         return _promote_proposal(knowledge_dir, proposal_id, evals_dir, confirm_security_weakening, author, org)
 
 
@@ -734,6 +735,10 @@ def _promote_proposal(
     live_target = _confined_path(kdir, relpath)
     if org is not None and org.manifest is not None and kdir != org.knowledge_dir:
         raise ValueError("Promotion does not match the organization knowledge directory")
+    if org is not None and kdir == org.knowledge_dir:
+        from .run_management import check_publication
+
+        check_publication(org, meta, bundle["artifact_markdown"])
     manifest_update = _new_role_manifest_update(org, meta, live_target) if org and org.manifest else None
     artifact = str(bundle["artifact_markdown"])
     eval_target = _confined_path(edir, f"{meta['target_id']}.yaml") if bundle.get("eval_yaml") else None
