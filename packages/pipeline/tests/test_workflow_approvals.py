@@ -132,8 +132,18 @@ def test_an_unlabeled_operator_token_cannot_enter_audit_history(studio):
     assert studio.request("history") == {"events": []}
 
 
-def test_accepted_artifacts_bind_private_inbox_across_restart(studio):
+@pytest.mark.parametrize("attributed", [False, True])
+def test_accepted_artifacts_bind_private_inbox_across_restart(studio, attributed):
+    if attributed:
+        path = studio.org.org_root / "org.yaml"
+        manifest = json.loads(path.read_bytes())
+        manifest["teams"] = [{"id": "delivery", "name": "Delivery", "role_ids": ["role-first"],
+                              "workflow_ids": ["managed"]}]
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        studio.org = resolve_org(studio.engine, "studio")
+        studio.approvals = WorkflowApprovals(studio.org)
     run = studio.complete().inspect(_RUN)
+    assert run["team_id"] == ("delivery" if attributed else None)
     pending = studio.pending()
     subject = pending["subject"]
     assert subject == {

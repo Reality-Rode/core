@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { ErrorBanner } from "@/components/shell";
 import { studioRequest, StudioRequestError, type WorkflowCandidate } from "@/components/CodexSetup";
 import type { WorkflowCatalogRow } from "@/lib/api";
@@ -159,7 +160,7 @@ type WorkflowPreview = {
   };
 };
 
-type StartedRun = { run_id: string; active_step_id: string; status: string };
+type StartedRun = { run_id: string; active_step_id: string; status: string; team_id?: string | null };
 
 type DemoEvent =
   | { kind: "accepted"; step_id: string; attempt: number; submission_id: string }
@@ -239,10 +240,12 @@ export function WorkflowSetup({
   organization,
   workflows,
   scoped = false,
+  teamId,
 }: {
   organization: string;
   workflows: WorkflowCatalogRow[];
   scoped?: boolean;
+  teamId?: string;
 }) {
   const [task, setTask] = useState("");
   const [workflowId, setWorkflowId] = useState("");
@@ -268,6 +271,7 @@ export function WorkflowSetup({
       const result = await studioRequest<{ preview: WorkflowPreview }>(organization, "workflow/preview", {
         task: task.trim(),
         ...(workflowId ? { workflow_id: workflowId } : {}),
+        ...(teamId ? { team_id: teamId } : {}),
       });
       if (scoped && result.preview.workflow_id !== workflowId) {
         setError("The returned workflow does not match this team’s selection.");
@@ -294,6 +298,7 @@ export function WorkflowSetup({
       const result = await studioRequest<{ run: StartedRun }>(organization, "workflow/start", {
         task: task.trim(),
         workflow_id: preview.workflow_id,
+        ...(teamId ? { team_id: teamId } : {}),
       });
       setRun(result.run);
     } catch (err) {
@@ -411,6 +416,10 @@ export function WorkflowSetup({
           {run && (
             <p role="status" className="text-pass">
               Started run <span className="font-mono">{run.run_id}</span> · {run.status} · {run.active_step_id}
+              {" · "}<Link className="rr-focus font-semibold text-accent-mid hover:underline" to={"/workflow?" + new URLSearchParams({
+                flow: preview.workflow_id, view: "flow", execution: "managed:" + run.run_id,
+                ...(teamId ? { group: teamId } : {}),
+              })}>Follow run</Link>
             </p>
           )}
         </div>

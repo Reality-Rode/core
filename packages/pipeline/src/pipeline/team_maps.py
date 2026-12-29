@@ -87,6 +87,26 @@ def default_team_directory(root: Path) -> TeamDirectory | None:
     return local_team_directory(root)
 
 
+def installed_teams(root: Path, manifest: TeamDirectory | None) -> tuple[list[OrgTeam] | None, set[str]]:
+    """Return manifest and local teams using the same precedence as the team selector."""
+    directory = local_team_directory(root, require_valid=True)
+    if manifest is None and directory is None:
+        return None, set()
+    teams = list(manifest.teams) if manifest is not None else []
+    manifest_ids = {team.id for team in teams}
+    local = [team for team in directory.teams if team.id not in manifest_ids] if directory else []
+    return [*teams, *local], {team.id for team in local if team.derive_roles}
+
+
+def workflow_team_id(teams: list[dict], workflow_id: str, team_id: str | None = None) -> str | None:
+    members = {team["id"] for team in teams if workflow_id in team["workflow_ids"]}
+    if team_id is not None:
+        if not _safe_id(team_id) or team_id not in members:
+            raise ValueError("REFUSE_TEAM: workflow is unavailable for the selected team")
+        return team_id
+    return next(iter(members)) if len(members) == 1 else None
+
+
 def _documents(kdir: Path, organization_id: str) -> Iterator[tuple[dict, str]]:
     for directory, subdirs, files in kdir.walk():
         subdirs[:] = sorted(
@@ -329,13 +349,17 @@ def build_template_map(template: Path) -> dict[str, Any]:
 
 def build_team_map(
     kdir: Path, *, active_role_ids: Collection[str] | None = None, organization_id: str = "default",
+    excluded_ids: Collection[str] = (),
 ) -> dict[str, Any]:
     """Project public role, policy, and workflow metadata within ``kdir`` only."""
     empty = {"roles": [], "policies": [], "workflows": []}
     try:
         if not kdir.is_dir() or _linked(kdir):
             return empty
-        docs = _current_documents(kdir.resolve(), organization_id)
+        docs = {
+            doc_id: doc for doc_id, doc in _current_documents(kdir.resolve(), organization_id).items()
+            if doc_id not in excluded_ids
+        }
     except OSError:
         return empty
 

@@ -23,7 +23,7 @@ from .org_context import resolve_org
 from .org_resolver import OrgPaths, find_code_root
 from .workflow_access import WorkflowAccess, _OPERATOR_TOKEN, _rollout_record
 from .workflow_controller import STORE_FILENAME, WorkflowController
-from .workflow_store import digest
+from .workflow_store import digest, snapshot_digest
 
 
 _REQUEST_LIMIT = 16 * 1024
@@ -94,7 +94,7 @@ def _subject(controller: WorkflowController, run_id: str) -> dict:
         or run["run_id"] != run_id or run["organization_id"] != controller.organization_id
         or type(run["revision"]) is not int or run["revision"] <= 0
         or not _is_digest(run["snapshot_digest"])
-        or run["snapshot_digest"] != digest({"workflow": run["spec"], "baseline": run["baseline_digest"]})
+        or run["snapshot_digest"] != snapshot_digest(run["spec"], run["baseline_digest"], run.get("team_id"))
         or any(effect["status"] not in _RESOLVED_EFFECTS for effect in controller.store.list_outbox(run_id))
     ):
         raise ValueError(_REQUEST_ERROR)

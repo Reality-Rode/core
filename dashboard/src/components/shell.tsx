@@ -35,11 +35,19 @@ const GROUPS = [
 
 function Navigation({ onNavigate }: { onNavigate?: () => void }) {
   const {scopeQuery} = useTeamScope();
+  const location = useLocation();
+  const flow = ["/workflow", "/traces"].includes(location.pathname) ? new URLSearchParams(location.search).get("flow") : null;
+  const activityQuery = new URLSearchParams(scopeQuery);
+  if (flow) activityQuery.set("flow", flow);
+  const search = (pathname: string) => {
+    const value = ["/workflow", "/traces"].includes(pathname) ? activityQuery.toString() : scopeQuery;
+    return value ? "?" + value : "";
+  };
   return <nav aria-label="Main navigation" className="flex flex-col gap-5 px-3 py-4">
     {GROUPS.map((group) => <section key={group.title} aria-label={group.title}>
       <h2 className="px-3 pb-1.5 text-[.6875rem] font-semibold uppercase tracking-[.12em] text-muted">{group.title}</h2>
       <div className="flex flex-col gap-0.5">{group.items.map((item) => <NavLink
-        key={item.to} to={item.to + (scopeQuery ? "?" + scopeQuery : "")} end={"end" in item ? item.end : false} onClick={onNavigate}
+        key={item.to} to={item.to + search(item.to)} end={"end" in item ? item.end : false} onClick={onNavigate}
         className={({ isActive }) => cn(
           "rr-nav-link rr-focus flex min-h-10 items-center gap-3 rounded-control border-l-[3px] px-3 py-2 text-[.8125rem] transition-colors",
           isActive ? "border-accent-mid bg-white font-semibold text-fg shadow-sm" : "border-transparent text-secondary hover:bg-white/80 hover:text-fg",
@@ -63,8 +71,8 @@ export function Shell() {
   const navigate = useNavigate();
   const query = new URLSearchParams(location.search);
   const onWorkflow = location.pathname === "/workflow";
-  const following = onWorkflow && query.has("execution") && !query.has("example") &&
-    !query.has("team") && !query.has("run") && !query.has("session") && query.get("view") !== "runs";
+  const onActivity = location.pathname === "/traces";
+  const following = (onWorkflow || onActivity) && !query.has("example") && !query.has("team");
   const snapshot = useWorkflowSnapshot(following);
   const [created, setCreated] = useState<TeamGroup[]>([]);
   const stored = snapshot.payload?.teams ?? [];
@@ -74,7 +82,7 @@ export function Shell() {
   const selection = teamSelectionFromQuery(query, maps, groups, examples);
   const { scopeQuery, map, preview } = selection;
   const organizationName = orgs.find(org => org.id === orgId)?.name ?? (orgId === "default" ? "Default" : orgId);
-  const scope = { ...selection, snapshot, groups, organizationName,
+  const scope = { ...selection, snapshot, groups, organizationId: orgId, organizationName,
     addTeam: (team: TeamGroup) => setCreated(prev => [...prev.filter(item => item.id !== team.id), team]) };
   const authoring = isAuthoringAvailable();
   const catalog = ["/knowledge", "/studio", "/agents"].includes(location.pathname);
@@ -82,11 +90,13 @@ export function Shell() {
     if (value === "new") return navigate("/workflow?setup=team");
     const params = new URLSearchParams(value);
     if (location.pathname === "/studio" && query.has("tab")) params.set("tab", query.get("tab")!);
-    navigate({ pathname: catalog || (location.pathname === "/settings" && !params.has("example")) ? location.pathname : "/workflow", search: params.toString() });
+    if (onWorkflow && query.has("view")) params.set("view", query.get("view")!);
+    const keepPage = catalog || ((onActivity || location.pathname === "/settings") && !params.has("example"));
+    navigate({ pathname: keepPage ? location.pathname : "/workflow", search: params.toString() });
   };
   // Re-entering the map after an approved change needs fresh definitions.
   const { refresh } = snapshot;
-  useEffect(() => { if (onWorkflow) refresh(); }, [onWorkflow, refresh]);
+  useEffect(() => { if (onWorkflow || onActivity) refresh(); }, [onWorkflow, onActivity, refresh]);
   useEffect(() => {
     fetch("/api/orgs").then(async (res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);

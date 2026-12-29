@@ -14,11 +14,14 @@ export type ManagedAttempt = {
   supersedes_submission_id: string | null;
   provider_method: string;
   usage_status: "available" | "unavailable";
+  project_sources?: { path: string; revision: string; sha256: string; lines?: string }[];
 };
 
 export type ManagedRun = {
   run_id: string;
   workflow_id: string;
+  organization_id?: string | null;
+  team_id?: string | null;
   revision: number;
   status: string;
   active_step_id: string | null;
@@ -28,6 +31,18 @@ export type ManagedRun = {
   attempts: ManagedAttempt[];
   message_counts?: {from: string; to: string; kind: string; count: number}[] | null;
 };
+
+export function activeManagedStep(run: ManagedRun) {
+  return run.steps.find(step => step.step_id === run.active_step_id && step.status === "current");
+}
+
+export function liveManagedRun(run?: ManagedRun) {
+  return run?.status === "running" || run?.status === "ready" || run?.status === "paused";
+}
+
+export function managedMessageTotal(run: ManagedRun) {
+  return run.message_counts?.reduce((sum, row) => sum + row.count, 0);
+}
 
 type ExecutionStatus = { state: StateKey; label: string };
 type ExecutionStep = ExecutionStatus & { attempts: ManagedAttempt[] };
@@ -42,7 +57,12 @@ export type Execution = ExecutionStatus & {
   run?: ManagedRun;
 };
 
-function runStatus(status: string): ExecutionStatus {
+export function selectedExecution(options: Execution[], requested: string | null) {
+  if (requested !== null) return options.find(item => item.key === requested);
+  return options.find(item => item.run?.status === "running") ?? options.find(item => liveManagedRun(item.run));
+}
+
+export function runStatus(status: string): ExecutionStatus {
   switch (status) {
     case "ready": return { state: "wait", label: "Ready" };
     case "running": return { state: "active", label: "Running" };
@@ -83,7 +103,7 @@ function managedStepStatus(
 
 function managedExecution(run: ManagedRun): Execution {
   const current = run.status !== "complete"
-    ? run.steps.find(step => step.step_id === run.active_step_id && step.status === "current")?.step_id
+    ? activeManagedStep(run)?.step_id
     : undefined;
   const attemptsByStep = new Map(run.steps.map(step => [step.step_id, {
     role: step.role_id,
@@ -142,6 +162,7 @@ export function executions(flow: TeamFlow, sessions: WorkflowSession[], runs: Ma
   }
 
   for (const session of sessions) {
+    if (session.ambiguous_scope) continue;
     if (!matches(session) || !hasId(session.session_id) || projected.has("session:" + session.session_id) ||
         !flow.steps.every(({role}, index) => {
           const step = session.steps[index];

@@ -9,7 +9,9 @@ type TeamScope = {
   scopeQuery: string;
   map?: TeamMap;
   label: string;
+  organizationId: string;
   organizationName: string;
+  teamId?: string;
   preview: boolean;
 };
 

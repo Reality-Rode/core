@@ -8,6 +8,7 @@ release a managed result.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import queue
@@ -116,7 +117,18 @@ def _encode_frame(message: dict, reason: str) -> bytes:
         raise CodexProviderError(reason) from None
 
 
-def validate_managed_turn_inputs(*, role_pack: str, task_input: str, output_schema: dict) -> None:
+def _inputs(prompt: str, images: tuple[bytes, ...]) -> list[dict]:
+    items = [{"type": "text", "text": prompt}]
+    for image in images:
+        if not isinstance(image, bytes) or not image.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise CodexProviderError("REFUSE_TURN_INPUT")
+        items.append({"type": "image", "url": "data:image/png;base64," + base64.b64encode(image).decode("ascii")})
+    return items
+
+
+def validate_managed_turn_inputs(
+    *, role_pack: str, task_input: str, output_schema: dict, images: tuple[bytes, ...] = (),
+) -> None:
     """Check the wire bounds before claiming an external dispatch effect."""
     for value, limit in ((role_pack, _MAX_ROLE_PACK_BYTES), (task_input, _MAX_TASK_INPUT_BYTES)):
         if not isinstance(value, str) or not 0 < len(value) <= limit:
@@ -129,7 +141,7 @@ def validate_managed_turn_inputs(*, role_pack: str, task_input: str, output_sche
             raise CodexProviderError("REFUSE_TURN_INPUT")
     if not isinstance(output_schema, dict):
         raise CodexProviderError("REFUSE_TURN_INPUT")
-    turn_content = {"input": [{"type": "text", "text": task_input}], "outputSchema": output_schema}
+    turn_content = {"input": _inputs(task_input, images), "outputSchema": output_schema}
     if len(_encode_frame(turn_content, "REFUSE_TURN_INPUT")) > _MAX_FRAME - _TURN_FRAME_OVERHEAD:
         raise CodexProviderError("REFUSE_TURN_INPUT")
 
@@ -614,6 +626,8 @@ class CodexProvider:
         cancel: threading.Event | None,
         *,
         role_pack: str | None = None,
+        images: tuple[bytes, ...] = (),
+        before_send: Callable[[], None] | None = None,
     ) -> dict:
         if cancel is not None and cancel.is_set():
             raise CodexProviderError("REFUSE_CANCELLED")
@@ -656,9 +670,11 @@ class CodexProvider:
         self._check_thread_hooks(thread_id, deadline)
         if cancel is not None and cancel.is_set():
             raise CodexProviderError("REFUSE_CANCELLED")
+        if before_send is not None:
+            before_send()
         response = self._request(
             "turn/start",
-            {"threadId": thread_id, "input": [{"type": "text", "text": prompt}],
+            {"threadId": thread_id, "input": _inputs(prompt, images),
              "sandboxPolicy": sandbox, "approvalPolicy": "never", "environments": [],
              "outputSchema": schema},
             deadline,
@@ -838,9 +854,11 @@ class CodexProvider:
         validate_result: Callable[[Mapping[str, object]], dict],
         timeout_seconds: int,
         cancel: threading.Event | None = None,
+        images: tuple[bytes, ...] = (),
+        before_send: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         """Run inside the probed connection and validate before releasing output."""
-        validate_managed_turn_inputs(role_pack=role_pack, task_input=task_input, output_schema=output_schema)
+        validate_managed_turn_inputs(role_pack=role_pack, task_input=task_input, output_schema=output_schema, images=images)
         if not self._probe_passed:
             raise CodexProviderError("REFUSE_PROVIDER")
         deadline = _deadline(timeout_seconds)
@@ -848,7 +866,7 @@ class CodexProvider:
             if self._account(deadline) != self._probed_account:
                 raise CodexProviderError("REFUSE_ACCOUNT_CHANGED")
             result = self._turn(
-                task_input, output_schema, deadline, cancel, role_pack=role_pack,
+                task_input, output_schema, deadline, cancel, role_pack=role_pack, images=images, before_send=before_send,
             )
             if self._account(deadline) != self._probed_account:
                 raise CodexProviderError("REFUSE_ACCOUNT_CHANGED")

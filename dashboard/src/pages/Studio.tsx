@@ -303,11 +303,15 @@ function RoleMultiSelect({
 export function StudioPage() {
   // The organization segment is already URL encoded by the Studio router.
   const organization = window.location.pathname.match(/^\/o\/([^/]+)(?:\/|$)/)?.[1] || "";
-  const { map, label, scopeQuery } = useTeamScope();
-  return <OrganizationStudio key={`${organization}:${scopeQuery}`} organization={organization} map={map} scopeLabel={label} />;
+  const { map, label, scopeQuery, teamId, preview } = useTeamScope();
+  const canStartRun = !preview && (!scopeQuery || Boolean(teamId && map));
+  return <OrganizationStudio key={`${organization}:${scopeQuery}`} organization={organization}
+    map={map} scopeLabel={label} teamId={teamId} canStartRun={canStartRun} />;
 }
 
-function OrganizationStudio({ organization, map, scopeLabel }: { organization: string; map?: TeamMap; scopeLabel: string }) {
+function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun }: {
+  organization: string; map?: TeamMap; scopeLabel: string; teamId?: string; canStartRun: boolean;
+}) {
   const [searchParams, setSearchParams] = useSearchParams();
   const mounted = useRef(false);
   const agentJob = useRef<{ kind: AgentJob; controller: AbortController } | null>(null);
@@ -997,8 +1001,8 @@ function OrganizationStudio({ organization, map, scopeLabel }: { organization: s
         </button>
       </div>
 
-      {authoringEnabled && activeTab === "workflows" && workflows.length > 0 && (
-        <WorkflowSetup organization={organization} workflows={workflows} scoped={Boolean(map)} />
+      {authoringEnabled && canStartRun && activeTab === "workflows" && workflows.length > 0 && (
+        <WorkflowSetup organization={organization} workflows={workflows} scoped={Boolean(teamId)} teamId={teamId} />
       )}
 
       {draftOpen ? (

@@ -21,6 +21,14 @@ def digest(value: Any) -> str:
     return "sha256:" + hashlib.sha256(canonical_json(value).encode()).hexdigest()
 
 
+def snapshot_digest(spec: Record, baseline: str, team_id: str | None) -> str:
+    """Bind attributed runs to their team and preserve pre-team approval subjects."""
+    subject = {"workflow": spec, "baseline": baseline}
+    if team_id is not None:
+        subject["team_id"] = team_id
+    return digest(subject)
+
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     run_id TEXT PRIMARY KEY,
@@ -46,6 +54,10 @@ CREATE TABLE IF NOT EXISTS outbox (
     record TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS outbox_run ON outbox (run_id);
+CREATE TABLE IF NOT EXISTS project_sources (
+    assignment_id TEXT PRIMARY KEY REFERENCES assignments(assignment_id),
+    sources TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS broker_runs (
     run_id TEXT PRIMARY KEY REFERENCES runs(run_id),
     catalog_digest TEXT,

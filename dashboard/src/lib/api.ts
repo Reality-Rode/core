@@ -192,7 +192,9 @@ export type WorkflowAlignment = {
 };
 
 export type WorkflowSession = {
+  ambiguous_scope?: boolean;
   team_id?: string;
+  organization_id?: string;
   session_id: string;
   workflow_run_id?: string;
   task: string;

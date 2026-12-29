@@ -4,6 +4,8 @@
 
 Keep **RealityRode Engineering** (`default`) as the permanent software team and comparison point. Make **[Game Dev Studio](./plans/game-dev-studio.md)** the first specialized organization. Both teams start from the same scene and brief. The director should receive a playable build, evidence of what changed and a short list of decisions that still require judgment.
 
+For managed team runs, see [how to select a team and authorize project references](managed-project-reads.md).
+
 ## Order of operations
 
 These are priorities for delivery. The [architecture](./architecture.md) describes what exists today. Protect data and credentials from the first trial onward. A later deployment milestone never grants permission to use sensitive data early.

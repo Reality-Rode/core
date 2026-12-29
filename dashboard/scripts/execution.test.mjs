@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { executions } from "../src/lib/execution.ts";
+import { activeManagedStep, executions, selectedExecution } from "../src/lib/execution.ts";
 
 const flow = {
   id: "make",
@@ -172,4 +172,21 @@ test("unknown active step IDs never assign focus or move history onto another st
   assert.equal(live.current, undefined);
   assert.equal(live.steps.build.state, "unknown");
   assert.deepEqual(live.steps.review, { state: "attention", label: "Invalidated", attempts: [invalidated] });
+});
+
+test("automatically follows a matching running managed role and keeps a selected run through completion", () => {
+  const complete = managed("historic", { status: "complete", active_step_id: null });
+  const ready = managed("waiting", { status: "ready" });
+  const running = managed("live");
+  const runs = executions(flow, [session()], [complete, ready, running]);
+  const selected = selectedExecution(runs, null);
+  assert.equal(selected.key, "managed:live");
+  assert.equal(activeManagedStep(selected.run).role_id, "role-builder");
+  assert.equal(selectedExecution(runs, "managed:historic").state, "pass");
+  assert.equal(selectedExecution(runs, "definition"), undefined);
+  assert.equal(selectedExecution(runs, "managed:missing"), undefined);
+
+  const refreshed = executions(flow, [], [ready, { ...running, status: "complete", active_step_id: null }]);
+  assert.equal(selectedExecution(refreshed, selected.key).state, "pass");
+  assert.equal(selectedExecution(executions(flow, [session()], [complete]), null), undefined);
 });

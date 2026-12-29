@@ -6,6 +6,7 @@ import type { Execution } from "@/lib/execution";
 import { workflowPause } from "@/lib/workflowPause";
 import { StateMark } from "./StateMark";
 import { typeClass } from "./RecordType";
+import { ProjectSources } from "./ProjectSources";
 
 type Props = {
   flow: TeamFlow;
@@ -76,7 +77,7 @@ export function ExecutionBar({ flow, options, requested, execution, pinned, gene
       This run is missing or its steps no longer match the selected workflow. Showing the definition only.
     </p>}
     {!requested && !options.length && <p className="px-4 pb-3 text-secondary">
-      No matching runs in this snapshot. Check Run history for other workflows.
+      No matching runs in this snapshot.
     </p>}
     {execution && <div className="space-y-2 border-t border-border px-4 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -123,6 +124,10 @@ export function AttemptHistory({ step }: {step?: Execution["steps"][string]}) {
           attempt.status === "invalidated" ? "attention" : attempt.status} label={attempt.status.replaceAll("_", " ")} />
         {attempt.rejected_submission_id && <span className="w-full text-secondary">Returned {attempt.rejected_submission_id}</span>}
         {attempt.supersedes_submission_id && <span className="w-full text-secondary">Replaces {attempt.supersedes_submission_id}</span>}
+        {!!attempt.predecessor_submission_ids.length && <span className="w-full text-secondary">
+          Handoff from {attempt.predecessor_submission_ids.join(", ")}
+        </span>}
+        <div className="w-full"><ProjectSources sources={attempt.project_sources} /></div>
       </li>)}
     </ol>
   </section>;

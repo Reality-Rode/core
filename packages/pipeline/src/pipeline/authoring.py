@@ -812,8 +812,8 @@ def studio_workflow(
     from .workflow_controller import provider_binding
 
     required, optional = {
-        "workflow/preview": ({"task"}, {"workflow_id"}),
-        "workflow/start": ({"task"}, {"workflow_id"}),
+        "workflow/preview": ({"task"}, {"workflow_id", "team_id"}),
+        "workflow/start": ({"task"}, {"workflow_id", "team_id"}),
         "workflow/run": ({"id"}, set()),
         "workflow/dispatch": ({"id", "expected_version", "provider"}, {"worker_id"}),
         "workflow/demo": (set(), set()),
@@ -846,23 +846,39 @@ def studio_workflow(
         access.authorization()
     controller = access.controller(codex_connection=codex_connection)
     if command == "workflow/preview":
-        return {"preview": controller.preview(payload["task"], payload.get("workflow_id"))}
+        return {"preview": controller.preview(
+            payload["task"], payload.get("workflow_id"), team_id=payload.get("team_id"),
+        )}
     if command == "workflow/start":
-        run = controller.start("studio-" + uuid.uuid4().hex, payload["task"], payload.get("workflow_id"))
+        run = controller.start(
+            "studio-" + uuid.uuid4().hex, payload["task"], payload.get("workflow_id"),
+            team_id=payload.get("team_id"),
+        )
         return {"run": run}
     if command == "workflow/run":
-        return {"run": controller.inspect(payload["id"])}
+        from .workflow_references import protected_run
+        run = controller.inspect(payload["id"])
+        if protected_run(controller.store, run["run_id"]):
+            # Model-authored messages, rejection text and artifact IDs may quote private inputs.
+            run = {key: run[key] for key in (
+                "run_id", "version", "organization_id", "workflow_id", "revision", "active_step_id", "status",
+            )}
+        return {"run": run}
 
     provider = payload["provider"]
     if provider not in {"mock", "codex-local"}:
         raise ValueError("REFUSE_PROVIDER")
     if provider == "mock":
         access.require_mock()
-    return {"dispatch": controller.dispatch(
+    dispatch = controller.dispatch(
         payload["id"], expected_version=payload["expected_version"],
         provider=provider_binding(org.org_id, provider, model if provider == "codex-local" else None),
         worker_id=payload.get("worker_id"),
-    )}
+    )
+    from .workflow_references import protected_run
+    if protected_run(controller.store, payload["id"]):
+        dispatch = {"assignment_id": dispatch["assignment_id"]}
+    return {"dispatch": dispatch}
 
 
 def main(argv: list[str] | None = None) -> int:

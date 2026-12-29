@@ -14,6 +14,8 @@ import {
   type LegendItem,
 } from "@/components/ui";
 import { loadTracesResult, type TraceRow, type TraceSpan } from "@/lib/api";
+import { useTeamScope } from "@/lib/teamScope";
+import { scopedTraceRows } from "@/lib/teamMap";
 import {
   formatLocalTimestamp,
   traceSessionId,
@@ -362,24 +364,30 @@ export function TraceInspectorPage() {
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
   const compareId = searchParams.get("compare");
-  const [trace, setTrace] = useState<TraceRow | null>(null);
-  const [compareTrace, setCompareTrace] = useState<TraceRow | null>(null);
   const [allTraces, setAllTraces] = useState<TraceRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const { snapshot, scopeQuery, organizationId, groups, preview } = useTeamScope();
+  const groupId = searchParams.get("group");
+  const workflowId = searchParams.get("flow");
+  const allowed = scopedTraceRows(allTraces, snapshot.payload?.sessions ?? [],
+    { organizationId, groupId, groups, preview }, workflowId);
+  const unique = (key: string | undefined) => {
+    const hits = allTraces.filter(row => row.id === key);
+    return hits.length === 1 && allowed.includes(hits[0]) ? hits[0] : null;
+  };
+  const trace = unique(id);
+  const compareTrace = compareId ? unique(compareId) : null;
+  const activityQuery = new URLSearchParams(scopeQuery);
+  if (workflowId) activityQuery.set("flow", workflowId);
 
   useEffect(() => {
     loadTracesResult().then(({ data: rows, error: err }) => {
       setAllTraces(rows);
       setError(err);
-      const unique = (key?:string) => {const hits=rows.filter(t=>t.id===key);return hits.length===1?hits[0]:null;};
-      const found = unique(id);
-      setTrace(found);
-      const comp = compareId ? unique(compareId) : null;
-      setCompareTrace(comp);
       setLoaded(true);
     });
-  }, [id, compareId]);
+  }, []);
 
   const handleCompareChange = (targetId: string) => {
     const next = new URLSearchParams(searchParams);
@@ -391,7 +399,7 @@ export function TraceInspectorPage() {
     setSearchParams(next);
   };
 
-  if (!loaded) {
+  if (!loaded || ((groupId || workflowId) && !snapshot.loaded)) {
     return (
       <Page title="Activity">
         <p className="text-sm text-muted">Loading…</p>
@@ -407,14 +415,14 @@ export function TraceInspectorPage() {
     );
   }
 
-  const otherTraces = allTraces.filter((t) => t.id !== id);
+  const otherTraces = allowed.filter((t) => t.id !== id);
 
   return (
     <Page title={activityTitle(trace)} lede="Steps taken and recorded results">
       <ErrorBanner message={error} />
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Link to="/traces" className="text-sm text-accent-mid hover:underline">
+        <Link to={`/traces${activityQuery.size ? `?${activityQuery}` : ""}`} className="text-sm text-accent-mid hover:underline">
           ← Activity history
         </Link>
 

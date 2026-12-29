@@ -14,6 +14,7 @@ const approved: Record<string, string> = {
   "role-monitor": "Work monitor", injector: "Instruction selection",
   "session-enforcement": "Session checks", "workflow-complete": "Workflow completion",
   "role-coordinator": "Coordinator", "role-researcher": "Researcher", "feature-delivery": "Feature delivery",
+  "feature-delivery-v2": "Feature delivery v2",
   "assigned-paths": "Work outside assigned files", verification: "Reported verification failure",
   "policy-auth": "External API authorization", "policy-assigned-paths": "Assigned file boundaries",
   "policy-dependency-verification": "Dependency verification", "policy-destructive-ops": "Destructive operation safeguards",
@@ -57,6 +58,23 @@ export function displayName({ title, id, kind, role, timestamp, attempt, ordinal
   const category = Object.hasOwn(approved, categoryKey) ? approved[categoryKey] : titleCase(kind.trim() || "Record");
   const number = Number.isInteger(ordinal) && ordinal! > 0 ? ` ${ordinal}` : "";
   return `${category}${number} · Name unavailable`;
+}
+
+// Definitions in workflow snapshots use public IDs. Keep their fallback separate
+// from generic titles and IDs coming from traces, tasks and references.
+export function definitionName(kind: "workflow" | "role", id?: string | null): string {
+  const key = id?.trim().toLowerCase();
+  if (key && Object.hasOwn(approved, key)) return approved[key];
+  const name = kind === "role" ? key?.replace(/^role[-_]/, "") : key;
+  if (!name || !key || key.length > 128 ||
+      !/^[a-z0-9][a-z0-9_.-]*$/.test(name) ||
+      /^(?:(?:id|run|trace|eval|ref|job)[-_.][a-f0-9]{8,}|[a-f0-9]{24,}|[a-f0-9]{8}-[a-f0-9-]{27,})$|(?:^|[-_.])(?:sk|gh[pousr]|github[-_]pat|akia)[-_.]?[a-z0-9_-]{16,}$/i.test(name)) {
+    return displayName({ kind });
+  }
+  return name.split(/[-_.]+/).map(word => {
+    if (["api", "qa", "ui", "pr"].includes(word)) return word.toUpperCase();
+    return titleCase(word);
+  }).join(" ");
 }
 
 export function faultLabel(code?: string | null): string {

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Activity, ArrowRight, Building2, CodeXml, Gamepad2, GitBranch, ListTree, Users } from "@/components/icons";
 import { typeClass } from "./RecordType";
@@ -7,7 +7,7 @@ import { DeliveryMap } from "./DeliveryMap";
 import { ChannelMap } from "./ChannelMap";
 import { ExecutionBar } from "./ExecutionBar";
 import { TeamSetup } from "./TeamSetup";
-import { executions, type ManagedRun } from "@/lib/execution";
+import { executions, selectedExecution, type ManagedRun } from "@/lib/execution";
 import { isAuthoringAvailable, type WorkflowSession } from "@/lib/api";
 import { deliveryMap, displayName, rolePolicies, type TeamGroup, type TeamMap } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
@@ -50,15 +50,28 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
   const group = !example && groups.find(item => item.id === query.get("group"));
   const preferred = scope.snapshot.payload?.default_workflow;
   const current = maps.current && deliveryMap(maps.current, preferred);
-  const source = scope.map ?? maps.current;
-  const team = source && deliveryMap(source, query.get("flow") ?? preferred);
+  const source = scope.scopeQuery ? scope.map : maps.current;
+  const requestedFlow = query.get("flow");
+  const requestedExecution = query.get("execution");
+  const liveFlow = !requestedFlow && requestedExecution === null && view !== "runs" && !example
+    ? selectedExecution(source?.workflows.flatMap(item => executions(item, [], runs)) ?? [], null)?.run?.workflow_id : undefined;
+  const team = source && deliveryMap(source, requestedFlow ?? liveFlow ?? preferred);
   // Feature the collaborative example in the preview only. Installed teams keep their own workflow.
   const preview = example ? team?.workflows.find(item => item.preview_only)?.id : undefined;
-  const flow = team?.workflows.find(item => item.id === (query.get("flow") ?? preview)) ?? team?.workflows[0];
-  const executionKey = query.get("execution") ?? "";
+  const flow = requestedFlow
+    ? team?.workflows.find(item => item.id === requestedFlow)
+    : team?.workflows.find(item => item.id === (preview ?? liveFlow)) ?? team?.workflows[0];
   const availableRuns = view !== "runs" && !example && flow ? executions(flow, sessions, runs) : [];
-  const execution = (!query.has("group") || group) && (!query.has("flow") || query.get("flow") === flow?.id)
-    ? availableRuns.find(item => item.key === executionKey) : undefined;
+  const execution = selectedExecution(availableRuns, requestedExecution);
+  const executionKey = requestedExecution === "definition" ? "" : requestedExecution ?? execution?.key ?? "";
+  const selectedFlowId = flow?.id;
+  useEffect(() => {
+    if (requestedExecution !== null || !executionKey || !selectedFlowId) return;
+    const next = new URLSearchParams(query);
+    next.set("execution", executionKey);
+    next.set("flow", selectedFlowId);
+    setQuery(next, { replace: true });
+  }, [query, setQuery, executionKey, requestedExecution, selectedFlowId]);
   const pinned = query.has("step") || query.has("role");
   const step = flow?.steps.find(item => item.id === (pinned ? query.get("step") : execution?.current));
   const selected = step?.role ?? team?.roles.find(item => item.id === query.get("role"))?.id
@@ -223,7 +236,8 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
         </>}
         <div className="flex flex-wrap items-end gap-3 text-xs text-secondary">
           {team && team.workflows.length > 0 && <label className="min-w-0 max-w-full">Workflow definition
-            <select className={selector} value={flow?.id} onChange={e => change({flow: e.target.value, role: "", step: "", map: ""})}>
+            <select className={selector} value={flow?.id ?? requestedFlow ?? ""} onChange={e => change({flow: e.target.value, role: "", step: "", map: ""})}>
+              {requestedFlow && !flow && <option disabled value={requestedFlow}>Workflow unavailable</option>}
               {team.workflows.map(item => <option key={item.id} value={item.id}>{displayName(item.id)}</option>)}
             </select>
           </label>}
@@ -238,7 +252,7 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
           {!example && flow && !flow.preview_only && <ExecutionBar
             options={availableRuns} execution={execution} requested={executionKey}
             flow={flow} pinned={pinned} generatedAt={generatedAt} refreshing={refreshing} refresh={refresh}
-            onChange={key => change({execution: key, flow: flow.id, group: group ? group.id : "", step: "", role: ""})}
+            onChange={key => change({execution: key || "definition", flow: flow.id, group: group ? group.id : "", step: "", role: ""})}
             follow={() => change({step: "", role: ""}, true)}
             history={() => change({view: "runs"})} />}
           {flow?.preview_only && <p className="mb-3 text-xs text-secondary">Example only · This workflow is excluded from studio installations.</p>}
