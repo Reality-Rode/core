@@ -1,4 +1,4 @@
-"""Opt-in, preview-bound AGENTS.md edits for local Studio projects."""
+"""Local Studio onboarding and preview-bound AGENTS.md edits."""
 from __future__ import annotations
 
 from hashlib import sha256
@@ -9,20 +9,25 @@ import stat
 import sys
 import tempfile
 
+import yaml
+
+from . import project_runtime
 from .operator_store import _canonical_org, _stat
+from .org_context import resolve_org
 from .org_resolver import OrgPaths
 from .orgs import validate_git_checkout_root
-from .team_directories import match_team
+from .team_directories import directory_lock, ensure_project_team, match_team
 from .team_setup import _team_data_lock
 
 _LIMIT = 1024 * 1024
 _VERSION = 1
+_LEGACY = """For a new local session, use the RealityRode interpreter and package paths configured for this client."""
 _BODY = """## RealityRode project workflow
 
-For a new local session, use the RealityRode interpreter and package paths configured for this client.
-From the assigned project directory, check `python -P -B -m pipeline.session_hook --help`.
+{setup}
+From the assigned project directory, check `{hook} --help`.
 If Python cannot find pipeline, ask the owner to check Project instructions in Studio. Do not search other checkouts.
-Run `python -P -B -m pipeline.session_hook admit --session <unique-id> --task "<short non-sensitive summary>" --auto-role --provider <provider>`.
+Run `{hook} admit --session <unique-id> --task "<short non-sensitive summary>" --auto-role --provider <provider>`.
 Check the returned organization, team, workflow, role, required policies and forbidden actions before working.
 If admission fails or the team is missing or unexpected, pause and check Team directories in Studio with the owner.
 
@@ -31,7 +36,7 @@ Stay within the assigned project, paths and permissions. For missing documents, 
 revision through Studio document access. Wait for operator approval before dispatch. Never expand your own access.
 
 Report checks, results and blockers through the assigned workflow. For local sessions, finish with
-`python -P -B -m pipeline.session_hook record --session <same-id> --actions <comma-separated-actions> --outcome <passed|failed|unknown>`.
+`{hook} record --session <same-id> --actions <comma-separated-actions> --outcome <passed|failed|unknown>`.
 Include `--shell-ran` if you ran shell commands. Keep credentials and private configuration outside the repository.
 """
 _START = "<!-- RealityRode:begin"
@@ -42,9 +47,32 @@ _SECTION = re.compile(
 )
 
 
-def _block(origin: str, newline: str) -> str:
-    checksum = sha256(_BODY.encode()).hexdigest()
-    return f"{_START} v{_VERSION} {origin} {checksum} -->\n{_BODY}{_END}\n".replace("\n", newline)
+def _hook(org: OrgPaths) -> str:
+    # Only the opaque project key appears in a shareable checkout. The local
+    # harness path and dependency paths belong to the private environment.
+    folder = f".reality-rode/project-runtimes/{project_runtime.runtime_key(org)}"
+    if os.name == "nt":
+        python = f'& "$HOME/{folder}/Scripts/python.exe"'
+    else:
+        python = f'"$HOME/{folder}/bin/python"'
+    return f"{python} -I -B -m pipeline.session_hook"
+
+
+def _body(org: OrgPaths, python: Path | None) -> str:
+    if python is None:
+        return _BODY.format(setup=_LEGACY, hook="python -P -B -m pipeline.session_hook")
+    shell = "PowerShell" if os.name == "nt" else "a POSIX shell"
+    setup = (
+        f"For a new local session in {shell}, use the dedicated interpreter below. "
+        f"It connects to the installed Studio harness for `{org.org_id}`. Leave PYTHONPATH and --repo unset.\n"
+        "If this interpreter is missing, open Project instructions in Studio and set up Python on this machine."
+    )
+    return _BODY.format(setup=setup, hook=_hook(org))
+
+
+def _block(origin: str, newline: str, body: str) -> str:
+    checksum = sha256(body.encode()).hexdigest()
+    return f"{_START} v{_VERSION} {origin} {checksum} -->\n{body}{_END}\n".replace("\n", newline)
 
 
 def _read(path: Path) -> bytes | None:
@@ -63,7 +91,7 @@ def _read(path: Path) -> bytes | None:
     return data
 
 
-def _preview(org: OrgPaths, data: bytes | None) -> tuple[dict, bytes, bytes | None]:
+def _preview(org: OrgPaths, data: bytes | None, python: Path | None) -> tuple[dict, bytes, bytes | None]:
     # Preserve BOM, line endings, missing final newline and all text outside the block.
     raw = data or b""
     bom = raw[:3] if raw.startswith(b"\xef\xbb\xbf") else b""
@@ -74,12 +102,13 @@ def _preview(org: OrgPaths, data: bytes | None) -> tuple[dict, bytes, bytes | No
     match = _SECTION.search(text)
     if text.count(_START) != int(bool(match)) or text.count(_END) != int(bool(match)):
         raise ValueError("REFUSE_INSTRUCTIONS")
+    expected = _body(org, python)
     if match:
         version, origin, checksum, body = match.groups()
         body = body.replace("\r\n", "\n")
         if int(version) > _VERSION or sha256(body.encode()).hexdigest() != checksum:
             raise ValueError("REFUSE_INSTRUCTIONS")
-        status = "current" if int(version) == _VERSION and body == _BODY else "outdated"
+        status = "current" if int(version) == _VERSION and body == expected else "outdated"
         before, after = text[:match.start()], text[match.end():]
     else:
         status = "absent"
@@ -88,7 +117,7 @@ def _preview(org: OrgPaths, data: bytes | None) -> tuple[dict, bytes, bytes | No
         if text and not text.endswith("\n"):
             origin = "line"
             before += newline
-    block = _block(origin, newline)
+    block = _block(origin, newline, expected)
     updated = bom + (before + block + after).encode()
     if origin == "line" and not after:
         before = before.removesuffix("\r\n") if before.endswith("\r\n") else before.removesuffix("\n")
@@ -112,7 +141,7 @@ def _target(org: OrgPaths) -> Path:
         raise ValueError("REFUSE_TARGET") from None
 
 
-def _response(org: OrgPaths, preview: dict) -> dict:
+def _response(org: OrgPaths, preview: dict, python: Path | None) -> dict:
     # Local client setup only. Never include the parent's environment or persist
     # these paths in the managed block, exports or workflow submissions.
     try:
@@ -121,8 +150,10 @@ def _response(org: OrgPaths, preview: dict) -> dict:
         route = None
     packages = ("pipeline", "knowledge", "harness", "metrics", "closedloop", "runtime")
     runtime = {
-        "python": sys.executable,
-        "python_path": os.pathsep.join(str(org.code_root / "packages" / name / "src") for name in packages),
+        "dedicated": python is not None,
+        "python": str(python) if python else sys.executable,
+        "python_path": "" if python else os.pathsep.join(str(org.code_root / "packages" / name / "src") for name in packages),
+        "check_command": (_hook(org) if python else "python -P -B -m pipeline.session_hook") + " --help",
         "team_id": route.team_id if route and route.org_id == org.org_id else None,
     }
     return {"instructions": {**preview, "runtime": runtime}}
@@ -193,26 +224,84 @@ def _write(org: OrgPaths, path: Path, previous: bytes | None, content: bytes | N
         _replace_existing(path, temporary)
 
 
+def _check_route(org: OrgPaths) -> None:
+    """A second organization targeting the same checkout cannot claim its existing block."""
+    try:
+        route = match_team(org.code_root, org.target_repo_root)
+        if route and (route.org_id != org.org_id or route.directory != org.target_repo_root):
+            raise ValueError("REFUSE_ROUTE")
+    except (ValueError, OSError, yaml.YAMLError):
+        raise ValueError("REFUSE_ROUTE") from None
+
+
+def _setup(org: OrgPaths) -> Path:
+    _check_route(org)
+    python = project_runtime.ensure_runtime(org)
+    try:
+        _target(org)
+        ensure_project_team(org.code_root, org.org_id, org.target_repo_root)
+    except (ValueError, OSError, yaml.YAMLError):
+        raise ValueError("REFUSE_ROUTE") from None
+    return python
+
+
+def onboard_project(root: Path, org_id: str) -> dict:
+    """Run after an explicit project creation request. Never replace an existing managed block silently."""
+    try:
+        org = resolve_org(root, org_id)
+        preview = studio_instructions(org, {"action": "preview"})["instructions"]
+        prepared = studio_instructions(org, {"action": "setup", "version": preview["version"]})["instructions"]
+        if prepared["status"] == "absent":
+            prepared = studio_instructions(org, {"action": "install", "version": prepared["version"]})["instructions"]
+        if prepared["status"] != "current":
+            raise ValueError("REFUSE_INSTRUCTIONS")
+        if not prepared["runtime"]["team_id"]:
+            raise ValueError("REFUSE_ROUTE")
+        if not prepared["runtime"]["dedicated"]:
+            raise ValueError("REFUSE_RUNTIME")
+        return {"ready": True}
+    except (ValueError, OSError, RuntimeError, yaml.YAMLError) as exc:
+        message = {
+            "REFUSE_ROUTE": "Check the checkout assignment in Team directories before retrying.",
+            "REFUSE_TARGET": "Check that the target is a separate, local Git checkout.",
+            "REFUSE_RUNTIME": "Check Studio’s Python installation and private profile permissions, then retry Python setup.",
+            "REFUSE_RUNTIME_CONFLICT": "An existing project environment failed verification. Have the operator inspect it before retrying.",
+            "REFUSE_STALE": "The project changed during setup. Preview the instructions again.",
+        }.get(str(exc), "Check AGENTS.md and review the instructions in Project instructions.")
+        return {"ready": False, "error": message}
+
+
 def studio_instructions(org: OrgPaths, payload: dict) -> dict:
     action = payload.get("action")
-    if action not in ("preview", "install", "update", "remove") or set(payload) != (
+    if action not in ("preview", "setup", "install", "update", "remove") or set(payload) != (
         {"action"} if action == "preview" else {"action", "version"}
     ):
         raise ValueError("REFUSE_REQUEST")
     path = _target(org)
     try:
         if action == "preview":
-            return _response(org, _preview(org, _read(path))[0])
+            python = project_runtime.runtime_python(org)
+            return _response(org, _preview(org, _read(path), python)[0], python)
         with _team_data_lock(org.code_root, org.org_root, create=True):
             original = _read(path)
-            preview, updated, removed = _preview(org, original)
-            if payload["version"] != preview["version"] or (action == "install") != (preview["status"] == "absent"):
+            python = project_runtime.runtime_python(org)
+            preview, updated, removed = _preview(org, original, python)
+            if payload["version"] != preview["version"]:
+                raise ValueError("REFUSE_STALE")
+            if action == "setup":
+                python = _setup(org)
+                if _target(org) != path or _read(path) != original:
+                    raise ValueError("REFUSE_STALE")
+                return _response(org, _preview(org, original, python)[0], python)
+            if (action == "install") != (preview["status"] == "absent"):
                 raise ValueError("REFUSE_STALE")
             result = removed if action == "remove" else updated
             if result != original:
-                _write(org, path, original, result)
-            return _response(org, _preview(org, result)[0])
+                with directory_lock(org.code_root):
+                    _check_route(org)
+                    _write(org, path, original, result)
+            return _response(org, _preview(org, result, python)[0], python)
     except (OSError, ValueError) as exc:
-        if str(exc) in ("REFUSE_STALE", "REFUSE_TARGET"):
+        if str(exc) in ("REFUSE_STALE", "REFUSE_TARGET", "REFUSE_ROUTE", "REFUSE_RUNTIME", "REFUSE_RUNTIME_CONFLICT"):
             raise
         raise ValueError("REFUSE_INSTRUCTIONS") from None

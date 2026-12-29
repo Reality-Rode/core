@@ -9,9 +9,15 @@ type Instructions = {
   status: "absent" | "current" | "outdated";
   block: string;
   exists: boolean;
-  runtime?: { python: string; python_path: string; team_id: string | null };
+  runtime?: {
+    dedicated?: boolean;
+    python: string;
+    python_path: string;
+    team_id: string | null;
+    check_command?: string;
+  };
 };
-type Action = "preview" | "install" | "update" | "remove";
+type Action = "preview" | "setup" | "install" | "update" | "remove";
 
 const statusLabel: Record<Instructions["status"], string> = {
   absent: "Ready to install",
@@ -20,7 +26,7 @@ const statusLabel: Record<Instructions["status"], string> = {
 };
 const button = "rr-focus min-h-10 rounded-control border border-border bg-surface px-3 py-2 text-sm font-semibold hover:bg-page disabled:opacity-50";
 
-export function ProjectInstructions({ organization }: { organization: string }) {
+export function ProjectInstructions({ organization, onSetup }: { organization: string; onSetup: () => void }) {
   const [instructions, setInstructions] = useState<Instructions>();
   const [reviewed, setReviewed] = useState(false);
   const [consent, setConsent] = useState(false);
@@ -43,9 +49,11 @@ export function ProjectInstructions({ organization }: { organization: string }) 
         ...(action !== "preview" && { version: instructions?.version }),
       });
       setInstructions(result.instructions);
-      setReviewed(action === "preview");
+      setReviewed(action === "preview" || action === "setup");
       setMessage(action === "install" ? "Instructions installed." : action === "update" ? "Instructions updated."
-        : action === "remove" ? "RealityRode instructions removed." : "");
+        : action === "remove" ? "RealityRode instructions removed."
+        : action === "setup" ? "Project Python and root team mapping are ready. Review the instructions below." : "");
+      if (action === "setup") onSetup();
     } catch (err) {
       setInstructions(undefined);
       setError(err instanceof Error ? err.message : "");
@@ -56,6 +64,8 @@ export function ProjectInstructions({ organization }: { organization: string }) 
 
   const missingTarget = error.startsWith("REFUSE_TARGET");
   const action = instructions?.status === "outdated" ? "update" : "install";
+  const runtime = instructions?.runtime;
+  const checkCommand = runtime?.check_command || (!runtime?.dedicated ? "python -P -B -m pipeline.session_hook --help" : "");
 
   return <section id="project-instructions" aria-labelledby="project-instructions-heading" aria-busy={Boolean(busy)}
     className="rounded-xl border border-border bg-page p-4">
@@ -65,7 +75,7 @@ export function ProjectInstructions({ organization }: { organization: string }) 
         <div className="min-w-0">
           <h3 id="project-instructions-heading" className="font-semibold">Project instructions</h3>
           <p className="mt-1 max-w-2xl text-sm leading-6 text-secondary">
-            Add a RealityRode block to the connected Git checkout’s <code>AGENTS.md</code> so compatible chat clients can find the workflow setup.
+            Set up a local Python environment and automatic team selection for the connected Git checkout. Add a RealityRode block to its <code>AGENTS.md</code> so compatible chat clients can find the workflow setup.
           </p>
         </div>
       </div>
@@ -78,8 +88,11 @@ export function ProjectInstructions({ organization }: { organization: string }) 
       <p className="mt-1 leading-6 text-secondary">Set <code>target_repo.path</code> in the local organization manifest
         {" "}<code className="break-all">orgs/{organization}/org.yaml</code> to the full path of the checkout root, then preview again.</p>
     </div> : error && <p role="alert" className="mt-3 text-sm text-fail">
-      {error.startsWith("REFUSE_STALE") ? "The repository instructions changed. Preview again to review the latest version." :
+      {error.startsWith("REFUSE_STALE") ? "The project instructions or setup changed. Preview again to review the latest version." :
         error.startsWith("REFUSE_INSTRUCTIONS") ? "This AGENTS.md could not be safely managed. Review the file in the connected checkout before trying again." :
+        error.startsWith("REFUSE_RUNTIME_CONFLICT") ? "The existing Python environment failed verification. Ask the operator to inspect it and move it aside before retrying. Studio left the files untouched." :
+        error.startsWith("REFUSE_RUNTIME") ? "Project Python setup did not finish. Check profile permissions and the Studio installation, then preview again to retry." :
+        error.startsWith("REFUSE_ROUTE") ? "The checkout root could not be mapped to an eligible team. Review Team directories and preview instructions again to retry." :
         "Unable to confirm the result. Preview instructions to check the current state."}
     </p>}
     {instructions && <div className="mt-4 space-y-3 border-t border-border pt-4">
@@ -87,32 +100,41 @@ export function ProjectInstructions({ organization }: { organization: string }) 
         <p className="text-sm font-semibold">{statusLabel[instructions.status]}</p>
         <p className="mt-1 break-all font-mono text-xs text-secondary">{instructions.target}</p>
       </div>
-      {instructions.runtime && <details className="rounded-control border border-border bg-surface p-3">
+      {reviewed && (!runtime?.dedicated || !runtime.team_id) && <div className="space-y-2 rounded-control border border-border bg-surface p-3">
+        <p className="text-sm leading-6 text-secondary">
+          Set up the private RealityRode Python environment and map the checkout root to a team. Review the resulting preview and apply any <code>AGENTS.md</code> changes separately below.
+        </p>
+        <button type="button" className={button} disabled={Boolean(busy)} onClick={() => void request("setup")}>
+          Set up Python and team mapping
+        </button>
+      </div>}
+      {runtime && <details open={runtime.dedicated} className="rounded-control border border-border bg-surface p-3">
         <summary className="rr-focus cursor-pointer text-sm font-semibold">Configure the session hook in your chat client</summary>
         <p className="mt-2 text-sm leading-6 text-secondary">
-          In the chat client, configure the session hook to use the installed RealityRode interpreter and set its
-          {" "}<code>PYTHONPATH</code> to the value below. Use that interpreter in place of <code>python</code> when checking the hook.
+          {runtime.dedicated
+            ? <>Configure the session hook to use this project’s dedicated RealityRode interpreter. The check below is ready to run from the checkout. It needs no <code>PYTHONPATH</code> setup.</>
+            : <>Configure the session hook to use the installed RealityRode interpreter and set its <code>PYTHONPATH</code> to the value below. Use that interpreter in place of <code>python</code> when checking the hook.</>}
         </p>
         <dl className="mt-3 space-y-2 text-xs">
           <div>
             <dt className="font-semibold text-secondary">Python interpreter</dt>
-            <dd className="mt-1 break-all font-mono">{instructions.runtime.python}</dd>
+            <dd className="mt-1 break-all font-mono">{runtime.python}</dd>
           </div>
-          <div>
+          {!runtime.dedicated && <div>
             <dt className="font-semibold text-secondary">PYTHONPATH</dt>
-            <dd className="mt-1 break-all font-mono">{instructions.runtime.python_path}</dd>
-          </div>
-          <div>
+            <dd className="mt-1 break-all font-mono">{runtime.python_path}</dd>
+          </div>}
+          {checkCommand && <div>
             <dt className="font-semibold text-secondary">Check the hook from the project checkout</dt>
-            <dd className="mt-1 break-words font-mono">python -P -B -m pipeline.session_hook --help</dd>
-          </div>
+            <dd className="mt-1 break-words font-mono">{checkCommand}</dd>
+          </div>}
           <div>
             <dt className="font-semibold text-secondary">Team at the repository root</dt>
-            <dd className="mt-1 break-words">{instructions.runtime.team_id || "No team mapped"}</dd>
+            <dd className="mt-1 break-words">{runtime.team_id || "No team mapped"}</dd>
           </div>
         </dl>
         <p className="mt-2 text-xs text-secondary">
-          {!instructions.runtime.team_id && "To select a team automatically, assign this checkout root in Team directories. "}
+          {!runtime.team_id && "You can also choose a team for this checkout root in Team directories. "}
           Subfolders can have their own team mappings.
         </p>
       </details>}
@@ -137,7 +159,9 @@ export function ProjectInstructions({ organization }: { organization: string }) 
         </div>
       </fieldset>}
     </div>}
-    {busy && busy !== "preview" && <p role="status" className="mt-3 text-sm text-secondary">Applying your choice…</p>}
+    {busy && busy !== "preview" && <p role="status" className="mt-3 text-sm text-secondary">
+      {busy === "setup" ? "Setting up project Python and team mapping…" : "Applying your choice…"}
+    </p>}
     {message && <p role="status" className="mt-3 text-sm font-medium text-pass">{message}</p>}
     <Link className="rr-focus mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-accent-mid hover:underline"
       to="/studio?tab=workflows#workflow-documents">Manage workflow document access <ArrowRight /></Link>

@@ -2555,6 +2555,10 @@ def main(argv: list[str] | None = None) -> int:
         host_root = root = find_core_root()
         repo_arg = getattr(args, "repo", None)
         route = _directory_route(host_root, repo_arg)
+        if Path(sys.prefix).parent.name == "project-runtimes":
+            from .project_runtime import check_client
+
+            check_client(resolve_org(host_root, route.org_id) if route is not None else None)
         team = None
         overrides = any(path is not None for path in (
             args.knowledge_dir, args.data_dir, args.worktree, getattr(args, "sessions_dir", None),

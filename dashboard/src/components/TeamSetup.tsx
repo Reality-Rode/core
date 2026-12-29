@@ -28,12 +28,14 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
   const [workflowIds, setWorkflowIds] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [partial, setPartial] = useState<{ id: string; error?: string }>();
 
   const newOrg = mode === "organization";
   const id = customId ?? suggestSetupId(name, newOrg);
   const workflows = teamWorkflowOptions(map);
   const selected = teamSelection(map, workflowIds);
   const gameStarter = starter === "game-dev-studio";
+  const onboardProject = newOrg && starter !== "empty" && Boolean(repo.trim());
   const title = newOrg ? "New organization" : "New team";
   const submitLabel = newOrg ? "Create organization" : "Create team";
   const Icon = newOrg ? Building2 : Users;
@@ -47,7 +49,7 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || !isAuthoringAvailable()) return;
+    if (busy || partial || !isAuthoringAvailable()) return;
     setError("");
     if (!name.trim()) return setError("Enter a name.");
     if (!validSetupId(id) || (newOrg && id === "default")) {
@@ -59,8 +61,13 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
     try {
       if (newOrg) {
         const created = await createOrganization({
-          id, name: name.trim(), template: starter, ...(starter !== "empty" && repo.trim() && { target_repo: repo.trim() }),
+          id, name: name.trim(), template: starter, ...(onboardProject && { target_repo: repo.trim() }),
         });
+        if (created.onboarding?.ready === false) {
+          setPartial({ id: created.id, error: created.onboarding.error });
+          setBusy(false);
+          return;
+        }
         const next = starter === "empty" ? "/workflow" : "/workflow?configure=team-directories";
         window.location.assign("/o/" + encodeURIComponent(created.id) + next);
       } else {
@@ -93,7 +100,11 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
           className={buttonClass + " shrink-0 text-secondary hover:bg-page"} aria-label="Close setup"><X /></button>
       </header>
 
-      <fieldset disabled={busy} className="min-h-0 min-w-0 space-y-5 overflow-y-auto overscroll-contain bg-page px-4 py-5 sm:px-6">
+      {partial ? <div role="status" className="min-h-0 space-y-2 overflow-y-auto border-t border-border bg-warn-tint px-4 py-5 sm:px-6">
+        <h3 className="font-semibold">Organization created. Project setup needs attention.</h3>
+        {partial.error && <p className="break-words text-sm text-secondary">{partial.error}</p>}
+        <p className="text-sm text-secondary">Open the new organization’s project settings, preview the instructions and finish the remaining steps there.</p>
+      </div> : <fieldset disabled={busy} className="min-h-0 min-w-0 space-y-5 overflow-y-auto overscroll-contain bg-page px-4 py-5 sm:px-6">
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="min-w-0 font-semibold">Name
             <input ref={nameInput} required maxLength={100} className={inputClass} value={name} onChange={event => setName(event.target.value)}
@@ -127,9 +138,11 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
               placeholder="e.g. D:\Projects\MyGame" autoCapitalize="none" spellCheck={false} aria-describedby="team-setup-repo-hint" />
             <span id="team-setup-repo-hint" className="mt-1 block text-xs font-normal text-secondary">
               Use the full path to a local Git checkout.{gameStarter && " Make an initial commit before starting a studio chat."}
-              {" "}You can review and install optional project instructions after creation.
             </span>
           </label>}
+          {onboardProject && <p className="rounded-control border border-border bg-surface p-3 text-sm leading-6 text-secondary">
+            Creating the organization also sets up a private RealityRode Python environment, maps the checkout root to the starter team for new chats, and installs a managed block in the checkout’s <code>AGENTS.md</code>.
+          </p>}
         </> : <>
           <fieldset className="min-w-0">
             <legend className="mb-1 font-semibold">Workflows</legend>
@@ -159,13 +172,17 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
             </div>
           </div>}
         </>}
-      </fieldset>
+      </fieldset>}
       {error && <p role="alert" className="max-h-28 overflow-auto break-words border-t border-border bg-fail-tint px-4 py-3 text-xs text-fail sm:px-6">{error}</p>}
       <footer className="flex flex-wrap justify-end gap-2 border-t border-border px-4 py-3 sm:px-6">
-        <button type="button" className={buttonClass + " border border-border text-secondary hover:bg-page"} onClick={onClose} disabled={busy}>Cancel</button>
-        <button type="submit" className={buttonClass + " bg-accent text-white"} disabled={busy || (!newOrg && !workflows.length)}>
-          {busy ? "Creating…" : submitLabel}
+        <button type="button" className={buttonClass + " border border-border text-secondary hover:bg-page"} onClick={onClose} disabled={busy}>
+          {partial ? "Close" : "Cancel"}
         </button>
+        {partial ? <a href={`/o/${encodeURIComponent(partial.id)}/settings#project-instructions`}
+          className={buttonClass + " bg-accent text-white"}>Open project settings</a>
+          : <button type="submit" className={buttonClass + " bg-accent text-white"} disabled={busy || (!newOrg && !workflows.length)}>
+            {busy ? (onboardProject ? "Setting up project…" : "Creating…") : submitLabel}
+          </button>}
       </footer>
     </form>
   </dialog>;

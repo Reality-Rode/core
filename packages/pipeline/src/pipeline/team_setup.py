@@ -80,8 +80,12 @@ def _ids(value: object) -> list[str]:
 def create_organization(root: Path, selected_org: str, request: dict) -> dict:
     if selected_org != "default":
         raise SetupError("Create organizations from Default")
-    if not {"id", "name", "template"} <= request.keys() <= {"id", "name", "template", "target_repo"}:
+    allowed = {"id", "name", "template", "target_repo", "onboard_project"}
+    if not {"id", "name", "template"} <= request.keys() <= allowed:
         raise SetupError("Invalid organization setup fields")
+    onboard = request.get("onboard_project", False)
+    if type(onboard) is not bool or (onboard and "target_repo" not in request):
+        raise SetupError("Project onboarding requires a local Git checkout")
     org_id = _slug(request["id"])
     name = _name(request["name"])
     template = request["template"]
@@ -104,7 +108,14 @@ def create_organization(root: Path, selected_org: str, request: dict) -> dict:
         orgs.create(root, org_id, name, template=template, target_repo=target_repo, local_only=True)
     except orgs.OrganizationExistsError:
         raise SetupError("Organization ID already exists") from None
-    return {"ok": True, "id": org_id}
+    result = {"ok": True, "id": org_id}
+    if onboard:
+        # The organization is durable at this point. Never ask the client to
+        # submit creation twice if a local setup step needs attention.
+        from .project_onboarding import onboard_project
+
+        result["onboarding"] = onboard_project(root, org_id)
+    return result
 
 
 def _team_scope(root: Path, org_id: str) -> tuple[Path, OrgManifest | None]:
