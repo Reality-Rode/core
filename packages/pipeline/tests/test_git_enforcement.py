@@ -5,12 +5,17 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from pipeline import git_enforcement
 from pipeline.git_enforcement import (
     changed_since,
     check_turn,
+    check_turn_with_snapshot,
     is_runtime,
     path_allowed,
     snapshot,
+    snapshot_with_diagnostic,
 )
 
 
@@ -31,6 +36,9 @@ def _init_git_repo(tmp_path: Path) -> Path:
     _git(repo, "init", "-b", "main")
     _git(repo, "config", "user.email", "test@realityrode.dev")
     _git(repo, "config", "user.name", "Test")
+    # Passive Git reads skip system and global config. Use the same line-ending
+    # handling here even when Git for Windows sets core.autocrlf globally.
+    _git(repo, "config", "core.autocrlf", "false")
     (repo / "src").mkdir()
     (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
     (repo / "README.md").write_text("# Repo\n", encoding="utf-8")
@@ -193,13 +201,152 @@ def test_check_turn_inactive_for_non_git_or_missing_baseline(tmp_path: Path) -> 
     non_git.mkdir()
     assert snapshot(non_git) is None
     res1 = check_turn(non_git, {"head_sha": "abc", "dirty": {}}, forbidden=["edit-code"])
-    assert res1 == {"active": False, "changed": [], "violations": [], "reasons": []}
+    assert res1 == {
+        "active": False, "changed": [], "violations": [],
+        "diagnostic": "worktree-unavailable", "reasons": ["Cannot locate the Git worktree"],
+    }
 
     repo = _init_git_repo(tmp_path)
     res2 = check_turn(repo, None, forbidden=["edit-code"])
-    assert res2 == {"active": False, "changed": [], "violations": [], "reasons": []}
+    assert res2 == {
+        "active": False, "changed": [], "violations": [],
+        "diagnostic": "baseline-unavailable", "reasons": ["Cannot find a Git baseline for this turn"],
+    }
     res3 = check_turn(repo, {}, forbidden=["edit-code"])
-    assert res3 == {"active": False, "changed": [], "violations": [], "reasons": []}
+    assert res3 == {
+        "active": False, "changed": [], "violations": [],
+        "diagnostic": "baseline-head-unavailable", "reasons": ["Cannot find the baseline Git HEAD"],
+    }
+
+
+def test_passive_check_turn_compares_many_assigned_binary_assets(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    (repo / "README.md").write_text("# Existing dirty content\n", encoding="utf-8")
+    (repo / "local.bin").write_bytes(b"\x00\xff")
+    baseline = snapshot(repo, passive=True)
+    assert baseline is not None
+
+    (repo / "assets").mkdir()
+    paths = [f"assets/frame-{frame:02d}.bin" for frame in range(64)]
+    for frame, path in enumerate(paths):
+        (repo / path).write_bytes(bytes([frame, 0, 255, 128]) * 16384)
+    _git(repo, "add", paths[0])
+
+    result, current = check_turn_with_snapshot(repo, baseline, passive=True, assigned_paths=["assets/"])
+
+    assert result == {"active": True, "changed": paths, "violations": [], "reasons": []}
+    assert current == snapshot(repo, passive=True)
+    assert current["index"][paths[0]][0] == "A "
+    assert current["index"][paths[1]] == ["??"]
+    assert current["dirty"]["local.bin"] == baseline["dirty"]["local.bin"]
+
+    (repo / "local.bin").write_bytes(b"\x11\xff")
+    result = check_turn(repo, baseline, passive=True, assigned_paths=["assets/"])
+    assert result["violations"] == ["assigned-paths"]
+    assert result["changed"] == paths + ["local.bin"]
+
+
+@pytest.mark.parametrize(("args_prefix", "code"), [
+    (("rev-parse", "--verify", "HEAD^{commit}"), "head-unavailable"),
+    (("status",), "status-unavailable"),
+    (("ls-files", "--stage"), "index-unavailable"),
+])
+def test_passive_git_command_diagnostics_omit_stderr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args_prefix: tuple[str, ...], code: str,
+) -> None:
+    repo = _init_git_repo(tmp_path)
+    baseline = snapshot(repo, passive=True)
+    assert baseline is not None
+    original = git_enforcement._run_git
+
+    def failing_git(root, args, **kwargs):
+        if tuple(args[:len(args_prefix)]) == args_prefix:
+            return subprocess.CompletedProcess(args, 1, "", "Private diagnostic from Git")
+        return original(root, args, **kwargs)
+
+    monkeypatch.setattr(git_enforcement, "_run_git", failing_git)
+    captured, diagnostic = snapshot_with_diagnostic(repo, passive=True)
+    assert captured is None
+    assert diagnostic["diagnostic"] == code
+    assert "Private diagnostic from Git" not in diagnostic["reasons"][0]
+
+    result, current = check_turn_with_snapshot(repo, baseline, passive=True)
+    assert current is None
+    assert result == {"active": False, "changed": [], "violations": [], **diagnostic}
+
+
+def test_passive_git_command_timeout_is_reported_without_process_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _init_git_repo(tmp_path)
+    baseline = snapshot(repo, passive=True)
+    assert baseline is not None
+    original = subprocess.run
+
+    def time_out_status(command, **kwargs):
+        if "status" in command:
+            assert kwargs["timeout"] == 120
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"], stderr=b"private output")
+        return original(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", time_out_status)
+    result, current = check_turn_with_snapshot(repo, baseline, passive=True)
+    assert current is None
+    assert result == {
+        "active": False, "changed": [], "violations": [],
+        "diagnostic": "git-timeout", "reasons": ["Git inspection timed out running git status"],
+    }
+
+
+@pytest.mark.parametrize(("digest", "code"), [
+    ("<unsafe>", "file-unsafe"),
+    ("<unreadable>", "file-unreadable"),
+    ("<deleted>", "file-unavailable"),
+])
+def test_passive_turn_distinguishes_unavailable_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, digest: str, code: str,
+) -> None:
+    repo = _init_git_repo(tmp_path)
+    baseline = snapshot(repo, passive=True)
+    assert baseline is not None
+    (repo / "private-file.bin").write_bytes(b"\xff\x00")
+    monkeypatch.setattr(git_enforcement, "_hash_file", lambda *args, **kwargs: digest)
+
+    result = check_turn(repo, baseline, passive=True, assigned_paths=["private-file.bin"])
+    assert result["active"] is False
+    assert result["diagnostic"] == code
+    assert "private-file.bin" not in result["reasons"][0]
+
+
+def test_passive_turn_reports_missing_baseline_index(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    baseline = snapshot(repo)
+    result = check_turn(repo, baseline, passive=True)
+    assert result["active"] is False
+    assert result["diagnostic"] == "baseline-index-unavailable"
+
+
+def test_passive_turn_detects_tracked_file_deletion(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    baseline = snapshot(repo, passive=True)
+    (repo / "README.md").unlink()
+
+    result = check_turn(repo, baseline, passive=True, assigned_paths=["src/"])
+    assert result["active"] is True
+    assert result["changed"] == ["README.md"]
+    assert result["violations"] == ["assigned-paths"]
+
+
+def test_passive_turn_detects_committed_edit(tmp_path: Path) -> None:
+    repo = _init_git_repo(tmp_path)
+    baseline = snapshot(repo, passive=True)
+    (repo / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _git(repo, "commit", "-am", "change application")
+
+    result = check_turn(repo, baseline, passive=True, assigned_paths=["README.md"])
+    assert result["active"] is True
+    assert result["changed"] == ["src/app.py"]
+    assert result["violations"] == ["assigned-paths"]
 
 
 def test_check_turn_detects_different_linked_worktree(tmp_path: Path) -> None:

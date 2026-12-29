@@ -194,7 +194,9 @@ def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict
                     value = last.get("input_tokens")
                     if type(value) is int and value > 0:
                         context = value
-            if context == UNKNOWN:
+            # Only a single measured request can stand in for current context.
+            # Adding the inputs of successive requests counts shared history repeatedly.
+            if context == UNKNOWN and found.get("calls") == 1:
                 context = normalize_tokens(counts.get("input"))
             result: dict[str, Any] = {"context_tokens": context}
             meta_source = meta.get("source")
@@ -273,6 +275,7 @@ def update_watchdog(
                 break
     context = normalize_tokens(raw_tokens)
 
+    peak = context if type(context) is int else 0
     findings: list[tuple[str, str, str]] = []
 
     def flag(code: str, severity: str, reason: str) -> None:
@@ -345,6 +348,7 @@ def update_watchdog(
         event_calls += calls
         event_context = normalize_tokens(raw["context_tokens"]) if "context_tokens" in raw else context
         if isinstance(event_context, int):
+            peak = max(peak, event_context)
             if event_context >= cfg["token_limit"]:
                 flag("tokens", "reset_or_compact", f"context tokens reached reset limit ({cfg['token_limit']})")
             elif event_context >= cfg["token_warn"]:
@@ -362,11 +366,28 @@ def update_watchdog(
 
         key = [tool, args_hash]
         repeat = wd["repeat"]
-        if repeat.get("key") == key:
+        # A polling call is identical only while the same job makes no progress.
+        # Never exempt edits, failed operations, token limits or fan-out checks.
+        progress = raw.get("progress")
+        advancing = False
+        measured = None
+        if (tool_raw.lower() in {"render", "bake", "export", "validate"}
+                and isinstance(progress, dict) and code in (0, None) and raw.get("passed", True) is True
+                and not any(k in raw for k in ("edit", "content_hash", "after_hash", "content"))):
+            done, total = progress.get("done"), progress.get("total")
+            if type(done) is int and type(total) is int and 0 <= done <= total and total > 0:
+                previous = repeat.get("progress")
+                advancing = (repeat.get("key") == key and previous is not None
+                             and previous["total"] == total and done > previous["done"])
+                if repeat.get("key") != key or previous is None or advancing:
+                    measured = {"done": done, "total": total}
+        if repeat.get("key") == key and not advancing:
             repeat["count"] = int(repeat.get("count", 0)) + 1
         else:
             repeat = {"key": key, "count": 1}
             wd["repeat"] = repeat
+        if measured is not None:
+            repeat["progress"] = measured
         if repeat["count"] >= 5:
             flag("repeated-tool", "reset_or_compact", "identical tool call repeated at least 5 consecutive times")
         elif repeat["count"] >= 3:
@@ -483,6 +504,16 @@ def update_watchdog(
     else:
         wd["last_alert"] = None
 
+    if not wd.get("reset_required") or (wd.get("intervention") or {}).get("verdict") != "reset_or_compact":
+        wd.pop("intervention", None)
+        if severity != "ok":
+            wd["intervention"] = {
+                "role_id": state.get("role_id"), "workflow_id": state.get("workflow_id"),
+                "verdict": severity, "reason": reason, "context_tokens": peak or UNKNOWN,
+                "token_warn": cfg["token_warn"], "token_limit": cfg["token_limit"],
+            }
+    wd["token_warn"] = cfg["token_warn"]
+    wd["token_limit"] = cfg["token_limit"]
     wd["verdict"] = severity
     wd["reason"] = reason
     wd["duplicate_alert"] = duplicate
@@ -514,6 +545,12 @@ def acknowledge_reset(state: dict[str, Any]) -> dict[str, Any]:
     turns = int(wd.get("turns", 0))
     resets = int(wd.get("resets", 0)) + 1
     fresh = _initial()
+    if wd.get("reset_required"):
+        fresh["intervention"] = {
+            **(wd.get("intervention") or {"reason": wd.get("reset_reason") or wd["reason"],
+                                          "context_tokens": wd["context_tokens"]}),
+            "verdict": "ok", "acknowledged": True,
+        }
     fresh["turns"] = turns
     fresh["resets"] = resets
     fresh["reason"] = "reset acknowledged after compaction"

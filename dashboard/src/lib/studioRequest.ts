@@ -18,6 +18,7 @@ export type StudioEndpoint =
   | "workflow/demo"
   | "workflow/start"
   | "workflow/documents"
+  | "watchdog"
   | "project/plan"
   | "project/folder"
   | "create-guided-project"
