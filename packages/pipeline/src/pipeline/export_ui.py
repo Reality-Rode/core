@@ -198,6 +198,8 @@ def export_ui(
     from .review_events import triage
     dashboard["reviews"] = summarize_reviews(load_reviews(selected_data, org_id))
     dashboard["reviews"]["unlinked"] = len(triage(selected_data, org_id)["legacy_unlinked"])
+    from .review_cases import coverage
+    dashboard["review_case_coverage"] = coverage(selected_data, org_id)
     if dashboard["silent_failure_rate"] is not None:
         dashboard["unavailable_reasons"].pop("silent_failure_rate", None)
     _write_json(dest / "metrics.json", dashboard)
@@ -274,6 +276,8 @@ def export_ui(
     if startup:
         add_controls("startup", startup_evals)
     if not data_dir_overridden:
+        from .review_replay import eval_rows as review_evals
+        add_controls("review-replay", review_evals(selected_data, org_id))
         from .studio_playtest import eval_rows as studio_playtest_evals
 
         add_controls("playtest", studio_playtest_evals(repo_root, org=org))

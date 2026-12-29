@@ -7,6 +7,9 @@ writes quarantined candidate YAML files into --out-dir (default: evals/candidate
 Promote mode (--promote <candidate-file> --split dev) strips quarantine metadata,
 refuses holdout promotion by default, validates via injection_benchmark.validate_case,
 and appends the validated case to evals/injection_suite/cases/<kind>.yaml.
+
+Review mode (--review) uses the selected organization's review ledger and local
+development store. It requires explicit approval for promotion.
 """
 
 from __future__ import annotations
@@ -22,6 +25,8 @@ from typing import Any
 import yaml
 
 from .injection_benchmark import SuiteSchemaError, load_suite, validate_case
+from .org_context import resolve_org
+from .org_resolver import select_org
 from .redaction import redact_text
 
 QUARANTINE_KEYS: frozenset[str] = frozenset(
@@ -150,6 +155,8 @@ def harvest_candidates(
         task_text = redact_text(str(state.get("task") or "").strip())
         for entry in rework_history:
             if not isinstance(entry, dict):
+                continue
+            if entry.get("review_request_id"):
                 continue
             reason = redact_text(str(entry.get("reason") or "").strip())
             from_role = str(entry.get("from_role") or "unknown")
@@ -327,7 +334,50 @@ def main(argv: list[str] | None = None) -> int:
         default=repo_root / "evals" / "injection_suite",
         help="Target injection suite directory for --promote.",
     )
+    parser.add_argument("--review", action="store_true", help="Use the organization-local review store.")
+    parser.add_argument("--repo", type=Path, help="Checkout for --review (defaults to the running checkout).")
+    parser.add_argument("--org", help="Organization for --review.")
+    review_ops = parser.add_mutually_exclusive_group()
+    review_ops.add_argument("--list-review", action="store_true", help="List private review candidates.")
+    review_ops.add_argument("--approve-review", metavar="CANDIDATE", help="Approve a development fixture.")
+    review_ops.add_argument("--defer-review", metavar="CANDIDATE", help="Retain an unscored example.")
+    parser.add_argument("--case-file", type=Path, help="Approved standalone case JSON for --approve-review.")
+    parser.add_argument("--approved-by", help="Human operator who reviewed the fixture.")
+    parser.add_argument("--defer-reason", help="Private reason for --defer-review.")
     args = parser.parse_args(argv)
+
+    if args.review:
+        from . import review_cases
+        from .review_replay import read_json
+
+        try:
+            org = resolve_org(args.repo or repo_root, select_org(args.org))
+            if args.promote is not None:
+                raise ValueError("Use --approve-review for review cases")
+            if args.approve_review:
+                if args.split != "dev" or args.case_file is None or not args.approved_by:
+                    raise ValueError("Review approval requires --case-file, --approved-by and a development split")
+                review_cases.promote(
+                    org.data_dir, org.org_id, args.approve_review, read_json(args.case_file),
+                    approved_by=args.approved_by, split=args.split,
+                )
+                res = {"ok": True}
+            elif args.defer_review:
+                review_cases.defer(org.data_dir, org.org_id, args.defer_review, reason=args.defer_reason)
+                res = {"ok": True}
+            elif args.list_review:
+                res = {"ok": True, "candidates": review_cases.list_candidates(org.data_dir, org.org_id)}
+            else:
+                res = review_cases.harvest(org.data_dir, org.org_id)
+        except (OSError, ValueError) as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+            return 1
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if any((args.repo, args.org, args.approve_review, args.defer_review, args.list_review, args.case_file,
+            args.approved_by, args.defer_reason)):
+        parser.error("Review options require --review")
 
     if args.promote is not None:
         try:

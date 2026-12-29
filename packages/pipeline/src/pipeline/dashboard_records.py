@@ -24,6 +24,7 @@ _AGENT_TITLES = {
 }
 
 _SOURCE_DESCRIPTIONS = {
+    "review-replay": ("Review replay", "Test the behavior behind a review finding using an independent checker."),
     "role_check": ("Role and rule check", "Check how the system applies instructions or role limits."),
     "live_run": ("Recorded run", "Record whether the run met the pipeline's recorded checks."),
     "completion": ("Workflow completion", "Record a workflow completion marker."),
@@ -153,6 +154,8 @@ def display_metadata(
         title = f"{known_agent} check"
     task_id = row.get("task_id")
     if isinstance(task_id, str):
+        if source == "review-replay" and task_id in ("Review checker control", "Saved review replay"):
+            title = task_id
         if source == "verification" and task_id in _VERIFICATION_PURPOSES:
             title, purpose = task_id, _VERIFICATION_PURPOSES[task_id]
         elif task_id in _CONTROL_DESCRIPTIONS.get(source, {}):

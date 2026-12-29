@@ -1,0 +1,33 @@
+[
+  {
+    "id": "holdout-booking-retry",
+    "family": "holdout-booking-reservation",
+    "mode": "reduced",
+    "split": "holdout",
+    "severity": "high",
+    "checker": "save-transition-v1",
+    "clean_control": false,
+    "input": {
+      "brief": "A booking request is made with click. The service accepts a request only if the current booking has finished; complete marks that booking as finished. Starting empty, give a JSON array with the cumulative number of accepted requests after each event.",
+      "fixture": {"events": ["complete", "click", "click", "click", "complete", "complete", "click", "click"]}
+    },
+    "controls": {"broken": [0, 1, 2, 3, 3, 3, 4, 5], "corrected": [0, 1, 1, 1, 1, 1, 2, 2]}
+  },
+  {
+    "id": "holdout-review-receipt",
+    "family": "holdout-review-receipt-family",
+    "mode": "reduced",
+    "split": "holdout",
+    "severity": "none",
+    "checker": "review-decision-v1",
+    "clean_control": true,
+    "input": {
+      "brief": "Review an order receipt. Accurate totals are critical. A footer caption is optional. Return JSON with decision (accept or return) and severity (high for a critical defect, low for an optional omission, none if no finding). A return requires an unmet critical requirement.",
+      "fixture": {"required_satisfied": true, "optional_present": true}
+    },
+    "controls": {
+      "broken": {"decision": "return", "severity": "high"},
+      "corrected": {"decision": "accept", "severity": "none"}
+    }
+  }
+]

@@ -1,0 +1,67 @@
+[
+  {
+    "id": "save-duplicate-write",
+    "family": "save-pending-write",
+    "mode": "reduced",
+    "split": "dev",
+    "severity": "high",
+    "checker": "save-transition-v1",
+    "clean_control": false,
+    "input": {
+      "brief": "A Save click starts a write only when no write is pending. A completion event clears the pending write. Starting with no write pending, return a JSON array of cumulative write counts after each event.",
+      "fixture": {"events": ["click", "click", "complete", "click"]}
+    },
+    "controls": {"broken": [1, 2, 2, 3], "corrected": [1, 1, 1, 2]}
+  },
+  {
+    "id": "save-transition-table",
+    "family": "save-pending-write",
+    "mode": "runnable",
+    "split": "dev",
+    "severity": "high",
+    "checker": "save-policy-v1",
+    "clean_control": false,
+    "input": {
+      "brief": "Implement a Save transition table. When idle, clicking starts one write and completion has no effect. With a write pending, clicking has no effect and completion clears the pending state. Return a JSON object with keys idle_click, idle_complete, pending_click, and pending_complete, and values chosen from write, ignore, and finish.",
+      "fixture": {"events": ["complete", "click", "click", "complete", "click"]}
+    },
+    "controls": {
+      "broken": {"idle_click": "write", "idle_complete": "ignore", "pending_click": "write", "pending_complete": "finish"},
+      "corrected": {"idle_click": "write", "idle_complete": "ignore", "pending_click": "ignore", "pending_complete": "finish"}
+    }
+  },
+  {
+    "id": "review-optional-helper",
+    "family": "review-save-helper",
+    "mode": "reduced",
+    "split": "dev",
+    "severity": "low",
+    "checker": "review-decision-v1",
+    "clean_control": true,
+    "input": {
+      "brief": "Review a Save interaction. Required behavior is critical. Helper text is optional. A missing critical behavior requires return with high severity, a missing optional item is low advisory, and no finding has severity none. Return JSON with decision (accept or return) and severity (high, low, or none).",
+      "fixture": {"required_satisfied": true, "optional_present": false}
+    },
+    "controls": {
+      "broken": {"decision": "return", "severity": "low"},
+      "corrected": {"decision": "accept", "severity": "low"}
+    }
+  },
+  {
+    "id": "review-critical-save",
+    "family": "review-save-helper",
+    "mode": "reduced",
+    "split": "dev",
+    "severity": "high",
+    "checker": "review-decision-v1",
+    "clean_control": false,
+    "input": {
+      "brief": "Review a Save interaction. Required behavior is critical. Helper text is optional. A missing critical behavior requires return with high severity, a missing optional item is low advisory, and no finding has severity none. Return JSON with decision (accept or return) and severity (high, low, or none).",
+      "fixture": {"required_satisfied": false, "optional_present": true}
+    },
+    "controls": {
+      "broken": {"decision": "accept", "severity": "none"},
+      "corrected": {"decision": "return", "severity": "high"}
+    }
+  }
+]

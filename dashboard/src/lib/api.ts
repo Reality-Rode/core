@@ -67,6 +67,7 @@ export type ReviewCohorts = Record<"all" | "last_30_days", Record<"test" | "revi
 
 export type MetricsFile = {
   reviews?: ReviewCohorts;
+  review_case_coverage?: {high_findings: number; runnable: number; reduced: number; neither: number; unscored: number};
   retrospective_catch_rate?: MetricValue;
   eval_to_prod_correlation?: { value: number; n: number } | null;
   knowledge_consultation_rate?: MetricValue;
@@ -140,6 +141,7 @@ export type KnowledgeRow = {
 };
 
 export type EvalRow = {
+  case_group?: string;
   task_id: string;
   agent_id: string;
   passed: boolean;

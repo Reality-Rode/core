@@ -1,6 +1,7 @@
 import type { CheckView, EvalRow } from "./api";
 
 export const checkSources = {
+  "review-replay": "Review replays",
   role_check: "Role and rule checks",
   live_run: "Recorded activity",
   verification: "Checks of the verification process",
@@ -68,7 +69,7 @@ export function groupAttempts(rows: EvalRow[]): { key: string; rows: EvalRow[] }
   for (const [source, items] of groupSources(rows)) {
     for (const row of items) {
       // Keep the faults on the attempt. A passing retry can have a different fault set.
-      const key = JSON.stringify([source, row.agent_id, row.task_id || [...(row.faults ?? [])].sort()]);
+      const key = JSON.stringify([source, source === "review-replay" ? row.case_group : null, row.agent_id, row.task_id || [...(row.faults ?? [])].sort()]);
       const group = groups.get(key);
       if (group) group.push(row);
       else groups.set(key, [row]);
