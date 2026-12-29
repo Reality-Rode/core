@@ -642,6 +642,10 @@ def export_ui(
 
     # 7. experiments.json
     experiments_payload = load_experiments_payload(repo_root, data_dir=data_dir)
+    from .review_experiments import public_reports
+    trials = public_reports(selected_data, org_id)
+    if trials:
+        experiments_payload["review_trials"] = trials
     _write_json(dest / "experiments.json", experiments_payload)
 
     return {

@@ -659,7 +659,16 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("status", help="Show campaign status and stop conditions")
 
+    from . import review_experiments
+    sub.add_parser("freeze-review", help="Commit to a synthetic confirmation suite and grader")
+    review_experiments.add_arguments(sub.add_parser("promote-review", help="Confirm a paired instruction trial"))
     args = parser.parse_args(argv)
+    if args.cmd == "freeze-review":
+        print(review_experiments.frozen_manifest())
+        return 0
+    if args.cmd == "promote-review":
+        from .review_replay import load_holdout_cases
+        return review_experiments.command(args, holdout_loader=load_holdout_cases, budget=HOLDOUT_BUDGET_CAP)
 
     try:
         if args.cmd == "status":

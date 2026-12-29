@@ -113,12 +113,31 @@ export function ExperimentsPage() {
       lede="See what each experiment proposed, how it was decided, and which test results were reported."
     >
       <ErrorBanner message={error} />
+      {payload?.review_trials?.length ? <section className="mb-6 space-y-3">
+        <h2 className="text-lg font-semibold">Instruction comparisons</h2>
+        <p className="text-sm text-secondary">First attempts on matched tasks. Confirmation requires independent cases. A confirmed comparison still needs owner approval.</p>
+        {payload.review_trials.map(trial => <article key={trial.id} className="rounded-control border border-border bg-surface p-4">
+          <h3 className="font-semibold">Trial {trial.id} · {trial.stage === "dev" ? "Development" : "Holdout"} · {trial.decision}</h3>
+          {trial.baseline && trial.candidate && <>
+            <p className="my-2 text-sm">{trial.pairs} pairs · {trial.wins} wins · {trial.losses} losses · {trial.ties} ties</p>
+            <div className="grid gap-4 md:grid-cols-2">{(["baseline", "candidate"] as const).map(arm => {
+              const r = trial[arm]!;
+              return <div key={arm} className="min-w-0 text-sm">
+                <strong>{arm === "baseline" ? "Baseline" : "Candidate"}</strong> · {r.passed} first passes · {r.eventual} eventual approvals
+                <p>{r.high_misses} high misses · {r.false_returns} unnecessary returns · {r.retries} retries</p>
+                <p>{r.tokens.toLocaleString()} tokens · {(r.milliseconds / 1000).toFixed(1)} s · {r.cost_usd == null ? "Price unavailable" : "$" + r.cost_usd.toFixed(4)}</p>
+                <code className="block break-all text-xs text-secondary">{r.revision}</code>
+              </div>;
+            })}</div>
+          </>}
+        </article>)}
+      </section> : null}
 
       {!loaded ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : !payload || !payload.available ? (
         <EmptyState
-          title="No experiment campaign found"
+          title="No injection campaign found"
           hint="Run the experiment runner and re-export UI data to populate experiments.json."
         />
       ) : (
