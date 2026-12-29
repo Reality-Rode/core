@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 from collections import deque
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -367,6 +368,8 @@ class CodexProvider:
         self._server_version: str | None = None
         self._probe_passed = False
         self._probed_account: str | None = None
+        self._catalog_account: str | None = None
+        self.revision = ""
 
     def __enter__(self) -> CodexProvider:
         return self
@@ -382,6 +385,8 @@ class CodexProvider:
         self._server_version = None
         self._probe_passed = False
         self._probed_account = None
+        self._catalog_account = None
+        self.revision = ""
         if transport is not None:
             transport.close()
 
@@ -529,6 +534,10 @@ class CodexProvider:
             available_models = self._available_models(deadline)
             if self._probe_passed and account != self._probed_account:
                 raise CodexProviderError("REFUSE_ACCOUNT_CHANGED")
+            # Per-connection epoch, never an identifier derived from the account.
+            if self._catalog_account != account:
+                self._catalog_account = account
+                self.revision = uuid.uuid4().hex if account else ""
             model = self._model if select_model is None else select_model
             report = {"states": states, "available_models": available_models, "refusal": None}
             if model not in available_models:
@@ -823,6 +832,8 @@ class CodexProvider:
             account = self._account(deadline)
             if account is None:
                 raise CodexProviderError("REFUSE_AUTH_POLICY")
+            if account != self._catalog_account:
+                raise CodexProviderError("REFUSE_ACCOUNT_CHANGED")
             result = self._turn(
                 f"Return a JSON object with the single field echo and the exact string {synthetic_input}.",
                 schema, deadline, cancel,

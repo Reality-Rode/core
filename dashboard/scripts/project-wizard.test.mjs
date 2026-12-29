@@ -17,9 +17,16 @@ test("the project goes into a new child of the selected parent", () => {
 });
 
 test("use only a current model and send no local project metadata", () => {
-  assert.deepEqual(planRequest("  Design a review team  ", "gpt-6"), {
+  assert.deepEqual(planRequest("  Design a review team  ", {provider:"codex-local", model:"gpt-6", choice:"new", revision:"first"}), {
+    description: "Design a review team", provider: "codex-local", model: "gpt-6", choice: "new", revision: "first",
+  });
+  const selection = { provider: "gemini", model: "gemini-pro", choice: "opaque", revision: "account", verified: true };
+  assert.deepEqual(planRequest("  Design a review team  ", selection), {
     description: "Design a review team",
-    model: "gpt-6",
+    provider: "gemini",
+    model: "gemini-pro",
+    choice: "opaque",
+    revision: "account",
   });
 });
 

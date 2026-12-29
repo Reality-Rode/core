@@ -2,6 +2,16 @@ import { createHash } from "node:crypto";
 
 export type StudioReply = { status: number; payload: Record<string, unknown> };
 export const GENERATION = new Set(["draft", "refine", "shadow/scenarios", "project/plan"]);
+
+// A malformed or stale managed selection must reach the worker's validator,
+// even if its provider field claims to be a legacy CLI or webhook.
+export function usesStudioWorker(command: string, payload: Record<string, unknown>): boolean {
+  return command === "shadow/scenarios" || command === "project/plan" ||
+    payload.provider === "codex-local" || payload.provider === "gemini" || payload.provider === "claude-code" ||
+    Object.hasOwn(payload, "handoff") || Object.hasOwn(payload, "answer") ||
+    Object.hasOwn(payload, "choice") || Object.hasOwn(payload, "revision");
+}
+
 const ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const pending: StudioReply = { status: 202, payload: { ok: true, pending: true } };
 const refuse = (status: number, error: string): StudioReply => ({ status, payload: { ok: false, error } });
