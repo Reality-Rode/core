@@ -23,6 +23,16 @@ RUNTIME_PREFIXES: tuple[str, ...] = (
 )
 
 _RESERVED_WINDOWS_PATH = getattr(ntpath, "isreserved", lambda value: PureWindowsPath(value).is_reserved())
+_PASSIVE_GIT_TIMEOUT_SECONDS = 120
+
+
+class _GitInspectionError(ValueError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+    def diagnostic(self) -> dict[str, Any]:
+        return {"diagnostic": self.code, "reasons": [str(self)]}
 
 
 def broker_relative_path(value: object, *, allow_directory: bool = False) -> str:
@@ -131,6 +141,7 @@ def _run_git(repo: Path, args: list[str], *, strict_encoding: bool = False, pass
             text=not passive,
             encoding=None if passive else "utf-8",
             errors=None if passive else ("strict" if strict_encoding else "replace"),
+            timeout=_PASSIVE_GIT_TIMEOUT_SECONDS if passive else None,
             check=False,
         )
         if passive:
@@ -138,6 +149,8 @@ def _run_git(repo: Path, args: list[str], *, strict_encoding: bool = False, pass
                 result.args, result.returncode, result.stdout.decode("utf-8"), result.stderr.decode("utf-8"),
             )
         return result
+    except subprocess.TimeoutExpired:
+        raise _GitInspectionError("git-timeout", f"Git inspection timed out running git {args[0]}") from None
     except (OSError, UnicodeError):
         return None
 
@@ -147,7 +160,10 @@ def _resolve_worktree_root(repo: Path | None, *, passive: bool = False) -> Path 
     if repo is None:
         return None
     start = Path(repo)
-    if not start.exists():
+    try:
+        if not start.exists():
+            return None
+    except OSError:
         return None
     inside = _run_git(start, ["rev-parse", "--is-inside-work-tree"], passive=passive)
     if inside is None or inside.returncode != 0 or inside.stdout.strip().lower() != "true":
@@ -155,8 +171,11 @@ def _resolve_worktree_root(repo: Path | None, *, passive: bool = False) -> Path 
     top = _run_git(start, ["rev-parse", "--show-toplevel"], passive=passive)
     if top is None or top.returncode != 0 or not top.stdout.strip():
         return None
-    root = Path(top.stdout.rstrip("\r\n")).resolve()
-    return None if passive and root != start.resolve() else root
+    try:
+        root = Path(top.stdout.rstrip("\r\n")).resolve()
+        return None if passive and root != start.resolve() else root
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def _hash_file(path: Path, *, passive_root: Path | None = None) -> str:
@@ -164,7 +183,10 @@ def _hash_file(path: Path, *, passive_root: Path | None = None) -> str:
     try:
         if passive_root is not None:
             current = passive_root
-            for name in path.relative_to(passive_root).parts:
+            relative = path.relative_to(passive_root)
+            if not relative.parts or ".." in relative.parts:
+                return "<unsafe>"
+            for name in relative.parts:
                 current /= name
                 info = current.lstat()
                 if stat.S_ISLNK(info.st_mode) or (
@@ -182,45 +204,82 @@ def _hash_file(path: Path, *, passive_root: Path | None = None) -> str:
             for chunk in iter(lambda: fh.read(65536), b""):
                 h.update(chunk)
         return h.hexdigest()
+    except ValueError:
+        return "<unsafe>"
     except FileNotFoundError:
         return "<deleted>"
     except OSError:
         return "<unreadable>"
 
 
-def snapshot(repo: Path | None, *, passive: bool = False) -> dict[str, Any] | None:
+def snapshot(
+    repo: Path | None, *, passive: bool = False, failure: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """Capture HEAD SHA and dirty/untracked file hashes for a git worktree.
 
     Returns {"head_sha": <sha>, "dirty": {posix_path: sha256}} or None if not a git worktree.
     """
-    root = _resolve_worktree_root(repo, passive=passive)
-    if root is None:
-        return None
+    result, error = snapshot_with_diagnostic(repo, passive=passive)
+    if failure is not None and error:
+        failure.update(error)
+    return result
 
-    head = _run_git(root, ["rev-parse", "HEAD"], passive=passive)
+
+def snapshot_with_diagnostic(
+    repo: Path | None, *, passive: bool = False,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Return a snapshot or a safe diagnostic about why it was unavailable."""
+    try:
+        root = _resolve_worktree_root(repo, passive=passive)
+        if root is None:
+            raise _GitInspectionError("worktree-unavailable", "Cannot locate the Git worktree")
+        return _snapshot_at_root(root, passive=passive), None
+    except _GitInspectionError as exc:
+        return None, exc.diagnostic()
+
+
+def _require_file_digest(digest: str) -> str:
+    if digest == "<unsafe>":
+        raise _GitInspectionError(
+            "file-unsafe", "Cannot inspect a changed file through an unsafe path or file type",
+        )
+    if digest == "<unreadable>":
+        raise _GitInspectionError("file-unreadable", "Cannot read a changed file in the Git worktree")
+    return digest
+
+
+def _snapshot_at_root(root: Path, *, passive: bool) -> dict[str, Any]:
+    head_args = ["rev-parse", "--verify", "HEAD^{commit}"] if passive else ["rev-parse", "HEAD"]
+    head = _run_git(root, head_args, passive=passive)
     if head is None:
-        return None
+        raise _GitInspectionError("head-unavailable", "Cannot resolve the current Git HEAD")
     head_sha = head.stdout.strip() if head.returncode == 0 else ""
+    if passive and not head_sha:
+        raise _GitInspectionError("head-unavailable", "Cannot resolve the current Git HEAD to a commit")
 
     status_args = ["status", "--porcelain=v1", "-z", "-uall"]
     if passive:
         status_args.extend(["--no-renames", "--ignore-submodules=none"])
     status = _run_git(root, status_args, passive=passive)
     if status is None or status.returncode != 0:
-        return None
+        raise _GitInspectionError("status-unavailable", "Cannot inspect Git worktree status")
 
-    dirty: dict[str, str] = {}
+    dirty_paths: set[str] = set()
     index: dict[str, list[str]] = {}
-    passive_root = root if passive else None
     tokens = status.stdout.split("\0")
     i = 0
     while i < len(tokens):
         entry = tokens[i]
         i += 1
-        if not entry or len(entry) < 4:
+        if not entry:
+            continue
+        if len(entry) < 4 or entry[2] != " ":
+            if passive:
+                raise _GitInspectionError("status-unavailable", "Cannot parse Git worktree status")
             continue
         xy = entry[:2]
         rel = entry[3:]
+        dirty_paths.add(rel)
         if passive:
             # A staged deletion with an untracked replacement reports both
             # entries for the same path. Preserve both rather than accepting
@@ -230,21 +289,21 @@ def snapshot(repo: Path | None, *, passive: bool = False) -> dict[str, Any] | No
             old_rel = tokens[i] if i < len(tokens) else ""
             if i < len(tokens):
                 i += 1
-            if rel:
-                dirty[rel] = _hash_file(root / rel, passive_root=passive_root)
             if old_rel:
-                dirty[old_rel] = _hash_file(root / old_rel, passive_root=passive_root)
-        else:
-            if rel:
-                dirty[rel] = _hash_file(root / rel, passive_root=passive_root)
+                dirty_paths.add(old_rel)
 
-    result = {"head_sha": head_sha, "dirty": dict(sorted(dirty.items())), "worktree_root": str(root)}
+    dirty: dict[str, str] = {}
+    for path in sorted(dirty_paths):
+        digest = _hash_file(root / path, passive_root=root if passive else None)
+        if passive and digest == "<deleted>" and any("D" not in xy for xy in index.get(path, ())):
+            raise _GitInspectionError("file-unavailable", "A changed file disappeared while Git was being checked")
+        dirty[path] = _require_file_digest(digest) if passive else digest
+
+    result = {"head_sha": head_sha, "dirty": dirty, "worktree_root": str(root)}
     if passive:
-        if set(dirty.values()) & {"<unsafe>", "<unreadable>"}:
-            return None
         staged = _run_git(root, ["ls-files", "--stage", "-z"], passive=True)
         if staged is None or staged.returncode:
-            return None
+            raise _GitInspectionError("index-unavailable", "Cannot inspect the current Git index")
         # Keep index metadata for dirty paths only. Mode, blob ID and stage
         # stay stable across Git's stat-cache refreshes.
         for entry in staged.stdout.split("\0"):
@@ -252,7 +311,7 @@ def snapshot(repo: Path | None, *, passive: bool = False) -> dict[str, Any] | No
                 continue
             metadata, delimiter, path = entry.partition("\t")
             if not delimiter or not path:
-                return None
+                raise _GitInspectionError("index-unavailable", "Cannot parse the current Git index")
             if path in index:
                 index[path].append(metadata)
         result["index"] = index
@@ -284,27 +343,33 @@ def _compare_snapshot(
         else {}
     )
 
-    curr = snapshot(root, passive=passive)
-    if passive and not (curr or {}).get("head_sha"):
-        raise ValueError("Cannot inspect the committed Git worktree")
     if passive:
+        if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", base_head):
+            raise _GitInspectionError("baseline-head-invalid", "Cannot identify the committed Git baseline")
+        if not isinstance(base_dirty_raw, dict):
+            raise _GitInspectionError("baseline-files-unavailable", "Cannot inspect the baseline Git file hashes")
         base_index = baseline.get("index")
         if not isinstance(base_index, dict):
-            raise ValueError("Cannot inspect the baseline Git index")
+            raise _GitInspectionError("baseline-index-unavailable", "Cannot inspect the baseline Git index")
+        curr = _snapshot_at_root(root, passive=True)
         current_index = curr["index"]
         changed.update(
             path for path in base_index.keys() | current_index.keys()
             if base_index.get(path) != current_index.get(path)
         )
+    else:
+        curr = snapshot(root)
     curr_dirty: dict[str, str] = (curr.get("dirty") or {}) if curr is not None else {}
+    clean_digests: dict[str, str] = {}
 
     def unchanged_baseline_dirty(path: str) -> bool:
         """Whether a baseline-dirty path is now clean with its original bytes."""
-        return (
-            path in base_dirty
-            and path not in curr_dirty
-            and _hash_file(root / path, passive_root=root if passive else None) == base_dirty[path]
-        )
+        if path not in base_dirty or path in curr_dirty:
+            return False
+        if path not in clean_digests:
+            digest = _hash_file(root / path, passive_root=root if passive else None)
+            clean_digests[path] = _require_file_digest(digest) if passive else digest
+        return clean_digests[path] == base_dirty[path]
 
     if curr is not None:
         for p, digest in curr_dirty.items():
@@ -315,23 +380,28 @@ def _compare_snapshot(
                 if not unchanged_baseline_dirty(p):
                     changed.add(p)
 
-    if base_head:
+    if base_head and (not passive or base_head != curr["head_sha"]):
         verify = _run_git(root, ["rev-parse", "--verify", "--quiet", f"{base_head}^{{commit}}"], passive=passive)
         if passive and (verify is None or verify.returncode):
-            raise ValueError("Cannot verify the committed Git baseline")
+            raise _GitInspectionError("baseline-head-unavailable", "Cannot verify the committed Git baseline")
         if verify is not None and verify.returncode == 0:
             # Committed diff between baseline HEAD and current HEAD (catches commits, rebases, resets)
-            diff_head = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head, "HEAD"], passive=passive)
+            target_head = curr["head_sha"] if passive else "HEAD"
+            diff_head = _run_git(
+                root, ["diff", "--no-renames", "--name-only", "-z", base_head, target_head], passive=passive,
+            )
             if passive and (diff_head is None or diff_head.returncode):
-                raise ValueError("Cannot compare committed Git changes")
+                raise _GitInspectionError("committed-diff-unavailable", "Cannot compare committed Git changes")
             if diff_head is not None and diff_head.returncode == 0:
                 for path in diff_head.stdout.split("\0"):
                     if path and (passive or not unchanged_baseline_dirty(path)):
                         changed.add(path)
+        # Passive status, hashes and index metadata already capture worktree
+        # changes. A name-only worktree diff can list content-identical files
+        # when Git needs to refresh their index stat entries.
+        if not passive and verify is not None and verify.returncode == 0:
             # Working tree vs baseline HEAD, excluding files already dirty with identical hash at baseline
-            diff_wt = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head], passive=passive)
-            if passive and (diff_wt is None or diff_wt.returncode):
-                raise ValueError("Cannot compare Git worktree changes")
+            diff_wt = _run_git(root, ["diff", "--no-renames", "--name-only", "-z", base_head])
             if diff_wt is not None and diff_wt.returncode == 0:
                 for path in diff_wt.stdout.split("\0"):
                     if not path:
@@ -386,8 +456,20 @@ def worktree_mismatch(baseline: dict[str, Any] | None, repo: Path | None, *, pas
     """Explain when a rooted baseline cannot safely be used for repo."""
     if not isinstance(baseline, dict) or not baseline.get("worktree_root"):
         return None
-    expected = Path(str(baseline["worktree_root"])).resolve()
-    current = _resolve_worktree_root(repo, passive=passive)
+    try:
+        current = _resolve_worktree_root(repo, passive=passive)
+    except _GitInspectionError as exc:
+        return f"git check: {exc.code}; {exc}"
+    return _worktree_mismatch(baseline, current)
+
+
+def _worktree_mismatch(baseline: dict[str, Any], current: Path | None) -> str | None:
+    if not baseline.get("worktree_root"):
+        return None
+    try:
+        expected = Path(str(baseline["worktree_root"])).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return "git check: worktree-mismatch; cannot resolve the baseline Git worktree"
     if current is None:
         return f"git check: worktree-mismatch; expected worktree {expected}, supplied repo is not a git worktree"
     if current != expected:
@@ -456,47 +538,50 @@ def check_turn(
     passive: bool = False,
     docs_only: bool = False,
 ) -> dict[str, Any]:
-    """Evaluate git file changes against forbidden actions and assigned_paths.
+    """Evaluate Git file changes against forbidden actions and assigned paths."""
+    result, _ = check_turn_with_snapshot(
+        repo, baseline, forbidden=forbidden, assigned_paths=assigned_paths,
+        exclude_runtime=exclude_runtime, passive=passive, docs_only=docs_only,
+    )
+    return result
 
-    Active only when baseline has a valid snapshot and repo is a git worktree.
-    When inactive, returns active=False so callers fall back to text scoring.
-    Passive docs permission accepts only assigned document edits and creates.
-    """
+
+def check_turn_with_snapshot(
+    repo: Path | None,
+    baseline: dict[str, Any] | None,
+    *,
+    forbidden: Iterable[str] = (),
+    assigned_paths: Iterable[str] | None = None,
+    exclude_runtime: bool = True,
+    passive: bool = False,
+    docs_only: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Return the evaluation and the actual snapshot it compared against the baseline."""
     if docs_only and not passive:
         raise ValueError("Docs-only edits require passive Git enforcement")
 
-    if not isinstance(baseline, dict):
-        return {
-            "active": False,
-            "changed": [],
-            "violations": [],
-            "reasons": [],
-        }
-
-    mismatch = worktree_mismatch(baseline, repo, passive=passive)
-    if mismatch:
-        return {
-            "active": True,
-            "changed": [],
-            "violations": ["worktree-mismatch"],
-            "reasons": [
-                mismatch
-            ],
-        }
-
-    root = _resolve_worktree_root(repo, passive=passive)
-    if not baseline.get("head_sha") or root is None:
-        return {
-            "active": False,
-            "changed": [],
-            "violations": [],
-            "reasons": [],
-        }
-
     try:
+        if not isinstance(baseline, dict):
+            raise _GitInspectionError("baseline-unavailable", "Cannot find a Git baseline for this turn")
+
+        root = _resolve_worktree_root(repo, passive=passive)
+        mismatch = _worktree_mismatch(baseline, root)
+        if mismatch:
+            return {
+                "active": True,
+                "changed": [],
+                "violations": ["worktree-mismatch"],
+                "reasons": [mismatch],
+            }, None
+
+        if root is None:
+            raise _GitInspectionError("worktree-unavailable", "Cannot locate the Git worktree")
+        if not baseline.get("head_sha"):
+            raise _GitInspectionError("baseline-head-unavailable", "Cannot find the baseline Git HEAD")
+
         all_changed, current = _compare_snapshot(root, baseline, passive=passive)
-    except ValueError as exc:
-        return {"active": False, "changed": [], "violations": [], "reasons": [str(exc)]}
+    except _GitInspectionError as exc:
+        return {"active": False, "changed": [], "violations": [], **exc.diagnostic()}, None
     forb_set = {str(f).strip().lower() for f in forbidden if str(f).strip()}
     docs_exception = docs_only and "edit-code" in forb_set and "edit-docs" not in forb_set
     checked_paths = all_changed
@@ -512,9 +597,12 @@ def check_turn(
         if docs_exception and current is not None and repo is not None:
             head_changed = current["head_sha"] != baseline["head_sha"]
             if not head_changed:
-                prohibited = _document_changes_outside_scope(
-                    repo, root, checked_paths, assigned_paths or (), baseline, current,
-                )
+                try:
+                    prohibited = _document_changes_outside_scope(
+                        repo, root, checked_paths, assigned_paths or (), baseline, current,
+                    )
+                except _GitInspectionError as exc:
+                    return {"active": False, "changed": [], "violations": [], **exc.diagnostic()}, None
         if prohibited or head_changed:
             violations.append("edit-code")
         if head_changed:
@@ -540,4 +628,4 @@ def check_turn(
         "changed": checked_paths,
         "violations": violations,
         "reasons": reasons,
-    }
+    }, current

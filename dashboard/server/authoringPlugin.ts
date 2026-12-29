@@ -422,6 +422,9 @@ export default function authoringPlugin(): Plugin {
         if ((command === "pack" || command === "manage-runs") && (!scoped || method !== "POST")) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
+        if (command === "watchdog" && (!scoped || (method !== "GET" && method !== "POST"))) {
+          return sendJson(res, 404, { ok: false, error: "Not found" });
+        }
         const session = req.headers["x-studio-session"];
         const browser = typeof session === "string" && /^[0-9a-f-]{36}$/.test(session)
           ? crypto.createHash("sha256").update(session).digest("hex") : "";
@@ -509,6 +512,27 @@ export default function authoringPlugin(): Plugin {
           const reply = await studio.request(org, command, payload, browser);
           return sendJson(res, reply.status, reply.payload);
         };
+
+        if (command === "watchdog") {
+          if (method === "GET") {
+            return forwardPython("pipeline.watchdog_profiles", [...orgArgs, "show"]);
+          }
+          const contentType = req.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+          if (contentType !== "application/json") {
+            return sendJson(res, 415, { ok: false, error: "Expected application/json" });
+          }
+          const result = await readBody(req, 4096);
+          if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
+          try {
+            const payload: unknown = JSON.parse(result.body);
+            if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+              return sendJson(res, 400, { ok: false, error: "Expected a JSON object" });
+            }
+          } catch {
+            return sendJson(res, 400, { ok: false, error: "Invalid JSON" });
+          }
+          return forwardPython("pipeline.watchdog_profiles", [...orgArgs, "save"], result.body);
+        }
 
         if (method === "GET" && STUDIO_GET.has(command)) {
           return forwardStudio(command === "workflow/run" ? { id: parsed.searchParams.get("id") } : {});
