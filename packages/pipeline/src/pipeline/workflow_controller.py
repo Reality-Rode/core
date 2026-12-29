@@ -49,6 +49,27 @@ def _optional_schema(schema: Record) -> Record:
 
 _TEXT = {"type": "string"}
 _TEXT_LIST = {"type": "array", "items": _TEXT}
+_REVIEW_FINDINGS = {
+    "type": "array",
+    "items": _object_schema(
+        finding_id=_TEXT,
+        criterion_id=_optional_schema(_TEXT),
+        severity={"type": "string", "enum": ["critical", "high", "medium", "low", "unknown"]},
+        caused_return={"type": "boolean"},
+        category=_TEXT,
+        expected=_TEXT,
+        observed=_TEXT,
+    ),
+}
+_REVIEW_OBSERVATIONS = {
+    **_optional_schema(_REVIEW_FINDINGS),
+    "description": "Optional advisory findings at a review gate with caused_return false. Otherwise use null.",
+}
+_FINDING_RATINGS = {
+    **_optional_schema(_REVIEW_FINDINGS),
+    "description": "Optional ratings for every finding_id in this rejection, all with caused_return true. Use null for an unrated packet.",
+}
+_OPTIONAL_REVIEW_FIELDS = {"finding_ratings", "review_observations"}
 _LIVE_SCHEMA = _object_schema(
     action={"type": "string", "enum": ["submit", "reject", "message"]},
     submit=_optional_schema(_object_schema(
@@ -60,6 +81,7 @@ _LIVE_SCHEMA = _object_schema(
                 finding_id=_TEXT, disposition={"type": "string", "enum": ["fixed", "addressed"]},
             ),
         },
+        review_observations=_REVIEW_OBSERVATIONS,
     )),
     reject=_optional_schema(_object_schema(
         submission_id=_TEXT,
@@ -71,6 +93,8 @@ _LIVE_SCHEMA = _object_schema(
         observed=_TEXT,
         evidence_digest=_TEXT,
         acceptance_conditions=_TEXT_LIST,
+        finding_ratings=_FINDING_RATINGS,
+        review_observations=_REVIEW_OBSERVATIONS,
     )),
     message=_optional_schema(_object_schema(
         recipient_step_id=_TEXT,
@@ -813,6 +837,9 @@ class WorkflowController:
         payload = output[action]
         if action == "reject":
             packet = {**payload, "event_id": effect_id, "revision": assignment["revision"]}
+            for field in _OPTIONAL_REVIEW_FIELDS:
+                if packet.get(field) is None:
+                    packet.pop(field, None)
             submission_id = packet.pop("submission_id")
             packet["sanitized_evidence"] = {"evidence_digest": packet.pop("evidence_digest")}
             return self._reject(run_id, **actor, submission_id=submission_id, rejection=packet, trusted_live=True)
@@ -843,6 +870,8 @@ class WorkflowController:
         }
         if rejected:
             result["supersedes_submission_id"] = rejected[0]["submission_id"]
+        if payload.get("review_observations"):
+            result["review_observations"] = payload["review_observations"]
         return self._record(
             run_id, **actor, result=result, artifacts={artifact_id: content},
             trusted_usage=usage, trusted_live=True,
@@ -888,6 +917,12 @@ class WorkflowController:
         content_by_id = _artifact_bytes(draft["artifacts"], artifacts)
         _, step = self._step(run, assignment["step_id"])
         gate = engine.feature_gate(run, step)
+        if "review_observations" in raw:
+            if not gate:
+                _refuse("REFUSE_RESULT", "review observations require a feature-delivery gate")
+            draft["review_observations"] = engine.validate_review_findings(
+                redact_obj(raw["review_observations"]), code="REFUSE_RESULT", caused_return=False,
+            )
         verdict = None
         if gate:
             if len(content_by_id) != 1:
@@ -938,6 +973,8 @@ class WorkflowController:
         )
         if verdict is not None:
             verified["gate_verdict"] = verdict
+        if "review_observations" in draft:
+            verified["review_observations"] = draft["review_observations"]
         engine._validate_submission(verified, run, assignment)
         patch = None
         if self._contract_version(assignment["output_contract"]) == "patch-v1":
@@ -1187,9 +1224,20 @@ def _live_payload(raw: Mapping[str, object]) -> Record:
         _refuse("REFUSE_RESULT", "live output must select exactly one action")
     payload = raw[action]
     schema = _LIVE_SCHEMA["properties"][action]["anyOf"][0]
-    if not isinstance(payload, Mapping) or set(payload) != set(schema["required"]):
+    required = set(schema["required"])
+    if (
+        not isinstance(payload, Mapping)
+        or required - _OPTIONAL_REVIEW_FIELDS - payload.keys()
+        or payload.keys() - required
+    ):
         _refuse("REFUSE_RESULT", "live action has unexpected fields")
     for field, rule in schema["properties"].items():
+        if field in _OPTIONAL_REVIEW_FIELDS:
+            if payload.get(field) is not None:
+                engine.validate_review_findings(
+                    payload[field], code="REFUSE_RESULT", caused_return=field == "finding_ratings",
+                )
+            continue
         value = payload[field]
         if (
             rule["type"] == "string" and not isinstance(value, str)

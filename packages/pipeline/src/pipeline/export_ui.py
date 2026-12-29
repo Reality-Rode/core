@@ -141,6 +141,13 @@ def export_ui(
     )
     # Independent evidence belongs only to the selected checkout and organization.
     dashboard.update(load_outcomes(data_dir or repo_root / "data", org_id))
+    from .review_metrics import load_reviews, summarize_reviews
+    selected_data = data_dir or repo_root / "data"
+    from .review_events import triage
+    dashboard["reviews"] = summarize_reviews(load_reviews(selected_data, org_id))
+    dashboard["reviews"]["unlinked"] = len(triage(selected_data, org_id)["legacy_unlinked"])
+    from .review_cases import coverage
+    dashboard["review_case_coverage"] = coverage(selected_data, org_id)
     if dashboard["silent_failure_rate"] is not None:
         dashboard["unavailable_reasons"].pop("silent_failure_rate", None)
     _write_json(dest / "metrics.json", dashboard)
@@ -217,6 +224,8 @@ def export_ui(
     if startup:
         add_controls("startup", startup_evals)
     if not data_dir_overridden:
+        from .review_replay import eval_rows as review_evals
+        add_controls("review-replay", review_evals(selected_data, org_id))
         from .studio_playtest import eval_rows as studio_playtest_evals
 
         add_controls("playtest", studio_playtest_evals(repo_root, org=org))
@@ -499,6 +508,10 @@ def export_ui(
 
     # 7. experiments.json
     experiments_payload = load_experiments_payload(repo_root, data_dir=data_dir)
+    from .review_experiments import public_reports
+    trials = public_reports(selected_data, org_id)
+    if trials:
+        experiments_payload["review_trials"] = trials
     _write_json(dest / "experiments.json", experiments_payload)
 
     return {

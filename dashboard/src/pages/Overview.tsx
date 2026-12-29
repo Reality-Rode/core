@@ -3,6 +3,7 @@ import {Link} from "react-router-dom";
 import {Page} from "@/components/shell";
 import {RecordType, typeClass} from "@/components/RecordType";
 import {JobSummary} from "@/components/JobSummary";
+import {ReviewSummary} from "@/components/ReviewSummary";
 import {EfficiencySummary} from "@/components/EfficiencySummary";
 import {ResultDetails} from "@/components/ResultDetails";
 import {timeLabel} from "@/lib/displayNames";
@@ -153,6 +154,13 @@ export function OverviewPage() {
         </div>
       </section>
       {runs ? <EfficiencySummary summary={summarizeEfficiency(runs)} compact/> : <p className={card}>Cost and retry data unavailable. <Link className={link} to="/economics">Check usage records</Link></p>}
+      <ReviewSummary reviews={m?.reviews}/>
+      {m?.review_case_coverage && m.review_case_coverage.high_findings > 0 &&
+        <section className={card}>
+          <h2 className="font-semibold">Regression coverage for high-severity findings</h2>
+          <p className="mt-2 text-sm text-secondary">{m.review_case_coverage.high_findings} findings · {m.review_case_coverage.runnable} runnable · {m.review_case_coverage.reduced} reduced examples · {m.review_case_coverage.neither} without a scored case</p>
+          <p className="text-sm">Across all severities, {m.review_case_coverage.unscored} examples await human evaluation.</p>
+        </section>}
       <History raw={data.history}/>
       <div className="grid gap-4 md:grid-cols-2">
         <section className={card}><h2 className="font-semibold">Instructions and policies</h2>

@@ -52,7 +52,22 @@ export type CorrelationPoint = {
   source?: string;
 };
 
+export type ReviewRate = { count: number; n: number; value: number | null };
+export type ReviewGate = {
+  first: ReviewRate;
+  high: ReviewRate;
+  all_rounds: ReviewRate;
+  coverage: ReviewRate;
+  repeat_items: number;
+  unclassified_returns: number;
+  findings: Record<"high" | "medium" | "low" | "unknown", number>;
+  requests: Record<"open" | "canceled" | "invalid" | "missing" | "conflict", number>;
+};
+export type ReviewCohorts = Record<"all" | "last_30_days", Record<"test" | "review" | "security-review", ReviewGate>> & {unlinked?: number};
+
 export type MetricsFile = {
+  reviews?: ReviewCohorts;
+  review_case_coverage?: {high_findings: number; runnable: number; reduced: number; neither: number; unscored: number};
   retrospective_catch_rate?: MetricValue;
   eval_to_prod_correlation?: { value: number; n: number } | null;
   knowledge_consultation_rate?: MetricValue;
@@ -126,6 +141,7 @@ export type KnowledgeRow = {
 };
 
 export type EvalRow = {
+  case_group?: string;
   task_id: string;
   agent_id: string;
   passed: boolean;
@@ -294,7 +310,16 @@ export type ExperimentHypothesis = {
   ts: string;
 };
 
+type ReviewArm = {
+  revision: string; passed: number; eventual: number; high_misses: number; false_returns: number;
+  retries: number; tokens: number; milliseconds: number; cost_usd: number | null;
+};
+
 export type ExperimentsPayload = {
+  review_trials?: {
+    id: number; stage: "dev" | "holdout"; decision: string; baseline?: ReviewArm; candidate?: ReviewArm;
+    pairs?: number; wins?: number; losses?: number; ties?: number;
+  }[];
   available: boolean;
   campaign: ExperimentCampaign | null;
   hypotheses: ExperimentHypothesis[];

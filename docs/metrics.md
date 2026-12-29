@@ -23,6 +23,22 @@ A verified job needs both policy compliance and an independently confirmed effec
 
 A snapshot covers the records available at export time. Consecutive snapshots can include the same work. Document coverage means a document was supplied at least once. Its inclusion cannot establish that it was followed. If every score repeats the recorded pass flag, agreement alone cannot establish predictive performance.
 
+## Review pass-backs
+
+Overview reads the selected checkout and organization. Use the [review ledger](review-ledger.md) to
+register requests before a review, including clean approvals. An unlinked legacy turn supplies no
+decision. Start by matching the next 20 requests against the coordinator’s assignment list.
+Coverage only measures registered requests. Investigate omissions before comparing teams.
+
+The first-review denominator counts decided first requests per work item, workflow run, team and
+gate. The numerator counts returns, including optional changes requiring resubmission. Only a
+confirmed high or critical finding causing a return counts toward the high rate. Unknown impact
+makes that rate a lower bound. Advisory findings still contribute to the severity mix.
+Repeat work counts items returned twice or more in the window. Each finding counts once per
+item and gate at its highest recorded severity. The rolling window uses the request time in UTC,
+so an old first request never turns a recent repair into a new first review. Canceled requests
+are excluded from coverage. Missing denominators are unavailable. Snapshot counts can overlap.
+
 ## Cost and efficiency
 
 - Count closed reviewed runs with status `COMPLETED`, `BLOCKED`, `INVALIDATED` or `ERROR`. Exclude baseline runs. Count a batch once. Direct session usage has its own ledger.

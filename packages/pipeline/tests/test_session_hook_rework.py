@@ -156,3 +156,144 @@ def test_full_rework_to_forward_progression_and_git_baseline_reset(tmp_path: Pat
     h_sec = handoff_session(sid, "review ok", knowledge_dir=KNOWLEDGE_DIR, worktree=repo)
     assert h_sec["role_id"] == "role-security-reviewer"
     assert h_sec["step"] == 5
+
+
+def _review_assignment(tmp_path: Path, *, request_id: str = "request-1") -> tuple[dict, str]:
+    from pipeline.review_events import open_request
+    from pipeline.session_hook import _load_state, switch_session
+
+    options = {"knowledge_dir": KNOWLEDGE_DIR, "data_dir": tmp_path}
+    for session_id, role in (("author", "role-implementer"), ("reviewer", "role-reviewer")):
+        assert admit_session(session_id, "Build feature", workflow_run_id="pilot-run", **options)["ok"]
+        assert switch_session(session_id, role, **options)["ok"]
+    digest = "a" * 64
+    payload = {
+        "request_id": request_id, "work_item_id": "save", "gate": "review",
+        "submission_id": "save-v1", "submission_digest": digest, "brief_revision": "plan-v1",
+    }
+    open_request(tmp_path, _load_state(tmp_path, "author"), _load_state(tmp_path, "reviewer"), payload)
+    return options, digest
+
+
+def test_structured_record_and_rework_share_one_return(tmp_path: Path) -> None:
+    from pipeline.review_events import load_reviews, triage
+
+    options, digest = _review_assignment(tmp_path)
+    decision = {
+        "request_id": "request-1", "submission_digest": digest, "event_id": "review-1", "decision": "return",
+        "findings": [{
+            "finding_id": "copy-1", "optional_item": "Helper text", "severity": "low",
+            "caused_return": True, "category": "copy", "expected": "Show helper text", "observed": "Missing",
+        }],
+    }
+    after_record = record_session("reviewer", ["read_file"], review_decision=decision, **options)
+    assert after_record["review_receipt"]["status"] == "decided"
+    assert record_session("reviewer", ["read_file"], review_decision=decision, **options)["review_receipt"]["duplicate"]
+    rw = rework_session(
+        "reviewer", "Please add helper text", review_request_id="request-1", submission_digest=digest, **options,
+    )
+    assert rw["ok"]
+    assert rw["rework_history"][0]["review_request_id"] == "request-1"
+    row, = load_reviews(tmp_path, "default")
+    assert row["decision"] == "return"
+    assert row["findings"][0]["severity"] == "low"
+    assert row["repair_destination"] == "role-implementer"
+    assert triage(tmp_path, "default")["legacy_unlinked"] == []
+    assert len((tmp_path / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_refusal_stale_digest_and_rework_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from pipeline import session_hook
+    from pipeline.review_events import load_reviews
+
+    options, digest = _review_assignment(tmp_path)
+    command = {"review_request_id": "request-1", "submission_digest": digest, **options}
+    refused = rework_session("reviewer", "Retry save", target_role="role-unknown", **command)
+    assert not refused["ok"]
+    stale = rework_session("reviewer", "Retry save", **{**command, "submission_digest": "b" * 64})
+    assert not stale["ok"]
+    assert load_reviews(tmp_path, "default")[0]["status"] == "open"
+
+    save = session_hook._save_state
+
+    def interrupt(*args, **kwargs):
+        save(*args, **kwargs)
+        raise OSError("Interrupted after atomic state write")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session_hook, "_save_state", interrupt)
+        assert not rework_session("reviewer", "Retry save", **command)["ok"]
+    assert load_reviews(tmp_path, "default")[0]["status"] == "open"
+    assert not rework_session("reviewer", "Different reason", **command)["ok"]
+    for _ in range(2):
+        assert rework_session("reviewer", "Retry save", **command)["review_retry"]
+    row, = load_reviews(tmp_path, "default")
+    assert row["decision"] == "return"
+    assert session_hook.show_session("reviewer", data_dir=tmp_path)["rework_count"] == 1
+
+
+def test_cli_assignment_record_and_triage(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    options, digest = _review_assignment(tmp_path)
+    common = ["--data-dir", str(tmp_path), "--knowledge-dir", str(options["knowledge_dir"])]
+    req = {
+        "request_id": "request-2", "work_item_id": "other", "gate": "review",
+        "submission_id": "other-v1", "submission_digest": digest, "brief_revision": "plan-v1",
+    }
+    assert main([
+        *common, "review-request", "--org", "default", "--session", "author",
+        "--reviewer-session", "reviewer", "--request-json", json.dumps(req),
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["request_id"] == "request-2"
+    decision = {
+        "request_id": "request-2", "submission_digest": digest, "event_id": "review-2", "decision": "accept",
+    }
+    assert main([
+        *common, "record", "--org", "default", "--session", "reviewer", "--actions", "read_file",
+        "--review-decision-json", json.dumps(decision),
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["review_receipt"]["status"] == "decided"
+    assert main([*common, "review-triage", "--org", "default"]) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["org_id"] == "default"
+    assert [row["request_id"] for row in output["requests"]] == ["request-1"]
+
+
+@pytest.mark.parametrize("interruption", ["before_state", "before_log", "after_log"])
+def test_structured_record_retry_repairs_turn_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interruption: str,
+) -> None:
+    from pipeline import session_hook
+    from pipeline.review_events import load_reviews
+
+    options, digest = _review_assignment(tmp_path)
+    decision = {
+        "request_id": "request-1", "submission_digest": digest, "event_id": "review-1", "decision": "accept",
+    }
+    append = session_hook._append_run
+
+    def refuse_write(*args, **kwargs):
+        raise OSError("Interrupted before write")
+
+    def interrupt_after_log(*args, **kwargs):
+        append(*args, **kwargs)
+        raise OSError("Interrupted after append")
+
+    with monkeypatch.context() as patch:
+        if interruption == "before_state":
+            patch.setattr(session_hook, "_save_state", refuse_write)
+        elif interruption == "before_log":
+            patch.setattr(session_hook, "_append_run", refuse_write)
+        else:
+            patch.setattr(session_hook, "_append_run", interrupt_after_log)
+        assert not record_session("reviewer", ["read_file"], review_decision=decision, **options)["ok"]
+
+    row, = load_reviews(tmp_path, "default")
+    assert row["decision"] == "accept"
+    for _ in range(2):
+        result = record_session("reviewer", ["read_file"], review_decision=decision, **options)
+        assert result["review_receipt"]["duplicate"]
+        assert result["id"] == "run-reviewer-1"
+    state = session_hook._load_state(tmp_path, "reviewer")
+    assert state["turn"] == 1
+    records = (tmp_path / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["id"] for line in records] == ["run-reviewer-1"]

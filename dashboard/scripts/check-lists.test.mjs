@@ -12,6 +12,12 @@ const undated = { ...run, occurred_at: "invalid" };
 const pass = { ...late, passed: true, faults: [] };
 const practice = { ...late, source: "role_check" };
 
+test("review replays are a separate source from activity and role checks", () => {
+  const review = {...pass, source: "review-replay", case_group: "a"};
+  assert.equal(groupAttempts([review, {...review, case_group: "b"}]).length, 2);
+  assert.deepEqual(groupSources([run, practice, review]).get("review-replay"), [review]);
+});
+
 test("recent live failures use real dates and keep undated rows", () => {
   const rows = [undated, early, practice, late, pass];
   assert.deepEqual(latestFailures(rows, "live_run"), [late, early, undated]);
