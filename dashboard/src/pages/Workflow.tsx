@@ -1,6 +1,6 @@
 import { RecordType, typeClass } from "@/components/RecordType";
 import {definitionName,displayName,timeLabel} from "@/lib/displayNames";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { activeManagedStep, executions, liveManagedRun, managedMessageTotal, runStatus, type ManagedRun } from "@/lib/execution";
 import { workflowPause } from "@/lib/workflowPause";
 import { activityWorkflowIds, scopedActivity } from "@/lib/teamMap";
@@ -10,10 +10,13 @@ import { CheckCircle2, CircleDot, MinusCircle } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { TeamExplorer, explorerView } from "@/components/TeamExplorer";
 import { ActivityWorkflowFilter } from "@/components/ActivityWorkflowFilter";
+import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "@/components/RunControls";
+import { selectedRunControl, visibleRunControls } from "@/lib/runControls";
 import { ProjectSources } from "@/components/ProjectSources";
 import { StateMark } from "@/components/StateMark";
 import { ChipList, LegendBar, PaginationBar, StatusBadge } from "@/components/ui";
 import {
+  isAuthoringAvailable,
   pct,
   type WorkflowSession,
 } from "@/lib/api";
@@ -30,6 +33,62 @@ function roleLabel(id?:string|null) {
   return id ? definitionName("role", id) : "No role recorded";
 }
 const workflowLabel=(id:string)=>definitionName("workflow", id);
+
+function ManagedRunControls({ workflowId, requestedRunId, suggestedRunId, selectRun }: {
+  workflowId: string | null;
+  requestedRunId: string | null;
+  suggestedRunId?: string;
+  selectRun: (id: string) => void;
+}) {
+  const { organizationId, teamId, groups, snapshot } = useTeamScope();
+  const controls = useRunControls(organizationId);
+  const runs = visibleRunControls(controls.runs ?? [], teamId, workflowId);
+  const [retainedRunId, setRetainedRunId] = useState<string>();
+  const currentScope = useRef(false);
+  useLayoutEffect(() => {
+    currentScope.current = true;
+    return () => { currentScope.current = false; };
+  }, []);
+  const selected = selectedRunControl(runs, requestedRunId, retainedRunId, suggestedRunId);
+
+  return (
+    <section className="mb-5 space-y-3 rounded-control border border-border bg-surface p-4 text-sm">
+      <RunCheckHeader title="Manage workflow runs" checking={controls.checking}
+        disabled={controls.verifying || Boolean(controls.mutation)} refresh={controls.refresh} />
+      <RunCheckStatus controls={controls} />
+      {controls.runs && !runs.length && <p className="text-secondary">No managed runs for this selection.</p>}
+      {runs.length > 0 && (
+        <label className="flex flex-wrap items-center gap-2 text-xs font-medium text-secondary">
+          <span>Managed run ({runs.length})</span>
+          <select value={selected?.run_id ?? ""} disabled={Boolean(controls.mutation)}
+            className="rr-focus min-w-0 max-w-full rounded-control border border-border bg-page px-3 py-1.5 text-ink"
+            onChange={event => {
+              setRetainedRunId(undefined);
+              selectRun(event.target.value);
+            }}>
+            {!selected && <option value="" disabled>Select a managed run</option>}
+            {runs.map(run => <option key={run.run_id} value={run.run_id}>
+              {workflowLabel(run.workflow_id)} · {runStatus(run.status).label} · {run.run_id}
+            </option>)}
+          </select>
+        </label>
+      )}
+      {selected &&
+        <RunControlCard key={`${selected.run_id}:${selected.version}`} run={selected} organization={organizationId}
+          workflowLabel={workflowLabel(selected.workflow_id)} teamLabel={selected.team_id ?
+            groups.find(team => team.id === selected.team_id)?.name ?? selected.team_id : "No team recorded"}
+          disabled={controls.verifying || Boolean(controls.mutation)} cancelling={controls.mutation === selected.run_id}
+          onCancel={async () => {
+            const changed = await controls.cancel(selected);
+            if (!currentScope.current || changed === undefined) return;
+            if (changed) setRetainedRunId(selected.run_id);
+            snapshot.refresh();
+          }} />
+      }
+    </section>
+  );
+}
+
 function ManagedWorkflow({ run }: { run: ManagedRun }) {
   const activeStep = activeManagedStep(run);
   const active = activeStep ? run.steps.indexOf(activeStep) : -1;
@@ -152,7 +211,7 @@ export function WorkflowPage() {
   const [turnsPage, setTurnsPage] = useState(1);
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const {snapshot, preview, map, groups, scopeQuery, organizationId} = useTeamScope();
+  const {snapshot, preview, map, groups, scopeQuery, organizationId, teamId} = useTeamScope();
   const {payload, loaded, error, refreshing, refresh} = snapshot;
   const availableSessions: WorkflowSession[] = useMemo(() => {
     if (!payload) return [];
@@ -303,6 +362,10 @@ export function WorkflowPage() {
         <button type="button" disabled={refreshing} onClick={refresh}
           className="rr-focus text-xs font-semibold text-accent-mid hover:underline">{refreshing ? "Refreshing…" : "Refresh"}</button>
       </div>}
+      {loaded && (inHistory || !payload?.team_maps) && !preview && (!scopeQuery || teamId) && isAuthoringAvailable() &&
+        <ManagedRunControls key={JSON.stringify([organizationId, teamId, workflowId])}
+          workflowId={workflowId} requestedRunId={requestedRunId} suggestedRunId={activeManagedRun?.run_id}
+          selectRun={handleSelectWorkflowRun} />}
       {loaded && inHistory && ((requestedRunId && !requestedRunIsValid) || (requestedId && !requestedSession)) &&
         <p role="status" className="mb-4 text-sm text-warn">The requested run or session is unavailable for this selection.</p>}
       {!loaded ? (

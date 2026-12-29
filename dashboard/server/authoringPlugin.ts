@@ -19,6 +19,7 @@ const STUDIO_OWNER_ACTIONS = new Map([
   ["approve-feedback", "from pipeline.feedback_review import studio_approve_feedback; raise SystemExit(studio_approve_feedback())"],
   ["policy-metadata", "from pipeline.policy_metadata import studio_edit_metadata; raise SystemExit(studio_edit_metadata())"],
 ]);
+const MANAGED_RUN_BRIDGE = "from pipeline.run_management import studio_manage_runs; raise SystemExit(studio_manage_runs())";
 const STUDIO_GET = new Set(["provider/status", "provider/catalog", "workflow/run"]);
 const STUDIO_POST = new Set([
   "provider/configure", "provider/login/start", "provider/login/poll", "provider/login/cancel",
@@ -188,10 +189,13 @@ function runPythonModule(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const py = resolvePythonExe(repoRoot);
+    // Only the fixed run-control bridge receives the host's operator grant.
+    const managedRuns = moduleName === "studio-manage-runs";
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot), PYTHONIOENCODING: "utf-8" };
-    delete env.RR_WORKFLOW_OPERATOR_TOKEN;
-    const entry = STUDIO_OWNER_ACTIONS.get(moduleName);
-    const child = spawn(py, ["-B", ...(entry ? ["-c", entry] : ["-m", moduleName]), ...args], {
+    if (!managedRuns) delete env.RR_WORKFLOW_OPERATOR_TOKEN;
+    const bridge = managedRuns ? MANAGED_RUN_BRIDGE : STUDIO_OWNER_ACTIONS.get(moduleName);
+    const entry = bridge ? ["-c", bridge] : ["-m", moduleName];
+    const child = spawn(py, ["-B", ...entry, ...args], {
       cwd: repoRoot,
       env,
       shell: false,
@@ -426,7 +430,7 @@ export default function authoringPlugin(): Plugin {
             (command === "approve-manager" && org === "default"))) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
-        if (command === "pack" && (!scoped || method !== "POST")) {
+        if ((command === "pack" || command === "manage-runs") && (!scoped || method !== "POST")) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
         if (command === "watchdog" && (!scoped || (method !== "GET" && method !== "POST"))) {
@@ -583,12 +587,15 @@ export default function authoringPlugin(): Plugin {
           // Allow for escaping the JSON pack inside a request and for its review token.
           const limit = command === "pack" ? 2 * MAX_ORGANIZATION_PACK_BYTES + 1024 :
             command === "create-guided-project" ? 128 * 1024 :
-            guidedUpgrade ? 1024 : (wizard && command !== "project/plan") || isSetup || geminiSetup ? 16 * 1024 : MAX_BODY_BYTES;
+            guidedUpgrade || command === "manage-runs" ? 1024 : (wizard && command !== "project/plan") || isSetup || geminiSetup ? 16 * 1024 : MAX_BODY_BYTES;
           const readRes = await readBody(req, limit);
           if (!readRes.ok) {
             return sendJson(res, readRes.status, { ok: false, error: readRes.error });
           }
 
+          if (command === "manage-runs") {
+            return forwardPython("studio-manage-runs", [org], readRes.body);
+          }
           if (command === "pack") {
             return forwardPython("pipeline.authoring", [...baseAuthorArgs, "pack"], readRes.body);
           }

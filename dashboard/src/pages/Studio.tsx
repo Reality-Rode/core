@@ -1,6 +1,6 @@
 import { PolicyAssignments } from "@/components/PolicyAssignments";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -23,7 +23,9 @@ import { ShadowInterview } from "@/components/ShadowInterview";
 import { applyPreferences, type Preference } from "@/lib/shadowing";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
 import { RecordType, typeClass } from "@/components/RecordType";
-import { displayName } from "@/lib/displayNames";
+import { definitionName, displayName } from "@/lib/displayNames";
+import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "@/components/RunControls";
+import { canPromoteProposal, visibleRunControls } from "@/lib/runControls";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
 import { BulkPolicyMetadataEditor, PolicyMetadataFields } from "@/components/PolicyMetadataEditor";
 import { metadataDraft, metadataFromDraft } from "@/lib/policyMetadata";
@@ -722,6 +724,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
 
   const proposalHeader = proposalDetail?.proposal ?? proposals?.find(row => row.id === selectedProposalId);
   const [proposalError, setProposalError] = useState<string | null>(null);
+  const [promotionError, setPromotionError] = useState<string | null>(null);
   const proposalRequest = useRef(0);
   const proposalAbort = useRef<AbortController | null>(null);
   useEffect(() => () => proposalAbort.current?.abort(), []);
@@ -745,6 +748,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     setProposalError(null);
     setReviewActionError(null);
     setReviewNotice(null);
+    setPromotionError(null);
     setConfirmWeakening(false);
     setRefineFeedback("");
     setRefinement(null);
@@ -893,18 +897,26 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const choices = (groups ?? []).filter(team => assignableTeams.includes(team.id) && !linked.includes(team));
   const destination = choices.find(team => team.id === (teamChoice ?? searchParams.get("group")));
 
+  const stagedProposalId = proposalDetail?.proposal.status === "staged" ? proposalDetail.proposal.id : undefined;
+  const checksProposalRuns = Boolean(authoringEnabled && canManageDocuments && organizationId && stagedProposalId);
+  const proposalRuns = useRunControls(checksProposalRuns ? organizationId : undefined, stagedProposalId);
+  const visibleBlockers = visibleRunControls(proposalRuns.runs ?? [], teamId);
+  const blockersClear = checksProposalRuns && canPromoteProposal(proposalRuns.runs,
+    proposalRuns.checking || proposalRuns.verifying || Boolean(proposalRuns.mutation));
+
   const handlePromote = async () => {
     if (!proposalDetail || busy) return;
     const { kind, target_id, status, id } = proposalDetail.proposal;
     const promote = status === "staged";
     const team = kind === "workflow" && !managerScope ? destination : undefined;
-    if (promote && ownerReview && !ownerCanApprove) return;
+    if (promote && (!blockersClear || (ownerReview && !ownerCanApprove))) return;
     if (!promote && (status !== "promoted" || !team)) return;
     const request = proposalRequest.current;
     setBusy(true);
     setError(null);
     setTeamError(null);
     setReviewActionError(null);
+    setPromotionError(null);
     try {
       if (promote && feedbackScope && proposalDetail.feedback_review_revision) {
         await approveOwnerProposal(organization, "approve-feedback", id, proposalDetail.feedback_review_revision);
@@ -941,9 +953,10 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         }
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (ownerReview && request === proposalRequest.current) setReviewActionError(message);
-      else setError(message);
+      if (mounted.current && proposalRequest.current === request) {
+        setPromotionError(err instanceof Error ? err.message : String(err));
+        if (promote) proposalRuns.refresh();
+      }
     } finally {
       setBusy(false);
     }
@@ -1722,6 +1735,26 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               <details className="mt-3 rounded-lg border border-border p-3"><summary className="cursor-pointer text-xs font-semibold">Technical identifiers and source</summary><dl className="mt-2 grid gap-1 text-xs"><dt className="text-muted">Proposal reference</dt><dd className="num break-all">{proposalDetail.proposal.id}</dd><dt className="mt-1 text-muted">Affected record reference</dt><dd className="num break-all">{proposalDetail.proposal.target_id}</dd><dt className="mt-1 text-muted">Source path</dt><dd className="num break-all">{proposalDetail.proposal.target_relpath}</dd></dl></details>
             </section>
 
+            {checksProposalRuns && <section className="space-y-3 rounded-control border border-border bg-surface p-4">
+              <RunCheckHeader title="Runs blocking promotion" checking={proposalRuns.checking}
+                disabled={busy || proposalRuns.verifying || Boolean(proposalRuns.mutation)} refresh={proposalRuns.refresh} />
+              <RunCheckStatus controls={proposalRuns} />
+              {blockersClear && <p role="status" className="text-secondary">No managed runs are blocking this proposal.</p>}
+              {visibleBlockers.length > 0 && <p className="text-secondary">
+                Finish or cancel these runs before promoting the change.
+              </p>}
+              {visibleBlockers.map(run => <RunControlCard key={run.run_id + ":" + run.version} run={run} organization={organizationId}
+                workflowLabel={definitionName("workflow", run.workflow_id)} teamLabel={run.team_id ?
+                  groups?.find(team => team.id === run.team_id)?.name ?? run.team_id : "No team recorded"}
+                disabled={busy || proposalRuns.verifying || Boolean(proposalRuns.mutation)}
+                cancelling={proposalRuns.mutation === run.run_id}
+                onCancel={() => void proposalRuns.cancel(run)} />)}
+              {proposalRuns.runs && visibleBlockers.length < proposalRuns.runs.length && <p className="text-secondary">
+                <Link to={"/studio?" + new URLSearchParams({ tab: "proposals", proposal: proposalDetail.proposal.id })}
+                  className="rr-focus font-semibold text-accent-mid underline">Review blockers in All teams</Link>
+              </p>}
+            </section>}
+
             {feedbackScope && (
               <section className="space-y-3 rounded-control border border-border bg-page p-3">
                 <h3 className="font-semibold">Role feedback from chat</h3>
@@ -1931,6 +1964,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               </section>
             ) : null}
 
+            <ErrorBanner message={promotionError} title="Promotion error" />
             {proposalDetail.proposal.status === "staged" && (!ownerReview || canManageDocuments) ? (
               <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
                 {ownerReview && <button type="button" disabled={busy}
@@ -1938,7 +1972,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   onClick={() => void handleOpenProposal(proposalDetail.proposal.id)}>Refresh review</button>}
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || Boolean(proposalRuns.mutation)}
                   onClick={handleDiscard}
                   className="inline-flex items-center gap-1 rounded-control border border-fail/40 bg-fail-tint px-3 py-1.5 text-xs font-medium text-fail disabled:opacity-50"
                 >
@@ -1947,7 +1981,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 </button>
                 <button
                   type="button"
-                  disabled={busy || (ownerReview ? !ownerCanApprove : weakeningDetected && !confirmWeakening)}
+                  disabled={busy || !blockersClear || (ownerReview ? !ownerCanApprove : weakeningDetected && !confirmWeakening)}
                   onClick={handlePromote}
                   className="inline-flex items-center gap-1 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >

@@ -313,7 +313,7 @@ class WorkflowController:
     ) -> Record:
         # A guided upgrade checks active runs while holding this same lock.
         # Keep the catalog read and run registration on one side of publication.
-        with _authoring_data_lock(self._store_path.parent, production=self.organization_id == "default"):
+        with _authoring_data_lock(self._store_path.parent):
             return self._start_locked(run_id, task, workflow_id, team_id)
 
     def _start_locked(

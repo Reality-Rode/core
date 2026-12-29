@@ -20,7 +20,7 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -865,10 +865,19 @@ def require_complete_library(knowledge_dir: Path) -> None:
         raise ValueError("Pack import pending. Reopen Import pack in local Studio to recover.")
 
 
+@contextmanager
 def _authoring_lock(org: OrgPaths | None):
     if org is None:
-        return nullcontext()
-    return _authoring_data_lock(org.org_root / "data", production=org.manifest is None)
+        yield
+        return
+    # Run start, restart and cancellation use the organization data lock.
+    # Default organization pack imports also guard the production directory.
+    with _authoring_data_lock(org.data_dir):
+        if org.manifest is None:
+            with _authoring_data_lock(org.data_dir, production=True):
+                yield
+        else:
+            yield
 
 
 def _authoring_data_lock(data: Path, *, production: bool = False):
@@ -1022,6 +1031,12 @@ def _promote_proposal(
 
     relpath = str(meta.get("target_relpath") or default_target_relpath(meta["kind"], meta["target_id"]))
     live_target = _confined_path(kdir, relpath)
+    if org is not None and org.manifest is not None and kdir != org.knowledge_dir:
+        raise ValueError("Promotion does not match the organization knowledge directory")
+    if org is not None and kdir == org.knowledge_dir:
+        from .run_management import check_publication
+
+        check_publication(org, meta, bundle["artifact_markdown"])
     manifest_update = _new_role_manifest_update(org, meta, live_target) if org and org.manifest else None
     artifact = _prepare_artifact(meta["kind"], bundle["artifact_markdown"], live_target)
     _guard_reserved_document(live_target, meta["target_id"], artifact)
