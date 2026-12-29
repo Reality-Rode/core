@@ -686,9 +686,9 @@ export async function listAuthorProposals(status?: string): Promise<AuthoringPro
   return out.proposals || [];
 }
 
-export async function getAuthorProposal(id: string, preview = true): Promise<AuthoringProposalDetail> {
+export async function getAuthorProposal(id: string, preview = true, signal?: AbortSignal): Promise<AuthoringProposalDetail> {
   const qs = `?id=${encodeURIComponent(id)}${preview ? "&preview=1" : ""}`;
-  return authorFetch<AuthoringProposalDetail>(`/api/author/proposals${qs}`);
+  return authorFetch<AuthoringProposalDetail>(`/api/author/proposals${qs}`, { signal });
 }
 
 export function editWorkflowDraft(target_id: string, artifact_markdown: string,

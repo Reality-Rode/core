@@ -778,6 +778,36 @@ def sanitize_handoff(handoff: str | None) -> str | None:
     sanitized = "\n".join(out_lines).strip()
     return sanitized or _REDACTION_MARKER
 
+_snapshot_docs: ContextVar[tuple[Path, list[dict]] | None] = ContextVar("snapshot_docs", default=None)
+
+
+@contextmanager
+def reuse_snapshot_docs(knowledge_dir: Path) -> Iterator[None]:
+    """Reuse only an immutable, private evaluation tree for one synchronous pass."""
+    docs = _read_pack_docs(knowledge_dir)
+    if isinstance(docs, str):
+        raise ValueError(docs)
+    token = _snapshot_docs.set((knowledge_dir, docs))
+    try:
+        yield
+    finally:
+        _snapshot_docs.reset(token)
+
+
+def _read_pack_docs(knowledge_dir: Path) -> list[dict] | str:
+    all_docs: list[dict] = []
+    resolved_root = knowledge_dir.resolve()
+    for root, dirs, files in os.walk(knowledge_dir):
+        dirs[:] = [d for d in dirs if d != "proposals"]
+        for name in sorted(files):
+            if name.endswith(".md"):
+                path = Path(root) / name
+                if not path.resolve().is_relative_to(resolved_root):
+                    return f"Knowledge document escapes its root: {path}"
+                all_docs.append(_parse_md(path))
+    return all_docs
+
+
 def build_pack(
     knowledge_dir: Path,
     role_id: str,
@@ -793,20 +823,12 @@ def build_pack(
     if not knowledge_dir.exists():
         return {"ok": False, "error": "missing role"}
 
-    all_docs: list[dict] = []
-    role_doc = None
-    for root, dirs, files in os.walk(knowledge_dir):
-        dirs[:] = [d for d in dirs if d != "proposals"]
-        for f in sorted(files):
-            if f.endswith(".md"):
-                p = Path(root) / f
-                if not p.resolve().is_relative_to(knowledge_dir.resolve()):
-                    return {"ok": False, "error": f"Knowledge document escapes its root: {p}"}
-                doc = _parse_md(p)
-                if doc["id"] == role_id and doc["type"] == "role":
-                    role_doc = doc
-                all_docs.append(doc)
-
+    snapshot = _snapshot_docs.get()
+    all_docs = snapshot[1] if snapshot and snapshot[0] == knowledge_dir else _read_pack_docs(knowledge_dir)
+    if isinstance(all_docs, str):
+        return {"ok": False, "error": all_docs}
+    role_doc = next((doc for doc in reversed(all_docs)
+                     if doc["id"] == role_id and doc["type"] == "role"), None)
     if role_doc is None:
         return {"ok": False, "error": "missing role"}
 

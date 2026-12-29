@@ -1,26 +1,35 @@
 ## Summary
 
-Phase 5 of 5. Compare one instruction revision against its baseline on paired, independently reviewed behavioral cases. Include verified upstream handoffs in workflow trials. This builds on https://github.com/Reality-Rode/core/pull/53.
+Speed up Studio proposal reviews and keep workflow, policy and role reads responsive during a preview. Review actions wait for the current preview to finish.
 
 ## Changes
 
-- [`dashboard/src/lib/api.ts:L313`](https://github.com/Reality-Rode/core/blob/9c113f6c81f6735f95756ce8e13b8a39af8a554f/dashboard/src/lib/api.ts#L313) Type the additional optional export fields so older snapshots still load.
-- [`dashboard/src/pages/Experiments.tsx:L116`](https://github.com/Reality-Rode/core/blob/9c113f6c81f6735f95756ce8e13b8a39af8a554f/dashboard/src/pages/Experiments.tsx#L116) Display paired outcomes, high misses, retries, revisions and resource use.
-- [`docs/experiment-loop.md:L3`](https://github.com/Reality-Rode/core/blob/9c113f6c81f6735f95756ce8e13b8a39af8a554f/docs/experiment-loop.md#L3) Document isolated behavioral campaigns and interpretation limits.
-- [`packages/pipeline/src/pipeline/experiment_loop.py:L662`](https://github.com/Reality-Rode/core/blob/9c113f6c81f6735f95756ce8e13b8a39af8a554f/packages/pipeline/src/pipeline/experiment_loop.py#L662) Keep confirmation and holdout budgeting in the promotion controller.
-- [`packages/pipeline/src/pipeline/experiment_runner.py:L417`](https://github.com/Reality-Rode/core/blob/9c113f6c81f6735f95756ce8e13b8a39af8a554f/packages/pipeline/src/pipeline/experiment_runner.py#L417) Expose development comparisons without access to confirmation cases.
-- [`packages/pipeline/src/pipeline/export_ui.py:L645`](https://github.com/Reality-Rode/core/blob/9c113f6c81f6735f95756ce8e13b8a39af8a554f/packages/pipeline/src/pipeline/export_ui.py#L645) Include scoped aggregates and actual check outcomes in the dashboard export.
-- [`packages/pipeline/src/pipeline/review_experiments.py:L1`](https://github.com/Reality-Rode/core/blob/9c113f6c81f6735f95756ce8e13b8a39af8a554f/packages/pipeline/src/pipeline/review_experiments.py#L1) Bind paired trials to exact instructions, checkers, cases and decision criteria.
-- [`packages/pipeline/tests/test_review_experiments.py:L1`](https://github.com/Reality-Rode/core/blob/9c113f6c81f6735f95756ce8e13b8a39af8a554f/packages/pipeline/tests/test_review_experiments.py#L1) Exercise strict comparison guards, budget limits and safe public projections.
+- [`dashboard/server/authoringPlugin.ts:L332-L417`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/authoringPlugin.ts#L332-L417) Route authenticated panel reads to separate document and preview workers. Start the first preview worker while loading the list.
+- [`dashboard/server/catalogWorker.ts:L10-L40`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/catalogWorker.ts#L10-L40) Manage bounded queues, process shutdown and response isolation for the JSON worker protocol.
+- [`dashboard/src/lib/api.ts:L689-L692`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/lib/api.ts#L689-L692) Forward cancellation signals to the proposal request.
+- [`dashboard/src/pages/Studio.tsx:L1474-L1496`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/pages/Studio.tsx#L1474-L1496) Show the selected summary immediately, offer retry on failure and cancel obsolete reads.
+- [`dashboard/scripts/onboarding-server.test.mjs:L44-L84`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/scripts/onboarding-server.test.mjs#L44-L84) Check authorization, identifier validation and abandoned requests.
+- [`packages/pipeline/src/pipeline/authoring.py:L885-L942`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/src/pipeline/authoring.py#L885-L942) Resolve the selected organization on each read and preserve the CLI output rules. Count evaluation results from the existing traces.
+- [`packages/pipeline/src/pipeline/injector.py:L785-L820`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/src/pipeline/injector.py#L785-L820) Share parsed documents within one private evaluation snapshot.
+- [`packages/pipeline/tests/test_authoring.py:L649-L684`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/tests/test_authoring.py#L649-L684) Check source freshness, organization isolation and separate before and after scans.
 
 ## Why
 
-A lower return rate could reflect weaker review. Compare first attempts, critical misses, false returns on clean work and eventual approval under the same checker.
+Opening a record repeatedly started Python for organization validation and again for the read. Preview generation also ran duplicate evaluations and repeatedly scanned the same private copy of the knowledge tree. Reusing the interpreter and limiting each snapshot to one scan reduces that work while keeping reads fresh.
 
 ## Subsystem Impact
 
-Adds opt-in development and confirmation commands plus private experiment records and a dashboard summary. Trials run against isolated legacy packs. The synthetic holdout is visible to repository readers. Confirmation does not publish or apply instructions.
+Studio's authenticated GET handlers use a dedicated document worker and up to two preview workers. Startup still affects the first list request. Closing a drawer drops queued work and lets active evaluations clean up their temporary directories. Authoring mutations stay on their existing paths.
 
 ## Verification
 
-`python -B -m pytest -q --tb=short packages/pipeline/tests/test_review_experiments.py packages/pipeline/tests/test_experiment_runner.py packages/pipeline/tests/test_experiment_loop.py packages/pipeline/tests/test_experiment_registry.py` passed 28 tests. The paired runner used synthetic provider responses. From dashboard on Node 24, `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vite/bin/vite.js build` passed.
+On the isolated PR branch with Node 24 and the repository Python environment, the following checks passed.
+
+- From `dashboard`, `node --experimental-strip-types --test` with the test files listed in the package test script passed all 94 tests.
+- From `dashboard`, `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vite/bin/vite.js build` passed.
+- `python -B -m pytest -q packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_org_authoring.py --tb=short` passed all 22 tests.
+- `git diff --cached --check` passed.
+
+A local middleware smoke test returned HTTP 200 for the proposal list and all three document kinds. Warm document reads took 11–61 ms. The initial cold list request took 10.3 seconds during concurrent checks. These are server timings on one machine.
+
+The wider Python suite was run on the shared development checkout before isolating this branch. It reported 1,763 passes, one skip and five failures. Four reproduced with the original document loader in usage isolation, changelist policy wiring and startup benchmarks. A Git configuration failure passed on retry. The full suite was not repeated on this branch.

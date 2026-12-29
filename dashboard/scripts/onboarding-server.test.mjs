@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
+import { jsonWorker } from "../server/catalogWorker.ts";
 import { EventEmitter } from "node:events";
 import authoringPlugin from "../server/authoringPlugin.ts";
 
@@ -11,9 +15,9 @@ function localStudio(host = "127.0.0.1") {
   const tag = plugin.transformIndexHtml("")?.tags?.find(item => item.attrs.name === "rr-author-token");
   let handle;
   plugin.configureServer({ middlewares: { use(handler) { handle = handler; } } });
-  return async (url, { authenticated = true, remoteAddress = "127.0.0.1", origin } = {}) => {
+  return async (url, { authenticated = true, remoteAddress = "127.0.0.1", origin, method = "POST" } = {}) => {
     const req = Object.assign(new EventEmitter(), {
-      method: "POST", url, socket: { remoteAddress },
+      method, url, socket: { remoteAddress },
       headers: {
         host: "127.0.0.1:5173", origin,
         ...(authenticated && tag && { authorization: "Bearer " + tag.attrs.content }),
@@ -36,3 +40,45 @@ for (const command of ["project/instructions", "workflow/documents"]) {
     assert.equal(await localStudio("0.0.0.0")(url), 403);
   });
 }
+
+test("panel reads require desktop authorization and valid identifiers before worker dispatch", async () => {
+  const invoke = localStudio();
+  for (const path of ["proposals", "proposals?id=example&preview=1", "doc?kind=role&id=example"]) {
+    const url = "/api/orgs/default/author/" + path;
+    assert.equal(await invoke(url, { method: "GET", authenticated: false }), 401);
+    assert.equal(await invoke(url, { method: "GET", origin: "https://other.invalid" }), 403);
+  }
+  for (const path of ["proposals?id=../outside", "doc?kind=role&id=../outside", "doc?kind=other&id=x"]) {
+    assert.equal(await invoke("/api/orgs/default/author/" + path, { method: "GET" }), 400);
+  }
+});
+
+test("abandoned preview reads leave the queue and late replies cannot reach a new selection", async t => {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
+  });
+  const writes = [];
+  child.stdin.on("data", data => writes.push(JSON.parse(data).id));
+  const mock = t.mock.method(childProcess, "spawn", () => child);
+  syncBuiltinESMExports();
+  const worker = jsonWorker("python", ".", {}, []);
+  t.after(() => {
+    worker.close();
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const first = new AbortController();
+  const second = new AbortController();
+  const a = worker.request({ id: "a" }, 5000, first.signal);
+  const b = worker.request({ id: "b" }, 5000, second.signal);
+  const c = worker.request({ id: "c" }, 5000);
+  first.abort();
+  second.abort();
+  await Promise.all([assert.rejects(a), assert.rejects(b)]);
+  assert.equal(worker.pending, 2);
+  child.stdout.write('{"ok":true,"data":{"id":"a"}}\n');
+  assert.deepEqual(writes, ["a", "c"]);
+  child.stdout.write('{"ok":true,"data":{"id":"c"}}\n');
+  assert.deepEqual(await c, { id: "c" });
+  assert.equal(worker.pending, 0);
+});

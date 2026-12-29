@@ -25,13 +25,13 @@ from typing import Any
 
 import yaml
 
+from .injector import reuse_frontmatter, reuse_snapshot_docs
 from .redaction import redact_obj
 from .org_resolver import OrgPaths
 from .role_injection_export import (
     _find_evals_roles_dir,
     _find_knowledge_dir,
     discover_active_docs,
-    records as role_records,
     traces as role_traces,
 )
 from .workflow_spec import parse_workflow_spec
@@ -252,6 +252,7 @@ def _copy_knowledge_without_proposals(src_kdir: Path, dst_kdir: Path) -> None:
         dst_kdir.mkdir(parents=True, exist_ok=True)
 
 
+@reuse_frontmatter()
 def preview_proposal(
     *,
     kind: str,
@@ -307,8 +308,8 @@ def preview_proposal(
         else:
             tmp_edir.mkdir(parents=True, exist_ok=True)
 
-        before_recs = role_records(knowledge_dir=tmp_kdir, evals_dir=tmp_edir)
-        before_tr = role_traces(knowledge_dir=tmp_kdir, evals_dir=tmp_edir)
+        with reuse_snapshot_docs(tmp_kdir):
+            before_tr = role_traces(knowledge_dir=tmp_kdir, evals_dir=tmp_edir)
 
         tmp_target = _confined_path(tmp_kdir, relpath)
         _atomic_write_text(tmp_target, norm_artifact)
@@ -334,8 +335,8 @@ def preview_proposal(
             if ediff:
                 diffs[f"evals/roles/{eval_rel}"] = ediff
 
-        after_recs = role_records(knowledge_dir=tmp_kdir, evals_dir=tmp_edir)
-        after_tr = role_traces(knowledge_dir=tmp_kdir, evals_dir=tmp_edir)
+        with reuse_snapshot_docs(tmp_kdir):
+            after_tr = role_traces(knowledge_dir=tmp_kdir, evals_dir=tmp_edir)
 
     before_by_id = {str(t["id"]): t for t in before_tr}
     after_by_id = {str(t["id"]): t for t in after_tr}
@@ -360,10 +361,10 @@ def preview_proposal(
                 affected_roles_set.add(str(at["agent_id"]))
 
     dry_run_summary = {
-        "before_passed": sum(1 for r in before_recs if r.get("passed")),
-        "before_total": len(before_recs),
-        "after_passed": sum(1 for r in after_recs if r.get("passed")),
-        "after_total": len(after_recs),
+        "before_passed": sum(1 for r in before_tr if r.get("passed")),
+        "before_total": len(before_tr),
+        "after_passed": sum(1 for r in after_tr if r.get("passed")),
+        "after_total": len(after_tr),
         "newly_passing": sorted(newly_passing),
         "newly_failing": sorted(newly_failing),
         "affected_roles": sorted(affected_roles_set),
@@ -881,6 +882,63 @@ def studio_workflow(
     return {"dispatch": dispatch}
 
 
+def _require_host_authoring() -> None:
+    from .workflow_access import _profile_directory
+
+    prefix = Path(sys.prefix).resolve()
+    if prefix.parent == _profile_directory() / "project-runtimes":
+        raise ValueError("Live authoring requires the local Studio host")
+
+
+def _printable(command: str, out: dict[str, Any]) -> dict[str, Any]:
+    # Local editor round trips must preserve the owner's source verbatim.
+    if command == "workflow-draft":
+        return out
+    if command == "get-doc" and out.get("ok") is not False:
+        return {
+            **redact_obj({k: v for k, v in out.items() if k not in ("markdown", "eval_yaml")}),
+            "markdown": out.get("markdown", ""),
+            "eval_yaml": out.get("eval_yaml", ""),
+        }
+    return redact_obj(out)
+
+
+def _panel_read(root: Path, request: dict[str, Any]) -> dict[str, Any]:
+    from .org_context import resolve_org
+
+    _require_host_authoring()
+    try:
+        org = resolve_org(root, request["org"])
+    except (ValueError, OSError, RecursionError, yaml.YAMLError):
+        return {"status": 404, "payload": {"ok": False, "error": "Organization not found"}}
+    kdir = org.knowledge_dir
+    edir = org.org_root / org.manifest.evals.role_evals if org.manifest else None
+    command = request["kind"]
+    try:
+        if command == "get-doc":
+            out = get_live_doc(kdir, edir, request["docKind"], request["id"])
+        elif command == "get":
+            out = get_proposal(kdir, request["id"], evals_dir=edir, include_preview=request.get("preview") is True)
+        elif command == "list":
+            out = {"ok": True, "proposals": list_proposals(kdir, status=request.get("status"))}
+        else:
+            raise ValueError("Invalid read command")
+    except Exception as exc:
+        out = {"ok": False, "error": str(exc)}
+    return {"status": 400 if out.get("ok") is False else 200, "payload": _printable(command, out)}
+
+
+def _serve_reads() -> None:
+    root = Path.cwd()
+    for line in sys.stdin.buffer:
+        try:
+            result = _panel_read(root, json.loads(line))
+            response = json.dumps({"ok": True, "data": result}, ensure_ascii=True, allow_nan=False)
+        except Exception:
+            response = '{"ok":false}'
+        print(response, flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.authoring")
     parser.add_argument("--repo", type=Path, default=None)
@@ -988,20 +1046,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(redact_obj({"ok": False, "error": str(exc)})))
         return 1
 
-    if args.cmd == "workflow-draft":
-        # Local editor round trip, like get-doc. Do not rewrite the owner's source.
-        print(json.dumps(out))
-    elif args.cmd == "get-doc" and isinstance(out, dict) and out.get("ok") is not False:
-        printable = {
-            **redact_obj({k: v for k, v in out.items() if k not in ("markdown", "eval_yaml")}),
-            "markdown": out.get("markdown", ""),
-            "eval_yaml": out.get("eval_yaml", ""),
-        }
-        print(json.dumps(printable))
-    else:
-        print(json.dumps(redact_obj(out)))
+    print(json.dumps(_printable(args.cmd, out)))
     return 0 if out.get("ok", True) is not False else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    if sys.argv[1:] == ["panel-reads"]:
+        _serve_reads()
+    else:
+        raise SystemExit(main())
