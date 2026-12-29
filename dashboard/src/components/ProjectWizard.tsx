@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, FolderOpen, LoaderCircle, Sparkles, X } from "lucide-react";
-import { CodexModelPicker, studioRequest, useCodexSetup } from "./CodexSetup";
+import { studioRequest } from "@/lib/studioRequest";
+import { resolveModel, sourceLabel, type ModelSource } from "@/lib/modelSelection";
+import { useAIConnections } from "./AIConnections";
+import { ModelPicker } from "./ModelPicker";
 import { hasManagedPlanReview, planRequest, projectPath, childFolder, wizardError, type ProjectPlan } from "@/lib/projectWizard";
 import { suggestSetupId, validSetupId } from "@/lib/teamSetup";
 
@@ -11,7 +14,7 @@ const secondary = button + " border border-border bg-surface hover:bg-page";
 const example = "I’m making a weekly newsletter for a community garden. Have someone gather updates, a writer draft the issue and an editor check facts. Get my approval before sending anything.";
 const steps = ["Describe", "Folder", "Review"];
 type Directory = { path: string; parent: string; folders: string[]; truncated: boolean };
-type GeneratedTeam = { plan: ProjectPlan; model: string };
+type GeneratedTeam = { plan: ProjectPlan; source: ModelSource };
 type Creation = { id: string; onboarding: { ready: boolean; error?: string } };
 
 export function TeamReview({ plan }: { plan: ProjectPlan }) {
@@ -84,10 +87,10 @@ export function ProjectWizard({ onClose, onManual }: { onClose: () => void; onMa
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [creating, setCreating] = useState(false);
-  const codex = useCodexSetup("default", true);
-  const model = codex.model;
-  const modelReady = !codex.busy && codex.status?.states.execution_permitted &&
-    codex.status.model === model;
+  const connections = useAIConnections("default", true);
+  const [picked, setPicked] = useState<string | null>(null);
+  const selection = resolveModel(connections.catalog, [], picked);
+  const model = selection.model;
   const id = customId ?? suggestSetupId(name, true).slice(0, 80);
   const validId = validSetupId(id) && id !== "default";
   const folder = validId ? projectPath(parent, id) : "";
@@ -134,17 +137,17 @@ export function ProjectWizard({ onClose, onManual }: { onClose: () => void; onMa
   }
 
   function generate() {
-    if (!modelReady || !folder || !description.trim() || replacement) return;
+    if (!model || connections.busy || !folder || !description.trim() || replacement) return;
+    setPicked(selection.value);
     void run("Checking the project folder…", async signal => {
       await studioRequest("default", "project/folder", { path: parent.trim(), new_id: id }, signal);
       signal.throwIfAborted();
       setProgress("Designing your team and checking the handoffs…");
-      const result = await studioRequest<{ plan: ProjectPlan }>("default", "project/plan", planRequest(description, model), signal);
+      const result = await studioRequest<GeneratedTeam>("default", "project/plan", planRequest(description, model), signal);
       signal.throwIfAborted();
       if (!hasManagedPlanReview(result.plan)) throw new Error("Generate the team again to review its tags and message permissions.");
-      const proposal = { plan: result.plan, model };
-      if (team) setReplacement(proposal);
-      else setTeam(proposal);
+      if (team) setReplacement(result);
+      else setTeam(result);
       go(2);
       content.current?.scrollTo(0, 0);
     });
@@ -249,27 +252,25 @@ export function ProjectWizard({ onClose, onManual }: { onClose: () => void; onMa
           {folder ? <p className="break-all rounded-control border border-border bg-surface p-3 text-sm">{folder}</p>
             : (parent || !validId) && <p role="alert" className="text-sm text-fail">{!validId ? "Choose a valid folder name other than default." : "Network shares aren’t supported. Browse or paste the full parent folder path."}</p>}
           {!plan && <div className="space-y-2 border-t border-border pt-3">
-            <CodexModelPicker setup={codex} disabled={busy} />
-            {codex.error && <p role="alert" className="text-xs text-fail">{codex.error}</p>}
-            {codex.busy ? <p role="status" className="text-xs text-secondary">Checking the Default Studio Codex connection…</p>
-              : !modelReady && <p className="text-xs text-secondary">Save a model and run a live probe, or <a href="/o/default/studio#codex-setup" target="_blank" rel="noopener" className="underline">check the Codex connection in Default Studio</a>.</p>}
-            <p className="text-xs leading-5 text-secondary">Generation sends your description to Codex. Folder paths and files stay on this computer.</p>
+            <ModelPicker setup={connections} value={selection.value} onChange={setPicked}
+              disabled={busy} unavailable={selection.unavailable} />
+            {model && <p className="text-xs leading-5 text-secondary">Generation sends your description to {sourceLabel(model)}. Folder paths and files stay on this computer.</p>}
           </div>}
         </div> : team && <div className="space-y-5">
           <div>
             <h3 data-focus tabIndex={-1} className="font-semibold">Review the AI proposal</h3>
-            <p className="mt-1 text-xs text-secondary">Generated with {team.model} in Codex</p>
+            <p className="mt-1 text-xs text-secondary">Generated by {sourceLabel(team.source)}</p>
           </div>
           <div className="flex flex-wrap items-end gap-2">
-            <CodexModelPicker setup={codex} disabled={busy || Boolean(replacement)} />
-            <button className={secondary} disabled={busy || !modelReady || !folder || Boolean(replacement)}
+            <ModelPicker setup={connections} value={selection.value} onChange={setPicked}
+              disabled={busy} unavailable={selection.unavailable} />
+            <button className={secondary} disabled={busy || connections.busy || !model || !folder || Boolean(replacement)}
               onClick={generate}>Generate again</button>
           </div>
-          {codex.error && <p role="alert" className="text-xs text-fail">{codex.error}</p>}
-          <p className="text-xs leading-5 text-secondary">Generation sends your description to Codex.</p>
+          {model && <p className="text-xs leading-5 text-secondary">Generation sends your description to {sourceLabel(model)}.</p>}
           {replacement && <div className="space-y-3 rounded-control border border-border bg-page p-3">
             <h4 className="font-semibold">Replacement team</h4>
-            <p className="text-xs text-secondary">Generated with {replacement.model} in Codex</p>
+            <p className="text-xs text-secondary">Generated by {sourceLabel(replacement.source)}</p>
             <details>
               <summary className="rr-focus cursor-pointer text-sm font-medium">Review replacement</summary>
               <div className="mt-3"><TeamReview plan={replacement.plan} /></div>
@@ -303,7 +304,7 @@ export function ProjectWizard({ onClose, onManual }: { onClose: () => void; onMa
             {step > 0 && <ArrowLeft size={15} />}{step === 0 ? "Cancel" : "Back"}
           </button>
           {step === 0 ? <button className={primary} disabled={!name.trim() || !description.trim()} onClick={() => go(1)}>Choose folder <ArrowRight size={15} /></button>
-            : step === 1 ? <button className={primary} disabled={busy || !folder || (!plan && !modelReady)}
+            : step === 1 ? <button className={primary} disabled={busy || !folder || (!plan && (!model || connections.busy))}
               onClick={() => plan ? go(2) : generate()}>{plan ? "Review team" : "Generate team"} <ArrowRight size={15} /></button>
               : <button className={primary} disabled={busy || Boolean(replacement)} onClick={create}>Create project</button>}
         </>}

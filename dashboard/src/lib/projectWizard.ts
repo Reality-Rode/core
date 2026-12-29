@@ -1,3 +1,5 @@
+import { exactSelection, providerError, type ManagedSelection } from "./modelSelection.ts";
+
 export type ProjectPlan = {
   team_name: string;
   workflow: { id: string; name: string; steps: string[]; channels: ProjectChannel[] };
@@ -32,8 +34,8 @@ export function childFolder(base: string, id: string) {
 }
 
 // Keep the folder, organization and application state out of model requests.
-export function planRequest(description: string, model: string) {
-  return { description: description.trim(), model };
+export function planRequest(description: string, model: ManagedSelection) {
+  return { description: description.trim(), ...exactSelection(model) };
 }
 
 export function wizardError(err: unknown) {
@@ -42,9 +44,7 @@ export function wizardError(err: unknown) {
   if (message === "REFUSE_REQUEST") return "Check the project description and remove any sensitive details before trying again.";
   if (message === "REFUSE_JOB_EXPIRED") return "The saved team request expired. Generate again to start a fresh request.";
   if (message === "REFUSE_JOB_OFFLINE") return "Studio lost contact with the team request. Use the same description and model to reconnect.";
-  if (message === "REFUSE_MODEL" || message === "REFUSE_MODEL_CHANGED" || message === "REFUSE_PROVIDER") {
-    return "Check the saved model and live probe in the Default organization’s Studio.";
-  }
-  if (message.startsWith("REFUSE_")) return "Studio could not finish the request. Check the connection and try again.";
+  if (message.startsWith("REFUSE_")) return providerError(message) ??
+    "Studio could not finish the request. Check the connection and try again.";
   return message || "Setup could not finish. Your choices are still here.";
 }

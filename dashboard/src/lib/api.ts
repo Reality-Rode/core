@@ -1,3 +1,4 @@
+import type { ModelSource } from "./modelSelection";
 import { generation, pendingDraft } from "./studioJobs.ts";
 
 export function orgDataUrl(url: string): string {
@@ -592,6 +593,7 @@ export type DrafterProvider = {
 };
 
 export type DraftProposal = {
+  source?: ModelSource;
   kind: "policy" | "role" | "workflow";
   target_id: string;
   artifact_markdown: string;
@@ -776,8 +778,8 @@ export async function listDrafterProviders(signal?: AbortSignal): Promise<Drafte
 function draftJob(command: "draft" | "refine", payload: object | undefined, signal: AbortSignal) {
   const token = getAuthorToken();
   if (!token) throw new Error("Local Studio authoring is unavailable.");
-  return generation<{ draft: DraftProposal }>(window.location.pathname.split("/")[2], token, command, payload, signal)
-    .then(({ draft }) => draft);
+  return generation<{ draft: DraftProposal; source?: ModelSource }>(window.location.pathname.split("/")[2], token, command, payload, signal)
+    .then(({ draft, source }) => source ? { ...draft, source } : draft);
 }
 
 export function hasPendingDraft(): boolean {
@@ -789,6 +791,8 @@ export async function resumeDraft(signal: AbortSignal): Promise<DraftProposal> {
 }
 
 export async function draftWithAgent(payload: {
+  choice?: string;
+  revision?: string;
   provider?: string;
   model?: string;
   kind: "policy" | "role" | "workflow";
@@ -800,6 +804,9 @@ export async function draftWithAgent(payload: {
 }
 
 export async function refineWithAgent(payload: {
+  choice?: string;
+  revision?: string;
+  model?: string;
   provider?: string;
   proposal: {
     kind: "policy" | "role" | "workflow";

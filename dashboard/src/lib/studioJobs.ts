@@ -2,6 +2,21 @@ type Command = "draft" | "refine" | "shadow/scenarios" | "project/plan";
 type Ticket = { id: string; digest: string };
 const memory = new Map<string, Ticket>();
 
+// Possession of the public loopback page is not proof of owning a Google
+// sign-in. Keep the tab binding across reloads, separate from job payloads.
+let transientSession = "";
+export function geminiSession(start = false): Record<string, string> {
+  const key = "studio-google-tab";
+  let session = transientSession;
+  try { session ||= sessionStorage.getItem(key) ?? ""; } catch { /* Memory only. */ }
+  if (!session && start) {
+    session = crypto.randomUUID();
+    transientSession = session;
+    try { sessionStorage.setItem(key, session); } catch { /* Memory only. */ }
+  }
+  return session ? { "X-Studio-Session": session } : {};
+}
+
 function storageKey(org: string, command: Command) {
   const params = new URLSearchParams(window.location.search);
   return JSON.stringify(["studio-job", org, params.get("group"), params.get("example") ?? params.get("team"), command]);
@@ -45,6 +60,11 @@ function pause(ms: number, signal: AbortSignal) {
 export async function generation<T>(
   org: string, token: string, command: Command, payload: object | undefined, signal: AbortSignal,
 ): Promise<T> {
+  if (payload && "provider" in payload && payload.provider === "claude-code") {
+    // Interactive, in-memory handoffs have no persisted job or automatic retry.
+    const { requestClaude } = await import("../components/ClaudeHandoff");
+    return requestClaude<T>(org, token, command, payload, signal);
+  }
   const scope = storageKey(org, command);
   const body = JSON.stringify(payload);
   const digest = body && Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body))))
@@ -52,12 +72,17 @@ export async function generation<T>(
   signal.throwIfAborted();
   // Keep an interrupted interview or refinement recoverable even if the
   // user tries a different example while the first job is still running.
-  const key = command === "draft" ? scope : scope + digest;
-  const previous = read(key);
+  const scopedDraft = command === "draft" ? read(scope) : undefined;
+  const key = scope + (digest ?? scopedDraft?.digest);
+  const previous = read(key) ?? (scopedDraft?.digest === (digest ?? scopedDraft?.digest) ? scopedDraft : undefined);
   if (!body && (command !== "draft" || !previous)) throw new Error("REFUSE_JOB_EXPIRED");
   let submitting = Boolean(body && previous?.digest !== digest);
   const id = submitting ? crypto.randomUUID() : previous!.id;
-  if (submitting) save(key, { id, digest });
+  if (submitting) {
+    const ticket = { id, digest };
+    if (command === "draft" && !scopedDraft) save(scope, ticket);
+    else save(key, ticket);
+  }
   const url = `/api/orgs/${org}/author/`;
   let failures = 0;
   let missing = 0;
@@ -74,6 +99,7 @@ export async function generation<T>(
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`, "Content-Type": "application/json",
+          ...geminiSession(),
           ...(submitting ? { "X-Studio-Job": id } : {}),
         },
         body: submitting ? body : JSON.stringify({ id, command }),
@@ -99,6 +125,7 @@ export async function generation<T>(
     }
     if (response.status !== 202 || !result.pending) {
       if (read(key)?.id === id) save(key);
+      if (command === "draft" && read(scope)?.id === id) save(scope);
       if (!response.ok || !result.ok) throw new Error(result.error || "REFUSE_BACKEND");
       return result as T;
     }
