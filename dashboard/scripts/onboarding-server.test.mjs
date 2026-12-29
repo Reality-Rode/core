@@ -37,6 +37,19 @@ function localStudio(host = "127.0.0.1", readRegistry) {
   };
 }
 
+test("dashboard checks and updates require a scoped local authoring session", async () => {
+  const url = "/api/orgs/default/author/dashboard-update";
+  const invoke = localStudio();
+  for (const method of ["GET", "POST"]) {
+    assert.equal(await invoke(url, { method, authenticated: false }), 401);
+    assert.equal(await invoke(url, { method, origin: "https://other.invalid" }), 403);
+    assert.equal(await invoke(url, { method, remoteAddress: "192.0.2.1" }), 403);
+    assert.equal(await localStudio("0.0.0.0")(url, { method }), 403);
+    assert.equal(await invoke("/api/author/dashboard-update", { method }), 404);
+  }
+  assert.equal(await invoke(url, { method: "DELETE" }), 404);
+});
+
 test("scoped authoring reads reuse the registry only for authenticated named requests", async () => {
   let reads = 0;
   const invoke = localStudio("127.0.0.1", async () => {

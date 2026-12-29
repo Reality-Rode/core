@@ -666,6 +666,14 @@ async function authorFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return data;
 }
 
+export function checkDashboardUpdate(signal: AbortSignal) {
+  return authorFetch<{ available: boolean }>("/api/author/dashboard-update", { signal });
+}
+
+export function updateDashboard() {
+  return authorFetch<{ ok: true }>("/api/author/dashboard-update", { method: "POST" });
+}
+
 export function createOrganization(input: {
   id: string; name: string; template: import("./teamSetup").StarterId; target_repo?: string;
 }) {

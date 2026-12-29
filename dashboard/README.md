@@ -14,6 +14,12 @@ npm run dev
 
 Open the URL printed by Vite, usually `http://localhost:5173`. The app redirects the root path to `/o/default`. The organization selector changes the `/o/<org-id>` route and the data URL namespace.
 
+## Update the dashboard
+
+On page load, the local dashboard checks the official RealityRode Git remote (`origin/main`) in the background. **Update Dashboard** appears when your local `main` can fast-forward and the dashboard files differ. Save open drafts before confirming. The update fast-forwards the entire checkout and reloads the page. Commit or stash local changes first. If dependencies changed, run `npm ci` in `dashboard` and restart Vite.
+
+Feature branches, static previews and read-only viewers skip the check. If Git or the remote is unavailable, you can keep using the dashboard.
+
 ## Inspect a result
 
 Choose **Quality checks** and search for a description or an exact case ID. Open a result for the explanation, then expand **Technical details** to inspect its reference and evidence. To keep those fields visible, use **Data and settings** → **Keep technical details open**. See [examples and navigation](../docs/ui-spec.md) and [how the numbers are calculated](../docs/metrics.md).
