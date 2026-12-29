@@ -154,14 +154,35 @@ python -B -m pipeline.orgs create studio-sandbox --name "Studio sandbox" --templ
 python -B -m pipeline.orgs validate studio-sandbox
 ```
 
+### Optional documentation edits for a directory team
+
+By default, roles that forbid code edits cannot write project files. A local owner can assign ordinary documentation to selected read roles. Bind the team to the exact target repository root, then add a mapping in the frontmatter of its local `orgs/<organization>/knowledge/workflows/game-delivery.md`. Use the installed team ID and the role IDs that should receive this permission. For example, a team named `creative` can enable two roles.
+
+```yaml
+docs_editors:
+  creative:
+    - role-producer
+    - role-game-designer
+```
+
+This applies to new directory-routed Game Delivery tickets and steps. Only roles that already forbid `edit-code` and do not forbid `edit-docs` qualify. It leaves starter templates, other teams and managed provider runs unchanged. Existing tickets must start a fresh session to gain permission. Removing a grant prevents further use of that permission.
+
+For an enrolled step, omitting `--assigned-paths` assigns the repository's lowercase `docs/` folder. Give concurrent writers distinct files or subfolders, such as `--assigned-paths "docs/design/movement.md"` or `--assigned-paths "docs/design/"`. Use literal paths. An explicitly empty assignment stays read-only. Check for `docs_only` and the effective paths in the admission response before writing.
+
+The role can create and edit regular, non-executable Markdown (`.md`) and plain-text (`.txt`) documents. Keep agent instructions, policies, workflows, automation and other machine inputs out of scope. Linked files, deletes, renames and commits are outside this permission. Keep machine-consumed material outside the prose directory, including any project-specific control files the harness cannot recognize.
+
+The CLI evaluates Git evidence at record and handoff time. A disallowed change fails the check for the whole turn. This retrospective check cannot prevent a shell write, detect an edit restored before inspection or observe untracked files excluded by Git. Use an isolated checkout and filesystem permissions when prevention is required.
+
+### Supervised handoff
+
 From the RealityRode checkout, admit one ticket against the target repository. Reuse the session and workflow IDs for all seven roles. The producer records the approved brief, checks, dependencies, budget and assigned paths. Before each handoff, record a passing turn within the assignment. The Git commit, staged changes and working files must still match that record. An empty assignment is read-only. Project paths such as `data/` and `traces/` need explicit grants just like other files.
 
 ```powershell
 $session = 'dash-pilot-01'
 $workflowRun = 'dash-pilot-run-01'
-python -B -m pipeline.session_hook admit --session $session --task "<approved ticket>" --workflow game-delivery --workflow-run-id $workflowRun --assigned-paths "Docs/brief.md" --repo D:\games\sample-game --org studio-sandbox
-python -B -m pipeline.session_hook record --session $session --actions "read_file" --outcome passed --shell-ran --assigned-paths "Docs/brief.md" --repo D:\games\sample-game --org studio-sandbox
-python -B -m pipeline.session_hook handoff --session $session --text "<decisions, evidence, open questions and next checks>" --assigned-paths "Docs/design.md" --repo D:\games\sample-game --org studio-sandbox
+python -B -m pipeline.session_hook admit --session $session --task "<approved ticket>" --workflow game-delivery --workflow-run-id $workflowRun --assigned-paths "docs/brief.md" --repo D:\games\sample-game --org studio-sandbox
+python -B -m pipeline.session_hook record --session $session --actions "read_file" --outcome passed --shell-ran --assigned-paths "docs/brief.md" --repo D:\games\sample-game --org studio-sandbox
+python -B -m pipeline.session_hook handoff --session $session --text "<decisions, evidence, open questions and next checks>" --assigned-paths "docs/design.md" --repo D:\games\sample-game --org studio-sandbox
 ```
 
 Each workflow session advances through producer, game designer, gameplay engineer, UI/effects artist, QA tester, reviewer and security reviewer. Keep each turn to the active role’s ticket. When the routing suggestion meets its confidence threshold, `--auto-role` creates a standalone single-role ticket. Otherwise it starts a producer workflow. Use explicit `--workflow game-delivery` admission for the supervised seven-stage handoff. Re-admission does not change an active studio role. Role and path changes require handoff or rework. A failed verification needs a passing rerun before handoff.
@@ -169,7 +190,7 @@ Each workflow session advances through producer, game designer, gameplay enginee
 QA and either reviewer may return a defect to the producer for bounded rework.
 
 ```powershell
-python -B -m pipeline.session_hook rework --session $session --reason "<defect and evidence>" --target-role role-producer --assigned-paths "Docs/design.md" --repo D:\games\sample-game --org studio-sandbox
+python -B -m pipeline.session_hook rework --session $session --reason "<defect and evidence>" --target-role role-producer --assigned-paths "docs/design.md" --repo D:\games\sample-game --org studio-sandbox
 ```
 
 The director decides whether to retry or stop after defects. After rework, rebuild and rerun affected and integrated checks against the new revision. Set the record outcome and shell flag to match checks actually run. Completion after security review records the director-decision boundary. The director reviews the exact candidate and evidence, resolves creative ambiguity and decides acceptance. Agents cannot merge, upload to a store, publish externally or release a build.

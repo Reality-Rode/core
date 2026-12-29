@@ -477,6 +477,36 @@ def _resolve_repo_for_session(
     return find_core_root()
 
 
+def _docs_editor(knowledge_dir: Path, state: dict[str, Any]) -> bool:
+    """Only a local Studio workflow may enroll a directory team's read roles."""
+    if (state.get("workflow_id") != STUDIO_WORKFLOW_ID or not state.get("studio_project")
+            or not state.get("team_id") or "edit-code" not in state.get("forbidden", ())
+            or "edit-docs" in state["forbidden"]):
+        return False
+    path = _workflow_path(knowledge_dir, STUDIO_WORKFLOW_ID)
+    settings = _parse_frontmatter(path.read_text(encoding="utf-8")).get("docs_editors")
+    roles = settings.get(state["team_id"]) if isinstance(settings, dict) else None
+    return isinstance(roles, list) and state.get("role_id") in roles
+
+
+def _assign_studio_docs(
+    knowledge_dir: Path, state: dict[str, Any], team: _TeamAdmission | None,
+    assigned: list[str] | None,
+) -> None:
+    # Pin on entry to a step. A re-admission must never authorize earlier edits.
+    state.pop("docs_only", None)
+    if (team is None or not _docs_editor(knowledge_dir, state)
+            or team.route.directory != Path(state["studio_project"])):
+        return
+    from .edit_scope import is_document_claim
+
+    paths = ["docs/"] if assigned is None else assigned
+    if not paths or not all(is_document_claim(team.route.directory, path) for path in paths):
+        return
+    state["docs_only"] = True
+    state["assigned_paths"] = paths
+
+
 def _studio_project(
     knowledge_dir: Path,
     state: dict[str, Any] | None,
@@ -498,6 +528,8 @@ def _studio_project(
         raise ValueError("Studio repository must match the organization's target repository")
     if state and state.get("studio_project") != str(project):
         raise ValueError("Studio target repository changed since admission")
+    if state and state.get("docs_only") and not _docs_editor(knowledge_dir, state):
+        raise ValueError("Studio documentation permission was revoked. Start a new session.")
     for path in assigned or []:
         confined_path(project, path.replace("\\", "/"))
     for path in (state or {}).get("assigned_paths") or []:
@@ -521,6 +553,7 @@ def _check_session_git(
         assigned_paths=state.get("assigned_paths"),
         exclude_runtime=not studio,
         passive=studio,
+        docs_only=studio and state.get("docs_only") is True,
     )
     current = None
     if studio:
@@ -603,6 +636,15 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         resp["studio_mode"] = state["studio_mode"]
     if state.get("assigned_paths"):
         resp["assigned_paths"] = list(state["assigned_paths"])
+    if state.get("docs_only") and not state.get("completed"):
+        resp["docs_only"] = True
+        resp["pack_text"] += (
+            "\n\n## Documentation assignment\n"
+            "You may create and edit ordinary Markdown (.md) and text (.txt) under the project docs/ "
+            "folder within these assigned paths: " + json.dumps(state["assigned_paths"]) + ". "
+            "Keep code, agent instructions, policies, tests and automation unchanged. "
+            "Do not delete, rename or commit files. Record the changed paths and verification."
+        )
     if state.get("rework_count"):
         resp["rework_count"] = int(state["rework_count"])
     if state.get("rework_history"):
@@ -1401,6 +1443,8 @@ def admit_session(
     if project is not None and not (state.get("git_baseline") or {}).get("head_sha"):
         return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
     _remember_suggestion(state, suggestion)
+    if project is not None and not existing_studio:
+        _assign_studio_docs(kdir, state, team, parsed_assigned)
     _remember_team_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _attach_suggestion(_pack_response(state), suggestion, role_id)
@@ -1665,6 +1709,8 @@ def handoff_session(
                 "updated_at": _utc_now(),
             }
         )
+        if state.pop("docs_only", None):
+            state.pop("assigned_paths", None)
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
         resp = _pack_response(state)
         hook_result = None if project is not None else _execute_completion_hook(
@@ -1720,6 +1766,7 @@ def handoff_session(
             "updated_at": _utc_now(),
         }
     )
+    _assign_studio_docs(kdir, state, team, parsed_assigned)
     _remember_team_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _pack_response(state)
@@ -1876,6 +1923,7 @@ def rework_session(
     elif parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
 
+    _assign_studio_docs(kdir, state, team, parsed_assigned)
     _remember_team_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _pack_response(state)
@@ -2380,6 +2428,11 @@ def _check_team_session(
 
     if state.get("team_id") != (team.route.team_id if team else None):
         raise ValueError("Session team does not match the directory team")
+    if state.get("docs_only") and (
+        team is None or team.route.directory != Path(state["studio_project"])
+        or not _docs_editor(knowledge_dir, state)
+    ):
+        raise ValueError("Studio documentation permission changed. Start a new session.")
     if team is None or refresh or not state.get("role_id"):
         return
     role_id = state["role_id"]
