@@ -1113,7 +1113,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               </label>
             </div>
             {draftPayload && !draftModel.configured?.local && <p className="mt-2 text-xs text-secondary">
-              Drafting shares the description and relevant definition IDs with {draftModel.model ? sourceLabel(draftModel.model) : draftModel.configured?.label}.
+              {draftModel.model?.provider === "claude-code" ? "Preview what you’ll share before you send the prompt."
+                : <>Drafting shares the description and relevant definition IDs with {draftModel.model ? sourceLabel(draftModel.model) : draftModel.configured?.label}.</>}
             </p>}
             <label className="mt-3 flex flex-col gap-1 text-xs">
               <span className="font-medium text-secondary">Describe what you want to enforce or automate</span>
@@ -1138,7 +1139,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
               >
                 <Sparkles size={14} />
-                {pendingJob === "draft" ? "Drafting…" : "Generate Draft"}
+                {pendingJob === "draft" ? "Drafting…" : draftModel.model?.provider === "claude-code" ? "Ask Claude" : "Generate Draft"}
               </button>
             </div>
           </fieldset>
@@ -1709,7 +1710,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                     onChange={value => { setRefineModel(value); setRefineError(null); }}
                     disabled={busy} unavailable={refineSelection.unavailable} label="Refinement model" />
                   {refinePayload && !refineSelection.configured?.local && <p className="text-xs text-secondary">
-                    Refining sends the staged proposal and your feedback to {refineSelection.model ? sourceLabel(refineSelection.model) : refineSelection.configured?.label}.
+                    {refineSelection.model?.provider === "claude-code" ? "The prompt includes your proposed changes and feedback."
+                      : <>Refining sends the staged proposal and your feedback to {refineSelection.model ? sourceLabel(refineSelection.model) : refineSelection.configured?.label}.</>}
                   </p>}
                   <button
                     type="button"
@@ -1718,7 +1720,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                     className="inline-flex items-center gap-1 rounded-control border border-accent bg-accent-tint px-2.5 py-1 text-xs font-medium text-accent-mid disabled:opacity-50"
                   >
                     <Sparkles size={12} />
-                    {pendingJob === "refine" ? "Refining…" : "Generate refinement"}
+                    {pendingJob === "refine" ? "Refining…" : refineSelection.model?.provider === "claude-code" ? "Ask Claude" : "Generate refinement"}
                   </button>
                 </fieldset>
                 {pendingJob === "refine" && <JobStatus>Generating a refinement…</JobStatus>}

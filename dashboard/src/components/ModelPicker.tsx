@@ -1,5 +1,5 @@
 import { AIConnectionsShortcut, type AIConnectionState } from "@/components/AIConnections";
-import { availableModels, legacyKey, managedKey, managedProviders, providerNames, type LegacyModel } from "@/lib/modelSelection";
+import { availableModels, modelLabel, legacyKey, managedKey, managedProviders, providerNames, type LegacyModel } from "@/lib/modelSelection";
 
 export function ModelPicker({ setup, legacy = [], value, onChange, disabled, unavailable, label = "Model" }: {
   setup: AIConnectionState;
@@ -32,7 +32,7 @@ export function ModelPicker({ setup, legacy = [], value, onChange, disabled, una
             const connectedModels = models.filter(item => item.provider === provider);
             return <optgroup label={providerNames[provider]} key={provider}>
               {connectedModels.length ? connectedModels.map(item =>
-                <option key={managedKey(item, item.revision)} value={managedKey(item, item.revision)}>{item.model}</option>,
+                <option key={managedKey(item, item.revision)} value={managedKey(item, item.revision)}>{item.provider === "claude-code" ? "Claude " + modelLabel(item) : item.model}</option>,
               ) : <option value={provider} disabled>{providerNames[provider]} · No available models</option>}
             </optgroup>;
           })}
@@ -48,7 +48,7 @@ export function ModelPicker({ setup, legacy = [], value, onChange, disabled, una
       Check AI settings to choose an available model.
     </p>}
     {model?.provider === "claude-code" ? <p className="text-xs text-secondary">
-      Review the request and run it in your own Claude Code terminal. You approve what Claude reads and returns.
+      We’ll prepare a prompt for you to copy into Claude. Paste the reply here to review it.
     </p> : model && <p className="text-xs text-secondary">
       The first use of each response format sends a sample check that may use quota.
     </p>}
