@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
+import { AIConnections, useAIConnections } from "@/components/AIConnections";
+import { CodexSetup, useCodexSetup } from "@/components/CodexSetup";
 import { Page } from "@/components/shell";
 import { RecordType } from "@/components/RecordType";
 import { StateMark } from "@/components/StateMark";
 import { TeamDirectories } from "@/components/TeamDirectories";
-import { loadAgentsResult, loadEvalsResult, loadKnowledgeResult, loadMetricsResult, loadProposalsResult, loadTracesResult } from "@/lib/api";
+import { isAuthoringAvailable, loadAgentsResult, loadEvalsResult, loadKnowledgeResult, loadMetricsResult, loadProposalsResult, loadTracesResult } from "@/lib/api";
 import { useTechnicalDetails } from "@/lib/detailPreference";
 
 type SourceState = { label: string; available: boolean };
@@ -11,6 +13,31 @@ type SourceState = { label: string; available: boolean };
 function localTime(value?: string): string {
   if (!value || !Number.isFinite(new Date(value).getTime())) return "Time unavailable";
   return new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+}
+
+function ConnectionSettings({ organization }: { organization: string }) {
+  const setup = useAIConnections(organization, true);
+  const [executionOpen, setExecutionOpen] = useState(() => window.location.hash === "#workflow-execution");
+  useEffect(() => {
+    const id = window.location.hash.slice(1);
+    if (id === "ai-connections" || id === "workflow-execution") {
+      document.getElementById(id)?.scrollIntoView({ block: "start" });
+    }
+  }, []);
+  return <section className="my-5 space-y-4 rounded-2xl border border-border bg-surface p-5 shadow-sm sm:p-6" aria-labelledby="ai-connections">
+    <h2 id="ai-connections" className="text-base font-semibold">AI connections</h2>
+    <AIConnections setup={setup} />
+    <details id="workflow-execution" className="scroll-mt-6" open={executionOpen}
+      onToggle={event => setExecutionOpen(event.currentTarget.open)}>
+      <summary className="rr-focus cursor-pointer text-sm font-semibold">Managed workflow execution</summary>
+      {executionOpen && <WorkflowExecutionConnection organization={organization} busy={setup.busy} />}
+    </details>
+  </section>;
+}
+
+function WorkflowExecutionConnection({ organization, busy }: { organization: string; busy: boolean }) {
+  const setup = useCodexSetup(organization, true);
+  return <div className="mt-3"><CodexSetup setup={setup} authoringBusy={busy} showModelPicker /></div>;
 }
 
 export function SettingsPage() {
@@ -48,6 +75,7 @@ export function SettingsPage() {
 
   return <Page title="Data and settings" lede="Choose what this view includes and understand when its data was last available.">
     <TeamDirectories />
+    {isAuthoringAvailable() && <ConnectionSettings key={orgId} organization={orgId} />}
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(17rem,.85fr)]">
       <section className="rounded-2xl border border-border bg-surface p-5 shadow-sm sm:p-6">
         <div className="flex items-center gap-3"><RecordType kind="organization" /><span className="text-muted" aria-hidden="true">·</span><code className="num break-all text-sm text-secondary">{orgId}</code></div>
