@@ -759,6 +759,39 @@ export async function promoteAuthorProposal(payload: {
   });
 }
 
+export type RunControl = {
+  reference?: string;
+  run_id: string;
+  workflow_id: string;
+  team_id: string | null;
+  status: string;
+  version: number;
+  active_step_id: string | null;
+  health: "current" | "invalid" | "unknown" | "attention" | "ended";
+  reason: string | null;
+  can_cancel: boolean;
+  can_restart: boolean;
+  revoked: boolean;
+};
+
+type RunListFilter = { proposal_id?: string; run_id?: never } | { run_id: string; proposal_id?: never };
+
+export async function listRunControls(organization: string, filter: RunListFilter = {}, signal?: AbortSignal) {
+  const result = await authorFetch<{ ok: true; runs: RunControl[] }>(
+    `/api/orgs/${encodeURIComponent(organization)}/author/manage-runs`,
+    { method: "POST", body: JSON.stringify({ action: "list", ...filter }), signal },
+  );
+  if (result?.ok !== true || !Array.isArray(result.runs)) throw new Error("The run check did not return a run list.");
+  return result.runs;
+}
+
+export async function cancelManagedRun(organization: string, runId: string, expectedVersion: number) {
+  const result = await authorFetch<{ ok: true }>(`/api/orgs/${encodeURIComponent(organization)}/author/manage-runs`, {
+    method: "POST", body: JSON.stringify({ action: "cancel", run_id: runId, expected_version: expectedVersion }),
+  });
+  if (result?.ok !== true) throw new Error("The run service did not confirm cancellation.");
+}
+
 export async function discardAuthorProposal(payload: {
   id: string;
   reason?: string;

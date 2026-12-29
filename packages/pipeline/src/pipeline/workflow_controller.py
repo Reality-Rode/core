@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Collection, Mapping
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -312,8 +312,7 @@ class WorkflowController:
     ) -> Record:
         # A guided upgrade checks active runs while holding this same lock.
         # Keep the catalog read and run registration on one side of publication.
-        lock = nullcontext() if self.organization_id == "default" else _authoring_data_lock(self._store_path.parent)
-        with lock:
+        with _authoring_data_lock(self._store_path.parent):
             return self._start_locked(run_id, task, workflow_id, team_id)
 
     def _start_locked(

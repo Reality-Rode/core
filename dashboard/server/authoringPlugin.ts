@@ -14,6 +14,7 @@ import { MAX_ORGANIZATION_PACK_BYTES } from "../src/lib/organizationPack.ts";
 const MAX_BODY_BYTES = 262_144;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+const MANAGED_RUN_BRIDGE = "from pipeline.run_management import studio_manage_runs; raise SystemExit(studio_manage_runs())";
 const STUDIO_GET = new Set(["provider/status", "provider/catalog", "workflow/run"]);
 const STUDIO_POST = new Set([
   "provider/configure", "provider/login/start", "provider/login/poll", "provider/login/cancel",
@@ -183,9 +184,12 @@ function runPythonModule(
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const py = resolvePythonExe(repoRoot);
+    // Only the fixed run-control bridge receives the host's operator grant.
+    const managedRuns = moduleName === "studio-manage-runs";
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot), PYTHONIOENCODING: "utf-8" };
-    delete env.RR_WORKFLOW_OPERATOR_TOKEN;
-    const child = spawn(py, ["-B", "-m", moduleName, ...args], {
+    if (!managedRuns) delete env.RR_WORKFLOW_OPERATOR_TOKEN;
+    const entry = managedRuns ? ["-c", MANAGED_RUN_BRIDGE] : ["-m", moduleName];
+    const child = spawn(py, ["-B", ...entry, ...args], {
       cwd: repoRoot,
       env,
       shell: false,
@@ -415,7 +419,7 @@ export default function authoringPlugin(): Plugin {
         const method = (req.method || "GET").toUpperCase();
         const org = scoped?.[1] ?? "default";
         const command = pathname.slice("/api/author/".length);
-        if (command === "pack" && (!scoped || method !== "POST")) {
+        if ((command === "pack" || command === "manage-runs") && (!scoped || method !== "POST")) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
         const session = req.headers["x-studio-session"];
@@ -522,12 +526,15 @@ export default function authoringPlugin(): Plugin {
           // Allow for escaping the JSON pack inside a request and for its review token.
           const limit = command === "pack" ? 2 * MAX_ORGANIZATION_PACK_BYTES + 1024 :
             command === "create-guided-project" ? 128 * 1024 :
-            guidedUpgrade ? 1024 : (wizard && command !== "project/plan") || isSetup || geminiSetup ? 16 * 1024 : MAX_BODY_BYTES;
+            guidedUpgrade || command === "manage-runs" ? 1024 : (wizard && command !== "project/plan") || isSetup || geminiSetup ? 16 * 1024 : MAX_BODY_BYTES;
           const readRes = await readBody(req, limit);
           if (!readRes.ok) {
             return sendJson(res, readRes.status, { ok: false, error: readRes.error });
           }
 
+          if (command === "manage-runs") {
+            return forwardPython("studio-manage-runs", [org], readRes.body);
+          }
           if (command === "pack") {
             return forwardPython("pipeline.authoring", [...baseAuthorArgs, "pack"], readRes.body);
           }

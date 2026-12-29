@@ -1,42 +1,39 @@
 ## Summary
 
-Give every team a consistent way to ask the user for task-specific access to a blocked local folder. Show the policy in Studio and keep access blocked pending explicit approval.
+Studio shows which managed runs prevent a proposal from being approved. Operators can inspect the affected step, cancel a run after confirmation or copy a recovery prompt into chat. A cancelled run can start again under the current workflow when its saved scope and previous deliveries permit it.
 
 ## Changes
 
-- [`README.md:L11`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/README.md#L11) Link the shared guidance from the getting started section.
-- [`docs/folder-access.md:L1-L32`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/docs/folder-access.md#L1-L32) Explain consent, refusal, host permissions and the request helper.
-- [`packages/pipeline/src/pipeline/folder_access.py:L1-L84`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/folder_access.py#L1-L84) Define the interactive and managed rules and prepare a question without probing the target.
-- [`packages/pipeline/src/pipeline/session_hook.py:L397-L398`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/session_hook.py#L397-L398) Include the core rule in role instructions.
-- [`packages/pipeline/src/pipeline/session_hook.py:L2829-L2843`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/session_hook.py#L2829-L2843) Prepare a request only after the session, organization and team checks.
-- [`packages/pipeline/src/pipeline/workflow_guard.py:L114`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/workflow_guard.py#L114) Include the policy before sealing the managed pack and protect the policy module.
-- [`packages/pipeline/src/pipeline/workflow_controller.py:L747-L773`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/workflow_controller.py#L747-L773) Show managed workers the core policy and filter question routes to active recipients.
-- [`packages/pipeline/src/pipeline/workflow_controller.py:L860-L868`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/workflow_controller.py#L860-L868) Return a blocked request to the authorized operator without accepting the assignment.
-- [`packages/pipeline/tests/test_folder_access.py:L1-L189`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/tests/test_folder_access.py#L1-L189) Exercise the CLI, custom teams, malformed requests, unchanged permissions and a simulated worker question.
-- [`dashboard/src/components/FolderAccessPolicy.tsx:L1-L15`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/src/components/FolderAccessPolicy.tsx#L1-L15) Explain the core rule and the limits of approval.
-- [`dashboard/src/pages/Studio.tsx:L1266`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/src/pages/Studio.tsx#L1266) Display the rule separately from the editable catalog.
-- [`dashboard/scripts/folder-access.test.mjs:L1-L23`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/scripts/folder-access.test.mjs#L1-L23) Check Studio placement and consent guidance.
-- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/package.json#L8) Include the new check in the dashboard test command.
+- [`packages/pipeline/src/pipeline/run_management.py:L1-L317`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/src/pipeline/run_management.py#L1-L317) Use a single dependency check for approval and the blocker list. Report stale workflows and enforce operator and version checks on cancellation.
+- [`packages/pipeline/src/pipeline/authoring.py:L701-L741`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/src/pipeline/authoring.py#L701-L741) Check active runs while holding the organization lock before publishing a proposal.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L311-L316`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/src/pipeline/workflow_controller.py#L311-L316) Serialize new runs with publication so a run cannot start against an outdated review.
+- [`packages/pipeline/src/pipeline/workflow_engine.py:L238`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/src/pipeline/workflow_engine.py#L238) Record whether the run is limited to planning so recovery preserves its scope.
+- [`packages/pipeline/src/pipeline/run_restart.py:L1-L148`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/src/pipeline/run_restart.py#L1-L148) Restart a cancelled task under current permissions, check outstanding deliveries and reuse the replacement ID on retries.
+- [`dashboard/server/authoringPlugin.ts:L17-L537`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/server/authoringPlugin.ts#L17-L537) Route local run requests through the authenticated Studio bridge with a fixed Python entry point.
+- [`dashboard/src/lib/api.ts:L762-L794`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/src/lib/api.ts#L762-L794) Type the listing and cancellation requests and their responses.
+- [`dashboard/src/lib/runControls.ts:L1-L37`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/src/lib/runControls.ts#L1-L37) Scope results by team and workflow and build copyable prompts from validated references.
+- [`dashboard/src/components/RunControls.tsx:L1-L196`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/src/components/RunControls.tsx#L1-L196) Show run health and recovery actions, refresh while open and confirm cancellation against the displayed version.
+- [`dashboard/src/pages/Studio.tsx:L700-L1811`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/src/pages/Studio.tsx#L700-L1811) Show blockers during proposal review and wait for a successful check before enabling approval.
+- [`dashboard/src/pages/Workflow.tsx:L36-L368`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/src/pages/Workflow.tsx#L36-L368) Let operators find and manage runs from workflow history.
+- [`packages/pipeline/tests/test_run_management.py:L1-L210`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/tests/test_run_management.py#L1-L210) Cover stale configuration, policy replacement chains, approval and scoped cancellation.
+- [`packages/pipeline/tests/test_run_restart.py:L1-L255`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/packages/pipeline/tests/test_run_restart.py#L1-L255) Verify retry safety, team and task boundaries, ambiguous legacy runs and workflow changes.
+- [`dashboard/scripts/run-management.test.mjs:L1-L193`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/scripts/run-management.test.mjs#L1-L193) Exercise the local endpoint, selection, approval gating and safe chat prompts.
+- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/dashboard/package.json#L8) Include run management in the dashboard test suite.
+- [`docs/managed-run-recovery.md:L1-L54`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/docs/managed-run-recovery.md#L1-L54) Explain how to find blockers, cancel work and recover from chat.
+- [`CHANGELIST.md:L1-L3`](https://github.com/Reality-Rode/core/blob/feat/run-management-7bf86a/CHANGELIST.md#L1-L3) Summarize the change and record verification for review.
 
 ## Why
 
-Engineers can encounter a folder they need after a task starts. A precise question lets the user decide without permanently expanding an assignment. Existing permissions continue to cover ordinary in-scope work.
+A generic approval error left operators guessing which work to finish. Checking the current catalog and saved steps together also catches runs that depend on an earlier role or a superseded policy. A stale configuration is a reason to investigate. Reading the list never cancels work.
 
 ## Subsystem Impact
 
-The session hook prepares a request for the host prompt or chat. Managed workers can relay a question to an active peer or return it to the authorized operator. A request leaves the step unaccepted and grants no access. The shared rule works with custom roles and both starter teams. It uses no organization-specific paths, accounts or settings. Team routing, sandbox permissions and grants stay unchanged.
+Studio and workflow history use a local organization-scoped endpoint. The pipeline shares a lock between approval and run creation. Cancellation preserves history and invalidates existing assignments. Restart creates a fresh run without inheriting approvals and refuses unresolved deliveries. Legacy snapshots with uncertain planning restrictions cannot silently expand into delivery.
 
 ## Verification
 
-Before integration with main
-
-- `python -B -m pytest packages/pipeline/tests/test_folder_access.py packages/pipeline/tests/test_workflow_guard.py packages/pipeline/tests/test_workflow_controller.py packages/pipeline/tests/test_workflow_references.py -q --tb=short` passed 102 tests.
-- In `dashboard`, `npm test` passed 108 tests and `npm run build` passed with Node 24 after `npm ci --include=optional --no-audit --no-fund`.
-- The full package run (`python -B -m pytest packages -q --import-mode=importlib --tb=short` with the pipeline tests on PYTHONPATH) was interrupted at 38%. No full-suite result is available.
-
-After integrating main at `f370a26`
-
-- In `dashboard`, `npm test` passed all 154 tests and `npm run build` passed with Node 24.
-- Repeating the focused Python command above passed all 102 tests.
-
-After integrating the organization pack update at `2f4ec44`, `node --experimental-strip-types --test scripts/folder-access.test.mjs scripts/organization-pack.test.mjs scripts/pack-transfer.test.mjs` passed in `dashboard`.
+- Pipeline on Windows with Python 3.13, from `packages/pipeline`. Ran six disjoint groups of the 133 test files using `python -B -u -m pytest -vv --tb=short --disable-warnings -o cache_dir=<group-cache> --junitxml=<group-report> <group-files>`. Group i used `sorted(Path('tests').rglob('test_*.py'))[i::6]` for i from 0 through 5. The initial run had 1,715 passes and one skip.
+- After review, ran `python -B -u -m pytest -vv --tb=short --disable-warnings -o cache_dir=<cache> --junitxml=<report> tests/test_run_management.py tests/test_run_restart.py tests/test_authoring.py tests/test_workflow_controller.py tests/test_workflow_engine.py`. All 66 passed. Matched results by test ID against `python -B -m pytest --collect-only -q --disable-warnings -o cache_dir=<cache>`. Of 1,723 current cases, 1,722 passed and one POSIX execute-bit check skips on Windows.
+- From the repository root, `python -B -m pipeline.ci_gate` passed the policy and injection gates. `python -B -m pipeline.export_ui --repo . --org default --out <export-directory>` wrote the UI data.
+- In `dashboard` with Node 24, ran the test command from `package.json` with `node --experimental-strip-types --test` and its listed scripts. All 163 passed. `node ./node_modules/typescript/bin/tsc --noEmit` and `node ./node_modules/vite/bin/vite.js build --outDir <build-directory>` passed.
+- `python -B -m unittest discover -s scripts -p 'test_publication_guard.py'` passed all eight tests. `git diff --cached --check` and `python -B scripts/publication_guard.py staged` passed.
