@@ -414,6 +414,9 @@ export default function authoringPlugin(): Plugin {
         const method = (req.method || "GET").toUpperCase();
         const org = scoped?.[1] ?? "default";
         const command = pathname.slice("/api/author/".length);
+        if (command === "pack" && (!scoped || method !== "POST")) {
+          return sendJson(res, 404, { ok: false, error: "Not found" });
+        }
         const session = req.headers["x-studio-session"];
         const browser = typeof session === "string" && /^[0-9a-f-]{36}$/.test(session)
           ? crypto.createHash("sha256").update(session).digest("hex") : "";
@@ -515,11 +518,17 @@ export default function authoringPlugin(): Plugin {
         if (method === "POST") {
           const directories = command === "team-directories" || command === "save-team-directories";
           const isSetup = directories || command === "create-organization" || command === "create-team" || command === "add-team-workflow";
-          const limit = command === "create-guided-project" ? 128 * 1024 :
+          // Allow for escaping the 256 KiB JSON pack inside a request and for its review token.
+          const limit = command === "pack" ? 2 * MAX_BODY_BYTES + 1024 :
+            command === "create-guided-project" ? 128 * 1024 :
             guidedUpgrade ? 1024 : (wizard && command !== "project/plan") || isSetup || geminiSetup ? 16 * 1024 : MAX_BODY_BYTES;
           const readRes = await readBody(req, limit);
           if (!readRes.ok) {
             return sendJson(res, readRes.status, { ok: false, error: readRes.error });
+          }
+
+          if (command === "pack") {
+            return forwardPython("pipeline.authoring", [...baseAuthorArgs, "pack"], readRes.body);
           }
 
           if (command === "project/folder") {

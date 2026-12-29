@@ -166,6 +166,9 @@ def load_workflow_config(
     workflow_id: str = DEFAULT_WORKFLOW_ID,
 ) -> dict[str, Any]:
     """Load workflow configuration (steps, rework_roles, rework_target, on_complete)."""
+    from .authoring import require_complete_library
+
+    require_complete_library(knowledge_dir)
     wf_path = _workflow_path(knowledge_dir, workflow_id)
     fm: dict[str, Any] = {}
     if wf_path.exists():
@@ -1277,6 +1280,12 @@ def admit_session(
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
 
     state = _load_state(ddir, session_id)
+    from .authoring import require_complete_library
+
+    try:
+        require_complete_library(kdir)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
     refresh = state is not None and team is not None
     if state is not None and state.get("team_id") != (team.route.team_id if team else None):
         return {"ok": False, "error": "Session team does not match the directory team"}
