@@ -644,3 +644,41 @@ def test_visual_workflow_cli_uses_loaded_path_and_only_stages_on_request(tmp_pat
     assert not (kdir / "workflows" / "custom-route.md").exists()
     assert promote_proposal(kdir, staged["id"], evals_dir=edir)["ok"]
     assert "max_transport_retries: 0" in nested.read_text(encoding="utf-8")
+
+
+def test_panel_reads_recheck_org_and_current_source(tmp_path: Path) -> None:
+    kdir, _ = _seed_kdir(tmp_path)
+    for kind, doc_id in (("role", "role-coordinator"), ("workflow", "feature-delivery"), ("policy", "policy-auth")):
+        request = {"org": "default", "kind": "get-doc", "docKind": kind, "id": doc_id}
+        reply = authoring._panel_read(tmp_path, request)
+        assert reply["status"] == 200
+        path = kdir / reply["payload"]["target_relpath"]
+        path.write_text(path.read_text(encoding="utf-8") + "Updated text.", encoding="utf-8")
+        assert authoring._panel_read(tmp_path, request)["payload"]["markdown"].endswith("Updated text.")
+        assert authoring._panel_read(tmp_path, {**request, "org": "missing"})["status"] == 404
+        assert authoring._panel_read(tmp_path, {**request, "kind": "promote"})["status"] == 400
+
+
+def test_preview_scans_each_snapshot_once(tmp_path: Path, monkeypatch) -> None:
+    from pipeline import injector
+
+    kdir, edir = _seed_kdir(tmp_path)
+    role = kdir / "roles" / "role-coordinator.md"
+    original = role.read_text(encoding="utf-8")
+    reads = []
+    parse = injector._parse_md
+
+    def observe(path):
+        doc = parse(path)
+        if path.name == role.name:
+            reads.append(doc["text"])
+        return doc
+
+    monkeypatch.setattr(injector, "_parse_md", observe)
+    preview_proposal(kind="role", target_id="role-coordinator", artifact_markdown=original + "New instruction.",
+                     knowledge_dir=kdir, evals_dir=edir)
+    assert len(reads) == 2
+    assert "New instruction." not in reads[0]
+    assert "New instruction." in reads[1]
+    assert injector._snapshot_docs.get() is None
+    assert role.read_text(encoding="utf-8") == original

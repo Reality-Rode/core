@@ -1,3 +1,4 @@
+import { jsonWorker } from "./panelWorker.ts";
 import { GENERATION, studioJobs, type StudioReply } from "./studioJobs.ts";
 import { liveOrganizationRegistries } from "./liveDataPlugin.ts";
 import type { Plugin } from "vite";
@@ -329,6 +330,14 @@ export default function authoringPlugin(): Plugin {
     },
     configureServer(server) {
       const studio = studioWorker(repoRoot);
+      const readEnv: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot), PYTHONIOENCODING: "utf-8" };
+      delete readEnv.RR_WORKFLOW_OPERATOR_TOKEN;
+      const reader = () => jsonWorker(resolvePythonExe(repoRoot), repoRoot, readEnv, ["-m", "pipeline.authoring", "panel-reads"]);
+      const documents = reader();
+      // A dry run can take seconds. It must never queue ordinary document reads.
+      const previews = reader();
+      const overflow = reader();
+      server.httpServer?.once("close", () => { documents.close(); previews.close(); overflow.close(); });
       const jobs = studioJobs();
       server.httpServer?.once("close", studio.stop);
       server.middlewares.use(async (req, res, next) => {
@@ -394,6 +403,36 @@ export default function authoringPlugin(): Plugin {
           } catch { return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" }); }
         }
         const command = pathname.slice("/api/author/".length);
+        if (method === "GET" && (command === "doc" || command === "proposals")) {
+          const id = parsed.searchParams.get("id");
+          const docKind = parsed.searchParams.get("kind");
+          const status = parsed.searchParams.get("status");
+          const preview = command === "proposals" && !!id && parsed.searchParams.get("preview") === "1";
+          if (command === "doc" && !["policy", "role", "workflow"].includes(docKind || "")) {
+            return sendJson(res, 400, { ok: false, error: "Invalid kind" });
+          }
+          if ((command === "doc" || id) && !ID_RE.test(id || "")) {
+            return sendJson(res, 400, { ok: false, error: command === "doc" ? "Invalid doc id" : "Invalid proposal id" });
+          }
+          const query = command === "doc" ? { kind: "get-doc", org, docKind, id }
+            : id ? { kind: "get", org, id, preview }
+            : { kind: "list", org, status: status && ["staged", "promoted", "discarded"].includes(status) ? status : null };
+          const controller = new AbortController();
+          const cancel = () => controller.abort();
+          res.once?.("close", cancel);
+          try {
+            // Overlap interpreter startup with the list request, without reading any proposal early.
+            if (query.kind === "list") previews.warm();
+            const worker = !preview ? documents : previews.pending <= overflow.pending ? previews : overflow;
+            const reply = await worker.request(query, preview ? 120_000 : 30_000, controller.signal) as StudioReply;
+            return sendJson(res, reply.status, reply.payload);
+          } catch {
+            if (controller.signal.aborted) return;
+            return sendJson(res, 503, { ok: false, error: "Authoring backend unavailable" });
+          } finally {
+            res.off?.("close", cancel);
+          }
+        }
         if ((command === "shadow/scenarios" || command === "project/instructions" || command === "workflow/documents") && !scoped) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
@@ -426,48 +465,11 @@ export default function authoringPlugin(): Plugin {
           return forwardStudio(command === "workflow/run" ? { id: parsed.searchParams.get("id") } : {});
         }
 
-        if (method === "GET" && pathname === "/api/author/proposals") {
-          const idParam = parsed.searchParams.get("id");
-          if (idParam) {
-            if (!ID_RE.test(idParam)) {
-              return sendJson(res, 400, { ok: false, error: "Invalid proposal id" });
-            }
-            const args = [...baseAuthorArgs, "get", "--id", idParam];
-            if (parsed.searchParams.get("preview") === "1") {
-              args.push("--preview");
-            }
-            return forwardPython("pipeline.authoring", args);
-          }
-          const statusParam = parsed.searchParams.get("status");
-          const args = [...baseAuthorArgs, "list"];
-          if (statusParam && ["staged", "promoted", "discarded"].includes(statusParam)) {
-            args.push("--status", statusParam);
-          }
-          return forwardPython("pipeline.authoring", args);
-        }
 
         if (method === "GET" && pathname === "/api/author/providers") {
           return forwardPython("pipeline.drafter", [...baseDrafterArgs, "providers"]);
         }
 
-        if (method === "GET" && pathname === "/api/author/doc") {
-          const kindParam = parsed.searchParams.get("kind") || "";
-          const idParam = parsed.searchParams.get("id") || "";
-          if (!["policy", "role", "workflow"].includes(kindParam)) {
-            return sendJson(res, 400, { ok: false, error: "Invalid kind" });
-          }
-          if (!ID_RE.test(idParam)) {
-            return sendJson(res, 400, { ok: false, error: "Invalid doc id" });
-          }
-          return forwardPython("pipeline.authoring", [
-            ...baseAuthorArgs,
-            "get-doc",
-            "--kind",
-            kindParam,
-            "--id",
-            idParam,
-          ]);
-        }
 
         if (method === "POST") {
           const directories = command === "team-directories" || command === "save-team-directories";

@@ -667,7 +667,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     }
   };
 
+  const proposalHeader = proposalDetail?.proposal ?? proposals?.find(row => row.id === selectedProposalId);
+  const [proposalError, setProposalError] = useState<string | null>(null);
   const proposalRequest = useRef(0);
+  const proposalAbort = useRef<AbortController | null>(null);
+  useEffect(() => () => proposalAbort.current?.abort(), []);
   const stopRefinement = useCallback(() => {
     const job = agentJob.current;
     if (job?.kind !== "refine") return;
@@ -677,20 +681,24 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   useEffect(() => () => stopRefinement(), [activeTab, stopRefinement]);
   const handleOpenProposal = async (id: string) => {
     const request = ++proposalRequest.current;
+    proposalAbort.current?.abort();
+    const controller = new AbortController();
+    proposalAbort.current = controller;
     stopRefinement();
     setSelectedProposalId(id);
     setTeamChoice(undefined);
     setTeamError(null);
-    setProposalDetail((current) => current?.proposal.id === id ? current : null);
+    setProposalDetail(null);
+    setProposalError(null);
     setConfirmWeakening(false);
     setRefineFeedback("");
     setRefineError(null);
     setError(null);
     try {
-      const detail = await getAuthorProposal(id, true);
+      const detail = await getAuthorProposal(id, true, controller.signal);
       if (mounted.current && request === proposalRequest.current) setProposalDetail(detail);
     } catch (err) {
-      if (mounted.current && request === proposalRequest.current) setError(err instanceof Error ? err.message : String(err));
+      if (mounted.current && request === proposalRequest.current) setProposalError(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -1478,18 +1486,29 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         open={selectedProposalId !== null}
         onClose={() => {
           proposalRequest.current += 1;
+          proposalAbort.current?.abort();
           stopRefinement();
           setSelectedProposalId(null);
           setProposalDetail(null);
         }}
-        title={proposalDetail ? displayName({ kind: "proposal", title: proposalDetail.proposal.summary, id: proposalDetail.proposal.id }) : "Proposal details"}
-        subtitle={proposalDetail ? `${proposalDetail.proposal.author || "Author unavailable"} · ${proposalDetail.proposal.updated_at}` : undefined}
+        title={proposalHeader ? displayName({ kind: "proposal", title: proposalHeader.summary, id: proposalHeader.id }) : "Proposal details"}
+        subtitle={proposalHeader ? `${proposalHeader.author || "Author unavailable"} · ${proposalHeader.updated_at}` : undefined}
         headerActions={
-          proposalDetail ? <StatusBadge status={proposalDetail.proposal.status} /> : undefined
+          proposalHeader ? <StatusBadge status={proposalHeader.status} /> : undefined
         }
       >
         {!proposalDetail ? (
-          <p className="text-sm text-muted">Loading proposal details…</p>
+          proposalError ? <div role="alert" className="space-y-3 text-sm">
+            <p>Could not load this proposal. {proposalError}</p>
+            <button className="rr-focus font-semibold underline" type="button" disabled={busy}
+              onClick={() => selectedProposalId && void handleOpenProposal(selectedProposalId)}>Retry proposal</button>
+          </div> : <div className="space-y-3 text-sm">
+            {proposalHeader && <>
+              <RecordType kind={proposalHeader.kind} />
+              <p className="whitespace-pre-wrap break-words">{proposalHeader.summary}</p>
+            </>}
+            <p role="status" className="text-muted">Checking the live definition and preparing the review...</p>
+          </div>
         ) : (
           <div className="space-y-5 text-sm">
             <section className={`rounded-xl border border-border border-l-4 border-l-[var(--rr-edge)] bg-surface p-4 ${typeClass("proposal")}`}>
