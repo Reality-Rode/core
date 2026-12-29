@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .alignment import score_alignment
+from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import _parse_frontmatter, build_pack, normalize_provider, sanitize_handoff
 from . import git_enforcement, review_events
@@ -392,6 +393,9 @@ def build_pack_text(
         f"Role: {role_id} | Workflow: {workflow_id} | Step: {step}",
         f"Forbidden actions: {', '.join(forbidden) if forbidden else 'none'}",
         f"Output contract: {output_contract or 'see role card'}",
+        "",
+        "## Local folder access (core policy)",
+        INTERACTIVE_POLICY,
         "",
         "## Injected Notes",
     ]
@@ -2649,6 +2653,10 @@ def main(argv: list[str] | None = None) -> int:
     p_rework.add_argument("--review-request-id")
     p_rework.add_argument("--submission-digest")
 
+    p_folder = sub.add_parser("request-folder", help="Prepare a user permission question from stdin JSON")
+    p_folder.add_argument("--session", required=True)
+    p_folder.add_argument("--repo", type=Path, default=None)
+
     p_review = sub.add_parser("review-request")
     p_review.add_argument("--session", required=True, help="Admitted author session")
     p_review.add_argument("--reviewer-session", required=True)
@@ -2706,7 +2714,7 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 
     for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion,
-                           p_record, p_watchdog, p_show, p_workflow, p_review, p_resolve, p_triage):
+                           p_record, p_watchdog, p_show, p_workflow, p_review, p_resolve, p_triage, p_folder):
         command_parser.add_argument("--org", default=None)
     args = parser.parse_args(argv)
 
@@ -2818,6 +2826,21 @@ def main(argv: list[str] | None = None) -> int:
             args.workflow = _team_workflow(team, org.knowledge_dir, getattr(args, "workflow", None), state)
             if state and state.get("workflow_id") not in team.workflow_ids:
                 raise ValueError("Session workflow is unavailable for the directory team")
+        if args.cmd == "request-folder":
+            if (not state or state.get("session_id") != args.session or not state.get("role_id")
+                    or state.get("completed") is not False):
+                raise ValueError("Folder requests require an active session")
+            # Windows may decode redirected stdin using the system code page.
+            raw = getattr(sys.stdin, "buffer", sys.stdin).read(16385)
+            if len(raw) > 16384:
+                raise ValueError("Folder request too large")
+            if isinstance(raw, bytes):
+                try:
+                    raw = raw.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    raise ValueError("Provide the folder request as UTF-8 JSON") from None
+            print(json.dumps(prepare_request(raw)))
+            return 0
         if args.cmd == "review-request":
             ddir = args.data_dir or org.data_dir
             if _managed_refusal(canonical_data, args.reviewer_session) or _managed_refusal(ddir, args.reviewer_session):

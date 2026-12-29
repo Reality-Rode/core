@@ -8,6 +8,7 @@ RealityRode organizes agent work around versioned knowledge, roles, policies and
 
 - **[Current roadmap](docs/roadmap.md)** sets the order of work. RealityRode Engineering remains the default organization. [Game Dev Studio](docs/plans/game-dev-studio.md) is the first proposed specialist pilot.
 - **[Architecture today](docs/architecture.md)** explains the session hook, knowledge server, evaluation harness and dashboard. The [runtime proposal](docs/plans/organization-runtime.md) describes future authorization and independent verification.
+- **[Local folder access](docs/folder-access.md)** explains how engineers ask the user for task-specific access when a folder is blocked. The policy applies to every organization and team.
 - **[Organizations](docs/plans/multi-organization-architecture.md)** covers the existing software template, project selection and separate data directories.
 - **[Benchmark guide](docs/injection-benchmark.md)** explains the existing checks. The [startup comparison](docs/plans/startup-benchmark-plan.md) and [playable studio trials](docs/plans/studio-benchmarks.md) are proposed experiments.
 

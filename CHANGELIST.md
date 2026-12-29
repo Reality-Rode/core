@@ -1,35 +1,42 @@
-# Move an organization's teams and active library between Studio installations
-
 ## Summary
 
-Choose **All teams → Studio → Export organization pack** in Workflows, Roles or Policies. In the receiving organization, use **Import pack** to review the destination, conflicts and permissions before applying the file. Import preserves existing definitions and adds the incoming teams in one transaction.
+Give every team a consistent way to ask the user for task-specific access to a blocked local folder. Show the policy in Studio and keep access blocked pending explicit approval.
 
 ## Changes
 
-- [`dashboard/src/pages/Studio.tsx:L1240-L1244`](https://github.com/Reality-Rode/core/blob/ee3dad419043c7964941a89f05d9fa9a049a0132/dashboard/src/pages/Studio.tsx#L1240-L1244) Offer organization export alongside import in the desktop organization view.
-- [`dashboard/src/components/PackReview.tsx:L168-L175`](https://github.com/Reality-Rode/core/blob/ee3dad419043c7964941a89f05d9fa9a049a0132/dashboard/src/components/PackReview.tsx#L168-L175) Name the receiving organization and explain the file limits before preview.
-- [`dashboard/src/lib/organizationPack.ts:L20-L52`](https://github.com/Reality-Rode/core/blob/ee3dad419043c7964941a89f05d9fa9a049a0132/dashboard/src/lib/organizationPack.ts#L20-L52) Keep the complete version 3 envelope and enforce UTF-8 byte limits with compact JSON fallback.
-- [`dashboard/server/authoringPlugin.ts:L522-L523`](https://github.com/Reality-Rode/core/blob/ee3dad419043c7964941a89f05d9fa9a049a0132/dashboard/server/authoringPlugin.ts#L522-L523) Allow escaped organization files on the authenticated pack route while retaining limits on other routes.
-- [`packages/pipeline/src/pipeline/organization_pack.py:L496-L636`](https://github.com/Reality-Rode/core/blob/ee3dad419043c7964941a89f05d9fa9a049a0132/packages/pipeline/src/pipeline/organization_pack.py#L496-L636) Export and validate the full active library and team rosters, including standalone definitions. Preserve local policy requirements.
-- [`packages/pipeline/src/pipeline/organization_pack.py:L797-L914`](https://github.com/Reality-Rode/core/blob/ee3dad419043c7964941a89f05d9fa9a049a0132/packages/pipeline/src/pipeline/organization_pack.py#L797-L914) Reserve incoming team IDs, check the combined directory during review and journal the complete roster change.
-- [`packages/pipeline/tests/test_organization_transfer.py:L1-L318`](https://github.com/Reality-Rode/core/blob/ee3dad419043c7964941a89f05d9fa9a049a0132/packages/pipeline/tests/test_organization_transfer.py#L1-L318) Exercise collisions, repeat imports, missing dependencies, private content, numeric budgets, size boundaries and recovery.
-- [`dashboard/scripts/organization-pack.test.mjs:L101-L138`](https://github.com/Reality-Rode/core/blob/ee3dad419043c7964941a89f05d9fa9a049a0132/dashboard/scripts/organization-pack.test.mjs#L101-L138) Verify the organization file format and keep earlier versions compatible.
-- [`dashboard/scripts/pack-transfer.test.mjs:L29-L70`](https://github.com/Reality-Rode/core/blob/ee3dad419043c7964941a89f05d9fa9a049a0132/dashboard/scripts/pack-transfer.test.mjs#L29-L70) Check scoped route limits and the escaped upload envelope.
-- [`docs/organization-packs.md:L1-L24`](https://github.com/Reality-Rode/core/blob/ee3dad419043c7964941a89f05d9fa9a049a0132/docs/organization-packs.md#L1-L24) Explain exporting and merging the active organization into a chosen destination.
+- [`README.md:L11`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/README.md#L11) Link the shared guidance from the getting started section.
+- [`docs/folder-access.md:L1-L32`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/docs/folder-access.md#L1-L32) Explain consent, refusal, host permissions and the request helper.
+- [`packages/pipeline/src/pipeline/folder_access.py:L1-L84`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/folder_access.py#L1-L84) Define the interactive and managed rules and prepare a question without probing the target.
+- [`packages/pipeline/src/pipeline/session_hook.py:L397-L398`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/session_hook.py#L397-L398) Include the core rule in role instructions.
+- [`packages/pipeline/src/pipeline/session_hook.py:L2829-L2843`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/session_hook.py#L2829-L2843) Prepare a request only after the session, organization and team checks.
+- [`packages/pipeline/src/pipeline/workflow_guard.py:L114`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/workflow_guard.py#L114) Include the policy before sealing the managed pack and protect the policy module.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L747-L773`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/workflow_controller.py#L747-L773) Show managed workers the core policy and filter question routes to active recipients.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L860-L868`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/workflow_controller.py#L860-L868) Return a blocked request to the authorized operator without accepting the assignment.
+- [`packages/pipeline/tests/test_folder_access.py:L1-L189`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/tests/test_folder_access.py#L1-L189) Exercise the CLI, custom teams, malformed requests, unchanged permissions and a simulated worker question.
+- [`dashboard/src/components/FolderAccessPolicy.tsx:L1-L15`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/src/components/FolderAccessPolicy.tsx#L1-L15) Explain the core rule and the limits of approval.
+- [`dashboard/src/pages/Studio.tsx:L1266`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/src/pages/Studio.tsx#L1266) Display the rule separately from the editable catalog.
+- [`dashboard/scripts/folder-access.test.mjs:L1-L23`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/scripts/folder-access.test.mjs#L1-L23) Check Studio placement and consent guidance.
+- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/package.json#L8) Include the new check in the dashboard test command.
 
 ## Why
 
-Moving teams one file at a time can miss unassigned roles, workflows and policies. A single preview keeps shared references consistent, including when a destination already uses one of the IDs.
+Engineers can encounter a folder they need after a task starts. A precise question lets the user decide without permanently expanding an assignment. Existing permissions continue to cover ordinary in-scope work.
 
 ## Subsystem Impact
 
-Studio and local authoring accept version 3 organization packs up to 2 MiB and 512 items. Earlier formats retain their limits. The destination keeps its identity, default workflow, project bindings, grants and completion hooks. Protected policies resolve locally. Private definitions, credentials and run history stay behind. Managed path assignments require separate approval.
+The session hook prepares a request for the host prompt or chat. Managed workers can relay a question to an active peer or return it to the authorized operator. A request leaves the step unaccepted and grants no access. The shared rule works with custom roles and both starter teams. It uses no organization-specific paths, accounts or settings. Team routing, sandbox permissions and grants stay unchanged.
 
 ## Verification
 
-- `python -B -m pytest -q packages/pipeline/tests/test_organization_transfer.py packages/pipeline/tests/test_organization_pack.py packages/pipeline/tests/test_pack_transfer.py packages/pipeline/tests/test_pack_workflow.py packages/pipeline/tests/test_team_pack.py --tb=short` passed 65 tests on the final implementation.
-- In `dashboard` on Node 24, `npm test` passed all 152 tests and `npm run build` succeeded.
-- An isolated Playwright run exported two synthetic teams with three workflows, three roles and two policies. Import preserved a conflicting local role and both teams appeared after reload. Export, preview and apply returned HTTP 200.
-- In temporary libraries, the default configuration, both starter libraries and an art organization all round-tripped. A second import preview reused every item.
-- During development, `python -B -m pytest -q --tb=line` run from each of the six package directories reported 1,782 passed and one skipped. The focused run above includes the final edge cases added during that run.
-- `python -B -m unittest discover -s scripts -p test_publication_guard.py` passed eight tests. `python -B scripts/publication_guard.py range <head-sha> <base-sha>` and `git diff --check origin/main...HEAD` passed.
+Before integration with main
+
+- `python -B -m pytest packages/pipeline/tests/test_folder_access.py packages/pipeline/tests/test_workflow_guard.py packages/pipeline/tests/test_workflow_controller.py packages/pipeline/tests/test_workflow_references.py -q --tb=short` passed 102 tests.
+- In `dashboard`, `npm test` passed 108 tests and `npm run build` passed with Node 24 after `npm ci --include=optional --no-audit --no-fund`.
+- The full package run (`python -B -m pytest packages -q --import-mode=importlib --tb=short` with the pipeline tests on PYTHONPATH) was interrupted at 38%. No full-suite result is available.
+
+After integrating main at `f370a26`
+
+- In `dashboard`, `npm test` passed all 154 tests and `npm run build` passed with Node 24.
+- Repeating the focused Python command above passed all 102 tests.
+
+After integrating the organization pack update at `2f4ec44`, `node --experimental-strip-types --test scripts/folder-access.test.mjs scripts/organization-pack.test.mjs scripts/pack-transfer.test.mjs` passed in `dashboard`.
