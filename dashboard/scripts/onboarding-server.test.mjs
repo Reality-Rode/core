@@ -18,11 +18,12 @@ function localStudio(host = "127.0.0.1", readRegistry) {
   const server = { middlewares: { use(handler) { handle = handler; } } };
   if (readRegistry) liveOrganizationRegistries.set(server, readRegistry);
   plugin.configureServer(server);
-  return async (url, { method = "POST", authenticated = true, remoteAddress = "127.0.0.1", origin } = {}) => {
+  return async (url, { method = "POST", authenticated = true, remoteAddress = "127.0.0.1", origin, job } = {}) => {
     const req = Object.assign(new EventEmitter(), {
       method, url, socket: { remoteAddress },
       headers: {
         host: "127.0.0.1:5173", origin,
+        ...(job && { "x-studio-job": job }),
         ...(authenticated && tag && { authorization: "Bearer " + tag.attrs.content }),
       },
     });
@@ -100,3 +101,22 @@ test("abandoned preview reads leave the queue and late replies cannot reach a ne
   assert.deepEqual(await c, { id: "c" });
   assert.equal(worker.pending, 0);
 });
+
+for (const command of ["project/plan", "project/folder", "create-guided-project", "upgrade-guided-project"]) {
+  test(command + " is limited to authenticated POSTs from its organization scope", async () => {
+    const org = command === "upgrade-guided-project" ? "garden" : "default";
+    const otherOrg = org === "default" ? "garden" : "default";
+    const url = "/api/orgs/" + org + "/author/" + command;
+    const invoke = localStudio();
+    assert.equal(await invoke(url, { authenticated: false }), 401);
+    assert.equal(await invoke(url, { origin: "https://other.invalid" }), 403);
+    assert.equal(await invoke(url, { remoteAddress: "192.0.2.1" }), 403);
+    assert.equal(await invoke(url, { method: "GET" }), 404);
+    assert.equal(await invoke("/api/author/" + command), 404);
+    assert.equal(await invoke("/api/orgs/" + otherOrg + "/author/" + command), 404);
+    assert.equal(await localStudio("0.0.0.0")(url), 403);
+    if (command !== "project/plan") {
+      assert.equal(await invoke(url, { job: "generation" }), 404);
+    }
+  });
+}
