@@ -666,6 +666,23 @@ export function addTeamWorkflow(organization: string, team_id: string, workflow_
   });
 }
 
+type GuidedUpgradePreview = {ok: true} & (
+  | {status: "available"; managed_id: string; version: string; plan: import("./projectWizard").ProjectPlan}
+  | {status: "current" | "unavailable"; managed_id?: string}
+);
+
+export function previewGuidedUpgrade(organization: string, team_id: string, signal: AbortSignal) {
+  return authorFetch<GuidedUpgradePreview>(`/api/orgs/${encodeURIComponent(organization)}/author/upgrade-guided-project`, {
+    method: "POST", body: JSON.stringify({ action: "preview", team_id }), signal,
+  });
+}
+
+export function applyGuidedUpgrade(organization: string, team_id: string, version: string) {
+  return authorFetch<{ok: true; status: "upgraded"; managed_id: string}>(`/api/orgs/${encodeURIComponent(organization)}/author/upgrade-guided-project`, {
+    method: "POST", body: JSON.stringify({ action: "apply", team_id, version }),
+  });
+}
+
 type TeamDirectorySettings = {ok: true; teams: Record<string, string[]>; version: string};
 
 export function listTeamDirectories() {

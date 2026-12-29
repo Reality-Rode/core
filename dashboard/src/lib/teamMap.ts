@@ -18,6 +18,7 @@ export function messageCounts(rows: MessageCount[] | null | undefined, kind = ""
 }
 export type TeamFlow = {
   id: string;
+  source?: string;
   preview_only?: boolean;
   steps: TeamStep[];
   returns: Route[];
@@ -58,6 +59,15 @@ export function deliveryChoices<T extends {id: string}>(rows: T[], preferred?: s
 export function deliveryMap(map: TeamMap, preferred?: string | null): TeamMap {
   const workflows = deliveryChoices(map.workflows, preferred);
   return workflows === map.workflows ? map : {...map, workflows};
+}
+
+export function guidedWorkflowPair(map: TeamMap | undefined, folderDefault?: string | null) {
+  if (!folderDefault?.startsWith("workflow-")) return undefined;
+  const session = map?.workflows.find(flow => flow.id === folderDefault &&
+    flow.source === "guided-setup" && !flow.preview_only && flow.communication == null);
+  const managed = map?.workflows.find(flow => flow.id === `${folderDefault}-v2` &&
+    flow.source === "guided-setup" && !flow.preview_only && Array.isArray(flow.communication));
+  return session && managed ? { session, managed } : undefined;
 }
 
 export function groupMap(map: TeamMap, group: TeamGroup): TeamMap {

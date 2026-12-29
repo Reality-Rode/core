@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Activity, ArrowRight, Building2, CodeXml, Gamepad2, GitBranch, ListTree, Users } from "@/components/icons";
 import { typeClass } from "./RecordType";
@@ -6,11 +6,13 @@ import { TeamChart } from "./TeamChart";
 import { DeliveryMap } from "./DeliveryMap";
 import { ChannelMap } from "./ChannelMap";
 import { ExecutionBar } from "./ExecutionBar";
+import { GuidedUpgrade } from "./GuidedUpgrade";
+import { ProjectWizard } from "./ProjectWizard";
 import { TeamSetup } from "./TeamSetup";
 import { TeamDirectories } from "./TeamDirectories";
 import { executions, selectedExecution, type ManagedRun } from "@/lib/execution";
 import { isAuthoringAvailable, type WorkflowSession } from "@/lib/api";
-import { deliveryMap, displayName, rolePolicies, type TeamGroup, type TeamMap } from "@/lib/teamMap";
+import { deliveryMap, displayName, guidedWorkflowPair, rolePolicies, type TeamGroup, type TeamMap } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
 import { starters, teamWorkflowOptions } from "@/lib/teamSetup";
 import { explorerView } from "@/lib/studioCatalog";
@@ -38,8 +40,8 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
   const [query, setQuery] = useSearchParams();
   const [status, setStatus] = useState("");
   const scope = useTeamScope();
-  const view = explorerView(query);
-  const isDefault = window.location.pathname.split("/")[2] === "default";
+  const organizationId = scope.organizationId;
+  const isDefault = organizationId === "default";
   const authoring = isAuthoringAvailable();
   const available = isDefault ? starters.filter(item => maps[item.id]) : [];
   // Keep links from the first preview working. New links separate examples and local teams.
@@ -49,16 +51,24 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
   const preferred = scope.snapshot.payload?.default_workflow;
   const current = maps.current && deliveryMap(maps.current, preferred);
   const source = scope.scopeQuery ? scope.map : maps.current;
+  const guidedTeam = group || (!query.has("group") ? groups.find(item => item.id === organizationId) : undefined);
+  const pair = !isDefault && !example && guidedTeam?.id === organizationId ? guidedWorkflowPair(source, preferred) : undefined;
+  const guided = pair && guidedTeam?.workflow_ids.includes(pair.session.id) &&
+    guidedTeam.workflow_ids.includes(pair.managed.id) ? pair : undefined;
+  const view = explorerView(query, Boolean(guided));
   const requestedFlow = query.get("flow");
   const requestedExecution = query.get("execution");
+  const recordedFlow = !requestedFlow && requestedExecution && requestedExecution !== "definition" && !example
+    ? source?.workflows.find(item => executions(item, sessions, runs).some(entry => entry.key === requestedExecution))?.id
+    : undefined;
   const liveFlow = !requestedFlow && requestedExecution === null && view !== "runs" && !example
     ? selectedExecution(source?.workflows.flatMap(item => executions(item, [], runs)) ?? [], null)?.run?.workflow_id : undefined;
-  const team = source && deliveryMap(source, requestedFlow ?? liveFlow ?? preferred);
+  const team = source && deliveryMap(source, requestedFlow ?? recordedFlow ?? liveFlow ?? guided?.managed.id ?? preferred);
   // Feature the collaborative example in the preview only. Installed teams keep their own workflow.
   const preview = example ? team?.workflows.find(item => item.preview_only)?.id : undefined;
-  const flow = requestedFlow
+  const flow = requestedFlow !== null
     ? team?.workflows.find(item => item.id === requestedFlow)
-    : team?.workflows.find(item => item.id === (preview ?? liveFlow)) ?? team?.workflows[0];
+    : team?.workflows.find(item => item.id === (recordedFlow ?? preview ?? liveFlow ?? guided?.managed.id)) ?? team?.workflows[0];
   const availableRuns = view !== "runs" && !example && flow ? executions(flow, sessions, runs) : [];
   const execution = selectedExecution(availableRuns, requestedExecution);
   const executionKey = requestedExecution === "definition" ? "" : requestedExecution ?? execution?.key ?? "";
@@ -74,12 +84,23 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
   const step = flow?.steps.find(item => item.id === (pinned ? query.get("step") : execution?.current));
   const selected = step?.role ?? team?.roles.find(item => item.id === query.get("role"))?.id
     ?? flow?.steps[0]?.role ?? team?.roles[0]?.id ?? "";
-  const messages = query.get("map") === "messages" || (!query.has("map") && flow?.preview_only === true);
-  const alternative = team?.workflows.find(item => item.communication?.length);
+  const guidedManaged = guided && flow?.id === guided.managed.id;
+  const guidedSession = guided && flow?.id === guided.session.id;
+  const messages = query.get("map") === "messages" || (!query.has("map") && (flow?.preview_only === true || guidedManaged === true));
+  const alternative = guided?.managed ?? team?.workflows.find(item => item.communication?.length);
   const setup = query.get("setup");
   const setupMode = authoring && ((setup === "team" && !example) || (setup === "organization" && isDefault)) ? setup : undefined;
   const directorySetup = query.get("configure") === "team-directories";
   const directorySettings = group ? `/settings?${new URLSearchParams({ group: group.id })}` : "/settings";
+
+  const originalFlow = source?.workflows.find(flow => flow.id === preferred &&
+    flow.source === "guided-setup" && !flow.preview_only && flow.communication == null);
+  const upgradeTeam = authoring && !isDefault && !example && view !== "runs" && !guided && originalFlow?.id.startsWith("workflow-") &&
+    guidedTeam?.id === organizationId && guidedTeam.workflow_ids.includes(originalFlow.id) ? guidedTeam : undefined;
+  const onUpgradeApplied = useCallback(() => {
+    setStatus("Managed workflow is available for this team.");
+    refresh();
+  }, [refresh]);
 
   function changedQuery(patch: Record<string, string>) {
     const next = new URLSearchParams(query);
@@ -110,7 +131,7 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
     setQuery(teamQuery(groupId, exampleId));
   }
 
-  function toggleSetup(mode: "" | "team" | "organization") {
+  function toggleSetup(mode: "" | "team" | "organization" | "project") {
     const next = new URLSearchParams(query);
     if (mode) next.set("setup", mode);
     else next.delete("setup");
@@ -148,17 +169,26 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
           </button>
         ))}
       </nav>
+      {setup === "project" && authoring && isDefault &&
+        <ProjectWizard onClose={() => toggleSetup("")} onManual={() => toggleSetup("organization")} />}
       {setupMode && <TeamSetup key={setupMode} mode={setupMode} organization={scope.organizationName}
         map={current} initialStarter={example} onClose={() => toggleSetup("")} onTeamCreated={onTeamCreated} />}
-      {(setup === "team" || setup === "organization") && !setupMode &&
+      {(setup === "team" || setup === "organization" || (setup === "project" && (!authoring || !isDefault))) && !setupMode &&
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface p-3 text-sm text-secondary">
           <span>{!authoring ? "Setup is available on the local desktop dashboard." : example && setup === "team"
             ? "Return to the organization to create a team." : "Create a new organization from Default."}</span>
-          {!isDefault && authoring && setup === "organization"
-            ? <a className={action} href="/o/default/workflow?setup=organization">Open setup in Default <ArrowRight /></a>
+          {!isDefault && authoring && (setup === "organization" || setup === "project")
+            ? <a className={action} href={"/o/default/workflow?setup=" + setup}>Open setup in Default <ArrowRight /></a>
             : <button className={action} type="button" onClick={() => toggleSetup("")}>Dismiss</button>}
         </div>}
+      {setup === "ready" && authoring && !isDefault && <section role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface p-4">
+        <div><h2 className="font-semibold">Project setup complete</h2>
+          <p className="mt-1 text-sm text-secondary">New chats in your project folder use the session workflow automatically.{guided && " The managed workflow has separate message permissions for managed runs."}</p>
+        </div>
+        <button className={action} onClick={() => toggleSetup("")}>Dismiss</button>
+      </section>}
       {status && <p role="status" className="text-sm font-medium text-pass">{status}</p>}
+      {upgradeTeam && <GuidedUpgrade key={organizationId + "/" + upgradeTeam.id} organization={organizationId} teamId={upgradeTeam.id} onApplied={onUpgradeApplied} />}
       {view !== "runs" && <>
         {starter ? <section className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface p-3 sm:p-4" aria-label="Starter preview">
           <div className="min-w-0">
@@ -188,7 +218,10 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
               </div>
             </div>
             {authoring && <div className="flex flex-wrap gap-2">
-              <button type="button" className={action + " border-accent text-accent-mid"} aria-haspopup="dialog"
+              {isDefault ? <button type="button" className={action + " border-accent bg-accent text-white hover:bg-accent"} aria-haspopup="dialog"
+                onClick={() => toggleSetup("project")}>New project with AI <ArrowRight /></button>
+                : <a className={action + " border-accent bg-accent text-white hover:bg-accent"} href="/o/default/workflow?setup=project">New project with AI <ArrowRight /></a>}
+              <button type="button" className={action} aria-haspopup="dialog"
                 onClick={() => toggleSetup("team")}><Users />New team</button>
               {isDefault ? <button type="button" className={action} aria-haspopup="dialog"
                 onClick={() => toggleSetup("organization")}><Building2 />New organization</button>
@@ -257,11 +290,13 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
             follow={() => change({step: "", role: ""}, true)}
             history={() => change({view: "runs"})} />}
           {flow?.preview_only && <p className="mb-3 text-xs text-secondary">Example only · This workflow is excluded from studio installations.</p>}
-          {flow && flow.communication == null && alternative && (view === "team" || messages) &&
+          {guidedSession && <p className="mb-3 text-xs text-secondary">Session workflow · New chats in the project folder use this workflow automatically.</p>}
+          {guidedManaged && <p className="mb-3 text-xs text-secondary">Managed workflow · These permissions govern messages in managed runs. Automatic project chats use the session workflow.</p>}
+          {flow && flow.communication == null && alternative && (view === "team" || messages || guidedSession) &&
             <div className="mb-3">
               <button type="button" className="text-xs font-medium text-accent-mid hover:underline"
                 onClick={() => change({flow: alternative.id, role: "", step: "", view: "flow", map: "messages"})}>
-                See message permissions in {displayName(alternative.id)} →
+                See message permissions in {guided ? "the managed workflow" : displayName(alternative.id)} →
               </button>
             </div>}
           {view === "team" ? <TeamChart {...props} flow={flow} /> : flow ? <>
