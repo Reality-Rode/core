@@ -1,7 +1,97 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadWorkflow } from "../src/lib/api.ts";
+import { loadStudioCatalog, mergeWorkflow } from "../src/lib/studioCatalog.ts";
 import { createWorkflowSnapshot } from "../src/lib/workflowSnapshot.ts";
+
+const catalog = { workflow: { team_maps: {}, teams: [] }, knowledge: [] };
+
+test("newer definitions replace stale membership without changing the activity timestamp", () => {
+  const old = {
+    team_maps: { current: { roles: ["old"] } }, teams: [{ id: "removed" }],
+    workflow_assignment_team_ids: ["removed"], sessions: [{ id: "run1" }],
+    generated_at: "2026-12-01T00:00:00Z",
+  };
+  const fresh = { team_maps: { current: { roles: ["new"] } }, generated_at: "2026-12-02T00:00:00Z" };
+  const combined = mergeWorkflow(fresh, old);
+  assert.equal(combined.team_maps, fresh.team_maps);
+  assert.equal(combined.teams, undefined);
+  assert.equal(combined.workflow_assignment_team_ids, undefined);
+  assert.equal(combined.sessions, old.sessions);
+  assert.equal(combined.generated_at, old.generated_at);
+  assert.equal(mergeWorkflow(old, fresh), fresh);
+  assert.equal(mergeWorkflow(old, { ...fresh, ok: false }).team_maps, old.team_maps);
+});
+
+test("catalog requests coalesce for one organization and survive StrictMode cleanup", async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (url, { signal }) => new Promise(resolve => {
+    requests.push({ url, signal, resolve });
+  }));
+  const old = new AbortController();
+  const replacement = new AbortController();
+  const first = loadStudioCatalog("one", old.signal);
+  old.abort();
+  const current = loadStudioCatalog("one", replacement.signal);
+  const other = loadStudioCatalog("two", replacement.signal);
+
+  await assert.rejects(first, { name: "AbortError" });
+  assert.deepEqual(requests.map(({ url }) => url), ["/data/orgs/one/catalog.json", "/data/orgs/two/catalog.json"]);
+  assert.equal(requests[0].signal.aborted, false);
+  requests[1].resolve(Response.json({ ...catalog, knowledge: [{ id: "two" }] }));
+  requests[0].resolve(Response.json(catalog));
+  assert.deepEqual(await current, catalog);
+  assert.equal((await other).knowledge[0].id, "two");
+});
+
+test("a shared request is canceled after the last consumer leaves", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", (_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  }));
+  const first = new AbortController();
+  const second = new AbortController();
+  const loadFirst = loadStudioCatalog("cancel", first.signal);
+  const loadSecond = loadStudioCatalog("cancel", second.signal);
+  assert.equal(fetch.mock.callCount(), 1);
+  const { signal } = fetch.mock.calls[0].arguments[1];
+
+  first.abort();
+  await assert.rejects(loadFirst, { name: "AbortError" });
+  assert.equal(signal.aborted, false);
+  second.abort();
+  await assert.rejects(loadSecond, { name: "AbortError" });
+  assert.equal(signal.aborted, true);
+});
+
+test("a missing catalog falls back only to the organization's definitions", async (t) => {
+  for (const response of [new Response(null, { status: 404 }), new Response("<html></html>", {
+    headers: { "content-type": "text/html" },
+  })]) {
+    const requests = [];
+    const fetch = t.mock.method(globalThis, "fetch", async (url) => {
+      requests.push(url);
+      if (url.endsWith("catalog.json")) return response;
+      if (url.endsWith("workflow.json")) return Response.json({ ...catalog.workflow, sessions: [{ session_id: "history" }] });
+      return Response.json([{ id: "role-one" }]);
+    });
+    const result = await loadStudioCatalog("preview", new AbortController().signal);
+    assert.deepEqual(requests, ["catalog.json", "workflow.json", "knowledge.json"].map(name => "/data/orgs/preview/" + name));
+    assert.deepEqual(result.workflow.team_maps, catalog.workflow.team_maps);
+    assert.equal(result.workflow.sessions, undefined);
+    assert.deepEqual(result.knowledge, [{ id: "role-one" }]);
+    fetch.mock.restore();
+  }
+});
+
+test("a temporary catalog failure can be retried without triggering the heavy legacy paths", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(catalog));
+  fetch.mock.mockImplementationOnce(async () => new Response(null, { status: 503 }));
+  const signal = new AbortController().signal;
+
+  await assert.rejects(loadStudioCatalog("retry", signal), /503/);
+  assert.deepEqual(await loadStudioCatalog("retry", signal), catalog);
+  assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0]), ["/data/orgs/retry/catalog.json", "/data/orgs/retry/catalog.json"]);
+});
 
 test("workflow requests preserve the organization path and cancellation signal", async (t) => {
   const controller = new AbortController();

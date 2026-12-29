@@ -4,16 +4,13 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-import datetime
 import json
 from pathlib import Path
 import sys
 from typing import Any
 
-from knowledge.store import KnowledgeStore
 from metrics.metrics import append_history
 
-from .alignment import score_alignment
 from .dashboard_export import (
     DEMO_SPAN_NAMES,
     build_agents,
@@ -24,11 +21,7 @@ from .dashboard_export import (
     is_demo_trace,
     is_workflow_complete_run,
     load_experiments_payload,
-    load_live_runs,
     load_managed_workflow_traces,
-    load_sessions,
-    load_workflow_steps,
-    load_workflows_catalog,
     pattern_key,
     sanitize_span,
     split_run_id,
@@ -38,11 +31,12 @@ from .injection_benchmark import (
     run_benchmark as run_injection_benchmark,
     write_report as write_injection_benchmark_report,
 )
-from .injector import build_pack, reuse_frontmatter
+from .injector import reuse_frontmatter
+from .live_catalog import finish_workflow, load_workflow_runs, project_knowledge, project_workflow_history
 from .org_resolver import confined_path
 from .outcomes import load_outcomes, outcome_evals
 from .redaction import redact_obj, redact_text
-from .role_injection_export import records as role_injection_records, traces as role_injection_traces
+from .role_injection_export import records as role_injection_records, reuse_evaluations, traces as role_injection_traces
 from .schema import AgentRow, EvalRow, KnowledgeRow, MetricsFile, TraceRow
 
 
@@ -56,6 +50,12 @@ def _find_core_root() -> Path | None:
 
 def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def _write_usage(dest: Path, repo_root: Path, org_id: str, data_dir: Path) -> None:
+    from .usage import atomic, collect
+
+    atomic(dest / "usage.json", collect(repo_root, org_id=org_id, data_dir=data_dir))
 
 
 def _dedupe_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -74,30 +74,6 @@ def _dedupe_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _team_views(kdir: Path, examples: Path | None, active_roles, org_id: str, excluded_ids=()) -> dict:
-    """Project definitions independently of run history and of other organizations."""
-    from .orgs import validate_template_tree
-    from .team_maps import build_team_map, build_template_map
-
-    views = {}
-    try:
-        views["current"] = build_team_map(
-            kdir, active_role_ids=active_roles, organization_id=org_id, excluded_ids=excluded_ids,
-        )
-    except (OSError, ValueError):
-        pass
-    if examples is not None:
-        for name in ("base-software-dev", "game-dev-studio"):
-            template = examples / name
-            try:
-                validate_template_tree(template)
-                if (template / "template.yaml").is_file():
-                    views[name] = build_template_map(template)
-            except (OSError, ValueError):
-                continue
-    return views
-
-
 @reuse_frontmatter()
 def export_ui(
     dest: Path,
@@ -106,6 +82,7 @@ def export_ui(
     knowledge_dir: Path | None = None,
     org=None,
     startup: bool = False,
+    skip_usage: bool = False,
 ) -> dict[str, Any]:
     """Write Dashboard v2 JSON files under dest."""
     data_dir_overridden = data_dir is not None
@@ -125,11 +102,8 @@ def export_ui(
     org_id = org.org_id if org is not None else "default"
     repo_root = org.code_root if org is not None else _find_core_root()
     from .economics import export_economics
-    if data_dir is None or (org is not None and org.org_id != "default"):
-        from .usage import atomic, collect
-        payload = collect(repo_root, org_id=org_id,
-                          data_dir=org.data_dir if org is not None else repo_root / "data")
-        atomic(dest / "usage.json", payload)
+    if not skip_usage and (data_dir is None or org_id != "default"):
+        _write_usage(dest, repo_root, org_id, org.data_dir if org is not None else repo_root / "data")
     _write_json(dest / "economics.json", redact_obj(export_economics(data_dir or repo_root / "data")))
     data_dirs = discover_data_dirs(repo_root, data_dir=data_dir)
     managed_runs, managed_ids = load_managed_workflow_traces(
@@ -144,43 +118,17 @@ def export_ui(
     manifest = org.manifest if org is not None else None
     role_evals_dir = confined_path(org.org_root, manifest.evals.role_evals) if manifest else None
     active_roles = manifest.active_roles if manifest else None
-    role_evals = role_injection_records(
-        knowledge_dir=kdir, evals_dir=role_evals_dir, active_roles=active_roles,
-        include_trace_candidate=True,
-    )
-    role_traces = role_injection_traces(knowledge_dir=kdir, evals_dir=role_evals_dir, active_roles=active_roles)
-    live_runs = load_live_runs(data_dirs, org_id=org_id)
-    if managed_ids:
-        live_runs = [
-            row for row in live_runs
-            if str(row.get("workflow_run_id") or "") not in managed_ids
-            and split_run_id(str(row.get("id") or ""))[0] not in managed_ids
-        ]
+    with reuse_evaluations():
+        role_evals = role_injection_records(
+            knowledge_dir=kdir, evals_dir=role_evals_dir, active_roles=active_roles,
+            include_trace_candidate=True,
+        )
+        role_traces = role_injection_traces(knowledge_dir=kdir, evals_dir=role_evals_dir, active_roles=active_roles)
+    live_runs = load_workflow_runs(data_dirs, org_id=org_id, managed_ids=managed_ids)
 
     # 1. knowledge.json with real per-doc consult_count
     consult_counts = compute_consult_counts(role_traces, live_runs)
-    kdocs: list[dict[str, Any]] = []
-    try:
-        store = KnowledgeStore(kdir)
-        for doc in store.search():
-            content = getattr(doc, "_content", "") or ""
-            if len(content) > 2048:
-                content = content[:2048]
-            kdocs.append(
-                {
-                    "id": doc.id,
-                    "type": getattr(doc, "type", "doc"),
-                    "owner": getattr(doc, "owner", ""),
-                    "confidence": getattr(doc, "confidence", 0.0),
-                    "tags": getattr(doc, "tags", []),
-                    "source": getattr(doc, "source", ""),
-                    "effective_from": str(getattr(doc, "effective_from", "")),
-                    "content": content,
-                    "consult_count": int(consult_counts.get(doc.id, 0)),
-                }
-            )
-    except Exception:
-        kdocs = []
+    kdocs = project_knowledge(kdir, consult_counts)
     _write_json(dest / "knowledge.json", kdocs)
     for k in kdocs:
         KnowledgeRow.model_validate(k)
@@ -540,95 +488,13 @@ def export_ui(
 
     # 6. workflow.json: managed run traces and compatibility views for legacy sessions
     try:
-        workflow_id = org.manifest.default_workflow if org is not None and org.manifest else "feature-delivery"
-        workflows_catalog = load_workflows_catalog(kdir, org_id=org_id)
-        workflow_steps = next(
-            (workflow["steps"] for workflow in workflows_catalog if workflow["id"] == workflow_id),
-            [],
+        wf = project_workflow_history(
+            kdir, data_dirs, live_runs, org=org, managed_runs=managed_runs, managed_ids=managed_ids,
         )
-        if not workflow_steps and workflow_id is not None:
-            workflow_steps = load_workflow_steps(kdir, workflow_id)
-        sessions = load_sessions(
-            data_dirs, live_runs, workflow_steps, knowledge_dir=kdir,
-            org_id=org_id,
-            managed_ids=managed_ids, workflows_catalog=workflows_catalog,
-        )
-        wf: dict[str, Any] = {}
-        if sessions:
-            wf = dict(sessions[0])
-        elif not managed_runs and workflow_steps:
-            pack = build_pack(kdir, role_id=workflow_steps[0], task="plan a feature", budget_notes=4)
-            forbidden = pack.get("forbidden", [])
-            alignment = score_alignment(
-                forbidden,
-                [],
-                pack.get("required_ids", []),
-                pack.get("injected_ids", []),
-            )
-            wf = {
-                "workflow_id": workflow_id,
-                "step": "plan" if workflow_id == "feature-delivery" else 0,
-                "role_id": pack.get("role_id"),
-                "model_hint": pack.get("model_hint"),
-                "model_hints": pack.get("model_hints") or {},
-                "injected_ids": pack.get("injected_ids", []),
-                "omitted_ids": pack.get("omitted_ids", []),
-                "alignment": alignment,
-                "steps": [
-                    {"index": idx, "role_id": role, "status": "current" if idx == 0 else "pending"}
-                    for idx, role in enumerate(workflow_steps)
-                ],
-                "turns": [],
-            }
-        wf.update(sessions=sessions, workflows=workflows_catalog, managed_runs=managed_runs,
-                  default_workflow=workflow_id)
     except Exception as exc:
         wf = {"ok": False, "error": str(exc)}
-    wf["generated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
-    wf = redact_obj(wf)
     use_default_settings = org_id == "default" and knowledge_dir is None and not data_dir_overridden
-    try:
-        examples = repo_root / "templates" if use_default_settings else None
-        wf["team_maps"] = _team_views(kdir, examples, active_roles, org_id, manifest.excluded_ids if manifest else ())
-    except Exception:
-        # A malformed definition must not suppress otherwise usable run history.
-        wf["team_maps"] = {}
-    from .team_maps import export_teams, installed_teams, workflow_team_id
-
-    history_teams: list[dict] = []
-    current_team_map = wf["team_maps"].get("current", {})
-    if wf["team_maps"] and (manifest is not None or use_default_settings):
-        team_root = repo_root if use_default_settings else org.org_root
-        try:
-            teams, writable = installed_teams(team_root, manifest)
-        except ValueError:
-            # Preserve manifest teams for display, with no inferred history when
-            # the local directory could contain another workflow membership.
-            teams, writable = list(manifest.teams) if manifest else None, set()
-            catalog_valid = False
-        else:
-            catalog_valid = manifest is None or manifest.status == "active"
-        if teams is not None:
-            wf["teams"] = export_teams(teams, current_team_map)
-            if catalog_valid:
-                history_teams = wf["teams"]
-            # Only locally installed teams with workflow-derived membership
-            # can accept an explicit assignment from Studio.
-            wf["workflow_assignment_team_ids"] = [
-                team["id"] for team in wf["teams"] if catalog_valid and team["id"] in writable
-            ]
-    managed_workflows = {
-        workflow["id"] for workflow in current_team_map.get("workflows", [])
-        if workflow["communication"] is not None
-    }
-    for run in wf.get("managed_runs", []):
-        # New snapshots pin their attribution, including an explicit null.
-        # Infer only for pre-attribution records, in the public projection.
-        if "team_id" not in run:
-            run["team_id"] = (
-                workflow_team_id(history_teams, run["workflow_id"])
-                if run["organization_id"] == org_id and run["workflow_id"] in managed_workflows else None
-            )
+    wf = finish_workflow(wf, kdir, repo_root, org, use_default_settings=use_default_settings)
     _write_json(dest / "workflow.json", wf)
 
     # 7. experiments.json
@@ -668,7 +534,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--org", default=None)
     parser.add_argument("--startup", action="store_true", help="Include a fresh default-org startup dev screen")
     parser.add_argument("--repo", type=Path, default=None, help="RealityRode code root")
+    usage_mode = parser.add_mutually_exclusive_group()
+    usage_mode.add_argument("--skip-usage", action="store_true", help="Export reports without usage.json")
+    usage_mode.add_argument("--usage-only", action="store_true", help="Export only usage.json")
     args = parser.parse_args(argv)
+    if args.usage_only and (args.data_dir is not None or args.knowledge_dir is not None or args.startup):
+        parser.error("--usage-only uses the selected organization without path overrides or startup checks")
     from .org_context import resolve_org
     from .org_resolver import select_org
     try:
@@ -679,7 +550,13 @@ def main(argv: list[str] | None = None) -> int:
     dest = args.out if args.out is not None else org.code_root / "dashboard" / "public" / "data"
     if args.out is None and selected != "default":
         dest = org.code_root / "dashboard" / "public" / "data" / "orgs" / selected
-    export_ui(dest, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, org=org, startup=args.startup)
+    if args.usage_only:
+        _write_usage(dest, org.code_root, org.org_id, org.data_dir)
+    else:
+        export_ui(
+            dest, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, org=org,
+            startup=args.startup, skip_usage=args.skip_usage,
+        )
     print(f"Wrote UI data to {dest}")
     return 0
 

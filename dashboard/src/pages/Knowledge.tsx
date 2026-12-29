@@ -5,6 +5,7 @@ import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { ChipList, Drawer, SubTabs } from "@/components/ui";
 import { RecordType, typeClass } from "@/components/RecordType";
 import { displayName } from "@/lib/displayNames";
+import { useTeamScope } from "@/lib/teamScope";
 import {
   loadKnowledgeResult,
   loadProposalsResult,
@@ -16,9 +17,13 @@ type KnowledgeTab = "docs" | "proposals";
 
 export function KnowledgePage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const [rows, setRows] = useState<KnowledgeRow[] | null>(null);
-  const [proposals, setProposals] = useState<ProposalRow[]>([]);
+  const { catalog, refreshCatalog } = useTeamScope().snapshot;
+  const [reportedRows, setReportedRows] = useState<KnowledgeRow[] | null>(null);
+  const [proposals, setProposals] = useState<ProposalRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [reportError, setReportError] = useState<string | null>(null);
+  const [proposalError, setProposalError] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [query, setQuery] = useState("");
@@ -30,6 +35,12 @@ export function KnowledgePage() {
 
   const rawTab = searchParams.get("tab");
   const activeTab: KnowledgeTab = rawTab === "proposals" ? "proposals" : "docs";
+  const rows = useMemo(() => {
+    if (!catalog?.knowledge) return reportedRows;
+    if (!reportedRows) return catalog.knowledge;
+    const counts = new Map(reportedRows.map(row => [row.id, row.consult_count]));
+    return catalog.knowledge.map(row => ({ ...row, consult_count: counts.get(row.id) }));
+  }, [catalog, reportedRows]);
 
   const setTab = (tabId: string) => {
     const next = new URLSearchParams(searchParams);
@@ -38,18 +49,30 @@ export function KnowledgePage() {
   };
 
   const reload = () => {
-    const t = Date.now();
-    Promise.all([loadKnowledgeResult(t), loadProposalsResult(t)]).then(([kRes, pRes]) => {
-      setRows(kRes.data);
-      setProposals(pRes.data);
-      const errs = [kRes.error, pRes.error].filter(Boolean);
-      setError(errs.length > 0 ? "Some source files could not be loaded. Check the data source status in Data and settings." : null);
-    });
+    void refreshCatalog();
+    setRevision(current => current + 1);
   };
 
   useEffect(() => {
-    reload();
-  }, []);
+    const controller = new AbortController();
+    const { signal } = controller;
+    if (activeTab === "docs") {
+      setReportError(null);
+      void loadKnowledgeResult(Date.now(), signal).then(result => {
+        if (signal.aborted) return;
+        if (result.error) setReportError("Document supply counts could not be loaded.");
+        else setReportedRows(result.data);
+      });
+    } else {
+      setProposalError(null);
+      void loadProposalsResult(Date.now(), signal).then(result => {
+        if (signal.aborted) return;
+        if (result.error) setProposalError("Note proposals could not be loaded.");
+        else setProposals(result.data);
+      });
+    }
+    return () => controller.abort();
+  }, [activeTab, revision]);
 
   const getNotesHeaders = (): Record<string, string> => {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -117,7 +140,7 @@ export function KnowledgePage() {
     return rows.reduce((max, r) => Math.max(max, r.consult_count ?? 0), 0);
   }, [rows]);
 
-  const suggestions = proposals.filter((p) => p.id && p.body);
+  const suggestions = proposals?.filter((p) => p.id && p.body);
   const suppliedAtLeastOnce = rows?.filter((row) => typeof row.consult_count === "number" && row.consult_count > 0).length ?? 0;
   const occurrenceCount = rows?.reduce((total, row) => total + (row.consult_count ?? 0), 0) ?? 0;
 
@@ -134,6 +157,7 @@ export function KnowledgePage() {
   return (
     <Page title="Instructions and policies" lede="Browse the guidance available to the system and see where it was supplied.">
       <ErrorBanner message={error} />
+      <ErrorBanner message={activeTab === "docs" ? reportError : proposalError} />
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <SubTabs
@@ -142,7 +166,7 @@ export function KnowledgePage() {
           onChange={setTab}
           tabs={[
             { id: "docs", label: "Documents", count: rows?.length },
-            { id: "proposals", label: "Proposals", count: suggestions.length },
+            { id: "proposals", label: "Proposals", count: suggestions?.length },
           ]}
         />
         <Link
@@ -211,18 +235,18 @@ export function KnowledgePage() {
             </span>
           </div>
 
-          {rows == null ? (
+          {rows == null && !reportError ? (
             <p className="text-sm text-muted">Loading…</p>
-          ) : rows.length === 0 ? (
+          ) : rows == null ? null : rows.length === 0 ? (
             <EmptyState title="No documents" hint="Add Markdown under knowledge/ and re-export." />
           ) : filteredDocs.length === 0 ? (
             <EmptyState title="No matching documents" hint="Adjust search, type, or owner filters." />
           ) : (
             <>
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-4 py-3 text-sm">
+            {reportedRows && <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-4 py-3 text-sm">
               <p><span className="font-semibold">{suppliedAtLeastOnce} of {rows.length}</span> documents were supplied at least once.</p>
               <p className="text-secondary">{occurrenceCount} total supply occurrences · practice and live work combined</p>
-            </div>
+            </div>}
             <ul className={compact ? "space-y-1.5" : "space-y-3"}>
               {filteredDocs.map((row) => {
                 const count = row.consult_count;
@@ -299,7 +323,8 @@ export function KnowledgePage() {
             </div>
           </div>
 
-          {suggestions.length === 0 ? (
+          {!suggestions && !proposalError ? <p role="status" className="text-sm text-muted">Loading proposals…</p>
+          : !suggestions ? null : suggestions.length === 0 ? (
             <EmptyState title="No pending proposals" hint="Submit a note above or generate proposals from pipeline runs." />
           ) : (
             <ul className="space-y-3">

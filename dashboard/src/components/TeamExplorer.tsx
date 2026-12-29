@@ -13,6 +13,8 @@ import { isAuthoringAvailable, type WorkflowSession } from "@/lib/api";
 import { deliveryMap, displayName, rolePolicies, type TeamGroup, type TeamMap } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
 import { starters, teamWorkflowOptions } from "@/lib/teamSetup";
+import { explorerView } from "@/lib/studioCatalog";
+export { explorerView };
 
 const action = "rr-focus inline-flex min-h-10 items-center justify-center gap-1.5 rounded-control border border-border bg-surface px-3 py-2 text-sm font-semibold text-fg hover:bg-page";
 const guide = [["policies", "Create a policy"], ["roles", "Create a role"], ["workflows", "Create a workflow"]] as const;
@@ -21,11 +23,6 @@ const views = [
   ["flow", "Workflow map", GitBranch, "workflow"],
   ["runs", "Run history", Activity, "run"],
 ] as const;
-
-export function explorerView(query: URLSearchParams) {
-  if (query.has("run") || query.has("session") || query.get("view") === "runs") return "runs";
-  return query.get("view") === "flow" ? "flow" : "team";
-}
 
 type Props = {
   maps: Record<string, TeamMap>;
@@ -253,7 +250,7 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
         </div>
         {props && (!hasBlankSetup || props.team.roles.length > 0) ? <div key={(example || "current") + "/" + (group ? group.id : "") + "/" + flow?.id}
           className="min-w-0 [overflow-wrap:anywhere]">
-          {!example && flow && !flow.preview_only && <ExecutionBar
+          {!example && flow && !flow.preview_only && !scope.snapshot.teamOnly && <ExecutionBar
             options={availableRuns} execution={execution} requested={executionKey}
             flow={flow} pinned={pinned} generatedAt={generatedAt} refreshing={refreshing} refresh={refresh}
             onChange={key => change({execution: key || "definition", flow: flow.id, group: group ? group.id : "", step: "", role: ""})}

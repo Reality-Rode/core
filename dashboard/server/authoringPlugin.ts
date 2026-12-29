@@ -1,4 +1,5 @@
 import { GENERATION, studioJobs, type StudioReply } from "./studioJobs.ts";
+import { liveOrganizationRegistries } from "./liveDataPlugin.ts";
 import type { Plugin } from "vite";
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -372,17 +373,26 @@ export default function authoringPlugin(): Plugin {
           return sendJson(res, 401, { ok: false, error: "Unauthorized" });
         }
 
+        const method = (req.method || "GET").toUpperCase();
         const org = scoped?.[1] ?? "default";
-        if (scoped) {
-          if (!ID_RE.test(org)) return sendJson(res, 404, { ok: false, error: "Organization not found" });
-          const registry = await runPythonModule(repoRoot, "pipeline.orgs", ["list"]);
-          if (registry.code !== 0) return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" });
+        if (!ID_RE.test(org)) return sendJson(res, 404, { ok: false, error: "Organization not found" });
+        // The default organization is built in. Named reads can reuse the live
+        // registry, and the Python command still resolves the selected org.
+        if (org !== "default") {
           try {
-            const orgs = JSON.parse(registry.stdout) as { id: string; valid: boolean }[];
-            if (!orgs.some((item) => item.id === org && item.valid)) return sendJson(res, 404, { ok: false, error: "Organization not found" });
+            const readRegistry = method === "GET" && liveOrganizationRegistries.get(server);
+            let registered: boolean;
+            if (readRegistry) {
+              registered = (await readRegistry()).some(item => item.id === org);
+            } else {
+              const registry = await runPythonModule(repoRoot, "pipeline.orgs", ["list"]);
+              if (registry.code !== 0) return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" });
+              const orgs = JSON.parse(registry.stdout) as { id: string; valid: boolean }[];
+              registered = orgs.some(item => item.id === org && item.valid);
+            }
+            if (!registered) return sendJson(res, 404, { ok: false, error: "Organization not found" });
           } catch { return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" }); }
         }
-        const method = (req.method || "GET").toUpperCase();
         const command = pathname.slice("/api/author/".length);
         if ((command === "shadow/scenarios" || command === "project/instructions" || command === "workflow/documents") && !scoped) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
