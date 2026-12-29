@@ -10,16 +10,18 @@ Use a trusted, single-operator desktop. Within the dashboard tab that linked Goo
 
 Studio uses [desktop OAuth with PKCE](https://developers.google.com/identity/protocols/oauth2/native-app) and a temporary loopback callback. The Google access token stays in the local worker's memory until it expires, for at most one hour. Reconnect after expiry or a worker restart. Switching models leaves an active session intact.
 
-## Use Claude Code on your computer
+## Ask Claude
 
-1. [Install Claude Code](https://code.claude.com/docs/en/setup) and sign in with `claude auth login` in your own terminal. Studio never reads that login or starts a Claude process.
-2. Choose **Claude Code** with **Sonnet**, **Opus** or **Haiku** in the same **Model** picker. The local handoff is available even if Studio cannot detect a client. The alias requests a model from your installation. Access and usage depend on that account.
-3. Generate a suggestion and preview the request. Copy the displayed command into PowerShell on Windows or your shell on macOS or Linux, on the same computer as the dashboard. Approve the temporary folder and the Studio tools in Claude Code only if you recognize the request.
-4. The first tool reads the prepared request. The second returns a candidate to Studio for validation. Review it in the original form before applying any changes. Exit that Claude session when done.
+You can use your usual Claude chat in a browser or app. There’s nothing to install or connect in Studio.
 
-Studio creates a private, temporary folder with a loopback [MCP configuration](https://code.claude.com/docs/en/mcp) and per-run settings. It writes no prompt or reply to that folder. The launch command restricts tools, disables Chrome and turns off user hooks and artifacts for this run. [Managed hooks](https://code.claude.com/docs/en/hooks) can still run. Claude Code can keep its own transcripts. Check your client settings before sharing sensitive content.
+1. Choose **Claude Sonnet**, **Claude Opus** or **Claude Haiku** in the model picker. In the project wizard, enter your idea and choose a folder. Select **Ask Claude**.
+2. Select **Preview prompt** to check for private details. If there’s anything you don’t want to share, choose **Cancel** and edit your request. When you’re ready, select **Copy prompt**. Studio includes your project description and instructions that help Claude return a team you can review. The wizard leaves out the folder path and files.
+3. Select **Open Claude** or switch to the app you already use. Start a new chat, choose the same model if available, paste the prompt and send it. Studio only shares what you choose to paste into Claude.
+4. Copy Claude’s entire answer. It may look like code. Leave it as is. Come back to the wizard, paste the reply and select **Review team**. Check the roles, policies and workflow before choosing **Create project**.
 
-The request closes after a valid result, confirmed cancellation or ten minutes. While Studio is busy, cancellation is queued. If Studio cannot confirm it, exit that terminal session. Already shared information cannot be recalled. If local setup or MCP is unavailable, use **Copy request** and paste the JSON response for validation. Pasted answers are marked unverified. Choosing a different model for the next step keeps your draft.
+If copying is blocked, select the text under **Preview prompt** and use your device’s Copy and Paste controls. If the reply is incomplete, try copying the full answer again. Studio also offers a message you can send in the same chat to ask Claude for a corrected reply.
+
+Keep the wizard open while you use Claude. Cancelling keeps your work in Studio. You can also use this flow for drafts, refinements and Shadowing. Studio checks pasted replies locally and labels the model as unverified because it can’t see which model you used in Claude.
 
 ## Set up a desktop installation once
 
@@ -39,13 +41,13 @@ Settings checks the new configuration automatically. The desktop worker writes o
 
 The desktop worker shares its session across the operator’s organizations and accepts authoring requests only over loopback. Keep that boundary intact. For a multi-user service, register a [separate web OAuth client](https://developers.google.com/identity/protocols/oauth2/web-server) with a fixed HTTPS callback and keep its credentials on the server. Bind each consent flow, connection, model choice and job to the authenticated user and authorized organization. A hosted release also needs a billing and quota policy, per-user disconnection and [Google’s production consent requirements](https://developers.google.com/identity/protocols/oauth2/policies). The desktop setup described here does not enable hosted access.
 
-Keep model choice and billing separate from organization policy and approval. A hosted design can let each customer authorize an eligible provider connection or pair a trusted local client. Provider support and billing relationships need separate decisions. For example, [Claude Platform OAuth](https://platform.claude.com/docs/en/manage-claude/oauth-apps/overview) describes identity and linked billing for eligible organizations. The current terminal workflow alone does not grant the hosted service permission to use a Claude subscription.
+Keep model choice and billing separate from organization policy and approval. A hosted design can let each customer authorize an eligible provider connection or pair a trusted local client. Provider support and billing relationships need separate decisions. For example, [Claude Platform OAuth](https://platform.claude.com/docs/en/manage-claude/oauth-apps/overview) describes identity and linked billing for eligible organizations. Copying a prompt leaves the user in control of their Claude account and grants no account access to the dashboard.
 
 ## Choose the model for a draft
 
 Connections are shared across organizations on this desktop. **Make default** remembers a provider and model for the current organization. An explicit choice in a draft takes precedence. **Clear default** removes the preference.
 
-Use **Model** in Studio, refinement, Shadowing or the new project wizard. Switching leaves the current text and results in place. Generation sends the inputs shown by that form to the selected model. It never retries a prompt against a different provider. A result carries its own source label even after the selection changes. In Studio, review a suggestion before opening it over existing edits. In project setup, choose **Keep current team** or **Use replacement** before creation.
+Use **Model** in Studio, refinement, Shadowing or the new project wizard. Switching leaves the current text and results in place. Codex and Gemini receive the inputs described in that form. With Claude, you decide when to share the prompt. It never retries a prompt against a different provider. A result carries its own source label even after the selection changes. In Studio, review a suggestion before opening it over existing edits. In project setup, choose **Keep current team** or **Use replacement** before creation.
 
 For Codex and Gemini, **Test model** sends a small sample. The first use of each structured response format also sends a synthetic check before the real input. These requests can consume quota. A successful model test does not guarantee that every response format is supported.
 

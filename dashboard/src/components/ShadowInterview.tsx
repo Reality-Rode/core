@@ -266,18 +266,19 @@ export function ShadowInterview({
               <ModelPicker setup={connections} legacy={offlineScenarios} value={selection.value}
                 onChange={value => { setPicked(value); setError(""); }} disabled={pending} unavailable={selection.unavailable} />
               {selection.model && <p className="text-xs">
-                Scenario generation sends approved details from the draft and your example to {sourceLabel(selection.model)}. Your answers stay here.
+                {selection.model.provider === "claude-code" ? "The prompt includes approved draft details and your example."
+                  : <>Scenario generation sends approved details from the draft and your example to {sourceLabel(selection.model)}.</>} Your answers stay here.
               </p>}
               <button type="submit" className="shadow-interview__primary" disabled={pending || !payload || (!local && connections.busy)}>
                 {local ? <Laptop aria-hidden="true" size={17} /> : <Sparkles aria-hidden="true" size={17} />}
-                {local ? "Start on this device" : "Generate scenarios"} <ArrowRight aria-hidden="true" size={17} />
+                {local ? "Start on this device" : selection.model?.provider === "claude-code" ? "Ask Claude" : "Generate scenarios"} <ArrowRight aria-hidden="true" size={17} />
               </button>
             </div>
           </fieldset>
           {pending && (
             <div>
               <p className="shadow-interview__status" role="status"><LoaderCircle size={16} aria-hidden="true" /> Preparing scenarios…</p>
-              <p className="mt-1 text-xs">If you close Shadowing, reopen it with the same example and model to reconnect.</p>
+              {selection.model?.provider !== "claude-code" && <p className="mt-1 text-xs">If you close Shadowing, reopen it with the same example and model to reconnect.</p>}
             </div>
           )}
           {error && <p className="shadow-interview__error" role="alert">{error}</p>}
@@ -289,7 +290,7 @@ export function ShadowInterview({
           <div className="shadow-interview__body shadow-interview__enter" key={current.id}>
             <h2 id={titleId} ref={heading} tabIndex={-1}>{current.title}</h2>
             <p>{current.situation}</p>
-            {source && <p className="text-xs">Scenarios by {sourceLabel(source)}</p>}
+            {source && <p className="text-xs">{source.handoff ? "" : "Scenarios by "}{sourceLabel(source)}</p>}
             <div className="shadow-interview__choices">
               {current.choices.map((choice) => (
                 <button type="button" className="shadow-interview__choice" key={choice.label} onClick={() => respond(choice.preference, choice.next)}>
@@ -318,7 +319,7 @@ export function ShadowInterview({
         <>
           <div className="shadow-interview__body shadow-interview__enter">
             <h2 id={titleId} ref={heading} tabIndex={-1}>Review your preferences</h2>
-            {source && <p className="text-xs">Scenarios by {sourceLabel(source)}</p>}
+            {source && <p className="text-xs">{source.handoff ? "" : "Scenarios by "}{sourceLabel(source)}</p>}
             {reviewRows.length ? (
               <>
                 <p>Check each example against your rules. Edit or remove anything that doesn’t fit.</p>

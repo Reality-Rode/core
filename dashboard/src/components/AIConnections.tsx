@@ -3,7 +3,7 @@ import { Settings2, X } from "lucide-react";
 import { GeminiSetup } from "./GeminiSetup";
 import { studioRequest, type StudioEndpoint } from "@/lib/studioRequest";
 import {
-  exactSelection, managedKey, managedProviders, providerError, providerNames, sourceLabel, verifiedAuthorizationUrl,
+  exactSelection, modelLabel, managedKey, managedProviders, providerError, providerNames, sourceLabel, verifiedAuthorizationUrl,
   type ModelCatalog, type ManagedProvider, type ProviderConnection,
 } from "@/lib/modelSelection";
 
@@ -176,7 +176,7 @@ function ProviderCard({ provider, connection, setup }: {
   const currentDefault = setup.catalog?.default;
   const isDefault = model && currentDefault?.provider === model.provider && currentDefault.model === model.model;
   const pending = connection?.login_pending;
-  const status = !connection ? "Status unavailable" : manual ? "Local handoff" : pending ? "Waiting for sign-in" : !connection.installed ? "Setup required"
+  const status = !connection ? "Status unavailable" : manual ? "No setup needed" : pending ? "Waiting for sign-in" : !connection.installed ? "Setup required"
     : connection.signed_in ? "Connected" : "Signed out";
   const unavailable = setup.busy || !connection?.installed || connection.refusal === "REFUSE_GEMINI_SESSION";
   const account = provider === "gemini" ? "Google" : "ChatGPT";
@@ -186,7 +186,7 @@ function ProviderCard({ provider, connection, setup }: {
       <p className="text-xs text-secondary">{status}</p>
     </div>
     <p className="text-xs leading-5 text-secondary">
-      {manual ? <>Run <code>claude auth login</code> in your terminal if you haven’t signed in yet. Choose a model below or in a draft. Studio gives you a command to run in Claude Code for each request. Your login stays in Claude Code. <a className="underline" target="_blank" rel="noopener noreferrer" href="https://code.claude.com/docs/en/setup">Install Claude Code</a></>
+      {manual ? <>Use Claude in your browser or app. Copy the prompt we prepare, send it in Claude and paste the reply back here. Choose the same model in Claude if available. <a className="underline" target="_blank" rel="noopener noreferrer" href="https://claude.ai/">Open Claude</a></>
         : provider === "gemini"
         ? "Use an eligible Google account. Requests use the configured Cloud project’s Gemini quota. Use this tab until access expires or the dashboard restarts."
         : "Uses the local Codex App Server and your ChatGPT account."}
@@ -219,12 +219,12 @@ function ProviderCard({ provider, connection, setup }: {
     {(manual || connection?.signed_in) && !pending && (models.length ? <div className="space-y-2">
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex min-w-0 flex-col gap-1 text-xs font-medium">
-          {manual ? "Claude Code" : provider === "gemini" ? "Gemini" : "Codex"} model
+          {manual ? "Claude" : provider === "gemini" ? "Gemini" : "Codex"} model
           <select className="rr-focus max-w-full rounded-control border border-border bg-page p-1.5"
             value={model ? picked : ""} onChange={event => setPicked(event.target.value)} disabled={setup.busy}>
             <option value="" disabled>Choose a model</option>
             {models.map(item => <option key={managedKey(item, item.revision)} value={managedKey(item, item.revision)}>
-              {item.model}{item.verified ? " · Tested" : ""}
+              {modelLabel(item)}{item.verified ? " · Tested" : ""}
             </option>)}
           </select>
         </label>
@@ -233,7 +233,7 @@ function ProviderCard({ provider, connection, setup }: {
         <button className={button} type="button" disabled={setup.busy || !model || isDefault}
           onClick={() => model && void setup.update("provider/default", exactSelection(model), provider)}>Make default</button>
       </div>
-      <p className="text-xs text-secondary">Testing sends a small sample request that may use quota.</p>
+      {!manual && <p className="text-xs text-secondary">Testing sends a small sample request that may use quota.</p>}
     </div> : <p className="text-xs text-secondary">No eligible models are available. Refresh status after checking this account’s access.</p>)}
   </section>;
 }

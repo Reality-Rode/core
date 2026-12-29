@@ -194,8 +194,8 @@ class StudioConnections:
         else:
             rows.append({"provider": GEMINI, "installed": True, "signed_in": False, "models": [],
                          "login_pending": False, "refusal": "REFUSE_GEMINI_SESSION"})
-        # Claude Code owns its terminal session and login. An offered handoff
-        # must not masquerade as a verified or signed-in account.
+        # These are options for a manual handoff. Studio does not verify
+        # the user's model, installation, or sign-in in Claude.
         models = self.catalogs.setdefault((org, CLAUDE), {})
         if not models:
             models.update((model, ModelChoice(CLAUDE, model, "interactive")) for model in MODELS)
