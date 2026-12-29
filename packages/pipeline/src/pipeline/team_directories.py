@@ -184,12 +184,36 @@ def directory_lock(root: Path):
         yield path
 
 
+def check_new_project_route(root: Path, directory: Path) -> None:
+    """Reject inherited or stale assignments before initializing a new checkout."""
+    path = _registry_path(root)
+    if not _prepare(path):
+        return
+    routes = _routes(store._load(path, _scope(root)))
+    if any(directory.is_relative_to(folder) or folder.is_relative_to(directory) for folder in routes):
+        raise SetupError("Choose a new project folder outside existing team directory assignments")
+
+
 def ensure_project_team(root: Path, org_id: str, directory: Path) -> TeamRoute:
-    """Bind a starter without taking over an existing assignment or losing sibling folders."""
-    _, manifest = _team_scope(root, _slug(org_id))
-    if not manifest or not manifest.template or manifest.template.id not in orgs.STARTER_TEMPLATES:
-        raise SetupError("Choose a starter team in Team directories")
+    """Bind the project's initial team without taking over an existing assignment."""
+    org_root, manifest = _team_scope(root, _slug(org_id))
+    if not manifest or not manifest.target_repo:
+        raise SetupError("Choose a project team in Team directories")
     folder = _local(str(directory))
+    if manifest.template and manifest.template.id in orgs.STARTER_TEMPLATES:
+        team_id, _ = orgs._STARTER_TEAMS[manifest.template.id]
+    elif manifest.template is None and manifest.default_workflow:
+        local = local_team_directory(org_root, require_valid=True)
+        if not local or not any(
+            team.id == org_id and team.derive_roles and manifest.default_workflow in team.workflow_ids
+            for team in local.teams
+        ):
+            raise SetupError("Choose a project team in Team directories")
+        if folder != _local(str(root / manifest.target_repo.path)):
+            raise SetupError("Choose the project's own checkout")
+        team_id = org_id
+    else:
+        raise SetupError("Choose a project team in Team directories")
     with directory_lock(root) as path:
         entries = store._load(path, _scope(root))
         routes = _routes(entries)
@@ -200,7 +224,6 @@ def ensure_project_team(root: Path, org_id: str, directory: Path) -> TeamRoute:
             return _team(root, org_id, team_id, [folder])
         if any(parent in routes for parent in folder.parents):
             raise SetupError("This checkout inherits another directory assignment")
-        team_id, _ = orgs._STARTER_TEAMS[manifest.template.id]
         route = _team(root, org_id, team_id, [folder])
         entries.setdefault(org_id, {}).setdefault(team_id, []).append(str(folder))
         _routes(entries)

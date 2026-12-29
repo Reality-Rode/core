@@ -73,9 +73,9 @@ def test_usage_indexes_each_role_runs_file_once_and_reloads_it(tmp_path, monkeyp
 
     runs_file = data / "role-runs.jsonl"
 
-    def run(session, index, turn, role, source="codex"):
+    def run(session, index, turn, role, source="codex", org_id="studio"):
         return json.dumps({
-            "id": f"run-{session}-{index}", "agent_id": role,
+            "id": f"run-{session}-{index}", "agent_id": role, "org_id": org_id,
             "meter": {"source": source, "id": turn},
         })
 
@@ -86,6 +86,7 @@ def test_usage_indexes_each_role_runs_file_once_and_reloads_it(tmp_path, monkeyp
         run("first", 2, "turn-b", "wrong-turn"),
         run("other", 1, "turn-a", "wrong-session"),
         run("second", 2, "turn-b", "wrong-source", "routing"),
+        run("second", 3, "turn-b", "wrong-org", org_id="other"),
     ]
     runs_file.write_text("\n".join(run_lines) + "\n", encoding="utf-8")
     log = tmp_path / "rollout.jsonl"
@@ -100,8 +101,19 @@ def test_usage_indexes_each_role_runs_file_once_and_reloads_it(tmp_path, monkeyp
         ),
     ]
     log.write_text("\n".join(map(json.dumps, events)) + "\n", encoding="utf-8")
+    cache = data / "experiments" / "usage" / f"{log.stem}.json"
+    cache.parent.mkdir(parents=True)
+    cache.write_text("invalid cache", encoding="utf-8")
     monkeypatch.setattr(usage, "logs", lambda: [log])
     monkeypatch.setattr(usage, "_log_scopes", lambda root: ([root], None))
+    scans = []
+    turns = usage.turns
+
+    def track_scan(stream):
+        scans.append(Path(stream.name))
+        return turns(stream)
+
+    monkeypatch.setattr(usage, "turns", track_scan)
     reads = []
     read_text = Path.read_text
 
@@ -113,6 +125,7 @@ def test_usage_indexes_each_role_runs_file_once_and_reloads_it(tmp_path, monkeyp
     monkeypatch.setattr(Path, "read_text", track_read)
     result = usage.collect(tmp_path, org_id="studio", data_dir=data)
     assert reads == [runs_file]
+    assert scans == [log]
     assert {row["id"]: row["roles"] for row in result["rows"]} == {
         "turn-a": ["explicit-role", "first-role"],
         "turn-b": ["explicit-role", "second-role"],
@@ -122,6 +135,8 @@ def test_usage_indexes_each_role_runs_file_once_and_reloads_it(tmp_path, monkeyp
         handle.write(run("first", 3, "turn-a", "new-role") + "\n")
     result = usage.collect(tmp_path, org_id="studio", data_dir=data)
     assert reads == [runs_file, runs_file]
+    assert scans == [log, log]
+    assert cache.read_text(encoding="utf-8") == "invalid cache"
     assert {row["id"]: row["roles"] for row in result["rows"]} == {
         "turn-a": ["explicit-role", "first-role", "new-role"],
         "turn-b": ["explicit-role", "second-role"],

@@ -1,7 +1,6 @@
 """Measured token totals. Cached input and reasoning are subsets, not addends."""
 import json
 import math
-from .routing import snapshot
 
 def price(usage, rate):
     if not isinstance(rate, dict) or not isinstance(usage, dict):
@@ -79,7 +78,13 @@ def summarize(run, rates):
 def export_economics(root):
     directory = root / "experiments" / "routing"
     rates = load_prices(root)
-    runs = [summarize(snapshot(p), rates) for p in directory.glob("route-*.json")]
+    route_files = list(directory.glob("route-*.json"))
+    if route_files:
+        from .routing import snapshot
+
+        runs = [summarize(snapshot(p), rates) for p in route_files]
+    else:
+        runs = []
     controls = {}
     for r in runs:
         if r["baseline"]:

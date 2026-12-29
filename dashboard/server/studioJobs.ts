@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 export type StudioReply = { status: number; payload: Record<string, unknown> };
-export const GENERATION = new Set(["draft", "refine", "shadow/scenarios"]);
+export const GENERATION = new Set(["draft", "refine", "shadow/scenarios", "project/plan"]);
 const ID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const pending: StudioReply = { status: 202, payload: { ok: true, pending: true } };
 const refuse = (status: number, error: string): StudioReply => ({ status, payload: { ok: false, error } });
