@@ -322,7 +322,7 @@ class WorkflowController:
     def _policy(self, run: Record) -> str:
         return self._policy_snapshot(run)[0]
 
-    def _policy_snapshot(self, run: Record) -> tuple[str, Record]:
+    def _policy_snapshot(self, run: Record, *, revoke_on_drift: bool = True) -> tuple[str, Record]:
         with self.store.transaction(write=False) as db:
             saved = db.execute(
                 "SELECT catalog_digest, task FROM broker_runs WHERE run_id = ?", (run["run_id"],)
@@ -333,7 +333,7 @@ class WorkflowController:
         except (ValueError, OSError):
             current = None
         if not saved or current is None or current != saved[0]:
-            if not run["revoked"] and run["status"] in {"ready", "running", "paused", "completion_pending"}:
+            if revoke_on_drift and not run["revoked"] and run["status"] in {"ready", "running", "paused", "completion_pending"}:
                 engine.revoke_run(
                     self.store, run_id=run["run_id"], expected_version=run["version"],
                     reason="workflow or required knowledge changed or is unavailable",

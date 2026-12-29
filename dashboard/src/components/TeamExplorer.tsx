@@ -7,6 +7,7 @@ import { DeliveryMap } from "./DeliveryMap";
 import { ChannelMap } from "./ChannelMap";
 import { ExecutionBar } from "./ExecutionBar";
 import { TeamSetup } from "./TeamSetup";
+import { TeamDirectories } from "./TeamDirectories";
 import { executions, selectedExecution, type ManagedRun } from "@/lib/execution";
 import { isAuthoringAvailable, type WorkflowSession } from "@/lib/api";
 import { deliveryMap, displayName, rolePolicies, type TeamGroup, type TeamMap } from "@/lib/teamMap";
@@ -197,16 +198,19 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
                 : <a className={action} href="/o/default/workflow?setup=organization"><Building2 />New organization</a>}
             </div>}
           </section>
-          {authoring && (group || groups.length > 0) && <section aria-label="Team directories"
+          {authoring && directorySetup && <TeamDirectories />}
+          {authoring && !directorySetup && (group || groups.length > 0 || !isDefault) && <section aria-label="Team directories"
             className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface p-3 sm:p-4">
             <div className="flex min-w-0 items-center gap-3">
               <span className="grid size-9 shrink-0 place-items-center rounded-control bg-accent-tint text-accent-mid"><ListTree size={19} /></span>
               <div className="min-w-0">
-                <h2 className="text-sm font-semibold text-fg">{directorySetup || status ? "Set up team directories" : "Team directories"}</h2>
-                <p className="mt-1 text-xs leading-5 text-secondary">Link local folders to {group ? group.name : "a team"} for automatic role selection in new chats.</p>
+                <h2 className="text-sm font-semibold text-fg">{isDefault ? "Team directories" : "Project setup"}</h2>
+                <p className="mt-1 text-xs leading-5 text-secondary">{isDefault
+                  ? <>Link local folders to {group ? group.name : "a team"} for automatic role selection in new chats.</>
+                  : "Assign local folders to teams and review optional project instructions."}</p>
               </div>
             </div>
-            <Link className={action} to={directorySettings}>Manage directories <ArrowRight /></Link>
+            <Link className={action} to={directorySettings}>{isDefault ? "Manage directories" : "Open project setup"} <ArrowRight /></Link>
           </section>}
           {available.length > 0 && <section aria-labelledby="starter-templates-title">
             <h2 id="starter-templates-title" className="mb-2 text-sm font-semibold text-fg">Starter templates</h2>

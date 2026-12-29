@@ -14,7 +14,9 @@ type StudioEndpoint =
   | "shadow/scenarios"
   | "workflow/preview"
   | "workflow/demo"
-  | "workflow/start";
+  | "workflow/start"
+  | "workflow/documents"
+  | "project/instructions";
 
 export class StudioRequestError extends Error {
   constructor(message: string, readonly candidates: WorkflowCandidate[] = []) {
@@ -25,7 +27,7 @@ export class StudioRequestError extends Error {
 export async function studioRequest<T>(
   organization: string,
   endpoint: StudioEndpoint,
-  payload?: Record<string, string>,
+  payload?: object,
   signal?: AbortSignal,
 ): Promise<T> {
   // Use the same document-scoped authorization as the rest of Studio.

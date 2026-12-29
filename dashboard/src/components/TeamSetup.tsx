@@ -59,7 +59,7 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
     try {
       if (newOrg) {
         const created = await createOrganization({
-          id, name: name.trim(), template: starter, ...(gameStarter && { target_repo: repo.trim() }),
+          id, name: name.trim(), template: starter, ...(starter !== "empty" && repo.trim() && { target_repo: repo.trim() }),
         });
         const next = starter === "empty" ? "/workflow" : "/workflow?configure=team-directories";
         window.location.assign("/o/" + encodeURIComponent(created.id) + next);
@@ -122,10 +122,13 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
               })}
             </div>
           </fieldset>
-          {gameStarter && <label className="block font-semibold">Local Git checkout root
-            <input required maxLength={4096} className={inputClass + " num"} value={repo} onChange={event => setRepo(event.target.value)}
+          {starter !== "empty" && <label className="block font-semibold">Local Git checkout root{!gameStarter && " (optional)"}
+            <input required={gameStarter} maxLength={4096} className={inputClass + " num"} value={repo} onChange={event => setRepo(event.target.value)}
               placeholder="e.g. D:\Projects\MyGame" autoCapitalize="none" spellCheck={false} aria-describedby="team-setup-repo-hint" />
-            <span id="team-setup-repo-hint" className="mt-1 block text-xs font-normal text-secondary">Use the full path to a local Git checkout. Make an initial commit before starting a studio chat.</span>
+            <span id="team-setup-repo-hint" className="mt-1 block text-xs font-normal text-secondary">
+              Use the full path to a local Git checkout.{gameStarter && " Make an initial commit before starting a studio chat."}
+              {" "}You can review and install optional project instructions after creation.
+            </span>
           </label>}
         </> : <>
           <fieldset className="min-w-0">

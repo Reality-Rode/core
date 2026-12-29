@@ -797,6 +797,14 @@ class StudioProvider:
                 result = self._provider(org.org_id, command, payload)
             elif command == "shadow/scenarios":
                 result = self._shadow_scenarios(org.org_id, payload)
+            elif command == "project/instructions":
+                from .project_onboarding import studio_instructions
+
+                result = studio_instructions(org, payload)
+            elif command == "workflow/documents":
+                from .studio_documents import studio_documents
+
+                result = studio_documents(org, payload, model=self.models.get(org.org_id))
             elif command in {"draft", "refine"} and payload.get("provider") == _MANAGED_ID:
                 result = self._draft(org, command, payload)
             elif command in {"workflow/preview", "workflow/start", "workflow/run", "workflow/dispatch", "workflow/demo"}:

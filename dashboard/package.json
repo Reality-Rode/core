@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173",
     "dev:lan": "vite --host 0.0.0.0 --port 5174",
-    "test": "node --experimental-strip-types --test scripts/benchmark-summary.test.mjs scripts/check-lists.test.mjs scripts/check-view.test.mjs scripts/display-names.test.mjs scripts/efficiency.test.mjs scripts/execution.test.mjs scripts/live-data.test.mjs scripts/organization-path.test.mjs scripts/score-agreement.test.mjs scripts/shadowing.test.mjs scripts/teamMap.test.mjs scripts/team-setup.test.mjs scripts/studio-jobs.test.mjs scripts/studio-scope.test.mjs scripts/visual-kinds.test.mjs scripts/workflowDraft.test.mjs scripts/workflowRefresh.test.mjs",
+    "test": "node --experimental-strip-types --test scripts/benchmark-summary.test.mjs scripts/check-lists.test.mjs scripts/check-view.test.mjs scripts/display-names.test.mjs scripts/efficiency.test.mjs scripts/execution.test.mjs scripts/live-data.test.mjs scripts/onboarding-server.test.mjs scripts/organization-path.test.mjs scripts/score-agreement.test.mjs scripts/shadowing.test.mjs scripts/teamMap.test.mjs scripts/team-setup.test.mjs scripts/studio-jobs.test.mjs scripts/studio-scope.test.mjs scripts/visual-kinds.test.mjs scripts/workflowDraft.test.mjs scripts/workflowRefresh.test.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --port 5173",
     "smoke": "node scripts/smoke.mjs"
