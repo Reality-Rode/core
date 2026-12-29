@@ -1,6 +1,6 @@
 export const managedProviders = ["codex-local", "gemini", "claude-code"] as const;
 export type ManagedProvider = typeof managedProviders[number];
-export type ModelSource = { provider: ManagedProvider; model: string; handoff?: "manual" | "terminal" };
+export type ModelSource = { provider: ManagedProvider; model: string; handoff?: "manual" };
 export type ManagedSelection = ModelSource & { choice: string; revision: string };
 export type CatalogModel = ManagedSelection & { verified: boolean };
 export type ProviderConnection = {
@@ -19,14 +19,22 @@ export type LegacyModel = { id: string; label: string; available: boolean; local
 export const providerNames: Record<ManagedProvider, string> = {
   "codex-local": "Codex · ChatGPT",
   gemini: "Gemini · Google",
-  "claude-code": "Claude Code · Your terminal",
+  "claude-code": "Claude · Copy and paste",
 };
-export function sourceLabel(source: ModelSource) {
-  if (source.provider === "claude-code" && source.handoff) {
-    return (source.handoff === "manual" ? "Pasted reply · model unverified" : "Claude Code") + " · requested " + source.model;
-  }
-  return `${source.model} · ${providerNames[source.provider]}`;
+export function modelLabel(source: ModelSource) {
+  if (source.provider !== "claude-code") return source.model;
+  return source.model.charAt(0).toUpperCase() + source.model.slice(1);
 }
+
+export function sourceLabel(source: ModelSource) {
+  if (source.provider === "claude-code") {
+    return source.handoff === "manual"
+      ? "Pasted reply · " + modelLabel(source) + " requested · model unverified"
+      : "Claude " + modelLabel(source);
+  }
+  return source.model + " · " + providerNames[source.provider];
+}
+
 export function isManagedProvider(provider: string): provider is ManagedProvider {
   return managedProviders.some(id => id === provider);
 }
@@ -85,10 +93,11 @@ export function verifiedAuthorizationUrl(provider: ManagedProvider, value: strin
 
 export function providerError(code: string) {
   switch (code) {
-    case "REFUSE_CLAUDE_CANCEL_PENDING": return "Cancellation could not be confirmed. Close Claude Code for this request. The connection expires after ten minutes.";
-    case "REFUSE_CLAUDE_CANCELLED": return "Claude Code request cancelled. Your inputs are still here.";
-    case "REFUSE_CLAUDE_RESULT": return "The result did not pass validation. Check the requested format and try again.";
-    case "REFUSE_HANDOFF_EXPIRED": return "This request expired or changed. Start a new Claude Code request.";
+    case "REFUSE_CLAUDE_CANCEL_PENDING": return "We couldn’t confirm the cancellation. Your draft is still here.";
+    case "REFUSE_CLAUDE_CANCELLED": return "Cancelled. Your work is still here.";
+    case "REFUSE_CLAUDE_RESULT": return "We couldn’t read the full reply. Copy the whole answer from Claude and try again.";
+    case "REFUSE_CLAUDE_SIZE": return "That reply is too long. Ask Claude for a shorter version in the same format.";
+    case "REFUSE_HANDOFF_EXPIRED": return "The request changed. Keep a copy of your reply, then start again with a new prompt.";
     case "REFUSE_GEMINI_SESSION": return "Use the tab where you linked Google. If you closed it, restart the dashboard or wait for sign-in to expire.";
     case "REFUSE_GEMINI_CLIENT": return "Choose the JSON for a Google Desktop app OAuth client.";
     case "REFUSE_GEMINI_CONFIG": return "The configured Gemini client is unavailable or invalid. Ask the desktop owner to check it.";
