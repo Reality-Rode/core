@@ -52,7 +52,21 @@ export type CorrelationPoint = {
   source?: string;
 };
 
+export type ReviewRate = { count: number; n: number; value: number | null };
+export type ReviewGate = {
+  first: ReviewRate;
+  high: ReviewRate;
+  all_rounds: ReviewRate;
+  coverage: ReviewRate;
+  repeat_items: number;
+  unclassified_returns: number;
+  findings: Record<"high" | "medium" | "low" | "unknown", number>;
+  requests: Record<"open" | "canceled" | "invalid" | "missing" | "conflict", number>;
+};
+export type ReviewCohorts = Record<"all" | "last_30_days", Record<"test" | "review" | "security-review", ReviewGate>> & {unlinked?: number};
+
 export type MetricsFile = {
+  reviews?: ReviewCohorts;
   retrospective_catch_rate?: MetricValue;
   eval_to_prod_correlation?: { value: number; n: number } | null;
   knowledge_consultation_rate?: MetricValue;

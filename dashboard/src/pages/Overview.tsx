@@ -3,6 +3,7 @@ import {Link} from "react-router-dom";
 import {Page} from "@/components/shell";
 import {RecordType, typeClass} from "@/components/RecordType";
 import {JobSummary} from "@/components/JobSummary";
+import {ReviewSummary} from "@/components/ReviewSummary";
 import {EfficiencySummary} from "@/components/EfficiencySummary";
 import {ResultDetails} from "@/components/ResultDetails";
 import {timeLabel} from "@/lib/displayNames";
@@ -153,6 +154,7 @@ export function OverviewPage() {
         </div>
       </section>
       {runs ? <EfficiencySummary summary={summarizeEfficiency(runs)} compact/> : <p className={card}>Cost and retry data unavailable. <Link className={link} to="/economics">Check usage records</Link></p>}
+      <ReviewSummary reviews={m?.reviews}/>
       <History raw={data.history}/>
       <div className="grid gap-4 md:grid-cols-2">
         <section className={card}><h2 className="font-semibold">Instructions and policies</h2>

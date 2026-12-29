@@ -193,6 +193,11 @@ def export_ui(
     )
     # Independent evidence belongs only to the selected checkout and organization.
     dashboard.update(load_outcomes(data_dir or repo_root / "data", org_id))
+    from .review_metrics import load_reviews, summarize_reviews
+    selected_data = data_dir or repo_root / "data"
+    from .review_events import triage
+    dashboard["reviews"] = summarize_reviews(load_reviews(selected_data, org_id))
+    dashboard["reviews"]["unlinked"] = len(triage(selected_data, org_id)["legacy_unlinked"])
     if dashboard["silent_failure_rate"] is not None:
         dashboard["unavailable_reasons"].pop("silent_failure_rate", None)
     _write_json(dest / "metrics.json", dashboard)
