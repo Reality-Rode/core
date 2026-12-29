@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { displayName, faultLabel, timeLabel } from "../src/lib/displayNames.ts";
+import { definitionName, displayName, faultLabel, timeLabel } from "../src/lib/displayNames.ts";
 
 test("uses reviewed titles and known human names", () => {
   assert.equal(displayName({ kind: "role", id: "role-reviewer" }), "Code reviewer");
@@ -31,4 +31,18 @@ test("handles empty, Unicode and unknown kinds", () => {
   assert.equal(displayName({ kind: "check", title: "  " }), "Check · Name unavailable");
   assert.equal(displayName({ kind: "check", title: "Règle à suivre" }), "Règle à suivre");
   assert.equal(displayName({ kind: "experiment", ordinal: 12 }), "Experiment 12 · Name unavailable");
+});
+
+test("uses readable custom workflow and participant names only for definition IDs", () => {
+  assert.equal(definitionName("workflow", "enchanted-harbor-game-delivery-v2"), "Enchanted Harbor Game Delivery V2");
+  assert.equal(definitionName("role", "role-level_designer"), "Level Designer");
+  assert.equal(definitionName("role", "role-ui-studio-lead"), "UI Studio Lead");
+  assert.equal(definitionName("role", "role-reviewer"), "Code reviewer");
+  assert.equal(definitionName("role", "role-characteranimation"), "Characteranimation");
+  assert.equal(definitionName("workflow", "trace-instrumentation"), "Trace Instrumentation");
+  assert.equal(definitionName("role", "role-3d-artist"), "3d Artist");
+  for (const id of ["id-" + "a".repeat(64), "run-5025812769", "role-artist@example.org", "D:/Studio/Private.ini", "role-sk-abc1234567890123456789"]) {
+    assert.equal(definitionName("role", id), "Role · Name unavailable");
+  }
+  assert.equal(displayName({ kind: "role", id: "role-level_designer" }), "Role · Name unavailable");
 });

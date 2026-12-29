@@ -122,6 +122,10 @@ Run `python -B -m pipeline.workflow_recovery_checks` to reopen isolated SQLite s
 
 ## Supervised project inputs
 
+For live Codex work, follow [approved project references](../managed-project-reads.md). This separate operator permission binds the exact team, assignment, model and catalog. It also governs downstream recipients.
+
+### Offline mock inputs
+
 Use this opt-in path for **synthetic, offline mock runs**. An operator can give one assignment a small text snapshot without giving the worker filesystem access. Existing deployments can omit `project_inputs`. Live dispatch is disabled for every step of a run with an input grant, including steps without matching files.
 
 1. Choose a fresh run ID and preview the workflow. Identify the exact step, role and worker. A single-worker step uses its role ID as the agent ID. The initial revision and attempt are both 1.

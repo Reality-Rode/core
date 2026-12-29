@@ -509,3 +509,44 @@ print(json.dumps({"id": message["id"], "result": {}}), flush=True)
             transport.receive(5)
     finally:
         transport.close()
+
+
+def test_inline_reference_uses_no_project_path_or_tool(binding):
+    fake = FakeAppServer()
+    with CodexProvider(binding, transport_factory=lambda: fake) as client:
+        client.probe(synthetic_input="fixture", timeout_seconds=5)
+        fake.events = [
+            item("agentMessage", thread_id="thread-2", phase="final_answer", text='{"value":true}'),
+            completed(thread_id="thread-2"),
+        ]
+        checked = []
+        client.run_turn(
+            role_pack="Review the reference", task_input="Approved excerpt",
+            output_schema={"type": "object"}, validate_result=dict, timeout_seconds=5,
+            images=(b"\x89PNG\r\n\x1a\n",), before_send=lambda: checked.append(fake.methods()[-1]),
+        )
+        assert checked == ["hooks/list"]
+        turn = [entry["params"] for entry in fake.sent if entry.get("method") == "turn/start"][-1]
+        assert turn["input"] == [
+            {"type": "text", "text": "Approved excerpt"},
+            {"type": "image", "url": "data:image/png;base64,iVBORw0KGgo="},
+        ]
+        assert turn["environments"] == [] and turn["approvalPolicy"] == "never"
+
+
+def test_recheck_and_frame_bound_prevent_sending_references(binding):
+    fake = FakeAppServer()
+
+    def revoked():
+        raise ValueError("revoked")
+
+    with CodexProvider(binding, transport_factory=lambda: fake) as client:
+        client.probe(synthetic_input="fixture", timeout_seconds=5)
+        kwargs = dict(role_pack="Reviewer", task_input="Private excerpt", output_schema={"type": "object"},
+                      validate_result=dict, timeout_seconds=5)
+        with pytest.raises(CodexProviderError, match="REFUSE_TURN_INPUT"):
+            client.run_turn(**kwargs, images=(b"\x89PNG\r\n\x1a\n" + b"x" * 1048576,))
+        with pytest.raises(ValueError, match="revoked"):
+            client.run_turn(**kwargs, before_send=revoked)
+        assert fake.methods().count("turn/start") == 1  # Synthetic probe only.
+        assert "Private excerpt" not in json.dumps(fake.sent)

@@ -138,6 +138,32 @@ except Exception:
 }
 
 const smokeTeam = { id: "delivery", name: "Delivery", workflow_ids: [workflow], role_ids: ["role-smoke"] };
+const historySteps = ["scene-lead", "producer", "game-designer", "gameplay-engineer", "ui-artist",
+  "qa-tester", "security-reviewer", "reviewer"].map((role, i) => ({
+  step_id: "step-" + i, role_id: "role-" + role, status: i < 2 ? "done" : i === 2 ? "current" : "pending",
+}));
+const historyRun = {
+  run_id: "history-demo", organization_id: "alpha", team_id: smokeTeam.id, workflow_id: "scene-review",
+  revision: 1, status: "ready", active_step_id: "step-2", pending_checks: [], steps: historySteps,
+  attempts: historySteps.slice(0, 2).map(step => ({
+    ...step, attempt: 1, revision: 1, status: "accepted", predecessor_submission_ids: [],
+    provider_method: "mock", usage_status: "unavailable",
+  })),
+};
+const historyTeam = {
+  ...smokeTeam, workflow_ids: [historyRun.workflow_id], role_ids: historySteps.map(step => step.role_id),
+};
+const historyMap = {
+  roles: historyTeam.role_ids.map(id => ({ id, policies: [], forbidden: [], responsibility: "", output: "" })),
+  policies: [],
+  workflows: [{
+    id: historyRun.workflow_id, returns: [], communication: [], recovery: "", completion: "", guidance: "", monitor: "",
+    steps: historySteps.map(step => ({
+      id: step.step_id, role: step.role_id, policies: [], checks: [], output: "report", attempts: 2,
+    })),
+  }],
+};
+let showHistory = false;
 const syntheticDashboardData = {
   name: "rr-workflow-smoke-data",
   configureServer(server) {
@@ -149,7 +175,10 @@ const syntheticDashboardData = {
         ] :
           pathname.endsWith("/workflow.json") ? {
             ok: true, workflows: [{ id: workflow }],
-            ...(pathname.includes("/orgs/alpha/") && { teams: [smokeTeam], workflow_assignment_team_ids: [smokeTeam.id] }),
+            ...(pathname.includes("/orgs/alpha/") && {
+              teams: [showHistory ? historyTeam : smokeTeam], workflow_assignment_team_ids: [smokeTeam.id],
+              ...(showHistory && { managed_runs: [historyRun], team_maps: { current: historyMap } }),
+            }),
           } : undefined;
       if (data === undefined) return next();
       res.setHeader("Content-Type", "application/json");
@@ -550,6 +579,17 @@ async function browserChecks(root, origin, request) {
     assert.equal((await request("beta", "provider/status")).model, "");
     assert.deepEqual((await request("beta", "proposals?status=staged")).proposals, []);
     assert.equal(await evaluate(() => document.querySelector('section[aria-labelledby="codex-setup"] select').value), "");
+
+    showHistory = true;
+    await cdp("Page.navigate", { url: origin + "/o/alpha/workflow?group=delivery&view=runs&run=history-demo" });
+    await until("team-scoped custom run with two accepted attempts", () => evaluate(() =>
+      document.body.innerText.includes("Attempts (2)")));
+    const history = await evaluate(() => document.body.innerText);
+    for (const label of ["Scene Review", "Scene Lead · Attempt 1", "Producer · Attempt 1", "3 of 8 · Game Designer",
+      "Gameplay Engineer", "UI Artist", "QA Tester", "Security reviewer", "Code reviewer"]) {
+      assert.ok(history.includes(label), "Missing run history label " + label);
+    }
+    assert.doesNotMatch(history, /(?:Role|Workflow) · Name unavailable/);
   } finally {
     socket?.close();
     if (browser.exitCode === null) browser.kill();

@@ -4,6 +4,8 @@
 
 A release candidate can compile, violate an asset restriction and still look great. Record all three facts. A model's completion message, a successful process exit and an approved result answer different questions.
 
+For the implemented team selection, read permissions and handoff controls, see [approved project references](../managed-project-reads.md).
+
 ## Evidence before automation
 
 The [session recorder](../../packages/pipeline/src/pipeline/session_hook.py) accepts an in-scope run unless its declared outcome failed. The [runner](../../packages/harness/src/harness/runner.py) now checks both trial-specific writes and fresh readback. The [supervised reporting path](../metrics.md#record-a-supervised-job) matches intake to recorded turns, independent observations and owner decisions. It assumes trusted local inputs. Protecting those inputs from the worker and collecting evidence automatically from each adapter remain open.

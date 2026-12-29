@@ -362,6 +362,9 @@ def load_managed_workflow_traces(
             continue
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
             db.execute("BEGIN")
+            has_sources = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_sources'"
+            ).fetchone()
             for run_id, state in db.execute(
                 "SELECT run_id, state FROM runs WHERE organization_id = ? ORDER BY run_id",
                 (org_id,),
@@ -372,6 +375,15 @@ def load_managed_workflow_traces(
                         "SELECT assignment_id, snapshot FROM assignments WHERE run_id = ?", (run_id,),
                     )
                 }
+                if has_sources:
+                    for aid, raw in db.execute(
+                        "SELECT p.assignment_id, p.sources FROM project_sources p "
+                        "JOIN assignments a ON p.assignment_id=a.assignment_id WHERE a.run_id=?", (run_id,),
+                    ):
+                        try:
+                            assignments[aid]["project_sources"] = json.loads(raw)
+                        except (ValueError, TypeError, RecursionError):
+                            continue
                 compatibility_ids.add(run_id)
                 compatibility_ids.update(a["session_id"] for a in assignments.values())
                 if run_id in by_id and by_id[run_id]["version"] >= run["version"]:
@@ -407,6 +419,7 @@ def load_sessions(
             return steps_cache.get(wf_id, workflow_steps)
 
     by_id: dict[str, tuple[str, dict[str, Any]]] = {}
+    ambiguous_sessions: set[str] = set()
     for ddir in data_dirs:
         sess_dir = ddir / "role-sessions"
         if not sess_dir.is_dir():
@@ -463,9 +476,14 @@ def load_sessions(
                 "turns": _match_session_turns(sid, live_runs),
             }
             prev = by_id.get(sid)
+            if prev is not None and any(prev[1].get(k) != record.get(k) for k in ("team_id", "workflow_id")):
+                ambiguous_sessions.add(sid)
             if prev is None or _session_rank(record) >= _session_rank(prev[1]):
                 by_id[sid] = (updated_at, record)
 
+    for sid in ambiguous_sessions:
+        # A turn only carries a session ID. Never associate a different worktree's turns by accident.
+        by_id[sid][1].update(ambiguous_scope=True, turns=[])
     sessions = [entry[1] for entry in by_id.values()]
     sessions.sort(key=lambda s: (str(s.get("updated_at") or ""), s["session_id"]), reverse=True)
     return sessions

@@ -207,6 +207,53 @@ class WorkflowAccess:
         if assignment["provider"]["transport_kind"] == "mock":
             self.require_mock()
 
+    def resolve_team(self, workflow_id: str, team_id: str | None = None) -> str | None:
+        """Resolve attribution against the installed teams of the authorized organization."""
+        from .team_maps import build_team_map, export_teams, installed_teams, workflow_team_id
+
+        current = self._organization()
+        manifest = current.manifest
+        try:
+            teams, _ = installed_teams(current.org_root, manifest)
+        except ValueError:
+            if team_id is None:
+                return None
+            raise ValueError("REFUSE_TEAM: installed teams are unavailable") from None
+        if not teams:
+            return workflow_team_id([], workflow_id, team_id)
+        team_map = build_team_map(
+            current.knowledge_dir, organization_id=current.org_id,
+            active_role_ids=manifest.active_roles if manifest else None,
+            excluded_ids=manifest.excluded_ids if manifest else (),
+        )
+        if not any(
+            workflow["id"] == workflow_id and workflow["communication"] is not None
+            for workflow in team_map["workflows"]
+        ):
+            return workflow_team_id([], workflow_id, team_id)
+        return workflow_team_id(export_teams(teams, team_map), workflow_id, team_id)
+
+    def live_input_root(self) -> Path:
+        org = self.org
+        namespace = digest([org.org_id, str(org.target_repo_root)]).removeprefix("sha256:")
+        root = _authority_root().absolute() / namespace / "live-project-inputs"
+        if root.resolve() != root or root.is_relative_to(org.target_repo_root) or root.is_relative_to(org.code_root):
+            raise ValueError("REFUSE_INPUT: live catalog storage must be outside both repositories")
+        return root
+
+    def live_read(self, run: dict, assignment: dict):
+        from .workflow_references import select_grant
+
+        current = self._organization()
+        record = _rollout_record(current)
+        if "live_project_reads" not in record:
+            return None
+        self.require_operator()
+        if (record.get("enabled") is not True or run["organization_id"] != current.org_id
+                or run["repository_id"] != str(current.target_repo_root)):
+            raise ValueError("REFUSE_INPUT: live project reads are unavailable")
+        return select_grant(record["live_project_reads"], run, assignment, self.live_input_root(), self.resolve_team)
+
     def controller(self, *, private_dispatch: bool = False, **kwargs: Any) -> WorkflowController:
         org = self.org
         manifest = org.manifest
@@ -230,9 +277,9 @@ class WorkflowAccess:
             # The Studio subprocess can inherit operator credentials. Its response
             # channel is shared, so only the direct operator CLI opts in to bytes.
             project_input_root=authority / "project-inputs" if private_dispatch else None,
-            authorize_delivery=self._authorize_delivery,
+            authorize_delivery=self._authorize_delivery, live_read=self.live_read,
             trusted_checks=TrustedChecks(authority / "evidence", issuers) if issuers else None,
-            authorization=self.authorization, **kwargs,
+            authorization=self.authorization, team_resolver=self.resolve_team, **kwargs,
         )
 
     def require_worker(self, run_id: str, request: dict[str, Any]) -> None:

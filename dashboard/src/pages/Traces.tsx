@@ -21,6 +21,12 @@ import {
 } from "@/components/ui";
 import { TraceDetailView, activitySource, activityTitle, roleTitle } from "@/pages/TraceInspector";
 import { loadTracesResult, type TraceRow, type TraceSource } from "@/lib/api";
+import { useTeamScope } from "@/lib/teamScope";
+import { activityWorkflowIds, scopedActivity, scopedTraceRows } from "@/lib/teamMap";
+import { activeManagedStep, liveManagedRun, managedMessageTotal, runStatus } from "@/lib/execution";
+import { definitionName } from "@/lib/displayNames";
+import { ActivityWorkflowFilter } from "@/components/ActivityWorkflowFilter";
+import { StateMark } from "@/components/StateMark";
 import {
   formatLocalTimestamp,
   parsePatternKey,
@@ -203,9 +209,25 @@ function PatternGroupCard({
 export function TracesPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [traces, setTraces] = useState<TraceRow[]>([]);
+  const [allTraces, setTraces] = useState<TraceRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const { snapshot, map, organizationId, groups, preview, scopeQuery } = useTeamScope();
+  const groupId = searchParams.get("group");
+  const workflowId = searchParams.get("flow");
+  const scope = { organizationId, groupId, groups, preview };
+  const activityQuery = new URLSearchParams(scopeQuery);
+  if (workflowId) activityQuery.set("flow", workflowId);
+  const activitySearch = activityQuery.size ? `?${activityQuery}` : "";
+  const sessions = snapshot.payload?.sessions ?? [];
+  const teamRuns = scopedActivity(snapshot.payload?.managed_runs ?? [], scope);
+  const managedRuns = scopedActivity(snapshot.payload?.managed_runs ?? [], scope, workflowId);
+  managedRuns.sort((a, b) => Number(liveManagedRun(b)) - Number(liveManagedRun(a)));
+  const workflows = activityWorkflowIds(scopeQuery ? map : snapshot.payload?.team_maps?.current,
+    [...scopedActivity(sessions, scope), ...teamRuns]);
+  const traces = useMemo(() => scopedTraceRows(allTraces, snapshot.payload?.sessions ?? [],
+    { organizationId, groupId, groups, preview }, workflowId),
+  [allTraces, snapshot.payload?.sessions, organizationId, groupId, groups, preview, workflowId]);
 
   const view = parseView(searchParams.get("view"));
   const q = searchParams.get("q") ?? "";
@@ -246,7 +268,7 @@ export function TracesPage() {
     if (typeof window !== "undefined" && window.matchMedia("(min-width: 1024px)").matches) {
       updateParams({ trace: row.id });
     } else {
-      navigate(`/traces/${encodeURIComponent(row.id)}`);
+      navigate(`/traces/${encodeURIComponent(row.id)}${activitySearch}`);
     }
   };
 
@@ -425,7 +447,36 @@ export function TracesPage() {
   return (
     <Page title="Activity history" lede="Find a session, follow its steps or compare similar work. Completion markers record progress only.">
       <ErrorBanner message={error} />
+      <ErrorBanner message={snapshot.error} />
       {loaded && selectedTraceId && !selectedTrace && <p role="status">This activity reference is missing or ambiguous. <button className="underline" onClick={()=>updateParams({trace:null})}>Return to the list</button></p>}
+
+      {!preview && <section aria-labelledby="managed-activity" className="mb-4 rounded-control border border-border bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 id="managed-activity" className="text-sm font-semibold">Managed workflow runs ({managedRuns.length})</h2>
+          <ActivityWorkflowFilter workflows={workflows} value={workflowId ?? ""}
+            onChange={value => updateParams({ flow: value, trace: null }, true)} />
+        </div>
+        {managedRuns.length ? <ul className="mt-3 max-h-80 divide-y divide-border overflow-auto">
+          {managedRuns.map(run => {
+            const status = runStatus(run.status);
+            const step = activeManagedStep(run);
+            const messages = managedMessageTotal(run);
+            const href = new URLSearchParams(scopeQuery);
+            href.set("flow", run.workflow_id);
+            href.set("run", run.run_id);
+            return <li key={run.run_id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs text-secondary">
+              <div className="min-w-0 break-words">
+                <Link className="rr-focus block font-semibold text-accent-mid hover:underline" to={`/workflow?${href}`}>
+                  {definitionName("workflow", run.workflow_id)} · {run.run_id}
+                </Link>
+                <span>{step && `${definitionName("role", step.role_id)} · `}{run.attempts.length} {run.attempts.length === 1 ? "attempt" : "attempts"}
+                  {messages != null && ` · ${messages} ${messages === 1 ? "message" : "messages"}`}</span>
+              </div>
+              <StateMark state={status.state} label={status.label} />
+            </li>;
+          })}
+        </ul> : <p className="mt-2 text-xs text-muted">{snapshot.loaded ? "No managed runs match this selection." : "Loading managed runs…"}</p>}
+      </section>}
 
       {/* 4-KPI strip */}
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -800,7 +851,7 @@ export function TracesPage() {
         headerActions={
           selectedTrace ? (
             <Link
-              to={`/traces/${encodeURIComponent(selectedTrace.id)}`}
+              to={`/traces/${encodeURIComponent(selectedTrace.id)}${activitySearch}`}
               className="inline-flex items-center gap-1 rounded-control border border-border bg-page px-2.5 py-1 text-xs font-medium text-accent-mid hover:bg-accent-tint"
             >
               <span>Open full page</span>

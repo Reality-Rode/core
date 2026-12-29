@@ -116,7 +116,8 @@ export function teamSelectionFromQuery(
   if (group) {
     const team = groups.find(entry => entry.id === group);
     return {scopeQuery: new URLSearchParams({group}).toString(), preview: false,
-      label: team?.name ?? "Unavailable team", map: team && maps.current ? groupMap(maps.current, team) : undefined};
+      label: team?.name ?? "Unavailable team", teamId: team?.id,
+      map: team && maps.current ? groupMap(maps.current, team) : undefined};
   }
   return {scopeQuery: "", preview: false, label: "All teams", map: undefined};
 }
@@ -134,6 +135,43 @@ export function rolePolicies(role: TeamRole, workflows: TeamFlow[]) {
 
 // A shared workflow does not establish which team owned a run.
 // Historical sessions without a team stay in the organization-wide history.
-export function matchesTeamRun(row: {workflow_id: string; team_id?: string}, group: string | null, preview: boolean) {
+export function matchesTeamRun(row: {workflow_id: string; team_id?: string | null}, group: string | null, preview: boolean) {
   return !preview && (!group || row.team_id === group);
+}
+
+type ActivityScope = {
+  organizationId: string;
+  groupId: string | null;
+  groups: TeamGroup[];
+  preview: boolean;
+};
+
+type ActivityRecord = { ambiguous_scope?: boolean; workflow_id: string; team_id?: string | null; organization_id?: string | null };
+
+export function scopedActivity<T extends ActivityRecord>(rows: T[], scope: ActivityScope, workflowId?: string | null) {
+  const { organizationId, groupId, groups, preview } = scope;
+  if (preview || (groupId && !groups.some(group => group.id === groupId))) return [];
+  return rows.filter(row => (!row.ambiguous_scope || (!groupId && !workflowId))
+    && matchesTeamRun(row, groupId, false)
+    && (row.organization_id == null || row.organization_id === organizationId)
+    && (!workflowId || row.workflow_id === workflowId));
+}
+
+export function activityWorkflowIds(map: TeamMap | undefined, rows: ActivityRecord[]) {
+  return [...new Set([
+    ...(map?.workflows.filter(flow => !flow.preview_only).map(flow => flow.id) ?? []),
+    ...rows.filter(row => !row.ambiguous_scope).map(row => row.workflow_id),
+  ])].sort();
+}
+
+export function scopedTraceRows<T extends { source?: string; session_id?: string | null }>(
+  rows: T[], sessions: (ActivityRecord & { session_id: string })[], scope: ActivityScope, workflowId: string | null,
+) {
+  if (scope.preview) return [];
+  if (!scope.groupId && !workflowId) return rows;
+  const counts = new Map<string, number>();
+  for (const { session_id } of sessions) counts.set(session_id, (counts.get(session_id) ?? 0) + 1);
+  const scopedIds = new Set(scopedActivity(sessions, scope, workflowId)
+    .filter(session => counts.get(session.session_id) === 1).map(session => session.session_id));
+  return rows.filter(row => row.source === "live_session" && row.session_id && scopedIds.has(row.session_id));
 }

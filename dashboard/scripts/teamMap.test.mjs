@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesTeamRun, deliveryChoices, messageCounts, channels, channelPairs, groupMap, stepName, rolePolicies, teamSelectionFromQuery } from "../src/lib/teamMap.ts";
+import { matchesTeamRun, deliveryChoices, messageCounts, channels, channelPairs, groupMap, stepName, rolePolicies, scopedActivity, scopedTraceRows, teamSelectionFromQuery } from "../src/lib/teamMap.ts";
 
 const steps = [
   { id: "plan", role: "role-planner", policies: ["brief"] },
@@ -115,4 +115,37 @@ test("shared workflows do not mix team run histories", () => {
   assert.equal(matchesTeamRun(run, null, true), false);
   assert.equal(matchesTeamRun({workflow_id: "build"}, "first", false), false);
   assert.equal(matchesTeamRun({workflow_id: "build"}, null, false), true);
+});
+
+test("activity history matches persisted organization, team and workflow even for historical definitions", () => {
+  const current = { run_id: "current", organization_id: "org", team_id: "first", workflow_id: "build" };
+  const historic = { ...current, run_id: "historic", workflow_id: "retired" };
+  const rows = [current, historic, { ...current, team_id: "second" },
+    { ...current, organization_id: "another-org" }, { ...current, team_id: null }];
+  const scope = { organizationId: "org", groupId: "first", groups: [{ id: "first" }], preview: false };
+  assert.deepEqual(scopedActivity(rows, scope), [current, historic]);
+  assert.deepEqual(scopedActivity(rows, scope, "build"), [current]);
+  assert.deepEqual(scopedActivity(rows, scope, "retired"), [historic]);
+  assert.deepEqual(scopedActivity(rows, { ...scope, groups: [] }), []);
+  assert.deepEqual(scopedActivity(rows, { ...scope, preview: true }), []);
+});
+
+test("team and workflow filtered trace views require a unique live session with recorded scope", () => {
+  const scope = { organizationId: "org", groupId: "first", groups: [{ id: "first" }], preview: false };
+  const member = { session_id: "owned", team_id: "first", workflow_id: "build" };
+  const sessions = [member, { ...member, session_id: "duplicate" },
+    { ...member, session_id: "duplicate", team_id: "second" },
+    { ...member, session_id: "unassigned", team_id: undefined }];
+  const ambiguous = { ...member, ambiguous_scope: true };
+  assert.deepEqual(scopedActivity([ambiguous], scope), []);
+  assert.deepEqual(scopedActivity([ambiguous], { ...scope, groupId: null }, "build"), []);
+  assert.deepEqual(scopedActivity([ambiguous], { ...scope, groupId: null }), [ambiguous]);
+  const trace = { id: "visible", source: "live_session", session_id: "owned" };
+  const rows = [trace, { ...trace, id: "ambiguous", session_id: "duplicate" },
+    { ...trace, id: "no-team", session_id: "unassigned" }, { ...trace, id: "eval", source: "injector_eval" },
+    { ...trace, id: "missing", session_id: null }];
+  assert.deepEqual(scopedTraceRows(rows, sessions, scope, "build"), [trace]);
+  assert.deepEqual(scopedTraceRows(rows, sessions, scope, "review"), []);
+  assert.deepEqual(scopedTraceRows(rows, sessions.map(s => ({ ...s, ambiguous_scope: true })), scope, "build"), []);
+  assert.deepEqual(scopedTraceRows(rows, sessions, { ...scope, groupId: null }, null), rows);
 });

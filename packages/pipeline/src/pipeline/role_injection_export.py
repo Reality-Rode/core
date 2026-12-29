@@ -96,6 +96,8 @@ def managed_workflow_trace(
         or (e["type"] == "paused" and e["data"].get("refusal") == "REFUSE_NO_PREDECESSOR")
     }
     rejected = set(rejections.values())
+    from .workflow_references import public_sources
+
     attempt_rows = []
     for assignment in attempts:
         assignment_id = assignment["assignment_id"]
@@ -111,8 +113,10 @@ def managed_workflow_trace(
             status = run_status
         else:
             status = "invalidated"
+        sources = public_sources(assignment.get("project_sources"))
         provider_method = assignment["provider"].get("transport_kind")
         attempt_rows.append({
+            **({"project_sources": sources} if sources else {}),
             "step_id": _public_workflow_id(assignment["step_id"]),
             "role_id": _public_workflow_id(assignment["role_id"]),
             "attempt": assignment["attempt"],
@@ -140,9 +144,20 @@ def managed_workflow_trace(
             pending_checks = [_public_workflow_id(c) for c in step["required_checks"]]
 
     pause_reason = run.get("pause_reason")
+    organization_id = run.get("organization_id")
+    workflow_id = _public_workflow_id(run["workflow_id"])
+    team_fields = {"team_id": None} if workflow_id != run["workflow_id"] else {}
+    if "team_id" in run:
+        team_id = run["team_id"]
+        team_fields["team_id"] = (
+            team_id if isinstance(team_id, str) and _PUBLIC_ID.fullmatch(team_id)
+            and redact_text(team_id) == team_id else None
+        )
     return {
         "run_id": _public_workflow_id(run["run_id"]),
-        "workflow_id": _public_workflow_id(run["workflow_id"]),
+        "organization_id": _public_workflow_id(organization_id) if isinstance(organization_id, str) else None,
+        **team_fields,
+        "workflow_id": workflow_id,
         "status": run_status,
         "revision": run["revision"],
         "version": run["version"],

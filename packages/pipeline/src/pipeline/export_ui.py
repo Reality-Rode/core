@@ -74,14 +74,16 @@ def _dedupe_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _team_views(kdir: Path, examples: Path | None, active_roles, org_id: str) -> dict:
+def _team_views(kdir: Path, examples: Path | None, active_roles, org_id: str, excluded_ids=()) -> dict:
     """Project definitions independently of run history and of other organizations."""
     from .orgs import validate_template_tree
     from .team_maps import build_team_map, build_template_map
 
     views = {}
     try:
-        views["current"] = build_team_map(kdir, active_role_ids=active_roles, organization_id=org_id)
+        views["current"] = build_team_map(
+            kdir, active_role_ids=active_roles, organization_id=org_id, excluded_ids=excluded_ids,
+        )
     except (OSError, ValueError):
         pass
     if examples is not None:
@@ -587,28 +589,46 @@ def export_ui(
     use_default_settings = org_id == "default" and knowledge_dir is None and not data_dir_overridden
     try:
         examples = repo_root / "templates" if use_default_settings else None
-        wf["team_maps"] = _team_views(kdir, examples, active_roles, org_id)
+        wf["team_maps"] = _team_views(kdir, examples, active_roles, org_id, manifest.excluded_ids if manifest else ())
     except Exception:
         # A malformed definition must not suppress otherwise usable run history.
         wf["team_maps"] = {}
-    if wf["team_maps"] and (manifest is not None or use_default_settings):
-        from .team_maps import export_teams, local_team_directory
+    from .team_maps import export_teams, installed_teams, workflow_team_id
 
-        directory = local_team_directory(repo_root if use_default_settings else org.org_root)
-        if manifest is not None or directory is not None:
-            teams = list(manifest.teams) if manifest is not None else []
-            manifest_ids = {team.id for team in teams}
-            if directory is not None:
-                teams.extend(team for team in directory.teams if team.id not in manifest_ids)
-            wf["teams"] = export_teams(teams, wf["team_maps"].get("current", {}))
+    history_teams: list[dict] = []
+    current_team_map = wf["team_maps"].get("current", {})
+    if wf["team_maps"] and (manifest is not None or use_default_settings):
+        team_root = repo_root if use_default_settings else org.org_root
+        try:
+            teams, writable = installed_teams(team_root, manifest)
+        except ValueError:
+            # Preserve manifest teams for display, with no inferred history when
+            # the local directory could contain another workflow membership.
+            teams, writable = list(manifest.teams) if manifest else None, set()
+            catalog_valid = False
+        else:
+            catalog_valid = manifest is None or manifest.status == "active"
+        if teams is not None:
+            wf["teams"] = export_teams(teams, current_team_map)
+            if catalog_valid:
+                history_teams = wf["teams"]
             # Only locally installed teams with workflow-derived membership
             # can accept an explicit assignment from Studio.
-            writable = {
-                team.id for team in directory.teams if team.derive_roles and team.id not in manifest_ids
-            } if directory and (manifest is None or manifest.status == "active") else set()
             wf["workflow_assignment_team_ids"] = [
-                team["id"] for team in wf["teams"] if team["id"] in writable
+                team["id"] for team in wf["teams"] if catalog_valid and team["id"] in writable
             ]
+    managed_workflows = {
+        workflow["id"] for workflow in current_team_map.get("workflows", [])
+        if workflow["communication"] is not None
+    }
+    for run in wf.get("managed_runs", []):
+        # New snapshots pin their attribution, including an explicit null.
+        # Infer only for pre-attribution records, in the public projection.
+        if "team_id" not in run:
+            run["team_id"] = (
+                workflow_team_id(history_teams, run["workflow_id"])
+                if run["organization_id"] == org_id and run["workflow_id"] in managed_workflows else None
+            )
     _write_json(dest / "workflow.json", wf)
 
     # 7. experiments.json

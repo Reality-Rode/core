@@ -1,14 +1,17 @@
 import { RecordType, typeClass } from "@/components/RecordType";
-import {displayName,timeLabel} from "@/lib/displayNames";
+import {definitionName,displayName,timeLabel} from "@/lib/displayNames";
 import { useMemo, useState } from "react";
-import { executions, type ManagedRun } from "@/lib/execution";
+import { activeManagedStep, executions, liveManagedRun, managedMessageTotal, runStatus, type ManagedRun } from "@/lib/execution";
 import { workflowPause } from "@/lib/workflowPause";
-import { deliveryChoices, matchesTeamRun } from "@/lib/teamMap";
+import { activityWorkflowIds, scopedActivity } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
 import { Link, useSearchParams  } from "react-router-dom";
 import { CheckCircle2, CircleDot, MinusCircle } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { TeamExplorer, explorerView } from "@/components/TeamExplorer";
+import { ActivityWorkflowFilter } from "@/components/ActivityWorkflowFilter";
+import { ProjectSources } from "@/components/ProjectSources";
+import { StateMark } from "@/components/StateMark";
 import { ChipList, LegendBar, PaginationBar, StatusBadge } from "@/components/ui";
 import {
   pct,
@@ -24,17 +27,21 @@ const PROVIDER_METHODS: Record<string, string> = {
 };
 
 function roleLabel(id?:string|null) {
-  return id ? displayName({kind:"role",id}) : "No role recorded";
+  return id ? definitionName("role", id) : "No role recorded";
 }
-const workflowLabel=(id:string)=>displayName({kind:"workflow",id});
+const workflowLabel=(id:string)=>definitionName("workflow", id);
 function ManagedWorkflow({ run }: { run: ManagedRun }) {
-  const active = run.steps.findIndex(s=>s.step_id===run.active_step_id);
+  const activeStep = activeManagedStep(run);
+  const active = activeStep ? run.steps.indexOf(activeStep) : -1;
+  const status = runStatus(run.status);
+  const messageTotal = managedMessageTotal(run);
+  const stepRole = (id: string) => roleLabel(run.steps.find(step => step.step_id === id)?.role_id);
   return (
     <>
       <section className={"space-y-4 rounded-control border border-border bg-surface p-4 border-l-4 border-l-[var(--rr-edge)] "+typeClass("workflow")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div><RecordType kind="workflow" compact/><h2 className="mt-1 font-semibold">{workflowLabel(run.workflow_id)}</h2></div>
-          <span className="capitalize text-muted">{run.status.replaceAll("_", " ")}</span>
+          <StateMark state={status.state} label={status.label} />
         </div>
         <dl className="grid gap-3 sm:grid-cols-3">
           <div>
@@ -79,9 +86,15 @@ function ManagedWorkflow({ run }: { run: ManagedRun }) {
         ) : (
           <div>
             <ol className="divide-y divide-border">
-              {run.attempts.map((a,i)=><li key={i} className="flex flex-wrap justify-between gap-2 py-2">
-                <span>{roleLabel(a.role_id)} · Attempt {a.attempt}{a.supersedes_submission_id ? " · Replaces earlier work" : ""}{a.rejected_submission_id ? " · Sent back for changes" : ""}</span>
-                <StatusBadge status={a.status} label={a.status.replaceAll("_"," ")} />
+              {run.attempts.map((a,i)=><li key={i} className="flex flex-wrap justify-between gap-x-2 py-2">
+                <div>
+                  <div>{roleLabel(a.role_id)} · Attempt {a.attempt}{a.supersedes_submission_id ? " · Replaces earlier work" : ""}{a.rejected_submission_id ? " · Sent back for changes" : ""}</div>
+                  {!!a.predecessor_submission_ids.length && <div className="text-xs text-secondary">
+                    Handoff from {a.predecessor_submission_ids.join(", ")}
+                  </div>}
+                  <ProjectSources sources={a.project_sources} />
+                </div>
+                <span><StatusBadge status={a.status} label={a.status.replaceAll("_"," ")} /></span>
               </li>)}
             </ol>
             <details className="mt-3 overflow-x-auto"><summary className="cursor-pointer text-accent-mid">Submission references and revisions</summary>
@@ -122,6 +135,14 @@ function ManagedWorkflow({ run }: { run: ManagedRun }) {
           </div>
         )}
       </section>
+      {messageTotal != null && <section className="rounded-control border border-border bg-surface p-4">
+        <h2 className="mb-2 font-semibold">Communication ({messageTotal})</h2>
+        {run.message_counts?.length ? <ul className="space-y-1 text-xs text-secondary">
+          {run.message_counts.map(row => <li key={JSON.stringify([row.from, row.to, row.kind])}>
+            {stepRole(row.from)} ({row.from}) → {stepRole(row.to)} ({row.to}) · {row.kind} · {row.count} sent
+          </li>)}
+        </ul> : <p className="text-xs text-muted">No messages were recorded.</p>}
+      </section>}
     </>
   );
 }
@@ -131,7 +152,7 @@ export function WorkflowPage() {
   const [turnsPage, setTurnsPage] = useState(1);
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const {snapshot, preview, map, groups, scopeQuery} = useTeamScope();
+  const {snapshot, preview, map, groups, scopeQuery, organizationId} = useTeamScope();
   const {payload, loaded, error, refreshing, refresh} = snapshot;
   const availableSessions: WorkflowSession[] = useMemo(() => {
     if (!payload) return [];
@@ -171,11 +192,15 @@ export function WorkflowPage() {
   const requestedId = searchParams.get("session");
   const requestedRunId = searchParams.get("run");
   const groupId = searchParams.get("group");
-  const matches = (row: {workflow_id: string; team_id?: string}) => matchesTeamRun(row, groupId, preview);
-  const sessions = availableSessions.filter(matches);
-  const managedRuns = (payload?.managed_runs ?? []).filter(matches);
-  const workflowCount = deliveryChoices<{id: string}>(map?.workflows ?? payload?.workflows ?? [], payload?.default_workflow).length;
-  const workflowRunIds = [...new Set(sessions.map((s) => s.workflow_run_id).filter((id): id is string => Boolean(id)))].sort();
+  const workflowId = searchParams.get("flow");
+  const activityScope = { organizationId, groupId, groups, preview };
+  const teamSessions = scopedActivity(availableSessions, activityScope);
+  const teamRuns = scopedActivity(payload?.managed_runs ?? [], activityScope);
+  const workflows = activityWorkflowIds(scopeQuery ? map : payload?.team_maps?.current, [...teamSessions, ...teamRuns]);
+  const sessions = scopedActivity(availableSessions, activityScope, workflowId);
+  const managedRuns = scopedActivity(payload?.managed_runs ?? [], activityScope, workflowId);
+  const managedIds = new Set(managedRuns.map(run => run.run_id));
+  const workflowRunIds = [...new Set(sessions.map(s => s.workflow_run_id).filter((id): id is string => Boolean(id && !managedIds.has(id))))].sort();
   const hasLegacySessions = sessions.some((s) => !s.workflow_run_id);
   const requestedSession = sessions.find((s) => s.session_id === requestedId);
   const requestedRunIsValid = requestedRunId === LEGACY_WORKFLOW_RUN
@@ -187,20 +212,20 @@ export function WorkflowPage() {
     ? requestedRunId!
     : requestedSession
       ? requestedSession.workflow_run_id ?? LEGACY_WORKFLOW_RUN
-      : managedRuns[0]?.run_id ?? sessions[0]?.workflow_run_id ?? LEGACY_WORKFLOW_RUN;
+      : managedRuns.find(run => run.status === "running")?.run_id ?? managedRuns.find(liveManagedRun)?.run_id ?? managedRuns[0]?.run_id ?? sessions[0]?.workflow_run_id ?? LEGACY_WORKFLOW_RUN;
   const activeManagedRun = managedRuns.find((run) => run.run_id === activeWorkflowRunId);
   const groupSessions = sessions.filter((s) => activeWorkflowRunId === LEGACY_WORKFLOW_RUN
     ? !s.workflow_run_id
     : s.workflow_run_id === activeWorkflowRunId);
   const activeSession = useMemo(() => {
-    if (groupSessions.length === 0) return sessions[0] ?? null;
+    if (groupSessions.length === 0) return null;
     if (requestedSession && groupSessions.some((s) => s.session_id === requestedSession.session_id)) return requestedSession;
     return groupSessions[0];
-  }, [groupSessions, sessions, requestedSession]);
+  }, [groupSessions, requestedSession]);
 
   // Never map the fallback history selection for an expired run or session link.
   const historyWorkflow = activeManagedRun?.workflow_id ?? activeSession?.workflow_id;
-  const historyFlow = payload?.team_maps?.current?.workflows.find(flow => flow.id === historyWorkflow);
+  const historyFlow = (groupId ? map : payload?.team_maps?.current)?.workflows.find(flow => flow.id === historyWorkflow);
   const historyKey = activeManagedRun ? "managed:" + activeManagedRun.run_id : "session:" + activeSession?.session_id;
   const canMap = explorerView(searchParams) === "runs" && historyFlow && (!requestedRunId || requestedRunIsValid)
     && (!requestedId || (!activeManagedRun && requestedId === activeSession?.session_id))
@@ -252,6 +277,7 @@ export function WorkflowPage() {
 
   const handoffText = activeSession?.handoff ?? "";
   const handoffIsLong = handoffText.length > 260 || handoffText.split("\n").length > 4;
+  const inHistory = explorerView(searchParams) === "runs";
 
   return (
     <Page
@@ -265,6 +291,20 @@ export function WorkflowPage() {
       {loaded && payload?.team_maps && <TeamExplorer maps={payload.team_maps} groups={groups}
         sessions={sessions} runs={managedRuns} generatedAt={payload.generated_at}
         refreshing={refreshing} refresh={refresh} />}
+      {loaded && inHistory && !preview && <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <ActivityWorkflowFilter workflows={workflows} value={workflowId ?? ""} onChange={value => {
+          const next = new URLSearchParams(scopeQuery);
+          next.set("view", "runs");
+          if (value) next.set("flow", value);
+          setSearchParams(next);
+          setHandoffExpanded(false);
+          setTurnsPage(1);
+        }} />
+        <button type="button" disabled={refreshing} onClick={refresh}
+          className="rr-focus text-xs font-semibold text-accent-mid hover:underline">{refreshing ? "Refreshing…" : "Refresh"}</button>
+      </div>}
+      {loaded && inHistory && ((requestedRunId && !requestedRunIsValid) || (requestedId && !requestedSession)) &&
+        <p role="status" className="mb-4 text-sm text-warn">The requested run or session is unavailable for this selection.</p>}
       {!loaded ? (
         <p className="text-sm text-muted">Loading…</p>
       ) : payload?.team_maps && explorerView(searchParams) !== "runs" ? null
@@ -278,7 +318,7 @@ export function WorkflowPage() {
           {/* Session Picker */}
           <div className="flex flex-wrap items-center gap-3 rounded-control border border-border bg-surface p-4">
             <label htmlFor="workflow-run-select" className="text-xs font-medium text-muted">
-              Workflow ({managedRuns.length + workflowRunIds.length + (hasLegacySessions ? 1 : 0)})
+              Run ({managedRuns.length + workflowRunIds.length + (hasLegacySessions ? 1 : 0)})
             </label>
             <select
               id="workflow-run-select"
@@ -326,11 +366,6 @@ export function WorkflowPage() {
             ) : null}
               </>
             )}
-            {workflowCount > 0 ? (
-              <span className="rounded border border-border bg-page px-2 py-0.5 font-mono text-xs text-secondary">
-                {workflowCount} workflow{workflowCount === 1 ? "" : "s"} defined
-              </span>
-            ) : null}
             {canMap && <button type="button"
               className="rr-focus rounded-control bg-accent px-3 py-2 text-xs font-semibold text-white"
               onClick={() => setSearchParams({...Object.fromEntries(new URLSearchParams(scopeQuery)), view: "flow", flow: historyFlow.id, execution: historyKey})}>

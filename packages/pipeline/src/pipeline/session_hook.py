@@ -2279,6 +2279,8 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
 
     access = WorkflowAccess(org)
     command = args.operation
+    if args.team is not None and command not in {"preview", "start"}:
+        raise ValueError("REFUSE_REQUEST: --team is available for preview and start")
     if command not in _WORKFLOW_WORKER_OPERATIONS:
         access.require_operator()
     if command in {"preview", "start", "inspect", "recovery", "pause-expired"}:
@@ -2301,11 +2303,11 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     if command in ("preview", "start") and not args.task:
         raise ValueError("REFUSE_WORKFLOW: --task is required")
     if command == "preview":
-        return {"ok": True, "preview": controller.preview(args.task, args.workflow)}
+        return {"ok": True, "preview": controller.preview(args.task, args.workflow, team_id=args.team)}
     if not args.run:
         raise ValueError("REFUSE_RUN: --run is required")
     if command == "start":
-        return {"ok": True, "run": controller.start(args.run, args.task, args.workflow)}
+        return {"ok": True, "run": controller.start(args.run, args.task, args.workflow, team_id=args.team)}
     if command == "inspect":
         run = controller.inspect(args.run)
         effects = [
@@ -2483,6 +2485,7 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--run")
     p_workflow.add_argument("--task")
     p_workflow.add_argument("--workflow")
+    p_workflow.add_argument("--team", help="Installed team for workflow preview or start")
     p_workflow.add_argument("--provider", choices=["mock", "codex-local"])
     p_workflow.add_argument("--model")
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
@@ -2533,7 +2536,7 @@ def main(argv: list[str] | None = None) -> int:
             if hasattr(args, "repo"):
                 args.repo = target
             if args.cmd == "workflow":
-                # Managed runs have their own authority and do not carry a directory team binding.
+                # Managed workflow authority is independent of legacy directory bindings.
                 raise ValueError("REFUSE_MANAGED: use the managed workflow controller from outside assigned directories")
             team = _TeamAdmission(
                 route, tuple(access.shared_policies()), frozenset(org.manifest.excluded_ids if org.manifest else ()),

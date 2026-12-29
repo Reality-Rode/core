@@ -11,6 +11,8 @@ from typing import NoReturn
 from uuid import uuid4
 
 from .git_enforcement import broker_relative_path
+from .org_resolver import validate_slug
+from .redaction import redact_text
 from .workflow_guard import validate_result_envelope
 from .workflow_spec import (
     WorkflowConflictError,
@@ -23,6 +25,7 @@ from .workflow_store import (
     WorkflowStore,
     canonical_json,
     digest,
+    snapshot_digest,
     enqueue,
     read_assignment,
     read_effect,
@@ -197,6 +200,7 @@ def create_run(
     spec: Mapping[str, object], baseline_digest: str,
     broker_metadata: tuple[str, str] | None = None,
     plan_only: bool = False,
+    team_id: str | None = None,
 ) -> Record:
     for field, value in (
         ("organization_id", organization_id), ("repository_id", repository_id),
@@ -205,6 +209,13 @@ def create_run(
         _require_text(value, "REFUSE_RUN", field)
     if not isinstance(baseline_digest, str) or not _DIGEST.fullmatch(baseline_digest):
         _fail("REFUSE_RUN", "invalid repository baseline")
+    if team_id is not None:
+        try:
+            validate_slug(team_id)
+        except ValueError:
+            _fail("REFUSE_TEAM", "invalid team identifier")
+        if len(team_id) > 128 or redact_text(team_id) != team_id:
+            _fail("REFUSE_TEAM", "invalid team identifier")
     spec = parse_workflow_spec(_record(spec, "REFUSE_RUN"), organization_id=organization_id)
     if spec["schema_version"] != 2 or spec.get("active") is not True:
         _fail("REFUSE_RUN", "a managed run requires an active v2 workflow")
@@ -222,10 +233,11 @@ def create_run(
         "run_id": root_session_id,
         "root_session_id": root_session_id,
         "organization_id": organization_id,
+        "team_id": team_id,
         "repository_id": repository_id,
         "workflow_id": spec["workflow_id"],
         "baseline_digest": baseline_digest,
-        "snapshot_digest": digest({"workflow": spec, "baseline": baseline_digest}),
+        "snapshot_digest": snapshot_digest(spec, baseline_digest, team_id),
         "spec": spec,
         "version": 0,
         "revision": 1,
@@ -401,6 +413,7 @@ def _assignment_record(
     return {
         "assignment_id": _key(),
         "organization_id": run["organization_id"],
+        **({"team_id": run["team_id"]} if "team_id" in run else {}),
         "run_id": run["run_id"],
         "run_version": run["version"] + 1,
         "revision": run["revision"],
