@@ -1,6 +1,6 @@
 import { deepEqual, equal, rejects } from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_PACK_BYTES, packFileName, readPackFile, requestPack, serializePackFile } from "../src/lib/organizationPack.ts";
+import { MAX_ORGANIZATION_PACK_BYTES, MAX_PACK_BYTES, packFileName, readPackFile, requestPack, serializePackFile } from "../src/lib/organizationPack.ts";
 
 const item = { kind: "role", id: "role-artist", markdown: "# Artist\n\nReview reference artwork.", sha256: "a".repeat(64) };
 const pack = { schema_version: 1, pack_id: item.id, revision: 1, roots: [{ kind: item.kind, id: item.id }],
@@ -96,6 +96,44 @@ test("version 2 packs support procedure dependencies and separate team and workf
   const exported = await requestPack("destination", { action: "export", kind: team.kind, id: team.id });
   const preview = await requestPack("destination", { action: "preview", content: serializePackFile(exported.pack) });
   deepEqual(preview, { items: mappings, warnings: [], token: "team-review" });
+});
+
+test("organization export and import keep multiple teams and target the selected organization", async t => {
+  const teams = ["concept-art", "production"].map(id => ({ ...item, kind: "team", id, markdown: '{}' }));
+  const version3 = { ...pack, schema_version: 3, pack_id: "source", roots: [{ kind: "organization", id: "source" }],
+    items: [item, ...teams] };
+  const items = version3.items.map(definition => ({ ...definition, target_id: definition.id, action: "create" }));
+  mockAuthoring(t, async (url, init) => {
+    const request = JSON.parse(init.body);
+    if (request.action === "export") {
+      equal(url, "/api/orgs/source/author/pack");
+      deepEqual(request, { action: "export", kind: "organization", id: "source" });
+      return Response.json({ ok: true, warnings: [], pack: version3 });
+    }
+    equal(url, "/api/orgs/destination/author/pack");
+    deepEqual(JSON.parse(request.content), version3);
+    if (request.action === "preview") return Response.json({ ok: true, warnings: [], items, token: "org-review" });
+    equal(request.token, "org-review");
+    return Response.json({ ok: true, warnings: [], items });
+  });
+  const exported = await requestPack("source", { action: "export", kind: "organization", id: "source" });
+  const content = await readPackFile(new Blob([serializePackFile(exported.pack)]));
+  const preview = await requestPack("destination", { action: "preview", content });
+  deepEqual(preview.items, items);
+  deepEqual(await requestPack("destination", { action: "apply", content, token: preview.token }), { items, warnings: [] });
+});
+
+test("only version 3 files may use the 2 MiB byte limit", async () => {
+  const envelope = { ...pack, schema_version: 3, roots: [{ kind: "organization", id: pack.pack_id }],
+    items: [{ ...item, markdown: "" }] };
+  const padding = MAX_ORGANIZATION_PACK_BYTES - Buffer.byteLength(JSON.stringify(envelope));
+  const organizationPack = { ...envelope, items: [{ ...item, markdown: "é".repeat(Math.floor(padding / 2)) + "x".repeat(padding % 2) }] };
+  const compact = serializePackFile(organizationPack);
+  equal(Buffer.byteLength(compact), MAX_ORGANIZATION_PACK_BYTES);
+  equal(await readPackFile(new Blob([compact])), compact);
+  await rejects(readPackFile(new Blob([compact, " "])), /2 MiB/);
+  const legacyPack = { ...organizationPack, schema_version: 2, roots: pack.roots };
+  await rejects(readPackFile(new Blob([JSON.stringify(legacyPack)])), /256 KiB/);
 });
 
 test("static and read-only documents cannot call the authoring endpoint", async t => {

@@ -1,9 +1,10 @@
 export const MAX_PACK_BYTES = 256 * 1024;
+export const MAX_ORGANIZATION_PACK_BYTES = 2 * 1024 * 1024;
 
-export type PackKind = "role" | "policy" | "workflow" | "team";
-type PackItem = { kind: PackKind | "procedure"; id: string; markdown: string };
+export type PackKind = "role" | "policy" | "workflow" | "team" | "organization";
+type PackItem = { kind: Exclude<PackKind, "organization"> | "procedure"; id: string; markdown: string };
 export type PackImportItem = PackItem & { target_id: string; action: "create" | "rename" | "reuse" };
-export type PackExport = { pack: { items: PackItem[] }; warnings: string[] };
+export type PackExport = { pack: { schema_version: number; items: PackItem[] }; warnings: string[] };
 export type PackApplied = { items: PackImportItem[]; warnings: string[] };
 export type PackPreview = PackApplied & { token: string; path_scopes?: string[] };
 
@@ -17,23 +18,37 @@ export function packFileName(id: string): string {
 }
 
 export function serializePackFile(pack: PackExport["pack"]): string {
+  const organizationPack = pack.schema_version === 3;
+  const limit = organizationPack ? MAX_ORGANIZATION_PACK_BYTES : MAX_PACK_BYTES;
   const pretty = JSON.stringify(pack, null, 2);
   const encoder = new TextEncoder();
-  if (encoder.encode(pretty).length <= MAX_PACK_BYTES) return pretty;
+  if (encoder.encode(pretty).length <= limit) return pretty;
   const compact = JSON.stringify(pack);
-  if (encoder.encode(compact).length <= MAX_PACK_BYTES) return compact;
-  throw new Error("This pack exceeds the 256 KiB import limit.");
+  if (encoder.encode(compact).length <= limit) return compact;
+  throw new Error(`This pack exceeds the ${organizationPack ? "2 MiB" : "256 KiB"} import limit.`);
 }
 
 export async function readPackFile(file: Blob): Promise<string> {
-  if (!file.size || file.size > MAX_PACK_BYTES) {
-    throw new Error("Choose a JSON pack between 1 byte and 256 KiB.");
+  if (!file.size) {
+    throw new Error("Choose a nonempty JSON pack (up to 2 MiB for organization packs or 256 KiB for other packs).");
   }
+  if (file.size > MAX_ORGANIZATION_PACK_BYTES) {
+    throw new Error("This pack exceeds the 2 MiB organization pack limit.");
+  }
+  let content: string;
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+    content = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
   } catch {
     throw new Error("The pack could not be read as UTF-8 text.");
   }
+  if (file.size > MAX_PACK_BYTES) {
+    let pack: unknown;
+    try { pack = JSON.parse(content); } catch { /* Only v3 can use the larger file limit. */ }
+    if (!isRecord(pack) || pack.schema_version !== 3) {
+      throw new Error("Packs over 256 KiB require an organization pack (version 3).");
+    }
+  }
+  return content;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -81,9 +96,10 @@ export async function requestPack(organization: string, request: PackRequest, si
     const warnings: string[] = result.warnings;
     if (request.action === "export") {
       const { pack } = result;
-      if (isRecord(pack) && Array.isArray(pack.items) && pack.items.length && pack.items.every(isPackItem)) {
+      if (isRecord(pack) && typeof pack.schema_version === "number" &&
+          Array.isArray(pack.items) && pack.items.length && pack.items.every(isPackItem)) {
         // Keep the full server-provided envelope so the download can be imported.
-        return { pack: { ...pack, items: pack.items }, warnings };
+        return { pack: { ...pack, schema_version: pack.schema_version, items: pack.items }, warnings };
       }
     } else if (Array.isArray(result.items) && result.items.length && result.items.every(isImportItem)) {
       const items: PackImportItem[] = result.items;

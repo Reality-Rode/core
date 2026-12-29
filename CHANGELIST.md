@@ -14,7 +14,7 @@ Give every team a consistent way to ask the user for task-specific access to a b
 - [`packages/pipeline/src/pipeline/workflow_controller.py:L860-L868`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/workflow_controller.py#L860-L868) Return a blocked request to the authorized operator without accepting the assignment.
 - [`packages/pipeline/tests/test_folder_access.py:L1-L189`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/tests/test_folder_access.py#L1-L189) Exercise the CLI, custom teams, malformed requests, unchanged permissions and a simulated worker question.
 - [`dashboard/src/components/FolderAccessPolicy.tsx:L1-L15`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/src/components/FolderAccessPolicy.tsx#L1-L15) Explain the core rule and the limits of approval.
-- [`dashboard/src/pages/Studio.tsx:L1261`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/src/pages/Studio.tsx#L1261) Display the rule separately from the editable catalog.
+- [`dashboard/src/pages/Studio.tsx:L1266`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/src/pages/Studio.tsx#L1266) Display the rule separately from the editable catalog.
 - [`dashboard/scripts/folder-access.test.mjs:L1-L23`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/scripts/folder-access.test.mjs#L1-L23) Check Studio placement and consent guidance.
 - [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/package.json#L8) Include the new check in the dashboard test command.
 
@@ -38,3 +38,5 @@ After integrating main at `f370a26`
 
 - In `dashboard`, `npm test` passed all 154 tests and `npm run build` passed with Node 24.
 - Repeating the focused Python command above passed all 102 tests.
+
+After integrating the organization pack update at `2f4ec44`, `node --experimental-strip-types --test scripts/folder-access.test.mjs scripts/organization-pack.test.mjs scripts/pack-transfer.test.mjs` passed in `dashboard`.
