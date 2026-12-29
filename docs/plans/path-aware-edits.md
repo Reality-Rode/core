@@ -1,6 +1,8 @@
 # Separate documentation edits from changes to agent behavior
 
-**Proposed.** A planner asked to save a plan should be able to write the assigned plan without acquiring permission to rewrite its own instructions. A Markdown file's location and its consumers determine the permission it needs.
+**Partially implemented.** The [Game Dev Studio operator guide](game-dev-studio.md#optional-documentation-edits-for-a-directory-team) covers the team-specific opt-in for ordinary documents under `docs/`. The general-purpose permission model below remains proposed, including enforcement before tool execution.
+
+This broader plan describes the desired default for other teams. A planner asked to save a plan should be able to write the assigned plan without acquiring permission to rewrite its own instructions. A Markdown file's location and its consumers determine the permission it needs.
 
 ## Reproduce the boundary
 

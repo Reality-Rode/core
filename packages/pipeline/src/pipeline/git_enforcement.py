@@ -222,7 +222,10 @@ def snapshot(repo: Path | None, *, passive: bool = False) -> dict[str, Any] | No
         xy = entry[:2]
         rel = entry[3:]
         if passive:
-            index[rel] = [xy]
+            # A staged deletion with an untracked replacement reports both
+            # entries for the same path. Preserve both rather than accepting
+            # the replacement as an ordinary untracked file.
+            index.setdefault(rel, []).append(xy)
         if "R" in xy or "C" in xy:
             old_rel = tokens[i] if i < len(tokens) else ""
             if i < len(tokens):
@@ -265,7 +268,13 @@ def changed_since(repo: Path | None, baseline: dict[str, Any] | None, *, passive
         if passive:
             raise ValueError("Cannot locate Git worktree")
         return []
+    changed, _ = _compare_snapshot(root, baseline, passive=passive)
+    return changed
 
+
+def _compare_snapshot(
+    root: Path, baseline: dict[str, Any], *, passive: bool,
+) -> tuple[list[str], dict[str, Any] | None]:
     changed: set[str] = set()
     base_head = str(baseline.get("head_sha") or "").strip()
     base_dirty_raw = baseline.get("dirty")
@@ -333,7 +342,7 @@ def changed_since(repo: Path | None, baseline: dict[str, Any] | None, *, passive
                         continue
                     changed.add(path)
 
-    return sorted(changed)
+    return sorted(changed), curr
 
 
 def is_runtime(path: str) -> bool:
@@ -386,6 +395,57 @@ def worktree_mismatch(baseline: dict[str, Any] | None, repo: Path | None, *, pas
     return None
 
 
+def _document_index_state(entry: list[str] | None) -> bool:
+    if entry is None or entry == ["??"]:
+        return True
+    if len(entry) != 2 or entry[0] not in {" A", " M", "A ", "AM", "M ", "MM"}:
+        return False
+    metadata = entry[1].split()
+    return len(metadata) == 3 and metadata[0] == "100644" and metadata[2] == "0"
+
+
+def _document_changes_outside_scope(
+    repo: Path, root: Path, paths: list[str], assigned_paths: Iterable[str], baseline: dict[str, Any],
+    current: dict[str, Any],
+) -> list[str]:
+    from .edit_scope import is_document
+
+    if not paths:
+        return []
+    try:
+        assigned = {broker_relative_path(path, allow_directory=True) for path in assigned_paths}
+    except ValueError:
+        return paths
+    if not assigned:
+        return paths
+    # A clean baseline has no per-path index entry. Inspect the committed mode
+    # too so staging a regular file over an executable or link cannot qualify.
+    tree = _run_git(
+        root, ["ls-tree", "-r", "-z", baseline["head_sha"], "--", "docs/"], passive=True,
+    )
+    if tree is None or tree.returncode:
+        return paths
+    non_document_modes = set()
+    for entry in filter(None, tree.stdout.split("\0")):
+        metadata, delimiter, path = entry.partition("\t")
+        if not delimiter or not path:
+            return paths
+        if not metadata.startswith("100644 blob "):
+            non_document_modes.add(path)
+    directories = tuple(path for path in assigned if path.startswith("docs/") and path.endswith("/"))
+    return [
+        path for path in paths
+        # Git uses '/' separators. A backslash in its evidence names a literal
+        # POSIX character and must never be treated as an assignment separator.
+        if "\\" in path
+        or (path not in assigned and not path.startswith(directories))
+        or not is_document(repo, path)
+        or path in non_document_modes
+        or not _document_index_state(baseline["index"].get(path))
+        or not _document_index_state(current["index"].get(path))
+    ]
+
+
 def check_turn(
     repo: Path | None,
     baseline: dict[str, Any] | None,
@@ -394,12 +454,17 @@ def check_turn(
     assigned_paths: Iterable[str] | None = None,
     exclude_runtime: bool = True,
     passive: bool = False,
+    docs_only: bool = False,
 ) -> dict[str, Any]:
     """Evaluate git file changes against forbidden actions and assigned_paths.
 
     Active only when baseline has a valid snapshot and repo is a git worktree.
     When inactive, returns active=False so callers fall back to text scoring.
+    Passive docs permission accepts only assigned document edits and creates.
     """
+    if docs_only and not passive:
+        raise ValueError("Docs-only edits require passive Git enforcement")
+
     if not isinstance(baseline, dict):
         return {
             "active": False,
@@ -419,7 +484,8 @@ def check_turn(
             ],
         }
 
-    if not baseline.get("head_sha") or _resolve_worktree_root(repo, passive=passive) is None:
+    root = _resolve_worktree_root(repo, passive=passive)
+    if not baseline.get("head_sha") or root is None:
         return {
             "active": False,
             "changed": [],
@@ -428,21 +494,35 @@ def check_turn(
         }
 
     try:
-        all_changed = changed_since(repo, baseline, passive=passive)
+        all_changed, current = _compare_snapshot(root, baseline, passive=passive)
     except ValueError as exc:
         return {"active": False, "changed": [], "violations": [], "reasons": [str(exc)]}
-    checked_paths = [p for p in all_changed if not is_runtime(p)] if exclude_runtime else all_changed
     forb_set = {str(f).strip().lower() for f in forbidden if str(f).strip()}
+    docs_exception = docs_only and "edit-code" in forb_set and "edit-docs" not in forb_set
+    checked_paths = all_changed
+    if exclude_runtime and not (docs_only and "edit-code" in forb_set):
+        checked_paths = [p for p in all_changed if not is_runtime(p)]
 
     violations: list[str] = []
     reasons: list[str] = []
 
     if "edit-code" in forb_set:
-        if checked_paths:
+        prohibited = checked_paths
+        head_changed = False
+        if docs_exception and current is not None and repo is not None:
+            head_changed = current["head_sha"] != baseline["head_sha"]
+            if not head_changed:
+                prohibited = _document_changes_outside_scope(
+                    repo, root, checked_paths, assigned_paths or (), baseline, current,
+                )
+        if prohibited or head_changed:
             violations.append("edit-code")
+        if head_changed:
+            reasons.append("git check: docs-only edits require HEAD to stay at its baseline")
+        if prohibited:
             reasons.append(
                 "git check: forbidden action 'edit-code' violated by changes to: "
-                + ", ".join(checked_paths)
+                + ", ".join(prohibited)
             )
     else:
         allowed = [str(p).strip() for p in (assigned_paths or []) if str(p).strip()]
