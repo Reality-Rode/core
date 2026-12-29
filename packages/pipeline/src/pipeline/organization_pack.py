@@ -30,6 +30,8 @@ from .workflow_draft import _parse_sections
 
 _LIMIT = 256 * 1024
 _MAX_ITEMS = 64
+_ORG_LIMIT = 2 * 1024 * 1024
+_ORG_ITEMS = 512
 _MAX_ID = 100
 _KINDS = {"role", "policy", "workflow", "team", "procedure"}
 _FIELDS = {
@@ -101,14 +103,14 @@ def _json(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
 
 
-def _bytes(value: object) -> bytes:
+def _bytes(value: object, limit: int = _LIMIT) -> bytes:
     if not isinstance(value, str):
         raise ValueError("Pack content must be UTF-8 text")
     try:
         encoded = value.encode("utf-8")
     except UnicodeError:
         raise ValueError("Pack content must be UTF-8 text") from None
-    if len(encoded) > _LIMIT or "\x00" in value:
+    if len(encoded) > limit or "\x00" in value:
         raise ValueError("Pack content is too large or contains invalid text")
     return encoded
 
@@ -127,7 +129,7 @@ def _constant(_value: str) -> None:
 
 
 def _load(content: object) -> object:
-    _bytes(content)
+    _bytes(content, _ORG_LIMIT)
     # Count structural delimiters before parsing. JSON strings may contain both.
     depth = 0
     quoted = False
@@ -157,8 +159,8 @@ def _shape(value: object, fields: set[str]) -> dict:
     return value
 
 
-def _items(value: object) -> list:
-    if not isinstance(value, list) or len(value) > _MAX_ITEMS:
+def _items(value: object, limit: int = _MAX_ITEMS) -> list:
+    if not isinstance(value, list) or len(value) > limit:
         raise ValueError("Invalid pack item list")
     return value
 
@@ -207,8 +209,23 @@ def _render(doc: Definition) -> str:
     return markdown
 
 
-def _scan(markdown: str) -> None:
+def _scan(markdown: str, *, workflow: bool = False) -> None:
     _bytes(markdown)
+    if workflow and "token_" in markdown and (header := _FRONTMATTER.match(markdown)):
+        # Only actual integer watchdog budgets can bypass the generic credential
+        # heuristic. Identical text in a multiline scalar or the body still scans.
+        tree = yaml.compose(header[1], Loader=yaml.SafeLoader)
+        if isinstance(tree, yaml.MappingNode):
+            for key, config in tree.value:
+                if key.value != "watchdog" or not isinstance(config, yaml.MappingNode):
+                    continue
+                for field, value in config.value:
+                    if (field.value in ("token_warn", "token_limit")
+                            and isinstance(value, yaml.ScalarNode)
+                            and value.tag == "tag:yaml.org,2002:int" and value.value.isdecimal()):
+                        start = header.start(1) + field.start_mark.index
+                        end = header.start(1) + field.end_mark.index
+                        markdown = markdown[:start] + "x" * (end - start) + markdown[end:]
     if redact_text(markdown) != markdown or _MACHINE_PATH.search(markdown):
         raise ValueError("Pack definitions contain detected sensitive text or a machine path")
 
@@ -218,7 +235,7 @@ def _portable(doc: Definition) -> Definition:
         if _superseded_targets(doc.meta.get("supersedes")) or not _is_temporally_active(doc.meta, date.today().isoformat()):
             raise ValueError("Workflow must be active without supersession")
         workflow = Definition(portable_workflow(doc.meta), doc.body)
-        _scan(_render(workflow))
+        _scan(_render(workflow), workflow=True)
         return workflow
     if doc.meta.keys() - _FIELDS - _LOCAL_FIELDS or _superseded_targets(doc.meta.get("supersedes")):
         raise ValueError(f"{doc.id} contains unsupported metadata or supersession")
@@ -342,7 +359,7 @@ def _roots(kind: str, key: str, team: OrgTeam | None) -> list[tuple[str, str]]:
     return [("workflow", flow) for flow in team.workflow_ids] + [("role", role) for role in team.role_ids]
 
 
-def _roster(team: OrgTeam, docs: dict[str, Definition], *, exporting: bool) -> OrgTeam:
+def _roster(team: OrgTeam, docs: dict[str, Definition], *, exporting: bool, allow_empty: bool = False) -> OrgTeam:
     # Stored derived rosters can lag behind a workflow edit. Match export_teams.
     participants = {}
     for workflow_id in team.workflow_ids:
@@ -352,7 +369,7 @@ def _roster(team: OrgTeam, docs: dict[str, Definition], *, exporting: bool) -> O
         participants.update(dict.fromkeys(workflow_participants(doc.meta)))
     if team.derive_roles and exporting:
         team = team.model_copy(update={"role_ids": list(participants)})
-    if (not team.role_ids or not participants.keys() <= set(team.role_ids)
+    if ((not team.role_ids and not allow_empty) or not participants.keys() <= set(team.role_ids)
             or team.derive_roles and team.role_ids != list(participants)):
         raise ValueError("Team roster is incomplete or inconsistent with workflow participants")
     return team
@@ -387,10 +404,7 @@ def _parse_team(markdown: str) -> OrgTeam:
     return team
 
 
-def _map_team(org: OrgPaths, team: OrgTeam, mapped: dict[str, str], catalog: Catalog) -> dict:
-    teams, _ = installed_teams(org.org_root, org.manifest)
-    existing = {t.id: t for t in teams or []}
-    catalog.fingerprint.append(["teams", [t.model_dump(mode="json") for t in existing.values()]])
+def _map_team(team: OrgTeam, mapped: dict[str, str], existing: dict[str, OrgTeam], reserved: set[str]) -> dict:
     candidate = team.model_copy(update={
         "role_ids": [mapped[key] for key in team.role_ids],
         "workflow_ids": [mapped[key] for key in team.workflow_ids],
@@ -398,7 +412,7 @@ def _map_team(org: OrgPaths, team: OrgTeam, mapped: dict[str, str], catalog: Cat
     first_free = None
     for index in range(1000):
         key = team.id if index == 0 else team.id[:_MAX_ID - 14].rstrip("-") + "-imported" + (f"-{index}" if index > 1 else "")
-        if key in catalog.local_only:
+        if key in reserved:
             continue
         proposed = candidate.model_copy(update={"id": key})
         current = existing.get(key)
@@ -420,7 +434,7 @@ def _map_team(org: OrgPaths, team: OrgTeam, mapped: dict[str, str], catalog: Cat
 
 def _ordered(
     roots: list[tuple[str, str]], docs: dict[str, Definition], external: set[str],
-    blocked: frozenset | set = frozenset(), *, with_tags: bool = False,
+    blocked: frozenset | set = frozenset(), *, with_tags: bool = False, limit: int = _MAX_ITEMS,
 ) -> tuple[list[Definition], set[str]]:
     ordered = []
     visited = set()
@@ -442,7 +456,7 @@ def _ordered(
             raise ValueError(f"Cyclic pack dependency: {doc_id}")
         if doc_id in visited:
             return
-        if len(visited) + len(visiting) >= _MAX_ITEMS:
+        if len(visited) + len(visiting) >= limit:
             raise ValueError("Pack item limit exceeded")
         visiting.add(doc_id)
         if kind == "workflow":
@@ -483,17 +497,28 @@ def _export(org: OrgPaths, catalog: Catalog, kind: str, key: str) -> dict:
     protected = _protected(org)
     if kind == "procedure":
         raise ValueError("Procedures can only travel as required dependencies")
-    if kind != "team" and key in protected:
+    organization = kind == "organization"
+    if kind not in {"team", "organization"} and key in protected:
         raise ValueError("Protected policies are local requirements and cannot be exported")
-    team = None
-    if kind == "team":
-        teams, _ = installed_teams(org.org_root, org.manifest)
-        selected = next((t for t in teams or [] if t.id == key), None)
-        if selected is None or key in catalog.local_only:
+    if organization and key != org.org_id:
+        raise ValueError("Export must match the selected organization")
+    teams = []
+    if kind in {"team", "organization"}:
+        installed, _ = installed_teams(org.org_root, org.manifest)
+        teams = [_roster(t, catalog.active, exporting=True, allow_empty=organization)
+                 for t in installed or [] if (organization or t.id == key) and t.id not in catalog.local_only]
+        if not organization and not teams:
             raise ValueError("The selected team is unavailable")
-        team = _roster(selected, catalog.active, exporting=True)
-    ordered, needed = _ordered(_roots(kind, key, team), catalog.active, protected, catalog.local_only,
-                               with_tags=kind in {"workflow", "team"})
+    if organization:
+        # Include unassigned workflows, unstaffed roles and standalone policies too.
+        roots = [(doc.kind, doc.id) for doc in catalog.active.values()
+                 if doc.kind in {"workflow", "role", "policy"} and doc.id not in catalog.local_only]
+        roots.extend(ref for team in teams for ref in _roots("team", team.id, team))
+    else:
+        roots = _roots(kind, key, teams[0] if teams else None)
+    ordered, needed = _ordered(roots, catalog.active, protected, catalog.local_only,
+                               with_tags=kind in {"workflow", "team"},
+                               limit=_ORG_ITEMS if organization else _MAX_ITEMS)
     for ref in sorted(needed):
         _local_requirement(org, catalog, ref)
     portable = [_portable(doc) for doc in ordered]
@@ -506,14 +531,18 @@ def _export(org: OrgPaths, catalog: Catalog, kind: str, key: str) -> dict:
         if doc.id in items and item != items[doc.id]:
             raise ValueError("A portable policy ID conflicts with another definition in the pack")
         items[doc.id] = item
-    if not team:
+    if kind in {"role", "policy"}:
         key = mapped.get(key, key)
-    pack = {"schema_version": 2 if kind in {"workflow", "team"} else 1, "pack_id": key, "revision": 1, "roots": [{"kind": kind, "id": key}],
+    version = 3 if organization else 2 if kind in {"workflow", "team"} else 1
+    pack = {"schema_version": version, "pack_id": key, "revision": 1, "roots": [{"kind": kind, "id": key}],
             "items": list(items.values()), "external_requirements": [{"kind": "policy", "id": ref} for ref in sorted(needed)]}
-    if team:
-        pack["items"].append(_team_item(team))
-    _read_pack(json.dumps(pack, ensure_ascii=False, indent=2))
+    pack["items"].extend(_team_item(team) for team in teams)
+    # Studio falls back to compact JSON when indentation alone exceeds the limit.
+    _read_pack(_json(pack).decode("utf-8"))
     warnings = [f"Supply this protected policy in the destination: {ref}." for ref in sorted(needed)]
+    if organization:
+        warnings.append("Includes active portable definitions and team rosters. Private and excluded items, "
+                        "project bindings, completion hooks and permission grants stay local.")
     if mapped:
         warnings.append("Attached feedback instructions use portable policy IDs in the pack.")
     if kind in {"workflow", "team"}:
@@ -537,19 +566,27 @@ def _reference(value: object) -> tuple[str, str]:
     return _kind(fields["kind"]), _id(fields["id"])
 
 
-def _read_pack(content: object) -> tuple[list[Definition], set[str], OrgTeam | None]:
+def _read_pack(content: object) -> tuple[list[Definition], set[str], list[OrgTeam], bool]:
     pack = _shape(_load(content), {"schema_version", "pack_id", "revision", "roots", "items", "external_requirements"})
-    if type(pack["schema_version"]) is not int or pack["schema_version"] not in (1, 2):
+    if type(pack["schema_version"]) is not int or pack["schema_version"] not in (1, 2, 3):
         raise ValueError("Unsupported pack schema version")
+    organization = pack["schema_version"] == 3
+    if not organization:
+        _bytes(content)
     _id(pack["pack_id"])
     if type(pack["revision"]) is not int or not 1 <= pack["revision"] <= 2**31 - 1:
         raise ValueError("Invalid pack revision")
     roots = _items(pack["roots"])
     if len(roots) != 1:
         raise ValueError("A pack must contain one selected root")
-    root_kind, root_id = _reference(roots[0])
-    if root_kind == "procedure" or pack["pack_id"] != root_id or (pack["schema_version"] == 2) != (root_kind in {"workflow", "team"}):
-        raise ValueError("Invalid root or pack version")
+    if organization:
+        root_kind, root_id = "organization", pack["pack_id"]
+        if roots[0] != {"kind": root_kind, "id": root_id}:
+            raise ValueError("Invalid organization root")
+    else:
+        root_kind, root_id = _reference(roots[0])
+        if root_kind == "procedure" or pack["pack_id"] != root_id or (pack["schema_version"] == 2) != (root_kind in {"workflow", "team"}):
+            raise ValueError("Invalid root or pack version")
     external = set()
     for ref in _items(pack["external_requirements"]):
         kind, key = _reference(ref)
@@ -557,36 +594,46 @@ def _read_pack(content: object) -> tuple[list[Definition], set[str], OrgTeam | N
             raise ValueError("Invalid external policy requirement")
         external.add(key)
     docs = {}
-    entries = _items(pack["items"])
-    team = None
-    if root_kind == "team":
-        if not entries:
-            raise ValueError("Team definition missing")
-        team = _read_team(entries[-1], root_id)
-        entries = entries[:-1]
+    limit = _ORG_ITEMS if organization else _MAX_ITEMS
+    entries = _items(pack["items"], limit)
+    teams = {}
+    if organization and not entries:
+        raise ValueError("No portable organization definitions")
     for item in entries:
         fields = _shape(item, {"kind", "id", "markdown", "sha256"})
         kind, key = _reference({"kind": fields["kind"], "id": fields["id"]})
         if kind == "team":
-            raise ValueError("Team must be the final root item")
+            if not (organization or root_kind == "team" and key == root_id) or key in teams:
+                raise ValueError("Invalid or duplicate team definition")
+            teams[key] = _read_team(item, key)
+            continue
+        if teams:
+            raise ValueError("Teams must follow all definitions")
         markdown = fields["markdown"]
         digest = _digest(_bytes(markdown))
         if fields["sha256"] != digest or key in docs or key in external or key.startswith(_FEEDBACK):
             raise ValueError("Invalid pack digest or duplicate document")
-        _scan(markdown)
+        _scan(markdown, workflow=kind == "workflow")
         doc = _document(markdown, strict=True)
         if doc is None or doc.meta.get("id") != key or doc.kind != kind or (kind != "workflow" and doc.meta.keys() - _FIELDS):
             raise ValueError("Unexpected fields or mismatched pack definition identity")
         docs[key] = _portable(doc)
         if kind == "workflow" and docs[key].meta != doc.meta:
             raise ValueError("Workflow includes non-portable settings")
-    if team:
-        _roster(team, docs, exporting=False)
-    ordered, needed = _ordered(_roots(root_kind, root_id, team), docs, external,
-                               with_tags=pack["schema_version"] == 2)
+    if root_kind == "team" and not teams:
+        raise ValueError("Team definition missing")
+    for team in teams.values():
+        _roster(team, docs, exporting=False, allow_empty=organization)
+    if organization:
+        dependencies = [(doc.kind, doc.id) for doc in docs.values() if doc.kind != "procedure"]
+        dependencies.extend(ref for team in teams.values() for ref in _roots("team", team.id, team))
+        dependencies.extend(("policy", key) for key in sorted(external))
+    else:
+        dependencies = _roots(root_kind, root_id, teams.get(root_id))
+    ordered, needed = _ordered(dependencies, docs, external, with_tags=pack["schema_version"] == 2, limit=limit)
     if list(docs) != [doc.id for doc in ordered] or needed != external:
         raise ValueError("Pack dependencies must be complete and in dependency order")
-    return ordered, needed, team
+    return ordered, needed, list(teams.values()), organization
 
 
 def _target(org: OrgPaths, kind: str, key: str) -> Path:
@@ -688,7 +735,7 @@ def _bundled_policy(org: OrgPaths, key: str) -> dict:
 
 
 def _preview(org: OrgPaths, catalog: Catalog, content: str) -> dict:
-    docs, external, team = _read_pack(content)
+    docs, external, teams, organization = _read_pack(content)
     protected = _protected(org)
     blocked = protected | catalog.local_only | set(org.manifest.excluded_ids if org.manifest else ())
     incoming = {doc.id for doc in docs}
@@ -697,7 +744,7 @@ def _preview(org: OrgPaths, catalog: Catalog, content: str) -> dict:
     items = []
     warnings = []
     path_scopes = []
-    includes_workflows = team is not None or any(doc.kind == "workflow" for doc in docs)
+    includes_workflows = organization or bool(teams) or any(doc.kind == "workflow" for doc in docs)
     for key in sorted(external):
         if includes_workflows and key in _PROTECTED and key not in catalog.reserved:
             items.append(_bundled_policy(org, key))
@@ -722,7 +769,7 @@ def _preview(org: OrgPaths, catalog: Catalog, content: str) -> dict:
                     field = "on_complete" if current.get("on_complete") else "completion"
                     retained = Definition({**candidate.meta, field: current[field]}, candidate.body)
                     item["markdown"] = _render(retained)
-                    _scan(item["markdown"])
+                    _scan(item["markdown"], workflow=True)
                     hook = current[field]
                     hook_id = hook.get("hook", hook.get("hook_id")) if isinstance(hook, dict) else None
                     label = hook_id if isinstance(hook_id, str) and re.fullmatch(r"[a-z0-9-]+", hook_id) else "configured"
@@ -749,11 +796,19 @@ def _preview(org: OrgPaths, catalog: Catalog, content: str) -> dict:
                 warnings.append(f"Review the mention of {source} in {mapped[doc.id]}. The mapped ID is {target}.")
     if includes_workflows:
         warnings.append("Review local workflow permissions and completion settings before running.")
-    if team:
-        items.append(_map_team(org, team, mapped, catalog))
-    if len(items) > _MAX_ITEMS:
+    if teams:
+        installed, _ = installed_teams(org.org_root, org.manifest)
+        existing = {t.id: t for t in installed or []}
+        catalog.fingerprint.append(["teams", [t.model_dump(mode="json") for t in existing.values()]])
+        reserved = {t.id for t in teams}
+        for team in teams:
+            item = _map_team(team, mapped, existing, (reserved - {team.id}) | catalog.local_only)
+            reserved.add(item["target_id"])
+            items.append(item)
+        _updated_team_directory(org, items)
+    if len(items) > (_ORG_ITEMS if organization else _MAX_ITEMS):
         raise ValueError("Too many definitions and local requirements")
-    token = _digest(_json([str(org.org_root), org.org_id, _digest(_bytes(content)),
+    token = _digest(_json([str(org.org_root), org.org_id, _digest(_bytes(content, _ORG_LIMIT)),
                            catalog.fingerprint, items, warnings, path_scopes]))
     return {"items": items, "warnings": warnings, "token": token, "path_scopes": path_scopes}
 
@@ -803,7 +858,7 @@ def _rollback(org: OrgPaths) -> None:
             authoring._atomic_write_bytes(manifest_path, previous)
         elif current != previous:
             raise ValueError("Organization manifest changed after the interrupted pack import")
-    for entry in reversed(_items(journal["writes"])):
+    for entry in reversed(_items(journal["writes"], _ORG_ITEMS)):
         fields = _shape(entry, {"kind", "id", "sha256"})
         target = _target(org, fields["kind"], fields["id"])
         if os.path.lexists(target):
@@ -820,21 +875,30 @@ def _rollback(org: OrgPaths) -> None:
     path.unlink()
 
 
+def _updated_team_directory(org: OrgPaths, items: list[dict]) -> bytes | None:
+    teams = [_parse_team(item["markdown"]) for item in items
+             if item["kind"] == "team" and item["action"] != "reuse"]
+    if not teams:
+        return None
+    directory = local_team_directory(org.org_root, require_valid=True) or TeamDirectory()
+    updated = TeamDirectory(teams=[*directory.teams, *teams])
+    content = yaml.safe_dump(updated.model_dump(mode="json", exclude_defaults=True),
+                             sort_keys=False, allow_unicode=True).encode("utf-8")
+    if len(content) > TEAM_DIRECTORY_LIMIT:
+        raise ValueError("Imported teams exceed the team directory size limit")
+    return content
+
+
 def _apply(org: OrgPaths, preview: dict) -> None:
     new_items = [item for item in preview["items"] if item["action"] != "reuse"]
     if not new_items:
         return
     team_update = None
-    if new_items[-1]["kind"] == "team":
-        team = _parse_team(new_items.pop()["markdown"])
-        directory = local_team_directory(org.org_root, require_valid=True) or TeamDirectory()
-        new_directory = TeamDirectory(teams=[*directory.teams, team])
+    team_bytes = _updated_team_directory(org, new_items)
+    if team_bytes is not None:
+        new_items = [item for item in new_items if item["kind"] != "team"]
         teams_path = org.org_root / "data" / "teams.yaml"
         original = teams_path.read_bytes().decode("utf-8") if teams_path.exists() else None
-        team_bytes = yaml.safe_dump(new_directory.model_dump(mode="json", exclude_defaults=True),
-                                    sort_keys=False, allow_unicode=True).encode("utf-8")
-        if len(team_bytes) > TEAM_DIRECTORY_LIMIT:
-            raise ValueError("Imported team exceeds the team directory size limit")
         team_update = {"before": original, "after": _digest(team_bytes)}
     writes = []
     manifest_update = None
@@ -950,7 +1014,8 @@ def handle_pack(root: Path, org_id: str, request: dict) -> dict:
                 return preview
         org, catalog = _read_snapshot(root, org)
         if action == "export":
-            return _export(org, catalog, _kind(request["kind"]), _id(request["id"]))
+            kind = "organization" if request["kind"] == "organization" else _kind(request["kind"])
+            return _export(org, catalog, kind, _id(request["id"]))
         return _preview(org, catalog, request["content"])
     except (OSError, UnicodeError, yaml.YAMLError, subprocess.TimeoutExpired, RecursionError):
         raise ValueError("Pack storage is unavailable or contains invalid data") from None

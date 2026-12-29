@@ -87,7 +87,8 @@ function ExportPack({ organization, kind, id }: { organization: string; kind: Pa
   if (!result) return <p role="status" className="text-sm text-secondary">Preparing the pack…</p>;
   return <div className="space-y-4">
     <p className="text-sm text-secondary">Review the included definitions before downloading. Share the file only with people authorized to see its contents.</p>
-    {(kind === "team" || kind === "workflow") && <p className="text-sm text-secondary">
+    {kind === "organization" && <p className="text-sm text-secondary">Review the portable team rosters, workflows, roles, policies, and required procedures.</p>}
+    {(kind === "organization" || kind === "team" || kind === "workflow") && <p className="text-sm text-secondary">
       Access settings stay with the source organization. Managed path assignments travel with workflows and require approval in the destination project.
     </p>}
     <PackWarnings warnings={result.warnings} />
@@ -96,8 +97,9 @@ function ExportPack({ organization, kind, id }: { organization: string; kind: Pa
   </div>;
 }
 
-function ImportPack({ organization, lockClose, onApplied, onWorkflows }: {
+function ImportPack({ organization, organizationName, lockClose, onApplied, onWorkflows }: {
   organization: string;
+  organizationName: string;
   lockClose: (locked: boolean) => void;
   onApplied: (result: PackApplied) => void;
   onWorkflows: () => void;
@@ -163,8 +165,10 @@ function ImportPack({ organization, lockClose, onApplied, onWorkflows }: {
   }
 
   return <div className="space-y-4">
+    <p className="break-words text-sm text-secondary">This import merges definitions into <strong>{organizationName}</strong>.</p>
     <label className="flex flex-col gap-2 text-sm font-semibold">
-      Choose a JSON pack (up to 256 KiB)
+      Choose a JSON pack
+      <span className="text-xs font-normal text-secondary">Organization packs up to 2 MiB. Other packs up to 256 KiB.</span>
       <input type="file" accept=".json,application/json" disabled={Boolean(pending)}
         className="rr-focus max-w-full rounded-control border border-border bg-page p-2 text-sm font-normal"
         onChange={event => {
@@ -207,10 +211,11 @@ export function PackReview({ target, organization, organizationName, onClose, on
   onWorkflows: () => void;
 }) {
   const applying = useRef(false);
-  return <Drawer open title={target.action === "export" ? "Review pack for export" : "Import pack"}
+  return <Drawer open title={target.action === "export"
+    ? (target.kind === "organization" ? "Review organization pack" : "Review pack for export") : "Import pack"}
     subtitle={organizationName} onClose={() => { if (!applying.current) onClose(); }}>
     {target.action === "export" ? <ExportPack organization={organization} kind={target.kind} id={target.id} />
-      : <ImportPack organization={organization} lockClose={locked => { applying.current = locked; }}
+      : <ImportPack organization={organization} organizationName={organizationName} lockClose={locked => { applying.current = locked; }}
         onApplied={onApplied} onWorkflows={onWorkflows} />}
   </Drawer>;
 }
