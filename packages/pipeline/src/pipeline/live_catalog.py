@@ -246,7 +246,10 @@ def project_request(code_root: Path, request: object) -> list[dict[str, str]] | 
         return _visible_orgs(code_root)
 
     org = resolve_org(code_root, validate_slug(request.get("org")))
+    from .authoring import require_complete_library
+
     kdir = org.knowledge_dir
+    require_complete_library(kdir)
     is_default = org.org_id == "default"
     if kind == "catalog":
         teams, _ = project_team_catalog(kdir, code_root, org, use_default_settings=is_default)
@@ -256,7 +259,9 @@ def project_request(code_root: Path, request: object) -> list[dict[str, str]] | 
             "generated_at": _generated_at(),
         })
         workflow.update(teams)
-        return {"workflow": workflow, "knowledge": redact_obj(project_knowledge(kdir))}
+        knowledge = redact_obj(project_knowledge(kdir))
+        require_complete_library(kdir)
+        return {"workflow": workflow, "knowledge": knowledge}
 
     data_dirs = discover_data_dirs(code_root, data_dir=None if is_default else org.data_dir)
     managed_runs, managed_ids = load_managed_workflow_traces(data_dirs, org_id=org.org_id)

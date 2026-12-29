@@ -14,7 +14,7 @@ from types import MappingProxyType
 
 from . import workflow_engine as engine
 from . import workflow_references as references
-from .authoring import _authoring_data_lock
+from .authoring import _authoring_data_lock, require_complete_library
 from .codex_provider import CodexProvider
 from .git_enforcement import snapshot
 from .injector import _parse_frontmatter
@@ -219,6 +219,7 @@ class WorkflowController:
         return store
 
     def _catalog(self) -> tuple[list[Record], dict[str, Record], set[str], set[str]]:
+        require_complete_library(self.knowledge_dir)
         today = date.today().isoformat()
         docs = {
             doc["id"]: doc for doc in discover_active_docs(self.knowledge_dir)
@@ -239,6 +240,7 @@ class WorkflowController:
         if self.active_role_ids is not None:
             roles &= self.active_role_ids
         policies = {key for key, doc in docs.items() if doc["type"] == "policy"}
+        require_complete_library(self.knowledge_dir)
         return specs, docs, roles, policies
 
     def _authorization(self, run_id: str | None = None) -> Record:

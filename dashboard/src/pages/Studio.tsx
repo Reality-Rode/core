@@ -14,6 +14,8 @@ import {
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { CodexModelPicker, CodexSetup, useCodexSetup } from "@/components/CodexSetup";
 import { LoaderCircle, MessagesSquare, Undo2 } from "lucide-react";
+import { PackReview, type PackReviewTarget } from "@/components/PackReview";
+import type { PackKind } from "@/lib/organizationPack";
 import { ShadowInterview } from "@/components/ShadowInterview";
 import { applyPreferences, type Preference } from "@/lib/shadowing";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
@@ -310,6 +312,19 @@ export function StudioPage() {
     map={map} scopeLabel={label} teamId={teamId} canStartRun={canStartRun} canManageDocuments={canManageDocuments} />;
 }
 
+function ExportPackButton({ kind, id, name = id, onOpen }: {
+  kind: PackKind;
+  id: string;
+  name?: string;
+  onOpen: (target: PackReviewTarget) => void;
+}) {
+  return <button type="button" aria-label={`Export pack for ${name}`}
+    className="rr-focus rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page"
+    onClick={() => onOpen({ action: "export", kind, id })}>
+    Export pack
+  </button>;
+}
+
 function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun, canManageDocuments }: {
   organization: string; map?: TeamMap; scopeLabel: string; teamId?: string; canStartRun: boolean; canManageDocuments: boolean;
 }) {
@@ -342,7 +357,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     }, { replace });
   }, [setSearchParams]);
 
-  const { catalog, catalogError, refreshCatalog } = useTeamScope().snapshot;
+  const { organizationName, snapshot } = useTeamScope();
+  const { catalog, catalogError, refreshCatalog } = snapshot;
   const knowledge = catalog?.knowledge ?? emptyKnowledge;
   const catalogWorkflows = catalog?.workflow.workflows ?? emptyWorkflows;
   const activeRoles = catalog?.workflow.team_maps?.current?.roles;
@@ -362,6 +378,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [providersError, setProvidersError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+  const [packReview, setPackReview] = useState<PackReviewTarget>();
   const [authoringBusy, setBusy] = useState(false);
   const [pendingJob, setPendingJob] = useState<AgentJob | null>(null);
   const busy = authoringBusy || pendingJob !== null;
@@ -396,6 +413,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const canSubmit = catalogReady && !targetOutsideTeam && (editorKind !== "workflow" || canDraftWorkflow);
   const editor = useRef<HTMLElement>(null);
   const authoringEnabled = isAuthoringAvailable();
+  const canTransferPacks = authoringEnabled && canManageDocuments && !teamId && Boolean(organization);
   const codexSetup = useCodexSetup(organization, authoringEnabled);
   const codexPermitted = codexSetup.executionPermitted;
   const visualAvailable = authoringEnabled && canSubmit && editorKind === "workflow" &&
@@ -917,6 +935,20 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       <ErrorBanner message={catalogError} title="Team catalog unavailable" />
       {catalogError && <button type="button" className="rr-focus mb-3 text-sm font-semibold text-accent-mid hover:underline"
         onClick={() => void refreshCatalog()}>Retry catalog</button>}
+      {canTransferPacks && packReview && <PackReview target={packReview}
+        organization={organization} organizationName={organizationName}
+        onClose={() => setPackReview(undefined)}
+        onApplied={result => {
+          const added = result.items.filter(item => item.action !== "reuse").length;
+          setBanner(added
+            ? `Pack import complete. Added ${added} ${added === 1 ? "item" : "items"} to the organization.`
+            : "Pack import complete. All items already exist in the organization.");
+          void refreshCatalog();
+        }}
+        onWorkflows={() => {
+          setPackReview(undefined);
+          setTab("workflows");
+        }} />}
       <ErrorBanner message={resumeError} title="Draft recovery error" />
       {pendingJob === "resume" && (
         <div className="mb-4 rounded-control border border-border bg-surface-subtle px-4 py-2.5">
@@ -1198,7 +1230,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       ) : (
         <div className="grid gap-6 lg:grid-cols-12">
           <section className="space-y-3 lg:col-span-5">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
                 {activeTab === "policies" ? (
                   <ShieldCheck size={15} />
@@ -1209,17 +1241,24 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 )}
                 Active {activeTab}{map ? ` · ${scopeLabel}` : ""}
               </h2>
-              <button
-                type="button"
-                onClick={() =>
-                  openEditorForKind(
-                    activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy",
-                  )
-                }
-                className="rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-page"
-              >
-                + New {activeTab === "policies" ? "policy" : activeTab === "roles" ? "role" : "workflow"}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {canTransferPacks && <button type="button"
+                  onClick={() => setPackReview({ action: "import" })}
+                  className="rr-focus rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-page">
+                  Import pack
+                </button>}
+                <button
+                  type="button"
+                  onClick={() =>
+                    openEditorForKind(
+                      activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy",
+                    )
+                  }
+                  className="rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-page"
+                >
+                  + New {activeTab === "policies" ? "policy" : activeTab === "roles" ? "role" : "workflow"}
+                </button>
+              </div>
             </div>
 
             {!catalogReady && !catalogError ? <JobStatus>Loading team catalog…</JobStatus>
@@ -1234,18 +1273,21 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                     key={wf.id}
                     className="rounded-control border border-border bg-surface p-3 text-xs"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono font-semibold text-fg">{wf.id}</span>
-                      <button
-                        type="button"
-                        disabled={loadingDoc}
-                        onClick={() => {
-                          void openExistingDoc("workflow", wf.id);
-                        }}
-                        className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page disabled:opacity-50"
-                      >
-                        Edit
-                      </button>
+                      <div className="flex items-center gap-2">
+                        {canTransferPacks && <ExportPackButton kind="workflow" id={wf.id} onOpen={setPackReview} />}
+                        <button
+                          type="button"
+                          disabled={loadingDoc}
+                          onClick={() => {
+                            void openExistingDoc("workflow", wf.id);
+                          }}
+                          className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page disabled:opacity-50"
+                        >
+                          Edit
+                        </button>
+                      </div>
                     </div>
                     <div className="mt-2">
                       <ChipList items={wf.steps} limit={6} />
@@ -1260,18 +1302,22 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                     key={doc.id}
                     className="rounded-control border border-border bg-surface p-3 text-xs"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono font-semibold text-fg">{doc.id}</span>
-                      <button
-                        type="button"
-                        disabled={loadingDoc}
-                        onClick={() => {
-                          void openExistingDoc(activeTab === "roles" ? "role" : "policy", doc.id);
-                        }}
-                        className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page disabled:opacity-50"
-                      >
-                        Edit
-                      </button>
+                      <div className="flex items-center gap-2">
+                        {canTransferPacks && <ExportPackButton kind={activeTab === "roles" ? "role" : "policy"}
+                          id={doc.id} onOpen={setPackReview} />}
+                        <button
+                          type="button"
+                          disabled={loadingDoc}
+                          onClick={() => {
+                            void openExistingDoc(activeTab === "roles" ? "role" : "policy", doc.id);
+                          }}
+                          className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-page disabled:opacity-50"
+                        >
+                          Edit
+                        </button>
+                      </div>
                     </div>
                     <div className="mt-1.5">
                       <ChipList items={doc.tags || []} limit={4} />
@@ -1279,6 +1325,17 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   </div>
                 ))}
               </div>
+            )}
+            {canTransferPacks && activeTab === "workflows" && groups && groups.length > 0 && (
+              <section className="space-y-2 border-t border-border pt-4">
+                <h3 className="text-sm font-semibold">Teams</h3>
+                {groups.map(team => (
+                  <div key={team.id} className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-border bg-surface p-3 text-xs">
+                    <span className="font-semibold text-fg">{team.name}</span>
+                    <ExportPackButton kind="team" id={team.id} name={team.name} onOpen={setPackReview} />
+                  </div>
+                ))}
+              </section>
             )}
             {map && activeTab === "roles" && availableToAssign.length > 0 && (
               <div className="mt-4 border-t border-border pt-4">

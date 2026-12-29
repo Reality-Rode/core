@@ -611,6 +611,16 @@ def _require_host_authoring() -> None:
         raise ValueError("Live authoring requires the local Studio host")
 
 
+PACK_JOURNAL = ".organization-pack-transaction.json"
+
+
+def require_complete_library(knowledge_dir: Path) -> None:
+    # An interrupted pack may leave only part of a workflow and its roster.
+    # Reads must never replay a write. Only the local pack endpoint can recover.
+    if os.path.lexists(knowledge_dir.parent / "data" / PACK_JOURNAL):
+        raise ValueError("Pack import pending. Reopen Import pack in local Studio to recover.")
+
+
 def _authoring_lock(org: OrgPaths | None):
     if org is None or org.manifest is None:
         return nullcontext()
@@ -904,7 +914,7 @@ def _require_host_authoring() -> None:
 
 def _printable(command: str, out: dict[str, Any]) -> dict[str, Any]:
     # Local editor round trips must preserve the owner's source verbatim.
-    if command == "workflow-draft":
+    if command in ("workflow-draft", "pack"):
         return out
     if command == "get-doc" and out.get("ok") is not False:
         return {
@@ -959,6 +969,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evals-dir", type=Path, default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    sub.add_parser("pack")
     sub.add_parser("workflow-draft")
     sub.add_parser("preview")
     sub.add_parser("stage")
@@ -996,7 +1007,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        if args.cmd == "workflow-draft":
+        if args.cmd == "pack":
+            _require_host_authoring()
+            from .organization_pack import handle_pack
+
+            if not args.org or args.knowledge_dir is not None or args.evals_dir is not None:
+                raise ValueError("Select an explicit organization without path overrides")
+            out = {"ok": True, **handle_pack(org.code_root, org.org_id, _read_stdin_json())}
+        elif args.cmd == "workflow-draft":
             from .workflow_draft import workflow_draft
 
             out = workflow_draft(kdir, _read_stdin_json())
