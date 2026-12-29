@@ -1,4 +1,4 @@
-export type TeamRole = { id: string; responsibility: string; policies: string[]; forbidden: string[]; output: string };
+export type TeamRole = { id: string; name?: string; responsibility: string; policies: string[]; forbidden: string[]; output: string };
 export type TeamStep = { id: string; role: string; checks: string[]; policies: string[]; output: string; attempts: number | null };
 export type Route = { from: string; to: string };
 export type Grant = Route & { kinds: string[]; max_rounds: number; max_body_bytes: number };
@@ -28,7 +28,17 @@ export type TeamFlow = {
   guidance: string;
   monitor: string;
 };
-export type TeamMap = { roles: TeamRole[]; policies: {id: string; summary: string}[]; workflows: TeamFlow[] };
+export type TeamPolicy = { id: string; summary: string; name?: string; description?: string; tags?: string[] };
+export type TeamMap = { roles: TeamRole[]; policies: TeamPolicy[]; workflows: TeamFlow[] };
+
+export function policyRoles(map: TeamMap, id: string) {
+  const steps = new Set(map.workflows.flatMap(flow =>
+    flow.preview_only ? [] : flow.steps.filter(step => step.policies.includes(id)).map(step => step.role)));
+  return {
+    assigned: map.roles.filter(role => role.policies.includes(id)),
+    workflowOnly: map.roles.filter(role => !role.policies.includes(id) && steps.has(role.id)),
+  };
+}
 export type TeamGroup = { id: string; name: string; role_ids: string[]; workflow_ids: string[] };
 export type MapProps = {
   execution?: import("./execution").Execution;

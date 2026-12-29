@@ -19,17 +19,20 @@ function localStudio(host = "127.0.0.1", readRegistry) {
   const server = { middlewares: { use(handler) { handle = handler; } } };
   if (readRegistry) liveOrganizationRegistries.set(server, readRegistry);
   plugin.configureServer(server);
-  return async (url, { method = "POST", authenticated = true, remoteAddress = "127.0.0.1", origin, job } = {}) => {
-    const req = Object.assign(new EventEmitter(), {
+  return async (url, { method = "POST", authenticated = true, remoteAddress = "127.0.0.1", origin, job, contentType, body } = {}) => {
+    const req = Object.assign(new PassThrough(), {
       method, url, socket: { remoteAddress },
       headers: {
         host: "127.0.0.1:5173", origin,
+        ...(contentType && { "content-type": contentType }),
         ...(job && { "x-studio-job": job }),
         ...(authenticated && tag && { authorization: "Bearer " + tag.attrs.content }),
       },
     });
     const res = { setHeader() {}, end() {} };
-    await handle(req, res, () => assert.fail("request bypassed the authoring boundary"));
+    const reply = handle(req, res, () => assert.fail("request bypassed the authoring boundary"));
+    req.end(body);
+    await reply;
     return res.statusCode;
   };
 }
@@ -61,6 +64,76 @@ for (const command of ["project/instructions", "workflow/documents", "provider/l
     assert.equal(await localStudio("0.0.0.0")(url), 403);
   });
 }
+
+test("owner review requests require the scoped local desktop and reject malformed input", async () => {
+  const invoke = localStudio();
+  for (const command of ["approve-manager", "approve-feedback", "policy-metadata"]) {
+    const url = "/api/orgs/demo/author/" + command;
+    assert.equal(await invoke(url, { authenticated: false }), 401);
+    assert.equal(await invoke(url, { origin: "https://other.invalid" }), 403);
+    assert.equal(await invoke(url, { remoteAddress: "192.0.2.1" }), 403);
+    assert.equal(await localStudio("0.0.0.0")(url), 403);
+    assert.equal(await invoke("/api/author/" + command), 404);
+    assert.equal(await invoke(url, { method: "GET" }), 404);
+    assert.equal(await invoke(url, { job: "owner-review-job" }), 404);
+  }
+  assert.equal(await invoke("/api/orgs/default/author/approve-manager"), 404);
+  const metadata = "/api/orgs/default/author/policy-metadata";
+  assert.equal(await invoke(metadata), 415);
+  const json = { contentType: "application/json" };
+  assert.equal(await invoke(metadata, { ...json, body: "[]" }), 400);
+  assert.equal(await invoke(metadata, { ...json, body: "{}".padEnd(129 * 1024) }), 413);
+  assert.equal(await invoke(metadata, { ...json, body: "[]".padEnd(40 * 1024) }), 400);
+  const feedback = "/api/orgs/default/author/approve-feedback";
+  assert.equal(await invoke(feedback, { ...json, body: "{}".padEnd(33 * 1024) }), 413);
+  const id = "feedback-" + "1".repeat(32);
+  assert.equal(await invoke(feedback, { ...json, body: JSON.stringify({ id, revision: "stale" }) }), 400);
+  assert.equal(await invoke(feedback, { ...json, body: JSON.stringify({
+    id, revision: "2".repeat(64), confirm_security_weakening: true,
+  }) }), 400);
+});
+
+test("owner policy actions forward their body to the fixed Python bridge for the selected organization", async t => {
+  const calls = [];
+  const mock = t.mock.method(childProcess, "spawn", (_python, args, options) => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    const call = { args, options, input: "" };
+    calls.push(call);
+    child.stdin.on("data", chunk => { call.input += chunk; });
+    child.stdin.once("finish", () => {
+      child.stdout.write(JSON.stringify(args[1] === "-m"
+        ? [{ id: "demo", valid: true }] : { ok: true }));
+      child.emit("close", 0);
+    });
+    return child;
+  });
+  syncBuiltinESMExports();
+  try {
+    const invoke = localStudio();
+    const revision = "a".repeat(64);
+    const cases = [
+      ["demo", "approve-manager", "pipeline.authoring", "studio_approve_manager", { id: "manager-" + "1".repeat(32), revision }],
+      ["default", "approve-feedback", "pipeline.feedback_review", "studio_approve_feedback", { id: "feedback-" + "2".repeat(32), revision }],
+      ["demo", "policy-metadata", "pipeline.policy_metadata", "studio_edit_metadata", { updates: [{ id: "policy-test", tags: ["qa"] }] }],
+    ];
+    for (const [org, action, module, entry, payload] of cases) {
+      const body = JSON.stringify(payload);
+      const status = await invoke("/api/orgs/" + org + "/author/" + action, { contentType: "application/json", body });
+      assert.equal(status, 200);
+      const { args, options, input } = calls.at(-1);
+      assert.deepEqual(args, ["-B", "-c", "from " + module + " import " + entry + "; raise SystemExit(" + entry + "())", org]);
+      assert.equal(options.shell, false);
+      assert.equal(Object.hasOwn(options.env, "RR_WORKFLOW_OPERATOR_TOKEN"), false);
+      assert.equal(input, body);
+    }
+    assert.equal(calls.filter(call => call.args[1] === "-m").length, 2);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test("the model catalog is private to scoped local authoring", async () => {
   const invoke = localStudio();

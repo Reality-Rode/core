@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .alignment import score_alignment
-from .injector import _parse_frontmatter, build_pack, normalize_model_hints
+from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_model_hints
 from .org_resolver import confined_path
 from .redaction import redact_text
 
@@ -388,7 +388,7 @@ def _evaluate_all(
             if d["id"] != role_id
             and d["type"] not in ("role", "workflow")
             and d["id"] not in req_set
-            and not (set(d.get("tags") or []) & allowed_tags)
+            and not (set(injection_tags(d["frontmatter"])) & allowed_tags)
         ]
         other_role_ids = [d["id"] for d in active_docs if d["type"] == "role" and d["id"] != role_id]
         leaked = [doc_id for doc_id in disallowed_ids + other_role_ids if doc_id in injected_ids]
@@ -538,7 +538,7 @@ def _evaluate_all(
     # 2. Auto-generated baseline evals + optional custom sidecar cases for every active policy
     for policy in policies:
         policy_id = policy["id"]
-        policy_tags = set(policy.get("tags") or [])
+        policy_tags = set(injection_tags(policy["frontmatter"]))
         matching_roles = [
             r
             for r in roles

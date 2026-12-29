@@ -555,7 +555,18 @@ export type AuthoringProposal = {
   security_weakening_detected: boolean;
   dry_run_summary?: AuthoringDryRunSummary;
   revision_history?: AuthoringRevision[];
+  manager_scope?: { organization_id: string; team_id: string; session_id: string };
+  feedback_scope?: {
+    organization_id: string;
+    team_id: string | null;
+    role_id: string;
+    source_role_id: string;
+    workflows: string[];
+  };
 };
+
+export type PolicyMetadata = { title: string; description: string; tags: string[] };
+export type PolicyMetadataUpdate = Partial<PolicyMetadata> & { id: string };
 
 export type AuthoringProposalDetail = {
   ok: boolean;
@@ -567,6 +578,14 @@ export type AuthoringProposalDetail = {
   dry_run_summary?: AuthoringDryRunSummary;
   warnings?: string[];
   security_weakening_detected?: boolean;
+  manager_review_revision?: string;
+  manager_review_error?: string;
+  feedback_review_revision?: string;
+  feedback_review_error?: string;
+  feedback_metadata?: PolicyMetadata;
+  shared_policy?: { id: string; title: string };
+  policy_review_revision?: string;
+  policy_review_error?: string;
 };
 
 export type AuthoringPreviewResponse = {
@@ -705,9 +724,10 @@ export async function listAuthorProposals(status?: string, signal?: AbortSignal)
   return out.proposals || [];
 }
 
-export async function getAuthorProposal(id: string, preview = true, signal?: AbortSignal): Promise<AuthoringProposalDetail> {
+export async function getAuthorProposal(id: string, preview = true, signal?: AbortSignal, organization?: string): Promise<AuthoringProposalDetail> {
   const qs = `?id=${encodeURIComponent(id)}${preview ? "&preview=1" : ""}`;
-  return authorFetch<AuthoringProposalDetail>(`/api/author/proposals${qs}`, { signal });
+  const scope = organization === undefined ? "" : "/orgs/" + encodeURIComponent(organization);
+  return authorFetch<AuthoringProposalDetail>(`/api${scope}/author/proposals${qs}`, { signal });
 }
 
 export function editWorkflowDraft(target_id: string, artifact_markdown: string,
@@ -751,12 +771,37 @@ export async function stageAuthorProposal(payload: {
 export async function promoteAuthorProposal(payload: {
   id: string;
   confirm_security_weakening?: boolean;
+  reviewed_policy_revision?: string;
   author?: string;
 }): Promise<{ ok: boolean; proposal: AuthoringProposal; written_path?: string }> {
   return authorFetch("/api/author/promote", {
     method: "POST",
     body: JSON.stringify(payload),
   });
+}
+
+function ownerAuthorPost<T>(organization: string, action: "approve-manager" | "approve-feedback" | "policy-metadata", body: unknown) {
+  return authorFetch<T>(`/api/orgs/${encodeURIComponent(organization)}/author/${action}`, {
+    method: "POST", body: JSON.stringify(body),
+  });
+}
+
+export function approveOwnerProposal(organization: string, action: "approve-manager" | "approve-feedback", id: string, revision: string) {
+  return ownerAuthorPost<{ ok: true; proposal: AuthoringProposal }>(organization, action, { id, revision });
+}
+
+export function editFeedbackMetadata(organization: string, id: string, revision: string, metadata: PolicyMetadata) {
+  return ownerAuthorPost<AuthoringProposalDetail>(organization, "policy-metadata", { id, revision, ...metadata });
+}
+
+export function stageSharedPolicyAssignment(organization: string, id: string, revision: string, reusePolicyId: string) {
+  return ownerAuthorPost<{ ok: true; proposals: AuthoringProposal[] }>(
+    organization, "policy-metadata", { id, revision, reuse_policy_id: reusePolicyId },
+  );
+}
+
+export function stageBulkPolicyMetadata(organization: string, updates: PolicyMetadataUpdate[]) {
+  return ownerAuthorPost<{ ok: true; proposals: AuthoringProposal[] }>(organization, "policy-metadata", { updates });
 }
 
 export async function discardAuthorProposal(payload: {

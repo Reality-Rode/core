@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Collection, Mapping
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -36,6 +36,7 @@ from .workflow_store import Record, WorkflowStore, canonical_json, digest, read_
 
 STORE_FILENAME = "workflow-v2.sqlite3"
 PACK_BYTES = 32_000
+DISPATCH_ACTIONS = ("read", "submit", "reject", "message", "propose_patch")
 MAX_ARTIFACT_BYTES = 256_000
 Check = Callable[[Mapping[str, bytes], Mapping[str, bytes]], int]
 Hook = Callable[[Record], None]
@@ -312,8 +313,7 @@ class WorkflowController:
     ) -> Record:
         # A guided upgrade checks active runs while holding this same lock.
         # Keep the catalog read and run registration on one side of publication.
-        lock = nullcontext() if self.organization_id == "default" else _authoring_data_lock(self._store_path.parent)
-        with lock:
+        with _authoring_data_lock(self._store_path.parent, production=self.organization_id == "default"):
             return self._start_locked(run_id, task, workflow_id, team_id)
 
     def _start_locked(
@@ -592,7 +592,7 @@ class WorkflowController:
             step["exclusive_paths"],
         )
         preview_pack = self._pack(
-            {"allowed_actions": ["read", "submit", "reject", "message", "propose_patch"],
+            {"allowed_actions": list(DISPATCH_ACTIONS),
              "exclusive_paths": paths, "required_policy_ids": step["required_policy_ids"]},
             step["role_id"], task, handoff=handoff,
         )

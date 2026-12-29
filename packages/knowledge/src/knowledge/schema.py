@@ -71,6 +71,9 @@ class KnowledgeDoc(BaseModel):
     effective_to: Optional[date] = None
     supersedes: Optional[str] = None
     tags: list[str] = Field(default_factory=list)
+    injection_tags: list[str] = Field(default_factory=list)
+    title: str | None = None
+    description: str | None = None
 
     required_ids: list[str] = Field(default_factory=list)
     allowed_tags: list[str] = Field(default_factory=list)

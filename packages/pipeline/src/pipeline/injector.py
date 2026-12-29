@@ -237,6 +237,32 @@ def resolve_model_hint(role_doc, provider: str | None = None) -> str | None:
     return role_doc.get("model_hint")
 
 
+def injection_tags(fm: dict[str, Any]) -> list[str]:
+    """Return eligibility, keeping descriptive tags out of policy assignment.
+
+    Untouched legacy policies used tags as their allowlist. Chat policies have
+    always been approved for named roles, including those predating this field.
+    """
+    tags = fm.get("tags")
+    if fm.get("type") == "policy":
+        implicit = [] if (fm.get("source") == "role-feedback"
+                          or str(fm.get("id", "")).startswith("policy-feedback-")) else tags
+        tags = fm.get("injection_tags", implicit)
+    return tags if isinstance(tags, list) and all(isinstance(t, str) for t in tags) else []
+
+
+def runtime_document(text: str, fm: dict[str, Any]) -> str:
+    """Keep catalog strings out of prompts, including required policy prompts."""
+    if fm.get("type") != "policy":
+        return text
+    display = {"tags", "title", "description", "injection_tags"}
+    body = _extract_body(text)
+    if not HAS_YAML:
+        return body
+    header = {k: v for k, v in fm.items() if k not in display}
+    return "---\n" + yaml.safe_dump(header, allow_unicode=True) + "---" + body
+
+
 def _parse_md(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     fm = _parse_frontmatter(text)
@@ -245,8 +271,9 @@ def _parse_md(path: Path) -> dict[str, Any]:
     return {
         "id": fm.get("id"),
         "type": fm.get("type", "note"),
-        "title": fm.get("title") or "",
+        "title": "" if fm.get("type") == "policy" else fm.get("title") or "",
         "tags": fm.get("tags", []) or [],
+        "injection_tags": injection_tags(fm),
         "effective_from": fm.get("effective_from"),
         "effective_to": fm.get("effective_to"),
         "supersedes": fm.get("supersedes"),
@@ -258,7 +285,7 @@ def _parse_md(path: Path) -> dict[str, Any]:
         "forbidden": fm.get("forbidden", []) or [],
         "headings": headings,
         "body": body,
-        "text": text,
+        "text": runtime_document(text, fm),
     }
 
 
@@ -317,7 +344,7 @@ def _rank_candidates(
     df: dict[str, int] = {}
 
     for d in candidate_docs:
-        raw_tags = {str(t).lower() for t in (d.get("tags") or [])}
+        raw_tags = {str(t).lower() for t in (d.get("injection_tags", d.get("tags")) or [])}
         tag_stems: set[str] = set()
         for t in raw_tags:
             tag_stems.update(_stems_from_text(t))
@@ -915,7 +942,7 @@ def build_pack(
             if d["id"] not in omitted_ids:
                 omitted_ids.append(d["id"])
             continue
-        tags = set(d.get("tags", []))
+        tags = set(d["injection_tags"])
         if tags & allowed_tags:
             candidate_docs.append(d)
         elif d["id"] not in omitted_ids:

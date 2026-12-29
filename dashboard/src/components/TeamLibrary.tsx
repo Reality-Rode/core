@@ -1,7 +1,9 @@
+import { PolicyAssignments } from "@/components/PolicyAssignments";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { BookOpen, GitBranch, Users } from "./icons";
 import { displayName, rolePolicies, type TeamMap } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
+import { ChipList } from "./ui";
 import { isAuthoringAvailable } from "@/lib/api";
 
 const tabs = [
@@ -20,7 +22,7 @@ export function TeamLibrary({map}: {map: TeamMap}) {
   const workflow = "/workflow?" + scopeQuery;
   const link = "rr-focus font-medium text-accent-mid hover:underline";
   const card = "min-w-0 rounded-xl border border-border bg-surface p-4 [overflow-wrap:anywhere]";
-  const policyNames = (ids: string[]) => ids.map(displayName).join(", ") || "None required";
+  const policyNames = (ids: string[]) => ids.map(id => map.policies.find(policy => policy.id === id)?.name || displayName(id)).join(", ") || "None required";
   return <div className="mx-auto max-w-screen-2xl px-4 py-6 sm:px-6 md:p-8">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div>
@@ -55,11 +57,11 @@ export function TeamLibrary({map}: {map: TeamMap}) {
         </article>;
       })}
       {current === "policies" && map.policies.map(policy => {
-        const roles = map.roles.filter(role => rolePolicies(role, map.workflows).includes(policy.id));
         return <article className={card} key={policy.id}>
-          <h2 className="font-semibold">{displayName(policy.id)}</h2>
-          <p className="mt-2 text-sm leading-relaxed text-secondary">{policy.summary}</p>
-          <p className="mt-3 text-xs text-secondary"><strong>Applies to</strong> · {roles.map(role => displayName(role.id)).join(", ") || "No assigned roles"}</p>
+          <h2 className="font-semibold">{policy.name || displayName(policy.id)}</h2>
+          <p className="mt-2 text-sm leading-relaxed text-secondary">{policy.description || policy.summary}</p>
+          {policy.tags?.length ? <div className="mt-2"><ChipList items={policy.tags} limit={6} /></div> : null}
+          <PolicyAssignments map={map} id={policy.id} />
         </article>;
       })}
       {current === "workflows" && map.workflows.map(flow => <article className={card} key={flow.id}>

@@ -11,6 +11,7 @@ RealityRode organizes agent work around versioned knowledge, roles, policies and
 - **[Local folder access](docs/folder-access.md)** explains how engineers ask the user for task-specific access when a folder is blocked. The policy applies to every organization and team.
 - **[Organizations](docs/plans/multi-organization-architecture.md)** covers the existing software template, project selection and separate data directories.
 - **[Benchmark guide](docs/injection-benchmark.md)** explains the existing checks. The [startup comparison](docs/plans/startup-benchmark-plan.md) and [playable studio trials](docs/plans/studio-benchmarks.md) are proposed experiments.
+- **[Review and share policies](docs/policy-review.md)** covers chat suggestions, owner approval, bulk metadata changes and role assignments.
 
 ## What you can run today
 

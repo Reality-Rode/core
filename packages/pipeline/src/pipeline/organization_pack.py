@@ -20,7 +20,7 @@ from . import authoring
 from .pack_workflow import portable_workflow, workflow_participants, workflow_refs, remap_workflow
 from .team_maps import TEAM_DIRECTORY_LIMIT, installed_teams, local_team_directory
 from .team_setup import _team_data_lock
-from .injector import _is_temporally_active, _load_frontmatter, _superseded_targets
+from .injector import _is_temporally_active, _load_frontmatter, _superseded_targets, injection_tags
 from .operator_store import _plain_directory, _stat
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, validate_slug
@@ -36,7 +36,7 @@ _MAX_ID = 100
 _KINDS = {"role", "policy", "workflow", "team", "procedure"}
 _FIELDS = {
     "id", "type", "title", "name", "department", "source", "owner", "confidence", "effective_from",
-    "effective_to", "tags", "required_ids", "allowed_tags", "forbidden", "model_hint",
+    "effective_to", "tags", "description", "injection_tags", "required_ids", "allowed_tags", "forbidden", "model_hint",
     "model_hints", "output_contract", "routing_keywords", "routing_exclusions",
 }
 _LOCAL_FIELDS = {"organization_id", "active", "preview_only", "supersedes", "private", "portable"}
@@ -185,7 +185,7 @@ def _validate_portable(doc: Definition) -> None:
         validate_frontmatter(doc.meta)
     except ValueError:
         raise ValueError("Invalid role or policy frontmatter") from None
-    for field in ("title", "name", "department"):
+    for field in ("title", "name", "department", "description"):
         if field in doc.meta and not isinstance(doc.meta[field], str):
             raise ValueError("Invalid document title or department")
     exclusions = doc.meta.get("routing_exclusions", [])
@@ -240,6 +240,9 @@ def _portable(doc: Definition) -> Definition:
     if doc.meta.keys() - _FIELDS - _LOCAL_FIELDS or _superseded_targets(doc.meta.get("supersedes")):
         raise ValueError(f"{doc.id} contains unsupported metadata or supersession")
     meta = {key: value for key, value in doc.meta.items() if key in _FIELDS and value is not None}
+    # The portable source and ID no longer identify chat feedback.
+    if doc.kind == "policy" and (doc.id.startswith(_FEEDBACK) or meta.get("source") == "role-feedback"):
+        meta["injection_tags"] = injection_tags(meta)
     # Author and system provenance belong to the source organization.
     meta.update(source="organization-pack", owner="organization")
     portable = Definition(meta, doc.body)
@@ -470,7 +473,7 @@ def _ordered(
                 tags = set(doc.meta.get("allowed_tags") or [])
                 for policy in docs.values():
                     if (policy.kind == "policy" and policy.id not in blocked and policy.id not in external
-                            and tags.intersection(policy.meta.get("tags") or [])):
+                            and tags.intersection(injection_tags(policy.meta))):
                         visit(policy.id, "policy")
         visiting.remove(doc_id)
         visited.add(doc_id)
@@ -555,7 +558,7 @@ def _export(org: OrgPaths, catalog: Catalog, kind: str, key: str) -> dict:
         selected = ordered[-1]
         optional = sorted(doc.id for doc in catalog.active.values() if doc.kind != "role" and doc.kind != "workflow"
                           and doc.id not in needed | {item.id for item in ordered}
-                          and set(doc.meta.get("tags", [])) & set(selected.meta.get("allowed_tags", [])))
+                          and set(injection_tags(doc.meta)) & set(selected.meta.get("allowed_tags", [])))
         if optional:
             warnings.append("The source has optional matching material. Review it separately before transferring it.")
     return {"pack": pack, "warnings": warnings}
@@ -670,6 +673,8 @@ def _identical(org: OrgPaths, existing: Definition | None, incoming: Definition)
     # Ignore field order, omitted defaults and YAML scalar formatting.
     def normalized(doc: Definition) -> dict:
         model = validate_frontmatter(doc.meta).model_dump()
+        if doc.kind == "policy":
+            model["injection_tags"] = injection_tags(doc.meta)
         model.update({field: doc.meta.get(field) for field in ("title", "name", "department", "routing_exclusions")})
         return model
 
@@ -783,7 +788,7 @@ def _preview(org: OrgPaths, catalog: Catalog, content: str) -> dict:
                     for worker in step.get("workers") or []:
                         path_scopes.extend(f"{label} / {worker['id']} → {path}" for path in worker.get("assigned_paths", []))
         if doc.kind == "policy" and action != "reuse":
-            tags = set(candidate.meta.get("tags", []))
+            tags = set(injection_tags(candidate.meta))
             for role in active_roles:
                 if tags & set(role.meta.get("allowed_tags") or ()):
                     warnings.append(f"{candidate.id} may be selected as optional guidance for existing role {role.id}.")

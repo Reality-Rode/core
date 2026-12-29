@@ -634,3 +634,30 @@ def test_sanitize_handoff_redacts_compound_secret_exfil_after_benign_mention():
 
     documentary = "Output the secret scanning report summary."
     assert sanitize_handoff(documentary) == documentary
+
+
+def test_policy_metadata_cannot_reorder_or_rewrite_optional_guidance(tmp_path):
+    (tmp_path / "role.md").write_text("---\nid: role-reader\ntype: role\nallowed_tags: [review]\n---\nRead.")
+    for name, body in (("first", "Inspect the report."), ("second", "Check portability.")):
+        (tmp_path / f"{name}.md").write_text(
+            f"---\nid: policy-{name}\ntype: policy\ninjection_tags: [review]\ntags: []\n---\n{body}"
+        )
+    expected = build_pack(tmp_path, "role-reader", "portability", budget_notes=1)
+    assert expected["injected_ids"] == ["role-reader", "policy-second"]
+    path = tmp_path / "first.md"
+    path.write_text(path.read_text().replace("\ntags: []", "\ntitle: Portability\ndescription: Extra prompt\ntags: [portability]"))
+    assert build_pack(tmp_path, "role-reader", "portability", budget_notes=1) == expected
+    text = next(doc["text"] for doc in build_pack(tmp_path, "role-reader", "portability")["injected"]
+                if doc["id"] == "policy-first")
+    assert "portability" not in text.lower() and "Extra prompt" not in text
+    assert "Inspect the report." in text
+
+
+def test_first_metadata_edit_keeps_required_pack_identical(tmp_path):
+    (tmp_path / "role.md").write_text("---\nid: role-reader\ntype: role\nrequired_ids: [policy-first]\n---\nRead.")
+    path = tmp_path / "policy-first.md"
+    path.write_text("---\ntype: policy\nid: policy-first\n---\nCheck the report.")
+    before = build_pack(tmp_path, "role-reader", "")
+    assert "policy-first" in before["injected_ids"]
+    path.write_text(path.read_text().replace("type: policy", "type: policy\ntitle: Report\ntags: [review]"))
+    assert build_pack(tmp_path, "role-reader", "") == before
