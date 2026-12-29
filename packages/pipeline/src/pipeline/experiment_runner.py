@@ -414,7 +414,11 @@ def main(argv: list[str] | None = None) -> int:
     p_gate.add_argument("--suite", type=Path, default=None)
     p_gate.add_argument("--python", type=str, default=None)
 
+    from . import review_experiments
+    review_experiments.add_arguments(sub.add_parser("review-dev", help="Compare wording on approved review cases"))
     args = parser.parse_args(argv)
+    if args.cmd == "review-dev":
+        return review_experiments.command(args)
 
     try:
         if args.cmd == "init":

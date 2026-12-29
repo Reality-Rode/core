@@ -310,7 +310,16 @@ export type ExperimentHypothesis = {
   ts: string;
 };
 
+type ReviewArm = {
+  revision: string; passed: number; eventual: number; high_misses: number; false_returns: number;
+  retries: number; tokens: number; milliseconds: number; cost_usd: number | null;
+};
+
 export type ExperimentsPayload = {
+  review_trials?: {
+    id: number; stage: "dev" | "holdout"; decision: string; baseline?: ReviewArm; candidate?: ReviewArm;
+    pairs?: number; wins?: number; losses?: number; ties?: number;
+  }[];
   available: boolean;
   campaign: ExperimentCampaign | null;
   hypotheses: ExperimentHypothesis[];
