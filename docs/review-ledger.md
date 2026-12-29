@@ -51,7 +51,7 @@ Use `accept` if the work can proceed and `return` if the author must resubmit. R
 } | ConvertTo-Json -Depth 5 | python -B -m pipeline.session_hook record --org default --session save-reviewer --actions read_file --outcome passed --review-decision-json -
 ```
 
-A finding names an assigned `criterion_id` or an explicit `optional_item`. The criterion supplies the default `expected` value. Include `expected` for optional items and `observed` for all findings. Use `high`, `medium`, `low`, or `unknown`. Confirmed critical misses have a high severity floor. Use `disputed` for disputed ratings and `source_severity` to retain the original label. Use short sanitized descriptions and opaque evidence IDs. Keep prompts, raw artifacts and secrets out of these commands.
+A finding names an assigned `criterion_id` or an explicit `optional_item`. The criterion supplies the default `expected` value. Include `expected` for optional items and `observed` for all findings. Use `high`, `medium`, `low`, or `unknown`. Confirmed critical misses have a high severity floor. Use `disputed` for disputed ratings and `source_severity` to retain the original label. Use short sanitized descriptions and opaque evidence IDs. Optional opaque ASCII IDs `failure_mechanism` and `fixture_version` identify occurrences of the same failure mechanism on the same fixture revision for case harvesting. Keep prompts, raw artifacts and secrets out of these commands.
 
 For a legacy rework transition, pass the same request ID and digest. The transition can finalize a return on its own, with findings pending, or complete an already recorded return. Keep the handoff reason short and suitable for the legacy role history.
 
@@ -59,7 +59,7 @@ For a legacy rework transition, pass the same request ID and digest. The transit
 python -B -m pipeline.session_hook rework --org default --session save-reviewer --reason "Repair the failed Save criterion" --review-request-id save-review-1 --submission-digest $digest
 ```
 
-Retry a rework interrupted after its session write with the identical command. The saved receipt can finish the ledger write without repeating the transition. Reusing an event ID with a different receipt fails. Separate contradictory decisions are retained as conflicts for private triage.
+Retry an interrupted record or rework with the identical command. A record retry restores any missing turn telemetry for the saved verdict. The saved receipt can finish the ledger write without repeating the transition. Reusing an event ID with a different receipt fails. Separate contradictory decisions are retained as conflicts for private triage.
 
 ## Triage privately
 

@@ -226,7 +226,7 @@ def _findings(raw: Any, request: dict, decision: str) -> list[dict]:
         _keys(row, {
             "finding_id", "criterion_id", "optional_item", "severity", "source_severity",
             "caused_return", "category", "expected", "observed", "evidence_ref",
-            "artifact_ref", "origin", "disputed",
+            "artifact_ref", "origin", "disputed", "failure_mechanism", "fixture_version",
         })
         severity = row.get("severity")
         if severity not in ("high", "medium", "low", "unknown"):
@@ -262,6 +262,10 @@ def _findings(raw: Any, request: dict, decision: str) -> list[dict]:
             "evidence_ref": _optional_id(row.get("evidence_ref"), "evidence_ref"),
             "artifact_ref": _optional_id(row.get("artifact_ref"), "artifact_ref"),
             "origin": _optional_id(row.get("origin"), "origin"),
+            **{
+                field: _id(row[field], field)
+                for field in ("failure_mechanism", "fixture_version") if row.get(field) is not None
+            },
             "disputed": disputed,
         })
     if len({row["finding_id"] for row in findings}) != len(findings):
@@ -301,17 +305,24 @@ def _project(events: list[dict]) -> tuple[str, dict | None]:
         if disposition["status"] == "canceled":
             return "canceled", None
         selected = next(event for event in events if event["event_id"] == disposition["selected_event_id"])
-        return "decided", selected
-    if any(event["status"] == "conflict" for event in events):
+    elif any(event["status"] == "conflict" for event in events):
         return "conflict", None
-    if not events:
+    elif not events:
         return "open", None
-    return "decided", next((event for event in events if event["source"] == "record"), events[0])
+    else:
+        selected = next((event for event in events if event["source"] == "record"), events[0])
+    if selected["decision"] == "return":
+        for event in events:
+            if event["source"] == "rework" and _compatible(selected, event):
+                selected = {**selected, "repair_destination": event["repair_destination"]}
+                break
+    return "decided", selected
 
 
 def append_decision(
     data_dir: Path, state: dict, payload: dict, *,
     rework_target: str | None = None, commit_transition: Callable[[], None] | None = None,
+    record_turn: Callable[[], None] | None = None,
 ) -> dict:
     """Record a validated receipt. The optional transition runs before the SQLite commit."""
     _keys(payload, {
@@ -358,7 +369,9 @@ def append_decision(
         if existing:
             saved = json.loads(existing[0])
             if all(saved.get(k) == value for k, value in event.items()):
-                return {"status": saved.get("status", "decided"), "duplicate": True}
+                if record_turn is not None and saved["status"] == "decided":
+                    record_turn()
+                return {"status": saved["status"], "duplicate": True}
             # An ID is an idempotency key for one exact receipt, including its request.
             raise ValueError("Conflicting review event ID")
         prior = _events(connection, org_id, request_id)
@@ -381,6 +394,8 @@ def append_decision(
         )
         if commit_transition is not None:
             commit_transition()
+        if record_turn is not None and not conflict:
+            record_turn()
     return {"status": event["status"], "duplicate": False}
 
 
@@ -450,6 +465,7 @@ def load_reviews(data_dir: Path, org_id: str) -> list[dict]:
                 "status": status,
                 "decision": primary["decision"] if primary else None,
                 "findings": primary["findings"] if primary else [],
+                "repair_destination": primary["repair_destination"] if primary else None,
                 **({"conflicting_receipts": [
                     {k: event[k] for k in ("event_id", "decision")} for event in events
                 ]} if status == "conflict" else {}),

@@ -2081,6 +2081,27 @@ def watchdog_session(
     }
 
 
+def _append_run(data_dir: Path, row: dict, *, once: bool = False) -> None:
+    path = _runs_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    prefix = ""
+    already_recorded = False
+    if once and path.is_file():
+        with path.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                prefix = "" if line.endswith("\n") else "\n"
+                try:
+                    saved = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(saved, dict) and saved.get("id") == row["id"]:
+                    already_recorded = True
+    entry = prefix if already_recorded else prefix + json.dumps(row, sort_keys=True) + "\n"
+    if entry:
+        with path.open("a", encoding="utf-8") as log:
+            log.write(entry)
+
+
 def record_session(
     session_id: str,
     actions: list[Any],
@@ -2109,6 +2130,7 @@ def record_session(
         state is None or state.get("session_id") != session_id or worktree is not None or experiment_id is not None
     ):
         return {"ok": False, "error": "Review decisions require an admitted organization-local reviewer"}
+    initial_state = json.dumps(state, sort_keys=True) if review_decision is not None else None
     parsed_assigned = _parse_assigned_paths(assigned_paths)
     try:
         project = _studio_project(_watchdog_knowledge_dir(knowledge_dir, worktree), state, repo or worktree, parsed_assigned)
@@ -2226,18 +2248,6 @@ def record_session(
     state["turn"] = turn
     state["last_alignment"] = alignment
     state["updated_at"] = _utc_now()
-    review_receipt = None
-    if review_decision is not None:
-        try:
-            review_receipt = review_events.append_decision(ddir, state, review_decision)
-        except (ValueError, OSError, sqlite3.Error) as exc:
-            return {"ok": False, "error": redact_text(str(exc))}
-        if review_receipt["status"] == "conflict":
-            return {"ok": False, "error": "Conflicting review decisions", "review_receipt": review_receipt}
-        if review_receipt["duplicate"]:
-            return {"ok": True, "review_receipt": review_receipt}
-    _save_state(ddir, session_id, state, experiment_id=experiment_id)
-
     role_id = state.get("role_id") or "workflow-complete"
     task_id = str(state.get("task") or "")[:80]
     run_id = f"run-{_safe_session_filename(session_id)}-{turn}"
@@ -2310,14 +2320,41 @@ def record_session(
     if state.get("team_id"):
         row["team_id"] = state["team_id"]
 
-    rpath = _runs_path(ddir)
-    rpath.parent.mkdir(parents=True, exist_ok=True)
-    with rpath.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(row, sort_keys=True) + "\n")
+    if review_decision is None:
+        _save_state(ddir, session_id, state, experiment_id=experiment_id)
+        _append_run(ddir, row)
+        return row
 
-    if review_receipt is not None:
-        row["review_receipt"] = review_receipt
-    return row
+    recorded = row
+    write_error = None
+
+    def persist_turn() -> None:
+        nonlocal recorded, write_error
+        event_id = review_decision["event_id"]
+        try:
+            current = _load_state(ddir, session_id)
+            saved = (current or {}).get("review_record_receipts", {}).get(event_id)
+            if saved is None:
+                if json.dumps(current, sort_keys=True) != initial_state:
+                    raise ValueError("Reviewer session changed before the turn could be recorded")
+                state.setdefault("review_record_receipts", {})[event_id] = row
+                _save_state(ddir, session_id, state, atomic=True)
+            else:
+                recorded = saved
+            _append_run(ddir, recorded, once=True)
+        except (OSError, ValueError) as exc:
+            # The explicit verdict stands if the separate telemetry write is interrupted.
+            write_error = redact_text(str(exc))
+
+    try:
+        receipt = review_events.append_decision(ddir, state, review_decision, record_turn=persist_turn)
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return {"ok": False, "error": redact_text(str(exc))}
+    if receipt["status"] == "conflict":
+        return {"ok": False, "error": "Conflicting review decisions", "review_receipt": receipt}
+    if write_error is not None:
+        return {"ok": False, "error": write_error, "review_receipt": receipt}
+    return {**recorded, "review_receipt": receipt}
 
 
 def show_session(

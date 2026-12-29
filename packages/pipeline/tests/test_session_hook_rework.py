@@ -197,6 +197,7 @@ def test_structured_record_and_rework_share_one_return(tmp_path: Path) -> None:
     row, = load_reviews(tmp_path, "default")
     assert row["decision"] == "return"
     assert row["findings"][0]["severity"] == "low"
+    assert row["repair_destination"] == "role-implementer"
     assert triage(tmp_path, "default")["legacy_unlinked"] == []
     assert len((tmp_path / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()) == 1
 
@@ -255,3 +256,44 @@ def test_cli_assignment_record_and_triage(tmp_path: Path, capsys: pytest.Capture
     output = json.loads(capsys.readouterr().out)
     assert output["org_id"] == "default"
     assert [row["request_id"] for row in output["requests"]] == ["request-1"]
+
+
+@pytest.mark.parametrize("interruption", ["before_state", "before_log", "after_log"])
+def test_structured_record_retry_repairs_turn_telemetry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interruption: str,
+) -> None:
+    from pipeline import session_hook
+    from pipeline.review_events import load_reviews
+
+    options, digest = _review_assignment(tmp_path)
+    decision = {
+        "request_id": "request-1", "submission_digest": digest, "event_id": "review-1", "decision": "accept",
+    }
+    append = session_hook._append_run
+
+    def refuse_write(*args, **kwargs):
+        raise OSError("Interrupted before write")
+
+    def interrupt_after_log(*args, **kwargs):
+        append(*args, **kwargs)
+        raise OSError("Interrupted after append")
+
+    with monkeypatch.context() as patch:
+        if interruption == "before_state":
+            patch.setattr(session_hook, "_save_state", refuse_write)
+        elif interruption == "before_log":
+            patch.setattr(session_hook, "_append_run", refuse_write)
+        else:
+            patch.setattr(session_hook, "_append_run", interrupt_after_log)
+        assert not record_session("reviewer", ["read_file"], review_decision=decision, **options)["ok"]
+
+    row, = load_reviews(tmp_path, "default")
+    assert row["decision"] == "accept"
+    for _ in range(2):
+        result = record_session("reviewer", ["read_file"], review_decision=decision, **options)
+        assert result["review_receipt"]["duplicate"]
+        assert result["id"] == "run-reviewer-1"
+    state = session_hook._load_state(tmp_path, "reviewer")
+    assert state["turn"] == 1
+    records = (tmp_path / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["id"] for line in records] == ["run-reviewer-1"]

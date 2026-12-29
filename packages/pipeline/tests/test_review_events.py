@@ -58,7 +58,12 @@ def test_attribution_rounds_severity_and_advice(tmp_path: Path) -> None:
         open_request(tmp_path, author_two, reviewer, request(1))
 
     append_decision(tmp_path, reviewer, decision(1, "return", findings=[finding(1)]))
-    append_decision(tmp_path, reviewer, decision(2, "return", findings=[finding(2, critical=True)]))
+    high_finding = {**finding(2, critical=True), "failure_mechanism": "duplicate-write", "fixture_version": "save-v1"}
+    with pytest.raises(ValueError, match="fixture_version"):
+        append_decision(tmp_path, reviewer, decision(
+            2, "return", findings=[{**high_finding, "fixture_version": "fixture path /v1"}],
+        ))
+    append_decision(tmp_path, reviewer, decision(2, "return", findings=[high_finding]))
     third = open_request(tmp_path, author_one, reviewer, request(
         3, work_item_id="item-1", parent_submission_id="submission-1",
     ))
@@ -70,6 +75,8 @@ def test_attribution_rounds_severity_and_advice(tmp_path: Path) -> None:
     assert (low["decision"], low["findings"][0]["severity"]) == ("return", "low")
     assert (high["decision"], high["findings"][0]["severity"]) == ("return", "high")
     assert high["findings"][0]["expected"] == "One write"
+    assert high["findings"][0]["failure_mechanism"] == "duplicate-write"
+    assert high["findings"][0]["fixture_version"] == "save-v1"
     assert approved["decision"] == "accept"
     assert not approved["findings"][0]["caused_return"]
 
