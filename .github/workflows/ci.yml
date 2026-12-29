@@ -3,14 +3,30 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "docs/**"
   pull_request:
     branches: [main, "feat/**"]
-    paths-ignore:
-      - "docs/**"
 
 jobs:
+  publication:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check every incoming commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python scripts/publication_guard.py range "$TIP" "$BASE"
+      - name: Exercise publication safeguards
+        run: python -m unittest discover -s scripts -p 'test_publication_guard.py'
+
   test-runtime:
     runs-on: ubuntu-latest
     defaults:
@@ -144,7 +160,7 @@ jobs:
       - name: Export UI data
         working-directory: .
         run: |
-          PYTHONPATH=packages/pipeline/src:packages/knowledge/src:packages/harness/src:packages/metrics/src:packages/closedloop/src:packages/runtime/src python -m pipeline.export_ui
+          PYTHONPATH=packages/pipeline/src:packages/knowledge/src:packages/harness/src:packages/metrics/src:packages/closedloop/src:packages/runtime/src python -m pipeline.export_ui --out "$RUNNER_TEMP/dashboard-export"
 
   test-dashboard:
     runs-on: ubuntu-latest
@@ -162,4 +178,10 @@ jobs:
         run: |
           npm ci
           npm test
+          mkdir -p public/data
+          echo '{}' > public/data/build-probe.json
           npm run build
+          test ! -e dist/data
+          test -f dist/favicon.svg
+          test -f dist/reality-rode-logo.png
+          test -f dist/reality-rode-mark.png

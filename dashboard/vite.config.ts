@@ -1,3 +1,4 @@
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -7,7 +8,25 @@ import liveDataPlugin from "./server/liveDataPlugin";
 import authoringPlugin from "./server/authoringPlugin";
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), notesPlugin(), liveDataPlugin(), authoringPlugin()],
+  // Never copy local exports into a distributable build.
+  build: { copyPublicDir: false },
+  plugins: [
+    react(), tailwindcss(), notesPlugin(), liveDataPlugin(), authoringPlugin(),
+    {
+      name: "public-brand-assets",
+      apply: "build",
+      generateBundle() {
+        for (const fileName of ["favicon.svg", "reality-rode-logo.png", "reality-rode-mark.png"]) {
+          const asset = path.join(realpathSync(__dirname), "public", fileName);
+          const stat = lstatSync(asset);
+          if (!stat.isFile() || stat.nlink !== 1 || realpathSync(asset) !== asset) {
+            throw new Error("Expected a regular branding asset in the public directory");
+          }
+          this.emitFile({ type: "asset", fileName, source: readFileSync(asset) });
+        }
+      },
+    },
+  ],
   resolve: { alias: { "@": path.resolve(__dirname, "src") } },
   server: {
     host: process.env.RR_DASHBOARD_HOST || "127.0.0.1",

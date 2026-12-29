@@ -1,36 +1,28 @@
 ## Summary
 
-Fix the Economics dashboard with paired live reports, resilient refreshes and accurate per-turn token accounting.
+Keep generated sessions and dashboard snapshots out of public commits and builds. Before updating an older checkout, back up local records outside the repository. Previously tracked files may disappear on update. This change preserves Git history.
 
 ## Changes
 
-- [`dashboard/scripts/live-data.test.mjs:L420-L488`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/dashboard/scripts/live-data.test.mjs#L420-L488) Cover paired report refresh, atomic failure and retries.
-- [`dashboard/server/liveDataPlugin.ts:L244-L265`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/dashboard/server/liveDataPlugin.ts#L244-L265) Export usage and economics together, validate both files, and expose failure state.
-- [`dashboard/src/components/TokenLedger.tsx:L12-L27`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/dashboard/src/components/TokenLedger.tsx#L12-L27) Share typed ledger rows and exclude unavailable receipts from totals.
-- [`dashboard/src/pages/Economics.tsx:L70-L105`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/dashboard/src/pages/Economics.tsx#L70-L105) Load reviewed runs and token ledger together with separate error and refresh handling.
-- [`packages/pipeline/src/pipeline/economics.py:L81-L88`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/src/pipeline/economics.py#L81-L88) Keep economics export behavior available to the paired export path.
-- [`packages/pipeline/src/pipeline/export_ui.py:L548-L558`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/src/pipeline/export_ui.py#L548-L558) Add the usage-only option to include the economics report.
-- [`packages/pipeline/src/pipeline/usage.py:L169-L187`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/src/pipeline/usage.py#L169-L187) Scope receipts to sessions and external checkouts, deduplicate metered turns, and preserve fallback rows.
-- [`packages/pipeline/tests/test_live_catalog.py:L174-L209`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/tests/test_live_catalog.py#L174-L209) Verify paired economics export and option constraints.
-- [`packages/pipeline/tests/test_live_export_perf.py:L76-L138`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/tests/test_live_export_perf.py#L76-L138) Verify scoped indexing, scan reuse and cache handling.
-- [`packages/pipeline/tests/test_usage.py:L234-L390`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/tests/test_usage.py#L234-L390) Cover external checkout matching, invalid scope and unmatched meter fallback.
+- [`.gitignore:L40-L71`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/.gitignore#L40-L71) excludes workspace state, local exports, sensitive file types and private directories. Untrack the run log, three session records and ten generated dashboard files. Retain both placeholders and the example record.
+- [`scripts/publication_guard.py:L11-L54`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/scripts/publication_guard.py#L11-L54) checks staged paths, private markers and recognizable record structures. The installed pre-push hook also checks intermediate commits.
+- [`scripts/test_publication_guard.py:L10-L118`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/scripts/test_publication_guard.py#L10-L118) exercises the guard in disposable Git repositories.
+- [`dashboard/vite.config.ts:L10-L28`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/dashboard/vite.config.ts#L10-L28) limits public assets copied into builds to three regular branding files.
+- [`.github/workflows/ci.yml:L9-L29`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/.github/workflows/ci.yml#L9-L29) checks incoming commit ranges and runs the guard tests. CI also exports outside the checkout and checks a synthetic dashboard build probe.
+- [`docs/publication-safety.md:L1-L39`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/docs/publication-safety.md#L1-L39) explains installation, backups and limitations.
 
 ## Why
 
-A named Studio with an external checkout could have direct tasks hidden when the external project was excluded and a receipt failed to match, regardless of workflow completion. Concurrent usage and economics requests were also slow. Paired exports let both reports share one snapshot, while scoped matching and turn deduplication keep the ledger complete without double counting.
+Ignore rules do not protect tracked files and a clean final snapshot can hide an earlier commit with local data. Checks before commit and push reduce accidental publication. CI can flag a problem only after upload.
 
 ## Subsystem Impact
 
-The live dashboard data plugin serves usage and economics from a validated paired export. The Economics page and token ledger handle report errors and unavailable receipts. Pipeline exports and usage collection support external checkout scope and per-turn matching.
+Git staging and push checks are local to clones with the reviewed hooks installed. The dashboard continues to read live data locally. Production builds omit local snapshots. No change to workflow execution, application access controls or licensing.
 
 ## Verification
 
-- From `dashboard`, `npm test` — 109 passed.
-- From `dashboard`, `npm run build` with Node 24 — passed.
-- From `dashboard`, `node --experimental-strip-types --test scripts/live-data.test.mjs` — 15 passed.
-- `python -B -m pytest -q packages/pipeline/tests/test_usage.py packages/pipeline/tests/test_live_export_perf.py packages/pipeline/tests/test_org_runtime.py` — 36 passed.
-- `python -B -m pytest -q packages/pipeline/tests/test_live_catalog.py` — 11 passed.
-- From `packages/pipeline`, `python -B -m pytest -q --tb=short tests/test_drafter.py` — 8 passed.
-- `python -B -m pipeline.export_ui --repo <repo> --org <org> --out <private-dir> --usage-only --include-economics` — both reports verified and every session matched once per unique metered turn.
-- Browser simulation — when a reviewed report failed, its standalone task remained searchable.
-- A broader `python -B -m pytest -q --tb=line` run in `packages/pipeline` began before final implementation and showed failures. Focused reruns passed; there is no final result for the broader run.
+- `python -B -m unittest discover -s scripts -p test_publication_guard.py -v` passed all 8 tests.
+- `git diff --cached --check` passed. All 14 untracked files remained present and ignored in the cleanup checkout.
+- `python -I -B scripts/publication_guard.py range 8bc2fe058d473e6edf67b79301dacb9aeb0f0c29 c133b3b0e2338bce91b825abb39a72f294895000` passed.
+- In `dashboard`, `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vite/bin/vite.js build` passed with existing local snapshots. Verified no `dist/data` and all three branding assets present.
+- The dashboard package test script run with Node 24 passed all 107 tests.
