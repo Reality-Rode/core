@@ -1,35 +1,32 @@
 ## Summary
 
-Speed up Studio proposal reviews and keep workflow, policy and role reads responsive during a preview. Review actions wait for the current preview to finish.
+Give every team a consistent way to ask the user for task-specific access to a blocked local folder. Show the policy in Studio and keep access blocked pending explicit approval.
 
 ## Changes
 
-- [`dashboard/server/authoringPlugin.ts:L332-L435`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/authoringPlugin.ts#L332-L435) Route authenticated panel reads to separate document and preview workers. Start the first preview worker while loading the list.
-- [`dashboard/server/panelWorker.ts:L10-L40`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/panelWorker.ts#L10-L40) Manage bounded queues, process shutdown and response isolation for the JSON worker protocol.
-- [`dashboard/src/lib/api.ts:L689-L692`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/lib/api.ts#L689-L692) Forward cancellation signals to the proposal request.
-- [`dashboard/src/pages/Studio.tsx:L1490-L1516`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/pages/Studio.tsx#L1490-L1516) Show the selected summary immediately, offer retry on failure and cancel obsolete reads.
-- [`dashboard/scripts/onboarding-server.test.mjs:L44-L84`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/scripts/onboarding-server.test.mjs#L44-L84) Check authorization, identifier validation and abandoned requests.
-- [`packages/pipeline/src/pipeline/authoring.py:L885-L942`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/src/pipeline/authoring.py#L885-L942) Resolve the selected organization on each read and preserve the CLI output rules. Count evaluation results from the existing traces.
-- [`packages/pipeline/src/pipeline/injector.py:L785-L820`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/src/pipeline/injector.py#L785-L820) Share parsed documents within one private evaluation snapshot.
-- [`packages/pipeline/tests/test_authoring.py:L649-L684`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/tests/test_authoring.py#L649-L684) Check source freshness, organization isolation and separate before and after scans.
+- [`README.md:L11`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/README.md#L11) Link the shared guidance from the getting started section.
+- [`docs/folder-access.md:L1-L32`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/docs/folder-access.md#L1-L32) Explain consent, refusal, host permissions and the request helper.
+- [`packages/pipeline/src/pipeline/folder_access.py:L1-L84`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/folder_access.py#L1-L84) Define the interactive and managed rules and prepare a question without probing the target.
+- [`packages/pipeline/src/pipeline/session_hook.py:L394-L395`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/session_hook.py#L394-L395) Include the core rule in role instructions.
+- [`packages/pipeline/src/pipeline/session_hook.py:L2820-L2834`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/session_hook.py#L2820-L2834) Prepare a request only after the session, organization and team checks.
+- [`packages/pipeline/src/pipeline/workflow_guard.py:L114`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/workflow_guard.py#L114) Include the policy before sealing the managed pack and protect the policy module.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L735-L761`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/workflow_controller.py#L735-L761) Show managed workers the core policy and filter question routes to active recipients.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L848-L856`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/src/pipeline/workflow_controller.py#L848-L856) Return a blocked request to the authorized operator without accepting the assignment.
+- [`packages/pipeline/tests/test_folder_access.py:L1-L189`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/packages/pipeline/tests/test_folder_access.py#L1-L189) Exercise the CLI, custom teams, malformed requests, unchanged permissions and a simulated worker question.
+- [`dashboard/src/components/FolderAccessPolicy.tsx:L1-L15`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/src/components/FolderAccessPolicy.tsx#L1-L15) Explain the core rule and the limits of approval.
+- [`dashboard/src/pages/Studio.tsx:L1226`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/src/pages/Studio.tsx#L1226) Display the rule separately from the editable catalog.
+- [`dashboard/scripts/folder-access.test.mjs:L1-L23`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/scripts/folder-access.test.mjs#L1-L23) Check Studio placement and consent guidance.
+- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/feature/folder-access-7d43/dashboard/package.json#L8) Include the new check in the dashboard test command.
 
 ## Why
 
-Opening a record repeatedly started Python for organization validation and again for the read. Preview generation also ran duplicate evaluations and repeatedly scanned the same private copy of the knowledge tree. Reusing the interpreter and limiting each snapshot to one scan reduces that work while keeping reads fresh.
+Engineers can encounter a folder they need after a task starts. A precise question lets the user decide without permanently expanding an assignment. Existing permissions continue to cover ordinary in-scope work.
 
 ## Subsystem Impact
 
-Studio's authenticated GET handlers use a dedicated document worker and up to two preview workers. Startup still affects the first list request. Closing a drawer drops queued work and lets active evaluations clean up their temporary directories. Authoring mutations stay on their existing paths.
+The session hook prepares a request for the host prompt or chat. Managed workers can relay a question only through authorized channels. The shared rule works with custom roles and both starter teams. It uses no organization-specific paths, accounts or settings. Team routing, sandbox permissions and grants stay unchanged.
 
 ## Verification
 
-On the isolated PR branch with Node 24 and the repository Python environment, the following checks passed.
-
-- From `dashboard`, `node --experimental-strip-types --test` with the test files listed in the package test script passed all 94 tests.
-- From `dashboard`, `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vite/bin/vite.js build` passed.
-- `python -B -m pytest -q packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_org_authoring.py --tb=short` passed all 22 tests.
-- `git diff --cached --check` passed.
-
-A local middleware smoke test returned HTTP 200 for the proposal list and all three document kinds. Warm document reads took 11–61 ms. The initial cold list request took 10.3 seconds during concurrent checks. These are server timings on one machine.
-
-The wider Python suite was run on the shared development checkout before isolating this branch. It reported 1,763 passes, one skip and five failures. Four reproduced with the original document loader in usage isolation, changelist policy wiring and startup benchmarks. A Git configuration failure passed on retry. The full suite was not repeated on this branch.
+- `python -B -m pytest packages/pipeline/tests/test_folder_access.py packages/pipeline/tests/test_workflow_guard.py packages/pipeline/tests/test_workflow_controller.py packages/pipeline/tests/test_workflow_references.py -q --tb=short` passed 102 tests.
+- In `dashboard`, `npm test` passed 108 tests and `npm run build` passed with Node 24 after `npm ci --include=optional --no-audit --no-fund`.

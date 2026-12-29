@@ -15,6 +15,7 @@ from types import MappingProxyType
 from . import workflow_engine as engine
 from . import workflow_references as references
 from .codex_provider import CodexProvider
+from .folder_access import folder_question
 from .git_enforcement import snapshot
 from .injector import _parse_frontmatter
 from .redaction import redact_obj, redact_text
@@ -71,7 +72,10 @@ _FINDING_RATINGS = {
 }
 _OPTIONAL_REVIEW_FIELDS = {"finding_ratings", "review_observations"}
 _LIVE_SCHEMA = _object_schema(
-    action={"type": "string", "enum": ["submit", "reject", "message"]},
+    action={"type": "string", "enum": ["submit", "reject", "message", "request_folder"]},
+    request_folder=_optional_schema(_object_schema(
+        folder=_TEXT, access={"type": "string", "enum": ["read", "write"]}, reason=_TEXT,
+    )),
     submit=_optional_schema(_object_schema(
         artifact_id=_TEXT,
         content=_TEXT,
@@ -728,8 +732,10 @@ class WorkflowController:
         run_id = assignment["run_id"]
         if effect is None:
             effect = self._pending_dispatch(assignment)
-        prompt_pack = {key: dispatch["pack"][key] for key in ("injected", "permissions", "forbidden")}
-        role_pack = canonical_json(prompt_pack)
+        prompt_pack = {
+            key: dispatch["pack"][key]
+            for key in ("injected", "permissions", "forbidden", "folder_access_policy")
+        }
         task_data = {
             "task": dispatch["task"], "inputs": redact_obj(dispatch["inputs"]),
             "rejection_findings": redact_obj(assignment["rejection_findings"]),
@@ -744,6 +750,15 @@ class WorkflowController:
         sources, images, documents = [], [], []
         extra = {}
         permissions = prompt_pack["permissions"]
+        # A declared edge alone does not mean a peer is present to receive a question.
+        with self.store.transaction(write=False) as db:
+            now = datetime.now(UTC)
+            task_data["question_routes"] = [
+                edge["to_step_id"] for edge in run["spec"]["communication"].get("edges", [])
+                if edge["from_step_id"] == assignment["step_id"] and "question" in edge["kinds"]
+                and "message" in permissions["allowed_actions"]
+                and engine._live_participants(db, run, edge["to_step_id"], now)
+            ]
         if grant is not None:
             if "read" not in permissions["allowed_actions"]:
                 _refuse("REFUSE_INPUT", "role cannot read project context")
@@ -755,11 +770,6 @@ class WorkflowController:
                 "Use the message action on an allowed question route to request missing documentation. "
                 "Never include sensitive material or copy whole documents into a report."
             )
-            task_data["question_routes"] = [
-                edge["to_step_id"] for edge in run["spec"]["communication"]["edges"]
-                if edge["from_step_id"] == assignment["step_id"] and "question" in edge["kinds"]
-                and "message" in permissions["allowed_actions"]
-            ]
             if grant.selection == "all":
                 sources, images = references.retrieve(documents, None)
                 task_data["project_sources"] = sources
@@ -835,6 +845,15 @@ class WorkflowController:
         output = _live_payload(output)
         action = output["action"]
         payload = output[action]
+        if action == "request_folder":
+            # Report only to the dispatch caller. No artifact, message, grant or step transition.
+            run = self.inspect(run_id)
+            self._policy(run)
+            current = self._actor(run, **actor, action="submit", trusted_live=True)
+            engine._current(run, current, "submit")
+            if self.authorize_delivery is not None:
+                self.authorize_delivery(current)
+            return folder_question(**payload)
         if action == "reject":
             packet = {**payload, "event_id": effect_id, "revision": assignment["revision"]}
             for field in _OPTIONAL_REVIEW_FIELDS:
@@ -1215,12 +1234,16 @@ def _content_digest(content: bytes) -> str:
 
 
 def _live_payload(raw: Mapping[str, object]) -> Record:
+    # Existing adapters omit unused fields introduced after the original three actions.
+    if isinstance(raw, Mapping) and "request_folder" not in raw and raw.get("action") != "request_folder":
+        raw = {**raw, "request_folder": None}
     if not isinstance(raw, Mapping) or set(raw) != set(_LIVE_SCHEMA["required"]):
         _refuse("REFUSE_RESULT", "live output has unexpected fields")
     action = raw["action"]
-    if action not in ("submit", "reject", "message"):
+    actions = _LIVE_SCHEMA["properties"]["action"]["enum"]
+    if action not in actions:
         _refuse("REFUSE_RESULT", "live output has an unknown action")
-    if any(raw[field] is not None for field in ("submit", "reject", "message") if field != action):
+    if any(raw[field] is not None for field in actions if field != action):
         _refuse("REFUSE_RESULT", "live output must select exactly one action")
     payload = raw[action]
     schema = _LIVE_SCHEMA["properties"][action]["anyOf"][0]

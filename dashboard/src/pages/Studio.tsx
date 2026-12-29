@@ -20,6 +20,7 @@ import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
 import { RecordType, typeClass } from "@/components/RecordType";
 import { displayName } from "@/lib/displayNames";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
+import { FolderAccessPolicy } from "@/components/FolderAccessPolicy";
 import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "@/lib/studioScope";
 import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
@@ -1221,6 +1222,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 + New {activeTab === "policies" ? "policy" : activeTab === "roles" ? "role" : "workflow"}
               </button>
             </div>
+
+            {activeTab === "policies" ? <FolderAccessPolicy /> : null}
 
             {!catalogReady && !catalogError ? <JobStatus>Loading team catalog…</JobStatus>
               : catalogReady && (activeTab === "workflows" ? workflows : activeTab === "roles" ? roles : policies).length === 0 ? (

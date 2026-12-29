@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NoReturn
 
 from .git_enforcement import RUNTIME_PREFIXES, broker_changes, broker_relative_path, inspect_broker_path
+from .folder_access import MANAGED_POLICY
 from .injector import build_pack
 from .workflow_spec import WorkflowContractError
 
@@ -20,6 +21,7 @@ _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _PROTECTED_FILES = {
     "packages/pipeline/src/pipeline/codex_provider.py",
     "packages/pipeline/src/pipeline/injector.py",
+    "packages/pipeline/src/pipeline/folder_access.py",
     "packages/pipeline/src/pipeline/git_enforcement.py",
     "packages/pipeline/src/pipeline/session_hook.py",
 }
@@ -109,6 +111,7 @@ def build_assignment_pack(
     if not pack["ok"]:
         _refuse("REFUSE_POLICY", f"{role_id}: {pack['error']}")
     pack["assignment"] = deepcopy(dict(assignment))
+    pack["folder_access_policy"] = MANAGED_POLICY
     actions = sorted(set(actions) - set(pack["forbidden"]))
     if "edit-code" in pack["forbidden"]:
         actions = [action for action in actions if action != "propose_patch"]
