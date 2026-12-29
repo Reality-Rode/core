@@ -119,6 +119,12 @@ function writeFiles(call, revision, { metrics = true } = {}) {
   fs.appendFileSync(path.join(call.dest, "history.jsonl"), JSON.stringify(revision) + "\n");
 }
 
+function writeEconomicsPair(call, label) {
+  for (const report of ["usage", "economics"]) {
+    fs.writeFileSync(path.join(call.dest, `${report}.json`), JSON.stringify({ revision: `${label} ${report}` }));
+  }
+}
+
 const revision = async (response) => {
   const result = await response;
   assert.equal(result.status, 200);
@@ -201,11 +207,11 @@ test("TTL refresh covers external telemetry, failure keeps recent data, and stal
   const attempt = app.exports("default")[2];
   assert.equal(attempt.options.timeout, 60_000);
   assert.equal(attempt.options.killSignal, "SIGKILL");
-  attempt.finish(new Error("private timeout details"));
+  attempt.finish(Object.assign(new Error("private timeout details"), { killed: true, signal: "SIGKILL", code: null }));
   for (const result of await Promise.all([scopedExpired, legacyExpired])) {
     assert.equal(result.status, 503);
     assert.deepEqual(JSON.parse(result.text), {
-      error: "organization_data_changed_during_export", code: "export_invalidated_during_request",
+      error: "organization_data_unavailable", code: "export_timed_out",
     });
   }
 });
@@ -227,6 +233,24 @@ test("hard invalidation during the first report serves the post-edit generation"
   assert.equal(await revision(beforeEdit), "after");
   assert.equal(await revision(afterEdit), "after");
   assert.equal((await app.request("/data/orgs/default/history.jsonl")).text, '"after"\n');
+});
+
+test("successive generation changes exhaust the retry without publishing either result", async (t) => {
+  const app = setup(t);
+  const request = app.request("/data/economics.json");
+  for (let i = 0; i < 2; i += 1) {
+    const attempt = app.exports("default")[i];
+    app.event("knowledge", "notes/new.md");
+    writeEconomicsPair(attempt, "stale");
+    attempt.finish();
+    await nextTurn();
+    assert.equal(fs.existsSync(attempt.dest), false);
+  }
+  const result = await request;
+  assert.equal(result.status, 503);
+  assert.deepEqual(JSON.parse(result.text), {
+    error: "organization_data_changed_during_export", code: "export_invalidated_during_request",
+  });
 });
 
 test("named exports require validation, isolate telemetry and history, and revalidate on org config changes", async (t) => {
@@ -393,33 +417,75 @@ test("organization list deadline includes time queued behind a catalog", async t
   assert.equal(app.lists().length, 0);
 });
 
-test("usage runs independently of reports and refreshes only its own snapshot", async t => {
+test("usage and economics share a snapshot independent of the full report", async t => {
   const app = setup(t);
   const metrics = app.request("/data/metrics.json");
   const usage = app.request("/data/orgs/default/usage.json");
   const concurrent = app.request("/data/usage.json");
+  const reviewed = app.request("/data/orgs/default/economics.json");
+  const legacyReviewed = app.request("/data/economics.json");
   const [reports, usageExport] = app.exports("default");
   assert.ok(reports.parameters.includes("--skip-usage"));
   assert.ok(usageExport.parameters.includes("--usage-only"));
+  assert.ok(usageExport.parameters.includes("--include-economics"));
   assert.equal(app.exports("default").length, 2);
 
+  assert.ok(reports.pending);
+  assert.ok(usageExport.pending);
+  app.event("data", "sessions.jsonl");
+  writeEconomicsPair(usageExport, "first");
+  usageExport.finish();
+  assert.deepEqual(await Promise.all([usage, concurrent, reviewed, legacyReviewed].map(revision)),
+    ["first usage", "first usage", "first economics", "first economics"]);
+  assert.ok(reports.pending);
   writeFiles(reports, "report");
   reports.finish();
   assert.equal(await revision(metrics), "report");
-  assert.ok(usageExport.pending);
-  fs.writeFileSync(path.join(usageExport.dest, "usage.json"), '{"revision":"usage"}');
-  usageExport.finish();
-  assert.deepEqual(await Promise.all([usage, concurrent].map(revision)), ["usage", "usage"]);
 
   app.tick(1200);
-  app.event("data", "experiments\\usage\\receipt.json");
-  app.tick(401);
-  assert.equal(app.exports("default").length, 2);
-  app.event("data", "sessions.jsonl");
-  app.tick(400);
   const refreshes = app.exports("default").slice(2);
   assert.equal(refreshes.filter(call => call.parameters.includes("--usage-only")).length, 1);
   assert.equal(refreshes.filter(call => call.parameters.includes("--skip-usage")).length, 1);
+  const pairedRefresh = refreshes.find(call => call.parameters.includes("--usage-only"));
+  assert.equal(fs.existsSync(path.join(pairedRefresh.dest, "history.jsonl")), false);
+  writeEconomicsPair(pairedRefresh, "second");
+  pairedRefresh.finish();
+  await nextTurn();
+  app.event("data", "experiments\\usage\\receipt.json");
+  app.tick(401);
+  assert.equal(app.exports("default").length, 4);
+});
+
+test("a missing sibling fails atomically and named economics reports revalidate scope", async t => {
+  const app = setup(t);
+  const named = name => app.request(`/data/orgs/studio/${name}.json`);
+  const pair = [named("usage"), named("economics")];
+  assert.equal(app.exports("studio").length, 0);
+  app.lists()[0].finish(null, JSON.stringify(currentOrgs));
+  await nextTurn();
+  const [partial] = app.exports("studio");
+  fs.writeFileSync(path.join(partial.dest, "usage.json"), '{"revision":"partial"}');
+  partial.finish();
+  for (const result of await Promise.all([...pair, named("usage")])) {
+    assert.equal(result.status, 503);
+    assert.deepEqual(JSON.parse(result.text), { error: "organization_data_unavailable", code: "export_failed" });
+  }
+  assert.equal(app.exports("studio").length, 1);
+  assert.equal(fs.existsSync(partial.dest), false);
+  assert.equal(app.exports("default").length, 0);
+
+  app.tick(1000);
+  const retry = [named("usage"), named("economics")];
+  await nextTurn();
+  const exportCall = app.exports("studio")[1];
+  writeEconomicsPair(exportCall, "studio");
+  exportCall.finish();
+  assert.deepEqual(await Promise.all(retry.map(revision)), ["studio usage", "studio economics"]);
+  app.event("orgs", "studio/org.yaml");
+  const removed = [named("usage"), named("economics")];
+  app.lists()[1].finish(null, JSON.stringify(currentOrgs.slice(0, 1)));
+  for (const response of await Promise.all(removed)) assert.equal(response.status, 404);
+  assert.equal(app.exports("studio").length, 2);
 });
 
 test("catalog refresh is bounded and cannot reuse results after team changes", async t => {

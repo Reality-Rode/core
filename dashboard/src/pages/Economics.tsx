@@ -5,7 +5,7 @@ import { displayName, timeLabel } from "@/lib/displayNames";
 import { RecordType } from "@/components/RecordType";
 import { EfficiencySummary } from "@/components/EfficiencySummary";
 import { summarizeEfficiency, comparedCost } from "@/lib/efficiency";
-import { TokenLedger, type UsageLedger } from "@/components/TokenLedger";
+import { isUsageUnavailable, TokenLedger, type TokenLedgerData, type TokenLedgerRow } from "@/components/TokenLedger";
 import { Page } from "@/components/shell";
 import { PaginationBar, StatusBadge } from "@/components/ui";
 
@@ -20,7 +20,7 @@ type Run = {
   status: string; baseline: boolean; role?: string; events: string[]; attempts: Attempt[];
   totals: Record<string, number>; cost: number | null; cost_saved?: number | null; saved: number | null; error?: string;
 };
-type Direct = UsageLedger["rows"][number];
+type Direct = TokenLedgerRow;
 type HistoryItem = { key:string; date:string; title:string; searchText:string; kind:"direct"|"routed"; row?:Direct; rows?:Direct[]; workflowRunId?:string; run?:Run };
 const fmt = (value: number) => value.toLocaleString("en-US");
 function RunState({status}: {status:string}) {
@@ -67,62 +67,53 @@ function RunCard({ run }: { run: Run }) {
   </article>;
 }
 
+async function loadReport<T>(file: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(orgDataUrl(`/data/${file}.json`), {cache:"no-store",signal});
+  if (!response.ok) throw new Error(`Failed to load ${file}`);
+  return response.json();
+}
+
 export function EconomicsPage() {
-  const [hasData,setHasData] = useState(false);
-  const [runs,setRuns] = useState<Run[]>([]);
-  const [status,setStatus] = useState("Loading runs…");
-  const [usage,setUsage] = useState<UsageLedger | null>(null);
-  const [usageError,setUsageError] = useState(false);
+  const [reviewed,setReviewed] = useState<Run[]>();
+  const [reviewedError,setReviewedError] = useState(false);
+  const [ledger,setLedger] = useState<TokenLedgerData>();
+  const [ledgerError,setLedgerError] = useState(false);
   const [query,setQuery] = useState("");
   const [kind,setKind] = useState("all");
   const [page,setPage] = useState(1);
   useEffect(() => {
     const ctrl = new AbortController();
-    const options = {cache:"no-store" as const, signal:ctrl.signal};
-    let runsPending = false;
-    let usagePending = false;
-    async function refreshRuns() {
-      if (runsPending || ctrl.signal.aborted) return;
-      runsPending = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function refreshReviewed() {
       try {
-        const response = await fetch(orgDataUrl("/data/economics.json"), options);
-        if (!response.ok) throw Error();
-        const data = await response.json();
-        if (!Array.isArray(data)) throw Error();
+        const data = await loadReport<Run[]>("economics", ctrl.signal);
+        if (!Array.isArray(data)) throw new Error("Invalid economics report");
         if (ctrl.signal.aborted) return;
-        setRuns(data);
-        setHasData(true);
-        setStatus(data.length ? "" : "No reviewed work yet.");
-      } catch { if (!ctrl.signal.aborted) setStatus("Could not refresh reviewed runs."); }
-      finally { runsPending = false; }
+        setReviewed(data);
+        setReviewedError(false);
+      } catch { if (!ctrl.signal.aborted) setReviewedError(true); }
     }
-    async function refreshUsage() {
-      if (usagePending || ctrl.signal.aborted) return;
-      usagePending = true;
+    async function refreshLedger() {
       try {
-        const ledger = await fetch(orgDataUrl("/data/usage.json"), options);
-        if (!ledger.ok) throw Error();
-        const data = await ledger.json() as UsageLedger;
-        if (!Array.isArray(data?.rows) || !Array.isArray(data.missing)) throw Error();
+        const data = await loadReport<TokenLedgerData>("usage", ctrl.signal);
+        if (!Array.isArray(data?.rows) || !Array.isArray(data.missing)) throw new Error("Invalid usage report");
         if (ctrl.signal.aborted) return;
-        setUsage(data);
-        setUsageError(false);
-      } catch { if (!ctrl.signal.aborted) setUsageError(true); }
-      finally { usagePending = false; }
+        setLedger(data);
+        setLedgerError(false);
+      } catch { if (!ctrl.signal.aborted) setLedgerError(true); }
     }
-    // Skip the setup immediately cleaned up by React Strict Mode.
-    queueMicrotask(() => { void refreshRuns(); void refreshUsage(); });
-    const runsTimer = setInterval(refreshRuns,15000);
-    const usageTimer = setInterval(refreshUsage,10000);
-    return () => {
-      clearInterval(runsTimer);
-      clearInterval(usageTimer);
-      ctrl.abort();
-    };
+    async function refresh() {
+      await Promise.all([refreshReviewed(), refreshLedger()]);
+      if (!ctrl.signal.aborted) timer = setTimeout(refresh, 15000);
+    }
+    // Skip the effect setup immediately cleaned up by React Strict Mode.
+    queueMicrotask(() => { if (!ctrl.signal.aborted) void refresh(); });
+    return () => { clearTimeout(timer); ctrl.abort(); };
   },[]);
+  const runs = reviewed ?? [];
   const routed = runs.filter(r => !r.baseline);
   const directById = new Map<string,Direct>();
-  for (const row of usage?.rows ?? []) {
+  for (const row of ledger?.rows ?? []) {
     if (row.stage !== "direct") continue;
     const old = directById.get(row.id);
     directById.set(row.id,old ? {
@@ -158,10 +149,15 @@ export function EconomicsPage() {
   ].filter(item => (kind === "all" || item.kind === kind) && (item.searchText).toLowerCase().includes(query.toLowerCase()))
    .sort((a,b)=>b.date.localeCompare(a.date));
   const safePage = Math.min(page, Math.max(1, Math.ceil(history.length/10)));
+  const historyLoaded = (kind === "direct" || Boolean(reviewed && !reviewedError)) &&
+    (kind === "routed" || Boolean(ledger && !ledgerError));
+  const reviewedStatus = reviewedError
+    ? reviewed ? "Reviewed work refresh failed. Showing previous results." : "Reviewed work unavailable."
+    : !reviewed ? "Loading reviewed work…" : !routed.length ? "No reviewed work yet." : "";
   return <Page title="Cost and efficiency" lede="Explore completed work, repeated attempts and estimated model charges.">
-    {status && <p role="status" className="mb-3 text-sm text-secondary">{status}</p>}
-    {hasData && <EfficiencySummary summary={summarizeEfficiency(runs)} />}
-    <div className="my-5"><TokenLedger data={usage} error={usageError} /></div>
+    {reviewedStatus && <p role="status" className="mb-3 text-sm text-secondary">{reviewedStatus}</p>}
+    {reviewed && <EfficiencySummary summary={summarizeEfficiency(reviewed)} />}
+    <div className="my-5"><TokenLedger data={ledger} error={ledgerError} /></div>
     <div className="mb-4 flex flex-wrap items-end gap-3">
       <div className="mr-auto"><h2 className="text-lg font-semibold">Recent work</h2><p className="text-sm text-secondary">Direct sessions and reviewed runs, newest first. Expand an entry for details.</p></div>
       <label className="text-sm">Search <input className="ml-2 rounded-control border border-border p-2" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} placeholder="Task or session ID" /></label>
@@ -169,7 +165,7 @@ export function EconomicsPage() {
     </div>
     {history.slice((safePage-1)*10,safePage*10).map(item => item.row ? (() => {
       const receipts=item.rows ?? [item.row!];
-      const measured=receipts.filter(receipt=>receipt.usage);
+      const measured=receipts.filter(receipt=>receipt.usage && !isUsageUnavailable(receipt));
       const tokens=measured.reduce((total,receipt)=>total+(receipt.usage?.total ?? 0),0);
       const measuredLabel=measured.length ? fmt(tokens)+" measured tokens"+(measured.length<receipts.length ? " · measured only" : "") : "Usage unavailable";
       const ambiguous=item.row!.workflow_run_ids && item.row!.workflow_run_ids.length>1 ? item.row!.workflow_run_ids : [];
@@ -177,12 +173,16 @@ export function EconomicsPage() {
         <summary className="cursor-pointer"><span className="font-medium"><RecordType kind={item.workflowRunId ? "workflow" : "session"} compact /> {item.title}</span> <span className="text-sm text-secondary">· {timeLabel(item.date)} · {receipts.length} unique receipt{receipts.length===1?"":"s"} · {measuredLabel}</span></summary>
         {item.workflowRunId && <p className="mt-2 text-xs text-muted">Feature workflow run {item.workflowRunId}</p>}
         {ambiguous.length>1 && <p className="mt-2 text-sm text-warn">Ambiguous receipt link: {ambiguous.join(", ")}. Kept as a standalone entry.</p>}
-        <div className="mt-3 space-y-2">{receipts.map(receipt=><div key={receipt.id} className="rounded border border-border p-3">
-          <p className="font-medium">{receipt.roles?.length ? receipt.roles.map(id=>displayName({kind:"role",id,role:id})).join(", ") : "Role unrecorded"} <span className="text-sm font-normal text-secondary">· {receipt.stage==="direct" ? "Direct receipt" : receipt.stage} · {timeLabel(receipt.created)} · {receipt.status}</span></p>
-          {receipt.tasks?.map(task=><p key={task} className="mt-1 text-sm text-secondary">{task}</p>)}
-          <p className="mt-1 text-sm text-secondary">{receipt.usage ? fmt(receipt.usage.total)+" tokens" : "Token usage Unavailable"} · {receipt.status === "unavailable" ? "No token receipt collected" : (receipt.provider || "Unknown provider") + " · " + (receipt.model || "Unknown model") + " · " + (receipt.tier || "Unknown effort")} · {receipt.cost == null ? "Cost unavailable" : "Estimated $"+receipt.cost.toFixed(4)}</p>
-          <p className="mt-1 break-all font-mono text-xs text-muted">{receipt.status === "unavailable" ? "Session" : "Turn"} {receipt.status === "unavailable" ? receipt.sessions.join(", ") || receipt.id : receipt.id}{receipt.sessions.length ? " · Sessions "+receipt.sessions.join(", ") : " · No linked harness session"}</p>
-        </div>)}</div>
+        <div className="mt-3 space-y-2">{receipts.map(receipt=>{
+          const unavailable = isUsageUnavailable(receipt);
+          const usage = unavailable ? null : receipt.usage;
+          return <div key={receipt.id} className="rounded border border-border p-3">
+            <p className="font-medium">{receipt.roles?.length ? receipt.roles.map(id=>displayName({kind:"role",id,role:id})).join(", ") : "Role unrecorded"} <span className="text-sm font-normal text-secondary">· {receipt.stage==="direct" ? "Direct receipt" : receipt.stage} · {timeLabel(receipt.created)} · {unavailable ? "Unavailable" : receipt.status}</span></p>
+            {receipt.tasks?.map(task=><p key={task} className="mt-1 text-sm text-secondary">{task}</p>)}
+            <p className="mt-1 text-sm text-secondary">{usage ? fmt(usage.total)+" tokens" : "Token usage unavailable"} · {unavailable ? "No token receipt collected" : (receipt.provider || "Unknown provider") + " · " + (receipt.model || "Unknown model") + " · " + (receipt.tier || "Unknown effort")} · {!usage || receipt.cost == null ? "Cost unavailable" : "Estimated $"+receipt.cost.toFixed(4)}</p>
+            <p className="mt-1 break-all font-mono text-xs text-muted">{unavailable ? "Session" : "Turn"} {unavailable ? receipt.sessions.join(", ") || receipt.id : receipt.id}{receipt.sessions.length ? " · Sessions "+receipt.sessions.join(", ") : " · No linked harness session"}</p>
+          </div>;
+        })}</div>
       </details>;
     })() : item.run && <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4"><summary className="cursor-pointer"><span className="font-medium"><RecordType kind="run" compact /> {item.title}</span> <span className="text-sm text-secondary">· Reviewed run · {timeLabel(item.date)} · <RunState status={item.run.status}/> · {fmt(item.run.totals.total)} tokens</span></summary>{(() => { const run=item.run!; return <section className="mt-4">
       <div className="mb-1 text-xs text-muted">{timeLabel(run.created)}</div>
@@ -198,7 +198,7 @@ export function EconomicsPage() {
         <div className="space-y-3">{runs.filter(r => r.baseline && r.pair===run.pair).sort((a,b)=>(a.item??0)-(b.item??0)).map(r => <RunCard key={r.id} run={r}/>)}</div>
       </div>
     </section>; })()}</details>)}
-    {hasData && usage && !usageError && !history.length && <p className="py-4 text-sm text-secondary">No work matches these filters.</p>}
+    {historyLoaded && !history.length && <p className="py-4 text-sm text-secondary">No work matches these filters.</p>}
     <PaginationBar total={history.length} page={safePage} pageSize={10} onPageChange={setPage} />
   </Page>;
 }
