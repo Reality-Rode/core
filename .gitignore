@@ -37,17 +37,37 @@ results/
 dashboard/dist/
 node_modules/
 
-# Data (local generation)
-/data/teams.yaml
-/data/.teams.yaml.*.tmp
-/data/workflow-v2.sqlite3*
-/orgs/*/data/
-/orgs/*/traces/
-data/experiments/
-dashboard/public/data/usage.json
-data/sor.json
-data/production/*
-!data/production/.gitkeep
+# Local state, organization workspaces and generated snapshots
+/data/*
+!/data/.gitkeep
+!/data/sor.example.json
+!/data/production/
+/data/production/*
+!/data/production/.gitkeep
+/dashboard/public/data/
+/orgs/
+/output/
+.original-main-data/
+role-sessions/
+role-runs.jsonl
+*.rrpack.json
+*.sqlite*
+*.log
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Keep private work in a separate checkout
+private/
+.private/
+intelligence/
+proprietary/
+confidential/
+*.private
+*.proprietary
 
 # IDE
 .idea/
