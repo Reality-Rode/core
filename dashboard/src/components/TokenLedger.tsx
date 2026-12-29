@@ -1,7 +1,6 @@
 import { RecordType } from "./RecordType";
 import { displayName, timeLabel } from "@/lib/displayNames";
-import { orgDataUrl } from "@/lib/api";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { PaginationBar } from "@/components/ui";
 
 type Usage = {input:number;cached:number;uncached:number;output:number;reasoning:number;other_output:number;total:number};
@@ -10,7 +9,7 @@ type Row = {
   tasks?:string[]; workflow_run_ids?:string[]; roles?:string[];
   model:string|null; provider?:string|null; tier:string|null; attempt?:number; calls?:number; usage:Usage|null; status:string; cost:number|null; usage_status?:string;
 };
-type Ledger = { rows:Row[]; missing:string[]; pricing?: {provider:string; fetched_at:number; source:string}[] };
+export type UsageLedger = { rows:Row[]; missing:string[]; pricing?: {provider:string; fetched_at:number; source:string}[] };
 const fmt = (n:number) => n.toLocaleString("en-US");
 const sum = (rows:Row[], key:keyof Usage = "total") =>
   rows.reduce((total,r) => total + (r.usage?.[key] ?? 0),0);
@@ -21,26 +20,10 @@ const usageSummary = (rows:Row[]) => {
   return fmt(sum(measured))+" measured tokens"+(unavailable ? " · measured only ("+unavailable+" unavailable)" : "")+" · "+rows.length+" receipts";
 };
 
-export function TokenLedger() {
-  const [data,setData] = useState<Ledger>();
-  const [error,setError] = useState(false);
+export function TokenLedger({ data, error }: { data: UsageLedger | null; error: boolean }) {
   const [filter,setFilter] = useState("");
   const [page,setPage] = useState(1);
-  useEffect(() => {
-    const controller = new AbortController();
-    async function load() {
-      try {
-        const response = await fetch(orgDataUrl("/data/usage.json"),{cache:"no-store",signal:controller.signal});
-        if (!response.ok) throw Error();
-        setData(await response.json());
-        setError(false);
-      } catch { if (!controller.signal.aborted) setError(true); }
-    }
-    void load();
-    const timer = setInterval(load,10000);
-    return () => {clearInterval(timer); controller.abort();};
-  },[]);
-  if (!data) return <p>{error ? "Usage unavailable" : "Loading usage records…"}</p>;
+  if (!data) return <p role="status">{error ? "Usage unavailable" : "Loading usage records…"}</p>;
   const workflowRuns = [...new Set(data.rows.flatMap(r=>r.workflow_run_ids ?? []))].sort();
   // Collapse duplicate receipt IDs before totals or rendering. Shared receipts
   // linked to multiple runs appear once in a separate ambiguity group.

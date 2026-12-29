@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 import datetime
 import hashlib
 import re
@@ -216,6 +218,8 @@ def discover_active_docs(knowledge_dir: Path | None = None) -> list[dict[str, An
             raise ValueError(f"Knowledge document escapes its root: {md_path}")
         text = md_path.read_text(encoding="utf-8")
         fm = _parse_frontmatter(text)
+        if not isinstance(fm, dict):
+            continue
         doc_id = fm.get("id")
         if not doc_id or not isinstance(doc_id, str):
             continue
@@ -227,7 +231,7 @@ def discover_active_docs(knowledge_dir: Path | None = None) -> list[dict[str, An
             "required_ids": list(fm.get("required_ids") or []),
             "allowed_tags": list(fm.get("allowed_tags") or []),
             "forbidden": list(fm.get("forbidden") or []),
-            "steps": list(fm.get("steps") or []),
+            "steps": list(fm["steps"]) if isinstance(fm.get("steps"), list) else [],
             "routing_keywords": list(fm.get("routing_keywords") or []),
             "rework_roles": list(fm.get("rework_roles") or []),
             "rework_target": fm.get("rework_target"),
@@ -817,6 +821,34 @@ def _evaluate_all(
     return items
 
 
+_EvaluationKey = tuple[Path | None, Path | None, frozenset[str] | None]
+_evaluation_cache: ContextVar[dict[_EvaluationKey, list[dict[str, Any]]] | None] = ContextVar(
+    "role_evaluation_cache", default=None,
+)
+
+
+@contextmanager
+def reuse_evaluations() -> Iterator[None]:
+    """Use one evaluation snapshot for the related projections in an export."""
+    token = _evaluation_cache.set({})
+    try:
+        yield
+    finally:
+        _evaluation_cache.reset(token)
+
+
+def _evaluation_items(
+    knowledge_dir: Path | None, evals_dir: Path | None, active_roles: Collection[str] | None,
+) -> list[dict[str, Any]]:
+    cache = _evaluation_cache.get()
+    if cache is None:
+        return _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir, active_roles=active_roles)
+    key = (knowledge_dir, evals_dir, frozenset(active_roles) if active_roles is not None else None)
+    if key not in cache:
+        cache[key] = _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir, active_roles=active_roles)
+    return cache[key]
+
+
 def records(
     knowledge_dir: Path | None = None,
     evals_dir: Path | None = None,
@@ -830,12 +862,12 @@ def records(
             "agent_id": item["agent_id"],
             "passed": item["passed"],
             "score": item["score"],
-            "faults": item["faults"],
+            "faults": list(item["faults"]),
             "timestamp": item["timestamp"],
             **({"_trace_candidate": item["trace_id"]}
                if include_trace_candidate and item.get("trace_id") else {}),
         }
-        for item in _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir, active_roles=active_roles)
+        for item in _evaluation_items(knowledge_dir, evals_dir, active_roles)
     ]
 
 
@@ -846,7 +878,7 @@ def traces(
     active_roles: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for item in _evaluate_all(knowledge_dir=knowledge_dir, evals_dir=evals_dir, active_roles=active_roles):
+    for item in _evaluation_items(knowledge_dir, evals_dir, active_roles):
         tid = item["trace_id"]
         out.append(
             {
@@ -861,7 +893,7 @@ def traces(
                         "event": "span_end",
                         "name": "role_pack",
                         "span_id": f"{tid}-pack",
-                        "injected_ids": item["injected_ids"],
+                        "injected_ids": list(item["injected_ids"]),
                     },
                     {
                         "event": "span_end",

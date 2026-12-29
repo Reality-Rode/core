@@ -8,6 +8,9 @@ import sys
 import tempfile
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
+_UNMETERED_CODEX_RECORD = re.compile(
+    rb'^\{"timestamp":"[^"\\]*","type":"(?:response_item|compacted)","payload":'
+)
 
 
 def counters(raw):
@@ -27,6 +30,10 @@ def turns(lines):
     previous = dict.fromkeys(FIELDS, 0)
     active = None
     for line in lines:
+        # Codex writes an ordered envelope. Skip content-heavy records whose
+        # envelope cannot carry usage, and parse other formats as before.
+        if isinstance(line, bytes) and _UNMETERED_CODEX_RECORD.match(line):
+            continue
         try:
             event = json.loads(line)
         except ValueError:
@@ -228,6 +235,8 @@ def collect(root, *, org_id=None, data_dir=None):
         checkouts, workspace = _log_scopes(root)
         log_paths = logs()
     for path in log_paths:
+        if org_id is not None and not labels:
+            break
         try:
             with path.open("rb") as f:
                 meta = json.loads(f.readline()).get("payload", {})

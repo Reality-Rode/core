@@ -1,17 +1,20 @@
-import type { Plugin } from "vite";
+import type { Plugin, ViteDevServer } from "vite";
 import { execFile, execFileSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { catalogWorker } from "./catalogWorker.ts";
 
 const REFRESH_MS = 5000;
 const MAX_SNAPSHOT_AGE_MS = 60_000;
-const EXPORT_TIMEOUT_MS = 30_000;
-const ORG_LIST_TIMEOUT_MS = 10_000;
+const EXPORT_TIMEOUT_MS = 60_000;
 const PRICING_TIMEOUT_MS = 60_000;
 const RETRY_MS = 1000;
 const DEBOUNCE_MS = 400;
+const PREWARM_DELAY_MS = 1500;
+const KEEP_WARM_MS = 90_000;
+const RENEW_AFTER_MS = 30_000;
 const SAFE_ORG_ID = /^[a-z0-9][a-z0-9-]*$/;
 // Own the exporter's legacy JSON routes even when live data is unavailable.
 const LEGACY_LIVE_JSON = new Set([
@@ -97,8 +100,16 @@ function buildPythonPath(repoRoot: string): string {
 }
 
 type Organization = { id: string; name: string };
+export const liveOrganizationRegistries = new WeakMap<ViteDevServer, () => Promise<Organization[]>>();
+
 type Snapshot = { dest: string; generation: number; startedAt: number; expires: number };
+type Projection = { text?: string; updatedAt: number; dirty?: boolean; pending?: Promise<void> };
 type ExportState = {
+  usage?: ExportState;
+  usageOnly?: boolean;
+  catalog?: Projection;
+  workflow?: Projection;
+  reportRequestedAt?: number;
   generation: number;
   dirty: boolean;
   retryAt: number;
@@ -120,6 +131,11 @@ export default function liveDataPlugin(): Plugin {
       const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "rr-live-data-"));
       const pythonExe = resolvePythonExe(repoRoot);
       const env = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot) };
+      const readEnv: NodeJS.ProcessEnv = { ...env };
+      delete readEnv.RR_WORKFLOW_OPERATOR_TOKEN;
+      // A large activity history must never queue ahead of the team picker.
+      const catalog = catalogWorker(pythonExe, repoRoot, readEnv);
+      const activity = catalogWorker(pythonExe, repoRoot, readEnv);
       const children = new Set<ChildProcess>();
       const watchers = new Map<string, fs.FSWatcher>();
       const exports = new Map<string, ExportState>();
@@ -128,6 +144,8 @@ export default function liveDataPlugin(): Plugin {
       let listGeneration = 0;
       let orgList: { rows: Organization[]; generation: number; expires: number } | undefined;
       let listRefresh: Promise<void> | undefined;
+      let prewarmTimer: ReturnType<typeof setTimeout> | undefined;
+      const prewarmQueue = new Map<string, number>();
 
       const reportFailure = (code: string, org?: string) => {
         // Subprocess errors can contain paths, environment values and private data.
@@ -153,10 +171,10 @@ export default function liveDataPlugin(): Plugin {
         for (let attempt = 0; attempt < 2 && !closed; attempt += 1) {
           const generation = listGeneration;
           if (orgList?.generation === generation && orgList.expires > Date.now()) return orgList.rows;
-          listRefresh ??= runPython(["pipeline.orgs", "list"], ORG_LIST_TIMEOUT_MS)
+          listRefresh ??= catalog.request("orgs", "default")
             .then((raw) => {
-              const rows = (JSON.parse(raw) as (Organization & { valid: boolean })[])
-                .filter(({ valid, id, name }) => valid === true && typeof id === "string" &&
+              const rows = (raw as (Organization & { valid?: boolean })[])
+                .filter(({ valid, id, name }) => (valid === undefined || valid === true) && typeof id === "string" &&
                   SAFE_ORG_ID.test(id) && typeof name === "string")
                 .map(({ id, name }) => ({ id, name }));
               if (!closed && generation === listGeneration) {
@@ -173,6 +191,7 @@ export default function liveDataPlugin(): Plugin {
         }
         throw new Error("Organization list invalidated");
       };
+      liveOrganizationRegistries.set(server, listOrgs);
 
       const exportState = (org: string) => {
         let state = exports.get(org);
@@ -182,6 +201,30 @@ export default function liveDataPlugin(): Plugin {
         }
         return state;
       };
+      const readProjection = async (org: string, state: ExportState, kind: "catalog" | "workflow"): Promise<string | undefined> => {
+        const entry: Projection = state[kind] ??= { updatedAt: 0 };
+        const age = Date.now() - entry.updatedAt;
+        const refreshAfterPending = kind === "workflow" && entry.dirty && entry.pending;
+        if (entry.text && !entry.pending && !entry.dirty && age < REFRESH_MS) return entry.text;
+        if (!entry.pending) {
+          entry.dirty = false;
+          const worker = kind === "catalog" ? catalog : activity;
+          entry.pending = worker.request(kind, org).then(data => {
+            if (state[kind] !== entry || closed) return;
+            entry.text = JSON.stringify(data);
+            entry.updatedAt = Date.now();
+          }).catch(() => reportFailure("interactive_read_failed", org))
+            .finally(() => { entry.pending = undefined; });
+        }
+        // Only serve a previous result from this exact generation. Definitions,
+        // team ownership or org changes discard both cache and pending result.
+        // Trace detail reads history only once. Wait for a requested activity
+        // refresh here while the independent team picker remains interactive.
+        if (kind === "workflow" || !entry.text || age >= MAX_SNAPSHOT_AGE_MS) await entry.pending;
+        if (refreshAfterPending && !closed && state[kind] === entry) return readProjection(org, state, kind);
+        if (state[kind] === entry && Date.now() - entry.updatedAt < MAX_SNAPSHOT_AGE_MS) return entry.text;
+      };
+
       const refreshExport = (org: string, state: ExportState) => {
         if (state.refresh || closed) return state.refresh?.done;
         const { generation } = state;
@@ -192,9 +235,10 @@ export default function liveDataPlugin(): Plugin {
           try {
             stage = fs.mkdtempSync(path.join(outDir, `${org}-`));
             const previous = state.snapshot?.dest;
-            const history = previous && path.join(previous, "history.jsonl");
+            const history = !state.usageOnly && previous && path.join(previous, "history.jsonl");
             if (history && fs.existsSync(history)) fs.copyFileSync(history, path.join(stage, "history.jsonl"));
-            await runPython(["pipeline.export_ui", "--repo", repoRoot, "--org", org, "--out", stage], EXPORT_TIMEOUT_MS);
+            await runPython(["pipeline.export_ui", "--repo", repoRoot, "--org", org, "--out", stage,
+              state.usageOnly ? "--usage-only" : "--skip-usage"], EXPORT_TIMEOUT_MS);
             if (!closed && state.generation === generation) {
               state.snapshot = { dest: stage, generation, startedAt, expires: Date.now() + REFRESH_MS };
               stage = undefined;
@@ -226,6 +270,31 @@ export default function liveDataPlugin(): Plugin {
         if (snapshot?.generation === state.generation &&
             Date.now() - snapshot.startedAt < MAX_SNAPSHOT_AGE_MS) return snapshot;
       };
+      const schedulePrewarm = () => {
+        if (closed || prewarmTimer || !prewarmQueue.size) return;
+        prewarmTimer = setTimeout(() => {
+          prewarmTimer = undefined;
+          if ([...exports.values()].some(state => state.refresh)) return schedulePrewarm();
+          const [org, generation] = prewarmQueue.entries().next().value!;
+          prewarmQueue.delete(org);
+          const state = exports.get(org);
+          const stillRegistered = org === "default" ||
+            (orgList?.generation === listGeneration && orgList.rows.some(row => row.id === org));
+          if (state && stillRegistered && state.generation === generation &&
+              (state.snapshot?.generation !== generation ||
+               Date.now() - state.snapshot.startedAt >= RENEW_AFTER_MS) && state.retryAt <= Date.now()) {
+            void refreshExport(org, state);
+          }
+          schedulePrewarm();
+        }, PREWARM_DELAY_MS);
+      };
+      const prewarm = (org: string, state: ExportState) => {
+        if (!state.refresh && (state.snapshot?.generation !== state.generation ||
+                               Date.now() - state.snapshot.startedAt >= RENEW_AFTER_MS)) {
+          prewarmQueue.set(org, state.generation);
+          schedulePrewarm();
+        }
+      };
       const refreshIfNeeded = async (org: string, state: ExportState) => {
         const snapshot = currentSnapshot(state);
         if (snapshot) {
@@ -242,7 +311,10 @@ export default function liveDataPlugin(): Plugin {
       };
 
       const invalidate = (state: ExportState, discardHistory = false) => {
+        if (state.usage) invalidate(state.usage, discardHistory);
         state.generation += 1;
+        state.catalog = undefined;
+        state.workflow = undefined;
         state.retryAt = 0;
         state.dirty = false;
         clearTimeout(state.timer);
@@ -255,11 +327,17 @@ export default function liveDataPlugin(): Plugin {
       const markDirty = (org: string) => {
         const state = exports.get(org);
         if (state) {
-          state.dirty = true;
-          scheduleRefresh(org, state);
+          if (state.workflow) state.workflow.dirty = true;
+          for (const source of [state, state.usage]) {
+            if (!source?.reportRequestedAt || Date.now() - source.reportRequestedAt >= KEEP_WARM_MS) continue;
+            source.dirty = true;
+            scheduleRefresh(org, source);
+          }
         }
       };
       const onChange = (dir: string, filename: string) => {
+        // Numeric receipt files are exporter cache artifacts, not telemetry.
+        if (/(?:^|[\\/])data[\\/]experiments[\\/]usage(?:[\\/]|$)/.test(`${dir}/${filename}`)) return;
         if (dir === "data" || dir === "traces") {
           if (dir === "data" && filename === "teams.yaml") {
             const state = exports.get("default");
@@ -293,7 +371,7 @@ export default function liveDataPlugin(): Plugin {
           markDirty("default");
         }
       };
-      const watchedDirs = ["data", "traces", "knowledge", "evals", "orgs"];
+      const watchedDirs = ["data", "traces", "knowledge", "evals", "orgs", "templates"];
       const watch = (dir: string, listener: (event: string, filename: string) => void) => {
         watchers.get(dir)?.close();
         watchers.delete(dir);
@@ -323,9 +401,16 @@ export default function liveDataPlugin(): Plugin {
       const refreshPrices = () => { void runPython(["pipeline.pricing"], PRICING_TIMEOUT_MS).catch(() => {}); };
       refreshPrices();
       const priceTimer = setInterval(refreshPrices, 60 * 60 * 1000);
-      void refreshExport("default", exportState("default"));
+      prewarm("default", exportState("default"));
+      const renewTimer = setInterval(() => {
+        for (const [org, state] of exports) {
+          if (state.reportRequestedAt && Date.now() - state.reportRequestedAt < KEEP_WARM_MS) prewarm(org, state);
+        }
+      }, 5000);
 
       const cleanupOnExit = () => {
+        catalog.close();
+        activity.close();
         for (const child of children) child.kill("SIGKILL");
         removeTemp(outDir);
       };
@@ -333,9 +418,18 @@ export default function liveDataPlugin(): Plugin {
       stop = () => {
         if (stopped) return stopped;
         closed = true;
+        liveOrganizationRegistries.delete(server);
+        catalog.close();
+        activity.close();
         process.removeListener("exit", cleanupOnExit);
         clearInterval(priceTimer);
-        for (const state of exports.values()) clearTimeout(state.timer);
+        clearInterval(renewTimer);
+        clearTimeout(prewarmTimer);
+        prewarmQueue.clear();
+        for (const state of exports.values()) {
+          clearTimeout(state.timer);
+          clearTimeout(state.usage?.timer);
+        }
         for (const watcher of watchers.values()) watcher.close();
         const stops = [...children].map((child) => new Promise<void>((resolve) => {
           child.once("close", () => resolve());
@@ -403,8 +497,21 @@ export default function liveDataPlugin(): Plugin {
               if (validatedGeneration !== listGeneration) continue;
               if (!orgs.some((item) => item.id === org)) { res.statusCode = 404; res.end(); return; }
             }
-            const state = exportState(org);
+            const reports = exportState(org);
+            const state = name === "usage.json"
+              ? reports.usage ??= { usageOnly: true, generation: 0, dirty: false, retryAt: 0 }
+              : reports;
             const generation = state.generation;
+            if (name === "catalog.json" || name === "workflow.json") {
+              const text = await readProjection(org, state, name === "catalog.json" ? "catalog" : "workflow");
+              if (state.generation !== generation || (org !== "default" && validatedGeneration !== listGeneration)) continue;
+              if (!text) return fail("organization_data_unavailable", "interactive_read_failed");
+              res.setHeader("Content-Type", "application/json; charset=utf-8");
+              res.end(text);
+              if (name === "catalog.json") prewarm(org, state);
+              return;
+            }
+            state.reportRequestedAt = Date.now();
             await refreshIfNeeded(org, state);
             if (state.generation !== generation || (org !== "default" && validatedGeneration !== listGeneration)) continue;
             const snapshot = currentSnapshot(state);

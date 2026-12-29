@@ -26,6 +26,24 @@ def test_deltas_and_pending():
     assert counters({}) is None
 
 
+def test_binary_codex_envelopes_preserve_usage(monkeypatch):
+    from pipeline import usage
+
+    ignored = b'{"timestamp":"2026-01-01","type":"response_item","payload":{"type":"token_count"}}'
+    lines = [event("task_started", turn_id="a").encode(), ignored, count(12).encode(),
+             event("task_complete", turn_id="a").encode()]
+    loads = json.loads
+
+    def track_loads(line):
+        assert line != ignored
+        return loads(line)
+
+    monkeypatch.setattr(usage.json, "loads", track_loads)
+    row, = turns(lines)
+    assert row["usage"]["total"] == 18
+    assert row["status"] == "final"
+
+
 def test_missing_usage_is_nonfatal_for_record_and_handoff(tmp_path,monkeypatch):
     monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     admit_session("missing", "plan", data_dir=tmp_path)

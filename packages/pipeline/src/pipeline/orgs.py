@@ -62,7 +62,7 @@ def list_orgs(root: Path) -> list[dict]:
         try:
             org = resolve_org(root, child.name)
             orgs.append({"id": org.org_id, "name": org.manifest.name, "path": str(org.org_root), "valid": True})
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, RecursionError, yaml.YAMLError) as exc:
             orgs.append({"id": child.name, "path": str(child), "valid": False, "error": str(exc)})
     return orgs
 

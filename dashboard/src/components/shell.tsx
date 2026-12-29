@@ -1,5 +1,5 @@
 import { organizationPath } from "@/lib/organizationPath";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity, AlertTriangle, BookOpenText, Building2, ChartScatter, ClipboardList, FilePenLine, FlaskConical,
@@ -11,6 +11,7 @@ import { TeamScopeContext, useTeamScope } from "@/lib/teamScope";
 import { useWorkflowSnapshot } from "@/lib/useWorkflowSnapshot";
 import { teamSelectionFromQuery, type TeamGroup } from "@/lib/teamMap";
 import { starters } from "@/lib/teamSetup";
+import { explorerView } from "@/lib/studioCatalog";
 import { TeamLibrary } from "./TeamLibrary";
 
 const GROUPS = [
@@ -72,8 +73,16 @@ export function Shell() {
   const query = new URLSearchParams(location.search);
   const onWorkflow = location.pathname === "/workflow";
   const onActivity = location.pathname === "/traces";
-  const following = (onWorkflow || onActivity) && !query.has("example") && !query.has("team");
-  const snapshot = useWorkflowSnapshot(following);
+  const onTrace = location.pathname.startsWith("/traces/");
+  const starterPreview = query.has("example") || query.has("team");
+  const needsHistory = onActivity || onTrace || (onWorkflow && !starterPreview);
+  const snapshot = useWorkflowSnapshot({
+    orgId,
+    route: onTrace ? "/traces" : location.pathname,
+    needsHistory,
+    waitForHistory: onActivity || onTrace || (needsHistory && explorerView(query) === "runs"),
+    follow: (onWorkflow || onActivity) && !starterPreview,
+  });
   const [created, setCreated] = useState<TeamGroup[]>([]);
   const stored = snapshot.payload?.teams ?? [];
   const groups = [...stored, ...created.filter(team => !stored.some(item => item.id === team.id))];
@@ -94,14 +103,17 @@ export function Shell() {
     const keepPage = catalog || ((onActivity || location.pathname === "/settings") && !params.has("example"));
     navigate({ pathname: keepPage ? location.pathname : "/workflow", search: params.toString() });
   };
-  // Re-entering the map after an approved change needs fresh definitions.
-  const { refresh } = snapshot;
-  useEffect(() => { if (onWorkflow || onActivity) refresh(); }, [onWorkflow, onActivity, refresh]);
   useEffect(() => {
-    fetch("/api/orgs").then(async (res) => {
+    const controller = new AbortController();
+    fetch("/api/orgs", { signal: controller.signal }).then(async (res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      setOrgs(await res.json());
-    }).catch(() => setError("Organization list is unavailable. The current view is still available."));
+      const organizations = await res.json();
+      if (!Array.isArray(organizations)) throw new Error("Invalid organization list");
+      if (!controller.signal.aborted) setOrgs(organizations);
+    }).catch(() => {
+      if (!controller.signal.aborted) setError("Organization list is unavailable. The current view is still available.");
+    });
+    return () => controller.abort();
   }, []);
   useEffect(() => setMenuOpen(false), [location.pathname]);
   useEffect(() => {
@@ -153,7 +165,7 @@ export function Shell() {
             <span className="text-[.6875rem] font-medium text-muted">{preview ? "Team · Preview" : "Team"}</span>
             <select aria-label="Team" className="rr-focus -ml-1 min-w-0 truncate bg-transparent text-sm font-semibold" value={scopeQuery} onChange={event => changeTeam(event.target.value)}>
               <option value="">All teams</option>
-              {scopeQuery && !map && <option value={scopeQuery}>{snapshot.loaded ? "Unavailable" : "Loading…"}</option>}
+              {scopeQuery && !map && <option value={scopeQuery}>{snapshot.teamsLoaded ? "Unavailable" : "Loading…"}</option>}
               {groups.map(team => <option key={team.id} value={"group=" + team.id}>{team.name}</option>)}
               {authoring && <option value="new">+ New team</option>}
               {examples.length > 0 && <optgroup label="Starter previews">
@@ -176,12 +188,16 @@ export function Shell() {
         <Navigation onNavigate={() => setMenuOpen(false)} />
       </dialog>
       {scopeQuery && (catalog || onWorkflow) && !map
-        ? <div role="status" className="p-6 text-sm">{snapshot.loaded
+        ? <div role="status" className="p-6 text-sm">{snapshot.catalogError && !snapshot.payload?.team_maps
+          ? <>{snapshot.catalogError} <button type="button" className="font-semibold text-accent-mid underline" onClick={snapshot.refresh}>Retry</button></>
+          : snapshot.teamsLoaded
           ? <>This team is unavailable in {organizationName}. <button type="button" className="font-semibold text-accent-mid underline" onClick={() => changeTeam("")}>Show all teams</button></>
           : "Loading team…"}</div>
         : map && catalog && (preview || location.pathname !== "/studio")
           ? <TeamLibrary key={scopeQuery} map={map} />
-          : <Outlet key={onWorkflow ? "workflow" : scopeQuery} />}
+          : <Suspense fallback={<div role="status" className="p-6 text-sm">Loading page…</div>}>
+              <Outlet key={onWorkflow ? "workflow" : scopeQuery} />
+            </Suspense>}
     </main>
   </div></TeamScopeContext.Provider>;
 }

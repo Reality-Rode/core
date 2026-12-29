@@ -1,18 +1,21 @@
+import { lazy } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { Shell } from "@/components/shell";
-import { OverviewPage } from "@/pages/Overview";
-import { AgentsPage } from "@/pages/Agents";
-import { AgentDetailPage } from "@/pages/AgentDetail";
-import { TracesPage } from "@/pages/Traces";
-import { TraceInspectorPage } from "@/pages/TraceInspector";
-import { KnowledgePage } from "@/pages/Knowledge";
-import { EvalsPage } from "@/pages/Evals";
-import { CorrelationPage } from "@/pages/Correlation";
-import { SettingsPage } from "@/pages/Settings";
-import { WorkflowPage } from "@/pages/Workflow";
-import { ExperimentsPage } from "@/pages/Experiments";
-import { StudioPage } from "@/pages/Studio";
-import { EconomicsPage } from "@/pages/Economics";
+
+// Let the shared shell load the team picker while the selected page loads.
+const OverviewPage = lazy(() => import("@/pages/Overview").then(m => ({ default: m.OverviewPage })));
+const AgentsPage = lazy(() => import("@/pages/Agents").then(m => ({ default: m.AgentsPage })));
+const AgentDetailPage = lazy(() => import("@/pages/AgentDetail").then(m => ({ default: m.AgentDetailPage })));
+const TracesPage = lazy(() => import("@/pages/Traces").then(m => ({ default: m.TracesPage })));
+const TraceInspectorPage = lazy(() => import("@/pages/TraceInspector").then(m => ({ default: m.TraceInspectorPage })));
+const KnowledgePage = lazy(() => import("@/pages/Knowledge").then(m => ({ default: m.KnowledgePage })));
+const EvalsPage = lazy(() => import("@/pages/Evals").then(m => ({ default: m.EvalsPage })));
+const CorrelationPage = lazy(() => import("@/pages/Correlation").then(m => ({ default: m.CorrelationPage })));
+const SettingsPage = lazy(() => import("@/pages/Settings").then(m => ({ default: m.SettingsPage })));
+const WorkflowPage = lazy(() => import("@/pages/Workflow").then(m => ({ default: m.WorkflowPage })));
+const ExperimentsPage = lazy(() => import("@/pages/Experiments").then(m => ({ default: m.ExperimentsPage })));
+const StudioPage = lazy(() => import("@/pages/Studio").then(m => ({ default: m.StudioPage })));
+const EconomicsPage = lazy(() => import("@/pages/Economics").then(m => ({ default: m.EconomicsPage })));
 
 export function App() {
   const match = window.location.pathname.match(/^\/o\/([^/]+)(?=\/|$)/);

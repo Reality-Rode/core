@@ -22,7 +22,7 @@ import { displayName } from "@/lib/displayNames";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
 import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "@/lib/studioScope";
-import { deliveryChoices, type TeamGroup, type TeamMap } from "@/lib/teamMap";
+import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
 import {
   addTeamWorkflow,
@@ -34,8 +34,6 @@ import {
   isAuthoringAvailable,
   listAuthorProposals,
   listDrafterProviders,
-  loadKnowledgeResult,
-  loadWorkflow,
   previewAuthorProposal,
   promoteAuthorProposal,
   refineWithAgent,
@@ -55,6 +53,8 @@ type ArtifactKind = "policy" | "role" | "workflow";
 type AgentJob = "draft" | "resume" | "refine";
 type ReadyDraft = { draft: DraftProposal; editorVersion: number; tab: StudioTab; recovered: boolean };
 const codexProvider = "codex-local";
+const emptyKnowledge: KnowledgeRow[] = [];
+const emptyWorkflows: WorkflowCatalogRow[] = [];
 const mockProvider: DrafterProvider = {
   id: "mock",
   label: "Mock",
@@ -342,20 +342,24 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     }, { replace });
   }, [setSearchParams]);
 
-  const [knowledge, setKnowledge] = useState<KnowledgeRow[]>([]);
-  const [catalogWorkflows, setCatalogWorkflows] = useState<WorkflowCatalogRow[]>([]);
-  const [activeRoles, setActiveRoles] = useState<TeamMap["roles"]>();
-  const [availableToAssign, setAvailableToAssign] = useState<{ id: string }[]>([]);
-  const [catalogReady, setCatalogReady] = useState(false);
+  const { catalog, catalogError, refreshCatalog } = useTeamScope().snapshot;
+  const knowledge = catalog?.knowledge ?? emptyKnowledge;
+  const catalogWorkflows = catalog?.workflow.workflows ?? emptyWorkflows;
+  const activeRoles = catalog?.workflow.team_maps?.current?.roles;
+  const groups = catalog?.workflow.teams;
+  const assignableTeams = catalog?.workflow.workflow_assignment_team_ids ?? [];
+  const availableToAssign = useMemo(() => activeRoles && groups ? unassignedRoles(activeRoles, groups) : [], [activeRoles, groups]);
+  const catalogReady = Boolean(catalog?.knowledge);
   const policies = useMemo(() => scopedDefinitions(knowledge.filter((row) => row.type === "policy"), map?.policies), [knowledge, map]);
   const roles = useMemo(() => scopedDefinitions(knowledge.filter((row) => row.type === "role"), map?.roles), [knowledge, map]);
-  const [defaultWorkflow, setDefaultWorkflow] = useState<string | null>();
-  const preferred = searchParams.get("edit") ?? defaultWorkflow;
+  const preferred = searchParams.get("edit") ?? catalog?.workflow.default_workflow;
   const workflows = useMemo(() => deliveryChoices(scopedDefinitions(catalogWorkflows, map?.workflows), preferred),
     [catalogWorkflows, map, preferred]);
   const defaults = useMemo(() => studioDraftDefaults(scopedDefinitions(roles, activeRoles), policies, map), [roles, activeRoles, policies, map]);
-  const [proposals, setProposals] = useState<AuthoringProposal[]>([]);
+  const [proposals, setProposals] = useState<AuthoringProposal[] | null>(null);
+  const [proposalsError, setProposalsError] = useState<string | null>(null);
   const [configuredProviders, setConfiguredProviders] = useState<DrafterProvider[]>([]);
+  const [providersError, setProvidersError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [authoringBusy, setBusy] = useState(false);
@@ -407,8 +411,6 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [proposalDetail, setProposalDetail] = useState<AuthoringProposalDetail | null>(null);
-  const [groups, setGroups] = useState<TeamGroup[]>([]);
-  const [assignableTeams, setAssignableTeams] = useState<string[]>([]);
   const [teamChoice, setTeamChoice] = useState<string>();
   const [teamError, setTeamError] = useState<string | null>(null);
   const [confirmWeakening, setConfirmWeakening] = useState(false);
@@ -466,47 +468,51 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     (draftKind === "role" && !defaults.mockRoleAvailable || draftKind === "workflow" && !defaults.mockWorkflowAvailable);
   const canGenerateDraft = catalogReady && (draftKind !== "workflow" || canDraftWorkflow) && !mockDraftUnavailable;
 
-  const refreshAll = useCallback(async () => {
-    setError(null);
-    const cacheBust = Date.now();
-    const [kRes, wRes] = await Promise.all([loadKnowledgeResult(cacheBust), loadWorkflow(cacheBust)]);
-    setKnowledge(kRes.data);
-    setCatalogWorkflows(wRes.data?.workflows ?? []);
-    setDefaultWorkflow(wRes.data?.default_workflow);
-    const active = wRes.data?.team_maps?.current?.roles;
-    setActiveRoles(active);
-    // Read eligibility and existing links from one catalog revision.
-    setGroups(wRes.data?.teams ?? []);
-    setAssignableTeams(wRes.data?.workflow_assignment_team_ids ?? []);
-    setAvailableToAssign(active && wRes.data?.teams ? unassignedRoles(active, wRes.data.teams) : []);
-    setCatalogReady(!kRes.error && !wRes.error);
-    if (kRes.error || wRes.error) setError(kRes.error || wRes.error);
-
-    if (!authoringEnabled) {
-      setProposals([]);
-      setConfiguredProviders([]);
-      return;
-    }
-
+  const proposalListRequest = useRef<AbortController | null>(null);
+  const refreshProposals = useCallback(async () => {
+    if (!mounted.current || !authoringEnabled) return;
+    proposalListRequest.current?.abort();
+    const controller = new AbortController();
+    proposalListRequest.current = controller;
+    setProposalsError(null);
     try {
-      const [propRows, provRows] = await Promise.all([listAuthorProposals(), listDrafterProviders()]);
-      setProposals(propRows);
-      setConfiguredProviders(provRows);
-      const def = provRows.find((p) => p.is_default)?.id || provRows[0]?.id || "mock";
-      setDraftProvider((cur) => cur || def);
-      setRefineProvider((cur) => cur || def);
+      const rows = await listAuthorProposals(undefined, controller.signal);
+      if (!controller.signal.aborted) setProposals(rows);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (!controller.signal.aborted) setProposalsError(err instanceof Error ? err.message : String(err));
     }
   }, [authoringEnabled]);
 
   useEffect(() => {
-    refreshAll();
-  }, [refreshAll]);
+    if (activeTab !== "proposals") return;
+    let current = true;
+    queueMicrotask(() => { if (current) void refreshProposals(); });
+    return () => {
+      current = false;
+      proposalListRequest.current?.abort();
+    };
+  }, [activeTab, refreshProposals]);
+
+  const needsProviders = draftOpen || proposalDetail?.proposal.status === "staged";
+  useEffect(() => {
+    if (!authoringEnabled || !needsProviders) return;
+    const controller = new AbortController();
+    setProvidersError(null);
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return;
+      void listDrafterProviders(controller.signal).then(rows => {
+        if (!controller.signal.aborted) setConfiguredProviders(rows);
+      }, err => {
+        if (!controller.signal.aborted) setProvidersError(err instanceof Error ? err.message : String(err));
+      });
+    });
+    return () => controller.abort();
+  }, [authoringEnabled, needsProviders]);
 
   const filteredProposals = useMemo(() => {
-    if (statusFilter === "all") return proposals;
-    return proposals.filter((p) => p.status === statusFilter);
+    const rows = proposals ?? [];
+    if (statusFilter === "all") return rows;
+    return rows.filter((p) => p.status === statusFilter);
   }, [proposals, statusFilter]);
 
   const docLoadReqRef = useRef(0);
@@ -712,8 +718,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       });
       setBanner(`Staged proposal ${res.proposal.id}`);
       setUndoShadow(null);
-      await refreshAll();
       setTab("proposals");
+      if (activeTab === "proposals") void refreshProposals();
       await handleOpenProposal(res.proposal.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -768,10 +774,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     }
   };
 
-  const { snapshot: teamSnapshot } = useTeamScope();
   const workflowProposal = proposalDetail?.proposal.kind === "workflow" ? proposalDetail.proposal : null;
-  const linked = groups.filter(team => workflowProposal && team.workflow_ids.includes(workflowProposal.target_id));
-  const choices = groups.filter(team => assignableTeams.includes(team.id) && !linked.includes(team));
+  const linked = (groups ?? []).filter(team => workflowProposal && team.workflow_ids.includes(workflowProposal.target_id));
+  const choices = (groups ?? []).filter(team => assignableTeams.includes(team.id) && !linked.includes(team));
   const destination = choices.find(team => team.id === (teamChoice ?? searchParams.get("group")));
 
   const handlePromote = async () => {
@@ -798,11 +803,10 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         }
       }
       if (!mounted.current) return;
-      teamSnapshot.refresh();
       const message = promote ? `Promoted ${target_id} to live knowledge.` : `${target_id} is live.`;
       setBanner(linkError ?? (message + (team ? ` Added to ${team.name}.` :
         kind === "role" && map ? " Check the role picker when editing a workflow step." : "")));
-      await refreshAll();
+      await Promise.all([refreshCatalog(), refreshProposals()]);
       if (mounted.current && proposalRequest.current === request) {
         await handleOpenProposal(id);
         if (linkError && proposalRequest.current === request + 1) {
@@ -827,7 +831,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         reason: "Discarded from Studio",
       });
       setBanner(`Discarded proposal ${proposalDetail.proposal.id}.`);
-      await refreshAll();
+      await refreshProposals();
       await handleOpenProposal(proposalDetail.proposal.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -867,7 +871,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       if (controller.signal.aborted) return;
       setRefineFeedback("");
       setBanner(`Refined and re-staged ${proposalDetail.proposal.id}.`);
-      await refreshAll();
+      await refreshProposals();
       if (!controller.signal.aborted) await handleOpenProposal(proposalDetail.proposal.id);
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -901,6 +905,10 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         </div>
       ) : null}
       <ErrorBanner message={error} title="Authoring error" />
+      {needsProviders && <ErrorBanner message={providersError} title="Draft providers unavailable" />}
+      <ErrorBanner message={catalogError} title="Team catalog unavailable" />
+      {catalogError && <button type="button" className="rr-focus mb-3 text-sm font-semibold text-accent-mid hover:underline"
+        onClick={() => void refreshCatalog()}>Retry catalog</button>}
       <ErrorBanner message={resumeError} title="Draft recovery error" />
       {pendingJob === "resume" && (
         <div className="mb-4 rounded-control border border-border bg-surface-subtle px-4 py-2.5">
@@ -982,7 +990,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             {
               id: "proposals",
               label: "Organization proposals",
-              count: proposals.filter((p) => p.status === "staged").length,
+              count: proposals?.filter((p) => p.status === "staged").length,
             },
           ]}
         />
@@ -1124,7 +1132,12 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             ))}
           </div>
 
-          {filteredProposals.length === 0 ? (
+          <ErrorBanner message={proposalsError} title="Proposals unavailable" />
+          {proposalsError && <button type="button" className="rr-focus text-sm font-semibold text-accent-mid hover:underline"
+            onClick={() => void refreshProposals()}>Retry proposals</button>}
+          {authoringEnabled && !proposals && !proposalsError ? <JobStatus>Loading proposals…</JobStatus>
+          : !proposals && proposalsError ? null
+          : filteredProposals.length === 0 ? (
             <EmptyState
               title="No proposals in queue"
               hint="Stage a new policy, role, or workflow from the tabs above or use Draft with Agent."
@@ -1201,7 +1214,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               </button>
             </div>
 
-            {catalogReady && (activeTab === "workflows" ? workflows : activeTab === "roles" ? roles : policies).length === 0 ? (
+            {!catalogReady && !catalogError ? <JobStatus>Loading team catalog…</JobStatus>
+              : catalogReady && (activeTab === "workflows" ? workflows : activeTab === "roles" ? roles : policies).length === 0 ? (
               <EmptyState title={`No ${activeTab} ${map ? "in this team" : "yet"}`} hint={map
                 ? "Team membership comes from the active team configuration. New definitions are proposed at the organization level."
                 : "Select New to start a draft."} />
