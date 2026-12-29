@@ -1,6 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, Laptop, LoaderCircle, MessageCircle, Plus, Sparkles, Trash2, X } from "lucide-react";
-import { studioRequest } from "@/components/CodexSetup";
+import { studioRequest } from "@/lib/studioRequest";
+import { providerError, resolveModel, selectionPayload, sourceLabel, type ModelSource } from "@/lib/modelSelection";
+import { type AIConnectionState } from "@/components/AIConnections";
+import { ModelPicker } from "@/components/ModelPicker";
 import { checkInterviewDraft, isSafeLine, nextScenario, unansweredScenarios, type Preference, type Scenario } from "@/lib/shadowing";
 import "./shadowInterview.css";
 
@@ -10,12 +13,12 @@ type ShadowInterviewProps = {
   targetId: string;
   markdown: string;
   initialBrief: string;
-  codexPermitted: boolean;
+  connections: AIConnectionState;
   onClose: () => void;
   onApply: (preferences: Preference[]) => void;
 };
 
-type Provider = "local" | "codex-local";
+const offlineScenarios = [{ id: "local", label: "On this device", available: true, local: true }];
 type InterviewStep = "intro" | "question" | "review";
 
 const triggerLimit = 160;
@@ -36,7 +39,7 @@ export function ShadowInterview({
   targetId,
   markdown,
   initialBrief,
-  codexPermitted,
+  connections,
   onClose,
   onApply,
 }: ShadowInterviewProps) {
@@ -47,7 +50,12 @@ export function ShadowInterview({
   const briefId = useId();
   const [step, setStep] = useState<InterviewStep>("intro");
   const [brief, setBrief] = useState(initialBrief.slice(0, briefLimit));
-  const [pending, setPending] = useState<Provider | null>(null);
+  const [picked, setPicked] = useState<string | null>(null);
+  const [source, setSource] = useState<ModelSource>();
+  const [pending, setPending] = useState(false);
+  const selection = resolveModel(connections.catalog, offlineScenarios, picked, "local");
+  const payload = selectionPayload(selection);
+  const local = Boolean(selection.configured?.local);
   const [error, setError] = useState("");
   const [applyError, setApplyError] = useState("");
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
@@ -93,8 +101,8 @@ export function ShadowInterview({
     onClose();
   }
 
-  async function start(provider: Provider) {
-    if (request.current || (provider === "codex-local" && !codexPermitted)) return;
+  async function start() {
+    if (request.current || !payload || (!local && connections.busy)) return;
     const cleanBrief = brief.trim();
     if (!cleanBrief && briefRequired) {
       setError(`Add a short example or describe what this ${kind} should cover.`);
@@ -113,23 +121,26 @@ export function ShadowInterview({
     }
     const controller = new AbortController();
     request.current = controller;
-    setPending(provider);
+    setPicked(selection.value);
+    setPending(true);
     setError("");
     try {
-      const result = await studioRequest<{ provider: string; scenarios: Scenario[] }>(
+      const result = await studioRequest<{ provider: string; scenarios: Scenario[]; source?: ModelSource }>(
         organization,
         "shadow/scenarios",
-        { kind, target_id: targetId, artifact_markdown: markdown, brief: cleanBrief, provider },
+        { kind, target_id: targetId, artifact_markdown: markdown, brief: cleanBrief, ...payload },
         controller.signal,
       );
       if (controller.signal.aborted) return;
-      if (result.provider !== provider) throw new Error("Provider mismatch");
+      if (local ? result.provider !== "local" : !result.source || result.source.provider !== selection.model?.provider ||
+        result.source.model !== selection.model.model) throw new Error("REFUSE_RESULT");
       const available = unansweredScenarios(markdown, result.scenarios);
       const first = nextScenario(available, []);
       if (!first) {
         setError("These decisions are already in your draft. Try another example.");
         return;
       }
+      setSource(result.source);
       setScenarios(available);
       setTrail([first]);
       setSeen([first.id]);
@@ -145,20 +156,20 @@ export function ShadowInterview({
             setError("The saved scenario request expired. Start again to prepare a fresh set.");
             break;
           case "REFUSE_JOB_OFFLINE":
-            setError("Studio lost contact with the scenario job. Check the local connection, then use the same example and provider to try again.");
+            setError("Studio lost contact with the scenario job. Check the local connection, then use the same example and model to try again.");
             break;
           case "REFUSE_BACKEND_BUSY":
             setError("The local Studio worker is busy. Try again when the current request finishes.");
             break;
           default:
-            setError(provider === "local"
+            setError(providerError(message) ?? (local
               ? "Couldn't prepare scenarios. Check the draft and try again."
-              : "Couldn't prepare scenarios with Codex. Check the connection or try on this device.");
+              : "Couldn't prepare scenarios. Check the connection or try on this device."));
         }
       }
     } finally {
       if (request.current === controller) request.current = null;
-      if (!controller.signal.aborted) setPending(null);
+      if (!controller.signal.aborted) setPending(false);
     }
   }
 
@@ -233,10 +244,10 @@ export function ShadowInterview({
       </header>
 
       {step === "intro" && (
-        <form className="shadow-interview__body shadow-interview__enter" onSubmit={(event) => { event.preventDefault(); void start("local"); }}>
+        <form className="shadow-interview__body shadow-interview__enter" onSubmit={(event) => { event.preventDefault(); void start(); }}>
           <h2 id={titleId} ref={heading} tabIndex={-1}>How would you handle it?</h2>
           <p>Talk through a few everyday decisions for this {kind}. Keep the preferences you want to add to the draft.</p>
-          <fieldset disabled={pending !== null} aria-busy={pending !== null} className="min-w-0">
+          <fieldset disabled={pending} aria-busy={pending} className="min-w-0">
             <div className="shadow-interview__intro-field">
               <label htmlFor={briefId}>Give us a situation to start with {!briefRequired && <span>(optional)</span>}</label>
               <input
@@ -245,30 +256,29 @@ export function ShadowInterview({
                 value={brief}
                 maxLength={briefLimit}
                 aria-required={briefRequired}
-                disabled={pending !== null}
+                disabled={pending}
                 className="disabled:opacity-50"
                 placeholder={kind === "role" ? "A playtest finds a visual issue just before a demo" : "A refund request arrives just outside the usual window"}
                 onChange={(event) => { setBrief(event.target.value); setError(""); }}
               />
             </div>
-            <div className="shadow-interview__local">
-              <button type="submit" className="shadow-interview__primary" disabled={pending !== null}>
-                <Laptop aria-hidden="true" size={17} /> Start on this device <ArrowRight aria-hidden="true" size={17} />
+            <div className="mt-3 space-y-2">
+              <ModelPicker setup={connections} legacy={offlineScenarios} value={selection.value}
+                onChange={value => { setPicked(value); setError(""); }} disabled={pending} unavailable={selection.unavailable} />
+              {selection.model && <p className="text-xs">
+                {selection.model.provider === "claude-code" ? "The prompt includes approved draft details and your example."
+                  : <>Scenario generation sends approved details from the draft and your example to {sourceLabel(selection.model)}.</>} Your answers stay here.
+              </p>}
+              <button type="submit" className="shadow-interview__primary" disabled={pending || !payload || (!local && connections.busy)}>
+                {local ? <Laptop aria-hidden="true" size={17} /> : <Sparkles aria-hidden="true" size={17} />}
+                {local ? "Start on this device" : selection.model?.provider === "claude-code" ? "Ask Claude" : "Generate scenarios"} <ArrowRight aria-hidden="true" size={17} />
               </button>
             </div>
-            {codexPermitted && (
-              <div className="shadow-interview__codex">
-                <p>Codex may send the draft body, type, ID and example off this device. Use only approved details. Your answers stay here until you add them to the draft.</p>
-                <button type="button" className="shadow-interview__secondary" disabled={pending !== null} onClick={() => void start("codex-local")}>
-                  <Sparkles aria-hidden="true" size={16} /> Start with Codex
-                </button>
-              </div>
-            )}
           </fieldset>
           {pending && (
             <div>
               <p className="shadow-interview__status" role="status"><LoaderCircle size={16} aria-hidden="true" /> Preparing scenarios…</p>
-              <p className="mt-1 text-xs">If you close Shadowing, reopen it with the same example and provider to reconnect.</p>
+              {selection.model?.provider !== "claude-code" && <p className="mt-1 text-xs">If you close Shadowing, reopen it with the same example and model to reconnect.</p>}
             </div>
           )}
           {error && <p className="shadow-interview__error" role="alert">{error}</p>}
@@ -280,6 +290,7 @@ export function ShadowInterview({
           <div className="shadow-interview__body shadow-interview__enter" key={current.id}>
             <h2 id={titleId} ref={heading} tabIndex={-1}>{current.title}</h2>
             <p>{current.situation}</p>
+            {source && <p className="text-xs">{source.handoff ? "" : "Scenarios by "}{sourceLabel(source)}</p>}
             <div className="shadow-interview__choices">
               {current.choices.map((choice) => (
                 <button type="button" className="shadow-interview__choice" key={choice.label} onClick={() => respond(choice.preference, choice.next)}>
@@ -308,6 +319,7 @@ export function ShadowInterview({
         <>
           <div className="shadow-interview__body shadow-interview__enter">
             <h2 id={titleId} ref={heading} tabIndex={-1}>Review your preferences</h2>
+            {source && <p className="text-xs">{source.handoff ? "" : "Scenarios by "}{sourceLabel(source)}</p>}
             {reviewRows.length ? (
               <>
                 <p>Check each example against your rules. Edit or remove anything that doesn’t fit.</p>

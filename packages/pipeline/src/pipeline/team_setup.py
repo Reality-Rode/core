@@ -8,7 +8,10 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 
 import yaml
 from knowledge.org_schema import OrgManifest, OrgTeam, TeamDirectory, load_manifest, validate_slug
@@ -22,10 +25,81 @@ from .team_maps import TEAM_DIRECTORY_LIMIT, build_team_map, export_teams, local
 
 
 REQUEST_LIMIT = 16 * 1024
+GUIDED_REQUEST_LIMIT = 128 * 1024
 
 
 class SetupError(ValueError):
     """A validation message safe to return to the dashboard."""
+
+
+def _new_project_path(value: str) -> Path:
+    path = Path(value)
+    if (not path.is_absolute() or value.startswith(("//", "\\\\")) or not path.name
+            or any(part.casefold() in ("..", ".git") for part in path.parts[1:])):
+        raise SetupError("Enter an absolute path for a new folder on a local drive")
+    if os.name == "nt":
+        is_reserved = getattr(os.path, "isreserved", lambda part: Path(part).is_reserved())
+        if (path.name.rstrip(" .") != path.name or is_reserved(path.name)
+                or any(char in path.name for char in '<>:"|?*')):
+            raise SetupError("Enter a valid new project folder name")
+    try:
+        parent = orgs._local_target_path(path.parent)
+    except FileNotFoundError:
+        raise SetupError("Choose an existing local parent folder") from None
+    except (ValueError, OSError):
+        raise SetupError("Choose an existing local parent folder without links or junctions") from None
+    target = parent / path.name
+    try:
+        target.lstat()
+    except FileNotFoundError:
+        return target
+    raise SetupError("Choose a new project folder that does not already exist")
+
+
+def _initialize_new_project(target: Path) -> None:
+    try:
+        git = shutil.which("git")
+        if git is None:
+            raise SetupError("Install Git before creating a new project folder")
+        target = _new_project_path(str(target))
+        parent = _stat(target.parent, directory=True)
+        env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+        env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+        with tempfile.TemporaryDirectory(prefix=".rr-project-", dir=target.parent) as folder:
+            stage = Path(folder)
+            _stat(stage, directory=True)
+            for args in (
+                ["init", "--quiet", "--template=", "--initial-branch=main"],
+                ["-c", "core.hooksPath=.git/rr-disabled-hooks", "-c", "user.name=RealityRode",
+                 "-c", "user.email=realityrode@localhost", "commit", "--quiet", "--allow-empty",
+                 "--no-gpg-sign", "-m", "Initialize project"],
+            ):
+                subprocess.run([git, *args], cwd=stage, env=env, check=True, capture_output=True, timeout=20)
+            orgs.validate_git_checkout_root(stage, local_only=True)
+            # The managed instructions refer to this operator's local runtime.
+            # Only a fresh repository gets this root-only, local exclusion.
+            info = stage / ".git" / "info"
+            info.mkdir(exist_ok=True)
+            _stat(info, directory=True)
+            with (info / "exclude").open("xb") as exclude:
+                exclude.write(b"/AGENTS.md\n")
+            _new_project_path(str(target))
+            if not os.path.samestat(parent, _stat(target.parent, directory=True)):
+                raise SetupError("The parent folder changed during project creation")
+            try:
+                target.mkdir(mode=0o700)
+            except FileExistsError:
+                raise SetupError("Choose a new project folder that does not already exist") from None
+            created = _stat(target, directory=True)
+            try:
+                (stage / ".git").rename(target / ".git")
+            except OSError:
+                # An empty reservation can be released without removing project data.
+                if os.path.samestat(created, _stat(target, directory=True)):
+                    target.rmdir()
+                raise
+    except (OSError, subprocess.SubprocessError):
+        raise SetupError("Could not initialize Git in the new project folder") from None
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict:
@@ -39,9 +113,9 @@ def _invalid_constant(_: str) -> None:
     raise SetupError("Invalid JSON value")
 
 
-def _read_request() -> dict:
-    raw = sys.stdin.buffer.read(REQUEST_LIMIT + 1)
-    if len(raw) > REQUEST_LIMIT:
+def _read_request(limit: int = REQUEST_LIMIT) -> dict:
+    raw = sys.stdin.buffer.read(limit + 1)
+    if len(raw) > limit:
         raise SetupError("Setup request exceeds the size limit")
     try:
         request = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields, parse_constant=_invalid_constant)
@@ -66,6 +140,13 @@ def _name(value: object) -> str:
             or not value.isprintable() or redact_text(value) != value):
         raise SetupError("Enter a valid name of at most 100 characters")
     return value.strip()
+
+
+def _separate_new_project(root: Path, target_repo: str) -> Path:
+    target = _new_project_path(target_repo)
+    if target.parent.resolve(strict=True).is_relative_to(root.resolve(strict=True)):
+        raise SetupError("Choose a new project folder separate from the RealityRode installation")
+    return target
 
 
 def _ids(value: object) -> list[str]:
@@ -116,6 +197,45 @@ def create_organization(root: Path, selected_org: str, request: dict) -> dict:
 
         result["onboarding"] = onboard_project(root, org_id)
     return result
+
+
+def create_guided_project(root: Path, selected_org: str, request: dict) -> dict:
+    from .authoring import _require_host_authoring
+    from .project_onboarding import onboard_project
+    from .team_directories import check_new_project_route
+    from .wizard_plan import WizardPlan
+
+    _require_host_authoring()
+    if selected_org != "default":
+        raise SetupError("Create guided projects from Default")
+    if request.keys() != {"id", "name", "target_repo", "plan"}:
+        raise SetupError("Invalid guided project setup fields")
+    org_id = _slug(request["id"])
+    if org_id == "default":
+        raise SetupError("Organization ID already exists")
+    name = _name(request["name"])
+    value = request["target_repo"]
+    if (not isinstance(value, str) or len(value) > 4096
+            or not value.isprintable() or redact_text(value) != value):
+        raise SetupError("Enter the absolute path of a new local project folder")
+    try:
+        plan = WizardPlan.model_validate(request["plan"])
+    except ValueError:
+        raise SetupError("Review the guided project plan and its role and policy references") from None
+    target = _separate_new_project(root, value)
+
+    def initialize(path: Path) -> None:
+        check_new_project_route(root, path)
+        _initialize_new_project(path)
+
+    try:
+        orgs.create(root, org_id, name, template=orgs.EMPTY_TEMPLATE, target_repo=str(target), local_only=True,
+                    _initialize_target=initialize, _guided_plan=plan)
+    except orgs.OrganizationExistsError:
+        raise SetupError("Organization ID already exists") from None
+    except orgs.OrganizationPublicationError:
+        raise SetupError("The Git folder was created before organization setup stopped. Choose a new folder to retry.") from None
+    return {"ok": True, "id": org_id, "onboarding": onboard_project(root, org_id)}
 
 
 def _team_scope(root: Path, org_id: str) -> tuple[Path, OrgManifest | None]:
@@ -240,8 +360,21 @@ def add_team_workflow(root: Path, selected_org: str, request: dict) -> dict:
     return {"ok": True, "team": projected}
 
 
+def upgrade_guided_project(root: Path, selected_org: str, request: dict) -> dict:
+    from .guided_upgrade import UpgradeError, upgrade
+
+    try:
+        return upgrade(root, selected_org, request)
+    except UpgradeError as exc:
+        raise SetupError(str(exc)) from None
+    except (ValueError, KeyError, TypeError, yaml.YAMLError):
+        raise SetupError("Check the guided definitions, mandatory policies and upgrade settings.") from None
+
+
 def main(argv=None) -> int:
     actions = {
+        "create-guided-project": create_guided_project,
+        "upgrade-guided-project": upgrade_guided_project,
         "create-organization": create_organization,
         "create-team": create_team,
         "add-team-workflow": add_team_workflow,
@@ -254,7 +387,8 @@ def main(argv=None) -> int:
         root = Path.cwd().resolve()
         if find_code_root(root) != root:
             raise SetupError("Run team setup from the checkout root")
-        request = _read_request()
+        guided = args.command in {"create-guided-project", "upgrade-guided-project"}
+        request = _read_request(GUIDED_REQUEST_LIMIT if guided else REQUEST_LIMIT)
         result = actions[args.command](root, _slug(args.org), request)
     except SetupError as exc:
         result = {"ok": False, "error": str(exc)}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -11,12 +12,16 @@ import shutil
 import subprocess
 import tempfile
 import sys
+from typing import TYPE_CHECKING
 
 import yaml
 from knowledge.org_schema import OrgManifest, OrgTeam, TeamDirectory, validate_slug
 from .operator_store import _stat
 from .org_resolver import find_code_root
 from .org_context import resolve_org
+
+if TYPE_CHECKING:
+    from .wizard_plan import WizardPlan
 
 
 DEFAULT_TEMPLATE = "base-software-dev"
@@ -32,6 +37,10 @@ _STARTER_TEAMS = {
 
 class OrganizationExistsError(ValueError):
     """An organization already occupies this ID."""
+
+
+class OrganizationPublicationError(ValueError):
+    """The project was initialized before organization publication failed."""
 
 
 class TrackedSetupPathError(ValueError):
@@ -218,7 +227,8 @@ def validate_git_checkout_root(path: Path, *, local_only: bool = False) -> Path:
 
 def create(root: Path, org_id: str, name: str, *, target_repo: str | None = None,
            owner: str = "local", description: str = "", template: str = DEFAULT_TEMPLATE,
-           local_only: bool = False) -> dict:
+           local_only: bool = False, _initialize_target: Callable[[Path], None] | None = None,
+           _guided_plan: WizardPlan | None = None) -> dict:
     org_id = org_id.casefold()
     validate_slug(org_id)
     if org_id == "default":
@@ -230,9 +240,13 @@ def create(root: Path, org_id: str, name: str, *, target_repo: str | None = None
     if template == GAME_STUDIO_TEMPLATE:
         if not target_repo or not target_repo.strip():
             raise ValueError("The game-dev-studio template requires --target-repo")
-    if template == EMPTY_TEMPLATE and target_repo is not None:
+    if template == EMPTY_TEMPLATE and target_repo is not None and _guided_plan is None:
         raise ValueError("An empty organization does not accept a target repository")
-    if target_repo and (local_only or template == GAME_STUDIO_TEMPLATE):
+    if _guided_plan is not None and (template != EMPTY_TEMPLATE or _initialize_target is None):
+        raise ValueError("Guided setup requires a new local project")
+    if _initialize_target is not None and (not local_only or not target_repo):
+        raise ValueError("Project initialization requires a local target repository")
+    if target_repo and _initialize_target is None and (local_only or template == GAME_STUDIO_TEMPLATE):
         candidate = Path(target_repo) if local_only else root / Path(target_repo).expanduser()
         target_repo = str(validate_git_checkout_root(candidate, local_only=local_only))
     template_dir = None if template == EMPTY_TEMPLATE else root / "templates" / template
@@ -253,6 +267,8 @@ def create(root: Path, org_id: str, name: str, *, target_repo: str | None = None
             _require_untracked(root, destination)
         with tempfile.TemporaryDirectory(prefix=".create-", dir=control) as stage:
             stage_path = Path(stage)
+            if _guided_plan is not None:
+                _stat(stage_path, directory=True, private=True)
             manifest = {"schema_version": 1, "id": org_id, "name": name.strip(), "description": description,
                         "owner": owner, "created_at": datetime.now(timezone.utc).isoformat(), "status": "active"}
             hashes = {}
@@ -264,6 +280,10 @@ def create(root: Path, org_id: str, name: str, *, target_repo: str | None = None
                 hashes = _copy_starter(root, template, template_dir, stage_path, manifest)
             if target_repo:
                 manifest["target_repo"] = {"path": target_repo, "default_branch": "main"}
+            if _guided_plan is not None:
+                from .guided_setup import stage_guided_plan
+
+                stage_guided_plan(root, stage_path, manifest, _guided_plan)
             OrgManifest.model_validate(manifest)
             for name_ in ("data", "traces", "research", "knowledge/proposals", "evals/roles"):
                 (stage_path / name_).mkdir(parents=True, exist_ok=True)
@@ -284,7 +304,16 @@ def create(root: Path, org_id: str, name: str, *, target_repo: str | None = None
                     raise ValueError("Staged template changed before publication")
             if os.path.lexists(destination):
                 raise OrganizationExistsError("Organization ID already exists")
-            stage_path.rename(destination)
+            if _initialize_target is not None:
+                # Keep this under the same lock as regular organization creation.
+                # Validate and stage the organization before touching the project.
+                _initialize_target(Path(target_repo))
+            try:
+                stage_path.rename(destination)
+            except OSError as exc:
+                if _initialize_target is not None:
+                    raise OrganizationPublicationError from exc
+                raise
     return describe(root, org_id)
 
 

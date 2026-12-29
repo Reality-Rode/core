@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { studioJobs } from "../server/studioJobs.ts";
-import { generation, pendingDraft } from "../src/lib/studioJobs.ts";
+import { geminiSession, generation, pendingDraft } from "../src/lib/studioJobs.ts";
 
 test("one generation per ticket, bound to command, body and organization with bounded result retention", async () => {
   const jobs = studioJobs(25);
@@ -120,4 +120,49 @@ test("trying a different example while busy preserves the original Shadowing tic
   await ask("first", second);
   assert.equal(calls[2].command, "shadow/scenarios");
   assert.ok(calls[2].id);
+});
+
+test("switching draft models while the worker is busy preserves the original ticket and result source", async t => {
+  const original = new AbortController();
+  const calls = [];
+  const source = { provider: "gemini", model: "shared" };
+  const storage = browser(t, async (url, init) => {
+    const data = JSON.parse(init.body);
+    calls.push({ url, data, ticket: init.headers["X-Studio-Job"] });
+    if (calls.length === 1) {
+      original.abort();
+      return Response.json({ ok: true, pending: true }, { status: 202 });
+    }
+    if (calls.length === 2) return Response.json({ ok: false, error: "REFUSE_BACKEND_BUSY" }, { status: 503 });
+    return Response.json({ ok: true, draft: { artifact_markdown: "Synthetic result" }, source });
+  });
+  const draft = (input, signal = new AbortController().signal) => generation("alpha", "token", "draft", input, signal);
+  const prompt = "Fixture with unsaved text.";
+  await assert.rejects(draft({ ...source, choice: "first", revision: "a", prompt }, original.signal), { name: "AbortError" });
+  await assert.rejects(draft({ ...source, provider: "codex-local", choice: "second", revision: "b", prompt }), /REFUSE_BACKEND_BUSY/);
+  assert.equal(pendingDraft("alpha"), true);
+  assert.equal(storage.size, 1);
+  assert.deepEqual((await draft(undefined)).source, source);
+  assert.equal(calls[0].data.provider, "gemini");
+  assert.equal(calls[1].data.provider, "codex-local");
+  assert.equal(calls[1].data.prompt, calls[0].data.prompt);
+  assert.notEqual(calls[1].ticket, calls[0].ticket);
+  assert.deepEqual(calls[2].data, { id: calls[0].ticket, command: "draft" });
+  assert.equal(storage.size, 0);
+});
+
+test("Google sign-in binds generation in this tab without including its binding in the model input", async t => {
+  let header;
+  const storage = browser(t, async (_url, init) => {
+    assert.deepEqual(JSON.parse(init.body), { provider: "gemini", prompt: "synthetic" });
+    assert.equal(init.headers["X-Studio-Session"], header);
+    return Response.json({ ok: true });
+  });
+  assert.deepEqual(geminiSession(), {});
+  header = geminiSession(true)["X-Studio-Session"];
+  assert.match(header, /^[0-9a-f-]{36}$/);
+  assert.equal(storage.get("studio-google-tab"), header);
+  await generation("alpha", "token", "draft", { provider: "gemini", prompt: "synthetic" }, new AbortController().signal);
+  const reloaded = await import("../src/lib/studioJobs.ts?reload");
+  assert.equal(reloaded.geminiSession()["X-Studio-Session"], header);
 });

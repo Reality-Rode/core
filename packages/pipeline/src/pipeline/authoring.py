@@ -603,15 +603,37 @@ def get_proposal(
     return result
 
 
+def _require_host_authoring() -> None:
+    from .workflow_access import _profile_directory
+
+    prefix = Path(sys.prefix).resolve()
+    if prefix.parent == _profile_directory() / "project-runtimes":
+        raise ValueError("Live authoring requires the local Studio host")
+
+
+PACK_JOURNAL = ".organization-pack-transaction.json"
+
+
+def require_complete_library(knowledge_dir: Path) -> None:
+    # An interrupted pack may leave only part of a workflow and its roster.
+    # Reads must never replay a write. Only the local pack endpoint can recover.
+    if os.path.lexists(knowledge_dir.parent / "data" / PACK_JOURNAL):
+        raise ValueError("Pack import pending. Reopen Import pack in local Studio to recover.")
+
+
 def _authoring_lock(org: OrgPaths | None):
     if org is None or org.manifest is None:
         return nullcontext()
 
+    return _authoring_data_lock(org.org_root / "data")
+
+
+def _authoring_data_lock(data: Path):
+    """Serialize named-organization publication with managed run startup."""
     from .operator_store import _stat
     from .orgs import _CreationLock
 
-    data = org.org_root / "data"
-    data.mkdir(exist_ok=True)
+    data.mkdir(parents=True, exist_ok=True)
     _stat(data, directory=True)
     return _CreationLock(data / ".authoring.lock")
 
@@ -642,7 +664,7 @@ def _new_role_manifest_update(org: OrgPaths, meta: dict, target: Path) -> tuple[
     return None
 
 
-def _activate_promoted_role(writes: list[tuple[Path, bytes]], manifest_update: tuple[Path, bytes, bytes]) -> None:
+def _apply_promotion(writes: list[tuple[Path, bytes]], manifest_update: tuple[Path, bytes, bytes]) -> None:
     from .operator_store import _stat
 
     manifest, original, updated = manifest_update
@@ -652,7 +674,7 @@ def _activate_promoted_role(writes: list[tuple[Path, bytes]], manifest_update: t
         for path, content in writes:
             _atomic_write_bytes(path, content)
             written += 1
-        # Commit the role activation last, after all of its files are ready.
+        # Publish the metadata that activates the new files last.
         _stat(manifest)
         if manifest.read_bytes() != original:
             raise ValueError("Organization manifest changed before promotion")
@@ -744,7 +766,7 @@ def _promote_proposal(
         if eval_target:
             writes.append((eval_target, str(bundle["eval_yaml"]).encode("utf-8")))
         writes.append((meta_path, meta_text.encode("utf-8")))
-        _activate_promoted_role(writes, manifest_update)
+        _apply_promotion(writes, manifest_update)
     else:
         _atomic_write_text(live_target, artifact)
         if meta.get("attach_roles"):
@@ -892,7 +914,7 @@ def _require_host_authoring() -> None:
 
 def _printable(command: str, out: dict[str, Any]) -> dict[str, Any]:
     # Local editor round trips must preserve the owner's source verbatim.
-    if command == "workflow-draft":
+    if command in ("workflow-draft", "pack"):
         return out
     if command == "get-doc" and out.get("ok") is not False:
         return {
@@ -947,6 +969,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evals-dir", type=Path, default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    sub.add_parser("pack")
     sub.add_parser("workflow-draft")
     sub.add_parser("preview")
     sub.add_parser("stage")
@@ -984,7 +1007,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
-        if args.cmd == "workflow-draft":
+        if args.cmd == "pack":
+            _require_host_authoring()
+            from .organization_pack import handle_pack
+
+            if not args.org or args.knowledge_dir is not None or args.evals_dir is not None:
+                raise ValueError("Select an explicit organization without path overrides")
+            out = {"ok": True, **handle_pack(org.code_root, org.org_id, _read_stdin_json())}
+        elif args.cmd == "workflow-draft":
             from .workflow_draft import workflow_draft
 
             out = workflow_draft(kdir, _read_stdin_json())

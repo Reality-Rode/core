@@ -1,8 +1,8 @@
 import { jsonWorker } from "./panelWorker.ts";
-import { GENERATION, studioJobs, type StudioReply } from "./studioJobs.ts";
+import { GENERATION, studioJobs, usesStudioWorker, type StudioReply } from "./studioJobs.ts";
 import { liveOrganizationRegistries } from "./liveDataPlugin.ts";
 import type { Plugin } from "vite";
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -13,9 +13,10 @@ import { fileURLToPath } from "node:url";
 const MAX_BODY_BYTES = 262_144;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
-const STUDIO_GET = new Set(["provider/status", "workflow/run"]);
+const STUDIO_GET = new Set(["provider/status", "provider/catalog", "workflow/run"]);
 const STUDIO_POST = new Set([
   "provider/configure", "provider/login/start", "provider/login/poll", "provider/login/cancel",
+  "provider/default", "provider/disconnect", "provider/gemini/setup", "provider/claude/cancel",
   "provider/test", "workflow/preview", "workflow/start", "workflow/dispatch", "workflow/demo",
   "shadow/scenarios", "project/instructions", "workflow/documents",
 ]);
@@ -217,7 +218,10 @@ function runPythonModule(
 
 const GENERATION_WATCHDOG_MS = 330_000;
 
-function studioWorker(repoRoot: string) {
+export function studioWorker(repoRoot: string) {
+  // At most eight handoffs can exist. A cancellation must survive a busy
+  // worker and run before another request, including a poll for this task.
+  const cancellations = new Map<string, { send: () => void; fail: () => void; reply: Promise<StudioReply> }>();
   let child: ReturnType<typeof spawn> | undefined;
   let pending: ((reply: StudioReply) => void) | undefined;
   let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -230,6 +234,12 @@ function studioWorker(repoRoot: string) {
     const complete = pending;
     pending = undefined;
     complete?.(reply);
+    if (!child) {
+      for (const entry of cancellations.values()) entry.fail();
+      cancellations.clear();
+    } else {
+      cancellations.values().next().value?.send();
+    }
   };
 
   const stop = () => {
@@ -285,19 +295,38 @@ function studioWorker(repoRoot: string) {
     return worker;
   };
 
-  return {
-    stop,
-    request(org: string, command: string, payload: Record<string, unknown>): Promise<StudioReply> {
-      if (pending) return Promise.resolve(error(503, "REFUSE_BACKEND_BUSY"));
-      return new Promise((resolve) => {
-        const worker = child ?? start();
-        pending = resolve;
-        const wait = command === "workflow/dispatch" ? 915_000 : GENERATION.has(command) ? GENERATION_WATCHDOG_MS : 75_000;
-        timeout = setTimeout(stop, wait);
-        worker.stdin?.write(JSON.stringify({ org, command, payload }) + "\n");
+  function request(org: string, command: string, payload: Record<string, unknown>, browser = ""): Promise<StudioReply> {
+    if (pending) {
+      if (command !== "provider/claude/cancel") return Promise.resolve(error(503, "REFUSE_BACKEND_BUSY"));
+      if (Object.keys(payload).length !== 1 || typeof payload.handoff !== "string" || !/^[a-f0-9]{32}$/.test(payload.handoff)) {
+        return Promise.resolve(error(400, "REFUSE_REQUEST"));
+      }
+      const key = org + "/" + payload.handoff;
+      const queued = cancellations.get(key);
+      if (queued) return queued.reply;
+      if (cancellations.size >= 8) return Promise.resolve(error(503, "REFUSE_BACKEND_BUSY"));
+      let complete!: (reply: StudioReply) => void;
+      const reply = new Promise<StudioReply>(resolve => { complete = resolve; });
+      cancellations.set(key, {
+        reply,
+        fail: () => complete(error(503, "REFUSE_BACKEND")),
+        send: () => {
+          cancellations.delete(key);
+          request(org, command, payload).then(complete);
+        },
       });
-    },
-  };
+      return reply;
+    }
+    return new Promise((resolve) => {
+      const worker = child ?? start();
+      pending = resolve;
+      const wait = command === "workflow/dispatch" ? 915_000 : GENERATION.has(command) ? GENERATION_WATCHDOG_MS : 75_000;
+      timeout = setTimeout(stop, wait);
+      worker.stdin?.write(JSON.stringify({ org, command, payload, ...(browser && { browser }) }) + "\n");
+    });
+  }
+
+  return { stop, request };
 }
 
 export default function authoringPlugin(): Plugin {
@@ -384,6 +413,22 @@ export default function authoringPlugin(): Plugin {
 
         const method = (req.method || "GET").toUpperCase();
         const org = scoped?.[1] ?? "default";
+        const command = pathname.slice("/api/author/".length);
+        if (command === "pack" && (!scoped || method !== "POST")) {
+          return sendJson(res, 404, { ok: false, error: "Not found" });
+        }
+        const session = req.headers["x-studio-session"];
+        const browser = typeof session === "string" && /^[0-9a-f-]{36}$/.test(session)
+          ? crypto.createHash("sha256").update(session).digest("hex") : "";
+        const geminiSetup = command === "provider/gemini/setup";
+        const wizard = command === "project/plan" || command === "project/folder" || command === "create-guided-project";
+        const guidedUpgrade = command === "upgrade-guided-project";
+        const jobHeader = req.headers["x-studio-job"];
+        if (((wizard || geminiSetup) && (!scoped || org !== "default" || method !== "POST")) ||
+            (guidedUpgrade && (!scoped || org === "default" || method !== "POST")) ||
+            ((wizard || guidedUpgrade || geminiSetup) && command !== "project/plan" && jobHeader !== undefined)) {
+          return sendJson(res, 404, { ok: false, error: "Not found" });
+        }
         if (!ID_RE.test(org)) return sendJson(res, 404, { ok: false, error: "Organization not found" });
         // The default organization is built in. Named reads can reuse the live
         // registry, and the Python command still resolves the selected org.
@@ -402,7 +447,6 @@ export default function authoringPlugin(): Plugin {
             if (!registered) return sendJson(res, 404, { ok: false, error: "Organization not found" });
           } catch { return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" }); }
         }
-        const command = pathname.slice("/api/author/".length);
         if (method === "GET" && (command === "doc" || command === "proposals")) {
           const id = parsed.searchParams.get("id");
           const docKind = parsed.searchParams.get("kind");
@@ -433,7 +477,7 @@ export default function authoringPlugin(): Plugin {
             res.off?.("close", cancel);
           }
         }
-        if ((command === "shadow/scenarios" || command === "project/instructions" || command === "workflow/documents") && !scoped) {
+        if ((command.startsWith("provider/") || command === "shadow/scenarios" || command === "project/instructions" || command === "workflow/documents") && !scoped) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
         const orgArgs = ["--repo", repoRoot, "--org", org];
@@ -457,7 +501,7 @@ export default function authoringPlugin(): Plugin {
         };
 
         const forwardStudio = async (payload: Record<string, unknown> = {}) => {
-          const reply = await studio.request(org, command, payload);
+          const reply = await studio.request(org, command, payload, browser);
           return sendJson(res, reply.status, reply.payload);
         };
 
@@ -474,29 +518,82 @@ export default function authoringPlugin(): Plugin {
         if (method === "POST") {
           const directories = command === "team-directories" || command === "save-team-directories";
           const isSetup = directories || command === "create-organization" || command === "create-team" || command === "add-team-workflow";
-          const readRes = await readBody(req, isSetup ? 16 * 1024 : MAX_BODY_BYTES);
+          // Allow for escaping the 256 KiB JSON pack inside a request and for its review token.
+          const limit = command === "pack" ? 2 * MAX_BODY_BYTES + 1024 :
+            command === "create-guided-project" ? 128 * 1024 :
+            guidedUpgrade ? 1024 : (wizard && command !== "project/plan") || isSetup || geminiSetup ? 16 * 1024 : MAX_BODY_BYTES;
+          const readRes = await readBody(req, limit);
           if (!readRes.ok) {
             return sendJson(res, readRes.status, { ok: false, error: readRes.error });
           }
 
+          if (command === "pack") {
+            return forwardPython("pipeline.authoring", [...baseAuthorArgs, "pack"], readRes.body);
+          }
+
+          if (command === "project/folder") {
+            // The selected path is data on stdin. The helper runs in isolation.
+            const helper = path.join(repoRoot, "dashboard", "server", "pickFolder.py");
+            const picker = execFile(resolvePythonExe(repoRoot), ["-I", "-B", helper],
+              { cwd: repoRoot, windowsHide: true, timeout: 15_000, maxBuffer: 2_000_000 }, (error, stdout) => {
+                if (res.destroyed) return;
+                if (!error) {
+                  try {
+                    const result = JSON.parse(stdout);
+                    return sendJson(res, result.ok ? 200 : 400, result);
+                  } catch { /* Report the fallback below. */ }
+                }
+                sendJson(res, 503, { ok: false, error: "Could not load folders. Paste the parent folder path instead." });
+              });
+            picker.stdin?.on("error", () => { /* The callback reports helper failures. */ });
+            picker.stdin?.end(readRes.body);
+            return;
+          }
+          if (guidedUpgrade) {
+            let payload: { action?: unknown; team_id?: unknown; version?: unknown } | null = null;
+            try { payload = JSON.parse(readRes.body); } catch { /* Reject malformed requests below. */ }
+            const preview = payload?.action === "preview" && Object.keys(payload).length === 2;
+            const apply = payload?.action === "apply" && Object.keys(payload).length === 3 &&
+              typeof payload.version === "string" && Boolean(payload.version);
+            if ((!preview && !apply) || payload?.team_id !== org) {
+              return sendJson(res, 400, { ok: false, error: "Select this organization's guided team and preview or confirm the upgrade." });
+            }
+            return forwardPython("pipeline.team_setup", ["--org", org, command], readRes.body);
+          }
+          if (command === "create-guided-project") {
+            return forwardPython("pipeline.team_setup", ["--org", org, command], readRes.body);
+          }
           if (STUDIO_POST.has(command) || GENERATION.has(command) || command === "jobs/status") {
             try {
               const payload = JSON.parse(readRes.body || "{}") as Record<string, unknown>;
               if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
                 return sendJson(res, 400, { ok: false, error: "REFUSE_REQUEST" });
               }
-              const jobId = req.headers["x-studio-job"];
-              if (command === "jobs/status" || jobId !== undefined) {
+              if (command === "provider/claude/cancel" && jobHeader !== undefined) {
+                return sendJson(res, 400, { ok: false, error: "REFUSE_REQUEST" });
+              }
+              if (GENERATION.has(command) && (payload.provider === "claude-code" || "handoff" in payload || "answer" in payload)) {
+                // A manual exchange must never enter the retryable job cache or legacy fallback.
+                if (!scoped || jobHeader !== undefined || payload.provider !== "claude-code") {
+                  return sendJson(res, 400, { ok: false, error: "REFUSE_REQUEST" });
+                }
+                return forwardStudio(payload);
+              }
+              if (command === "project/plan" && readRes.body.length > 16 * 1024) {
+                return sendJson(res, 413, { ok: false, error: "REFUSE_REQUEST" });
+              }
+              const useStudio = usesStudioWorker(command, payload);
+              if (command === "jobs/status" || jobHeader !== undefined) {
                 if (!scoped) return sendJson(res, 404, { ok: false, error: "Not found" });
                 const reply = command === "jobs/status"
                   ? jobs.status(org, payload.command, payload.id)
-                  : jobs.submit(org, command, typeof jobId === "string" ? jobId : "", readRes.body, () =>
-                      command === "shadow/scenarios" || payload.provider === "codex-local"
-                        ? studio.request(org, command, payload)
+                  : jobs.submit(org, command, typeof jobHeader === "string" ? jobHeader : "", readRes.body, () =>
+                      useStudio
+                        ? studio.request(org, command, payload, browser)
                         : pythonReply("pipeline.drafter", [...baseDrafterArgs, command], readRes.body));
                 return sendJson(res, reply.status, reply.payload);
               }
-              if (STUDIO_POST.has(command) || payload.provider === "codex-local") {
+              if (STUDIO_POST.has(command) || useStudio) {
                 return forwardStudio(payload);
               }
             } catch {

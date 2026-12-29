@@ -1,8 +1,9 @@
 import type { KnowledgeRow, WorkflowPayload } from "./api";
 
-export function explorerView(query: URLSearchParams) {
-  if (query.has("run") || query.has("session") || query.get("view") === "runs") return "runs";
-  return query.get("view") === "flow" ? "flow" : "team";
+export function explorerView(query: URLSearchParams, guided = false) {
+  const view = query.get("view");
+  if (query.has("run") || query.has("session") || view === "runs") return "runs";
+  return view === "flow" || (view === null && guided) ? "flow" : "team";
 }
 
 export type StudioCatalog = {

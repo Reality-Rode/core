@@ -5,7 +5,8 @@ import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import { jsonWorker } from "../server/panelWorker.ts";
 import { EventEmitter } from "node:events";
-import authoringPlugin from "../server/authoringPlugin.ts";
+import { usesStudioWorker } from "../server/studioJobs.ts";
+import authoringPlugin, { studioWorker } from "../server/authoringPlugin.ts";
 import { liveOrganizationRegistries } from "../server/liveDataPlugin.ts";
 
 // Exercise the real middleware without binding a port, opening a project or
@@ -18,11 +19,12 @@ function localStudio(host = "127.0.0.1", readRegistry) {
   const server = { middlewares: { use(handler) { handle = handler; } } };
   if (readRegistry) liveOrganizationRegistries.set(server, readRegistry);
   plugin.configureServer(server);
-  return async (url, { method = "POST", authenticated = true, remoteAddress = "127.0.0.1", origin } = {}) => {
+  return async (url, { method = "POST", authenticated = true, remoteAddress = "127.0.0.1", origin, job } = {}) => {
     const req = Object.assign(new EventEmitter(), {
       method, url, socket: { remoteAddress },
       headers: {
         host: "127.0.0.1:5173", origin,
+        ...(job && { "x-studio-job": job }),
         ...(authenticated && tag && { authorization: "Bearer " + tag.attrs.content }),
       },
     });
@@ -47,7 +49,8 @@ test("scoped authoring reads reuse the registry only for authenticated named req
   assert.equal(reads, 2);
 });
 
-for (const command of ["project/instructions", "workflow/documents"]) {
+for (const command of ["project/instructions", "workflow/documents", "provider/login/start", "provider/login/poll",
+  "provider/login/cancel", "provider/test", "provider/default", "provider/disconnect", "provider/claude/cancel"]) {
   test(command + " requires a scoped, authenticated same-origin desktop session", async () => {
     const url = "/api/orgs/demo/author/" + command;
     const invoke = localStudio();
@@ -58,6 +61,31 @@ for (const command of ["project/instructions", "workflow/documents"]) {
     assert.equal(await localStudio("0.0.0.0")(url), 403);
   });
 }
+
+test("the model catalog is private to scoped local authoring", async () => {
+  const invoke = localStudio();
+  const url = "/api/orgs/default/author/provider/catalog";
+  const method = "GET";
+  assert.equal(await invoke(url, { method, authenticated: false }), 401);
+  assert.equal(await invoke(url, { method, origin: "https://other.invalid" }), 403);
+  assert.equal(await invoke(url, { method, remoteAddress: "192.0.2.1" }), 403);
+  assert.equal(await invoke("/api/author/provider/catalog", { method }), 404);
+  assert.equal(await localStudio("0.0.0.0")(url, { method }), 403);
+});
+
+test("all managed choices use the owned worker, including conflicting provider fields", () => {
+  for (const command of ["draft", "refine"]) {
+    for (const provider of ["codex-local", "gemini", "claude-code"]) {
+      assert.equal(usesStudioWorker(command, { provider }), true);
+    }
+    assert.equal(usesStudioWorker(command, { provider: "webhook", choice: "stale" }), true);
+    assert.equal(usesStudioWorker(command, { provider: "cli", revision: null }), true);
+    assert.equal(usesStudioWorker(command, { provider: "mock" }), false);
+    assert.equal(usesStudioWorker(command, { provider: "cli" }), false);
+  }
+  assert.equal(usesStudioWorker("project/plan", {}), true);
+  assert.equal(usesStudioWorker("shadow/scenarios", { provider: "local" }), true);
+});
 
 test("panel reads require desktop authorization and valid identifiers before worker dispatch", async () => {
   const invoke = localStudio();
@@ -99,4 +127,60 @@ test("abandoned preview reads leave the queue and late replies cannot reach a ne
   child.stdout.write('{"ok":true,"data":{"id":"c"}}\n');
   assert.deepEqual(await c, { id: "c" });
   assert.equal(worker.pending, 0);
+});
+
+for (const command of ["project/plan", "project/folder", "create-guided-project", "upgrade-guided-project", "provider/gemini/setup"]) {
+  test(command + " is limited to authenticated POSTs from its organization scope", async () => {
+    const org = command === "upgrade-guided-project" ? "garden" : "default";
+    const otherOrg = org === "default" ? "garden" : "default";
+    const url = "/api/orgs/" + org + "/author/" + command;
+    const invoke = localStudio();
+    assert.equal(await invoke(url, { authenticated: false }), 401);
+    assert.equal(await invoke(url, { origin: "https://other.invalid" }), 403);
+    assert.equal(await invoke(url, { remoteAddress: "192.0.2.1" }), 403);
+    assert.equal(await invoke(url, { method: "GET" }), 404);
+    assert.equal(await invoke("/api/author/" + command), 404);
+    assert.equal(await invoke("/api/orgs/" + otherOrg + "/author/" + command), 404);
+    assert.equal(await localStudio("0.0.0.0")(url), 403);
+    if (command !== "project/plan") {
+      assert.equal(await invoke(url, { job: "generation" }), 404);
+    }
+  });
+}
+
+test("a busy Studio worker drains Claude cancellations first, including after the caller disconnects", async t => {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
+  });
+  const writes = [];
+  child.stdin.on("data", data => writes.push(JSON.parse(data)));
+  const mock = t.mock.method(childProcess, "spawn", () => child);
+  syncBuiltinESMExports();
+  const worker = studioWorker(".");
+  t.after(() => {
+    worker.stop();
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  });
+  const busy = worker.request("default", "draft", { provider: "gemini" }, "binding");
+  const cancel = handoff => worker.request("alpha", "provider/claude/cancel", { handoff });
+  const queued = cancel("a".repeat(32));
+  assert.equal(cancel("a".repeat(32)), queued);
+  assert.equal((await cancel("invalid")).status, 400);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].browser, "binding");
+  assert.deepEqual(writes[0].payload, { provider: "gemini" });
+  child.stdout.write('{"ok":true}\n');
+  assert.equal((await busy).status, 200);
+  assert.equal((await worker.request("alpha", "draft", {})).status, 503);
+  assert.deepEqual(writes[1], { org: "alpha", command: "provider/claude/cancel", payload: { handoff: "a".repeat(32) } });
+  child.stdout.write('{"ok":true}\n');
+  assert.equal((await queued).status, 200);
+
+  const pending = worker.request("alpha", "draft", {});
+  const abandoned = cancel("b".repeat(32));
+  child.emit("close");
+  assert.equal((await pending).status, 503);
+  assert.equal((await abandoned).status, 503);
+  assert.equal(writes.length, 3);
 });

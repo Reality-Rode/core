@@ -1,3 +1,4 @@
+import type { ModelSource } from "./modelSelection";
 import { generation, pendingDraft } from "./studioJobs.ts";
 
 export function orgDataUrl(url: string): string {
@@ -592,6 +593,7 @@ export type DrafterProvider = {
 };
 
 export type DraftProposal = {
+  source?: ModelSource;
   kind: "policy" | "role" | "workflow";
   target_id: string;
   artifact_markdown: string;
@@ -663,6 +665,23 @@ export function createTeam(input: import("./teamMap").TeamGroup) {
 export function addTeamWorkflow(organization: string, team_id: string, workflow_id: string) {
   return authorFetch<{ok: true; team: import("./teamMap").TeamGroup}>(`/api/orgs/${organization}/author/add-team-workflow`, {
     method: "POST", body: JSON.stringify({ team_id, workflow_id }),
+  });
+}
+
+type GuidedUpgradePreview = {ok: true} & (
+  | {status: "available"; managed_id: string; version: string; plan: import("./projectWizard").ProjectPlan}
+  | {status: "current" | "unavailable"; managed_id?: string}
+);
+
+export function previewGuidedUpgrade(organization: string, team_id: string, signal: AbortSignal) {
+  return authorFetch<GuidedUpgradePreview>(`/api/orgs/${encodeURIComponent(organization)}/author/upgrade-guided-project`, {
+    method: "POST", body: JSON.stringify({ action: "preview", team_id }), signal,
+  });
+}
+
+export function applyGuidedUpgrade(organization: string, team_id: string, version: string) {
+  return authorFetch<{ok: true; status: "upgraded"; managed_id: string}>(`/api/orgs/${encodeURIComponent(organization)}/author/upgrade-guided-project`, {
+    method: "POST", body: JSON.stringify({ action: "apply", team_id, version }),
   });
 }
 
@@ -759,8 +778,8 @@ export async function listDrafterProviders(signal?: AbortSignal): Promise<Drafte
 function draftJob(command: "draft" | "refine", payload: object | undefined, signal: AbortSignal) {
   const token = getAuthorToken();
   if (!token) throw new Error("Local Studio authoring is unavailable.");
-  return generation<{ draft: DraftProposal }>(window.location.pathname.split("/")[2], token, command, payload, signal)
-    .then(({ draft }) => draft);
+  return generation<{ draft: DraftProposal; source?: ModelSource }>(window.location.pathname.split("/")[2], token, command, payload, signal)
+    .then(({ draft, source }) => source ? { ...draft, source } : draft);
 }
 
 export function hasPendingDraft(): boolean {
@@ -772,6 +791,8 @@ export async function resumeDraft(signal: AbortSignal): Promise<DraftProposal> {
 }
 
 export async function draftWithAgent(payload: {
+  choice?: string;
+  revision?: string;
   provider?: string;
   model?: string;
   kind: "policy" | "role" | "workflow";
@@ -783,6 +804,9 @@ export async function draftWithAgent(payload: {
 }
 
 export async function refineWithAgent(payload: {
+  choice?: string;
+  revision?: string;
+  model?: string;
   provider?: string;
   proposal: {
     kind: "policy" | "role" | "workflow";

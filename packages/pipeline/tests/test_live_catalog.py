@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from pipeline import export_ui, live_catalog, usage
+from pipeline import economics, export_ui, live_catalog, usage
 from pipeline.org_context import resolve_org
 from pipeline.workflow_controller import WorkflowController
 
@@ -169,6 +169,42 @@ def test_usage_and_full_reports_can_be_exported_independently(organizations, tmp
     ]) == 0
     assert (output / "metrics.json").is_file()
     assert json.loads((output / "usage.json").read_text(encoding="utf-8")) == payload
+
+
+def test_usage_only_can_include_paired_economics_for_selected_org(organizations, tmp_path, monkeypatch):
+    org = resolve_org(organizations, "studio")
+    output = tmp_path / "paired-output"
+    usage_payload = {"rows": [], "missing": [], "pricing": []}
+    economics_payload = [{"task_id": "safe", "cost": 0.5}]
+
+    def collect(root, *, org_id, data_dir):
+        assert (root, org_id, data_dir) == (organizations, "studio", org.data_dir)
+        return usage_payload
+
+    def export(root):
+        assert root == org.data_dir
+        return economics_payload
+
+    monkeypatch.setattr(usage, "collect", collect)
+    monkeypatch.setattr(economics, "export_economics", export)
+    monkeypatch.setattr(export_ui, "export_ui", lambda *a, **k: pytest.fail("full export was invoked"))
+    assert export_ui.main([
+        "--repo", str(organizations), "--org", "studio", "--out", str(output),
+        "--usage-only", "--include-economics",
+    ]) == 0
+    assert {path.name for path in output.iterdir()} == {"usage.json", "economics.json"}
+    assert json.loads((output / "usage.json").read_text(encoding="utf-8")) == usage_payload
+    assert json.loads((output / "economics.json").read_text(encoding="utf-8")) == economics_payload
+
+
+@pytest.mark.parametrize("args", [
+    ["--include-economics"],
+    ["--include-economics", "--skip-usage"],
+])
+def test_include_economics_requires_usage_only(args):
+    with pytest.raises(SystemExit) as error:
+        export_ui.main(args)
+    assert error.value.code == 2
 
 
 def test_requests_skip_unneeded_history_and_reports_and_reload_changed_knowledge(organizations, monkeypatch):

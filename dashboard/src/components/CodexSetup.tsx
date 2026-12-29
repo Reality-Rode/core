@@ -1,58 +1,9 @@
-import { generation } from "@/lib/studioJobs";
+import { studioRequest, type StudioEndpoint } from "@/lib/studioRequest";
+import { verifiedAuthorizationUrl } from "@/lib/modelSelection";
 import { useEffect, useState } from "react";
 import { ErrorBanner } from "@/components/shell";
 
-export type WorkflowCandidate = { workflow_id: string; name: string; reason: string };
-
-type StudioEndpoint =
-  | "provider/status"
-  | "provider/configure"
-  | "provider/login/start"
-  | "provider/login/poll"
-  | "provider/login/cancel"
-  | "provider/test"
-  | "shadow/scenarios"
-  | "workflow/preview"
-  | "workflow/demo"
-  | "workflow/start"
-  | "workflow/documents"
-  | "project/instructions";
-
-export class StudioRequestError extends Error {
-  constructor(message: string, readonly candidates: WorkflowCandidate[] = []) {
-    super(message);
-  }
-}
-
-export async function studioRequest<T>(
-  organization: string,
-  endpoint: StudioEndpoint,
-  payload?: object,
-  signal?: AbortSignal,
-): Promise<T> {
-  // Use the same document-scoped authorization as the rest of Studio.
-  const token = document.querySelector('meta[name="rr-author-token"]')?.getAttribute("content");
-  if (!token || !organization) throw new Error("Local Studio authoring is unavailable.");
-  if (endpoint === "shadow/scenarios") {
-    return generation<T>(organization, token, endpoint, payload, signal ?? new AbortController().signal);
-  }
-  const response = await fetch(`/api/orgs/${organization}/author/${endpoint}`, {
-    method: payload === undefined ? "GET" : "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: payload === undefined ? undefined : JSON.stringify(payload),
-    signal,
-  });
-  const result = (await response.json().catch(() => null)) as
-    | (T & { ok: boolean; error?: string; candidates?: WorkflowCandidate[] })
-    | null;
-  if (!response.ok || result?.ok !== true) {
-    throw new StudioRequestError(
-      result?.error || `Studio request failed (HTTP ${response.status}).`,
-      result?.candidates,
-    );
-  }
-  return result;
-}
+export { studioRequest, StudioRequestError, type WorkflowCandidate } from "@/lib/studioRequest";
 
 type ProbeUsage = {
   status: "available" | "unavailable";
@@ -95,17 +46,6 @@ const refusalCopy: Record<string, string> = {
 
 function explainRefusal(code: string): string {
   return refusalCopy[code] ?? "The Codex connection check failed. Refresh status and check the connection before trying again.";
-}
-
-function verifiedAuthorizationUrl(value: string): string {
-  const url = new URL(value);
-  if (
-    !["https://auth.openai.com", "https://chatgpt.com"].includes(url.origin) ||
-    url.username || url.password
-  ) {
-    throw new Error("Codex returned an unsupported sign-in address.");
-  }
-  return url.href;
 }
 
 export function useCodexSetup(organization: string, enabled: boolean) {
@@ -170,7 +110,7 @@ export function useCodexSetup(organization: string, enabled: boolean) {
             execution_permitted: false,
           },
         });
-        setAuthorizationUrl(verifiedAuthorizationUrl(login.authorization_url));
+        setAuthorizationUrl(verifiedAuthorizationUrl("codex-local", login.authorization_url));
       } else {
         const payload: Record<string, string> | undefined = endpoint === "provider/status"
           ? undefined
@@ -256,8 +196,8 @@ export function CodexSetup({
   return (
     <section className="mb-4 space-y-3 rounded-control border border-border bg-surface p-4" aria-labelledby="codex-setup">
       <div>
-        <h2 id="codex-setup" className="text-sm font-semibold">Local Codex connection</h2>
-        <p className="mt-1 text-xs text-muted">Codex App Server runs on this host and uses managed ChatGPT sign-in. Mock is available for offline drafting.</p>
+        <h2 id="codex-setup" className="text-sm font-semibold">Codex execution configuration</h2>
+        <p className="mt-1 text-xs text-muted">Manage the Codex model and live probe used for workflow dispatch.</p>
       </div>
       <ErrorBanner message={error} title="Codex connection error" />
       {status?.refusal && <p className="text-xs text-warn" role="status">{explainRefusal(status.refusal)}</p>}

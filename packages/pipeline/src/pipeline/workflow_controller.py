@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Collection, Mapping
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -14,6 +14,7 @@ from types import MappingProxyType
 
 from . import workflow_engine as engine
 from . import workflow_references as references
+from .authoring import _authoring_data_lock, require_complete_library
 from .codex_provider import CodexProvider
 from .folder_access import folder_question
 from .git_enforcement import snapshot
@@ -222,6 +223,7 @@ class WorkflowController:
         return store
 
     def _catalog(self) -> tuple[list[Record], dict[str, Record], set[str], set[str]]:
+        require_complete_library(self.knowledge_dir)
         today = date.today().isoformat()
         docs = {
             doc["id"]: doc for doc in discover_active_docs(self.knowledge_dir)
@@ -242,6 +244,7 @@ class WorkflowController:
         if self.active_role_ids is not None:
             roles &= self.active_role_ids
         policies = {key for key, doc in docs.items() if doc["type"] == "policy"}
+        require_complete_library(self.knowledge_dir)
         return specs, docs, roles, policies
 
     def _authorization(self, run_id: str | None = None) -> Record:
@@ -306,6 +309,15 @@ class WorkflowController:
 
     def start(
         self, run_id: str, task: str, workflow_id: str | None = None, *, team_id: str | None = None,
+    ) -> Record:
+        # A guided upgrade checks active runs while holding this same lock.
+        # Keep the catalog read and run registration on one side of publication.
+        lock = nullcontext() if self.organization_id == "default" else _authoring_data_lock(self._store_path.parent)
+        with lock:
+            return self._start_locked(run_id, task, workflow_id, team_id)
+
+    def _start_locked(
+        self, run_id: str, task: str, workflow_id: str | None, team_id: str | None,
     ) -> Record:
         preview, catalog_digest = self._resolve(task, workflow_id, self._authorization(run_id))
         spec = preview["workflow"]
