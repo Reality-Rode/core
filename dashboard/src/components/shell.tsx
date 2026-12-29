@@ -6,7 +6,7 @@ import {
   GitBranch, LayoutDashboard, Search, Settings, UserRound, Wallet, X,
 } from "@/components/icons";
 import { cn } from "@/lib/cn";
-import { isAuthoringAvailable } from "@/lib/api";
+import { checkDashboardUpdate, isAuthoringAvailable, updateDashboard } from "@/lib/api";
 import { TeamScopeContext, useTeamScope } from "@/lib/teamScope";
 import { useWorkflowSnapshot } from "@/lib/useWorkflowSnapshot";
 import { teamSelectionFromQuery, type TeamGroup } from "@/lib/teamMap";
@@ -59,6 +59,45 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
       </NavLink>)}</div>
     </section>)}
   </nav>;
+}
+
+function DashboardUpdate() {
+  const { pathname } = useLocation();
+  const [available, setAvailable] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    checkDashboardUpdate(controller.signal).then(result => {
+      if (!controller.signal.aborted) setAvailable(result.available);
+    }).catch(() => {
+      if (!controller.signal.aborted) setAvailable(false);
+    });
+    return () => controller.abort();
+  }, [pathname]);
+
+  async function update() {
+    if (!window.confirm("This updates all RealityRode files from the main branch and reloads this page. Save any open drafts first. Continue?")) return;
+    setUpdating(true);
+    setError("");
+    try {
+      await updateDashboard();
+      window.location.reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Update failed. Try again.");
+      setUpdating(false);
+    }
+  }
+
+  if (!available && !updating) return null;
+  return <div className="mx-auto flex max-w-screen-2xl flex-wrap items-center justify-end gap-2 pb-2">
+    {error && <span role="alert" className="text-sm text-secondary">{error}</span>}
+    <button type="button" disabled={updating} onClick={update}
+      className="rr-focus rounded-control bg-accent-mid px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60">
+      {updating ? "Updating…" : "Update Dashboard"}
+    </button>
+  </div>;
 }
 
 export function Shell() {
@@ -175,6 +214,7 @@ export function Shell() {
           </label>
           {location.pathname !== "/evals" && <SearchInput orgId={orgId} />}
         </div>
+        {authoring && <DashboardUpdate />}
         {error && <div role="status" className="mx-auto max-w-screen-2xl pb-2 text-xs text-muted">{error}</div>}
       </header>
       <dialog ref={menu} id="navigation-menu" aria-label="Navigation menu"
