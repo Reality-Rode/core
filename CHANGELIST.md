@@ -23,4 +23,4 @@ The dashboard shell and local authoring server handle updates. Local edits block
 
 ## Verification
 
-From `dashboard` with Node 24, `npm test` passed all 166 tests and `npm run build` completed successfully. A Chromium check with mocked API responses verified that the button fits at 375 pixels, cancellation sends no update, and a successful retry reloads the page and hides the button.
+From `dashboard` with Node 24, `npm test` passed all 172 tests and `npm run build` completed successfully. A Chromium check with mocked API responses verified that the button fits at 375 pixels, cancellation sends no update, and a successful retry reloads the page and hides the button.
