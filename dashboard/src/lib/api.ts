@@ -621,10 +621,11 @@ async function authorFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export function createOrganization(input: {
-  id: string; name: string; template: string; target_repo?: string;
+  id: string; name: string; template: import("./teamSetup").StarterId; target_repo?: string;
 }) {
-  return authorFetch<{ok: true; id: string}>("/api/author/create-organization", {
-    method: "POST", body: JSON.stringify(input),
+  const onboard = input.template !== "empty" && Boolean(input.target_repo?.trim());
+  return authorFetch<{ok: true; id: string; onboarding?: {ready: boolean; error?: string}}>("/api/author/create-organization", {
+    method: "POST", body: JSON.stringify({ ...input, ...(onboard && { onboard_project: true }) }),
   });
 }
 

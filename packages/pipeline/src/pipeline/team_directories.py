@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -172,6 +173,39 @@ def save_directories(root: Path, org_id: str, request: dict) -> dict:
         result = _settings(entries, org_id)
         store._save(path, path.with_suffix(".tmp"), _scope(root), entries)
     return result
+
+
+@contextmanager
+def directory_lock(root: Path):
+    """Keep a route stable through an operation that depends on its owner."""
+    path = _registry_path(root)
+    _prepare(path, create=True)
+    with store._lock(path.with_suffix(".lock")):
+        yield path
+
+
+def ensure_project_team(root: Path, org_id: str, directory: Path) -> TeamRoute:
+    """Bind a starter without taking over an existing assignment or losing sibling folders."""
+    _, manifest = _team_scope(root, _slug(org_id))
+    if not manifest or not manifest.template or manifest.template.id not in orgs.STARTER_TEMPLATES:
+        raise SetupError("Choose a starter team in Team directories")
+    folder = _local(str(directory))
+    with directory_lock(root) as path:
+        entries = store._load(path, _scope(root))
+        routes = _routes(entries)
+        if folder in routes:
+            owner, team_id = routes[folder]
+            if owner != org_id:
+                raise SetupError("This checkout is already assigned")
+            return _team(root, org_id, team_id, [folder])
+        if any(parent in routes for parent in folder.parents):
+            raise SetupError("This checkout inherits another directory assignment")
+        team_id, _ = orgs._STARTER_TEAMS[manifest.template.id]
+        route = _team(root, org_id, team_id, [folder])
+        entries.setdefault(org_id, {}).setdefault(team_id, []).append(str(folder))
+        _routes(entries)
+        store._save(path, path.with_suffix(".tmp"), _scope(root), entries)
+        return route
 
 
 def match_team(root: Path, directory: Path) -> TeamRoute | None:

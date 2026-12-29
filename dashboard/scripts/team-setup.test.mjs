@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createOrganization } from "../src/lib/api.ts";
 import { suggestSetupId, teamSelection, teamWorkflowOptions, validSetupId } from "../src/lib/teamSetup.ts";
 
 const map = {
@@ -39,5 +40,36 @@ test("name suggestions produce editable slugs and avoid reserved IDs", () => {
   assert.ok(validSetupId("cafe-tools"));
   for (const invalid of ["", "-test", "Two Words", "../other", "aux", "com4"]) {
     assert.equal(validSetupId(invalid), false);
+  }
+});
+
+test("organization creation requests project onboarding for either starter with a checkout and returns partial success", async t => {
+  const requests = [];
+  const partial = { ok: true, id: "demo", onboarding: { ready: false, error: "Project setup needs attention." } };
+  globalThis.window = { location: { pathname: "/o/default/workflow" } };
+  globalThis.document = { querySelector: () => ({ getAttribute: () => "test-token" }) };
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+  });
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.equal(url, "/api/orgs/default/author/create-organization");
+    const payload = JSON.parse(request.body);
+    requests.push(payload);
+    return Response.json(payload.onboard_project ? partial : { ok: true, id: payload.id });
+  });
+
+  const id = "demo";
+  const name = "Demo";
+  const target_repo = "D:/Projects/Demo";
+  for (const template of ["base-software-dev", "game-dev-studio"]) {
+    const input = { id, name, template, target_repo };
+    assert.deepEqual(await createOrganization(input), partial);
+    assert.deepEqual(requests.at(-1), { ...input, onboard_project: true });
+  }
+  for (const template of ["empty", "base-software-dev"]) {
+    const input = { id, name, template };
+    assert.deepEqual(await createOrganization(input), { ok: true, id });
+    assert.deepEqual(requests.at(-1), input);
   }
 });
