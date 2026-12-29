@@ -354,17 +354,17 @@ async function fetchText(url: string, fallback: string): Promise<LoadResult<stri
 export const loadMetricsResult = () => fetchJson<MetricsFile | null>("/data/metrics.json", null);
 export const loadAgentsResult = () => fetchJson<AgentRow[]>("/data/agents.json", []);
 export const loadTracesResult = () => fetchJson<TraceRow[]>("/data/traces.json", []);
-export const loadKnowledgeResult = (cacheBust?: number) =>
+export const loadKnowledgeResult = (cacheBust?: number, signal?: AbortSignal) =>
   fetchJson<KnowledgeRow[]>(
     cacheBust ? `/data/knowledge.json?t=${cacheBust}` : "/data/knowledge.json",
-    [],
+    [], signal,
   );
 export const loadEvalsResult = () => fetchJson<EvalRow[]>("/data/evals.json", []);
 export const loadHistoryResult = () => fetchText("/data/history.jsonl", "");
-export const loadProposalsResult = (cacheBust?: number) =>
+export const loadProposalsResult = (cacheBust?: number, signal?: AbortSignal) =>
   fetchJson<ProposalRow[]>(
     cacheBust ? `/data/proposals.json?t=${cacheBust}` : "/data/proposals.json",
-    [],
+    [], signal,
   );
 export const loadWorkflow = (cacheBust?: number, signal?: AbortSignal) =>
   fetchJson<WorkflowPayload | null>(
@@ -678,10 +678,10 @@ export function saveTeamDirectories(input: {team_id: string; directories: string
   });
 }
 
-export async function listAuthorProposals(status?: string): Promise<AuthoringProposal[]> {
+export async function listAuthorProposals(status?: string, signal?: AbortSignal): Promise<AuthoringProposal[]> {
   const qs = status ? `?status=${encodeURIComponent(status)}` : "";
   const out = await authorFetch<{ ok: boolean; proposals: AuthoringProposal[] }>(
-    `/api/author/proposals${qs}`,
+    `/api/author/proposals${qs}`, { signal },
   );
   return out.proposals || [];
 }
@@ -751,8 +751,8 @@ export async function discardAuthorProposal(payload: {
   });
 }
 
-export async function listDrafterProviders(): Promise<DrafterProvider[]> {
-  const out = await authorFetch<{ ok: boolean; providers: DrafterProvider[] }>("/api/author/providers");
+export async function listDrafterProviders(signal?: AbortSignal): Promise<DrafterProvider[]> {
+  const out = await authorFetch<{ ok: boolean; providers: DrafterProvider[] }>("/api/author/providers", { signal });
   return out.providers || [];
 }
 

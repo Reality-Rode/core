@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import test from "node:test";
 import liveDataPlugin from "../server/liveDataPlugin.ts";
@@ -24,7 +25,7 @@ function setup(t) {
     const child = new EventEmitter();
     const org = parameters[parameters.indexOf("--org") + 1];
     const dest = parameters[parameters.indexOf("--out") + 1];
-    const call = { command, org, dest, options, pending: true };
+    const call = { command, org, dest, options, parameters, pending: true };
     calls.push(call);
     call.finish = (error = null, stdout = "") => {
       assert.ok(call.pending, "each child completes once");
@@ -36,6 +37,32 @@ function setup(t) {
       assert.equal(signal, "SIGKILL");
       call.killed = true;
       call.finish(new Error("private cancellation details"));
+    };
+    return child;
+  });
+  const workers = [];
+  const spawnMock = t.mock.method(childProcess, "spawn", (_program, args, options) => {
+    assert.deepEqual(args, ["-B", "-P", "-m", "pipeline.live_catalog"]);
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new EventEmitter(), stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    workers.push(child);
+    child.stdin.write = line => {
+      const { kind, org } = JSON.parse(line);
+      const call = { command: kind, org, pending: true, options, child };
+      calls.push(call);
+      call.finish = (error = null, stdout = "") => {
+        assert.ok(call.pending);
+        call.pending = false;
+        const frame = error ? { ok: false, error: error.message } : { ok: true, data: JSON.parse(stdout) };
+        child.stdout.write(JSON.stringify(frame) + "\n");
+      };
+    };
+    child.kill = signal => {
+      assert.equal(signal, "SIGKILL");
+      child.killed = true;
+      child.stdout.end();
+      child.emit("close");
     };
     return child;
   });
@@ -56,6 +83,7 @@ function setup(t) {
     server.emit("close");
     await nextTurn();
     childMock.mock.restore();
+    spawnMock.mock.restore();
     watchMock.mock.restore();
     logMock.mock.restore();
     syncBuiltinESMExports();
@@ -69,7 +97,9 @@ function setup(t) {
     event: (dir, file, event = "change") => watchers.get(dir).listener(event, file),
     tick: (elapsed) => t.mock.timers.tick(elapsed),
     exports: (org) => calls.filter((call) => call.command === "pipeline.export_ui" && call.org === org),
-    lists: () => calls.filter((call) => call.command === "pipeline.orgs"),
+    workers,
+    projections: (kind, org) => calls.filter(call => call.command === kind && call.org === org),
+    lists: () => calls.filter((call) => call.command === "orgs"),
     request: (url, headers = { host: "127.0.0.1:5173" }) => new Promise((resolve, reject) => {
       const res = {
         statusCode: 200,
@@ -96,7 +126,7 @@ const revision = async (response) => {
   return JSON.parse(result.text).revision;
 };
 
-test("default prewarm serves legacy and scoped bursts while the shared org list runs", async (t) => {
+test("the first default report serves legacy and scoped bursts while the shared org list runs", async (t) => {
   const app = setup(t);
   const api = [app.request("/api/orgs"), app.request("/api/orgs?again")];
   const legacy = app.request("/data/metrics.json");
@@ -118,6 +148,7 @@ test("default prewarm serves legacy and scoped bursts while the shared org list 
 
 test("telemetry bursts trigger one background export and preserve atomic snapshots and history", async (t) => {
   const app = setup(t);
+  void app.request("/data/metrics.json");
   const [initial] = app.exports("default");
   writeFiles(initial, "one");
   initial.finish();
@@ -149,6 +180,7 @@ test("telemetry bursts trigger one background export and preserve atomic snapsho
 
 test("TTL refresh covers external telemetry, failure keeps recent data, and stale age is bounded", async (t) => {
   const app = setup(t);
+  void app.request("/data/metrics.json");
   const [initial] = app.exports("default");
   writeFiles(initial, "initial");
   initial.finish();
@@ -167,7 +199,7 @@ test("TTL refresh covers external telemetry, failure keeps recent data, and stal
   const scopedExpired = app.request("/data/orgs/default/metrics.json");
   const legacyExpired = app.request("/data/metrics.json");
   const attempt = app.exports("default")[2];
-  assert.equal(attempt.options.timeout, 30_000);
+  assert.equal(attempt.options.timeout, 60_000);
   assert.equal(attempt.options.killSignal, "SIGKILL");
   attempt.finish(new Error("private timeout details"));
   for (const result of await Promise.all([scopedExpired, legacyExpired])) {
@@ -178,10 +210,10 @@ test("TTL refresh covers external telemetry, failure keeps recent data, and stal
   }
 });
 
-test("hard invalidation during prewarm serves the post-edit generation", async (t) => {
+test("hard invalidation during the first report serves the post-edit generation", async (t) => {
   const app = setup(t);
-  const [prewarm] = app.exports("default");
   const beforeEdit = app.request("/data/orgs/default/knowledge.json");
+  const [prewarm] = app.exports("default");
   app.event("knowledge", "notes/new.md");
   const afterEdit = app.request("/data/orgs/default/knowledge.json");
   writeFiles(prewarm, "before");
@@ -199,6 +231,7 @@ test("hard invalidation during prewarm serves the post-edit generation", async (
 
 test("named exports require validation, isolate telemetry and history, and revalidate on org config changes", async (t) => {
   const app = setup(t);
+  void app.request("/data/metrics.json");
   const [initial] = app.exports("default");
   writeFiles(initial, "default");
   initial.finish();
@@ -252,8 +285,10 @@ test("guards precede subprocess work, list failure is sanitized, and shutdown st
   }
   assert.equal(app.lists().length, 0);
   const list = app.request("/api/orgs");
-  assert.equal(app.lists()[0].options.timeout, 10_000);
-  app.lists()[0].finish(new Error("private subprocess stderr"));
+  app.tick(9999);
+  assert.equal(app.workers[0].killed, undefined);
+  app.tick(1);
+  assert.equal(app.workers[0].killed, true);
   const result = await list;
   assert.equal(result.status, 503);
   assert.deepEqual(JSON.parse(result.text), {
@@ -262,12 +297,179 @@ test("guards precede subprocess work, list failure is sanitized, and shutdown st
   assert.deepEqual(app.diagnostics, ["[rr-live-data] organization_list_failed"]);
 
   const pending = app.request("/api/orgs");
+  void app.request("/data/metrics.json");
   const exportRoot = path.dirname(app.exports("default")[0].dest);
   app.close();
   await pending;
   await nextTurn();
   assert.equal(app.exports("default")[0].killed, true);
-  assert.equal(app.lists()[1].killed, true);
+  assert.equal(app.workers[1].killed, true);
+  assert.equal(app.lists()[1].child.killed, true);
   assert.equal(app.watcher("data").closed, true);
   assert.equal(fs.existsSync(exportRoot), false);
+});
+
+test("team catalog is independent of slow history and reports", async t => {
+  const app = setup(t);
+  app.event("data", "role-runs.jsonl");
+  const history = app.request("/data/orgs/default/workflow.json");
+  const requests = Array.from({ length: 12 }, () => app.request("/data/orgs/default/catalog.json"));
+  assert.equal(app.projections("catalog", "default").length, 1);
+  app.projections("catalog", "default")[0].finish(null, '{"revision":"first"}');
+  assert.deepEqual(await Promise.all(requests.map(revision)), Array(12).fill("first"));
+  const first = app.projections("workflow", "default")[0];
+  assert.equal(first.pending, true);
+  app.event("data", "role-sessions/worker.json");
+  app.tick(401);
+  assert.equal(await revision(app.request("/data/orgs/default/catalog.json")), "first");
+  assert.equal(app.exports("default").length, 0);
+  first.finish(null, '{"revision":"history"}');
+  assert.equal(await revision(history), "history");
+  const dirtyRead = app.request("/data/workflow.json");
+  const concurrent = app.request("/data/orgs/default/workflow.json");
+  assert.equal(app.projections("workflow", "default").length, 2);
+  assert.equal(await revision(app.request("/data/orgs/default/catalog.json")), "first");
+  app.projections("workflow", "default")[1].finish(null, '{"revision":"new history"}');
+  assert.equal(await revision(dirtyRead), "new history");
+  assert.equal(await revision(concurrent), "new history");
+  assert.equal(await revision(app.request("/data/workflow.json")), "new history");
+  assert.equal(app.workers.length, 2);
+});
+
+test("workflow readers after a telemetry event wait for the next projection", async t => {
+  const app = setup(t);
+  const read = () => app.request("/data/orgs/default/workflow.json");
+  const before = read();
+  app.event("data", "role-sessions\\session.json");
+  const after = [read(), read()];
+  const projections = () => app.projections("workflow", "default");
+  assert.equal(projections().length, 1);
+  projections()[0].finish(null, '{"revision":"before"}');
+  assert.equal(await revision(before), "before");
+  await nextTurn();
+  assert.equal(projections().length, 2);
+  projections()[1].finish(null, '{"revision":"after"}');
+  assert.deepEqual(await Promise.all(after.map(revision)), ["after", "after"]);
+});
+
+test("report prewarming follows interactive reads and limits idle export concurrency", async t => {
+  const app = setup(t);
+  const selected = app.request("/data/orgs/studio/catalog.json");
+  app.lists()[0].finish(null, JSON.stringify(currentOrgs));
+  await nextTurn();
+  app.projections("catalog", "studio")[0].finish(null, '{"revision":"named catalog"}');
+  assert.equal(await revision(selected), "named catalog");
+  assert.equal(app.exports("default").length, 0);
+  assert.equal(app.exports("studio").length, 0);
+
+  app.tick(1500);
+  const [initial] = app.exports("default");
+  assert.ok(initial.pending);
+  app.tick(1500);
+  assert.equal(app.exports("studio").length, 0);
+  writeFiles(initial, "default");
+  initial.finish();
+  await nextTurn();
+  app.tick(1500);
+  const [named] = app.exports("studio");
+  assert.ok(named.pending);
+  writeFiles(named, "named");
+  named.finish();
+  await nextTurn();
+  assert.equal(await revision(app.request("/data/orgs/studio/metrics.json")), "named");
+  assert.equal(app.exports("studio").length, 1);
+});
+
+test("organization list deadline includes time queued behind a catalog", async t => {
+  const app = setup(t);
+  const catalog = app.request("/data/orgs/default/catalog.json");
+  const list = app.request("/api/orgs");
+  assert.equal(app.lists().length, 0);
+  app.tick(10_000);
+  assert.equal((await list).status, 503);
+  assert.equal(app.workers[0].killed, undefined);
+  app.projections("catalog", "default")[0].finish(null, '{"revision":"catalog"}');
+  assert.equal(await revision(catalog), "catalog");
+  assert.equal(app.lists().length, 0);
+});
+
+test("usage runs independently of reports and refreshes only its own snapshot", async t => {
+  const app = setup(t);
+  const metrics = app.request("/data/metrics.json");
+  const usage = app.request("/data/orgs/default/usage.json");
+  const concurrent = app.request("/data/usage.json");
+  const [reports, usageExport] = app.exports("default");
+  assert.ok(reports.parameters.includes("--skip-usage"));
+  assert.ok(usageExport.parameters.includes("--usage-only"));
+  assert.equal(app.exports("default").length, 2);
+
+  writeFiles(reports, "report");
+  reports.finish();
+  assert.equal(await revision(metrics), "report");
+  assert.ok(usageExport.pending);
+  fs.writeFileSync(path.join(usageExport.dest, "usage.json"), '{"revision":"usage"}');
+  usageExport.finish();
+  assert.deepEqual(await Promise.all([usage, concurrent].map(revision)), ["usage", "usage"]);
+
+  app.tick(1200);
+  app.event("data", "experiments\\usage\\receipt.json");
+  app.tick(401);
+  assert.equal(app.exports("default").length, 2);
+  app.event("data", "sessions.jsonl");
+  app.tick(400);
+  const refreshes = app.exports("default").slice(2);
+  assert.equal(refreshes.filter(call => call.parameters.includes("--usage-only")).length, 1);
+  assert.equal(refreshes.filter(call => call.parameters.includes("--skip-usage")).length, 1);
+});
+
+test("catalog refresh is bounded and cannot reuse results after team changes", async t => {
+  const app = setup(t);
+  const read = () => app.request("/data/orgs/default/catalog.json");
+  const calls = () => app.projections("catalog", "default");
+  const initial = read();
+  calls()[0].finish(null, '{"revision":"first"}');
+  assert.equal(await revision(initial), "first");
+  app.tick(5001);
+  assert.equal(await revision(read()), "first");
+  calls()[1].finish(new Error("unavailable"));
+  await nextTurn();
+  app.tick(55_000);
+  const expired = read();
+  calls()[2].finish(new Error("unavailable"));
+  assert.equal((await expired).status, 503);
+  const recovered = read();
+  calls()[3].finish(null, '{"revision":"next"}');
+  assert.equal(await revision(recovered), "next");
+  app.event("data", "teams.yaml");
+  const changed = read();
+  calls()[4].finish(null, '{"revision":"changed"}');
+  assert.equal(await revision(changed), "changed");
+});
+
+test("named catalogs validate scope, discard stale responses and recover from errors", async t => {
+  const app = setup(t);
+  const read = () => app.request("/data/orgs/studio/catalog.json");
+  const request = read();
+  app.lists()[0].finish(null, JSON.stringify(currentOrgs));
+  await nextTurn();
+  const calls = () => app.projections("catalog", "studio");
+  app.event("orgs", "studio/data/teams.yaml");
+  calls()[0].finish(null, '{"revision":"outdated"}');
+  await nextTurn();
+  calls()[1].finish(null, '{"revision":"updated"}');
+  assert.equal(await revision(request), "updated");
+  assert.equal((await app.request("/data/orgs/invalid/catalog.json")).status, 404);
+  app.event("orgs", "studio/knowledge/roles/editor.md");
+  const changed = read();
+  app.lists()[1].finish(null, JSON.stringify(currentOrgs));
+  await nextTurn();
+  calls()[2].finish(new Error("private data"));
+  const failed = await changed;
+  assert.equal(failed.status, 503);
+  assert.doesNotMatch(failed.text, /private data|updated/);
+  const retry = read();
+  await nextTurn();
+  calls()[3].finish(null, '{"revision":"recovered"}');
+  assert.equal(await revision(retry), "recovered");
+  assert.equal(app.exports("studio").length, 0);
 });

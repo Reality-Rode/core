@@ -314,10 +314,11 @@ def _session_rank(record: dict[str, Any]) -> tuple[str, int, int, int]:
 def load_workflows_catalog(knowledge_dir: Path, *, org_id: str = "default") -> list[dict[str, Any]]:
     """Return catalog rows for all active workflow documents."""
     from .role_injection_export import discover_workflows
-    from .session_hook import load_workflow_config
+    from .session_hook import STUDIO_WORKFLOW_ID, _studio_manifest, load_workflow_config
     from .workflow_spec import parse_workflow_spec
 
     kdir = Path(knowledge_dir)
+    studio = _studio_manifest(kdir)
     rows: list[dict[str, Any]] = []
     for wf in discover_workflows(kdir):
         wid = str(wf["id"])
@@ -331,8 +332,20 @@ def load_workflows_catalog(knowledge_dir: Path, *, org_id: str = "default") -> l
                 "steps": [step["role_id"] for step in spec["steps"]],
                 "rework_roles": [],
             }
+        elif studio and wid != STUDIO_WORKFLOW_ID:
+            # Legacy definitions remain visible even when Studio cannot admit them.
+            steps = frontmatter.get("steps")
+            if not isinstance(steps, list) or not steps or any(
+                not isinstance(role, str) or not role.strip() for role in steps
+            ):
+                continue
+            cfg = {"steps": steps, "rework_roles": []}
         else:
-            cfg = load_workflow_config(kdir, wid)
+            try:
+                cfg = load_workflow_config(kdir, wid)
+            except (OSError, ValueError):
+                # A broken definition must not hide the other workflows.
+                continue
         rows.append(
             {
                 "id": wid,
@@ -412,7 +425,11 @@ def load_sessions(
 
         def _steps_for(wf_id: str) -> list[str]:
             if wf_id not in steps_cache:
-                steps_cache[wf_id] = _load_wf_steps(knowledge_dir, wf_id)
+                try:
+                    steps_cache[wf_id] = _load_wf_steps(knowledge_dir, wf_id)
+                except ValueError:
+                    # Retired or unavailable definitions must not hide recorded sessions.
+                    steps_cache[wf_id] = []
             return steps_cache[wf_id]
     else:
         def _steps_for(wf_id: str) -> list[str]:

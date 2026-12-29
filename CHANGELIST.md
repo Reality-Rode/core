@@ -4,10 +4,10 @@ Speed up Studio proposal reviews and keep workflow, policy and role reads respon
 
 ## Changes
 
-- [`dashboard/server/authoringPlugin.ts:L332-L417`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/authoringPlugin.ts#L332-L417) Route authenticated panel reads to separate document and preview workers. Start the first preview worker while loading the list.
-- [`dashboard/server/catalogWorker.ts:L10-L40`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/catalogWorker.ts#L10-L40) Manage bounded queues, process shutdown and response isolation for the JSON worker protocol.
+- [`dashboard/server/authoringPlugin.ts:L332-L435`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/authoringPlugin.ts#L332-L435) Route authenticated panel reads to separate document and preview workers. Start the first preview worker while loading the list.
+- [`dashboard/server/panelWorker.ts:L10-L40`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/panelWorker.ts#L10-L40) Manage bounded queues, process shutdown and response isolation for the JSON worker protocol.
 - [`dashboard/src/lib/api.ts:L689-L692`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/lib/api.ts#L689-L692) Forward cancellation signals to the proposal request.
-- [`dashboard/src/pages/Studio.tsx:L1474-L1496`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/pages/Studio.tsx#L1474-L1496) Show the selected summary immediately, offer retry on failure and cancel obsolete reads.
+- [`dashboard/src/pages/Studio.tsx:L1490-L1516`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/pages/Studio.tsx#L1490-L1516) Show the selected summary immediately, offer retry on failure and cancel obsolete reads.
 - [`dashboard/scripts/onboarding-server.test.mjs:L44-L84`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/scripts/onboarding-server.test.mjs#L44-L84) Check authorization, identifier validation and abandoned requests.
 - [`packages/pipeline/src/pipeline/authoring.py:L885-L942`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/src/pipeline/authoring.py#L885-L942) Resolve the selected organization on each read and preserve the CLI output rules. Count evaluation results from the existing traces.
 - [`packages/pipeline/src/pipeline/injector.py:L785-L820`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/src/pipeline/injector.py#L785-L820) Share parsed documents within one private evaluation snapshot.

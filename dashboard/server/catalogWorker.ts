@@ -1,35 +1,39 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 
+type Kind = "catalog" | "workflow" | "orgs";
 type Request = {
-  payload: object;
-  timeoutMs: number;
+  kind: Kind;
+  org: string;
+  timeout?: ReturnType<typeof setTimeout>;
   resolve: (value: unknown) => void;
   reject: (reason: Error) => void;
 };
 
 // One request in flight per child. A protocol error retires the process so a
 // late reply can never be mistaken for a different organization's response.
-export function jsonWorker(python: string, cwd: string, env: NodeJS.ProcessEnv, args: string[]) {
+export function catalogWorker(python: string, cwd: string, env: NodeJS.ProcessEnv) {
   let child: ChildProcessWithoutNullStreams | undefined;
   let active: Request | undefined;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
   const queue: Request[] = [];
   let closed = false;
-  const unavailable = () => new Error("Authoring worker unavailable");
+  const unavailable = () => new Error("Catalog unavailable");
 
   function retire() {
-    clearTimeout(timeout);
     const previous = child;
     child = undefined;
     previous?.kill("SIGKILL");
+    clearTimeout(active?.timeout);
     active?.reject(unavailable());
     active = undefined;
-    for (const request of queue.splice(0)) request.reject(unavailable());
+    for (const request of queue.splice(0)) {
+      clearTimeout(request.timeout);
+      request.reject(unavailable());
+    }
   }
 
   function start() {
-    const worker = spawn(python, ["-B", "-P", ...args], {
+    const worker = spawn(python, ["-B", "-P", "-m", "pipeline.live_catalog"], {
       cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
     });
     child = worker;
@@ -55,7 +59,7 @@ export function jsonWorker(python: string, cwd: string, env: NodeJS.ProcessEnv, 
       } catch {
         return retire();
       }
-      clearTimeout(timeout);
+      clearTimeout(active.timeout);
       active = undefined;
       pump();
     });
@@ -67,30 +71,26 @@ export function jsonWorker(python: string, cwd: string, env: NodeJS.ProcessEnv, 
     active = queue.shift()!;
     try {
       const worker = child ?? start();
-      const { payload, timeoutMs } = active;
-      timeout = setTimeout(retire, timeoutMs);
-      worker.stdin.write(JSON.stringify(payload) + "\n");
+      const { kind, org } = active;
+      worker.stdin.write(JSON.stringify({ kind, org }) + "\n");
     } catch {
       retire();
     }
   }
 
   return {
-    get pending() { return queue.length + Number(!!active); },
-    warm() {
-      if (!closed && !child) start();
-    },
-    request(payload: object, timeoutMs: number, signal?: AbortSignal) {
+    request(kind: Kind, org: string) {
       return new Promise<unknown>((resolve, reject) => {
-        if (closed || signal?.aborted || queue.length >= 32) return reject(unavailable());
-        const request = { payload, timeoutMs, resolve, reject };
-        // Let active reads finish cleaning up their private temporary trees.
-        // An abandoned queued read should never start.
-        signal?.addEventListener("abort", () => {
+        if (closed || queue.length >= 32) return reject(unavailable());
+        const request: Request = { kind, org, resolve, reject };
+        request.timeout = setTimeout(() => {
+          if (active === request) return retire();
           const index = queue.indexOf(request);
-          if (index >= 0) queue.splice(index, 1);
-          reject(unavailable());
-        }, { once: true });
+          if (index >= 0) {
+            queue.splice(index, 1);
+            reject(unavailable());
+          }
+        }, kind === "orgs" ? 10_000 : 30_000);
         queue.push(request);
         pump();
       });

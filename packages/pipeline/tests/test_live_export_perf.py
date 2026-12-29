@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from pipeline import export_ui, injector, usage
+from pipeline import export_ui, injector, role_injection_export, usage
 
 
 def test_export_reuses_frontmatter_without_sharing_results(tmp_path, monkeypatch):
@@ -39,6 +39,26 @@ def test_export_reuses_frontmatter_without_sharing_results(tmp_path, monkeypatch
             knowledge_dir=tmp_path / "knowledge",
         )
         assert len(calls) == count
+
+
+def test_role_projections_share_an_evaluation_only_within_one_export(tmp_path, monkeypatch):
+    calls = []
+
+    def evaluate(knowledge_dir, evals_dir, *, active_roles):
+        calls.append((knowledge_dir, evals_dir, active_roles))
+        return []
+
+    def skip_benchmark(**kwargs):
+        raise ValueError("no cases")
+
+    monkeypatch.setattr(role_injection_export, "_evaluate_all", evaluate)
+    monkeypatch.setattr(export_ui, "run_injection_benchmark", skip_benchmark)
+    for count in (1, 2):
+        export_ui.export_ui(
+            tmp_path / f"output-{count}", data_dir=tmp_path / "data",
+            knowledge_dir=tmp_path / "knowledge",
+        )
+        assert calls == [(tmp_path / "knowledge", None, None)] * count
 
 
 def test_usage_indexes_each_role_runs_file_once_and_reloads_it(tmp_path, monkeypatch):

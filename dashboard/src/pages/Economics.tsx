@@ -5,7 +5,7 @@ import { displayName, timeLabel } from "@/lib/displayNames";
 import { RecordType } from "@/components/RecordType";
 import { EfficiencySummary } from "@/components/EfficiencySummary";
 import { summarizeEfficiency, comparedCost } from "@/lib/efficiency";
-import { TokenLedger } from "@/components/TokenLedger";
+import { TokenLedger, type UsageLedger } from "@/components/TokenLedger";
 import { Page } from "@/components/shell";
 import { PaginationBar, StatusBadge } from "@/components/ui";
 
@@ -20,7 +20,7 @@ type Run = {
   status: string; baseline: boolean; role?: string; events: string[]; attempts: Attempt[];
   totals: Record<string, number>; cost: number | null; cost_saved?: number | null; saved: number | null; error?: string;
 };
-type Direct = { id:string; stage:string; created:string; status:string; model:string|null; tier:string|null; provider?:string|null; sessions:string[]; tasks?:string[]; workflow_run_ids?:string[]; roles?:string[]; usage:{total:number;cached:number;reasoning:number}|null; cost:number|null; usage_status?:string };
+type Direct = UsageLedger["rows"][number];
 type HistoryItem = { key:string; date:string; title:string; searchText:string; kind:"direct"|"routed"; row?:Direct; rows?:Direct[]; workflowRunId?:string; run?:Run };
 const fmt = (value: number) => value.toLocaleString("en-US");
 function RunState({status}: {status:string}) {
@@ -71,34 +71,59 @@ export function EconomicsPage() {
   const [hasData,setHasData] = useState(false);
   const [runs,setRuns] = useState<Run[]>([]);
   const [status,setStatus] = useState("Loading runs…");
-  const [direct,setDirect] = useState<Direct[]>([]);
+  const [usage,setUsage] = useState<UsageLedger | null>(null);
+  const [usageError,setUsageError] = useState(false);
   const [query,setQuery] = useState("");
   const [kind,setKind] = useState("all");
   const [page,setPage] = useState(1);
   useEffect(() => {
     const ctrl = new AbortController();
-    async function refresh() {
+    const options = {cache:"no-store" as const, signal:ctrl.signal};
+    let runsPending = false;
+    let usagePending = false;
+    async function refreshRuns() {
+      if (runsPending || ctrl.signal.aborted) return;
+      runsPending = true;
       try {
-        const response = await fetch(orgDataUrl("/data/economics.json"), {cache:"no-store",signal:ctrl.signal});
+        const response = await fetch(orgDataUrl("/data/economics.json"), options);
         if (!response.ok) throw Error();
         const data = await response.json();
         if (!Array.isArray(data)) throw Error();
+        if (ctrl.signal.aborted) return;
         setRuns(data);
         setHasData(true);
         setStatus(data.length ? "" : "No reviewed work yet.");
-        const ledger = await fetch(orgDataUrl("/data/usage.json"), {cache:"no-store",signal:ctrl.signal});
-        if (!ledger.ok) throw Error();
-        const usage = await ledger.json();
-        setDirect(usage.rows.filter((row:Direct)=>row.stage === "direct"));
-      } catch { if (!ctrl.signal.aborted) setStatus("Refresh failed. Any values still visible may be out of date."); }
+      } catch { if (!ctrl.signal.aborted) setStatus("Could not refresh reviewed runs."); }
+      finally { runsPending = false; }
     }
-    void refresh();
-    const timer = setInterval(refresh,15000);
-    return () => { clearInterval(timer); ctrl.abort(); };
+    async function refreshUsage() {
+      if (usagePending || ctrl.signal.aborted) return;
+      usagePending = true;
+      try {
+        const ledger = await fetch(orgDataUrl("/data/usage.json"), options);
+        if (!ledger.ok) throw Error();
+        const data = await ledger.json() as UsageLedger;
+        if (!Array.isArray(data?.rows) || !Array.isArray(data.missing)) throw Error();
+        if (ctrl.signal.aborted) return;
+        setUsage(data);
+        setUsageError(false);
+      } catch { if (!ctrl.signal.aborted) setUsageError(true); }
+      finally { usagePending = false; }
+    }
+    // Skip the setup immediately cleaned up by React Strict Mode.
+    queueMicrotask(() => { void refreshRuns(); void refreshUsage(); });
+    const runsTimer = setInterval(refreshRuns,15000);
+    const usageTimer = setInterval(refreshUsage,10000);
+    return () => {
+      clearInterval(runsTimer);
+      clearInterval(usageTimer);
+      ctrl.abort();
+    };
   },[]);
   const routed = runs.filter(r => !r.baseline);
   const directById = new Map<string,Direct>();
-  for (const row of direct) {
+  for (const row of usage?.rows ?? []) {
+    if (row.stage !== "direct") continue;
     const old = directById.get(row.id);
     directById.set(row.id,old ? {
       ...old,...row,
@@ -136,7 +161,7 @@ export function EconomicsPage() {
   return <Page title="Cost and efficiency" lede="Explore completed work, repeated attempts and estimated model charges.">
     {status && <p role="status" className="mb-3 text-sm text-secondary">{status}</p>}
     {hasData && <EfficiencySummary summary={summarizeEfficiency(runs)} />}
-    <div className="my-5"><TokenLedger /></div>
+    <div className="my-5"><TokenLedger data={usage} error={usageError} /></div>
     <div className="mb-4 flex flex-wrap items-end gap-3">
       <div className="mr-auto"><h2 className="text-lg font-semibold">Recent work</h2><p className="text-sm text-secondary">Direct sessions and reviewed runs, newest first. Expand an entry for details.</p></div>
       <label className="text-sm">Search <input className="ml-2 rounded-control border border-border p-2" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} placeholder="Task or session ID" /></label>
@@ -173,7 +198,7 @@ export function EconomicsPage() {
         <div className="space-y-3">{runs.filter(r => r.baseline && r.pair===run.pair).sort((a,b)=>(a.item??0)-(b.item??0)).map(r => <RunCard key={r.id} run={r}/>)}</div>
       </div>
     </section>; })()}</details>)}
-    {hasData && !history.length && <p className="py-4 text-sm text-secondary">No work matches these filters.</p>}
+    {hasData && usage && !usageError && !history.length && <p className="py-4 text-sm text-secondary">No work matches these filters.</p>}
     <PaginationBar total={history.length} page={safePage} pageSize={10} onPageChange={setPage} />
   </Page>;
 }
