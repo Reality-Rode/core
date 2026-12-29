@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from .git_enforcement import broker_relative_path
 from .org_resolver import validate_slug
-from .redaction import redact_text
+from .redaction import redact_obj, redact_text
 from .workflow_guard import validate_result_envelope
 from .workflow_spec import (
     WorkflowConflictError,
@@ -148,6 +148,7 @@ def _event(
     *,
     actor: str | None = None,
     data: Record | None = None,
+    private_data: Record | None = None,
     increment: bool = True,
     run_receipt: bool = False,
 ) -> Record:
@@ -166,6 +167,8 @@ def _event(
         "payload_digest": digest(command),
         "data": data or {},
     }
+    if private_data:
+        event["private_data"] = redact_obj(private_data)
     receipt = {
         "event_id": event_id,
         "run_id": run["run_id"],
@@ -577,6 +580,31 @@ def validate_feature_verdict(assignment: Record, verdict: object) -> Record:
     return verdict
 
 
+def validate_review_findings(raw: object, *, code: str, caused_return: bool) -> list[Record]:
+    """Validate annotations independently of the workflow's check and routing evidence."""
+    if not isinstance(raw, list) or len(raw) > 32:
+        _fail(code, "expected at most 32 review findings")
+    findings = []
+    ids = set()
+    for entry in raw:
+        finding = _record(entry, code)
+        if set(finding) != {
+            "finding_id", "criterion_id", "severity", "caused_return", "category", "expected", "observed",
+        } or finding["caused_return"] is not caused_return or finding["severity"] not in (
+            "critical", "high", "medium", "low", "unknown",
+        ):
+            _fail(code, "invalid review finding")
+        for field in ("finding_id", "category", "expected", "observed"):
+            _require_text(finding[field], code, field)
+        if finding["criterion_id"] is not None:
+            _require_text(finding["criterion_id"], code, "criterion_id")
+        if finding["finding_id"] in ids:
+            _fail(code, "duplicate review finding ID")
+        ids.add(finding["finding_id"])
+        findings.append(finding)
+    return findings
+
+
 def _validate_submission(command: Record, run: Record, assignment: Record) -> Record:
     result = validate_result_envelope(
         command, assignment=assignment, output_contract=assignment["output_contract"],
@@ -586,10 +614,17 @@ def _validate_submission(command: Record, run: Record, assignment: Record) -> Re
     }
     if set(assignment["required_checks"]) - passed:
         _fail("REFUSE_RESULT", "required check did not pass")
-    if feature_gate(run, _step(run, assignment["step_id"])):
+    gate = feature_gate(run, _step(run, assignment["step_id"]))
+    if gate:
         if len(result["artifacts"]) != 1:
             _fail("REFUSE_RESULT", "gate requires exactly one verdict artifact")
         result["gate_verdict"] = validate_feature_verdict(assignment, command.get("gate_verdict"))
+    if "review_observations" in command:
+        if not gate:
+            _fail("REFUSE_RESULT", "review observations require a feature-delivery gate")
+        result["review_observations"] = validate_review_findings(
+            command["review_observations"], code="REFUSE_RESULT", caused_return=False,
+        )
     for artifact in result["artifacts"]:
         artifact_id, artifact_digest = artifact["artifact_id"], artifact["digest"]
         if run["artifact_digests"].get(artifact_id, artifact_digest) != artifact_digest:
@@ -706,6 +741,8 @@ def submit_result(
         return _event(
             db, run, event_id, "step_accepted" if joined else "worker_submitted", command,
             actor=assignment_id, data={"submission_id": submission_id, "step_id": step_id},
+            private_data={"review_observations": result["review_observations"]}
+            if "review_observations" in result else None,
         )
 
 
@@ -723,6 +760,7 @@ def _rejection_packet(rejection: Record, run: Record) -> list[str]:
     if set(rejection) - {
         "event_id", "finding_ids", "category", "affected_artifact_id", "revision",
         "failed_check", "expected", "observed", "sanitized_evidence", "acceptance_conditions",
+        "finding_ratings", "review_observations",
     }:
         _fail("REFUSE_PACKET", "unexpected fields in rejection packet")
     for key in ("category", "affected_artifact_id", "failed_check", "expected", "observed"):
@@ -744,6 +782,16 @@ def _rejection_packet(rejection: Record, run: Record) -> list[str]:
         or not (type(evidence.get("exit_code")) is int or _DIGEST.fullmatch(str(evidence.get("evidence_digest", ""))))
     ):
         _fail("REFUSE_PACKET", "missing or invalid independent evidence")
+    if "finding_ratings" in rejection:
+        ratings = validate_review_findings(rejection["finding_ratings"], code="REFUSE_PACKET", caused_return=True)
+        if {rating["finding_id"] for rating in ratings} != set(findings):
+            _fail("REFUSE_PACKET", "ratings must match the rejection's finding IDs")
+    if "review_observations" in rejection:
+        observations = validate_review_findings(
+            rejection["review_observations"], code="REFUSE_PACKET", caused_return=False,
+        )
+        if any(observation["finding_id"] in findings for observation in observations):
+            _fail("REFUSE_PACKET", "advisory and blocking finding IDs must be distinct")
     return findings
 
 
@@ -756,6 +804,9 @@ def _attach_findings(
         "artifacts": target_digests,
         **{field: rejection[field] for field in ("failed_check", "expected", "observed", "sanitized_evidence")},
     })
+    repair_packet = {
+        key: value for key, value in rejection.items() if key not in {"finding_ratings", "review_observations"}
+    }
     repeated = False
     for finding_id in findings:
         finding = run["findings"].get(finding_id)
@@ -777,7 +828,7 @@ def _attach_findings(
             for entry in finding["history"]
         )
         finding["history"].append({
-            "packet": rejection,
+            "packet": repair_packet,
             "submission_id": target["submission_id"],
             "evidence_digest": evidence_hash,
             "reviewer_step_id": reviewer_step,
@@ -866,6 +917,7 @@ def reject_submission(
             db, run, event_id, "rejected", command, actor=reviewer_assignment_id,
             data={"submission_id": submission_id, "target_step_id": target_step,
                   "finding_ids": findings, "refusal": run["pause_reason"]},
+            private_data={key: rejection[key] for key in ("finding_ratings", "review_observations") if key in rejection},
         )
 
 
