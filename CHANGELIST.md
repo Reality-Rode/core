@@ -1,35 +1,28 @@
 ## Summary
 
-Speed up Studio proposal reviews and keep workflow, policy and role reads responsive during a preview. Review actions wait for the current preview to finish.
+Keep generated sessions and dashboard snapshots out of public commits and builds. Before updating an older checkout, back up local records outside the repository. Previously tracked files may disappear on update. This change preserves Git history.
 
 ## Changes
 
-- [`dashboard/server/authoringPlugin.ts:L332-L435`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/authoringPlugin.ts#L332-L435) Route authenticated panel reads to separate document and preview workers. Start the first preview worker while loading the list.
-- [`dashboard/server/panelWorker.ts:L10-L40`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/panelWorker.ts#L10-L40) Manage bounded queues, process shutdown and response isolation for the JSON worker protocol.
-- [`dashboard/src/lib/api.ts:L689-L692`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/lib/api.ts#L689-L692) Forward cancellation signals to the proposal request.
-- [`dashboard/src/pages/Studio.tsx:L1490-L1516`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/pages/Studio.tsx#L1490-L1516) Show the selected summary immediately, offer retry on failure and cancel obsolete reads.
-- [`dashboard/scripts/onboarding-server.test.mjs:L44-L84`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/scripts/onboarding-server.test.mjs#L44-L84) Check authorization, identifier validation and abandoned requests.
-- [`packages/pipeline/src/pipeline/authoring.py:L885-L942`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/src/pipeline/authoring.py#L885-L942) Resolve the selected organization on each read and preserve the CLI output rules. Count evaluation results from the existing traces.
-- [`packages/pipeline/src/pipeline/injector.py:L785-L820`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/src/pipeline/injector.py#L785-L820) Share parsed documents within one private evaluation snapshot.
-- [`packages/pipeline/tests/test_authoring.py:L649-L684`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/tests/test_authoring.py#L649-L684) Check source freshness, organization isolation and separate before and after scans.
+- [`.gitignore:L40-L71`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/.gitignore#L40-L71) excludes workspace state, local exports, sensitive file types and private directories. Untrack the run log, three session records and ten generated dashboard files. Retain both placeholders and the example record.
+- [`scripts/publication_guard.py:L11-L54`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/scripts/publication_guard.py#L11-L54) checks staged paths, private markers and recognizable record structures. The installed pre-push hook also checks intermediate commits.
+- [`scripts/test_publication_guard.py:L10-L118`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/scripts/test_publication_guard.py#L10-L118) exercises the guard in disposable Git repositories.
+- [`dashboard/vite.config.ts:L10-L28`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/dashboard/vite.config.ts#L10-L28) limits public assets copied into builds to three regular branding files.
+- [`.github/workflows/ci.yml:L9-L29`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/.github/workflows/ci.yml#L9-L29) checks incoming commit ranges and runs the guard tests. CI also exports outside the checkout and checks a synthetic dashboard build probe.
+- [`docs/publication-safety.md:L1-L39`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/docs/publication-safety.md#L1-L39) explains installation, backups and limitations.
 
 ## Why
 
-Opening a record repeatedly started Python for organization validation and again for the read. Preview generation also ran duplicate evaluations and repeatedly scanned the same private copy of the knowledge tree. Reusing the interpreter and limiting each snapshot to one scan reduces that work while keeping reads fresh.
+Ignore rules do not protect tracked files and a clean final snapshot can hide an earlier commit with local data. Checks before commit and push reduce accidental publication. CI can flag a problem only after upload.
 
 ## Subsystem Impact
 
-Studio's authenticated GET handlers use a dedicated document worker and up to two preview workers. Startup still affects the first list request. Closing a drawer drops queued work and lets active evaluations clean up their temporary directories. Authoring mutations stay on their existing paths.
+Git staging and push checks are local to clones with the reviewed hooks installed. The dashboard continues to read live data locally. Production builds omit local snapshots. No change to workflow execution, application access controls or licensing.
 
 ## Verification
 
-On the isolated PR branch with Node 24 and the repository Python environment, the following checks passed.
-
-- From `dashboard`, `node --experimental-strip-types --test` with the test files listed in the package test script passed all 94 tests.
-- From `dashboard`, `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vite/bin/vite.js build` passed.
-- `python -B -m pytest -q packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_org_authoring.py --tb=short` passed all 22 tests.
-- `git diff --cached --check` passed.
-
-A local middleware smoke test returned HTTP 200 for the proposal list and all three document kinds. Warm document reads took 11–61 ms. The initial cold list request took 10.3 seconds during concurrent checks. These are server timings on one machine.
-
-The wider Python suite was run on the shared development checkout before isolating this branch. It reported 1,763 passes, one skip and five failures. Four reproduced with the original document loader in usage isolation, changelist policy wiring and startup benchmarks. A Git configuration failure passed on retry. The full suite was not repeated on this branch.
+- `python -B -m unittest discover -s scripts -p test_publication_guard.py -v` passed all 8 tests.
+- `git diff --cached --check` passed. All 14 untracked files remained present and ignored in the cleanup checkout.
+- `python -I -B scripts/publication_guard.py range 8bc2fe058d473e6edf67b79301dacb9aeb0f0c29 c133b3b0e2338bce91b825abb39a72f294895000` passed.
+- In `dashboard`, `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vite/bin/vite.js build` passed with existing local snapshots. Verified no `dist/data` and all three branding assets present.
+- The dashboard package test script run with Node 24 passed all 107 tests.
