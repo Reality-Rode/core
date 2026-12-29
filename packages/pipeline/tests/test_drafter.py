@@ -114,6 +114,9 @@ def test_webhook_rejects_http_302_redirect() -> None:
 
     class RedirectHandler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
+            # Closing a socket with unread POST data can reset it on Windows
+            # before the adapter receives the redirect we need to exercise.
+            self.rfile.read(int(self.headers["Content-Length"]))
             self.send_response(302)
             self.send_header("Location", "http://169.254.169.254/latest/meta-data")
             self.end_headers()

@@ -603,15 +603,27 @@ def get_proposal(
     return result
 
 
+def _require_host_authoring() -> None:
+    from .workflow_access import _profile_directory
+
+    prefix = Path(sys.prefix).resolve()
+    if prefix.parent == _profile_directory() / "project-runtimes":
+        raise ValueError("Live authoring requires the local Studio host")
+
+
 def _authoring_lock(org: OrgPaths | None):
     if org is None or org.manifest is None:
         return nullcontext()
 
+    return _authoring_data_lock(org.org_root / "data")
+
+
+def _authoring_data_lock(data: Path):
+    """Serialize named-organization publication with managed run startup."""
     from .operator_store import _stat
     from .orgs import _CreationLock
 
-    data = org.org_root / "data"
-    data.mkdir(exist_ok=True)
+    data.mkdir(parents=True, exist_ok=True)
     _stat(data, directory=True)
     return _CreationLock(data / ".authoring.lock")
 
@@ -642,7 +654,7 @@ def _new_role_manifest_update(org: OrgPaths, meta: dict, target: Path) -> tuple[
     return None
 
 
-def _activate_promoted_role(writes: list[tuple[Path, bytes]], manifest_update: tuple[Path, bytes, bytes]) -> None:
+def _apply_promotion(writes: list[tuple[Path, bytes]], manifest_update: tuple[Path, bytes, bytes]) -> None:
     from .operator_store import _stat
 
     manifest, original, updated = manifest_update
@@ -652,7 +664,7 @@ def _activate_promoted_role(writes: list[tuple[Path, bytes]], manifest_update: t
         for path, content in writes:
             _atomic_write_bytes(path, content)
             written += 1
-        # Commit the role activation last, after all of its files are ready.
+        # Publish the metadata that activates the new files last.
         _stat(manifest)
         if manifest.read_bytes() != original:
             raise ValueError("Organization manifest changed before promotion")
@@ -744,7 +756,7 @@ def _promote_proposal(
         if eval_target:
             writes.append((eval_target, str(bundle["eval_yaml"]).encode("utf-8")))
         writes.append((meta_path, meta_text.encode("utf-8")))
-        _activate_promoted_role(writes, manifest_update)
+        _apply_promotion(writes, manifest_update)
     else:
         _atomic_write_text(live_target, artifact)
         if meta.get("attach_roles"):

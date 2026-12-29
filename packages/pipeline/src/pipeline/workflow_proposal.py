@@ -95,10 +95,26 @@ def _edges(suggestion: WorkflowSuggestion) -> list[dict]:
                     if kind not in kinds:
                         kinds.append(kind)
     return [
-        {"from_step_id": source, "to_step_id": target, "kinds": kinds,
-         "max_rounds": 2, "max_body_bytes": 4096}
+        {"from_step_id": source, "to_step_id": target, "kinds": kinds}
         for (source, target), kinds in grants.items()
     ]
+
+
+def managed_workflow_fields(steps: list[dict], edges: list[dict]) -> dict:
+    """Apply the host-owned constraints shared by generated managed workflows."""
+    return {
+        "schema_version": 2,
+        "steps": [
+            {**step, "exclusive_paths": [], "required_checks": ["artifact-nonempty"], "attempt_limit": 3}
+            for step in steps
+        ],
+        "communication": {
+            "default": "deny",
+            "edges": [{**edge, "max_rounds": 2, "max_body_bytes": 4096} for edge in edges],
+        },
+        "budgets": {"max_corrective_retries_per_edge": 2, "max_rejection_events": 4, "max_transport_retries": 2},
+        "completion": {"hook_id": "none", "require_all_steps_accepted": True},
+    }
 
 
 def render_proposal(knowledge: Path, target_id: str, suggestion: WorkflowSuggestion) -> dict:
@@ -107,15 +123,8 @@ def render_proposal(knowledge: Path, target_id: str, suggestion: WorkflowSuggest
     frontmatter = {
         "id": target_id, "type": "workflow", "source": "studio", "owner": "team",
         "confidence": 0.9, "effective_from": datetime.date.today().isoformat(),
-        "tags": ["workflow"], "schema_version": 2,
-        "steps": [
-            {**step.model_dump(), "exclusive_paths": [], "required_checks": ["artifact-nonempty"],
-             "attempt_limit": 3}
-            for step in suggestion.steps
-        ],
-        "communication": {"default": "deny", "edges": _edges(suggestion)},
-        "budgets": {"max_corrective_retries_per_edge": 2, "max_rejection_events": 4, "max_transport_retries": 2},
-        "completion": {"hook_id": "none", "require_all_steps_accepted": True},
+        "tags": ["workflow"],
+        **managed_workflow_fields([step.model_dump() for step in suggestion.steps], _edges(suggestion)),
     }
     validate_candidate(knowledge, frontmatter)
     metadata = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True)

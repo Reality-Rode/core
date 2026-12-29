@@ -1,4 +1,4 @@
-type Command = "draft" | "refine" | "shadow/scenarios";
+type Command = "draft" | "refine" | "shadow/scenarios" | "project/plan";
 type Ticket = { id: string; digest: string };
 const memory = new Map<string, Ticket>();
 

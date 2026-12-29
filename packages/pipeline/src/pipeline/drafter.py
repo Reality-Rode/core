@@ -35,6 +35,7 @@ from .org_resolver import OrgPaths
 from .redaction import redact_obj, redact_text
 from .role_injection_export import _find_knowledge_dir, discover_active_docs
 from .shadow_interview import SCENARIO_INSTRUCTIONS, SCENARIO_SCHEMA, validate_request, validate_scenarios
+from .wizard_plan import MAX_DESCRIPTION_LENGTH, PLAN_INSTRUCTIONS, GeneratedWizardPlan
 from .workflow_controller import provider_binding
 from .workflow_spec import WorkflowConflictError
 
@@ -679,6 +680,41 @@ class StudioProvider:
         if org not in self.models:
             raise ValueError("REFUSE_MODEL")
 
+    def _project_plan(self, org: str, payload: dict) -> dict:
+        if org != "default":
+            raise ValueError("REFUSE_ORGANIZATION")
+        if set(payload) != {"description", "model"}:
+            raise ValueError("REFUSE_REQUEST")
+        description, model = payload["description"], payload["model"]
+        if not isinstance(description, str) or len(description) > MAX_DESCRIPTION_LENGTH or not description.strip():
+            raise ValueError("REFUSE_REQUEST")
+        if "\x00" in description:
+            raise ValueError("REFUSE_REQUEST")
+        description.encode("utf-8")
+        if not valid_model_id(model):
+            raise ValueError("REFUSE_MODEL")
+        self._require_model(org)
+        if model != self.models[org]:
+            raise ValueError("REFUSE_MODEL_CHANGED")
+
+        def validate_result(candidate: Mapping[str, object]) -> dict:
+            try:
+                return GeneratedWizardPlan.model_validate(candidate).model_dump()
+            except ValueError:
+                # A rejected plan can be revised using the same probed provider.
+                return {"error": "REFUSE_RESULT"}
+
+        turn = self._connection(org).run_turn(
+            role_pack=PLAN_INSTRUCTIONS,
+            task_input=json.dumps({"description": redact_text(description.strip())}),
+            output_schema=GeneratedWizardPlan.model_json_schema(),
+            validate_result=validate_result,
+            timeout_seconds=_MANAGED_GENERATION_TIMEOUT_SECS,
+        )
+        if "error" in turn["result"]:
+            raise ValueError("REFUSE_RESULT")
+        return {"plan": turn["result"]}
+
     def _shadow_scenarios(self, org: str, payload: dict) -> dict:
         provider, request = validate_request(payload)
         if provider == "local":
@@ -797,6 +833,8 @@ class StudioProvider:
                 result = self._provider(org.org_id, command, payload)
             elif command == "shadow/scenarios":
                 result = self._shadow_scenarios(org.org_id, payload)
+            elif command == "project/plan":
+                result = self._project_plan(org.org_id, payload)
             elif command == "project/instructions":
                 from .project_onboarding import studio_instructions
 

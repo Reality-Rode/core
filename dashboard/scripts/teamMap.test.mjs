@@ -1,6 +1,7 @@
+import { explorerView } from "../src/lib/studioCatalog.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesTeamRun, deliveryChoices, messageCounts, channels, channelPairs, groupMap, stepName, rolePolicies, scopedActivity, scopedTraceRows, teamSelectionFromQuery } from "../src/lib/teamMap.ts";
+import { matchesTeamRun, deliveryChoices, messageCounts, channels, channelPairs, groupMap, guidedWorkflowPair, stepName, rolePolicies, scopedActivity, scopedTraceRows, teamSelectionFromQuery } from "../src/lib/teamMap.ts";
 
 const steps = [
   { id: "plan", role: "role-planner", policies: ["brief"] },
@@ -148,4 +149,28 @@ test("team and workflow filtered trace views require a unique live session with 
   assert.deepEqual(scopedTraceRows(rows, sessions, scope, "review"), []);
   assert.deepEqual(scopedTraceRows(rows, sessions.map(s => ({ ...s, ambiguous_scope: true })), scope, "build"), []);
   assert.deepEqual(scopedTraceRows(rows, sessions, { ...scope, groupId: null }, null), rows);
+});
+
+test("guided workflow maps distinguish the folder default from its managed permissions", () => {
+  const session = { id: "workflow-garden", source: "guided-setup", steps };
+  const managed = { id: "workflow-garden-v2", source: "guided-setup", steps, communication: [] };
+  const map = { workflows: [session, managed, flow] };
+  assert.deepEqual(guidedWorkflowPair(map, session.id), { session, managed });
+  assert.equal(guidedWorkflowPair({ workflows: [{ ...session, source: undefined }, managed] }, session.id), undefined);
+  assert.equal(guidedWorkflowPair({ workflows: [session, { ...managed, source: "studio" }] }, session.id), undefined);
+  assert.equal(guidedWorkflowPair(map, managed.id), undefined);
+  assert.equal(guidedWorkflowPair({ workflows: [session, { ...managed, preview_only: true }] }, session.id), undefined);
+  assert.equal(guidedWorkflowPair({ workflows: [managed] }, session.id), undefined);
+  assert.equal(guidedWorkflowPair({ workflows: [session, { ...managed, communication: undefined }] }, session.id), undefined);
+});
+
+test("guided projects show the managed map by default while preserving explicit views", () => {
+  const view = (query, guided = true) => explorerView(new URLSearchParams(query), guided);
+  assert.equal(view(""), "flow");
+  assert.equal(view("", false), "team");
+  assert.equal(view("view=team"), "team");
+  assert.equal(view("view=flow"), "flow");
+  assert.equal(view("view=runs"), "runs");
+  assert.equal(view("run=managed-run&view=team"), "runs");
+  assert.equal(view("session=folder-chat&view=flow"), "runs");
 });

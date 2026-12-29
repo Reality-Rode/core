@@ -16,7 +16,10 @@ type StudioEndpoint =
   | "workflow/demo"
   | "workflow/start"
   | "workflow/documents"
-  | "project/instructions";
+  | "project/instructions"
+  | "project/plan"
+  | "project/folder"
+  | "create-guided-project";
 
 export class StudioRequestError extends Error {
   constructor(message: string, readonly candidates: WorkflowCandidate[] = []) {
@@ -33,7 +36,7 @@ export async function studioRequest<T>(
   // Use the same document-scoped authorization as the rest of Studio.
   const token = document.querySelector('meta[name="rr-author-token"]')?.getAttribute("content");
   if (!token || !organization) throw new Error("Local Studio authoring is unavailable.");
-  if (endpoint === "shadow/scenarios") {
+  if (endpoint === "shadow/scenarios" || endpoint === "project/plan") {
     return generation<T>(organization, token, endpoint, payload, signal ?? new AbortController().signal);
   }
   const response = await fetch(`/api/orgs/${organization}/author/${endpoint}`, {

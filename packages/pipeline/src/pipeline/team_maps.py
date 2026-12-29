@@ -363,13 +363,20 @@ def build_team_map(
     except OSError:
         return empty
 
+    def guided_name(doc_id: str) -> dict[str, str]:
+        fm = docs[doc_id][0]
+        name = _plain(fm.get("name"), 96) if fm.get("source") == "guided-setup" else ""
+        return {"name": name} if name else {}
+
     policies = {doc_id: _plain(body, 320) for doc_id, (fm, body) in docs.items() if fm["type"] == "policy"}
     roles = {}
     for doc_id, (fm, body) in docs.items():
         if fm["type"] != "role" or (active_role_ids is not None and doc_id not in active_role_ids):
             continue
         try:
-            roles[doc_id] = {"id": doc_id, "responsibility": _plain(body, 400),
+            if fm.get("source") == "guided-setup":
+                body = body.lstrip().removeprefix(f"# {fm.get('name')}\n")
+            roles[doc_id] = {"id": doc_id, **guided_name(doc_id), "responsibility": _plain(body, 400),
                              "policies": [ref for ref in _ids(fm.get("required_ids", [])) if ref in policies],
                              "forbidden": _ids(fm.get("forbidden", [])), "output": _plain(fm.get("output_contract"), 240)}
         except ValueError:
@@ -387,8 +394,10 @@ def build_team_map(
                 flow = _managed_flow(fm, roles, policies.keys(), organization_id)
             else:
                 continue
-            flows.append({"id": doc_id, "guidance": _plain(body, 1000), **flow})
+            if fm.get("source") == "guided-setup" and fm.get("organization_id") == organization_id:
+                flow["source"] = "guided-setup"
+            flows.append({"id": doc_id, **guided_name(doc_id), "guidance": _plain(body, 1000), **flow})
         except ValueError:
             continue
     return {"roles": list(roles.values()),
-            "policies": [{"id": doc_id, "summary": text} for doc_id, text in policies.items()], "workflows": flows}
+            "policies": [{"id": doc_id, **guided_name(doc_id), "summary": text} for doc_id, text in policies.items()], "workflows": flows}
