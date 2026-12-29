@@ -1,0 +1,140 @@
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import authoringPlugin from "../server/authoringPlugin.ts";
+import { liveOrganizationRegistries } from "../server/liveDataPlugin.ts";
+import { parseWatchdogLimits, scopeWatchdog, watchdogSessions } from "../src/lib/watchdog.ts";
+
+const draft = { token_warn: "100000", token_limit: "150000", cadence_turns: "5" };
+
+test("Watchdog accepts only ordered whole token limits and supported cadences", () => {
+  assert.deepEqual(parseWatchdogLimits(draft), { token_warn: 100000, token_limit: 150000, cadence_turns: 5 });
+  for (const invalid of [
+    { token_warn: "" }, { token_warn: "0" }, { token_warn: "1e4" }, { token_warn: "1.5" },
+    { token_warn: "150000" }, { token_limit: "99999" }, { token_limit: "1000001" },
+    { cadence_turns: "4" }, { cadence_turns: "11" }, { cadence_turns: "5.1" },
+  ]) assert.equal(typeof parseWatchdogLimits({ ...draft, ...invalid }), "string");
+  assert.deepEqual(parseWatchdogLimits({ ...draft, token_limit: "1000000", cadence_turns: "10" }),
+    { token_warn: 100000, token_limit: 1000000, cadence_turns: 10 });
+});
+
+const key = { workflow_id: "delivery", role_id: "role-implementer" };
+const session = (session_id, verdict = "ok", extra) => ({
+  ...key, session_id, verdict, updated_at: "2026-12-29T12:00:00Z", completed: false, ...extra,
+});
+
+test("Watchdog team scope uses live membership for settings and recorded ownership for sessions", () => {
+  const outside = { ...key, workflow_id: "another" };
+  const snapshot = {
+    ok: true,
+    profiles: [key, outside, { ...key, role_id: "role-planner" }],
+    sessions: [session("legacy"), session("assigned", "warn", { team_id: "studio" }),
+      session("sibling", "reset_or_compact", { team_id: "other-team" }),
+      session("other-flow", "ok", { ...outside, team_id: "studio", completed: true })],
+  };
+  const team = { workflows: [{ id: "delivery" }], roles: [{ id: "role-implementer" }] };
+  const scoped = scopeWatchdog(snapshot, "studio", team);
+  assert.deepEqual(scoped.profiles, [key]);
+  assert.deepEqual(scoped.sessions.map(row => row.session_id), ["assigned", "other-flow"]);
+  assert.deepEqual(scopeWatchdog(snapshot, "studio").profiles, []);
+  assert.equal(scopeWatchdog(snapshot), snapshot);
+});
+
+test("Watchdog orders active stops ahead of warnings and keeps completed stops historical", () => {
+  const rows = [
+    session("ok"), session("warn", "warn"), session("stop", "reset_or_compact"),
+    session("older", "warn", { updated_at: "2026-12-28T12:00:00Z" }),
+    session("history", "reset_or_compact", { completed: true }),
+  ];
+  const { current, history } = watchdogSessions(rows);
+  assert.deepEqual(current.map(row => row.session_id), ["stop", "warn", "older", "ok"]);
+  assert.deepEqual(history.map(row => row.session_id), ["history"]);
+});
+
+function localStudio(host = "127.0.0.1") {
+  const plugin = authoringPlugin();
+  plugin.configResolved({ server: { host } });
+  const tag = plugin.transformIndexHtml("")?.tags?.find(item => item.attrs.name === "rr-author-token");
+  let handle;
+  const server = { middlewares: { use(handler) { handle = handler; } } };
+  liveOrganizationRegistries.set(server, async () => [{ id: "studio", valid: true }]);
+  plugin.configureServer(server);
+  return async (url, { method = "GET", authorized = true, remoteAddress = "127.0.0.1",
+    origin, body, contentType } = {}) => {
+    const req = Object.assign(new EventEmitter(), {
+      method, url, socket: { remoteAddress },
+      headers: {
+        host: "127.0.0.1:5173", origin, "content-type": contentType,
+        ...(authorized && tag && { authorization: "Bearer " + tag.attrs.content }),
+      },
+    });
+    const res = { setHeader() {}, end(output) { this.json = JSON.parse(output); } };
+    req.on("newListener", event => {
+      if (event !== "end") return;
+      queueMicrotask(() => {
+        if (body !== undefined) req.emit("data", Buffer.from(body));
+        req.emit("end");
+      });
+    });
+    await handle(req, res, () => assert.fail("request bypassed the authoring boundary"));
+    return { status: res.statusCode, json: res.json };
+  };
+}
+
+const path = "/api/orgs/default/author/watchdog";
+
+test("Watchdog GET and POST require the authenticated local organization route", async () => {
+  const invoke = localStudio();
+  for (const method of ["GET", "POST"]) {
+    assert.equal((await invoke(path, { method, authorized: false })).status, 401);
+    assert.equal((await invoke(path, { method, origin: "https://other.invalid" })).status, 403);
+    assert.equal((await invoke(path, { method, remoteAddress: "192.0.2.1" })).status, 403);
+    assert.equal((await localStudio("0.0.0.0")(path, { method })).status, 403);
+    assert.equal((await invoke("/api/author/watchdog", { method })).status, 404);
+  }
+  assert.equal((await invoke(path, { method: "DELETE" })).status, 404);
+  assert.equal((await invoke("/api/orgs/missing/author/watchdog")).status, 404);
+});
+
+test("Watchdog mutation rejects non-object, malformed, oversized, and non-JSON bodies", async () => {
+  const invoke = localStudio();
+  const json = { method: "POST", contentType: "application/json" };
+  assert.equal((await invoke(path, { method: "POST", body: "{}" })).status, 415);
+  for (const body of ["[", "[{}]", "null", "true"]) {
+    assert.equal((await invoke(path, { ...json, body })).status, 400);
+  }
+  assert.equal((await invoke(path, { ...json, body: " ".repeat(4097) })).status, 413);
+});
+
+test("Watchdog reads and saves only through the selected organization's Python command", async t => {
+  const calls = [];
+  const mockedSpawn = t.mock.method(childProcess, "spawn", (_exe, args) => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    let body = "";
+    child.stdin.on("data", bytes => { body += bytes; });
+    child.stdin.on("end", () => {
+      calls.push({ args, body });
+      child.stdout.write(JSON.stringify(args[2] === "pipeline.orgs" ? [{ id: "studio", valid: true }]
+        : { ok: true, profiles: [], sessions: [] }));
+      child.emit("close", 0);
+    });
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mockedSpawn.mock.restore(); syncBuiltinESMExports(); });
+  const invoke = localStudio();
+  const url = "/api/orgs/studio/author/watchdog";
+  const body = JSON.stringify({ ...key, reset: true });
+  assert.equal((await invoke(url)).status, 200);
+  assert.equal((await invoke(url, { method: "POST", contentType: "application/json", body })).status, 200);
+  assert.deepEqual(calls.map(call => [call.args[2], ...call.args.slice(-3), call.body]), [
+    ["pipeline.watchdog_profiles", "--org", "studio", "show", ""],
+    ["pipeline.orgs", "-m", "pipeline.orgs", "list", ""],
+    ["pipeline.watchdog_profiles", "--org", "studio", "save", body],
+  ]);
+});

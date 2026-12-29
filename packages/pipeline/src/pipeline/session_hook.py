@@ -37,6 +37,7 @@ from .workflow_controller import (
     provider_binding,
     refusal as workflow_refusal,
 )
+from .watchdog_profiles import effective_config, guidance
 from .watchdog import (
     acknowledge_reset,
     build_monitor_payload,
@@ -554,8 +555,7 @@ def _check_studio_assignment(state: dict[str, Any], assigned: list[str] | None) 
 def _check_session_git(
     state: dict[str, Any], repo: Path, *, studio: bool,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    before = git_enforcement.snapshot(repo, passive=True) if studio else None
-    git_check = git_enforcement.check_turn(
+    git_check, checked = git_enforcement.check_turn_with_snapshot(
         repo,
         state.get("git_baseline"),
         forbidden=list(state.get("forbidden") or []),
@@ -566,11 +566,27 @@ def _check_session_git(
     )
     current = None
     if studio:
-        current = git_enforcement.snapshot(repo, passive=True)
-        if not git_check.get("active") or not (current or {}).get("head_sha") or before != current:
+        if checked is not None:
+            failure = {}
+            current = git_enforcement.snapshot(repo, passive=True, failure=failure)
+            if failure:
+                git_check["diagnostic"] = failure["diagnostic"]
+                git_check["reasons"].extend(failure["reasons"])
+        if not git_check.get("active") or not (current or {}).get("head_sha") or checked != current:
             git_check["active"] = False
             git_check["violations"].append("git-inactive")
-            git_check["reasons"].append("Studio requires active Git checks against a committed checkout")
+            if not git_check.get("diagnostic"):
+                if current is None:
+                    diagnostic = "verification-unavailable"
+                    detail = "Could not confirm the Git snapshot. Check checkout and file access, then retry record."
+                elif not current.get("head_sha"):
+                    diagnostic = "head-unavailable"
+                    detail = "Git HEAD did not resolve to a commit. Check the checkout before retrying record."
+                else:
+                    diagnostic = "snapshot-changed"
+                    detail = "Files or the Git index changed during verification. Finish writes and retry record on the same session."
+                git_check.update(diagnostic=diagnostic)
+                git_check["reasons"].append(detail)
         if not state.get("assigned_paths") and git_check.get("changed") and not git_check.get("violations"):
             git_check["violations"].append("assigned-paths")
             git_check["reasons"].append("Studio steps without assigned paths are read-only")
@@ -611,6 +627,23 @@ def _managed_controller(
 def _managed_refusal(data_dir: Path, *identifiers: str | None) -> dict[str, Any] | None:
     if managed_session(data_dir, *identifiers):
         return {"ok": False, "error": "REFUSE_MANAGED: use the managed workflow controller"}
+    return None
+
+
+def _mark_resumed(state: dict) -> bool:
+    wd = state.get("watchdog") or {}
+    if not (wd.get("intervention") or {}).get("acknowledged") or wd.get("reset_required"):
+        return False
+    wd["last_intervention"] = wd.pop("intervention")
+    wd["reason"] = "Assignment resumed after compaction"
+    wd["updated_at"] = _utc_now()
+    return True
+
+
+def _resume_note(state: dict) -> dict | None:
+    note = state.get("watchdog_checkpoint")
+    if note and note.get("role_id") == state.get("role_id") and note.get("step") == state.get("step"):
+        return note
     return None
 
 
@@ -658,6 +691,8 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         resp["rework_count"] = int(state["rework_count"])
     if state.get("rework_history"):
         resp["rework_history"] = list(state["rework_history"])
+    if note := _resume_note(state):
+        resp["watchdog_checkpoint"] = note
     if state.get("last_git_check") is not None:
         resp["last_git_check"] = state["last_git_check"]
     return resp
@@ -1350,7 +1385,8 @@ def admit_session(
                 raise ValueError("Directory team assignments cannot change on re-admission")
             if workflow_run_id is not None and workflow_run_id != state.get("workflow_run_id"):
                 raise ValueError("Directory team workflow run ID cannot change on re-admission")
-            if not state.get("completed") and state.get("role_id") not in steps:
+            if (not state.get("completed") and state.get("role_id") not in steps
+                    and not _existing_ticket_allowed(kdir, state, team)):
                 raise ValueError("Session role is unavailable for the current workflow")
         if project is not None and state is not None:
             _check_studio_assignment(state, parsed_assigned)
@@ -1379,13 +1415,21 @@ def admit_session(
     if workflow_run_id:
         state["workflow_run_id"] = workflow_run_id
 
-    suggestion = suggest_role(task, kdir, effective_wf, team=team) if team else suggest_role(task, kdir, effective_wf)
+    if refresh and not state.get("completed"):
+        # A refresh is bound to the original assignment, including specialist tickets.
+        task = state["task"]
+        suggestion = {"ok": True, "suggested_role": state["role_id"], "confidence": 1.0,
+                      "matched_signals": ["existing-assignment"]}
+    else:
+        suggestion = suggest_role(task, kdir, effective_wf, team=team) if team else suggest_role(task, kdir, effective_wf)
     if not suggestion.get("ok"):
         return suggestion
     if existing_studio:
         if not (state.get("git_baseline") or {}).get("head_sha"):
             return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
         if not refresh:
+            if _mark_resumed(state):
+                _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
             return _attach_suggestion(_pack_response(state), suggestion, state.get("role_id"))
     use_auto_role = not refresh and auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
     if project is not None and not existing_studio:
@@ -1471,9 +1515,19 @@ def admit_session(
     _remember_suggestion(state, suggestion)
     if project is not None and not existing_studio:
         _assign_studio_docs(kdir, state, team, parsed_assigned)
+    _mark_resumed(state)
+    prior = state.get("team_pack_hashes", {})
     _remember_team_pack(state, team, pack)
-    _save_state(ddir, session_id, state, experiment_id=experiment_id)
-    return _attach_suggestion(_pack_response(state), suggestion, role_id)
+    _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
+    response = _attach_suggestion(_pack_response(state), suggestion, role_id)
+    if refresh and prior != state["team_pack_hashes"]:
+        current = state["team_pack_hashes"]
+        response["pack_changes"] = {
+            "added": sorted(current.keys() - prior.keys()),
+            "removed": sorted(prior.keys() - current.keys()),
+            "updated": sorted(key for key in current.keys() & prior.keys() if current[key] != prior[key]),
+        }
+    return response
 
 
 def _remember_suggestion(state: dict[str, Any], suggestion: dict[str, Any]) -> None:
@@ -1651,7 +1705,7 @@ def handoff_session(
     if managed is not None:
         return managed
     state = _load_state(ddir, session_id)
-    refusal = _reset_refusal(state)
+    refusal = _studio_resume_refusal(state) or _reset_refusal(state)
     if refusal is not None:
         return refusal
     try:
@@ -1827,6 +1881,9 @@ def rework_session(
     if state is None:
         return {"ok": False, "error": "missing session"}
 
+    if refusal := _studio_resume_refusal(state):
+        return refusal
+
     if (review_request_id is None) != (submission_digest is None):
         return {"ok": False, "error": "Review rework needs both request ID and submission digest"}
     if review_request_id is not None:
@@ -1854,6 +1911,11 @@ def rework_session(
         wf_cfg = load_workflow_config(kdir, wf_id)
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
+        if project is not None and state.get("studio_mode") == "ticket" and not state.get("completed"):
+            return {
+                "ok": False,
+                "error": "This is an individual ticket. Correct the issue and retry record on this same session.",
+            }
         if project is not None and (state.get("studio_mode") != "workflow" or state.get("completed")):
             raise ValueError("Only an active studio workflow can request rework")
     except (ValueError, OSError) as exc:
@@ -2024,6 +2086,47 @@ def _watchdog_knowledge_dir(knowledge_dir: Path | None, worktree: Path | None) -
     return find_core_root() / "knowledge"
 
 
+def _watchdog_config(kdir: Path, ddir: Path, state: dict) -> dict:
+    workflow = str(state.get("workflow_id") or DEFAULT_WORKFLOW_ID)
+    base = load_workflow_config(kdir, workflow).get("watchdog")
+    return effective_config(ddir, workflow, state.get("role_id") or "", base)
+
+
+def _checkpoint(state: dict, data: dict) -> None:
+    """Keep a small resume note outside monitor telemetry, never file contents or tool arguments."""
+    wd = state["watchdog"]
+    wd["updated_at"] = _utc_now()
+    decision = wd.get("intervention")
+    if decision and not decision.get("updated_at"):
+        decision["updated_at"] = wd["updated_at"]
+    note = data.get("checkpoint")
+    if note is None and wd["verdict"] == "ok":
+        return
+    previous = _resume_note(state) or {}
+    if note is not None:
+        fields = {"revision", "phase", "current_master", "next_action", "remaining", "completed", "validation"}
+        if (not isinstance(note, dict) or not note.keys() <= fields
+                or not all(isinstance(v, str) and len(v) <= 400 for v in note.values())):
+            raise ValueError("Use short text fields for the Watchdog checkpoint")
+        previous = {**previous, **{k: redact_text(v) for k, v in note.items()}}
+    state["watchdog_checkpoint"] = {
+        **previous, "role_id": state.get("role_id"), "step": state.get("step"),
+        "turn": wd["turns"], "updated_at": _utc_now(), "verdict": wd["verdict"],
+        "outcome": state.get("last_outcome", "unknown"),
+    }
+
+
+def _studio_resume_refusal(state: dict | None) -> dict | None:
+    if not state or not state.get("studio_mode"):
+        return None
+    if stop := _reset_refusal(state):
+        return stop
+    if (state.get("watchdog", {}).get("intervention") or {}).get("acknowledged"):
+        return {"ok": False, "readmission_required": True,
+                "error": "Re-admit the same session to review its checkpoint and current role pack before continuing."}
+    return None
+
+
 def _reset_refusal(state: dict[str, Any] | None) -> dict[str, Any] | None:
     wd = (state or {}).get("watchdog") or {}
     if isinstance(wd, dict) and wd.get("reset_required"):
@@ -2031,6 +2134,7 @@ def _reset_refusal(state: dict[str, Any] | None) -> dict[str, Any] | None:
             "ok": False,
             "error": "Watchdog requires context reset or compaction; run watchdog --ack-reset after compacting",
             "reset_required": True,
+            "action": guidance("reset_or_compact"),
             "verdict": "reset_or_compact",
             "reason": wd.get("reset_reason") or wd.get("reason") or "reset or compaction required",
             "role_id": (state or {}).get("role_id"),
@@ -2056,10 +2160,17 @@ def watchdog_session(
     if state is None:
         return {"ok": False, "error": "missing session"}
     kdir = _watchdog_knowledge_dir(knowledge_dir, worktree)
-    cfg = load_workflow_config(kdir, str(state.get("workflow_id") or DEFAULT_WORKFLOW_ID)).get("watchdog")
+    cfg = _watchdog_config(kdir, ddir, state)
+    if state.get("studio_mode") and (ack_reset or telemetry is not None):
+        if (state.get("watchdog", {}).get("intervention") or {}).get("acknowledged"):
+            return _studio_resume_refusal(state)
+        if ack_reset and telemetry is not None:
+            return {"ok": False, "error": "Save progress separately before acknowledging compaction."}
     changed = False
     if ack_reset:
-        acknowledge_reset(state)
+        fresh = acknowledge_reset(state)
+        if fresh.get("intervention"):
+            fresh["intervention"]["updated_at"] = _utc_now()
         changed = True
     if telemetry is not None:
         data = parse_telemetry(telemetry)
@@ -2069,6 +2180,7 @@ def watchdog_session(
             for key, value in metered.items():
                 data.setdefault(key, value)
         update_watchdog(state, data, config=cfg, new_turn=False)
+        _checkpoint(state, data)
         changed = True
 
     wd = state.get("watchdog")
@@ -2084,9 +2196,12 @@ def watchdog_session(
         verdict = "ok"
         reason = "within limits"
     if changed:
-        _save_state(ddir, session_id, state)
+        _save_state(ddir, session_id, state, atomic=True)
     return {
         "ok": True,
+        "action": ("Re-admit the same assignment to resume." if ((wd or {}).get("intervention") or {}).get("acknowledged")
+                   else guidance(verdict)),
+        "checkpoint": _resume_note(state),
         "verdict": verdict,
         "reason": reason,
         "invoke_role_monitor": invoke,
@@ -2139,6 +2254,8 @@ def record_session(
         return managed
 
     state = _load_state(ddir, session_id)
+    if refusal := _studio_resume_refusal(state):
+        return refusal
     if review_decision is not None and (
         state is None or state.get("session_id") != session_id or worktree is not None or experiment_id is not None
     ):
@@ -2216,7 +2333,10 @@ def record_session(
         alignment["in_scope"] = False
         alignment["violations"] = list(alignment.get("violations") or []) + git_violations
 
-    reasons = list(alignment.get("reasons") or []) + git_reasons
+    reasons = list(alignment.get("reasons") or [])
+    if git_violations:
+        reasons = [reason for reason in reasons if reason != "All checks passed"]
+    reasons.extend(git_reasons)
     if any_shell:
         reasons.append("Shell command ran (not classified in this pass).")
     alignment["reasons"] = reasons
@@ -2244,11 +2364,8 @@ def record_session(
         metered = meter_telemetry(state, ddir)
         for key, value in metered.items():
             telemetry_data.setdefault(key, value)
-    watchdog_cfg = load_workflow_config(
-        _watchdog_knowledge_dir(knowledge_dir, worktree),
-        str(state.get("workflow_id") or DEFAULT_WORKFLOW_ID),
-    ).get("watchdog")
-    update_watchdog(
+    watchdog_cfg = _watchdog_config(_watchdog_knowledge_dir(knowledge_dir, worktree), ddir, state)
+    decision = update_watchdog(
         state,
         telemetry_data,
         tokens=tokens,
@@ -2256,6 +2373,7 @@ def record_session(
         new_turn=True,
         failed_check=outcome == "failed",
     )
+    _checkpoint(state, telemetry_data)
 
     turn = int(state.get("turn", 0)) + 1
     state["turn"] = turn
@@ -2272,7 +2390,10 @@ def record_session(
     if not compliant:
         if "assigned-paths" in git_violations:
             faults.append("assigned-paths")
-        non_ap_violations = [v for v in (alignment.get("violations") or []) if v != "assigned-paths"]
+        if "git-inactive" in git_violations:
+            faults.append("git-verification")
+        non_ap_violations = [v for v in (alignment.get("violations") or [])
+                             if v not in {"assigned-paths", "git-inactive"}]
         if non_ap_violations or alignment.get("missing_required") or pack_unavailable or not faults:
             if "role-injection" not in faults:
                 faults.append("role-injection")
@@ -2324,6 +2445,7 @@ def record_session(
         "reason": redact_text(raw_reason),
         "timestamp": ts,
         "git_check": git_check,
+        "watchdog": {**decision, "action": guidance(decision["verdict"])},
         "spans": redacted_spans,
     }
 
@@ -2334,7 +2456,7 @@ def record_session(
         row["team_id"] = state["team_id"]
 
     if review_decision is None:
-        _save_state(ddir, session_id, state, experiment_id=experiment_id)
+        _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         _append_run(ddir, row)
         return row
 
@@ -2562,6 +2684,27 @@ def _team_workflow(
     return workflow_id
 
 
+def _existing_ticket_allowed(kdir: Path, state: dict, team: _TeamAdmission) -> bool:
+    """Recheck a specialist ticket without adding the specialist to workflow gates."""
+    role = state.get("role_id")
+    if (state.get("studio_mode") != "ticket" or state.get("completed")
+            or not _studio_manifest(kdir) or state.get("workflow_id") != STUDIO_WORKFLOW_ID
+            or role not in team.route.role_ids or role in team.excluded_ids
+            or role not in (_org_active_roles(kdir) or set())):
+        return False
+    path = _workflow_path(kdir, STUDIO_WORKFLOW_ID)
+    tickets = _parse_frontmatter(path.read_text(encoding="utf-8")).get("ticket_roles")
+    roots = tickets.get(role) if isinstance(tickets, dict) else None
+    claims = state.get("assigned_paths")
+    if not isinstance(roots, list) or not roots or not isinstance(claims, list) or not claims:
+        return False
+    directories = tuple(git_enforcement.broker_relative_path(root, allow_directory=True) for root in roots)
+    return all(root.endswith("/") for root in directories) and all(
+        git_enforcement.broker_relative_path(claim, allow_directory=True).startswith(directories)
+        for claim in claims
+    )
+
+
 def _check_team_session(
     state: dict[str, Any], team: _TeamAdmission | None, knowledge_dir: Path, *, refresh: bool,
 ) -> None:
@@ -2577,7 +2720,8 @@ def _check_team_session(
     if team is None or refresh or not state.get("role_id"):
         return
     role_id = state["role_id"]
-    if role_id not in load_workflow_steps(knowledge_dir, state["workflow_id"]):
+    if (role_id not in load_workflow_steps(knowledge_dir, state["workflow_id"])
+            and not _existing_ticket_allowed(knowledge_dir, state, team)):
         raise ValueError("Session role is unavailable for the current workflow")
     pack = _build_session_pack(knowledge_dir, role_id, "", handoff=None, provider=None, team=team)
     if not pack.get("ok"):
@@ -2588,7 +2732,14 @@ def _check_team_session(
     active = [doc for doc in discover_active_docs(knowledge_dir) if doc["id"] in injected]
     if (required != set(state.get("required_ids", ())) or not required <= injected <= allowed
             or _team_pack_hashes(active) != state.get("team_pack_hashes")):
-        raise ValueError("Session role pack is outdated. Re-admit the session to refresh it")
+        changed = _team_pack_hashes(active)
+        previous = state.get("team_pack_hashes") or {}
+        affected = sorted((required ^ set(state.get("required_ids", ()))) | (injected - allowed)
+                          | {key for key in previous.keys() | changed.keys() if previous.get(key) != changed.get(key)})
+        action = guidance("reset_or_compact") if (state.get("watchdog") or {}).get("reset_required") else (
+            "Re-admit the same session to review the refreshed instructions, then retry."
+        )
+        raise ValueError(f"Session role pack is outdated ({', '.join(affected)}). {action}")
 
 
 def _review_json(raw: str) -> dict:

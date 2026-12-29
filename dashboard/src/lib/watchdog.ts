@@ -1,0 +1,64 @@
+import { matchesTeamRun } from "./teamMap.ts";
+
+export type WatchdogLimits = {
+  token_warn: number;
+  token_limit: number;
+  cadence_turns: number;
+};
+
+type WatchdogProfileKey = { workflow_id: string; role_id: string };
+export type WatchdogProfile = WatchdogProfileKey & WatchdogLimits & { overridden: boolean; invalid?: boolean };
+export type WatchdogUpdate = WatchdogProfileKey & (WatchdogLimits | { reset: true });
+export type WatchdogSession = WatchdogProfileKey & Pick<WatchdogLimits, "token_warn" | "token_limit"> & {
+  session_id: string;
+  team_id?: string | null;
+  verdict: "warn" | "reset_or_compact" | "ok";
+  reason: string;
+  action: string;
+  context_tokens: number | null;
+  updated_at: string;
+  completed: boolean;
+  acknowledged: boolean;
+};
+export type WatchdogSnapshot = { ok: true; profiles: WatchdogProfile[]; sessions: WatchdogSession[] };
+
+type Definition = { id: string };
+export type WatchdogTeam = { workflows: Definition[]; roles: Definition[] };
+export type WatchdogDraft = Record<keyof WatchdogLimits, string>;
+
+export function parseWatchdogLimits(draft: WatchdogDraft): WatchdogLimits | string {
+  const token_warn = Number(draft.token_warn);
+  const token_limit = Number(draft.token_limit);
+  const cadence_turns = Number(draft.cadence_turns);
+  if (!/^\d+$/.test(draft.token_warn) || !/^\d+$/.test(draft.token_limit) ||
+      token_warn < 1 || token_warn >= token_limit || token_limit > 1_000_000) {
+    return "Enter whole token counts. The warning must be below the reset limit, which can be at most 1,000,000.";
+  }
+  if (!/^\d+$/.test(draft.cadence_turns) || cadence_turns < 5 || cadence_turns > 10) {
+    return "Enter a monitor cadence of 5 to 10 turns.";
+  }
+  return { token_warn, token_limit, cadence_turns };
+}
+
+export function scopeWatchdog(snapshot: WatchdogSnapshot, teamId?: string, team?: WatchdogTeam): WatchdogSnapshot {
+  if (!teamId) return snapshot;
+  const workflows = new Set(team?.workflows.map(({ id }) => id));
+  const roles = new Set(team?.roles.map(({ id }) => id));
+  const belongs = (row: WatchdogProfileKey) => workflows.has(row.workflow_id) && roles.has(row.role_id);
+  return {
+    ok: true,
+    profiles: snapshot.profiles.filter(belongs),
+    sessions: snapshot.sessions.filter(row => matchesTeamRun(row, teamId, false)),
+  };
+}
+
+const severity = { reset_or_compact: 0, warn: 1, ok: 2 };
+
+export function watchdogSessions(rows: WatchdogSession[]) {
+  const newestFirst = (a: WatchdogSession, b: WatchdogSession) => b.updated_at.localeCompare(a.updated_at);
+  return {
+    current: rows.filter(row => !row.completed)
+      .sort((a, b) => severity[a.verdict] - severity[b.verdict] || newestFirst(a, b)),
+    history: rows.filter(row => row.completed).sort(newestFirst),
+  };
+}

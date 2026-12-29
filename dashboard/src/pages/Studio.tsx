@@ -25,6 +25,7 @@ import { RecordType, typeClass } from "@/components/RecordType";
 import { displayName } from "@/lib/displayNames";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
 import { FolderAccessPolicy } from "@/components/FolderAccessPolicy";
+import { WatchdogPanel } from "@/components/WatchdogPanel";
 import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "@/lib/studioScope";
 import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
@@ -947,6 +948,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           </span>
         </div>
       ) : null}
+      {authoringEnabled && canStartRun && organization &&
+        <WatchdogPanel organization={organization} teamId={teamId} team={map} />}
       <ErrorBanner message={error} title="Authoring error" />
       {needsProviders && <ErrorBanner message={providersError} title="Draft providers unavailable" />}
       <ErrorBanner message={catalogError} title="Team catalog unavailable" />
