@@ -11,6 +11,8 @@ import datetime
 import hashlib
 import json
 import re
+import sqlite3
+import tempfile
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -23,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 from .alignment import score_alignment
 from .usage import bind
 from .injector import _parse_frontmatter, build_pack, normalize_provider, sanitize_handoff
-from . import git_enforcement
+from . import git_enforcement, review_events
 from .pr_changelist_hook import run_on_complete
 from .redaction import redact_obj, redact_text
 from .workflow_controller import (
@@ -667,13 +669,24 @@ def _save_state(
     state: dict[str, Any],
     *,
     experiment_id: str | None = None,
+    atomic: bool = False,
 ) -> Path:
     if experiment_id:
         state["experiment_id"] = experiment_id
     p = _session_path(data_dir, session_id)
     p.parent.mkdir(parents=True, exist_ok=True)
     bind(state, data_dir, session_id)
-    p.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
+    contents = json.dumps(state, indent=2, sort_keys=True)
+    if atomic:
+        with tempfile.NamedTemporaryFile(dir=p.parent, delete=False) as temporary:
+            temporary_path = Path(temporary.name)
+        try:
+            temporary_path.write_text(contents, encoding="utf-8")
+            temporary_path.replace(p)
+        finally:
+            temporary_path.unlink(missing_ok=True)
+    else:
+        p.write_text(contents, encoding="utf-8")
     return p
 
 
@@ -1786,6 +1799,8 @@ def rework_session(
     experiment_id: str | None = None,
     provider: str | None = None,
     team: _TeamAdmission | None = None,
+    review_request_id: str | None = None,
+    submission_digest: str | None = None,
 ) -> dict[str, Any]:
     """Send a session back from a rework-allowed role to target_role for rework."""
     core_root = find_core_root()
@@ -1799,6 +1814,28 @@ def rework_session(
     if state is None:
         return {"ok": False, "error": "missing session"}
 
+    if (review_request_id is None) != (submission_digest is None):
+        return {"ok": False, "error": "Review rework needs both request ID and submission digest"}
+    if review_request_id is not None:
+        if state.get("session_id") != session_id or worktree is not None or experiment_id is not None:
+            return {"ok": False, "error": "Review receipts require organization-local sessions"}
+        receipt = (state.get("review_rework_receipts") or {}).get(review_request_id)
+        if receipt is not None:
+            if (
+                submission_digest != receipt["payload"]["submission_digest"]
+                or target_role not in (None, receipt["target"])
+                or hashlib.sha256(reason.encode("utf-8")).hexdigest() != receipt["reason_digest"]
+            ):
+                return {"ok": False, "error": "Conflicting rework retry"}
+            try:
+                review_events.append_decision(
+                    ddir, receipt["reviewer"], receipt["payload"], rework_target=receipt["target"],
+                )
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                return {"ok": False, "error": redact_text(str(exc))}
+            return {**_pack_response(state), "review_request_id": review_request_id, "review_retry": True}
+    reviewer_state = state.copy()
+    initial_state = json.dumps(state, sort_keys=True) if review_request_id is not None else None
     wf_id = str(state.get("workflow_id") or workflow_id)
     try:
         wf_cfg = load_workflow_config(kdir, wf_id)
@@ -1883,6 +1920,9 @@ def rework_session(
         }
     )
 
+    if review_request_id is not None:
+        history[-1]["review_request_id"] = review_request_id
+
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root, passive=project is not None)
     if mismatch:
@@ -1925,8 +1965,42 @@ def rework_session(
 
     _assign_studio_docs(kdir, state, team, parsed_assigned)
     _remember_team_pack(state, team, pack)
-    _save_state(ddir, session_id, state, experiment_id=experiment_id)
-    return _pack_response(state)
+    if review_request_id is None:
+        _save_state(ddir, session_id, state, experiment_id=experiment_id)
+        return _pack_response(state)
+
+    event_digest = hashlib.sha256(review_request_id.encode("utf-8")).hexdigest()
+    payload = {
+        "request_id": review_request_id,
+        "event_id": f"rework:{event_digest}",
+        "decision": "return",
+        "submission_digest": submission_digest,
+    }
+    state.setdefault("review_rework_receipts", {})[review_request_id] = {
+        "payload": payload,
+        "reviewer": {
+            key: reviewer_state[key] for key in (
+                "session_id", "org_id", "team_id", "workflow_id", "workflow_run_id",
+                "role_id", "completed", "experiment_id",
+            ) if key in reviewer_state
+        },
+        "target": target,
+        "reason_digest": hashlib.sha256(reason.encode("utf-8")).hexdigest(),
+    }
+
+    def commit_transition() -> None:
+        if json.dumps(_load_state(ddir, session_id), sort_keys=True) != initial_state:
+            raise ValueError("Reviewer session changed before the rework transition")
+        _save_state(ddir, session_id, state, atomic=True)
+
+    try:
+        review_events.append_decision(
+            ddir, reviewer_state, payload, rework_target=target,
+            commit_transition=commit_transition,
+        )
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return {"ok": False, "error": redact_text(str(exc))}
+    return {**_pack_response(state), "review_request_id": review_request_id}
 
 
 def _watchdog_knowledge_dir(knowledge_dir: Path | None, worktree: Path | None) -> Path:
@@ -2023,6 +2097,7 @@ def record_session(
     assigned_paths: str | list[str] | tuple[str, ...] | None = None,
     no_git_check: bool = False,
     experiment_id: str | None = None,
+    review_decision: dict | None = None,
 ) -> dict[str, Any]:
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
     managed = _managed_refusal(ddir, session_id)
@@ -2030,6 +2105,10 @@ def record_session(
         return managed
 
     state = _load_state(ddir, session_id)
+    if review_decision is not None and (
+        state is None or state.get("session_id") != session_id or worktree is not None or experiment_id is not None
+    ):
+        return {"ok": False, "error": "Review decisions require an admitted organization-local reviewer"}
     parsed_assigned = _parse_assigned_paths(assigned_paths)
     try:
         project = _studio_project(_watchdog_knowledge_dir(knowledge_dir, worktree), state, repo or worktree, parsed_assigned)
@@ -2147,6 +2226,16 @@ def record_session(
     state["turn"] = turn
     state["last_alignment"] = alignment
     state["updated_at"] = _utc_now()
+    review_receipt = None
+    if review_decision is not None:
+        try:
+            review_receipt = review_events.append_decision(ddir, state, review_decision)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            return {"ok": False, "error": redact_text(str(exc))}
+        if review_receipt["status"] == "conflict":
+            return {"ok": False, "error": "Conflicting review decisions", "review_receipt": review_receipt}
+        if review_receipt["duplicate"]:
+            return {"ok": True, "review_receipt": review_receipt}
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
 
     role_id = state.get("role_id") or "workflow-complete"
@@ -2226,6 +2315,8 @@ def record_session(
     with rpath.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, sort_keys=True) + "\n")
 
+    if review_receipt is not None:
+        row["review_receipt"] = review_receipt
     return row
 
 
@@ -2450,6 +2541,13 @@ def _check_team_session(
         raise ValueError("Session role pack is outdated. Re-admit the session to refresh it")
 
 
+def _review_json(raw: str) -> dict:
+    value = json.load(sys.stdin) if raw == "-" else json.loads(raw)
+    if not isinstance(value, dict):
+        raise ValueError("Review payload must be a JSON object")
+    return value
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.session_hook")
     parser.add_argument("--knowledge-dir", type=Path, default=None)
@@ -2502,6 +2600,23 @@ def main(argv: list[str] | None = None) -> int:
     p_rework.add_argument("--assigned-paths", default=None)
     p_rework.add_argument("--repo", type=Path, default=None)
 
+    p_rework.add_argument("--review-request-id")
+    p_rework.add_argument("--submission-digest")
+
+    p_review = sub.add_parser("review-request")
+    p_review.add_argument("--session", required=True, help="Admitted author session")
+    p_review.add_argument("--reviewer-session", required=True)
+    p_review.add_argument("--request-json", required=True, help="JSON object or - for stdin")
+    p_review.add_argument("--repo", type=Path, default=None)
+
+    p_resolve = sub.add_parser("review-resolve")
+    p_resolve.add_argument("--session", required=True, help="Admitted coordinator session")
+    p_resolve.add_argument("--resolution-json", required=True, help="JSON object or - for stdin")
+    p_resolve.add_argument("--repo", type=Path, default=None)
+
+    p_triage = sub.add_parser("review-triage")
+    p_triage.add_argument("--repo", type=Path, default=None)
+
     p_completion = sub.add_parser("completion-hook")
     p_completion.add_argument("--session", required=True)
     p_completion.add_argument("--dry-run", action="store_true")
@@ -2520,6 +2635,7 @@ def main(argv: list[str] | None = None) -> int:
     p_record.add_argument("--tokens", type=int, default=None)
     p_record.add_argument("--telemetry-json", default=None)
     p_record.add_argument("--repo", type=Path, default=None)
+    p_record.add_argument("--review-decision-json", help="Structured review decision or - for stdin")
 
     p_watchdog = sub.add_parser("watchdog")
     p_watchdog.add_argument("--session", required=True)
@@ -2544,7 +2660,7 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 
     for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion,
-                           p_record, p_watchdog, p_show, p_workflow):
+                           p_record, p_watchdog, p_show, p_workflow, p_review, p_resolve, p_triage):
         command_parser.add_argument("--org", default=None)
     args = parser.parse_args(argv)
 
@@ -2614,6 +2730,20 @@ def main(argv: list[str] | None = None) -> int:
             out = _managed_command(args, org)
             print(json.dumps(out))
             return 0 if out.get("ok", True) else 1
+        if (
+            args.cmd in ("review-request", "review-resolve", "review-triage")
+            or (args.cmd == "record" and args.review_decision_json is not None)
+            or (args.cmd == "rework" and args.review_request_id is not None)
+        ) and args.data_dir is None and args.worktree is None:
+            args.data_dir = org.data_dir
+        if args.cmd in ("review-request", "review-resolve", "review-triage"):
+            if args.worktree is not None or args.experiment_id is not None:
+                raise ValueError("Review commands require organization-local paths")
+        if args.cmd == "review-triage":
+            ddir = args.data_dir or org.data_dir
+            out = review_events.triage(ddir, selected, team_id=team.route.team_id if team else None)
+            print(json.dumps(out))
+            return 0
         if args.cmd != "suggest-role":
             # A legacy override must not hide an authoritative managed session.
             canonical_data = org.data_dir
@@ -2642,7 +2772,32 @@ def main(argv: list[str] | None = None) -> int:
             args.workflow = _team_workflow(team, org.knowledge_dir, getattr(args, "workflow", None), state)
             if state and state.get("workflow_id") not in team.workflow_ids:
                 raise ValueError("Session workflow is unavailable for the directory team")
-    except (ValueError, OSError) as exc:
+        if args.cmd == "review-request":
+            ddir = args.data_dir or org.data_dir
+            if _managed_refusal(canonical_data, args.reviewer_session) or _managed_refusal(ddir, args.reviewer_session):
+                raise ValueError("Managed reviewer assignments use the workflow controller")
+            reviewer = _load_state(ddir, args.reviewer_session)
+            if (
+                state is None or state.get("session_id") != args.session
+                or reviewer is None or reviewer.get("session_id") != args.reviewer_session
+            ):
+                raise ValueError("Review request requires admitted author and reviewer sessions")
+            _check_team_session(reviewer, team, org.knowledge_dir, refresh=False)
+            request = review_events.open_request(ddir, state, reviewer, _review_json(args.request_json))
+            print(json.dumps({k: request[k] for k in ("request_id", "round", "requested_at")}))
+            return 0
+        if args.cmd == "review-resolve":
+            if state is None or state.get("session_id") != args.session:
+                raise ValueError("Review resolution requires an admitted coordinator session")
+            out = review_events.resolve_request(
+                args.data_dir or org.data_dir, state, _review_json(args.resolution_json),
+            )
+            print(json.dumps(out))
+            return 0
+        review_decision = None
+        if args.cmd == "record" and args.review_decision_json is not None:
+            review_decision = _review_json(args.review_decision_json)
+    except (ValueError, OSError, sqlite3.Error) as exc:
         print(json.dumps(workflow_refusal(exc)))
         return 1
 
@@ -2717,6 +2872,8 @@ def main(argv: list[str] | None = None) -> int:
             experiment_id=args.experiment_id,
             provider=args.provider,
             team=team,
+            review_request_id=args.review_request_id,
+            submission_digest=args.submission_digest,
         )
     elif args.cmd == "completion-hook":
         out = run_completion_hook_session(
@@ -2751,6 +2908,7 @@ def main(argv: list[str] | None = None) -> int:
             tokens=args.tokens,
             telemetry=args.telemetry_json,
             knowledge_dir=args.knowledge_dir,
+            review_decision=review_decision,
         )
     elif args.cmd == "watchdog":
         try:
