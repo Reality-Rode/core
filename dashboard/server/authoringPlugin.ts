@@ -1,4 +1,5 @@
 import { jsonWorker } from "./panelWorker.ts";
+import { dashboardUpdater } from "./dashboardUpdate.ts";
 import { GENERATION, studioJobs, usesStudioWorker, type StudioReply } from "./studioJobs.ts";
 import { liveOrganizationRegistries } from "./liveDataPlugin.ts";
 import type { Plugin } from "vite";
@@ -364,6 +365,7 @@ export default function authoringPlugin(): Plugin {
     },
     configureServer(server) {
       const studio = studioWorker(repoRoot);
+      const updates = dashboardUpdater(repoRoot);
       const readEnv: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot), PYTHONIOENCODING: "utf-8" };
       delete readEnv.RR_WORKFLOW_OPERATOR_TOKEN;
       const reader = () => jsonWorker(resolvePythonExe(repoRoot), repoRoot, readEnv, ["-m", "pipeline.authoring", "panel-reads"]);
@@ -454,6 +456,14 @@ export default function authoringPlugin(): Plugin {
             }
             if (!registered) return sendJson(res, 404, { ok: false, error: "Organization not found" });
           } catch { return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" }); }
+        }
+        if (command === "dashboard-update") {
+          if (!scoped || (method !== "GET" && method !== "POST")) {
+            return sendJson(res, 404, { ok: false, error: "Not found" });
+          }
+          if (method === "GET") return sendJson(res, 200, { ok: true, available: await updates.available() });
+          const error = await updates.apply();
+          return error ? sendJson(res, 409, { ok: false, error }) : sendJson(res, 200, { ok: true });
         }
         if (method === "GET" && (command === "doc" || command === "proposals")) {
           const id = parsed.searchParams.get("id");
