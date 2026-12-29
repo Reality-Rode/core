@@ -358,7 +358,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     }, { replace });
   }, [setSearchParams]);
 
-  const { organizationName, snapshot } = useTeamScope();
+  const { organizationId, organizationName, snapshot } = useTeamScope();
   const { catalog, catalogError, refreshCatalog } = snapshot;
   const knowledge = catalog?.knowledge ?? emptyKnowledge;
   const catalogWorkflows = catalog?.workflow.workflows ?? emptyWorkflows;
@@ -1237,6 +1237,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 Active {activeTab}{map ? ` · ${scopeLabel}` : ""}
               </h2>
               <div className="flex flex-wrap items-center gap-2">
+                {canTransferPacks && <button type="button"
+                  onClick={() => setPackReview({ action: "export", kind: "organization", id: organizationId })}
+                  className="rr-focus rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-page">
+                  Export organization pack
+                </button>}
                 {canTransferPacks && <button type="button"
                   onClick={() => setPackReview({ action: "import" })}
                   className="rr-focus rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-page">

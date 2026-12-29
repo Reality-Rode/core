@@ -9,6 +9,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { MAX_ORGANIZATION_PACK_BYTES } from "../src/lib/organizationPack.ts";
 
 const MAX_BODY_BYTES = 262_144;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
@@ -518,8 +519,8 @@ export default function authoringPlugin(): Plugin {
         if (method === "POST") {
           const directories = command === "team-directories" || command === "save-team-directories";
           const isSetup = directories || command === "create-organization" || command === "create-team" || command === "add-team-workflow";
-          // Allow for escaping the 256 KiB JSON pack inside a request and for its review token.
-          const limit = command === "pack" ? 2 * MAX_BODY_BYTES + 1024 :
+          // Allow for escaping the JSON pack inside a request and for its review token.
+          const limit = command === "pack" ? 2 * MAX_ORGANIZATION_PACK_BYTES + 1024 :
             command === "create-guided-project" ? 128 * 1024 :
             guidedUpgrade ? 1024 : (wizard && command !== "project/plan") || isSetup || geminiSetup ? 16 * 1024 : MAX_BODY_BYTES;
           const readRes = await readBody(req, limit);
