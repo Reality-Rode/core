@@ -1,28 +1,43 @@
+# Transfer workflows and teams across organizations in Studio
+
 ## Summary
 
-Keep generated sessions and dashboard snapshots out of public commits and builds. Before updating an older checkout, back up local records outside the repository. Previously tracked files may disappear on update. This change preserves Git history.
+Choose a workflow or team in All teams → Studio → Workflows to download one reviewable file. The receiving organization can inspect dependencies, see conflicts and approve the local import. This PR includes the role and policy transfer foundation, which was absent from main.
 
 ## Changes
 
-- [`.gitignore:L40-L71`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/.gitignore#L40-L71) excludes workspace state, local exports, sensitive file types and private directories. Untrack the run log, three session records and ten generated dashboard files. Retain both placeholders and the example record.
-- [`scripts/publication_guard.py:L11-L54`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/scripts/publication_guard.py#L11-L54) checks staged paths, private markers and recognizable record structures. The installed pre-push hook also checks intermediate commits.
-- [`scripts/test_publication_guard.py:L10-L118`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/scripts/test_publication_guard.py#L10-L118) exercises the guard in disposable Git repositories.
-- [`dashboard/vite.config.ts:L10-L28`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/dashboard/vite.config.ts#L10-L28) limits public assets copied into builds to three regular branding files.
-- [`.github/workflows/ci.yml:L9-L29`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/.github/workflows/ci.yml#L9-L29) checks incoming commit ranges and runs the guard tests. CI also exports outside the checkout and checks a synthetic dashboard build probe.
-- [`docs/publication-safety.md:L1-L39`](https://github.com/Reality-Rode/core/blob/8bc2fe058d473e6edf67b79301dacb9aeb0f0c29/docs/publication-safety.md#L1-L39) explains installation, backups and limitations.
+- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/dashboard/package.json#L8) Run pack tests with the dashboard suite.
+- [`dashboard/scripts/organization-pack.test.mjs:L1-L133`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/dashboard/scripts/organization-pack.test.mjs#L1-L133) Verify downloads, previews, team and workflow identity, and path approval.
+- [`dashboard/scripts/pack-transfer.test.mjs:L1-L27`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/dashboard/scripts/pack-transfer.test.mjs#L1-L27) Check loopback, authorization, method and organization boundaries.
+- [`dashboard/server/authoringPlugin.ts:L385-L502`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/dashboard/server/authoringPlugin.ts#L385-L502) Route authenticated, size-limited pack requests to local authoring.
+- [`dashboard/src/components/PackReview.tsx:L1-L216`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/dashboard/src/components/PackReview.tsx#L1-L216) Show included definitions, renames and required path approvals.
+- [`dashboard/src/lib/organizationPack.ts:L1-L101`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/dashboard/src/lib/organizationPack.ts#L1-L101) Read UTF-8 files and validate transfer responses.
+- [`dashboard/src/pages/Studio.tsx:L315-L1340`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/dashboard/src/pages/Studio.tsx#L315-L1340) Expose import and export in Studio, including the team list.
+- [`docs/organization-packs.md:L1-L41`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/docs/organization-packs.md#L1-L41) Document what transfers and how to use it.
+- [`packages/pipeline/src/pipeline/authoring.py:L614-L1017`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/packages/pipeline/src/pipeline/authoring.py#L614-L1017) Dispatch local pack operations and guard incomplete imports.
+- [`packages/pipeline/src/pipeline/live_catalog.py:L249-L264`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/packages/pipeline/src/pipeline/live_catalog.py#L249-L264) Keep interrupted imports out of Studio catalog results.
+- [`packages/pipeline/src/pipeline/organization_pack.py:L1-L956`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/packages/pipeline/src/pipeline/organization_pack.py#L1-L956) Resolve dependencies, validate files, plan destination IDs and recover interrupted writes.
+- [`packages/pipeline/src/pipeline/pack_workflow.py:L1-L187`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/packages/pipeline/src/pipeline/pack_workflow.py#L1-L187) Validate workflow metadata and rewrite participant and policy references.
+- [`packages/pipeline/src/pipeline/session_hook.py:L169-L1288`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/packages/pipeline/src/pipeline/session_hook.py#L169-L1288) Refuse legacy admission during incomplete library writes.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L222-L243`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/packages/pipeline/src/pipeline/workflow_controller.py#L222-L243) Guard managed catalog reads against incomplete imports.
+- [`packages/pipeline/tests/test_organization_pack.py:L1-L324`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/packages/pipeline/tests/test_organization_pack.py#L1-L324) Cover version 1 transfer, privacy, stale previews and rollback.
+- [`packages/pipeline/tests/test_pack_transfer.py:L1-L115`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/packages/pipeline/tests/test_pack_transfer.py#L1-L115) Check the artist round trip through authoring, workflow selection and injection.
+- [`packages/pipeline/tests/test_pack_workflow.py:L1-L166`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/packages/pipeline/tests/test_pack_workflow.py#L1-L166) Exercise legacy returns, managed checks, worker paths and communication edges.
+- [`packages/pipeline/tests/test_team_pack.py:L1-L289`](https://github.com/Reality-Rode/core/blob/1c6dba64fb2f0ba46e4bc4b645d2c0cfe00d71bd/packages/pipeline/tests/test_team_pack.py#L1-L289) Verify team and workflow imports, conflict handling, path approval and recovery.
 
 ## Why
 
-Ignore rules do not protect tracked files and a clean final snapshot can hide an earlier commit with local data. Checks before commit and push reduce accidental publication. CI can flag a problem only after upload.
+A team can reuse a working setup without reconstructing step assignments, required policies and review rules by hand. Shared definitions appear once. Conflicts keep the receiving team’s current definitions intact.
 
 ## Subsystem Impact
 
-Git staging and push checks are local to clones with the reviewed hooks installed. The dashboard continues to read live data locally. Production builds omit local snapshots. No change to workflow execution, application access controls or licensing.
+Studio and local authoring now support version 1 role and policy packs and version 2 workflow and team packs. The importer preserves fixed rosters, recomputes derived membership and rewrites structured references. Built-in safeguards come from the destination. The receiving owner must separately approve managed path assignments. No workflow starts on import. Catalog and admission checks block access to an interrupted transfer until local recovery.
 
 ## Verification
 
-- `python -B -m unittest discover -s scripts -p test_publication_guard.py -v` passed all 8 tests.
-- `git diff --cached --check` passed. All 14 untracked files remained present and ignored in the cleanup checkout.
-- `python -I -B scripts/publication_guard.py range 8bc2fe058d473e6edf67b79301dacb9aeb0f0c29 c133b3b0e2338bce91b825abb39a72f294895000` passed.
-- In `dashboard`, `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vite/bin/vite.js build` passed with existing local snapshots. Verified no `dist/data` and all three branding assets present.
-- The dashboard package test script run with Node 24 passed all 107 tests.
+- `python -B -m pytest -q packages/pipeline/tests/test_team_pack.py packages/pipeline/tests/test_organization_pack.py packages/pipeline/tests/test_pack_workflow.py packages/pipeline/tests/test_pack_transfer.py packages/pipeline/tests/test_live_catalog.py packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_workflow_controller.py --tb=short` passed all 88 tests.
+- In dashboard, `npm ci`, `npm test` and `npm run build` succeeded on Node 24. All 128 tests passed.
+- Playwright verified a synthetic team and a standalone workflow in separate organizations. A managed workflow stayed blocked until its path assignments were approved. Each imported item appeared after reload.
+- Before integrating the latest main, `python -B -m pytest -q --tb=line` in each of the six package directories reported 1,733 passed and one skipped. The pack and recovery tests added during that run are included in the focused run above.
+- After merging main, the focused command above with `packages/pipeline/tests/test_usage.py packages/pipeline/tests/test_live_export_perf.py` added passed 111 tests. `python -B -m unittest discover -s scripts -p test_publication_guard.py` passed all eight tests. `python -B scripts/publication_guard.py range <head-sha> <base-sha>` passed.
+- `git diff --cached --check` passed.
