@@ -15,7 +15,7 @@ const STUDIO_GET = new Set(["provider/status", "workflow/run"]);
 const STUDIO_POST = new Set([
   "provider/configure", "provider/login/start", "provider/login/poll", "provider/login/cancel",
   "provider/test", "workflow/preview", "workflow/start", "workflow/dispatch", "workflow/demo",
-  "shadow/scenarios",
+  "shadow/scenarios", "project/instructions", "workflow/documents",
 ]);
 
 function resolveRepoRoot(): string {
@@ -384,7 +384,7 @@ export default function authoringPlugin(): Plugin {
         }
         const method = (req.method || "GET").toUpperCase();
         const command = pathname.slice("/api/author/".length);
-        if (command === "shadow/scenarios" && !scoped) {
+        if ((command === "shadow/scenarios" || command === "project/instructions" || command === "workflow/documents") && !scoped) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
         const orgArgs = ["--repo", repoRoot, "--org", org];

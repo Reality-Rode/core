@@ -64,6 +64,18 @@ Review the changes and full diff. **Use in proposal** returns the checked draft 
 
 The visual editor handles version 2 workflows with block-style frontmatter. Changed sections are rewritten as YAML and can lose inline comments and formatting. The editor preserves surrounding metadata, unchanged sections and the Markdown body. Use the source editor for worker assignments or advanced YAML such as anchors. Resolve duplicate keys and unsupported values before visual editing.
 
+### Set up project instructions
+
+When creating an organization, select a starter and enter the root of a local Git checkout. The game starter requires this path. The software starter also works without a connected project. Organization creation leaves the checkout untouched.
+
+After creation, assign your team folders and choose **Project instructions → Preview instructions**. To return later, open **Data and settings → Team directories** in the project organization. Confirm the checkout path and review the proposed RealityRode block. Check the consent box and select **Install instructions** if you want compatible clients to discover local workflow guidance. The separate [document access controls](managed-project-reads.md#approve-documents-in-studio) work with or without this block.
+
+The preview shows the local interpreter, package search path and team mapped at the repository root. Set that interpreter and `PYTHONPATH` in your chat client's environment. From the assigned folder, check that `python -P -B -m pipeline.session_hook --help` shows the command list before starting a local session. If you see “No module named pipeline”, check the client's interpreter and package paths. Keep those settings local. A managed worker uses its existing assignment and should report a missing document to the operator.
+
+Studio manages only its marked section in the root `AGENTS.md`. Preview again to check for an update or choose **Remove block**. Removal restores the surrounding text and removes a file created by Studio only if it would otherwise be empty. Keep personal instructions outside the markers. Studio refuses duplicate, malformed or manually edited blocks, linked files, and stale previews. Review any conflicts in the project and preview again. Installation leaves staging and commits to the project owner.
+
+New files inherit the project's normal permissions. Studio checks that temporary files are private before copying existing instructions. It refuses the edit if the checkout cannot support private staging or if file permissions cannot be safely preserved. On Windows, use Python 3.13 or later for private staging in shared project folders. On POSIX, extended attributes or a different file owner or group can prevent replacement.
+
 ### Select a team from a working directory
 
 On the local desktop, open **Data and settings → Team directories**. Select an installed team, add one or more absolute local paths and save. For example, assign the root of your game repository to Game Dev Studio. A session started in its source subdirectory will inherit that team. Studio folders must stay within the configured target repository. The closest assigned parent wins. The same directory cannot be assigned twice. Clear the paths and save to remove an assignment.

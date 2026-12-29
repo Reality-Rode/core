@@ -1,31 +1,43 @@
 ## Summary
 
-Game Dev Studio owners can let selected read roles create and edit ordinary Markdown and text files in the target repository’s docs/ folder. The permission is off by default and each team can select its own roles.
+Project owners can review a versioned RealityRode section before adding it to AGENTS.md. Operators can approve committed documents for one worker attempt in Studio and revoke that approval later.
 
 ## Changes
 
-- [`CHANGELIST.md:L1`](https://github.com/Reality-Rode/core/blob/fix/studio-docs-scope/CHANGELIST.md#L1) — Describe the scope and test results for review.
-- [`docs/plans/game-dev-studio.md:L157-L193`](https://github.com/Reality-Rode/core/blob/fix/studio-docs-scope/docs/plans/game-dev-studio.md#L157-L193) — Explain how to opt in a local team, narrow assignments and interpret Git checks.
-- [`docs/plans/path-aware-edits.md:L3-L5`](https://github.com/Reality-Rode/core/blob/fix/studio-docs-scope/docs/plans/path-aware-edits.md#L3-L5) — Separate the shipped Studio check from the broader proposal for agent tooling.
-- [`packages/pipeline/src/pipeline/edit_scope.py:L1-L85`](https://github.com/Reality-Rode/core/blob/fix/studio-docs-scope/packages/pipeline/src/pipeline/edit_scope.py#L1-L85) — Recognize ordinary project documents and reject instruction files, unsafe paths, links and executable files.
-- [`packages/pipeline/src/pipeline/git_enforcement.py:L225-L525`](https://github.com/Reality-Rode/core/blob/fix/studio-docs-scope/packages/pipeline/src/pipeline/git_enforcement.py#L225-L525) — Check baseline, index and working-tree evidence for the complete set of observed changes.
-- [`packages/pipeline/src/pipeline/session_hook.py:L480-L2435`](https://github.com/Reality-Rode/core/blob/fix/studio-docs-scope/packages/pipeline/src/pipeline/session_hook.py#L480-L2435) — Apply an owner’s role list to new Studio steps and enforce revocation without relaxing the code prohibition.
-- [`packages/pipeline/tests/test_edit_scope.py:L1-L253`](https://github.com/Reality-Rode/core/blob/fix/studio-docs-scope/packages/pipeline/tests/test_edit_scope.py#L1-L253) — Exercise Git modes, staging, aliases, assignment boundaries and mixed edits.
-- [`packages/pipeline/tests/test_studio_docs.py:L1-L127`](https://github.com/Reality-Rode/core/blob/fix/studio-docs-scope/packages/pipeline/tests/test_studio_docs.py#L1-L127) — Verify five read roles, team isolation, narrow assignments and Studio handoffs with real Git checkouts.
+- [`dashboard/package.json:L8-L34`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/package.json#L8-L34) Register the onboarding middleware tests.
+- [`dashboard/scripts/onboarding-server.test.mjs:L1-L38`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/scripts/onboarding-server.test.mjs#L1-L38) Check that anonymous, cross-origin, unscoped and LAN requests are refused.
+- [`dashboard/scripts/studio-scope.test.mjs:L4-L80`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/scripts/studio-scope.test.mjs#L4-L80) Exercise exact filename handling, approval selection and team boundaries.
+- [`dashboard/server/authoringPlugin.ts:L18-L528`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/server/authoringPlugin.ts#L18-L528) Expose the two scoped operations through local authoring.
+- [`dashboard/src/components/CodexSetup.tsx:L17-L306`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/src/components/CodexSetup.tsx#L17-L306) Send typed onboarding and document requests.
+- [`dashboard/src/components/ProjectInstructions.tsx:L1-L145`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/src/components/ProjectInstructions.tsx#L1-L145) Offer project instructions in the local team settings.
+- [`dashboard/src/components/TeamDirectories.tsx:L4-L154`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/src/components/TeamDirectories.tsx#L4-L154) Link project owners to onboarding after team creation.
+- [`dashboard/src/components/TeamExplorer.tsx:L10-L285`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/src/components/TeamExplorer.tsx#L10-L285) Accept a project checkout for software and game starters.
+- [`dashboard/src/components/TeamSetup.tsx:L62-L172`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/src/components/TeamSetup.tsx#L62-L172) Preview instructions, show local client settings and require consent for each edit.
+- [`dashboard/src/components/WorkflowDocuments.tsx:L1-L230`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/src/components/WorkflowDocuments.tsx#L1-L230) Review a specific assignment and list or revoke stored approvals.
+- [`dashboard/src/components/WorkflowSetup.tsx:L5-L434`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/src/components/WorkflowSetup.tsx#L5-L434) Connect started and existing runs to document access.
+- [`dashboard/src/lib/workflowDocuments.ts:L1-L54`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/src/lib/workflowDocuments.ts#L1-L54) Keep requested paths exact and filter stored decisions by scope.
+- [`dashboard/src/pages/Studio.tsx:L307-L1672`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/dashboard/src/pages/Studio.tsx#L307-L1672) Expose document controls for existing runs without starting another run.
+- [`docs/managed-project-reads.md:L5-L83`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/docs/managed-project-reads.md#L5-L83) Explain file selection, disclosure and revocation.
+- [`docs/ui-spec.md:L67-L140`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/docs/ui-spec.md#L67-L140) Document project setup and safe instruction management.
+- [`packages/pipeline/src/pipeline/drafter.py:L800-L962`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/packages/pipeline/src/pipeline/drafter.py#L800-L962) Route Studio requests through the organization-bound backend.
+- [`packages/pipeline/src/pipeline/project_onboarding.py:L1-L218`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/packages/pipeline/src/pipeline/project_onboarding.py#L1-L218) Manage a versioned section while preserving unrelated bytes and file permissions.
+- [`packages/pipeline/src/pipeline/studio_documents.py:L1-L395`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/packages/pipeline/src/pipeline/studio_documents.py#L1-L395) Bind reviewed committed files to the next assignment in private operator storage.
+- [`packages/pipeline/src/pipeline/workflow_access.py:L245-L311`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/packages/pipeline/src/pipeline/workflow_access.py#L245-L311) Enforce Studio grants alongside manual grants at delivery.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L325-L1223`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/packages/pipeline/src/pipeline/workflow_controller.py#L325-L1223) Allow a read-only drift check during approval without revoking a run.
+- [`packages/pipeline/tests/test_project_onboarding.py:L1-L179`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/packages/pipeline/tests/test_project_onboarding.py#L1-L179) Test both starters, file preservation, stale previews and permissions.
+- [`packages/pipeline/tests/test_studio_documents.py:L1-L278`](https://github.com/Reality-Rode/core/blob/e62ef9ee8ba48979ff775d1d28421895ed1b7be4/packages/pipeline/tests/test_studio_documents.py#L1-L278) Exercise approval, expiry, drift, legacy teams, broker delivery and revocation.
 
 ## Why
 
-Studio classified every observed file change as a code edit. A designer could describe a brief in chat but failed the Git check when saving that same brief to an assigned document.
+A project can use a different interpreter from the installed harness. Showing local setup values helps owners connect chat clients without sharing machine settings in the repository. Explicit document review lets operators control what a provider receives without manually editing the rollout file for each assignment.
 
 ## Subsystem Impact
 
-The supervised Game Delivery CLI reads the owner’s docs_editors mapping from the local workflow. A new step requires a matching directory team at the project root and an existing prohibition on code edits. A narrower assignment stays in force. An explicitly empty assignment stays read-only. Changes to source, instructions, protected directories, links, tracked deletions and HEAD fail the check. The check uses Git evidence at record and handoff time. Ignored untracked files and edits restored before inspection are outside its coverage.
-
-No templates, organization settings, project files, model choices or active managed runs are included. Managed provider sessions retain their existing isolation.
+Both the software and game starters use the same portable instructions. Local authoring checks the organization, checkout, permissions and file version. The managed broker rechecks the team, worker, model, attempt, expiry and committed selection. The read-only preview leaves mismatched runs intact. No new dependencies are required.
 
 ## Verification
 
-- `python -B -m pytest -q -p no:cacheprovider --tb=short packages/pipeline/tests/test_studio_docs.py packages/pipeline/tests/test_edit_scope.py packages/pipeline/tests/test_git_enforcement.py packages/pipeline/tests/test_studio_handoff.py packages/pipeline/tests/test_team_admission.py packages/pipeline/tests/test_session_hook.py packages/pipeline/tests/test_alignment.py` passed 156 tests on Windows with one POSIX mode check skipped.
-- `python -B -m pytest -q -p no:cacheprovider --tb=short packages/pipeline/tests` reached 59% without failures before draft submission. The test-pipeline CI check runs the full suite on Linux. The focused run covers changes made after the full suite started.
-- `python -B -m pipeline.injection_benchmark --split dev --json` passed the development gate with no Tier 1 failures.
-- `git diff --check` passed. Both code review and security review approved the corrected path checks.
+- `python -B -m pytest -q --tb=short packages/pipeline/tests/test_project_onboarding.py packages/pipeline/tests/test_studio_documents.py packages/pipeline/tests/test_workflow_references.py packages/pipeline/tests/test_workflow_access.py` passed all 70 tests on the updated base.
+- In `dashboard`, `npm ci --prefer-offline --include=optional --no-audit --no-fund --ignore-scripts`, `npm test` and `npm run build` passed on Node 24. All 90 tests passed. Vite reported a chunk size warning.
+- `git diff --cached --check` passed. Synthetic browser checks exercised both controls at 390 and 1200 pixels. The Windows permissions test verified explicit and inherited access.
+- Earlier package runs in the shared development checkout reported two local configuration failures. Both passed in isolation with the product sources.

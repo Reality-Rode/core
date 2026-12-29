@@ -304,13 +304,14 @@ export function StudioPage() {
   // The organization segment is already URL encoded by the Studio router.
   const organization = window.location.pathname.match(/^\/o\/([^/]+)(?:\/|$)/)?.[1] || "";
   const { map, label, scopeQuery, teamId, preview } = useTeamScope();
-  const canStartRun = !preview && (!scopeQuery || Boolean(teamId && map));
+  const canManageDocuments = !preview && (!scopeQuery || Boolean(teamId));
+  const canStartRun = canManageDocuments && (!teamId || Boolean(map));
   return <OrganizationStudio key={`${organization}:${scopeQuery}`} organization={organization}
-    map={map} scopeLabel={label} teamId={teamId} canStartRun={canStartRun} />;
+    map={map} scopeLabel={label} teamId={teamId} canStartRun={canStartRun} canManageDocuments={canManageDocuments} />;
 }
 
-function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun }: {
-  organization: string; map?: TeamMap; scopeLabel: string; teamId?: string; canStartRun: boolean;
+function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun, canManageDocuments }: {
+  organization: string; map?: TeamMap; scopeLabel: string; teamId?: string; canStartRun: boolean; canManageDocuments: boolean;
 }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const mounted = useRef(false);
@@ -1001,8 +1002,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         </button>
       </div>
 
-      {authoringEnabled && canStartRun && activeTab === "workflows" && workflows.length > 0 && (
-        <WorkflowSetup organization={organization} workflows={workflows} scoped={Boolean(teamId)} teamId={teamId} />
+      {authoringEnabled && canManageDocuments && activeTab === "workflows" && (
+        <WorkflowSetup organization={organization} workflows={canStartRun ? workflows : []} scoped={Boolean(teamId)} teamId={teamId} />
       )}
 
       {draftOpen ? (

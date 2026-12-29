@@ -2,6 +2,18 @@
 
 The operator controls what leaves the project. A local Codex client can send content to a remote model. Treat the selected files, names, Markdown headings, images and generated answers as a disclosure to that provider. Use only materials cleared for that purpose. Do not use this path for regulated data, credentials, private customer records or material that must stay on the device.
 
+## Approve documents in Studio
+
+Use the local desktop with an enabled managed workflow, a current operator credential, and the approved Codex model selected for the organization. The [project instructions](ui-spec.md#set-up-project-instructions) panel links to **Studio → Workflows → Workflow document access**. Installing instructions and granting document access are independent decisions.
+
+1. Start a managed run or enter the ID of an existing run before dispatch. For a split step, enter the worker ID. Choose **Check approvals** to find earlier Studio decisions for this run, even after the workflow moves to a different step.
+2. Enter the exact repository-relative paths of committed files, one per line. Supply a full commit ID or leave the revision blank for HEAD. Supported files are Markdown, TXT, CSV, JSON, DOCX and PNG. Use the catalog procedure below for reviewed PDF and WebP renditions. Inspect the committed contents locally before approving. Studio shows paths and hashes of the prepared copies.
+3. Choose a duration from 1 to 60 minutes. If earlier work contains approved documents, explicitly include accepted handoffs. Leave the file list blank to share those handoffs alone.
+4. Choose **Preview access**. Verify the run, team, role, worker, attempt, model, commit and file hashes. Confirm the scope and choose **Approve access**. A preview lasts ten minutes. If a run or file selection changes, preview again. A workflow or policy mismatch requires operator review before dispatch. Checking a preview leaves the run and its attempt counter unchanged.
+5. Check the expiry before dispatch. To withdraw a Studio grant, select the intended worker and attempt from the saved approvals and choose **Revoke access**. Revocation cannot recall material already delivered. Each subsequent recipient of protected work needs a separate approval.
+
+Studio stores its decisions and prepared copies privately under the operator profile in `.reality-rode/studio-document-approvals/`, scoped to the installation, organization and repository. Expiration or revocation removes authority to deliver the content. Prepared copies may remain on disk and should be handled under the operator's retention policy. Existing manual grants remain separate. Resolve overlapping grants before dispatch. Studio leaves `workflow-access.json` unchanged and grants no write permissions.
+
 ## Select the team
 
 Run these examples from the harness with the pipeline package installed, the organization's managed rollout enabled and the local operator credential already configured. Replace the example IDs, model and revision with your approved values.

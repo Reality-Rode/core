@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { ArrowRight, ListTree, X } from "@/components/icons";
+import { ProjectInstructions } from "@/components/ProjectInstructions";
 import { isAuthoringAvailable, listTeamDirectories, saveTeamDirectories } from "@/lib/api";
 import type { TeamGroup } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
@@ -112,7 +113,7 @@ function DirectoryEditor({ team }: { team: TeamGroup }) {
 }
 
 export function TeamDirectories() {
-  const { groups, preview, snapshot } = useTeamScope();
+  const { groups, organizationId, preview, snapshot } = useTeamScope();
   const [query, setQuery] = useSearchParams();
   if (!isAuthoringAvailable() || preview) return null;
 
@@ -145,6 +146,9 @@ export function TeamDirectories() {
         : snapshot.error && !snapshot.payload ? <button type="button" className={button} onClick={snapshot.refresh}>Retry loading teams</button>
         : <><p className="text-sm text-secondary">Create a team in this organization to assign its folders.</p>
           <Link className={`${button} mt-2`} to="/workflow?setup=team">New team <ArrowRight /></Link></>}
+    </div>}
+    {organizationId !== "default" && <div className="mt-5">
+      <ProjectInstructions key={organizationId} organization={organizationId} />
     </div>}
   </section>;
 }

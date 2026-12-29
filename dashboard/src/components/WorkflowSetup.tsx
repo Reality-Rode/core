@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ErrorBanner } from "@/components/shell";
 import { studioRequest, StudioRequestError, type WorkflowCandidate } from "@/components/CodexSetup";
+import { WorkflowDocuments } from "@/components/WorkflowDocuments";
 import type { WorkflowCatalogRow } from "@/lib/api";
 
 const controlClass = "rounded-control border border-border bg-page px-2.5 py-1.5 text-xs";
@@ -251,6 +252,7 @@ export function WorkflowSetup({
   const [workflowId, setWorkflowId] = useState("");
   const [preview, setPreview] = useState<WorkflowPreview | null>(null);
   const [run, setRun] = useState<StartedRun | null>(null);
+  const [documentRunId, setDocumentRunId] = useState("");
   const [candidates, setCandidates] = useState<WorkflowCandidate[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -301,6 +303,7 @@ export function WorkflowSetup({
         ...(teamId ? { team_id: teamId } : {}),
       });
       setRun(result.run);
+      setDocumentRunId(result.run.run_id);
     } catch (err) {
       setPreview(null);
       setError(err instanceof Error ? err.message : String(err));
@@ -317,9 +320,9 @@ export function WorkflowSetup({
 
   return (
     <section className="mb-4 space-y-3 rounded-control border border-border bg-surface p-4" aria-labelledby="workflow-setup">
-      <h2 id="workflow-setup" className="text-sm font-semibold">Plan a workflow run</h2>
+      <h2 id="workflow-setup" className="text-sm font-semibold">{workflows.length ? "Plan a workflow run" : "Workflow tools"}</h2>
       <ErrorBanner message={error} title="Workflow request error" />
-      <form
+      {workflows.length > 0 && <form
         className="grid items-end gap-2 sm:grid-cols-[1fr_minmax(0,15rem)_auto]"
         onSubmit={(event) => {
           event.preventDefault();
@@ -360,7 +363,7 @@ export function WorkflowSetup({
           className={`${controlClass} font-medium hover:bg-surface disabled:opacity-50`}>
           Preview workflow
         </button>
-      </form>
+      </form>}
       {preview && (
         <div className="space-y-3 rounded-control border border-border bg-page p-3 text-xs">
           <div>
@@ -424,7 +427,8 @@ export function WorkflowSetup({
           )}
         </div>
       )}
-      {!scoped && <WorkflowDemo key={organization} organization={organization} />}
+      <WorkflowDocuments key={documentRunId} organization={organization} teamId={teamId} initialRunId={documentRunId} />
+      {!scoped && workflows.length > 0 && <WorkflowDemo key={organization} organization={organization} />}
     </section>
   );
 }

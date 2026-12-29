@@ -242,17 +242,23 @@ class WorkflowAccess:
         return root
 
     def live_read(self, run: dict, assignment: dict):
+        from .studio_documents import studio_live_read
         from .workflow_references import select_grant
 
         current = self._organization()
         record = _rollout_record(current)
-        if "live_project_reads" not in record:
-            return None
-        self.require_operator()
         if (record.get("enabled") is not True or run["organization_id"] != current.org_id
                 or run["repository_id"] != str(current.target_repo_root)):
             raise ValueError("REFUSE_INPUT: live project reads are unavailable")
-        return select_grant(record["live_project_reads"], run, assignment, self.live_input_root(), self.resolve_team)
+        manual = None
+        if "live_project_reads" in record:
+            self.require_operator()
+            manual = select_grant(record["live_project_reads"], run, assignment,
+                                  self.live_input_root(), self.resolve_team)
+        studio = studio_live_read(self, run, assignment)
+        if manual is not None and studio is not None:
+            raise ValueError("REFUSE_CONFLICT: overlapping manual and Studio document grants")
+        return manual or studio
 
     def controller(self, *, private_dispatch: bool = False, **kwargs: Any) -> WorkflowController:
         org = self.org
