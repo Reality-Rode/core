@@ -545,12 +545,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Override knowledge directory path.",
     )
     parser.add_argument("--org", default=None)
+    parser.add_argument("--include-economics", action="store_true", help="Include economics.json with --usage-only")
     parser.add_argument("--startup", action="store_true", help="Include a fresh default-org startup dev screen")
     parser.add_argument("--repo", type=Path, default=None, help="RealityRode code root")
     usage_mode = parser.add_mutually_exclusive_group()
     usage_mode.add_argument("--skip-usage", action="store_true", help="Export reports without usage.json")
     usage_mode.add_argument("--usage-only", action="store_true", help="Export only usage.json")
     args = parser.parse_args(argv)
+    if args.include_economics and not args.usage_only:
+        parser.error("--include-economics requires --usage-only")
     if args.usage_only and (args.data_dir is not None or args.knowledge_dir is not None or args.startup):
         parser.error("--usage-only uses the selected organization without path overrides or startup checks")
     from .org_context import resolve_org
@@ -565,6 +568,9 @@ def main(argv: list[str] | None = None) -> int:
         dest = org.code_root / "dashboard" / "public" / "data" / "orgs" / selected
     if args.usage_only:
         _write_usage(dest, org.code_root, org.org_id, org.data_dir)
+        if args.include_economics:
+            from .economics import export_economics
+            _write_json(dest / "economics.json", redact_obj(export_economics(org.data_dir)))
     else:
         export_ui(
             dest, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, org=org,

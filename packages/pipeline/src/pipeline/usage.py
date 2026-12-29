@@ -9,7 +9,11 @@ import tempfile
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 _UNMETERED_CODEX_RECORD = re.compile(
-    rb'^\{"timestamp":"[^"\\]*","type":"(?:response_item|compacted)","payload":'
+    rb'^\{"timestamp":"[^"\\]*",(?:"ordinal":[0-9]+,)?"type":"(?:'
+    rb'(?:response_item|compacted|world_state|token_usage_record)","payload":'
+    rb'|event_msg","payload":\{"type":"'
+    rb'(?!(?:task_started|token_count|task_complete|turn_aborted)")'
+    rb'[^"\\]+")'
 )
 
 
@@ -110,7 +114,9 @@ def atomic(path, value):
 
 def _session_dirs(root, data):
     """Session data dirs for the primary checkout and linked worktrees."""
-    dirs = [data]
+    dirs = [data, data/"experiments"/"sessions"]
+    if not (root/".git").exists():
+        return dirs
     try:
         from .dashboard_export import discover_data_dirs
         dirs = list(discover_data_dirs(root)) or [data]
@@ -119,7 +125,7 @@ def _session_dirs(root, data):
     return dirs
 
 
-def _index_recorded_roles(runs_file):
+def _index_recorded_roles(runs_file, org_id):
     """Index Codex role labels by recorded session and exact metered turn."""
     roles = defaultdict(set)
     try:
@@ -132,6 +138,8 @@ def _index_recorded_roles(runs_file):
         except ValueError:
             continue
         if not isinstance(record, dict):
+            continue
+        if org_id is not None and record.get("org_id", org_id) != org_id:
             continue
         run_match = re.fullmatch(r"run-(.+)-\d+", str(record.get("id") or ""))
         if not run_match:
@@ -149,11 +157,41 @@ def _index_recorded_roles(runs_file):
 def _log_scopes(root):
     from .dashboard_export import discover_worktree_roots
 
+    if not (root/".git").exists():
+        return [root.resolve()], None
     checkouts = discover_worktree_roots(root) or [root.resolve()]
     primary = checkouts[0]
     if primary.name == "core" and (primary.parent/".opencode").is_dir():
         return checkouts, primary.parent
     return checkouts, None
+
+
+def _studio_target(root, data, org_id):
+    from yaml import YAMLError
+    from .org_context import resolve_org
+    from .orgs import validate_git_checkout_root
+
+    try:
+        org = resolve_org(root, org_id)
+        target = org.manifest.target_repo if org.manifest else None
+        if target is None or org.data_dir != data.resolve():
+            return None
+        checkout = Path(target.path)
+        if checkout.is_absolute():
+            return validate_git_checkout_root(checkout, local_only=True)
+    except (OSError, ValueError, RuntimeError, YAMLError):
+        pass
+    return None
+
+
+def _child_receipts(receipts):
+    previous = None
+    for receipt in receipts:
+        if previous is not None and previous.get("usage") is not None:
+            yield previous
+        previous = receipt
+    if previous is not None:
+        yield previous
 
 
 def collect(root, *, org_id=None, data_dir=None):
@@ -163,14 +201,14 @@ def collect(root, *, org_id=None, data_dir=None):
     rates = load_prices(data)
     cache = data/"experiments"/"usage"
     labels = defaultdict(list)
-    tasks = defaultdict(list)
-    workflow_runs = defaultdict(set)
-    roles = defaultdict(set)
+    roles = {}
     missing = []
     session_files = []
-    for directory in ([data] if org_id not in (None, "default") else _session_dirs(root, data)):
+    named_org = org_id not in (None, "default")
+    for directory in ([data] if named_org else _session_dirs(root, data)):
         session_files.extend((directory/"role-sessions").glob("*.json"))
-    unmeasured = {}
+    sessions = {}
+    project_pins = {}
     seen_sessions = set()
     recorded_roles_by_file = {}
     for file in session_files:
@@ -178,36 +216,46 @@ def collect(root, *, org_id=None, data_dir=None):
             state = json.loads(file.read_bytes())
         except (OSError, ValueError):
             continue
-        if org_id is not None and state.get("org_id", "default") != org_id:
+        if not isinstance(state, dict) or (org_id is not None and state.get("org_id", "default") != org_id):
             continue
-        if file.stem in seen_sessions:
+        name = file.stem
+        if name in seen_sessions:
             continue
-        seen_sessions.add(file.stem)
+        seen_sessions.add(name)
         meter = state.get("meter") if isinstance(state.get("meter"), dict) else {}
+        if meter.get("source") == "routing":
+            continue
         if meter.get("source") == "unavailable":
-            missing.append(file.stem)
-            unmeasured[file.stem] = state
-        turn_ids = {str(turn) for turn in state.get("usage_turns", []) if turn is not None}
+            missing.append(name)
+        sessions[name] = dict(task=redact_text(str(state["task"]))[:240] if state.get("task") else None,
+                              workflow=str(state["workflow_run_id"]) if state.get("workflow_run_id") else None,
+                              role=str(state["role_id"]) if state.get("role_id") else None,
+                              created=str(state.get("updated_at") or ""))
+        turn_ids = {str(turn) for turn in (state.get("usage_turns") or []) if turn is not None}
+        if meter.get("source") == "codex" and isinstance(meter.get("id"), str) and meter["id"]:
+            turn_ids.add(meter["id"])
         if not turn_ids:
             continue
+        if named_org:
+            pins = {Path(state[field]) for field in ("studio_project", "manager_project")
+                    if isinstance(state.get(field), str) and state[field]}
+            if pins:
+                project_pins[name] = pins
         runs_file = file.parent.parent/"role-runs.jsonl"
         if runs_file not in recorded_roles_by_file:
-            recorded_roles_by_file[runs_file] = _index_recorded_roles(runs_file)
+            recorded_roles_by_file[runs_file] = _index_recorded_roles(runs_file, org_id)
         recorded_roles = recorded_roles_by_file[runs_file]
-        safe_session = re.sub(r"[^A-Za-z0-9._-]", "_", file.stem.strip()) or "default"
+        safe_session = re.sub(r"[^A-Za-z0-9._-]", "_", name.strip()) or "default"
         explicit_roles = state.get("usage_turn_roles") or {}
         for turn in turn_ids:
-            labels[turn].append(file.stem)
-            if state.get("workflow_run_id"):
-                workflow_runs[turn].add(str(state["workflow_run_id"]))
-            if state.get("task"):
-                tasks[turn].append(redact_text(str(state["task"]))[:240])
+            labels[turn].append(name)
             saved_roles = explicit_roles.get(turn, [])
             if isinstance(saved_roles, str):
                 saved_roles = [saved_roles]
+            turn_roles = set(recorded_roles.get((safe_session, turn), ()))
             if isinstance(saved_roles, list):
-                roles[turn].update(str(role) for role in saved_roles if isinstance(role, str) and role)
-            roles[turn].update(recorded_roles.get((safe_session, turn), ()))
+                turn_roles.update(role for role in saved_roles if isinstance(role, str) and role)
+            roles[(name, turn)] = turn_roles
     rows = []
     used = set()
     for file in (data/"experiments"/"routing").glob("route-*.json"):
@@ -230,6 +278,8 @@ def collect(root, *, org_id=None, data_dir=None):
             missing.append(file.stem)
     # Read only the initial metadata for other workspaces. Cache just numeric receipts.
     direct = {}
+    studio_target = _studio_target(root, data, org_id) if project_pins else None
+    project_sessions = {name for name, pins in project_pins.items() if studio_target in pins}
     log_paths = ()
     if org_id is None or labels:
         checkouts, workspace = _log_scopes(root)
@@ -238,54 +288,79 @@ def collect(root, *, org_id=None, data_dir=None):
         if org_id is not None and not labels:
             break
         try:
-            with path.open("rb") as f:
+            with path.open("rb", buffering=256 * 1024) as f:
                 meta = json.loads(f.readline()).get("payload", {})
                 if not meta.get("cwd"):
                     continue
-                cwd = Path(meta["cwd"]).resolve()
-                if cwd != workspace and not any(cwd.is_relative_to(checkout) for checkout in checkouts):
+                cwd = Path(meta["cwd"])
+                if not cwd.is_absolute():
+                    continue
+                cwd = cwd.resolve()
+                internal = cwd == workspace or any(cwd.is_relative_to(checkout) for checkout in checkouts)
+                if not internal and not (project_sessions and cwd.is_relative_to(studio_target)):
                     continue
                 thread = meta["id"]
                 if thread in used:
                     continue
-                stat = path.stat()
-                key = [stat.st_size, stat.st_mtime_ns]
-                receipt = cache/(path.stem+".json")
-                saved = json.loads(receipt.read_bytes()) if receipt.exists() else {}
                 if org_id is not None:
-                    # Do not cache receipts belonging to other organizations.
-                    saved = dict(turns=[t for t in turns(f) if t.get("turn") in labels])
-                elif saved.get("key") != key:
-                    saved = dict(key=key, turns=list(turns(f)))
-                    atomic(receipt, saved)
+                    receipts = turns(f)
+                else:
+                    stat = path.stat()
+                    key = [stat.st_size, stat.st_mtime_ns]
+                    receipt = cache/(path.stem+".json")
+                    saved = json.loads(receipt.read_bytes()) if receipt.exists() else {}
+                    if saved.get("key") != key:
+                        saved = dict(key=key, turns=list(turns(f)))
+                        atomic(receipt, saved)
+                    receipts = saved["turns"]
                 child = isinstance(meta.get("source"), dict) and "subagent" in meta["source"]
-                child_turns = saved["turns"]
                 # Forked transcripts contain copied parent turn markers without
                 # counters. They are context, not missing child receipts.
                 if child:
-                    child_turns = [t for i, t in enumerate(child_turns)
-                                   if t.get("usage") is not None or i == len(child_turns)-1]
-                for t in child_turns:
+                    receipts = _child_receipts(receipts)
+                for t in receipts:
                     ident = t["turn"]
-                    if org_id is not None and ident not in labels:
+                    names = labels.get(ident, [])
+                    eligible = names if internal else [name for name in names if name in project_sessions]
+                    if org_id is not None and not eligible:
                         continue
-                    direct[ident] = dict(**t, stage="direct", id=ident, provider=meta.get("model_provider"), sessions=labels.pop(ident, []), tasks=tasks.pop(ident, []), workflow_run_ids=sorted(workflow_runs.get(ident, set())), roles=sorted(roles.get(ident, set())))
-        except (OSError, ValueError, KeyError):
+                    if len(eligible) == len(names):
+                        labels.pop(ident, None)
+                    else:
+                        labels[ident] = [name for name in names if name not in project_sessions]
+                    row = direct.setdefault(ident, dict(**t, stage="direct", id=ident,
+                        provider=meta.get("model_provider"), sessions=[], tasks=[],
+                        workflow_run_ids=set(), roles=set()))
+                    row["sessions"].extend(eligible)
+                    for name in eligible:
+                        session = sessions[name]
+                        if session["task"]:
+                            row["tasks"].append(session["task"])
+                        if session["workflow"]:
+                            row["workflow_run_ids"].add(session["workflow"])
+                        row["roles"].update(roles[(name, ident)])
+                    if org_id is not None and not labels:
+                        break
+        except (OSError, ValueError, KeyError, RuntimeError):
             continue
+    for row in direct.values():
+        row["workflow_run_ids"] = sorted(row["workflow_run_ids"])
+        row["roles"] = sorted(row["roles"])
     rows.extend(direct.values())
     # Harness sessions whose token telemetry could not be collected (for example
     # Grok Bot turns outside Codex) are listed explicitly as unavailable instead
     # of being dropped or counted as zero tokens.
     linked = {name for row in rows for name in (row.get("sessions") or [])}
-    for name, state in sorted(unmeasured.items()):
+    for name, session in sorted(sessions.items()):
         if name in linked:
             continue
+        missing.append(name)
         rows.append(dict(id="session:" + name, stage="direct", sessions=[name],
-                         tasks=[redact_text(str(state.get("task") or ""))[:240]] if state.get("task") else [],
-                         workflow_run_ids=[str(state["workflow_run_id"])] if state.get("workflow_run_id") else [],
-                         roles=[str(state["role_id"])] if state.get("role_id") else [],
+                         tasks=[session["task"]] if session["task"] else [],
+                         workflow_run_ids=[session["workflow"]] if session["workflow"] else [],
+                         roles=[session["role"]] if session["role"] else [],
                          model=None, provider=None, tier=None,
-                         created=str(state.get("updated_at") or ""),
+                         created=session["created"],
                          usage=None, cost=None, status="unavailable",
                          usage_status="unavailable"))
     for row in rows:

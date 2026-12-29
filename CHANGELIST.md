@@ -1,35 +1,36 @@
 ## Summary
 
-Speed up Studio proposal reviews and keep workflow, policy and role reads responsive during a preview. Review actions wait for the current preview to finish.
+Fix the Economics dashboard with paired live reports, resilient refreshes and accurate per-turn token accounting.
 
 ## Changes
 
-- [`dashboard/server/authoringPlugin.ts:L332-L435`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/authoringPlugin.ts#L332-L435) Route authenticated panel reads to separate document and preview workers. Start the first preview worker while loading the list.
-- [`dashboard/server/panelWorker.ts:L10-L40`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/server/panelWorker.ts#L10-L40) Manage bounded queues, process shutdown and response isolation for the JSON worker protocol.
-- [`dashboard/src/lib/api.ts:L689-L692`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/lib/api.ts#L689-L692) Forward cancellation signals to the proposal request.
-- [`dashboard/src/pages/Studio.tsx:L1490-L1516`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/src/pages/Studio.tsx#L1490-L1516) Show the selected summary immediately, offer retry on failure and cancel obsolete reads.
-- [`dashboard/scripts/onboarding-server.test.mjs:L44-L84`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/dashboard/scripts/onboarding-server.test.mjs#L44-L84) Check authorization, identifier validation and abandoned requests.
-- [`packages/pipeline/src/pipeline/authoring.py:L885-L942`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/src/pipeline/authoring.py#L885-L942) Resolve the selected organization on each read and preserve the CLI output rules. Count evaluation results from the existing traces.
-- [`packages/pipeline/src/pipeline/injector.py:L785-L820`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/src/pipeline/injector.py#L785-L820) Share parsed documents within one private evaluation snapshot.
-- [`packages/pipeline/tests/test_authoring.py:L649-L684`](https://github.com/Reality-Rode/core/blob/perf/studio-panel-reads/packages/pipeline/tests/test_authoring.py#L649-L684) Check source freshness, organization isolation and separate before and after scans.
+- [`dashboard/scripts/live-data.test.mjs:L420-L488`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/dashboard/scripts/live-data.test.mjs#L420-L488) Cover paired report refresh, atomic failure and retries.
+- [`dashboard/server/liveDataPlugin.ts:L244-L265`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/dashboard/server/liveDataPlugin.ts#L244-L265) Export usage and economics together, validate both files, and expose failure state.
+- [`dashboard/src/components/TokenLedger.tsx:L12-L27`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/dashboard/src/components/TokenLedger.tsx#L12-L27) Share typed ledger rows and exclude unavailable receipts from totals.
+- [`dashboard/src/pages/Economics.tsx:L70-L105`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/dashboard/src/pages/Economics.tsx#L70-L105) Load reviewed runs and token ledger together with separate error and refresh handling.
+- [`packages/pipeline/src/pipeline/economics.py:L81-L88`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/src/pipeline/economics.py#L81-L88) Keep economics export behavior available to the paired export path.
+- [`packages/pipeline/src/pipeline/export_ui.py:L548-L558`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/src/pipeline/export_ui.py#L548-L558) Add the usage-only option to include the economics report.
+- [`packages/pipeline/src/pipeline/usage.py:L169-L187`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/src/pipeline/usage.py#L169-L187) Scope receipts to sessions and external checkouts, deduplicate metered turns, and preserve fallback rows.
+- [`packages/pipeline/tests/test_live_catalog.py:L174-L209`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/tests/test_live_catalog.py#L174-L209) Verify paired economics export and option constraints.
+- [`packages/pipeline/tests/test_live_export_perf.py:L76-L138`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/tests/test_live_export_perf.py#L76-L138) Verify scoped indexing, scan reuse and cache handling.
+- [`packages/pipeline/tests/test_usage.py:L234-L390`](https://github.com/Reality-Rode/core/blob/fix/economics-studio-71d9/packages/pipeline/tests/test_usage.py#L234-L390) Cover external checkout matching, invalid scope and unmatched meter fallback.
 
 ## Why
 
-Opening a record repeatedly started Python for organization validation and again for the read. Preview generation also ran duplicate evaluations and repeatedly scanned the same private copy of the knowledge tree. Reusing the interpreter and limiting each snapshot to one scan reduces that work while keeping reads fresh.
+A named Studio with an external checkout could have direct tasks hidden when the external project was excluded and a receipt failed to match, regardless of workflow completion. Concurrent usage and economics requests were also slow. Paired exports let both reports share one snapshot, while scoped matching and turn deduplication keep the ledger complete without double counting.
 
 ## Subsystem Impact
 
-Studio's authenticated GET handlers use a dedicated document worker and up to two preview workers. Startup still affects the first list request. Closing a drawer drops queued work and lets active evaluations clean up their temporary directories. Authoring mutations stay on their existing paths.
+The live dashboard data plugin serves usage and economics from a validated paired export. The Economics page and token ledger handle report errors and unavailable receipts. Pipeline exports and usage collection support external checkout scope and per-turn matching.
 
 ## Verification
 
-On the isolated PR branch with Node 24 and the repository Python environment, the following checks passed.
-
-- From `dashboard`, `node --experimental-strip-types --test` with the test files listed in the package test script passed all 94 tests.
-- From `dashboard`, `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vite/bin/vite.js build` passed.
-- `python -B -m pytest -q packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_org_authoring.py --tb=short` passed all 22 tests.
-- `git diff --cached --check` passed.
-
-A local middleware smoke test returned HTTP 200 for the proposal list and all three document kinds. Warm document reads took 11–61 ms. The initial cold list request took 10.3 seconds during concurrent checks. These are server timings on one machine.
-
-The wider Python suite was run on the shared development checkout before isolating this branch. It reported 1,763 passes, one skip and five failures. Four reproduced with the original document loader in usage isolation, changelist policy wiring and startup benchmarks. A Git configuration failure passed on retry. The full suite was not repeated on this branch.
+- From `dashboard`, `npm test` — 109 passed.
+- From `dashboard`, `npm run build` with Node 24 — passed.
+- From `dashboard`, `node --experimental-strip-types --test scripts/live-data.test.mjs` — 15 passed.
+- `python -B -m pytest -q packages/pipeline/tests/test_usage.py packages/pipeline/tests/test_live_export_perf.py packages/pipeline/tests/test_org_runtime.py` — 36 passed.
+- `python -B -m pytest -q packages/pipeline/tests/test_live_catalog.py` — 11 passed.
+- From `packages/pipeline`, `python -B -m pytest -q --tb=short tests/test_drafter.py` — 8 passed.
+- `python -B -m pipeline.export_ui --repo <repo> --org <org> --out <private-dir> --usage-only --include-economics` — both reports verified and every session matched once per unique metered turn.
+- Browser simulation — when a reviewed report failed, its standalone task remained searchable.
+- A broader `python -B -m pytest -q --tb=line` run in `packages/pipeline` began before final implementation and showed failures. Focused reruns passed; there is no final result for the broader run.

@@ -29,19 +29,45 @@ def test_deltas_and_pending():
 def test_binary_codex_envelopes_preserve_usage(monkeypatch):
     from pipeline import usage
 
-    ignored = b'{"timestamp":"2026-01-01","type":"response_item","payload":{"type":"token_count"}}'
-    lines = [event("task_started", turn_id="a").encode(), ignored, count(12).encode(),
-             event("task_complete", turn_id="a").encode()]
+    def compact(line):
+        return json.dumps(json.loads(line), separators=(",", ":")).encode()
+
+    def with_ordinal(line):
+        record = json.loads(line)
+        return json.dumps({"timestamp": record.pop("timestamp"), "ordinal": 1,
+                           **record, "metadata": {}}, separators=(",", ":")).encode()
+
+    ignored = {
+        b'{"timestamp":"2026-01-01","type":"response_item","payload":{"type":"token_count"}}',
+        compact(event("agent_message", message="content")),
+        compact(event("commentary", message="content")),
+        with_ordinal(event("agent_message", message="content")),
+        with_ordinal('{"timestamp":"2026-01-01","type":"world_state","payload":{}}'),
+        with_ordinal('{"timestamp":"2026-01-01","type":"token_usage_record","payload":{}}'),
+    }
+    context = json.dumps({"timestamp": "2026-01-01", "type": "turn_context",
+                          "payload": {"model": "model", "effort": "low"}})
+    lines = [
+        with_ordinal(event("task_started", turn_id="a")), *sorted(ignored), with_ordinal(context),
+        with_ordinal(count(12)), with_ordinal(event("task_complete", turn_id="a")),
+        # Preserve spaced and reordered envelopes as well as the compact format.
+        event("task_started", turn_id="b").encode(),
+        json.dumps(json.loads(count(20)), sort_keys=True).encode(),
+        compact(event("turn_aborted", turn_id="b")),
+    ]
+    expected = list(turns(line.decode() for line in lines))
     loads = json.loads
 
     def track_loads(line):
-        assert line != ignored
+        assert line not in ignored
         return loads(line)
 
     monkeypatch.setattr(usage.json, "loads", track_loads)
-    row, = turns(lines)
-    assert row["usage"]["total"] == 18
-    assert row["status"] == "final"
+    rows = list(turns(lines))
+    assert rows == expected
+    assert (rows[0]["status"], rows[0]["model"], rows[0]["tier"]) == ("final", "model", "low")
+    assert rows[0]["usage"]["total"] == 18
+    assert rows[1]["status"] == "incomplete" and rows[1]["usage"]["total"] == 12
 
 
 def test_missing_usage_is_nonfatal_for_record_and_handoff(tmp_path,monkeypatch):
@@ -205,3 +231,159 @@ def test_collect_scopes_linked_checkout_usage(tmp_path, codex_test_home, shared_
     if shared_workspace:
         assert updated["workspace"]["status"] == "final"
         assert updated["workspace"]["usage"]["total"] == 30
+
+
+def studio_data(root, org_id, project):
+    org = root / "orgs" / org_id
+    sessions = org / "data" / "role-sessions"
+    sessions.mkdir(parents=True)
+    (org / "org.yaml").write_text(json.dumps({
+        "id": org_id, "name": org_id, "target_repo": {"path": str(project)},
+    }), encoding="utf-8")
+    return sessions
+
+
+def write_receipts(log, cwd, thread, totals):
+    rows = [json.dumps({"type": "session_meta", "payload": {
+        "cwd": str(cwd), "id": thread, "model_provider": "openai",
+    }})]
+    for ident, total in totals:
+        rows.extend([event("task_started", turn_id=ident), count(total),
+                     event("task_complete", turn_id=ident)])
+    log.write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def test_named_studio_matches_only_pinned_sessions_in_external_checkout(tmp_path, monkeypatch):
+    from pipeline import orgs, usage
+
+    root = tmp_path / "harness"
+    project = tmp_path / "project"
+    subprocess.run(["git", "init", "-q", str(project)], check=True, capture_output=True)
+    nested = project / "src"
+    nested.mkdir()
+    sessions = studio_data(root, "studio", project)
+    other_sessions = studio_data(root, "other", project)
+
+    def session(directory, name, org_id="studio", **state):
+        (directory / f"{name}.json").write_text(json.dumps({
+            "org_id": org_id, "task": f"Work {name}", **state,
+        }), encoding="utf-8")
+
+    session(sessions, "studio", studio_project=str(project), usage_turns=["owned"],
+            usage_turn_roles={"owned": ["role-planner"]}, workflow_run_id="studio-workflow")
+    session(sessions, "managed", manager_project=str(project), meter={"source": "codex", "id": "managed"})
+    session(sessions, "unlinked", usage_turns=["owned", "standalone"], role_id="role-reviewer",
+            workflow_run_id="other-workflow", task="Work PASSWORD=placeholder-for-redaction")
+    session(sessions, "outside", studio_project=str(project), usage_turns=["outside"])
+    session(sessions, "internal", usage_turns=["internal"])
+    session(sessions, "foreign-file", org_id="other", studio_project=str(project), usage_turns=["foreign"])
+    session(other_sessions, "foreign", org_id="other", studio_project=str(project), usage_turns=["foreign"])
+    session(other_sessions, "foreign-harness", org_id="other", usage_turns=["internal"])
+
+    mixed = tmp_path / "rollout-project.jsonl"
+    outside = tmp_path / "rollout-outside.jsonl"
+    internal = tmp_path / "rollout-internal.jsonl"
+    write_receipts(mixed, nested, "project-thread", [
+        ("standalone", 12), ("owned", 20), ("foreign", 24), ("managed", 30),
+    ])
+    write_receipts(outside, tmp_path, "outside-thread", [("outside", 12)])
+    write_receipts(internal, root, "harness-thread", [("internal", 12)])
+    monkeypatch.setattr(usage, "logs", lambda: [mixed, outside, internal])
+    monkeypatch.setattr(usage, "_log_scopes", lambda root: ([root], None))
+    validated = []
+    validate = orgs.validate_git_checkout_root
+
+    def validate_once(path, **kw):
+        validated.append((path, kw))
+        return validate(path, **kw)
+
+    monkeypatch.setattr(orgs, "validate_git_checkout_root", validate_once)
+    data = sessions.parent
+    report = collect(root, org_id="studio", data_dir=data)
+    assert validated == [(project, {"local_only": True})]
+    rows = {row["id"]: row for row in report["rows"]}
+    assert rows.keys() == {"owned", "managed", "internal", "session:unlinked", "session:outside"}
+    assert rows["owned"]["sessions"] == ["studio"]
+    assert rows["owned"]["roles"] == ["role-planner"]
+    assert rows["owned"]["workflow_run_ids"] == ["studio-workflow"]
+    assert rows["owned"]["usage"]["total"] == 12
+    assert rows["managed"]["usage"]["total"] == 9
+    assert rows["internal"]["usage"]["total"] == 18
+    unlinked = rows["session:unlinked"]
+    assert unlinked["status"] == "unavailable" and unlinked["usage_status"] == "unavailable"
+    assert unlinked["usage"] is None and unlinked["cost"] is None
+    assert unlinked["tasks"] == ["Work PASSWORD=[REDACTED]"]
+    assert unlinked["roles"] == ["role-reviewer"]
+    assert unlinked["workflow_run_ids"] == ["other-workflow"]
+    assert report["missing"] == ["outside", "unlinked"]
+    assert not (data / "experiments" / "usage").exists()
+    other = collect(root, org_id="other", data_dir=other_sessions.parent)
+    assert {row["id"] for row in other["rows"]} == {"foreign", "internal"}
+    assert other["missing"] == []
+
+
+@pytest.mark.parametrize("invalid_scope", ["relative", "not-a-checkout", "different-data"])
+def test_studio_target_requires_valid_manifest_and_data_scope(tmp_path, monkeypatch, invalid_scope):
+    from pipeline import usage
+
+    root = tmp_path / "harness"
+    project = tmp_path / "project"
+    if invalid_scope == "not-a-checkout":
+        project.mkdir()
+    else:
+        subprocess.run(["git", "init", "-q", str(project)], check=True, capture_output=True)
+    target = "../project" if invalid_scope == "relative" else project
+    sessions = studio_data(root, "studio", target)
+    if invalid_scope == "different-data":
+        sessions = tmp_path / "other-data" / "role-sessions"
+        sessions.mkdir(parents=True)
+    (sessions / "studio.json").write_text(json.dumps({
+        "org_id": "studio", "studio_project": str(project),
+        "meter": {"source": "codex", "id": "turn"},
+    }), encoding="utf-8")
+    log = tmp_path / "rollout-project.jsonl"
+    write_receipts(log, project, "external-thread", [("turn", 12)])
+    monkeypatch.setattr(usage, "logs", lambda: [log])
+    monkeypatch.setattr(usage, "_log_scopes", lambda root: ([root], None))
+
+    report = collect(root, org_id="studio", data_dir=sessions.parent)
+    row, = report["rows"]
+    assert row["id"] == "session:studio" and row["status"] == "unavailable"
+    assert row["usage"] is None and row["cost"] is None
+    assert report["missing"] == ["studio"]
+
+
+def test_unmatched_meter_gets_fallback_without_duplicating_routing(tmp_path, monkeypatch):
+    from pipeline import usage
+
+    data = tmp_path / "data"
+    sessions = data / "role-sessions"
+    sessions.mkdir(parents=True)
+    routing = data / "experiments" / "routing"
+    routing.mkdir(parents=True)
+    (sessions / "scope.json").write_text(json.dumps({
+        "meter": {"source": "codex", "id": "missing-turn"}, "task": "Measure direct",
+        "role_id": "role-implementer", "workflow_run_id": "workflow",
+    }), encoding="utf-8")
+    (sessions / "route-123456789012.json").write_text(json.dumps({
+        "meter": {"source": "routing", "id": "route-123456789012"},
+        "usage_turns": ["routed-turn"],
+    }), encoding="utf-8")
+    call = {"thread": "routing-thread", "usage": dict.fromkeys(usage.FIELDS, 4),
+            "model": "model", "tier": "low"}
+    (routing / "route-123456789012.json").write_text(json.dumps({
+        "attempts": [{"number": 1, "worker": call, "reviewer": call}],
+        "events": ["FINISHED"], "created": "2026-01-01",
+    }), encoding="utf-8")
+    log = tmp_path / "rollout-routing.jsonl"
+    write_receipts(log, tmp_path, "routing-thread", [("routed-turn", 12)])
+    monkeypatch.setattr(usage, "logs", lambda: [log])
+    monkeypatch.setattr(usage, "_log_scopes", lambda root: ([root], None))
+
+    report = collect(tmp_path, org_id="default", data_dir=data)
+    routing_row, fallback = report["rows"]
+    assert routing_row["id"] == "routing-thread" and routing_row["status"] == "final"
+    assert fallback["id"] == "session:scope" and fallback["status"] == "unavailable"
+    assert fallback["roles"] == ["role-implementer"] and fallback["workflow_run_ids"] == ["workflow"]
+    assert fallback["tasks"] == ["Measure direct"]
+    assert report["missing"] == ["scope"]

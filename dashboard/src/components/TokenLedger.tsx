@@ -4,30 +4,31 @@ import { useState } from "react";
 import { PaginationBar } from "@/components/ui";
 
 type Usage = {input:number;cached:number;uncached:number;output:number;reasoning:number;other_output:number;total:number};
-type Row = {
+export type TokenLedgerRow = {
   id:string; parent?:string; sessions:string[]; created:string; stage:string;
   tasks?:string[]; workflow_run_ids?:string[]; roles?:string[];
   model:string|null; provider?:string|null; tier:string|null; attempt?:number; calls?:number; usage:Usage|null; status:string; cost:number|null; usage_status?:string;
 };
-export type UsageLedger = { rows:Row[]; missing:string[]; pricing?: {provider:string; fetched_at:number; source:string}[] };
+export type TokenLedgerData = { rows:TokenLedgerRow[]; missing:string[]; pricing?: {provider:string; fetched_at:number; source:string}[] };
+export const isUsageUnavailable = (row: TokenLedgerRow) => row.status === "unavailable" || row.usage_status === "unavailable";
 const fmt = (n:number) => n.toLocaleString("en-US");
-const sum = (rows:Row[], key:keyof Usage = "total") =>
+const sum = (rows:TokenLedgerRow[], key:keyof Usage = "total") =>
   rows.reduce((total,r) => total + (r.usage?.[key] ?? 0),0);
-const usageSummary = (rows:Row[]) => {
-  const measured = rows.filter(r=>r.usage);
+const usageSummary = (rows:TokenLedgerRow[]) => {
+  const measured = rows.filter(r=>r.usage && !isUsageUnavailable(r));
   if (!measured.length) return "Unavailable · "+rows.length+" receipts";
   const unavailable = rows.length - measured.length;
   return fmt(sum(measured))+" measured tokens"+(unavailable ? " · measured only ("+unavailable+" unavailable)" : "")+" · "+rows.length+" receipts";
 };
 
-export function TokenLedger({ data, error }: { data: UsageLedger | null; error: boolean }) {
+export function TokenLedger({data,error}: {data?:TokenLedgerData; error:boolean}) {
   const [filter,setFilter] = useState("");
   const [page,setPage] = useState(1);
-  if (!data) return <p role="status">{error ? "Usage unavailable" : "Loading usage records…"}</p>;
+  if (!data) return <p role="status">{error ? "Usage records unavailable." : "Loading usage records…"}</p>;
   const workflowRuns = [...new Set(data.rows.flatMap(r=>r.workflow_run_ids ?? []))].sort();
   // Collapse duplicate receipt IDs before totals or rendering. Shared receipts
   // linked to multiple runs appear once in a separate ambiguity group.
-  const uniqueById = new Map<string,Row>();
+  const uniqueById = new Map<string,TokenLedgerRow>();
   for (const r of data.rows) {
     const old = uniqueById.get(r.id);
     if (!old) uniqueById.set(r.id,r);
@@ -46,16 +47,16 @@ export function TokenLedger({ data, error }: { data: UsageLedger | null; error: 
   const rows = filter === "__unlinked__" ? uniqueRows.filter(r=>!(r.workflow_run_ids?.length))
     : filter === "__ambiguous__" ? uniqueRows.filter(r=>(r.workflow_run_ids?.length ?? 0)>1)
     : filter ? uniqueRows.filter(r=>r.workflow_run_ids?.includes(filter)) : uniqueRows;
-  const unavailableRows = rows.filter(r=>r.status==="unavailable" || r.usage_status==="unavailable");
+  const unavailableRows = rows.filter(isUsageUnavailable);
   const unavailableNames = new Set(unavailableRows.flatMap(r=>r.sessions));
-  const partial = rows.filter(r=>r.status!=="unavailable" && r.usage_status!=="unavailable" && (!r.usage || r.status==="incomplete")).length;
+  const partial = rows.filter(r=>!isUsageUnavailable(r) && (!r.usage || r.status==="incomplete")).length;
   const missingOther = filter ? 0 : data.missing.filter(name=>!unavailableNames.has(name)).length;
   const missing = unavailableRows.length + missingOther + partial;
-  const measured = rows.filter(r=>r.usage && r.status!=="unavailable" && r.usage_status!=="unavailable");
+  const measured = rows.filter(r=>r.usage && !isUsageUnavailable(r));
   const measuredCost = measured.reduce((s,r)=>s+(r.cost ?? 0),0);
   const measuredPriced = measured.length > 0 && measured.every(r=>r.cost != null && r.status !== "incomplete");
   const retry = sum(measured.filter(r=>(r.attempt??1)>1));
-  const grouped = new Map<string,{title:string;rows:Row[]}>();
+  const grouped = new Map<string,{title:string;rows:TokenLedgerRow[]}>();
   for (const r of rows) {
     const ids = r.workflow_run_ids ?? [];
     const key = ids.length > 1 ? "__ambiguous__" : ids.length === 1 ? ids[0] : "__unlinked__";
@@ -97,7 +98,7 @@ export function TokenLedger({ data, error }: { data: UsageLedger | null; error: 
     </details>
     <div className="max-h-[32rem] space-y-2 overflow-auto">
       {pageGroups.map(([key,group])=>{
-        const roleGroups = new Map<string,Row[]>();
+        const roleGroups = new Map<string,TokenLedgerRow[]>();
         for (const r of group.rows) {
           const role = r.roles?.length ? [...r.roles].sort().map(id=>displayName({id,role:id,kind:"role"})).join(" + ") : (r.stage === "direct" ? "Originating agent" : r.stage);
           roleGroups.set(role,[...(roleGroups.get(role) ?? []),r]);
@@ -109,14 +110,18 @@ export function TokenLedger({ data, error }: { data: UsageLedger | null; error: 
             <summary className="cursor-pointer text-sm">{role}<span className="ml-2 text-secondary">{usageSummary(receipts)}</span></summary>
             <table className="mt-2 w-full whitespace-nowrap text-right text-xs tabular-nums">
               <thead className="text-secondary"><tr>{["Session / turn","Recorded role · stage","Model · effort","Uncached","Cached","Reasoning","Other out","Total","Est. USD","Status"].map(h=><th className="p-1 first:text-left" key={h}>{h}</th>)}</tr></thead>
-              <tbody>{receipts.map(r=><tr key={r.id} className="border-t border-border">
-                <td className="p-1 text-left" title={r.id}>{r.sessions.join(", ") || r.id.slice(-8)}<div className="text-muted">{timeLabel(r.created)}</div>{(r.workflow_run_ids?.length ?? 0)>1 ? <div className="text-warn">Also linked to {r.workflow_run_ids?.filter(id=>id!==key).join(", ")}</div> : null}</td>
-                <td className="p-1">{r.roles?.length ? r.roles.join(", ") : "Role unrecorded"} · {r.stage === "direct" ? "Originating agent" : r.stage} {r.attempt ? "#"+r.attempt : ""}</td>
-                <td className="p-1">{r.status==="unavailable" ? "No token receipt" : (r.provider || "unknown provider") + " · " + (r.model || "unknown model") + " · " + (r.tier || "unknown effort")}</td>
-                {(["uncached","cached","reasoning","other_output","total"] as const).map(k=><td key={k} className="p-1">{r.usage ? fmt(r.usage[k]) : "Unavailable"}</td>)}
-                <td className="p-1">{r.cost != null ? "$"+r.cost.toFixed(4) : r.status==="unavailable" || !r.usage ? "Unavailable" : "Unpriced"}</td>
-                <td className={r.status==="final" ? "p-1 text-pass" : "p-1 text-warn"}>{r.status==="unavailable" ? "Unavailable" : r.status}</td>
-              </tr>)}</tbody>
+              <tbody>{receipts.map(r=>{
+                const unavailable = isUsageUnavailable(r);
+                const usage = unavailable ? null : r.usage;
+                return <tr key={r.id} className="border-t border-border">
+                  <td className="p-1 text-left" title={r.id}>{r.sessions.join(", ") || r.id.slice(-8)}<div className="text-muted">{timeLabel(r.created)}</div>{(r.workflow_run_ids?.length ?? 0)>1 ? <div className="text-warn">Also linked to {r.workflow_run_ids?.filter(id=>id!==key).join(", ")}</div> : null}</td>
+                  <td className="p-1">{r.roles?.length ? r.roles.join(", ") : "Role unrecorded"} · {r.stage === "direct" ? "Originating agent" : r.stage} {r.attempt ? "#"+r.attempt : ""}</td>
+                  <td className="p-1">{unavailable ? "No token receipt" : (r.provider || "unknown provider") + " · " + (r.model || "unknown model") + " · " + (r.tier || "unknown effort")}</td>
+                  {(["uncached","cached","reasoning","other_output","total"] as const).map(k=><td key={k} className="p-1">{usage ? fmt(usage[k]) : "Unavailable"}</td>)}
+                  <td className="p-1">{!usage ? "Unavailable" : r.cost != null ? "$"+r.cost.toFixed(4) : "Unpriced"}</td>
+                  <td className={!unavailable && r.status==="final" ? "p-1 text-pass" : "p-1 text-warn"}>{unavailable ? "Unavailable" : r.status}</td>
+                </tr>;
+              })}</tbody>
             </table>
           </details>)}</div>
         </details>;

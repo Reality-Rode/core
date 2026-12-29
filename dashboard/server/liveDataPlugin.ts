@@ -16,6 +16,7 @@ const PREWARM_DELAY_MS = 1500;
 const KEEP_WARM_MS = 90_000;
 const RENEW_AFTER_MS = 30_000;
 const SAFE_ORG_ID = /^[a-z0-9][a-z0-9-]*$/;
+const ECONOMICS_REPORTS = new Set(["economics.json", "usage.json"]);
 // Own the exporter's legacy JSON routes even when live data is unavailable.
 const LEGACY_LIVE_JSON = new Set([
   "agents.json", "economics.json", "evals.json", "experiments.json",
@@ -104,6 +105,7 @@ export const liveOrganizationRegistries = new WeakMap<ViteDevServer, () => Promi
 
 type Snapshot = { dest: string; generation: number; startedAt: number; expires: number };
 type Projection = { text?: string; updatedAt: number; dirty?: boolean; pending?: Promise<void> };
+type ExportFailure = "export_failed" | "export_timed_out";
 type ExportState = {
   usage?: ExportState;
   usageOnly?: boolean;
@@ -113,6 +115,7 @@ type ExportState = {
   generation: number;
   dirty: boolean;
   retryAt: number;
+  failure?: ExportFailure;
   snapshot?: Snapshot;
   refresh?: { generation: number; done: Promise<void> };
   timer?: ReturnType<typeof setTimeout>;
@@ -238,14 +241,28 @@ export default function liveDataPlugin(): Plugin {
             const history = !state.usageOnly && previous && path.join(previous, "history.jsonl");
             if (history && fs.existsSync(history)) fs.copyFileSync(history, path.join(stage, "history.jsonl"));
             await runPython(["pipeline.export_ui", "--repo", repoRoot, "--org", org, "--out", stage,
-              state.usageOnly ? "--usage-only" : "--skip-usage"], EXPORT_TIMEOUT_MS);
+              ...(state.usageOnly ? ["--usage-only", "--include-economics"] : ["--skip-usage"])], EXPORT_TIMEOUT_MS);
+            if (state.usageOnly) {
+              for (const filename of ECONOMICS_REPORTS) {
+                if (!fs.statSync(path.join(stage, filename), { throwIfNoEntry: false })?.isFile()) {
+                  throw new Error("Incomplete economics export");
+                }
+              }
+            }
             if (!closed && state.generation === generation) {
               state.snapshot = { dest: stage, generation, startedAt, expires: Date.now() + REFRESH_MS };
+              state.failure = undefined;
               stage = undefined;
               if (previous) removeTemp(previous);
             }
-          } catch {
-            if (!closed) reportFailure("export_failed", org);
+          } catch (error) {
+            if (!closed) {
+              const subprocess = error as { code?: unknown; killed?: boolean; signal?: string } | null;
+              const failure = subprocess?.code == null && subprocess?.killed && subprocess.signal === "SIGKILL"
+                ? "export_timed_out" : "export_failed";
+              if (state.generation === generation) state.failure = failure;
+              reportFailure(failure, org);
+            }
           } finally {
             if (stage) removeTemp(stage);
             if (state.generation === generation) state.retryAt = Date.now() + RETRY_MS;
@@ -316,6 +333,7 @@ export default function liveDataPlugin(): Plugin {
         state.catalog = undefined;
         state.workflow = undefined;
         state.retryAt = 0;
+        state.failure = undefined;
         state.dirty = false;
         clearTimeout(state.timer);
         state.timer = undefined;
@@ -498,7 +516,7 @@ export default function liveDataPlugin(): Plugin {
               if (!orgs.some((item) => item.id === org)) { res.statusCode = 404; res.end(); return; }
             }
             const reports = exportState(org);
-            const state = name === "usage.json"
+            const state = ECONOMICS_REPORTS.has(name)
               ? reports.usage ??= { usageOnly: true, generation: 0, dirty: false, retryAt: 0 }
               : reports;
             const generation = state.generation;
@@ -515,7 +533,10 @@ export default function liveDataPlugin(): Plugin {
             await refreshIfNeeded(org, state);
             if (state.generation !== generation || (org !== "default" && validatedGeneration !== listGeneration)) continue;
             const snapshot = currentSnapshot(state);
-            if (!snapshot) break;
+            if (!snapshot) {
+              fail("organization_data_unavailable", state.failure ?? "export_unavailable");
+              return;
+            }
             const candidate = path.join(snapshot.dest, name);
             if (!fs.existsSync(candidate)) {
               res.statusCode = 404; res.end(); return;
