@@ -1,27 +1,25 @@
 ## Summary
 
-Phase 2 of 5. Show first-review returns, high-impact returns, repeat work, coverage and unlinked history in Overview. This builds on https://github.com/Reality-Rode/core/pull/50.
+Phase 3 of 5. Read test, review and security decisions from the managed workflow snapshot and retain severity separately from routing evidence. This builds on https://github.com/Reality-Rode/core/pull/51.
 
 ## Changes
 
-- [`dashboard/scripts/review-metrics.test.mjs:L1`](https://github.com/Reality-Rode/core/blob/447443a9f64c732603902cc007b0f7c51c197518/dashboard/scripts/review-metrics.test.mjs#L1) Check the displayed rates for empty and measured samples.
-- [`dashboard/src/components/ReviewSummary.tsx:L1`](https://github.com/Reality-Rode/core/blob/447443a9f64c732603902cc007b0f7c51c197518/dashboard/src/components/ReviewSummary.tsx#L1) Show request periods, coverage, severity and repeat work by review step.
-- [`dashboard/src/lib/api.ts:L55`](https://github.com/Reality-Rode/core/blob/447443a9f64c732603902cc007b0f7c51c197518/dashboard/src/lib/api.ts#L55) Type the additional optional export fields so older snapshots still load.
-- [`dashboard/src/lib/reviewMetrics.ts:L1`](https://github.com/Reality-Rode/core/blob/447443a9f64c732603902cc007b0f7c51c197518/dashboard/src/lib/reviewMetrics.ts#L1) Format measured fractions and empty denominators distinctly.
-- [`dashboard/src/pages/Overview.tsx:L6`](https://github.com/Reality-Rode/core/blob/447443a9f64c732603902cc007b0f7c51c197518/dashboard/src/pages/Overview.tsx#L6) Connect review reporting to the selected organization’s Overview.
-- [`docs/metrics.md:L26`](https://github.com/Reality-Rode/core/blob/447443a9f64c732603902cc007b0f7c51c197518/docs/metrics.md#L26) Define request cohorts, denominator rules and pilot checks.
-- [`packages/pipeline/src/pipeline/export_ui.py:L196`](https://github.com/Reality-Rode/core/blob/447443a9f64c732603902cc007b0f7c51c197518/packages/pipeline/src/pipeline/export_ui.py#L196) Include scoped aggregates and actual check outcomes in the dashboard export.
-- [`packages/pipeline/src/pipeline/review_metrics.py:L1`](https://github.com/Reality-Rode/core/blob/447443a9f64c732603902cc007b0f7c51c197518/packages/pipeline/src/pipeline/review_metrics.py#L1) Compute gate-specific rates and coverage from scoped first and subsequent requests.
-- [`packages/pipeline/tests/test_review_metrics.py:L1`](https://github.com/Reality-Rode/core/blob/447443a9f64c732603902cc007b0f7c51c197518/packages/pipeline/tests/test_review_metrics.py#L1) Verify the ten-item cohort, incomplete reviews, redaction and history.
+- [`docs/managed-reviews.md:L1`](https://github.com/Reality-Rode/core/blob/6d440e249b5d98d4abf89b7fa3cb99cab63cc633/docs/managed-reviews.md#L1) Explain review attribution, evidence boundaries and live drill handling.
+- [`packages/pipeline/src/pipeline/review_metrics.py:L15`](https://github.com/Reality-Rode/core/blob/6d440e249b5d98d4abf89b7fa3cb99cab63cc633/packages/pipeline/src/pipeline/review_metrics.py#L15) Combine the managed and legacy projections for the selected organization.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L52`](https://github.com/Reality-Rode/core/blob/6d440e249b5d98d4abf89b7fa3cb99cab63cc633/packages/pipeline/src/pipeline/workflow_controller.py#L52) Accept structured impact annotations while preserving trusted gate validation.
+- [`packages/pipeline/src/pipeline/workflow_engine.py:L15`](https://github.com/Reality-Rode/core/blob/6d440e249b5d98d4abf89b7fa3cb99cab63cc633/packages/pipeline/src/pipeline/workflow_engine.py#L15) Validate finding metadata and keep it separate from repair and public receipts.
+- [`packages/pipeline/src/pipeline/workflow_review_events.py:L1`](https://github.com/Reality-Rode/core/blob/6d440e249b5d98d4abf89b7fa3cb99cab63cc633/packages/pipeline/src/pipeline/workflow_review_events.py#L1) Read committed gate decisions from one read-only snapshot and exclude mock inputs.
+- [`packages/pipeline/tests/test_workflow_controller.py:L68`](https://github.com/Reality-Rode/core/blob/6d440e249b5d98d4abf89b7fa3cb99cab63cc633/packages/pipeline/tests/test_workflow_controller.py#L68) Exercise annotations on the live submission and rejection paths.
+- [`packages/pipeline/tests/test_workflow_review_events.py:L1`](https://github.com/Reality-Rode/core/blob/6d440e249b5d98d4abf89b7fa3cb99cab63cc633/packages/pipeline/tests/test_workflow_review_events.py#L1) Cover exact predecessors, repeated dispatch, older packets and organization isolation.
 
 ## Why
 
-Counting retries as first attempts can hide a quality problem. These metrics preserve the original request cohort and show unknown ratings separately.
+The gate reviewer and returned predecessor can both appear rejected in a trace. The committed decision is the unit that should be counted.
 
 ## Subsystem Impact
 
-Adds selected-checkout aggregates to metrics and history. No reviewer text or submission identifiers are exported.
+Extends the managed controller, engine and read-only reporting. The legacy ledger and existing independent gate checks remain available.
 
 ## Verification
 
-`python -B -m pytest -q --tb=short packages/pipeline/tests/test_review_metrics.py packages/pipeline/tests/test_dashboard_v2_export.py packages/pipeline/tests/test_export_ui_redaction.py` passed 18 tests. The updated unlinked-history check passed in the combined rerun. From dashboard on Node 24, `node --experimental-strip-types --test scripts/review-metrics.test.mjs`, `node node_modules/typescript/bin/tsc --noEmit` and `node node_modules/vite/bin/vite.js build` passed.
+`python -B -m pytest -q --tb=short packages/pipeline/tests/test_review_events.py packages/pipeline/tests/test_session_hook_rework.py packages/pipeline/tests/test_review_metrics.py packages/pipeline/tests/test_workflow_review_events.py packages/pipeline/tests/test_review_cases.py packages/pipeline/tests/test_review_replay.py packages/pipeline/tests/test_dashboard_sources.py` passed 35 tests in the integration worktree, including the downstream replay feature. The workflow team also passed 34 checks across the managed projection, controller, engine, trace and trusted check suites. Managed evidence was tested in isolated stores.

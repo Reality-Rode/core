@@ -12,7 +12,9 @@ SEVERITIES = ("unknown", "low", "medium", "high")
 def load_reviews(data_dir: Path, org_id: str) -> list[dict]:
     from .review_events import load_reviews as legacy_reviews
 
-    return legacy_reviews(data_dir, org_id)
+    from .workflow_review_events import load_managed_reviews
+
+    return legacy_reviews(data_dir, org_id) + load_managed_reviews(data_dir, org_id)
 
 
 def _ratio(count: int, n: int) -> dict:

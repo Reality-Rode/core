@@ -65,7 +65,7 @@ def managed(tmp_path):
     return controller, paths, hooks
 
 
-def submit(controller, assignment, text):
+def submit(controller, assignment, text, **fields):
     artifact_id = assignment["step_id"]
     return controller.record(
         assignment["run_id"], assignment_id=assignment["assignment_id"],
@@ -76,6 +76,7 @@ def submit(controller, assignment, text):
             "artifacts": [{"artifact_id": artifact_id, "immutable": True,
                            "digest": "sha256:" + hashlib.sha256(text.encode()).hexdigest()}],
             "checks": [{"check_id": "verify", "observed_result": "pass", "exit_code": 0}],
+            **fields,
         },
     )
 
@@ -215,9 +216,20 @@ def test_feature_gates_need_typed_input_bound_verdict_and_trusted_runner(tmp_pat
             "observed_result": "pass", "exit_code": 0, "source_digest": digest({"fixture": step}),
         }
         observation = trusted.provision(challenge["binding"], evidence)
-        accepted = submit(controller, assignment, json.dumps(verdict))
+        advisory = {
+            "finding_id": "small-edit", "criterion_id": None, "severity": "low", "caused_return": False,
+            "category": "optional-text", "expected": "helper text", "observed": "no helper text",
+        }
+        with pytest.raises(WorkflowContractError, match="invalid review finding"):
+            submit(controller, assignment, json.dumps(verdict),
+                   review_observations=[{**advisory, "caused_return": True}])
+        accepted = submit(controller, assignment, json.dumps(verdict), review_observations=[advisory])
         checks = controller.inspect(run_id)["submissions"][accepted["submission_id"]]["checks"]
         assert checks == [{**observation, "required": True}]
+        stored = controller.store.list_events(run_id)[-1]
+        assert stored["private_data"] == {"review_observations": [advisory]}
+        assert "private_data" not in accepted
+        assert "small-edit" not in str(controller.inspect(run_id))
     assert checked == []
     assert controller.inspect(run_id)["status"] == "complete"
 
@@ -346,6 +358,35 @@ def test_live_rejection_rewinds_without_approval_and_isolation_remains_required(
     assert delivery["receipt"]["active_step_id"] == "first"
     assert state["accepted"] == {}
     assert state["findings"]["F-1"]["status"] == "open"
+
+
+def test_live_rejection_stores_ratings_outside_the_repair_packet(managed):
+    controller, _, _ = managed
+    run = controller.start("rated", "implement managed", "managed")
+    first = controller.dispatch(
+        "rated", expected_version=run["version"], provider=provider_binding("default", "mock"),
+    )["assignment"]
+    predecessor = submit(controller, first, "verified")
+    rating = {
+        "finding_id": "F-1", "criterion_id": "match", "severity": "medium", "caused_return": True,
+        "category": "fixture_failure", "expected": "matching fixture", "observed": "mismatch",
+    }
+    payload = {
+        "submission_id": predecessor["submission_id"], "affected_artifact_id": "first",
+        "category": "fixture_failure", "finding_ids": ["F-1"], "failed_check": "fixture",
+        "expected": "matching fixture", "observed": "mismatch", "evidence_digest": "sha256:" + "a" * 64,
+        "acceptance_conditions": ["produce matching fixture"], "finding_ratings": [rating],
+        "review_observations": None,
+    }
+    live = provider_binding("default", "codex-local", "fixture")
+    controller.codex_connection = lambda binding: FixtureConnection(
+        lambda: {"action": "reject", "submit": None, "reject": payload, "message": None},
+    )
+    delivery = controller.dispatch("rated", expected_version=predecessor["version"], provider=live)
+    assert delivery["receipt"]["active_step_id"] == "first"
+    rejected = next(event for event in controller.store.list_events("rated") if event["type"] == "rejected")
+    assert rejected["private_data"] == {"finding_ratings": [rating]}
+    assert "criterion_id" not in str(controller.inspect("rated")["findings"])
 
 
 def test_live_question_only_records_a_message(managed):
