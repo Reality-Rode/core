@@ -54,6 +54,40 @@ test("Watchdog orders active stops ahead of warnings and keeps completed stops h
   assert.deepEqual(history.map(row => row.session_id), ["history"]);
 });
 
+test("Watchdog separates warnings made obsolete by a raised token threshold", () => {
+  const profile = { ...key, token_warn: 150000, token_limit: 200000, cadence_turns: 5, overridden: true };
+  const pureWarning = (id, context_tokens, extra = {}) => session(id, "warn", {
+    token_warn: 100000, token_limit: 150000, context_tokens,
+    reason: "context tokens reached warning threshold (100000)", ...extra,
+  });
+  const rows = [
+    pureWarning("previous", 120000),
+    pureWarning("at-new-threshold", 150000),
+    pureWarning("unknown", null),
+    pureWarning("mixed", 120000, { reason: "context tokens reached warning threshold (100000); session contains forked or inherited history" }),
+    pureWarning("wrong-profile", 120000, { role_id: "role-planner" }),
+    session("stop", "reset_or_compact", { token_warn: 100000, token_limit: 150000, context_tokens: 120000,
+      reason: "context tokens reached reset limit (150000)" }),
+    pureWarning("completed", 120000, { completed: true }),
+  ];
+  const result = watchdogSessions(rows, [profile]);
+  assert.deepEqual(result.previous.map(row => row.session_id), ["previous"]);
+  assert.deepEqual(result.current.map(row => row.session_id), [
+    "stop", "at-new-threshold", "unknown", "mixed", "wrong-profile",
+  ]);
+  assert.deepEqual(result.history.map(row => row.session_id), ["completed"]);
+});
+
+test("Watchdog keeps previous warnings visible without a valid raised matching profile", () => {
+  const warning = session("warning", "warn", { token_warn: 100000, token_limit: 150000,
+    context_tokens: 120000, reason: "context tokens reached warning threshold (100000)" });
+  const raised = { ...key, token_warn: 150000, token_limit: 200000, cadence_turns: 5, overridden: true };
+  assert.deepEqual(watchdogSessions([warning]).previous, []);
+  assert.deepEqual(watchdogSessions([warning], [{ ...raised, invalid: true }]).previous, []);
+  assert.deepEqual(watchdogSessions([warning], [{ ...raised, workflow_id: "another" }]).previous, []);
+  assert.deepEqual(watchdogSessions([warning], [{ ...raised, token_warn: 100000 }]).previous, []);
+});
+
 function localStudio(host = "127.0.0.1") {
   const plugin = authoringPlugin();
   plugin.configResolved({ server: { host } });

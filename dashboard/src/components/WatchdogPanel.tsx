@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Activity, CircleAlert, CircleCheck, OctagonAlert, TriangleAlert } from "lucide-react";
+import { CircleAlert, CircleCheck, OctagonAlert, Shield, ShieldAlert, TriangleAlert, X } from "lucide-react";
 import { definitionName, timeLabel } from "@/lib/displayNames";
 import { studioRequest } from "@/lib/studioRequest";
 import {
@@ -9,6 +9,7 @@ import {
 } from "@/lib/watchdog";
 
 const POLL_MS = 15_000;
+const PREVIEW_GRACE_MS = 250;
 const NUMBER = new Intl.NumberFormat();
 const FIELD = "rr-focus min-w-0 rounded-control border border-border bg-surface px-2.5 py-1.5 text-sm";
 const BUTTON = "rr-focus rounded-control px-3 py-1.5 text-xs font-semibold disabled:opacity-50";
@@ -19,9 +20,9 @@ const verdicts = {
   ok: { label: "Within limits", icon: CircleCheck, style: "border-border bg-surface-subtle text-secondary" },
 };
 
-function SessionStatus({ row, adjust }: { row: WatchdogSession; adjust?: () => void }) {
+function SessionStatus({ row, adjust, previous }: { row: WatchdogSession; adjust?: () => void; previous?: boolean }) {
   const { label, icon: Icon, style } = verdicts[row.verdict];
-  const status = row.acknowledged && row.verdict === "ok" ? "Reset acknowledged" : label;
+  const status = previous ? "Previous warning" : row.acknowledged && row.verdict === "ok" ? "Reset acknowledged" : label;
   return (
     <li className={`min-w-0 rounded-control border px-3 py-2.5 ${style}`}>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -42,7 +43,7 @@ function SessionStatus({ row, adjust }: { row: WatchdogSession; adjust?: () => v
       </p>}
       {row.reason && <p className="mt-2 text-xs leading-5 text-fg"><span className="font-semibold">Reason</span> · {row.reason}</p>}
       {row.action && <p className="mt-0.5 text-xs leading-5 text-fg">
-        <span className="font-semibold">{row.completed ? "Recorded guidance" : "Next action"}</span> · {row.action}
+        <span className="font-semibold">{row.completed || previous ? "Recorded guidance" : "Next action"}</span> · {row.action}
       </p>}
       {adjust && <button type="button" className="rr-focus mt-1.5 text-xs font-semibold underline underline-offset-2"
         onClick={adjust}>Adjust limits for {definitionName("role", row.role_id)}</button>}
@@ -166,6 +167,49 @@ export function WatchdogPanel({ organization, teamId, team }: {
   team?: WatchdogTeam;
 }) {
   const title = useId();
+  const panelId = useId();
+  const shield = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const popup = useRef<HTMLElement>(null);
+  const widget = useRef<HTMLDivElement>(null);
+  const previewTimer = useRef<number | undefined>(undefined);
+  const [mode, setMode] = useState<"closed" | "preview" | "pinned">("closed");
+  const open = mode !== "closed";
+
+  const cancelPreviewTimer = useCallback(() => window.clearTimeout(previewTimer.current), []);
+  const dismiss = useCallback((restoreFocus: boolean) => {
+    cancelPreviewTimer();
+    setMode("closed");
+    if (restoreFocus) shield.current?.focus({ preventScroll: true });
+  }, [cancelPreviewTimer]);
+
+  useEffect(() => cancelPreviewTimer, [cancelPreviewTimer]);
+
+  useEffect(() => {
+    if (mode === "pinned" && !popup.current?.contains(document.activeElement)) {
+      closeButton.current?.focus({ preventScroll: true });
+    }
+  }, [mode]);
+
+  useEffect(() => {
+    if (!open) return;
+    function handleOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !widget.current?.contains(event.target)) dismiss(false);
+    }
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      const hasFocus = widget.current?.contains(document.activeElement) ?? false;
+      if (hasFocus) event.preventDefault();
+      dismiss(hasFocus);
+    }
+    document.addEventListener("pointerdown", handleOutside);
+    document.addEventListener("keydown", handleEscape);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutside);
+      document.removeEventListener("keydown", handleEscape);
+    };
+  }, [open, dismiss]);
+
   const editor = useRef<HTMLDetailsElement>(null);
   const [selection, setSelection] = useState({ workflow: "", role: "" });
   function select(workflow: string, role: string) {
@@ -245,65 +289,130 @@ export function WatchdogPanel({ organization, teamId, team }: {
   }
 
   const scoped = snapshot && scopeWatchdog(snapshot, teamId, team);
-  const { current, history } = watchdogSessions(scoped?.sessions ?? []);
+  const { current, history, previous } = watchdogSessions(scoped?.sessions ?? [], scoped?.profiles ?? []);
   const stops = current.filter(row => row.verdict === "reset_or_compact").length;
   const warnings = current.filter(row => row.verdict === "warn").length;
   const needsAttention = (row: WatchdogSession) => row.verdict !== "ok" || row.acknowledged;
   const alerts = current.filter(needsAttention);
   const otherSessions = current.filter(row => !needsAttention(row));
+  const count = stops + warnings;
+  const stopLabel = `${stops} ${stops === 1 ? "stop" : "stops"} required`;
+  const warningLabel = `${warnings} ${warnings === 1 ? "warning" : "warnings"}`;
+  const status = [
+    readError ? (scoped ? "Refresh failed, showing last status" : "Unavailable") : undefined,
+    stops ? stopLabel : undefined,
+    warnings ? warningLabel : undefined,
+    !readError && !scoped ? "Loading" : undefined,
+    !readError && scoped && !count ? "No active warnings or stops" : undefined,
+  ].filter(Boolean).join(", ");
+  const ShieldIcon = stops || readError ? ShieldAlert : Shield;
+  const shieldStyle = stops || readError ? "border-fail/30 bg-fail-tint text-fail"
+    : warnings ? "border-warn/40 bg-warn-tint text-warn" : "border-accent/20 bg-accent-tint text-accent-mid";
 
   return (
-    <section aria-labelledby={title} className="mb-4 space-y-3 rounded-control border border-border bg-surface p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 id={title} className="flex items-center gap-2 text-sm font-semibold text-fg">
-          <Activity size={17} aria-hidden="true" className="text-accent-mid" /> Watchdog
-        </h2>
-        <div className="flex flex-wrap items-center gap-2" role="status">
-          {stops > 0 && <span className="rounded-pill bg-fail-tint px-2 py-0.5 text-xs font-semibold text-fail">
-            {stops} {stops === 1 ? "stop" : "stops"} required
-          </span>}
-          {warnings > 0 && <span className="rounded-pill bg-warn-tint px-2 py-0.5 text-xs font-semibold text-warn">
-            {warnings} {warnings === 1 ? "warning" : "warnings"}
-          </span>}
-          {scoped && !readError && stops === 0 && warnings === 0 &&
-            <span className="text-xs text-secondary">No active warnings or stops</span>}
-        </div>
-      </div>
+    <div ref={widget} className="fixed right-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-30"
+      onPointerEnter={event => {
+        if (event.pointerType !== "mouse") return;
+        cancelPreviewTimer();
+        setMode(currentMode => currentMode === "closed" ? "preview" : currentMode);
+      }}
+      onPointerLeave={event => {
+        if (event.pointerType !== "mouse" || mode !== "preview") return;
+        cancelPreviewTimer();
+        previewTimer.current = window.setTimeout(() => {
+          setMode(currentMode => currentMode === "preview" ? "closed" : currentMode);
+        }, PREVIEW_GRACE_MS);
+      }}>
+      <button ref={shield} type="button" aria-label={`Watchdog. ${status}`} aria-expanded={open}
+        aria-controls={panelId} aria-haspopup="dialog"
+        className={`rr-focus relative grid size-12 place-items-center rounded-full border shadow-md transition-shadow hover:shadow-lg ${shieldStyle}`}
+        onClick={() => {
+          cancelPreviewTimer();
+          if (mode === "pinned") dismiss(true);
+          else setMode("pinned");
+        }}>
+        <ShieldIcon size={24} aria-hidden="true" />
+        {count > 0 && <span aria-hidden="true"
+          className={`absolute -top-1 -right-1 grid h-5 min-w-5 place-items-center rounded-full px-1 text-[11px] font-semibold text-white tabular-nums ring-2 ring-surface ${stops ? "bg-fail" : "bg-warn"}`}>
+          {count}
+        </span>}
+        {readError && <span aria-hidden="true"
+          className="absolute -bottom-0.5 -left-0.5 grid size-4 place-items-center rounded-full bg-fail text-[11px] font-semibold text-white ring-2 ring-surface">!</span>}
+      </button>
 
-      {readError && (
-        <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-fail">
-          <CircleAlert size={14} aria-hidden="true" />
-          <span>{scoped ? "Showing the last refresh. " : ""}Watchdog unavailable. {readError}</span>
-          <button type="button" className="rr-focus font-semibold underline" onClick={() => void refresh()}>Retry</button>
+      <section ref={popup} id={panelId} role="dialog" aria-labelledby={title} hidden={!open}
+        className="absolute right-0 bottom-full mb-2.5 max-h-[min(38rem,calc(100dvh-max(1rem,env(safe-area-inset-bottom))-5rem))] w-[min(34rem,calc(100vw-2rem))] overflow-y-auto overscroll-contain rounded-xl border border-border-strong bg-surface shadow-xl"
+        onFocusCapture={() => {
+          cancelPreviewTimer();
+          setMode("pinned");
+        }}>
+        <div className="sticky top-0 z-10 flex min-h-14 items-center justify-between gap-2 border-b border-border bg-surface px-4 py-2">
+          <h2 id={title} className="flex items-center gap-2 text-sm font-semibold text-fg">
+            <Shield size={18} aria-hidden="true" className="text-accent-mid" /> Watchdog
+          </h2>
+          <button ref={closeButton} type="button" aria-label="Close Watchdog"
+            className="rr-focus grid size-9 place-items-center rounded-control text-secondary hover:bg-page hover:text-fg"
+            onClick={() => dismiss(true)}>
+            <X size={18} aria-hidden="true" />
+          </button>
         </div>
-      )}
-      {!scoped && !readError && <p role="status" className="text-xs text-secondary">Loading Watchdog…</p>}
-      {alerts.length > 0 && (
-        <section aria-label="Current sessions">
-          <h3 className="mb-1.5 text-xs font-semibold text-secondary">Current sessions</h3>
-          <ul className="max-h-96 space-y-2 overflow-y-auto">{alerts.map(row => (
-            <SessionStatus key={row.session_id} row={row}
-              adjust={!saving && scoped?.profiles.some(p => p.workflow_id === row.workflow_id && p.role_id === row.role_id)
-                ? () => adjust(row) : undefined} />
-          ))}</ul>
-        </section>
-      )}
-      {otherSessions.length > 0 && (
-        <details className="rounded-control border border-border px-3 py-2.5">
-          <summary className="rr-focus cursor-pointer text-xs font-semibold">Current sessions within limits ({otherSessions.length})</summary>
-          <ul className="mt-2 space-y-2">{otherSessions.map(row => <SessionStatus key={row.session_id} row={row} />)}</ul>
-        </details>
-      )}
-      {history.length > 0 && (
-        <details className="rounded-control border border-border px-3 py-2.5">
-          <summary className="rr-focus cursor-pointer text-xs font-semibold">Completed sessions ({history.length})</summary>
-          <ul className="mt-2 space-y-2">{history.map(row => <SessionStatus key={row.session_id} row={row} />)}</ul>
-        </details>
-      )}
-      {scoped && <WatchdogControls profiles={scoped.profiles} saving={saving} save={save}
-        editor={editor} selection={selection} select={select} />}
-      {saveMessage && <p role={saveMessage.error ? "alert" : "status"}
-        className={`text-xs ${saveMessage.error ? "text-fail" : "text-pass"}`}>{saveMessage.text}</p>}
-    </section>
+        <div className="space-y-3 p-4">
+          {(count > 0 || (scoped && !readError)) && <div className="flex flex-wrap items-center gap-2" role="status">
+            {stops > 0 && <span className="rounded-full bg-fail-tint px-2 py-0.5 text-xs font-semibold text-fail">
+              {stopLabel}
+            </span>}
+            {warnings > 0 && <span className="rounded-full bg-warn-tint px-2 py-0.5 text-xs font-semibold text-warn">
+              {warningLabel}
+            </span>}
+            {count === 0 &&
+              <span className="text-xs text-secondary">No active warnings or stops</span>}
+          </div>}
+
+          {readError && (
+            <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-fail">
+              <CircleAlert size={14} aria-hidden="true" />
+              <span>{scoped ? "Showing the last refresh. " : ""}Watchdog unavailable. {readError}</span>
+              <button type="button" className="rr-focus font-semibold underline" onClick={() => void refresh()}>Retry</button>
+            </div>
+          )}
+          {!scoped && !readError && <p role="status" className="text-xs text-secondary">Loading Watchdog…</p>}
+          {alerts.length > 0 && (
+            <section aria-label="Current sessions">
+              <h3 className="mb-1.5 text-xs font-semibold text-secondary">Current sessions</h3>
+              <ul className="space-y-2">{alerts.map(row => (
+                <SessionStatus key={row.session_id} row={row}
+                  adjust={!saving && scoped?.profiles.some(p => p.workflow_id === row.workflow_id && p.role_id === row.role_id)
+                    ? () => adjust(row) : undefined} />
+              ))}</ul>
+            </section>
+          )}
+          {otherSessions.length > 0 && (
+            <details className="rounded-control border border-border px-3 py-2.5">
+              <summary className="rr-focus cursor-pointer text-xs font-semibold">Current sessions within limits ({otherSessions.length})</summary>
+              <ul className="mt-2 space-y-2">{otherSessions.map(row => <SessionStatus key={row.session_id} row={row} />)}</ul>
+            </details>
+          )}
+          {previous.length > 0 && (
+            <details className="rounded-control border border-border px-3 py-2.5">
+              <summary className="rr-focus cursor-pointer text-xs font-semibold">Previous warnings ({previous.length})</summary>
+              <p className="mt-1.5 text-xs leading-5 text-secondary">
+                These token warnings were recorded before the warning limit was raised. Their recorded context is below the current warning limit.
+              </p>
+              <ul className="mt-2 space-y-2">{previous.map(row => <SessionStatus key={row.session_id} row={row} previous />)}</ul>
+            </details>
+          )}
+          {history.length > 0 && (
+            <details className="rounded-control border border-border px-3 py-2.5">
+              <summary className="rr-focus cursor-pointer text-xs font-semibold">Completed sessions ({history.length})</summary>
+              <ul className="mt-2 space-y-2">{history.map(row => <SessionStatus key={row.session_id} row={row} />)}</ul>
+            </details>
+          )}
+          {scoped && <WatchdogControls profiles={scoped.profiles} saving={saving} save={save}
+            editor={editor} selection={selection} select={select} />}
+          {saveMessage && <p role={saveMessage.error ? "alert" : "status"}
+            className={`text-xs ${saveMessage.error ? "text-fail" : "text-pass"}`}>{saveMessage.text}</p>}
+        </div>
+      </section>
+    </div>
   );
 }

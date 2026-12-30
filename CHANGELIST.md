@@ -1,24 +1,28 @@
 ## Summary
-Show Organization Manager in Studio for every existing and new organization. Owners can draft a role, policy or workflow for review without adding a delivery step.
+
+Move Studio’s Watchdog into a floating shield. Hover to preview alerts or click, tap, or use the keyboard to keep the panel open.
 
 ## Changes
-- [dashboard/src/pages/Studio.tsx](https://github.com/Reality-Rode/core/blob/feat/studio-manager-30c/dashboard/src/pages/Studio.tsx#L1173) Connect the built-in role to the current Studio scope and draft form.
-- [dashboard/src/components/OrganizationManager.tsx](https://github.com/Reality-Rode/core/blob/feat/studio-manager-30c/dashboard/src/components/OrganizationManager.tsx#L1) Show the role and draft action, including read-only and busy states.
-- [dashboard/scripts/organization-manager.test.mjs](https://github.com/Reality-Rode/core/blob/feat/studio-manager-30c/dashboard/scripts/organization-manager.test.mjs#L7) Render the panel for three scopes and check permissions.
-- [dashboard/package.json](https://github.com/Reality-Rode/core/blob/feat/studio-manager-30c/dashboard/package.json#L8) Include the panel test in the dashboard suite.
-- [packages/pipeline/src/pipeline/drafter.py](https://github.com/Reality-Rode/core/blob/feat/studio-manager-30c/packages/pipeline/src/pipeline/drafter.py#L878) Apply manager guidance to managed drafts and refinements.
-- [packages/pipeline/src/pipeline/manager_session.py](https://github.com/Reality-Rode/core/blob/feat/studio-manager-30c/packages/pipeline/src/pipeline/manager_session.py#L15) Define the proposal-only Studio instructions beside the chat role.
-- [packages/pipeline/tests/test_drafter.py](https://github.com/Reality-Rode/core/blob/feat/studio-manager-30c/packages/pipeline/tests/test_drafter.py#L1) Check scope, task separation and workflow instructions for nine combinations.
-- [docs/organization-manager.md](https://github.com/Reality-Rode/core/blob/feat/studio-manager-30c/docs/organization-manager.md#L1) Explain Studio drafting and project chat access.
-- [CHANGELIST.md](https://github.com/Reality-Rode/core/blob/feat/studio-manager-30c/CHANGELIST.md#L1) Record this change and its verification.
+
+- [`dashboard/src/components/WatchdogPanel.tsx:L170-L416`](https://github.com/Reality-Rode/core/blob/feat/watchdog-shield/dashboard/src/components/WatchdogPanel.tsx#L170-L416) adds the shield, active count, dismissal controls and collapsible previous warnings.
+- [`dashboard/src/lib/watchdog.ts:L57-L79`](https://github.com/Reality-Rode/core/blob/feat/watchdog-shield/dashboard/src/lib/watchdog.ts#L57-L79) compares token-only warnings with the current limits for the same workflow and role.
+- [`dashboard/scripts/watchdog.test.mjs:L57-L90`](https://github.com/Reality-Rode/core/blob/feat/watchdog-shield/dashboard/scripts/watchdog.test.mjs#L57-L90) covers raised thresholds, equality, missing data, mixed causes, stops and history.
+- [`docs/studio-watchdog.md:L3-L27`](https://github.com/Reality-Rode/core/blob/feat/watchdog-shield/docs/studio-watchdog.md#L3-L27) explains how to open the panel and find earlier warnings.
+- [`CHANGELIST.md:L1-L25`](https://github.com/Reality-Rode/core/blob/feat/watchdog-shield/CHANGELIST.md#L1-L25) records the scope and verification for this pull request.
 
 ## Why
-The project chat role was hard to discover and required an assigned checkout. Studio already supplies the organization and the proposal review process.
+
+The inline panel took up space even when no action was needed. The shield keeps alerts visible and removes warnings from the count when a higher threshold puts the recorded context below the limit.
 
 ## Subsystem Impact
-The built-in role uses the existing Studio provider and approval controls. No roster, template, project access or stored organization changes are required. External project chats still require an assigned folder. Read-only views cannot start a draft.
+
+Studio changes how it displays saved decisions. Required stops and mixed-cause warnings remain visible. Enforcement, recovery, authorization and saved session data are unchanged.
 
 ## Verification
-- 179 dashboard tests passed, including the new panel test.
-- TypeScript checking and the Vite production build passed.
-- 67 Python tests passed across drafter, manager session, organization manager and startup cost suites. Provider tests use simulated turns.
+
+From `dashboard` with Node 24 and the matching installed Windows Rolldown binding available through `NODE_PATH`:
+
+- `node --experimental-strip-types --test scripts/*.test.mjs` passed all 182 tests.
+- `node node_modules/typescript/bin/tsc --noEmit` passed.
+- `node node_modules/vite/bin/vite.js build` passed with an existing Vite configuration warning.
+- Chromium checks with synthetic sessions covered hover, pinning, Escape, focus return, outside dismissal, a limit change and a 320 px viewport.
