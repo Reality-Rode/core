@@ -16,7 +16,7 @@ For example, an engineer could ask “May I read the files in `/work/art/referen
 For an active interactive session, run the helper with the same interpreter, session, organization and repository settings used at admission. Supply UTF-8 JSON on standard input. Use an absolute path in the local operating system's format.
 
 ```powershell
-@{ folder = 'D:\Art\Reference'; access = 'read'; reason = 'Check image dimensions for this export' } |
+@{ folder = (Join-Path $HOME 'Art\Reference'); access = 'read'; reason = 'Check image dimensions for this export' } |
   ConvertTo-Json -Compress |
   python -m pipeline.session_hook request-folder --session example --org default
 ```
