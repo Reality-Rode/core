@@ -2,6 +2,14 @@
 import json
 import pytest
 
+from pipeline.studio_providers import claude_cli
+
+
+@pytest.fixture(autouse=True)
+def no_installed_claude(monkeypatch):
+    """Tests must never start the developer's own Claude Code or touch its sign-in."""
+    monkeypatch.setattr(claude_cli, "find_executable", lambda: None)
+
 
 @pytest.fixture(autouse=True)
 def codex_test_home(tmp_path_factory, monkeypatch):

@@ -8,6 +8,7 @@ export const GENERATION = new Set(["draft", "refine", "shadow/scenarios", "proje
 export function usesStudioWorker(command: string, payload: Record<string, unknown>): boolean {
   return command === "shadow/scenarios" || command === "project/plan" ||
     payload.provider === "codex-local" || payload.provider === "gemini" || payload.provider === "claude-code" ||
+    payload.provider === "claude-local" ||
     Object.hasOwn(payload, "handoff") || Object.hasOwn(payload, "answer") ||
     Object.hasOwn(payload, "choice") || Object.hasOwn(payload, "revision");
 }

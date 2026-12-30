@@ -334,6 +334,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-10. Studio drafting through Claude Code: backend
 
+**Status.** Offline parts built, awaiting merge. The live draft on the owner's PC is still open and waits for D3. Studio can't choose this connection until CC-11 adds it to the interface. The response format is a command argument because the CLI accepts it no other way, so a workflow draft shows the organization's role and policy IDs in the local process list. Prompts and account details never appear there.
+
 **Problem.** Claude is the only managed Studio provider without automatic drafting.
 
 **Files.** New `P/studio_providers/claude_cli.py` and tests; `P/studio_connections.py`, `P/studio_preferences.py`, `P/drafter.py`, `P/shadow_interview.py`, `dashboard/server/authoringPlugin.ts` if the request type changes. Leave `P/studio_providers/claude_code.py`, the paste path, intact.

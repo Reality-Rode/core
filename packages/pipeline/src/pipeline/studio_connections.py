@@ -11,23 +11,25 @@ from . import studio_preferences
 from .codex_provider import CodexProvider, UNCONFIGURED_MODEL, valid_model_id
 from .studio_providers.base import GenerationProvider, ModelChoice
 from .studio_providers.codex import CodexGeneration
+from .studio_providers.claude_cli import CLAUDE_CLI, ClaudeCli
 from .studio_providers.claude_code import CLAUDE, MODELS, ClaudeSessions
 from .studio_providers.schema_checks import check_schema
 from .workflow_controller import provider_binding
 
 CODEX = "codex-local"
 GEMINI = "gemini"
-MANAGED = (CODEX, GEMINI, CLAUDE)
+MANAGED = (CODEX, GEMINI, CLAUDE_CLI, CLAUDE)
 SELECTION = frozenset(("provider", "model", "choice", "revision"))
 
 
 class StudioConnections:
-    def __init__(self, repo: Path, codex_factory: Callable[[dict], CodexProvider], gemini=None):
+    def __init__(self, repo: Path, codex_factory: Callable[[dict], CodexProvider], gemini=None, claude_cli=None):
         self.repo = repo
         self.codex_factory = codex_factory
         self.codex: dict[str, CodexGeneration] = {}
         self._gemini = gemini
         self.claude = ClaudeSessions()
+        self.claude_cli = claude_cli or ClaudeCli()
         self.login_owner: str | None = None
         self.gemini_browser: str | None = None
         self.login_deadline = 0.0
@@ -66,6 +68,7 @@ class StudioConnections:
 
     def close(self) -> None:
         self.claude.close()
+        self.claude_cli.close()
         self.reset_codex()
         if self._gemini is not None:
             self._gemini.close()
@@ -75,6 +78,8 @@ class StudioConnections:
     def _client(self, org: str, provider: str) -> GenerationProvider:
         if provider == GEMINI:
             return self.gemini
+        if provider == CLAUDE_CLI:
+            return self.claude_cli
         if provider != CODEX:
             raise ValueError("REFUSE_PROVIDER")
         self.require_codex()
@@ -161,6 +166,8 @@ class StudioConnections:
             states = report["states"]
             if provider == GEMINI:
                 row["client_managed"] = report.get("client_managed") is True
+            if provider == CLAUDE_CLI:
+                row["billing"] = report["billing"]
             row.update(installed=states["installed"], signed_in=states["signed_in"], refusal=report["refusal"])
             if not states["signed_in"] or report["refusal"] or not client.revision:
                 self.catalogs.pop(key, None)
@@ -202,6 +209,7 @@ class StudioConnections:
         rows.append({"provider": CLAUDE, "installed": False, "signed_in": False,
                      "login_pending": False, "handoff": True, "refusal": None,
                      "models": [{**item.selection, "verified": False} for item in models.values()]})
+        rows.append(self._row(org, CLAUDE_CLI, None))
         try:
             default = studio_preferences.read_default(self.repo, org)
         except (OSError, ValueError):
@@ -269,6 +277,7 @@ class StudioConnections:
             return client.run_turn(model=item.model, expected_revision=item.revision, **turn)
         except ValueError as exc:
             if str(exc) in {"REFUSE_ACCOUNT_CHANGED", "REFUSE_AUTH_EXPIRED", "REFUSE_AUTH_POLICY",
-                            "REFUSE_SIGNED_OUT", "REFUSE_MODEL", "REFUSE_MODEL_CHANGED", "REFUSE_TOOL_ISOLATION"}:
+                            "REFUSE_SIGNED_OUT", "REFUSE_MODEL", "REFUSE_MODEL_CHANGED", "REFUSE_TOOL_ISOLATION",
+                            "REFUSE_MANAGED_SETTINGS"}:
                 item.invalidate()
             raise
