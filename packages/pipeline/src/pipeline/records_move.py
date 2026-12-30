@@ -26,7 +26,7 @@ import sys
 from .git_attribution import _DATABASE as ATTRIBUTION
 from .org_resolver import OrgPaths
 from .record_backup import (_SQLITE, _SQLITE_SIDECARS, _belongs_to_database, _checkout, _copy_sqlite, _create, _digest, _io,
-                            _is_link, _open, _private, _publish, _real, _reason, _signature, _stamp, _waiting, _write_json)
+                            _is_link, _is_lock, _open, _private, _publish, _real, _reason, _signature, _stamp, _waiting, _write_json)
 from .records_location import MARKER, POINTER, TOOL, read_marker, record_root, records_home
 
 ORIGINAL = "original.json"
@@ -68,7 +68,7 @@ def _home(root: Path, home: Path) -> Path:
 
 def _leftover(path: Path, size: int) -> bool:
     """Lock files and SQLite helper files hold no records."""
-    return (size == 0 and path.name.endswith((".lock", *_SQLITE_SIDECARS)) or
+    return (size == 0 and (_is_lock(path) or path.name.endswith(_SQLITE_SIDECARS)) or
             path.name.endswith("-shm") and _belongs_to_database(path))
 
 
@@ -247,6 +247,7 @@ def _convert_attribution(root: Path, stage: Path, home: Path) -> dict:
 def move(repo: Path, home: Path, confirm: str, *, now: datetime | None = None) -> dict:
     """Copy every organization's records, check them, then switch the checkout. Keep the original."""
     from .authoring import _authoring_lock
+    from .orgs import _CreationLock
     from .session_management import direct_session_lock
 
     now = now or datetime.now(UTC)
@@ -270,6 +271,8 @@ def move(repo: Path, home: Path, confirm: str, *, now: datetime | None = None) -
             orgs = _organizations(root)
             for org in orgs:
                 locks.enter_context(_waiting(lambda org=org: direct_session_lock(org.data_dir)))
+                if (control := org.data_dir / ".team-setup").is_dir():
+                    locks.enter_context(_waiting(lambda path=control / "lock": _CreationLock(path)))
                 locks.enter_context(_waiting(lambda org=org: _authoring_lock(org)))
             orgs, _ = _check(root, home, now)
             if confirm != _move_token(root, home, orgs) or _inventory(root) != copied:

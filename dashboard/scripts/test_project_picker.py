@@ -43,6 +43,7 @@ class ProjectPickerTest(unittest.TestCase):
             root, home, parent = base / "checkout", base / "live records", base / "projects"
             parent.mkdir()
             (home / "orgs" / "taken").mkdir(parents=True)
+            (home / "default" / "data").mkdir(parents=True)
             for name in ("dashboard/server/pickFolder.py", "packages/pipeline/src/pipeline/records_location.py"):
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(source / name, root / name)
@@ -51,6 +52,7 @@ class ProjectPickerTest(unittest.TestCase):
             (root / ".records-location.json").write_text(json.dumps({**setting, "home": str(home)}))
             self.assertFalse(request({"path": str(parent), "new_id": "taken"}, root)["ok"])
             self.assertTrue(request({"path": str(parent), "new_id": "free"}, root)["ok"])
+            self.assertFalse(request({"path": str(home / "orgs"), "new_id": "free"}, root)["ok"])
 
     def test_refuses_nonlocal_or_extra_arguments(self):
         for payload in [{"path": "relative"}, {"path": "//example.invalid/share"},

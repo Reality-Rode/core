@@ -37,7 +37,7 @@ The tool checks every copied file against a SHA-256 manifest before the backup a
 - **Hard links.** A file with a second name stops the backup, because the other name can belong to another organization. Git's own object files are the exception.
 - **Lock files.** Empty `.lock` files are left out.
 - **Databases.** If a program stopped while writing a database, the backup names the file and stops. Open it once with the program that uses it, then try again. Reading a database can leave empty `-wal` and `-shm` files beside it.
-- **Empty checkouts.** If `data/` has no records but an earlier backup does, the backup fails. This catches a checkout that was deleted and created again.
+- **Empty checkouts.** If `data/` has no records but an earlier backup does, the backup fails. This catches a checkout that was deleted and created again. The placeholder files that Git tracks do not count.
 
 ### Large folders
 
@@ -51,7 +51,7 @@ This command is safe to repeat. It does nothing when a backup less than 20 hours
 python -B -m pipeline.record_backup backup --org default --repo /path/to/checkout --destination /path/to/backups --if-older-than-hours 20 --keep 7
 ```
 
-`--keep` removes older complete backups made by this tool, and only after a new backup passes its checks. Without it, nothing is removed. A backup with more than twice as many record files as the new one is also kept and listed under `kept_larger`. Review it, then delete its folder yourself if you no longer need it.
+`--keep` removes older complete backups made by this tool, and only after a new backup passes its checks. Without it, nothing is removed. A backup with more than twice as many record files as the new one is also kept and listed under `kept_larger`. Review it, then delete its folder yourself if you no longer need it. This protection ends once the checkout has at least half as many record files again, so copy an old backup elsewhere if you want to keep it.
 
 RealityRode does not create a schedule. To add one yourself, put the command in a script that sets `PYTHONPATH` as you do for the harness, with full paths to Python and both folders. Then:
 

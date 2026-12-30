@@ -12,14 +12,14 @@ ROOT = Path(__file__).resolve().parents[2]
 BLOCKED = stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM | stat.FILE_ATTRIBUTE_REPARSE_POINT
 
 
-def orgs_folder():
+def records():
     # This helper runs isolated from the package path, so load the one module by file.
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         "records_location", ROOT / "packages" / "pipeline" / "src" / "pipeline" / "records_location.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.orgs_root(ROOT)
+    return module
 
 
 def local_drives():
@@ -54,12 +54,13 @@ def browse(value, new_id=None):
     for folder in [*reversed(path.parents), path]:
         if folder != Path(path.anchor) and not directory(folder):
             raise ValueError
-    if path.resolve(strict=True) != path or path.is_relative_to(ROOT):
+    home = records().records_home(ROOT)
+    if path.resolve(strict=True) != path or path.is_relative_to(ROOT) or home and path.is_relative_to(home):
         raise ValueError
     if new_id is not None:
         if not isinstance(new_id, str) or not re.fullmatch("[a-z0-9][a-z0-9-]{0,79}", new_id):
             raise ValueError
-        if os.path.lexists(orgs_folder() / new_id) or new_id == "default":
+        if os.path.lexists(records().orgs_root(ROOT) / new_id) or new_id == "default":
             return {"ok": False, "error": "That project link is in use. Choose another folder name."}
         if os.path.lexists(path / new_id):
             return {"ok": False, "error": "That folder already exists. Change the new folder name or choose another parent."}

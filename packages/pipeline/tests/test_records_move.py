@@ -12,11 +12,11 @@ import tempfile
 import pytest
 
 from knowledge import mcp_server
-from pipeline import (dashboard_export, git_attribution, project_onboarding, record_backup, records_move,
-                      session_hook)
+from pipeline import (dashboard_export, git_attribution, organization_manager, project_onboarding, record_backup,
+                      records_move, session_hook, team_setup)
 from pipeline.authoring import _authoring_lock
 from pipeline.org_context import resolve_org
-from pipeline.orgs import list_orgs
+from pipeline.orgs import _CreationLock, list_orgs
 from pipeline.records_location import MARKER, POINTER
 from pipeline.records_move import MoveError, main, move, preview, remove_original, status, use
 from pipeline.run_management import STORE_FILENAME
@@ -235,6 +235,24 @@ def test_a_writer_that_waited_during_the_switch_cannot_use_the_original(checkout
         pass
 
 
+def test_a_command_running_during_the_switch_cannot_save_to_the_original(checkout, home):
+    data = checkout / "data"
+    before = contents(checkout)
+    with session_file_lock(data, "busy.json"):
+        go(checkout, home)
+        with pytest.raises(ValueError, match="records moved during this command"):
+            session_hook._save_state(data, "busy", {"session_id": "busy"})
+    assert contents(checkout) == before
+
+
+def test_a_move_waits_for_team_setup(checkout, home):
+    control = checkout / "data" / ".team-setup"
+    control.mkdir()
+    go(checkout, home)
+    with pytest.raises(ValueError, match="records moved"), _CreationLock(control / "lock"):
+        pass
+
+
 def test_a_running_knowledge_server_follows_the_records(checkout, home, monkeypatch):
     monkeypatch.setattr(mcp_server, "_BOUND_ORG", resolve_org(checkout, "alpha"))
     go(checkout, home)
@@ -256,6 +274,10 @@ def test_a_project_inside_the_records_folder_is_refused(checkout, home):
     write(manifest, manifest.read_text() + f"target_repo:\n  path: {json.dumps(str(project))}\n")
     with pytest.raises(ValueError, match="REFUSE_TARGET"):
         project_onboarding._target(resolve_org(checkout, "alpha"))
+    with pytest.raises(team_setup.SetupError, match="separate from the RealityRode installation"):
+        team_setup._separate_new_project(checkout, str(home / "orgs" / "new"))
+    with pytest.raises(ValueError, match="external project"):
+        organization_manager._scope_org(resolve_org(checkout, "alpha"))
 
 
 def test_a_damaged_copy_is_never_used(checkout, home, monkeypatch):

@@ -30,7 +30,7 @@ from .usage import bind
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
 from . import git_attribution, git_enforcement, manager_session, review_events
 from .pr_changelist_hook import run_on_complete
-from .records_location import orgs_root, record_root
+from .records_location import orgs_root, record_root, superseded
 from .redaction import redact_obj, redact_text
 from .session_management import direct_session_lock, session_file_lock
 from .workflow_controller import (
@@ -867,6 +867,8 @@ def _save_state(
     atomic: bool = False,
     new: bool = False,
 ) -> Path:
+    if superseded(data_dir):
+        raise ValueError("The records moved during this command. Try again")
     if experiment_id:
         state["experiment_id"] = experiment_id
     p = _session_path(data_dir, session_id)

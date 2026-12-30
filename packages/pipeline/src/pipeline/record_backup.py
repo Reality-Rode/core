@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import quote
 
 from .org_resolver import _DEVICES, OrgPaths, validate_slug
 from .records_location import records_home
@@ -32,6 +33,8 @@ from .session_management import session_file_lock
 
 DEFINITIONS = ("org.yaml", "knowledge", "evals")
 RECORDS = ("data", "traces", "research")
+# Git recreates these in an empty checkout, so they do not count as records.
+PLACEHOLDERS = {"data/.gitkeep", "data/production/.gitkeep", "data/sor.example.json"}
 _TOOL = "realityrode-record-backup"
 _ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
 _SQLITE = b"SQLite format 3\0"
@@ -215,6 +218,22 @@ def _signature(entry: os.stat_result) -> tuple:
     return entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns
 
 
+def _is_lock(path: Path) -> bool:
+    return path.name.endswith(".lock") or (path.name == "lock" and path.parent.name == ".team-setup")
+
+
+def _empty_folders(source: _Source) -> list[str]:
+    """List folders without files. Git repositories need some of theirs."""
+    found = []
+    for name in DEFINITIONS + RECORDS:
+        for folder, children, files in os.walk(source.top(name)):
+            links = [child for child in children if _is_link(Path(folder, child))]
+            children[:] = [child for child in children if child not in links]
+            if not (children or files or links):
+                found.append(source.label(Path(folder)))
+    return found
+
+
 def _walk(source: _Source, name: str, skipped: list[dict]) -> list[Path]:
     """List regular files under one top-level name without following links."""
     found, pending = [], [source.top(name)]
@@ -231,7 +250,7 @@ def _walk(source: _Source, name: str, skipped: list[dict]) -> list[Path]:
                 pending.extend(path / child for child in os.listdir(path))
             elif not stat.S_ISREG(entry.st_mode):
                 skipped.append({"path": label, "reason": "not a regular file"})
-            elif path.name.endswith(".lock") and entry.st_size == 0:
+            elif entry.st_size == 0 and _is_lock(path):
                 continue
             elif entry.st_nlink > 1 and "/.git/objects/" not in f"/{label}":
                 # The other name can belong to another organization. Local Git clones share objects.
@@ -251,6 +270,8 @@ def _copy_sqlite(source: Path, target: Path, stage: Path) -> None:
     plain = str(source).removeprefix("\\\\?\\")
     if plain.startswith("UNC\\"):
         plain = "\\\\" + plain[4:]
+    # SQLite refuses a server name in a file address, so a network path goes after an empty one.
+    address = "file://" + quote(plain.replace("\\", "/")) if plain.startswith("\\\\") else Path(plain).as_uri()
     deadline = time.monotonic() + _SQLITE_SECONDS
 
     restarts, left = 0, None
@@ -268,7 +289,7 @@ def _copy_sqlite(source: Path, target: Path, stage: Path) -> None:
     copy = stage / "copy.sqlite3"
     _create(copy).close()
     try:
-        with closing(sqlite3.connect(Path(plain).as_uri() + "?mode=ro", uri=True, timeout=15)) as live:
+        with closing(sqlite3.connect(address + "?mode=ro", uri=True, timeout=15)) as live:
             wal = live.execute("PRAGMA journal_mode").fetchone() == ("wal",)
             with closing(sqlite3.connect(copy)) as saved:
                 # A reader blocks writers unless the store uses WAL, so release the lock between steps.
@@ -407,7 +428,7 @@ def _naming(path: Path, source: _Source) -> Iterator[None]:
     try:
         yield
     except (BackupError, OSError, sqlite3.Error) as exc:
-        raise BackupError(f"{source.label(path)}: {_reason(exc)}") from exc
+        raise (_Changed if isinstance(exc, _Changed) else BackupError)(f"{source.label(path)}: {_reason(exc)}") from exc
 
 
 def _copy_records(source: _Source, name: str, files: Path, stage: Path, skipped: list[dict]) -> list[dict]:
@@ -455,8 +476,11 @@ def _copy_definitions(org: OrgPaths, source: _Source, files: Path, stage: Path, 
                             signatures[path] = _signature(read[0])
                             reads.append((path, read))
             for path, read in reads:
-                with _naming(path, source):
-                    copied.append(_store(path, read, files / source.label(path), source, stage))
+                try:
+                    with _naming(path, source):
+                        copied.append(_store(path, read, files / source.label(path), source, stage))
+                except _Changed:
+                    signatures.pop(path)  # Start again below.
             if pending:
                 time.sleep(1.2)  # Windows waits a second between tries for a lock. Let writers in.
         with _waiting(lambda: _authoring_lock(org)):
@@ -507,12 +531,13 @@ def _load_manifest(folder: Path, org_id: str) -> dict:
             if (type(item["size"]) is not int or type(item["mtime_ns"]) is not int or not isinstance(item["sha256"], str)
                     or not isinstance(item["path"], str)):
                 raise ValueError
-        if any(not isinstance(item["path"], str) or not isinstance(item["reason"], str) for item in manifest["skipped"]):
+        if (any(not isinstance(item["path"], str) or not isinstance(item["reason"], str) for item in manifest["skipped"])
+                or not isinstance(manifest["folders"], list)):
             raise ValueError
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise BackupError("The backup manifest is missing or damaged") from None
     paths = [item["path"] for item in manifest["files"]]
-    if not all(map(_safe_path, paths)) or len(set(paths)) != len(paths):
+    if not all(map(_safe_path, [*paths, *manifest["folders"]])) or len(set(paths)) != len(paths):
         raise BackupError("The backup manifest lists an unsafe path")
     return manifest
 
@@ -601,7 +626,7 @@ def list_backups(destination: Path, org_id: str) -> list[dict]:
 
 
 def _records(files: list[dict]) -> int:
-    return sum(item["path"].startswith("data/") for item in files)
+    return sum(item["path"].startswith("data/") and item["path"] not in PLACEHOLDERS for item in files)
 
 
 def status(destination: Path, org_id: str) -> dict:
@@ -735,7 +760,8 @@ def _build(org: OrgPaths, stage: Path, backup_id: str, now: datetime, source: st
     for name in RECORDS:
         copied += _copy_records(origin, name, files, stage, skipped)
     _write_manifest(stage, {"tool": _TOOL, "schema": 1, "id": backup_id, "org_id": org.org_id, "source": source,
-                            "created_at": _stamp(now), "files": copied, "skipped": skipped})
+                            "created_at": _stamp(now), "files": copied, "skipped": skipped,
+                            "folders": _empty_folders(origin)})
     if problems := _problems(stage, _load_manifest(stage, org.org_id)):
         raise BackupError(f"The new backup did not match its manifest: {problems[0]}")
     return {"files": len(copied), "records": _records(copied), "bytes": sum(item["size"] for item in copied), "skipped": skipped}
@@ -750,7 +776,7 @@ def restore_backup(destination: Path, org_id: str, backup_id: str, target: Path)
         ignored = subprocess.run(["git", "-C", str(checkout), "check-ignore", "-q", "--", str(target)], capture_output=True)
         if ignored.returncode:
             raise BackupError("Restore outside Git checkouts, or to a folder that Git ignores")
-    if _real(target).is_relative_to(_real(_folder(destination, org_id))):
+    if _real(target).is_relative_to(_real(destination)):
         raise BackupError("Restore outside the backup folder")
     output = _io(target)
     if os.path.lexists(output) and (_is_link(output) or not output.is_dir() or os.listdir(output)):
@@ -770,6 +796,8 @@ def restore_backup(destination: Path, org_id: str, backup_id: str, target: Path)
             if _digest(path) != (item["size"], item["sha256"]):
                 raise BackupError(f"{item['path']}: contents changed during the restore")
             os.utime(path, ns=(item["mtime_ns"], item["mtime_ns"]))
+        for name in manifest["folders"]:
+            _private(stage / name)
         if os.path.lexists(output):
             output.rmdir()  # Fails if anything was added meanwhile.
         _publish(stage, output)

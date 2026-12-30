@@ -32,7 +32,7 @@ import time
 from typing import Any
 
 from .org_resolver import find_code_root
-from .records_location import record_root
+from .records_location import record_root, superseded
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
           "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
@@ -311,7 +311,8 @@ class Adapter:
 
     def limits(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
         """Read the harness's own file, so a handoff or role change applies to the next call."""
-        if not state.get("session_file"):  # Saved before this adapter kept the path.
+        # An older session did not save the path. A move of the records leaves an out-of-date copy behind it.
+        if not state.get("session_file") or superseded(Path(state["session_file"])):
             with self.lock(key):
                 self.show(key, state)
         path = Path(state["session_file"])

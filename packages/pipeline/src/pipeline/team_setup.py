@@ -20,7 +20,7 @@ from . import orgs
 from .authoring import _atomic_write_text
 from .operator_store import _stat
 from .org_resolver import find_code_root
-from .records_location import orgs_root, record_root
+from .records_location import orgs_root, overlaps_engine, record_root
 from .redaction import redact_text
 from .team_maps import TEAM_DIRECTORY_LIMIT, build_team_map, export_teams, local_team_directory
 
@@ -145,7 +145,7 @@ def _name(value: object) -> str:
 
 def _separate_new_project(root: Path, target_repo: str) -> Path:
     target = _new_project_path(target_repo)
-    if target.parent.resolve(strict=True).is_relative_to(root.resolve(strict=True)):
+    if overlaps_engine(root.resolve(strict=True), target.parent.resolve(strict=True) / target.name):
         raise SetupError("Choose a new project folder separate from the RealityRode installation")
     return target
 

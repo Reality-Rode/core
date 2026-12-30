@@ -472,8 +472,8 @@ def test_an_emptied_checkout_cannot_replace_good_backups(checkout, store):
     (checkout / "data").mkdir()
     with pytest.raises(BackupError, match="no records"):
         create_backup(org, store, keep=1, now=START + timedelta(days=1))
-    # A recreated checkout still has the few files that Git tracks.
-    write(checkout / "data" / "sor.example.json", "{}")
+    # The recreated checkout is used again and has a few new records.
+    write(checkout / "data" / "role-sessions" / "new.json", "{}")
     for day in range(2, 5):
         result = create_backup(org, store, keep=1, now=START + timedelta(days=day))
         assert result["kept_larger"] == [good]
@@ -900,3 +900,82 @@ def test_owner_choices_and_unknown_folders_are_included(checkout, store, tmp_pat
         assert (tmp_path / "restored" / "data" / name).read_bytes() == raw
     (store / org_id / result["id"] / "files" / "data" / "project-board" / "board.json").write_bytes(b"{}")
     assert verify_backup(store, org_id, result["id"]) == ["data/project-board/board.json: contents changed"]
+
+
+def test_placeholders_match_the_files_git_tracks():
+    root = Path(__file__).resolve().parents[3]
+    tracked = subprocess.run(["git", "-C", str(root), "ls-files", "data"], capture_output=True, text=True, check=True)
+    assert set(tracked.stdout.split()) == record_backup.PLACEHOLDERS
+
+
+def test_a_recreated_checkout_cannot_replace_a_good_backup(checkout, store):
+    org = resolve_org(checkout)
+    good = create_backup(org, store, now=START)["id"]
+    shutil.rmtree(checkout / "data")
+    for name in record_backup.PLACEHOLDERS:
+        write(checkout / name, "")
+    with pytest.raises(BackupError, match="There are no records"):
+        create_backup(org, store, keep=1, now=START + timedelta(days=1))
+    assert [item["id"] for item in list_backups(store, "default")] == [good]
+    report = status(store, "default")
+    assert report["last_success"]["id"] == good and "no records" in report["last_failure"]["error"]
+
+
+def test_a_held_team_setup_lock_does_not_stop_a_backup(checkout, store):
+    write(checkout / "data" / "teams.yaml", "teams: []\n")
+    lock = checkout / "data" / ".team-setup" / "lock"
+    write(lock, "")
+    script = textwrap.dedent("""
+        import sys
+        from pathlib import Path
+        from pipeline.orgs import _CreationLock
+        with _CreationLock(Path(sys.argv[1])):
+            print("held", flush=True)
+            sys.stdin.readline()
+    """)
+    with subprocess.Popen([sys.executable, "-B", "-c", script, str(lock)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          env=environment()) as holder:
+        try:
+            assert holder.stdout.readline().strip() == b"held"
+            (checkout / "data" / "teams.yaml").unlink()  # Its own copy waits for this lock.
+            result = create_backup(resolve_org(checkout), store)
+        finally:
+            holder.stdin.close()
+    assert verify_backup(store, "default", result["id"]) == []
+
+
+def test_a_packed_git_repository_still_works_after_a_restore(checkout, store, tmp_path):
+    project = checkout / "data" / "project"
+    git = ["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    write(project / "a.txt", "a")
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    for command in (["add", "."], ["commit", "-q", "-m", "one"], ["gc", "-q"]):
+        subprocess.run([*git, *command], check=True, capture_output=True)
+    backup = create_backup(resolve_org(checkout), store)["id"]
+    restore_backup(store, "default", backup, tmp_path / "restored")
+    log = subprocess.run(["git", "-C", str(tmp_path / "restored" / "data" / "project"), "log", "--format=%s"],
+                         capture_output=True, text=True)
+    assert log.stdout.strip() == "one", log.stderr
+
+
+def test_a_restore_stays_out_of_every_backup_folder(checkout, store):
+    backup = create_backup(resolve_org(checkout), store)["id"]
+    with pytest.raises(BackupError, match="outside the backup folder"):
+        restore_backup(store, "default", backup, store / "alpha")
+
+
+def test_a_large_definition_that_changes_during_the_copy_is_copied_again(checkout, store, tmp_path, monkeypatch):
+    monkeypatch.setattr(record_backup, "_IN_MEMORY", 64)
+    large, original, changed = checkout / "knowledge" / "large.bin", record_backup.shutil.copyfileobj, []
+    large.write_bytes(b"old" * 100)
+
+    def copy(source, target, *size):
+        original(source, target, *size)
+        if not changed:
+            changed.append(True)
+            large.write_bytes(b"newer" * 100)
+
+    monkeypatch.setattr(record_backup.shutil, "copyfileobj", copy)
+    backup = create_backup(resolve_org(checkout), store)["id"]
+    restore_backup(store, "default", backup, tmp_path / "restored")
+    assert (tmp_path / "restored" / "knowledge" / "large.bin").read_bytes() == b"newer" * 100
