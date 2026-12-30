@@ -25,7 +25,7 @@ The interface loads JSON or JSONL snapshots from the selected organization data 
 
 ## Projects and features
 
-**Projects** shows one section per Git repository, with linked worktrees counted as the same project. It covers all teams in the selected organization; the **Team** selector does not filter it. Projects with a feature needing attention come first, then the most recently active. Search by name or filter by status. Opening a feature or a project's **Unsorted** list changes the address, so reload, Back and saved links work.
+**Projects** shows one section per Git repository, with linked worktrees counted as the same project. Separate clones are separate projects. Work from a removed worktree rejoins its project only when that project is the organization's own repository (its target repository, or the RealityRode checkout when none is set) and the recorded commit is there. Otherwise it is listed as a project named after the old folder. It covers all teams in the selected organization; the **Team** selector does not filter it. Projects with a feature needing attention come first, then the most recently active. Search by name or filter by status. Opening a feature or a project's **Unsorted** list changes the address, so reload, Back and saved links work.
 
 | Status | Rule |
 | --- | --- |
@@ -36,7 +36,7 @@ The interface loads JSON or JSONL snapshots from the selected organization data 
 
 A feature gathers the sessions and managed runs that share a workflow run ID, plus anything you put in it. Everything else is listed under **Unsorted** for its project. A feature shows its status, working role, last check, recent sessions and runs, and recorded token use. A turn shared by several sessions counts once. Token use reads **Not recorded** when there is no measurement and is marked partial when some are missing.
 
-On the local dashboard you can rename projects and features, mark a feature done, merge features, undo a merge, and move selected work to another feature, a new feature or back to Unsorted. Other copies are read-only, and a static export cannot show this page. Your choices are saved in `project-board/board.json` inside the organization's data folder. Session and run records are never changed. If someone else changed the board first, the change is refused and the board reloads so you can try again.
+On the local dashboard you can rename projects and features, mark a feature done, merge features, undo a merge, and move selected work to another feature, a new feature or back to Unsorted. Other copies are read-only, and a static export cannot show this page. Your choices are saved in `project-board/board.json` inside the organization's data folder. Session and run records are never changed. Names can't contain passwords, keys or file paths. A name typed into the file by hand that breaks this rule is ignored. Items you move into a feature do not change its default name or its project while it has work of its own. If someone else changed the board first, the change is refused and the board reloads so you can try again. While a change is saving, the other change buttons are disabled, and a refused change keeps what you typed. If an open feature is missing from one check, the page keeps it and only reports it gone after a second check. Projects with the same name are numbered, for example "example-game (2)".
 
 While the page is visible it checks for changes every five seconds. A hidden tab does not ask.
 

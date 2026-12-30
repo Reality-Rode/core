@@ -3,10 +3,9 @@ import { Link } from "react-router-dom";
 import { EmptyState } from "@/components/shell";
 import {
   countWords, agoWords, featureStatus, FEATURE_LIMIT, groupBoard, resultWords,
-  type Board as BoardData, type BoardFeature, type BoardFilter, type ProjectGroup, type StatusKey,
+  projectName, type Board as BoardData, type BoardFeature, type BoardFilter, type ProjectGroup, type SaveChange, type StatusKey,
 } from "@/lib/projectBoard";
 import { buttonClass, fieldClass, linkClass, projectsLink, RenameForm, roleName, StatusMark } from "./shared";
-import type { SaveChange } from "./useBoardActions";
 
 function FeatureCard({ feature, now, to }: { feature: BoardFeature; now: number; to: string }) {
   const status = featureStatus(feature, now);
@@ -44,8 +43,8 @@ function ProjectSection({ group, now, scopeQuery, expanded, onExpand, save }: {
   }
   return <section aria-labelledby={headingId} className="min-w-0">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 id={headingId} className="min-w-0 break-words text-lg font-semibold">{project.name}</h2>
-      {save && <RenameForm label="Rename project" name={project.name}
+      <h2 id={headingId} className="min-w-0 break-words text-lg font-semibold">{projectName(project)}</h2>
+      {save && <RenameForm label="Rename project" name={project.name} title={projectName(project)}
         hint="Leave empty to use the folder name again."
         onSave={async name => (await save({ action: "rename_project", project_id: project.id, name })).error} />}
     </div>
@@ -58,7 +57,7 @@ function ProjectSection({ group, now, scopeQuery, expanded, onExpand, save }: {
     </button>}
     {group.showUnsorted && <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-control border border-dashed border-border-strong px-4 py-2">
       <Link to={projectsLink(scopeQuery, { unsorted: project.id })} className={`${linkClass} inline-flex min-h-11 items-center`}>
-        Unsorted ({project.unsorted})<span className="sr-only"> in {project.name}</span>
+        Unsorted ({project.unsorted})<span className="sr-only"> in {projectName(project)}</span>
       </Link>
       <span className="text-xs text-muted">Not in a feature yet · last activity {agoWords(project.unsorted_last_activity, now)}</span>
     </div>}

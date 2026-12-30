@@ -39,15 +39,31 @@ _MAX_LINE_BYTES = 4 * 1024 * 1024
 _REFRESH_SECONDS = 60
 _CACHE_WRITE_SECONDS = 30
 _GIT_SECONDS = 10
-_REQUEST_LIMIT = 4096
+_GIT_RETRY_SECONDS = 600
+_PARSE_ATTEMPTS = 3
+# A save carries up to 64 KiB of JSON from the dashboard.
+_REQUEST_LIMIT = 128 * 1024
 _UNREADABLE = "The saved board file can't be read. Restore or remove project-board/board.json."
 _CHANGED = "The board changed. Refresh and try again."
+_PRIVATE_NAME = "Names can't contain passwords, keys or file paths."
+_SAVE_FAILED = "Could not save the board. Refresh and try again."
 
 _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_FEATURE_ID = re.compile(r"f-[0-9a-f]{20}")
+_PROJECT_ID = re.compile(r"p-[0-9a-f]{20}")
+_ITEM_ID = re.compile(r"i-[0-9a-f]{20}")
 # Task text and names can quote local files. Folder names may contain spaces.
+# A path starts at one of these prefixes and runs over its separators.
 _PATHS = re.compile(
-    r"(?:file:///?|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\|~[\\/]"
-    r"|(?<![\w.:/\\-])/(?=(?:home|Users|root|tmp|var|opt|mnt|srv|etc|usr|private|Volumes|workspace|data|media)/))"
+    r"(?:file:[\\/]+|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\|~[\\/]"
+    # POSIX system folders, including after a colon.
+    r"|(?<![\w./\\-])/(?=(?:home|Users|root|tmp|var|opt|mnt|srv|etc|usr|private|Volumes|workspace|workspaces"
+    r"|data|media|Applications|Library)/)"
+    # Git Bash drive letters, then network shares.
+    r"|(?<![\w.:/\\-])/(?=[A-Za-z]/[^\s/])"
+    r"|(?<![\w.:/\\-])//(?=[^\s/\\]+/[^\s/])"
+    # Windows folders named without a drive.
+    r"|(?<![\w.\\/-])\\(?=(?i:Users|Windows|ProgramData|Program Files|home|tmp)\\))"
     r"(?:[^\s\\/\"'<>|]*(?: [^\s\\/\"'<>|]+){0,3}[\\/])*[^\s\\/\"'<>|]*"
 )
 
@@ -135,7 +151,26 @@ def _session_facts(raw: object, stem: str, org_id: str, mtime_ns: int) -> dict |
     }
 
 
-_SESSION_KEYS = frozenset(_session_facts({}, "shape", "default", 1))
+_TEXT, _OPTIONAL = (str,), (str, type(None))
+_SESSION_FIELDS = {
+    "sid": _TEXT, "experiment": (bool,), "title": _TEXT, "run": _OPTIONAL, "role": _OPTIONAL,
+    "workflow": _OPTIONAL, "provider": _OPTIONAL, "updated": _TEXT, "created": _OPTIONAL,
+    "sent_back": _OPTIONAL, "root": _OPTIONAL, "sha": _OPTIONAL, "turn": (int,), "step": (int,),
+}
+_RUN_FIELDS = {"passed": _OPTIONAL, "failed": _OPTIONAL, "first": _TEXT, "last": _TEXT}
+
+
+def _valid_fields(value: object, fields: dict) -> bool:
+    return (isinstance(value, dict) and value.keys() == fields.keys()
+            and all(type(value[key]) in types for key, types in fields.items()))
+
+
+def _valid_session_facts(facts: object) -> bool:
+    return _valid_fields(facts, _SESSION_FIELDS) and (facts["sha"] is None or bool(_SHA.fullmatch(facts["sha"])))
+
+
+def _valid_run_facts(runs: object) -> bool:
+    return isinstance(runs, dict) and all(_valid_fields(seen, _RUN_FIELDS) for seen in runs.values())
 
 
 def _run_log_facts(payload: bytes, org_id: str) -> dict:
@@ -196,7 +231,8 @@ def _store_facts(path: Path, org_id: str) -> dict:
 
 def _network_path(path: str) -> bool:
     # Opening a share named by a record would contact another machine.
-    return path.startswith(("\\\\", "//"))
+    # Windows accepts either separator, also mixed.
+    return path.replace("\\", "/").startswith("//")
 
 
 def _common_dir(root: str) -> Path | None:
@@ -218,6 +254,8 @@ def _common_dir(root: str) -> Path | None:
         if (git / "commondir").is_file():
             git = git / pointer(git / "commondir")
         common = git.resolve()
+        if _network_path(str(common)):
+            return None
         return common if (common / "HEAD").is_file() and (common / "objects").is_dir() else None
     except (OSError, ValueError, RuntimeError):
         return None
@@ -226,10 +264,11 @@ def _common_dir(root: str) -> Path | None:
 def _commits_in(common: Path, shas: list[str]) -> set[str] | None:
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_NO_LAZY_FETCH="1",
-               GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+               GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
+               GIT_ALLOW_PROTOCOL="")
     try:
         done = subprocess.run(
-            ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never",
+            ["git", "-c", f"core.hooksPath={os.devnull}", "-c", "core.fsmonitor=false",
              f"--git-dir={common}", "cat-file", "--batch-check"],
             input="".join(sha + "\n" for sha in shas).encode(), env=env, capture_output=True,
             timeout=_GIT_SECONDS, check=False,
@@ -286,10 +325,17 @@ def _load_board(data: Path) -> dict:
         if (board["schema"] != 1 or type(board["revision"]) is not int or set(board) != {
                 "schema", "revision", *_BOARD_MAPS}):
             raise ValueError("Unknown board format")
-        for key in _BOARD_MAPS:
-            allowed = (str, type(None)) if key == "moves" else (str,)
-            if not all(isinstance(value, allowed) for value in board[key].values()):
-                raise ValueError("Invalid board entry")
+        # Identifiers reach replies, so a hand-edited file must not put other text in them.
+        shapes = {"names": (_FEATURE_ID, None), "projects": (_PROJECT_ID, None), "moves": (_ITEM_ID, _FEATURE_ID),
+                  "merged": (_FEATURE_ID, _FEATURE_ID), "done": (_FEATURE_ID, None)}
+        for key, (id_shape, value_shape) in shapes.items():
+            for name, value in board[key].items():
+                if not id_shape.fullmatch(name):
+                    raise ValueError("Invalid board entry")
+                if value is None and key == "moves":
+                    continue
+                if not isinstance(value, str) or value_shape and not value_shape.fullmatch(value):
+                    raise ValueError("Invalid board entry")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         raise BoardUnreadable(_UNREADABLE) from None
     return board
@@ -320,6 +366,8 @@ class Board:
         self.stores: dict[str, tuple[tuple, dict]] = {}
         self.dirs: tuple[float, list[Path]] | None = None
         self.contains: dict[tuple[Path, str], bool] = {}
+        self.git_retry_at = 0.0
+        self.unparsed: dict[str, tuple[int, int, int]] = {}
         self.built: tuple[tuple, float, dict] | None = None
         self.unsaved = False
         self.saved_at: float | None = None
@@ -373,18 +421,14 @@ class Board:
                 return {}
             files = {}
             for path, (mtime, size, facts) in cache["files"].items():
-                if path.endswith(".jsonl"):
-                    valid = all(set(v) == {"passed", "failed", "first", "last"}
-                                and all(x is None or isinstance(x, str) for x in v.values()) for v in facts.values())
-                else:
-                    valid = facts is None or (set(facts) == _SESSION_KEYS and isinstance(facts["sid"], str)
-                                              and all(v is None or isinstance(v, (str, int)) for v in facts.values()))
-                if not valid:
+                valid = (_valid_run_facts(facts) if path.endswith(".jsonl")
+                         else facts is None or _valid_session_facts(facts))
+                if type(mtime) is not int or type(size) is not int or not valid:
                     return {}
                 files[path] = (mtime, size, facts)
             return files
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
-            return {}
+        except Exception:
+            return {}  # Anything unexpected in the cache only costs a re-read.
 
     def _save_cache(self) -> None:
         if not (self.write_cache and self.unsaved and self.org.data_dir.is_dir()):
@@ -399,10 +443,11 @@ class Board:
         except (OSError, ValueError):
             pass  # The cache only saves time.
 
-    def refresh(self, files: list, stores: list) -> None:
+    def refresh(self, files: list, stores: list) -> bool:
+        """Read what changed. False means something should be read again on the next poll."""
         if self.files is None:
             self.files = self._load_cache()
-        current = {}
+        current, complete = {}, True
         for kind, path, mtime, size in files:
             old = self.files.get(path)
             if old and old[:2] == (mtime, size):
@@ -412,8 +457,9 @@ class Board:
             try:
                 snapshot = _read_snapshot(Path(path)) if size <= limit else None
             except (OSError, ValueError):
+                complete = False  # Still being written.
                 if old:
-                    current[path] = old  # Still being written. Read it on a later poll.
+                    current[path] = old
                 continue
             facts: Any = {} if kind == "runs" else None
             if snapshot is not None:
@@ -424,7 +470,16 @@ class Board:
                         facts = _session_facts(json.loads(snapshot[1].decode("utf-8-sig")),
                                                Path(path).stem, self.org.org_id, mtime)
                     except (ValueError, RecursionError):
-                        pass
+                        # Probably half written, so keep what was known. A file that stays broken is accepted.
+                        seen = self.unparsed.get(path)
+                        attempts = seen[2] + 1 if seen and seen[:2] == (mtime, size) else 1
+                        self.unparsed[path] = (mtime, size, attempts)
+                        facts = old[2] if old else None
+                        if attempts < _PARSE_ATTEMPTS:
+                            complete = False
+                            if old:
+                                current[path] = old
+                            continue
             current[path] = (mtime, size, facts)
             self.unsaved = True
         self.unsaved = self.unsaved or current.keys() != self.files.keys()
@@ -438,24 +493,38 @@ class Board:
             try:
                 managed[path] = (signature, _store_facts(Path(path), self.org.org_id))
             except (OSError, ValueError, TypeError, AttributeError, RecursionError, sqlite3.Error):
+                complete = False
                 if old:
                     managed[path] = old
         self.stores = managed
+        return complete
+
+    def _commits(self, shas: list[str]) -> tuple[Path | None, set[str]]:
+        """Look commits up in the organization's own repository only.
+
+        Git obeys a repository's configuration, so it is never run in one that only a record names.
+        """
+        common = _common_dir(str(self.org.target_repo_root))
+        if common is None:
+            return None, set()
+        unchecked = [sha for sha in shas if (common, sha) not in self.contains]
+        if unchecked and time.monotonic() >= self.git_retry_at:
+            found = _commits_in(common, unchecked)
+            if found is None:
+                self.git_retry_at = time.monotonic() + _GIT_RETRY_SECONDS
+            else:
+                self.contains.update({(common, sha): sha in found for sha in unchecked})
+        return common, {sha for sha in shas if self.contains.get((common, sha))}
 
     def _projects_for(self, records: list[dict]) -> None:
         """Set each record's (project id, default name)."""
         commons = {root: _common_dir(root) for root in {r["root"] for r in records if r["root"]}}
-        known = sorted({common for common in commons.values() if common}, key=str)
         missing = sorted({r["sha"] for r in records if r["sha"] and r["root"] and not commons[r["root"]]})
-        for common in known:
-            unchecked = [sha for sha in missing if (common, sha) not in self.contains]
-            if unchecked and (found := _commits_in(common, unchecked)) is not None:
-                self.contains.update({(common, sha): sha in found for sha in unchecked})
+        own, held = self._commits(missing) if missing else (None, set())
         for record in records:
             common = commons.get(record["root"])
-            if common is None and record["root"] and record["sha"]:
-                holders = [c for c in known if self.contains.get((c, record["sha"]))]
-                common = holders[0] if len(holders) == 1 else None
+            if common is None and record["root"] and record["sha"] in held:
+                common = own
             record["project"] = _repository(common) if common else _folder_project(record["root"])
 
     def _records(self) -> list[dict]:
@@ -516,13 +585,21 @@ class Board:
         if self.built and self.built[0] == signature and time.monotonic() - self.built[1] < _REFRESH_SECONDS:
             self._save_cache()
             return self.built[2]
-        self.refresh(files, stores)
-        records = self._records()
-        self._projects_for(records)
-        result = _assemble(records, board)
-        self.built = (signature, time.monotonic(), result)
+        try:
+            complete, result = self._build(files, stores, board)
+        except Exception:
+            # A cache that passed validation could still break the build. Start again from the records.
+            self.files, self.stores, self.saved_at, self.unsaved = {}, {}, None, True
+            complete, result = self._build(files, stores, board)
+        self.built = (signature, time.monotonic(), result) if complete else None
         self._save_cache()
         return result
+
+    def _build(self, files: list, stores: list, board: dict) -> tuple[bool, dict]:
+        complete = self.refresh(files, stores)
+        records = self._records()
+        self._projects_for(records)
+        return complete, _assemble(records, board)
 
     def reply(self, request: dict) -> dict:
         result = self.index(_load_board(self.org.data_dir))
@@ -557,7 +634,24 @@ def _item(record: dict) -> dict:
     }
 
 
+def _private(name: str) -> bool:
+    return redact_text(name) != name or bool(_PATHS.search(name))
+
+
+def _shown_name(value: object) -> str:
+    """A saved name as typed. One that could not have been saved here is ignored."""
+    if not isinstance(value, str) or len(value) > 120 or _private(value):
+        return ""
+    return "" if any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in value) else value
+
+
+def _not_moved(records: list[dict]) -> list[dict]:
+    """Prefer records that belong to a feature by themselves over ones the owner moved in."""
+    return [r for r in records if not r["moved"]] or records
+
+
 def _default_name(records: list[dict]) -> str:
+    records = _not_moved(records)
     named = sorted((r for r in records if r["title"]),
                    key=lambda r: (r["kind"] != "session", r["created"] or "", r["key"]))
     return named[0]["title"] if named else "Unnamed feature"
@@ -571,7 +665,7 @@ def _assemble(records: list[dict], board: dict) -> dict:
 
     def project(record: dict) -> dict:
         pid, default = record["project"]
-        name = _text(board["projects"].get(pid), 120)
+        name = _shown_name(board["projects"].get(pid))
         return projects.setdefault(pid, {
             "id": pid, "name": name or default, "named": bool(name), "unsorted": 0, "unsorted_last_activity": None,
         })
@@ -592,12 +686,12 @@ def _assemble(records: list[dict], board: dict) -> dict:
 
     features = []
     for fid, members in groups.items():
-        first = min(members, key=lambda r: (r["created"] or "~", r["key"]))
+        first = min(_not_moved(members), key=lambda r: (r["created"] or "~", r["key"]))
         newest = max(members, key=lambda r: (r["updated"] or "", r["key"]))
         passed = _latest(*(r["passed"] for r in members))
         result = _result(passed, _latest(*(r["failed"] for r in members)))
         sent_back = _latest(*(r["sent_back"] for r in members))
-        name = _text(board["names"].get(fid), 120)
+        name = _shown_name(board["names"].get(fid))
         pid = project(first)["id"]
         activity[pid] = _latest(activity.get(pid), newest["updated"]) or ""
         features.append({
@@ -611,7 +705,7 @@ def _assemble(records: list[dict], board: dict) -> dict:
             "sent_back_at": sent_back, "role_id": _text(newest["role"]) or None,
             "done_at": _time(board["done"].get(fid)),
             "merged": [
-                {"id": source, "name": _text(board["names"].get(source), 120)
+                {"id": source, "name": _shown_name(board["names"].get(source))
                  or _default_name(direct.get(source, []))}
                 for source in sorted(board["merged"]) if _merge_root(board["merged"], source) == fid
             ],
@@ -646,9 +740,12 @@ _ACTIONS = {
 def _name(value: object) -> str:
     if not isinstance(value, str) or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in value):
         raise BoardError("A name must be plain text without control characters.")
-    if len(value.strip()) > 120:
+    name = value.strip()
+    if len(name) > 120:
         raise BoardError("A name can have at most 120 characters.")
-    return redact_text(value.strip())
+    if _private(name):
+        raise BoardError(_PRIVATE_NAME)
+    return name
 
 
 def _apply(board: dict, index: dict, request: dict) -> str | None:
@@ -723,7 +820,7 @@ def _apply(board: dict, index: dict, request: dict) -> str | None:
     return fid
 
 
-def save(org: OrgPaths, request: object) -> dict:
+def save(org: OrgPaths, request: object, reader: Board | None = None) -> dict:
     action = request.get("action") if isinstance(request, dict) else None
     if (not isinstance(action, str) or action not in _ACTIONS
             or request.keys() != _ACTIONS[action] | {"action", "revision"}
@@ -734,7 +831,7 @@ def save(org: OrgPaths, request: object) -> dict:
         board = _load_board(org.data_dir)
         if request["revision"] != board["revision"]:
             raise BoardError(_CHANGED)
-        fid = _apply(board, Board(org).index(board), request)
+        fid = _apply(board, (reader or Board(org)).index(board), request)
         board["revision"] += 1
         text = json.dumps(board, indent=2, sort_keys=True)
         path = _board_path(org.data_dir, "board.json")
@@ -759,12 +856,20 @@ def _request(root: Path, boards: dict[str, Board], request: object) -> dict:
     kind = request.get("kind")
     selectors = request.keys() - {"kind", "org"}
     if not (kind == "index" and selectors <= {"version"}
-            or kind == "items" and selectors in ({"feature"}, {"unsorted"})):
+            or kind == "items" and selectors in ({"feature"}, {"unsorted"})
+            or kind == "save" and selectors == {"request"}):
         raise ValueError("Invalid request")
     org = resolve_org(root, request["org"])
     board = boards.get(org.org_id)
     if board is None or board.org.data_dir != org.data_dir:
         board = boards[org.org_id] = Board(org, write_cache=True)
+    if kind == "save":
+        try:
+            return save(org, request["request"], board)
+        except BoardError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception:
+            return {"ok": False, "error": _SAVE_FAILED}
     try:
         return board.reply(request)
     except BoardUnreadable:
@@ -794,22 +899,10 @@ def serve(code_root: Path, source: BinaryIO, sink: BinaryIO) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.project_board")
     parser.add_argument("--repo", type=Path)
-    parser.add_argument("--org", default="default")
-    parser.add_argument("command", choices=["serve", "save"])
+    parser.add_argument("command", choices=["serve"])
     args = parser.parse_args(argv)
-    if args.command == "serve":
-        serve(args.repo.resolve() if args.repo else find_code_root(), sys.stdin.buffer, sys.stdout.buffer)
-        return 0
-    try:
-        if args.repo is None:
-            raise BoardError("Invalid project board request.")
-        result = save(resolve_org(args.repo, args.org), json.loads(sys.stdin.buffer.read().decode("utf-8")))
-    except BoardError as exc:
-        result = {"ok": False, "error": str(exc)}
-    except Exception:
-        result = {"ok": False, "error": "Could not save the board. Refresh and try again."}
-    print(json.dumps(result))
-    return 0 if result["ok"] else 1
+    serve(args.repo.resolve() if args.repo else find_code_root(), sys.stdin.buffer, sys.stdout.buffer)
+    return 0
 
 
 if __name__ == "__main__":

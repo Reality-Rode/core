@@ -1,10 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { featureStatus, agoWords, type Board, type BoardFeature } from "@/lib/projectBoard";
+import { featureStatus, agoWords, projectName, type Board, type BoardFeature, type SaveChange } from "@/lib/projectBoard";
 import { FeatureOptions } from "./MoveDialog";
 import { buttonClass, fieldClass, linkClass, projectsLink, RenameForm, roleName, StatusMark } from "./shared";
 import { TokenUse } from "./TokenUse";
-import type { SaveChange } from "./useBoardActions";
+import { useSaving } from "./useBoardActions";
 import { useWorkItems } from "./useWorkItems";
 import { WorkList } from "./WorkList";
 
@@ -17,16 +17,20 @@ function FeatureEditing({ board, feature, scopeQuery, save }: {
   const navigate = useNavigate();
   const [into, setInto] = useState("");
   const [busy, setBusy] = useState("");
+  const saving = useSaving();
   const [error, setError] = useState("");
   const target = board.features.some(item => item.id === into && item.id !== feature.id) ? into : "";
 
   async function run(name: string, change: Parameters<SaveChange>[0], after?: () => void) {
+    const control = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setBusy(name);
     setError("");
     const result = await save(change);
     setBusy("");
     if (result.error) setError(result.error);
     else after?.();
+    // A disabled button drops focus, so give it back if the button is still there.
+    setTimeout(() => { if (control?.isConnected && document.activeElement === document.body) control.focus(); });
   }
 
   function merge(event: FormEvent) {
@@ -38,7 +42,7 @@ function FeatureEditing({ board, feature, scopeQuery, save }: {
 
   return <section aria-label="Change this feature" className="flex flex-col gap-3">
     <div className="flex flex-wrap items-start gap-2">
-      <button type="button" className={buttonClass} disabled={Boolean(busy)}
+      <button type="button" className={buttonClass} disabled={saving}
         onClick={() => void run("done", { action: "done", feature_id: feature.id, done: !feature.done_at })}>
         {busy === "done" ? "Saving…" : feature.done_at ? "Mark as not done" : "Mark as done"}
       </button>
@@ -52,16 +56,16 @@ function FeatureEditing({ board, feature, scopeQuery, save }: {
           <FeatureOptions board={board} exclude={feature.id} />
         </select>
       </label>
-      <button type="submit" className={buttonClass} disabled={!target || Boolean(busy)}>{busy === "merge" ? "Merging…" : "Merge"}</button>
+      <button type="submit" className={buttonClass} disabled={!target || saving}>{busy === "merge" ? "Saving…" : "Merge"}</button>
     </form>}
     {feature.merged.length > 0 && <div>
       <h2 className="text-sm font-semibold">Merged into this feature</h2>
       <ul className="mt-1 flex flex-col gap-2">
         {feature.merged.map(item => <li key={item.id} className="flex flex-wrap items-center gap-2 text-sm">
           <span className="min-w-0 break-words">{item.name}</span>
-          <button type="button" className={buttonClass} disabled={Boolean(busy)} aria-label={`Undo merge: ${item.name}`}
+          <button type="button" className={buttonClass} disabled={saving} aria-label={`Undo merge: ${item.name}`}
             onClick={() => void run(item.id, { action: "unmerge", feature_id: item.id })}>
-            {busy === item.id ? "Undoing…" : "Undo merge"}
+            {busy === item.id ? "Saving…" : "Undo merge"}
           </button>
         </li>)}
       </ul>
@@ -70,16 +74,20 @@ function FeatureEditing({ board, feature, scopeQuery, save }: {
   </section>;
 }
 
-export function FeatureView({ organization, board, feature, now, scopeQuery, save }: {
+export function FeatureView({ organization, board, feature, held, now, scopeQuery, save }: {
   organization: string;
   board: Board;
   feature: BoardFeature;
+  // Missing from the latest read only, so what is on screen stays.
+  held: boolean;
   now: number;
   scopeQuery: string;
   save: SaveChange | null;
 }) {
+  const version = useRef(board.version);
+  if (!held) version.current = board.version;
   const { items, error, retry } = useWorkItems(organization,
-    new URLSearchParams({ feature: feature.id }).toString(), board.version);
+    new URLSearchParams({ feature: feature.id }).toString(), version.current);
   const status = featureStatus(feature, now);
   const project = board.projects.find(item => item.id === feature.project_id);
   return <div className="flex flex-col gap-5">
@@ -88,7 +96,7 @@ export function FeatureView({ organization, board, feature, now, scopeQuery, sav
       <p className="text-secondary">{status.time}</p>
       {status.note && <p className="text-secondary">{status.note}</p>}
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1">
-        <dt className="text-muted">Project</dt><dd className="min-w-0 break-words">{project?.name ?? "Unknown project"}</dd>
+        <dt className="text-muted">Project</dt><dd className="min-w-0 break-words">{project ? projectName(project) : "Unknown project"}</dd>
         <dt className="text-muted">Working role</dt><dd className="min-w-0 break-words">{roleName(feature.role_id)}</dd>
         <dt className="text-muted">Last check</dt><dd>{feature.last_result
           ? `${feature.last_result.outcome === "passed" ? "Passed" : "Failed"}, ${agoWords(feature.last_result.at, now)}`

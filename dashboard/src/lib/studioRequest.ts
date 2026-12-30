@@ -43,12 +43,15 @@ export async function studioRequest<T>(
   if (endpoint === "shadow/scenarios" || endpoint === "project/plan") {
     return generation<T>(organization, token, endpoint, payload, signal ?? new AbortController().signal);
   }
+  const body = payload === undefined ? undefined : JSON.stringify(payload);
   const response = await fetch(`/api/orgs/${organization}/author/${endpoint}`, {
+    // A board save finishes even if the tab closes. Browsers cap such bodies at 64 KiB.
+    keepalive: endpoint === "project-board" && new TextEncoder().encode(body).length < 60_000,
     method: payload === undefined ? "GET" : "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json",
       ...geminiSession(endpoint === "provider/login/start" && !!payload && "provider" in payload && payload.provider === "gemini"),
     },
-    body: payload === undefined ? undefined : JSON.stringify(payload),
+    body,
     signal,
   });
   const result = (await response.json().catch(() => null)) as

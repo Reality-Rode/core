@@ -1,4 +1,4 @@
-import type { Plugin } from "vite";
+import type { Plugin, ViteDevServer } from "vite";
 import type { ServerResponse } from "node:http";
 import { jsonWorker } from "./panelWorker.ts";
 import {
@@ -8,9 +8,16 @@ import {
 // The first read parses every record once, which can take a while.
 const TIMEOUT_MS = 120_000;
 const ROUTE = /^\/api\/orgs\/([^/]+)\/projects(\/items)?$/;
+const QUEUE_LIMIT = 32;
 const ORG_ID = /^[a-z0-9][a-z0-9-]*$/;
 
 type Reply = { notFound?: boolean; error?: string; unchanged?: boolean; version?: string };
+
+export type SaveReply = { ok: boolean; error?: string; revision?: number; feature_id?: string };
+// The authoring plugin saves through the reader that already holds each organization's records.
+export const projectBoardSavers = new WeakMap<ViteDevServer, (org: string, request: object) => Promise<SaveReply>>();
+
+type Job = { payload: object; resolve: (value: unknown) => void; reject: (reason: unknown) => void };
 
 export default function projectBoardPlugin(): Plugin {
   let stop: (() => void) | undefined;
@@ -25,17 +32,40 @@ export default function projectBoardPlugin(): Plugin {
       const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot) };
       delete env.RR_WORKFLOW_OPERATOR_TOKEN;
       const worker = jsonWorker(resolvePythonExe(repoRoot), repoRoot, env, ["-m", "pipeline.project_board", "serve"]);
+      // The worker gets one request at a time, so a save only waits for the read already running.
+      const saves: Job[] = [];
+      const reads: Job[] = [];
+      let busy = false;
+      const pump = () => {
+        const job = busy ? undefined : saves.shift() ?? reads.shift();
+        if (!job) return;
+        busy = true;
+        worker.request(job.payload, TIMEOUT_MS).then(job.resolve, job.reject).finally(() => {
+          busy = false;
+          pump();
+        });
+      };
+      const enqueue = (queue: Job[], payload: object) => new Promise<unknown>((resolve, reject) => {
+        if (queue.length >= QUEUE_LIMIT) return reject(new Error("Project board is busy"));
+        queue.push({ payload, resolve, reject });
+        pump();
+      });
+      projectBoardSavers.set(server, (org, request) =>
+        enqueue(saves, { kind: "save", org, request }) as Promise<SaveReply>);
       const pending = new Map<string, Promise<unknown>>();
       const read = (payload: object) => {
         const key = JSON.stringify(payload);
         let reply = pending.get(key);
         if (!reply) {
-          reply = worker.request(payload, TIMEOUT_MS).finally(() => pending.delete(key));
+          reply = enqueue(reads, payload).finally(() => pending.delete(key));
           pending.set(key, reply);
         }
         return reply as Promise<Reply>;
       };
-      stop = () => worker.close();
+      stop = () => {
+        projectBoardSavers.delete(server);
+        worker.close();
+      };
       server.httpServer?.once("close", stop);
 
       const send = (res: ServerResponse, status: number, body?: unknown) => {
@@ -46,8 +76,9 @@ export default function projectBoardPlugin(): Plugin {
       };
 
       server.middlewares.use(async (req, res, next) => {
-        const url = new URL(req.url ?? "/", "http://127.0.0.1");
-        const route = url.pathname.match(ROUTE);
+        // Parsing the whole address can throw, for example on "//".
+        const [rawPath, ...query] = (req.url ?? "/").split("?");
+        const route = rawPath.match(ROUTE);
         if (req.method !== "GET" || !route) return next();
         res.setHeader("Cache-Control", "no-store");
         const host = typeof req.headers.host === "string" ? req.headers.host : "";
@@ -60,8 +91,9 @@ export default function projectBoardPlugin(): Plugin {
         if (!allowed) return send(res, 403);
 
         const [, org, items] = route;
-        const feature = url.searchParams.get("feature");
-        const unsorted = url.searchParams.get("unsorted");
+        const params = new URLSearchParams(query.join("?"));
+        const feature = params.get("feature");
+        const unsorted = params.get("unsorted");
         if (!ORG_ID.test(org) || (items && !feature === !unsorted)) return send(res, 404);
         const unavailable = (code: string, error = "Projects are unavailable. Try again.") =>
           send(res, 503, { error, code });

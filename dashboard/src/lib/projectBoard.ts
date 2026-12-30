@@ -5,6 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 export type CheckResult = { outcome: "passed" | "failed"; at: string };
 export type BoardProject = {
   id: string; name: string; named: boolean; unsorted: number; unsorted_last_activity: string | null;
+  // Added here when two projects share a name.
+  label?: string;
 };
 export type BoardFeature = {
   id: string; project_id: string; name: string; named: boolean; sessions: number; managed_runs: number;
@@ -18,15 +20,6 @@ export type WorkItem = {
   title: string; role_id: string | null; workflow_id: string | null; provider: string | null;
   updated_at: string | null; last_result: CheckResult | null; sent_back_at: string | null; moved: boolean;
 };
-export type BoardChange =
-  | { action: "rename_project"; project_id: string; name: string }
-  | { action: "rename"; feature_id: string; name: string }
-  | { action: "create"; name: string; items: string[] }
-  | { action: "move"; items: string[]; feature_id: string | null }
-  | { action: "merge"; feature_id: string; into: string }
-  | { action: "unmerge"; feature_id: string }
-  | { action: "done"; feature_id: string; done: boolean };
-
 export const ACTIVE_MS = 15 * 60_000;
 export const POLL_MS = 5000;
 export const CLOCK_MS = 30_000;
@@ -94,6 +87,21 @@ export function sortFeatures(features: BoardFeature[], now: number): BoardFeatur
     || time(b.last_activity) - time(a.last_activity) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
+export const projectName = (project: BoardProject) => project.label ?? project.name;
+
+// Clones can share a folder name. Numbering by ID keeps each heading the same from poll to poll.
+export function labelProjects(projects: BoardProject[]): BoardProject[] {
+  const seen = new Map<string, number>();
+  const labels = new Map<string, string>();
+  for (const project of [...projects].sort((a, b) => a.id.localeCompare(b.id))) {
+    const key = project.name.toLowerCase();
+    const count = (seen.get(key) ?? 0) + 1;
+    seen.set(key, count);
+    labels.set(project.id, count > 1 ? `${project.name} (${count})` : project.name);
+  }
+  return projects.map(project => ({ ...project, label: labels.get(project.id) }));
+}
+
 export type ProjectGroup = {
   project: BoardProject; features: BoardFeature[]; showUnsorted: boolean; attention: boolean; lastActivity: number;
 };
@@ -110,7 +118,7 @@ export function groupBoard(board: Board, now: number, { query, status }: BoardFi
   const groups: ProjectGroup[] = [];
   for (const project of board.projects) {
     const all = byProject.get(project.id) ?? [];
-    const projectMatches = !needle || project.name.toLowerCase().includes(needle);
+    const projectMatches = !needle || projectName(project).toLowerCase().includes(needle);
     const features = sortFeatures(all.filter(feature =>
       (projectMatches || feature.name.toLowerCase().includes(needle))
       && (status === "all" || featureStatus(feature, now).key === status)), now);
@@ -125,7 +133,7 @@ export function groupBoard(board: Board, now: number, { query, status }: BoardFi
     });
   }
   return groups.sort((a, b) => Number(b.attention) - Number(a.attention)
-    || b.lastActivity - a.lastActivity || a.project.name.localeCompare(b.project.name));
+    || b.lastActivity - a.lastActivity || projectName(a.project).localeCompare(projectName(b.project)));
 }
 
 export type UsageData = {
@@ -186,8 +194,11 @@ export type BoardState = {
   error: string | null;
   // True when this dashboard has no board service, as in a static export.
   missing: boolean;
+  // Features the latest successful poll lacks but the one before it had.
+  held: BoardFeature[];
 };
-export const emptyBoardState: BoardState = { board: null, error: null, missing: false };
+const NOTHING_HELD: BoardFeature[] = [];
+export const emptyBoardState: BoardState = { board: null, error: null, missing: false, held: NOTHING_HELD };
 
 export function createBoardPoller({ url, isVisible, onChange, request = (input, init) => fetch(input, init) }: {
   url: string;
@@ -201,14 +212,23 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
   let running: Promise<void> | null = null;
   let again = false;
   let stopped = false;
+  let seen: Board | null = null;
   const controller = new AbortController();
 
   const emit = (next: BoardState) => {
     if (stopped) return;
-    if (next.board === state.board && next.error === state.error && next.missing === state.missing) return;
+    if (next.board === state.board && next.error === state.error && next.missing === state.missing
+      && next.held === state.held) return;
     state = next;
     onChange(state);
   };
+
+  function succeeded(board: Board | null) {
+    const present = new Set(board?.features.map(feature => feature.id));
+    const lost = seen && seen !== board ? seen.features.filter(feature => !present.has(feature.id)) : [];
+    seen = board;
+    emit({ board, error: null, missing: false, held: lost.length ? lost : NOTHING_HELD });
+  }
 
   async function load(conditional: boolean) {
     try {
@@ -217,14 +237,14 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
         signal: controller.signal,
         headers: conditional && etag ? { "If-None-Match": etag } : {},
       });
-      if (response.status === 304) return emit({ ...state, error: null, missing: false });
+      if (response.status === 304) return succeeded(state.board);
       const json = response.headers.get("Content-Type")?.includes("json") ?? false;
       if (response.ok && json) {
         const board = await response.json() as Board;
         if (!Array.isArray(board?.projects) || !Array.isArray(board.features)) throw new Error("Invalid board");
         etag = response.headers.get("ETag") ?? `"${board.version}"`;
         const unchanged = state.board?.version === board.version && state.board.revision === board.revision;
-        return emit({ board: unchanged ? state.board : board, error: null, missing: false });
+        return succeeded(unchanged ? state.board : { ...board, projects: labelProjects(board.projects) });
       }
       // A static copy answers with a page or a plain 404 instead of the service.
       if (!state.board && (response.ok || response.status === 404)) return emit({ ...state, error: null, missing: true });
@@ -295,6 +315,58 @@ export function useProjectBoard(organization: string) {
   }, [organization]);
   const reload = useCallback(() => poller.current?.refresh(true) ?? Promise.resolve(), []);
   return { ...(state.organization === organization ? state : emptyBoardState), reload };
+}
+
+export type BoardChange =
+  | { action: "rename_project"; project_id: string; name: string }
+  | { action: "rename"; feature_id: string; name: string }
+  | { action: "create"; name: string; items: string[] }
+  | { action: "move"; items: string[]; feature_id: string | null }
+  | { action: "merge"; feature_id: string; into: string }
+  | { action: "unmerge"; feature_id: string }
+  | { action: "done"; feature_id: string; done: boolean };
+export type SaveResult = { error: string | null; featureId?: string };
+export type SaveChange = (change: BoardChange) => Promise<SaveResult>;
+
+// One save at a time for the whole tab, so it outlives the view that started it.
+let saving = false;
+const savingListeners = new Set<() => void>();
+export const savingStore = {
+  get: () => saving,
+  subscribe: (listener: () => void) => {
+    savingListeners.add(listener);
+    return () => { savingListeners.delete(listener); };
+  },
+};
+function setSaving(value: boolean) {
+  saving = value;
+  for (const listener of savingListeners) listener();
+}
+
+export function createBoardSaver({ revision, send, reload }: {
+  revision: () => number;
+  send: (body: BoardChange & { revision: number }) => Promise<{ revision: number; feature_id?: string }>;
+  reload: () => Promise<void>;
+}): SaveChange {
+  // The reply's revision covers a board that has not been read again yet.
+  let saved = 0;
+  return async change => {
+    if (saving) return { error: "Another change is still saving. Try again in a moment." };
+    setSaving(true);
+    try {
+      const reply = await send({ ...change, revision: Math.max(revision(), saved) });
+      saved = reply.revision;
+      await reload();
+      return { error: null, featureId: reply.feature_id };
+    } catch (failure) {
+      // Reload so a refused stale change can be tried again against the current board.
+      saved = 0;
+      await reload();
+      return { error: failure instanceof Error ? failure.message : "The change was not saved." };
+    } finally {
+      setSaving(false);
+    }
+  };
 }
 
 // Statuses age on their own, so the clock ticks without asking the server.

@@ -1,6 +1,5 @@
-import type { Board, BoardProject } from "@/lib/projectBoard";
+import type { Board, BoardProject, SaveChange } from "@/lib/projectBoard";
 import { linkClass } from "./shared";
-import type { SaveChange } from "./useBoardActions";
 import { useWorkItems } from "./useWorkItems";
 import { WorkList } from "./WorkList";
 

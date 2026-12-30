@@ -1,10 +1,9 @@
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { definitionName, timeLabel } from "@/lib/displayNames";
-import { agoWords, countWords, MAX_MOVE, resultWords, type Board, type WorkItem } from "@/lib/projectBoard";
+import { agoWords, countWords, MAX_MOVE, resultWords, type Board, type SaveChange, type WorkItem } from "@/lib/projectBoard";
 import { MoveDialog } from "./MoveDialog";
 import { buttonClass, linkClass, primaryClass, projectsLink, roleName } from "./shared";
-import type { SaveChange } from "./useBoardActions";
 
 const FIRST = 50;
 const providers: Record<string, string> = { anthropic: "Claude", openai: "Codex" };

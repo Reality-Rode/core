@@ -4,10 +4,10 @@ import { Board } from "@/components/projects/Board";
 import { FeatureView } from "@/components/projects/FeatureView";
 import { linkClass, projectsLink } from "@/components/projects/shared";
 import { UnsortedView } from "@/components/projects/UnsortedView";
-import { useBoardActions, type SaveChange } from "@/components/projects/useBoardActions";
+import { useBoardActions } from "@/components/projects/useBoardActions";
 import { EmptyState, Page } from "@/components/shell";
 import { isAuthoringAvailable } from "@/lib/api";
-import { useClock, useProjectBoard, type BoardFilter } from "@/lib/projectBoard";
+import { projectName, useClock, useProjectBoard, type BoardFilter, type SaveChange } from "@/lib/projectBoard";
 import { useTeamScope } from "@/lib/teamScope";
 
 const SCOPE = "All teams in this organization";
@@ -26,7 +26,7 @@ function Detail({ title, back, children }: { title: string; back: string; childr
 export function ProjectsPage() {
   const { organizationId, scopeQuery } = useTeamScope();
   const [params] = useSearchParams();
-  const { board, error, missing, reload } = useProjectBoard(organizationId);
+  const { board, error, missing, held, reload } = useProjectBoard(organizationId);
   const now = useClock();
   const actions = useBoardActions(organizationId, board, reload);
   // Where a feature's work was last moved, in case the move emptied it.
@@ -58,12 +58,15 @@ export function ProjectsPage() {
   }
 
   if (featureId) {
-    const feature = board.features.find(item => item.id === featureId);
+    const listed = board.features.find(item => item.id === featureId);
     const mergedInto = board.features.find(item => item.merged.some(entry => entry.id === featureId));
+    // One read without the feature is not enough to drop what the person is doing.
+    const kept = listed || mergedInto ? undefined : held.find(item => item.id === featureId);
+    const feature = listed ?? kept;
     const destination = board.features.find(item => item.id === movedTo.current.get(featureId));
     return <Detail key={featureId} title={feature?.name ?? "Feature unavailable"} back={back}>
       {notice}
-      {feature ? <FeatureView organization={organizationId} board={board} feature={feature} now={now} scopeQuery={scopeQuery} save={save} />
+      {feature ? <FeatureView organization={organizationId} board={board} feature={feature} held={Boolean(kept)} now={now} scopeQuery={scopeQuery} save={save} />
         : mergedInto ? <p className="text-sm">This feature was merged into <Link className={linkClass} to={projectsLink(scopeQuery, { feature: mergedInto.id })}>{mergedInto.name}</Link>.</p>
         : <p className="text-sm text-secondary">This feature is no longer on the board.
           {destination && <> Work from it was moved to <Link className={linkClass} to={projectsLink(scopeQuery, { feature: destination.id })}>{destination.name}</Link>.</>}</p>}
@@ -72,7 +75,7 @@ export function ProjectsPage() {
 
   if (unsortedId) {
     const project = board.projects.find(item => item.id === unsortedId);
-    return <Detail key={unsortedId} title={project ? `Unsorted in ${project.name}` : "Project unavailable"} back={back}>
+    return <Detail key={unsortedId} title={project ? `Unsorted in ${projectName(project)}` : "Project unavailable"} back={back}>
       {notice}
       {project ? <UnsortedView organization={organizationId} board={board} project={project} now={now} scopeQuery={scopeQuery} save={save} />
         : <p className="text-sm text-secondary">This project is no longer on the board.</p>}

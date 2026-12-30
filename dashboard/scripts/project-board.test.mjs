@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  createBoardPoller, durationWords, featureStatus, groupBoard, POLL_MS, sortFeatures, tokenUse,
+  createBoardPoller, createBoardSaver, durationWords, featureStatus, groupBoard, labelProjects, POLL_MS,
+  savingStore, sortFeatures, tokenUse,
 } from "../src/lib/projectBoard.ts";
 
 const NOW = Date.parse("2026-12-30T12:00:00Z");
@@ -181,4 +182,92 @@ test("a copy without the service says so and stops asking", async t => {
   assert.equal(states.at(-1).missing, true);
   await tick(60_000);
   assert.equal(calls.length, 1);
+});
+
+test("a feature is held for one successful poll that lacks it, not two", async t => {
+  const withFeature = (version, ids) => () => json({ ...boardBody(version), features: ids.map(id => feature(id)) }, `"${version}"`);
+  const { poller, states, tick } = harness(t, [
+    withFeature("v1", ["a", "b"]), withFeature("v2", ["b"]), () => new Response("{}", { status: 503 }),
+  ]);
+  const held = () => states.at(-1).held.map(item => item.id);
+  poller.start();
+  await settle();
+  await tick();
+  assert.deepEqual(held(), ["a"]);
+  await tick();
+  assert.deepEqual(held(), ["a"], "a failed poll does not count");
+  await tick();
+  assert.deepEqual(held(), [], "a 304 confirms the feature is gone");
+});
+
+test("a second changed board also confirms a missing feature, and a returning one is not held", async t => {
+  const withFeature = (version, ids) => () => json({ ...boardBody(version), features: ids.map(id => feature(id)) }, `"${version}"`);
+  const { poller, states, tick } = harness(t, [
+    withFeature("v1", ["a", "b"]), withFeature("v2", ["b"]), withFeature("v3", ["a", "b"]),
+    withFeature("v4", ["b"]), withFeature("v5", ["b", "c"]),
+  ]);
+  const held = () => states.at(-1).held.map(item => item.id);
+  poller.start();
+  await settle();
+  for (const expected of [["a"], [], ["a"], []]) {
+    await tick();
+    assert.deepEqual(held(), expected);
+  }
+});
+
+test("projects with the same name are numbered the same way in any order", () => {
+  const list = [project("b2", { name: "example-game" }), project("a1", { name: "example-game" }), project("c3")];
+  const labels = projects => Object.fromEntries(labelProjects(projects).map(item => [item.id, item.label]));
+  const expected = { a1: "example-game", b2: "example-game (2)", c3: "c3" };
+  assert.deepEqual(labels(list), expected);
+  assert.deepEqual(labels([...list].reverse()), expected);
+  const board = { version: "1", revision: 1, features: [], projects: labelProjects(list.map(item => ({ ...item, unsorted: 1 }))) };
+  assert.deepEqual(groupBoard(board, NOW, { query: "(2)", status: "all" }).map(group => group.project.id), ["b2"]);
+});
+
+test("saves use the newest revision and reload after a refusal", async () => {
+  let revision = 4;
+  const sent = [];
+  let reloads = 0;
+  const replies = [{ revision: 5, feature_id: "f" }, { revision: 6 }, new Error("The board changed."), { revision: 9 }];
+  const save = createBoardSaver({
+    revision: () => revision,
+    reload: async () => { reloads += 1; },
+    send: async body => {
+      sent.push(body.revision);
+      const reply = replies.shift();
+      if (reply instanceof Error) throw reply;
+      return reply;
+    },
+  });
+  const change = { action: "done", feature_id: "f", done: true };
+  assert.deepEqual(await save(change), { error: null, featureId: "f" });
+  await save(change);
+  assert.deepEqual(await save(change), { error: "The board changed." });
+  revision = 8;
+  await save(change);
+  assert.deepEqual(sent, [4, 5, 6, 8]);
+  assert.equal(reloads, 4);
+});
+
+test("a second save is not sent while one is in flight", async () => {
+  let release;
+  let sends = 0;
+  const states = [];
+  const unsubscribe = savingStore.subscribe(() => states.push(savingStore.get()));
+  const save = createBoardSaver({
+    revision: () => 1, reload: async () => {},
+    send: () => { sends += 1; return new Promise(resolve => { release = () => resolve({ revision: 2 }); }); },
+  });
+  const other = createBoardSaver({ revision: () => 1, reload: async () => {}, send: async () => ({ revision: 3 }) });
+  const change = { action: "done", feature_id: "f", done: true };
+  const first = save(change);
+  assert.equal(savingStore.get(), true);
+  assert.match((await save(change)).error, /still saving/);
+  assert.match((await other(change)).error, /still saving/);
+  release();
+  await first;
+  unsubscribe();
+  assert.equal(sends, 1);
+  assert.deepEqual(states, [true, false]);
 });

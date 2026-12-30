@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -59,7 +60,8 @@ def _org(root, org_id="default"):
     if org_id != "default":
         home = root / "orgs" / org_id
         (home / "data").mkdir(parents=True, exist_ok=True)
-        (home / "org.yaml").write_text(json.dumps({"id": org_id, "name": org_id}), encoding="utf-8")
+        if not (home / "org.yaml").exists():
+            (home / "org.yaml").write_text(json.dumps({"id": org_id, "name": org_id}), encoding="utf-8")
     return resolve_org(root, org_id)
 
 
@@ -88,34 +90,101 @@ def _records(data):
             if path.is_file() and "project-board" not in path.parts}
 
 
-def test_worktrees_are_one_project_clones_stay_apart_and_deleted_worktrees_join_by_commit(root, tmp_path):
+def test_worktrees_are_one_project_and_clones_stay_apart(root, tmp_path):
     data = root / "data"
     app = tmp_path / "work" / "my app"
     sha = _repository(app)
-    linked, gone = tmp_path / "work" / "linked", tmp_path / "work" / "gone"
+    linked = tmp_path / "work" / "linked"
     _git(app, "worktree", "add", "-q", str(linked))
     clone = tmp_path / "other" / "clone"
     clone.parent.mkdir()
     _git(tmp_path, "clone", "-q", str(app), str(clone))
-    (app / "only-here.txt").write_text("x", encoding="utf-8")
-    _git(app, "add", "-A")
-    _git(app, "commit", "-q", "-m", "two")
-    newer = _git(app, "rev-parse", "HEAD")
     _session(data, "main", root=app, sha=sha)
     _session(data, "linked", root=linked, sha=sha)
-    _session(data, "gone", root=gone, sha=newer)
-    index = _index(root)
-    assert [(p["name"], p["unsorted"]) for p in index["projects"]] == [("my app", 3)]
-
     _session(data, "cloned", root=clone, sha=sha)
-    _session(data, "ambiguous", root=tmp_path / "work" / "both", sha=sha)
-    _session(data, "unknown-sha", root=tmp_path / "work" / "lost", sha="a" * 40)
+    _session(data, "gone", root=tmp_path / "work" / "gone", sha=sha)
     _session(data, "no-root")
     index = _index(root)
     assert sorted((p["name"], p["unsorted"]) for p in index["projects"]) == [
-        ("Unknown project", 1), ("both", 1), ("clone", 1), ("lost", 1), ("my app", 3),
+        ("Unknown project", 1), ("clone", 1), ("gone", 1), ("my app", 2),
     ]
     assert str(tmp_path).replace("\\", "\\\\") not in json.dumps(index)
+
+
+@pytest.mark.parametrize("org_id", ["default", "studio"])
+def test_deleted_worktrees_rejoin_only_the_organizations_own_repository(root, tmp_path, monkeypatch, org_id):
+    other = tmp_path / "other"
+    elsewhere = _repository(other)
+    if org_id == "default":
+        own = root
+        sha = _repository(own)
+        data = root / "data"
+    else:
+        own = tmp_path / "game"
+        sha = _repository(own)
+        data = _org(root, org_id).data_dir
+        (data.parent / "org.yaml").write_text(json.dumps(
+            {"id": org_id, "name": org_id, "target_repo": {"path": str(own)}}), encoding="utf-8")
+    looked_in = []
+    real = project_board._commits_in
+
+    def spy(common, shas):
+        looked_in.append(common)
+        return real(common, shas)
+
+    monkeypatch.setattr(project_board, "_commits_in", spy)
+    _session(data, "live", root=own, sha=sha, org=org_id)
+    _session(data, "other", root=other, sha=elsewhere, org=org_id)
+    _session(data, "gone", root=tmp_path / "gone", sha=sha, org=org_id)
+    _session(data, "lost", root=tmp_path / "lost", sha=elsewhere, org=org_id)
+    index = _index(root, org_id)
+    assert sorted((p["name"], p["unsorted"]) for p in index["projects"]) == sorted(
+        [(own.name, 2), ("lost", 1), ("other", 1)])
+    assert looked_in == [(own / ".git").resolve()]
+
+
+def test_a_failed_commit_lookup_is_not_repeated_on_each_read(root, tmp_path, monkeypatch):
+    sha = _repository(root)
+    _session(root / "data", "gone", root=tmp_path / "gone", sha=sha)
+    calls = []
+    monkeypatch.setattr(project_board, "_commits_in", lambda common, shas: calls.append(shas))
+    board = project_board.Board(_org(root))
+    board.reply({"kind": "index"})
+    _session(root / "data", "more", root=tmp_path / "gone-too", sha=sha)
+    board.built = None
+    assert len(board.reply({"kind": "index"})["projects"]) == 2
+    assert len(calls) == 1
+    board.git_retry_at = 0
+    board.built = None
+    board.reply({"kind": "index"})
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("share", [
+    r"\\host\share\repo", "//host/share/repo", "/\\host\\share\\repo", "\\/host/share/repo",
+])
+def test_network_paths_named_by_records_are_never_opened(tmp_path, monkeypatch, share):
+    touched = []
+    for name in ("is_file", "is_dir", "open", "resolve"):
+        real = getattr(Path, name)
+
+        def spy(path, *args, _real=real, **kwargs):
+            if str(path).replace("\\", "/").startswith("//"):
+                touched.append(str(path))
+                raise OSError("network access")
+            return _real(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, name, spy)
+    assert project_board._common_dir(share) is None
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".git").write_text(f"gitdir: {share}\n", encoding="utf-8")
+    assert project_board._common_dir(str(checkout)) is None
+    (checkout / ".git").unlink()
+    (checkout / ".git").mkdir()
+    (checkout / ".git" / "commondir").write_text(share + "\n", encoding="utf-8")
+    assert project_board._common_dir(str(checkout)) is None
+    assert touched == []
 
 
 def test_bare_repository_and_foreign_path_styles_do_not_fail(root, tmp_path):
@@ -170,23 +239,23 @@ def test_choices_survive_a_new_process_and_records_are_never_changed(root):
     key = _items(root, unsorted=project)[0]["key"]
 
     def command(body):
+        line = json.dumps({"kind": "save", "org": "default", "request": body})
         done = subprocess.run(
-            [sys.executable, "-B", "-P", "-m", "pipeline.project_board", "--repo", str(root),
-             "--org", "default", "save"],
-            input=json.dumps(body), capture_output=True, text=True, cwd=root,
+            [sys.executable, "-B", "-P", "-m", "pipeline.project_board", "--repo", str(root), "serve"],
+            input=line + "\n", capture_output=True, text=True, cwd=root,
             env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)},
         )
         assert done.stderr == ""
-        return json.loads(done.stdout), done.returncode
+        return json.loads(done.stdout)["data"]
 
-    assert command({"action": "rename_project", "revision": 0, "project_id": project, "name": " Game "}) == (
-        {"ok": True, "revision": 1}, 0)
-    assert command({"action": "rename", "revision": 1, "feature_id": a, "name": "Castle"})[0]["ok"]
-    stale, code = command({"action": "rename", "revision": 1, "feature_id": a, "name": "Lost"})
-    assert (stale["ok"], code) == (False, 1) and stale["error"].startswith("The board changed.")
-    assert command({"action": "merge", "revision": 2, "feature_id": b, "into": a})[0]["feature_id"] == a
-    created = command({"action": "create", "revision": 3, "name": "Market", "items": [key]})[0]["feature_id"]
-    assert command({"action": "done", "revision": 4, "feature_id": a, "done": True})[0]["ok"]
+    assert command({"action": "rename_project", "revision": 0, "project_id": project, "name": " Game "}) == {
+        "ok": True, "revision": 1}
+    assert command({"action": "rename", "revision": 1, "feature_id": a, "name": "Castle"})["ok"]
+    stale = command({"action": "rename", "revision": 1, "feature_id": a, "name": "Lost"})
+    assert not stale["ok"] and stale["error"].startswith("The board changed.")
+    assert command({"action": "merge", "revision": 2, "feature_id": b, "into": a})["feature_id"] == a
+    created = command({"action": "create", "revision": 3, "name": "Market", "items": [key]})["feature_id"]
+    assert command({"action": "done", "revision": 4, "feature_id": a, "done": True})["ok"]
 
     index = _index(root)
     assert index["revision"] == 5 and index["projects"][0]["name"] == "Game" and index["projects"][0]["named"]
@@ -323,13 +392,83 @@ def test_no_reply_contains_a_local_path_or_secret(root, tmp_path):
     _session(root / "data", "a", root=repo, sha=sha, task=task, workflow_run_id=str(repo), role_id=str(repo))
     index = _index(root)
     feature, = index["features"]
-    _save(root, "rename", feature_id=feature["id"], name=r"See C:\Users\someone\x.txt")
-    index = _index(root)
     text = json.dumps([index, _items(root, feature=feature["id"])])
     for leaked in ("secret place", "someone", "abcdef123456"):
         assert leaked not in text
-    assert index["features"][0]["name"] == "See [path]"
     assert "/api/orgs" in text and index["projects"][0]["name"] == "game"
+
+
+@pytest.mark.parametrize("path", [
+    "/c/Users/someone/game/a.py", "/d/someone/a.py", "//server/share/someone/a.py", "/Applications/someone/a",
+    "/workspaces/someone/a.py", "file:/home/someone/a.py", "file:///c:/someone/a.py", r"\Users\someone\a.py",
+    r"\\server\share\someone", "at:/home/someone/a.py", r"C:\Program Files\someone\a.py", "~/someone/a.py",
+])
+def test_local_paths_are_hidden(path):
+    text = project_board._text(f"Fix {path} today")
+    assert "someone" not in text and "[path]" in text and text.endswith("today")
+    assert project_board._private(path)
+
+
+@pytest.mark.parametrize("text", [
+    "and/or", "Open /projects and /api/orgs", "Read http://host.invalid/data/x", "a // comment",
+    "Ratio 1/2 of N/A", r"Match \d+\w in the text", "Home/users page", "Docs: https://example.invalid/c/a",
+])
+def test_ordinary_text_is_not_taken_for_a_path(text):
+    assert project_board._text(text) == text and not project_board._private(text)
+
+
+@pytest.mark.parametrize("piece", ["/", "\\", "//a", "a ", "/c/", "C:\\a b ", "file:", " \\Users\\"])
+def test_path_hiding_stays_fast_on_repetitive_text(piece):
+    start = time.perf_counter()
+    project_board._PATHS.sub("[path]", (piece * 4000)[:4000])
+    assert time.perf_counter() - start < 1
+
+
+@pytest.mark.parametrize("name", [
+    "Password: reset flow", "API_KEY=abcdef123456", r"See C:\Users\someone\x.txt", "Fix /home/someone/x",
+])
+def test_names_that_cleaning_would_change_are_refused_and_never_shown(root, name):
+    _session(root / "data", "a", workflow_run_id="a")
+    index = _index(root)
+    fid, pid = index["features"][0]["id"], index["projects"][0]["id"]
+    for request in ({"action": "rename", "feature_id": fid, "name": name},
+                    {"action": "rename_project", "project_id": pid, "name": name}):
+        with pytest.raises(project_board.BoardError, match="passwords, keys or file paths"):
+            _save(root, request.pop("action"), **request)
+    # A hand-edited file is not trusted either.
+    path = root / "data" / "project-board" / "board.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"schema": 1, "revision": 0, "names": {fid: name}, "projects": {pid: name},
+                                "moves": {}, "merged": {}, "done": {}}), encoding="utf-8")
+    index = _index(root)
+    assert name not in (index["features"][0]["name"], index["projects"][0]["name"])
+    assert not index["features"][0]["named"] and not index["projects"][0]["named"]
+
+
+def test_saved_names_are_shown_exactly_as_accepted(root):
+    _session(root / "data", "a", workflow_run_id="a")
+    fid = _index(root)["features"][0]["id"]
+    for name in ("Token budget  and/or /projects", "Secrets policy"):
+        _save(root, "rename", feature_id=fid, name=name)
+        assert _index(root)["features"][0]["name"] == name
+
+
+def test_moved_in_items_do_not_rename_a_feature_or_move_it(root):
+    data = root / "data"
+    _session(data, "old", root="/absent/first", at="2026-01-01T00:00:00Z")
+    _session(data, "own", root="/absent/second", workflow_run_id="run", at="2026-02-01T00:00:00Z")
+    index = _index(root)
+    feature, = index["features"]
+    first = next(p for p in index["projects"] if p["name"] == "first")
+    key = _items(root, unsorted=first["id"])[0]["key"]
+    _save(root, "move", items=[key], feature_id=feature["id"])
+    moved, = _index(root)["features"]
+    assert (moved["name"], moved["project_id"], moved["sessions"]) == ("Task own", feature["project_id"], 2)
+    # With nothing of its own left, the moved items describe it.
+    own = next(i for i in _items(root, feature=feature["id"]) if i["session_id"] == "own")
+    _save(root, "move", items=[own["key"]], feature_id=None)
+    only, = _index(root)["features"]
+    assert (only["name"], only["project_id"]) == ("Task old", first["id"])
 
 
 def test_managed_runs_group_by_run_and_hide_their_compatibility_sessions(root):
@@ -370,8 +509,13 @@ def test_corrupt_board_is_reported_and_never_overwritten(root):
     index = _index(root)
     path = root / "data" / "project-board" / "board.json"
     path.parent.mkdir(exist_ok=True)
-    for content in ("{", "[]", '{"schema":1,"revision":0}',
-                    '{"schema":1,"revision":0,"names":{"a":1},"projects":{},"moves":{},"merged":{},"done":{}}'):
+    def board(**maps):
+        empty = {key: {} for key in ("names", "projects", "moves", "merged", "done")}
+        return json.dumps({"schema": 1, "revision": 0, **empty, **maps})
+
+    fid = index["features"][0]["id"]
+    for content in ("{", "[]", '{"schema":1,"revision":0}', board(names={fid: 1}), board(names={"/home/x": "y"}),
+                    board(merged={fid: "/home/x"}), board(moves={"i-" + "0" * 20: "secret"})):
         path.write_text(content, encoding="utf-8")
         with pytest.raises(project_board.BoardUnreadable):
             _index(root)
@@ -418,11 +562,79 @@ def test_cache_is_reused_rebuilt_and_changed_files_are_reread(root, monkeypatch)
 
     first.unlink()
     assert len(server().reply({"kind": "index"})["features"]) == 1
-    for content in ("{", '{"schema":1,"org":"default","files":{"x":[1,2,{"sid":[]}]}}'):
+    saved = json.loads(cache.read_text(encoding="utf-8"))
+    wrong = []
+    for field, value in (("title", 5), ("turn", "1"), ("sha", "--all"), ("experiment", None)):
+        damaged = json.loads(json.dumps(saved))
+        for path, entry in damaged["files"].items():
+            if path.endswith(".json"):
+                entry[2][field] = value
+        wrong.append(json.dumps(damaged))
+    for content in ("{", '{"schema":1,"org":"default","files":[]}',
+                    '{"schema":1,"org":"default","files":{"x":[1,2,{"sid":[]}]}}', *wrong):
         cache.write_text(content, encoding="utf-8")
         read.clear()
         assert len(server().reply({"kind": "index"})["features"]) == 1
         assert "b.json" in read and json.loads(cache.read_text(encoding="utf-8"))["files"]
+
+
+def test_an_unexpected_build_error_drops_the_cache_and_rebuilds_once(root, monkeypatch):
+    _session(root / "data", "a", workflow_run_id="a")
+    project_board.Board(_org(root), write_cache=True).reply({"kind": "index"})
+    real = project_board._assemble
+    failures = []
+
+    def fail_once(records, board):
+        if not failures:
+            failures.append(1)
+            raise KeyError("damaged")
+        return real(records, board)
+
+    monkeypatch.setattr(project_board, "_assemble", fail_once)
+    board = project_board.Board(_org(root), write_cache=True)
+    assert len(board.reply({"kind": "index"})["features"]) == 1
+    monkeypatch.setattr(project_board, "_assemble", lambda *args: {}["always"])
+    board.built = None
+    with pytest.raises(KeyError):
+        board.reply({"kind": "index"})
+
+
+def test_a_failed_or_half_written_read_keeps_known_work_and_retries(root, monkeypatch):
+    data = root / "data"
+    path = _session(data, "a", workflow_run_id="a")
+    board = project_board.Board(_org(root))
+    version = board.reply({"kind": "index"})["version"]
+    _session(data, "a", workflow_run_id="a", task="Finished writing")
+    full = path.read_text(encoding="utf-8")
+    real = project_board._read_snapshot
+
+    def locked(target):
+        raise ValueError("unstable")
+
+    monkeypatch.setattr(project_board, "_read_snapshot", locked)
+    assert board.reply({"kind": "index"})["version"] == version and board.built is None
+    monkeypatch.setattr(project_board, "_read_snapshot", real)
+    stamp = path.stat()
+    path.write_text(full[:20].ljust(len(full)), encoding="utf-8")
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert board.reply({"kind": "index"})["version"] == version and board.built is None
+    # Same size and time as the half-written state, as a coarse file system can report.
+    path.write_text(full, encoding="utf-8")
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert "Finished writing" in _by_name(board.reply({"kind": "index"}))
+    assert board.built is not None
+
+
+def test_a_file_that_stays_broken_stops_being_read(root, monkeypatch):
+    _session(root / "data", "a", workflow_run_id="a")
+    (root / "data" / "role-sessions" / "broken.json").write_text("{", encoding="utf-8")
+    board = project_board.Board(_org(root))
+    for _ in range(project_board._PARSE_ATTEMPTS):
+        board.reply({"kind": "index"})
+    assert board.built is not None
+    monkeypatch.setattr(project_board, "_read_snapshot", lambda path: pytest.fail("read again"))
+    board.built = None
+    board.reply({"kind": "index"})
 
 
 def test_default_reads_linked_worktree_data_once_per_session(root):
@@ -456,15 +668,21 @@ def test_protocol_reports_unchanged_missing_unreadable_and_unavailable(root):
         {"kind": "index", "org": "missing"},
         {"kind": "items", "org": "default"},
         {"kind": "index", "org": "default", "repo": "x"},
-        b"[bad", b" " * 9000,
+        b"[bad", b" " * 200_000,
     )
     assert replies[0] == {"ok": True, "data": {"unchanged": True}}
     assert replies[1]["data"]["version"] == version and len(replies[1]["data"]["items"]) == 1
     assert replies[2] == replies[3] == {"ok": True, "data": {"notFound": True}}
     assert replies[4:] == [{"ok": False, "error": "unavailable"}] * 5
+    save = {"kind": "save", "org": "default"}
+    rename = {"action": "rename", "revision": 0, "feature_id": fid, "name": "Castle " + "x" * 100}
+    refused, saved = exchange({**save, "request": []}, {**save, "request": rename})
+    assert refused["data"] == {"ok": False, "error": "Invalid project board request."}
+    assert saved["data"] == {"ok": True, "revision": 1, "feature_id": fid}
     path = root / "data" / "project-board" / "board.json"
-    path.parent.mkdir(exist_ok=True)
     path.write_text("{", encoding="utf-8")
+    broken, = exchange({**save, "request": rename})
+    assert broken["data"]["ok"] is False and "board file" in broken["data"]["error"]
     assert exchange({"kind": "index", "org": "default"}) == [{"ok": True, "data": {"error": "board_unreadable"}}]
 
 
