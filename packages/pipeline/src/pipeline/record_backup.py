@@ -481,7 +481,7 @@ def _copy_definitions(org: OrgPaths, source: _Source, files: Path, stage: Path, 
                         copied.append(_store(path, read, files / source.label(path), source, stage))
                 except _Changed:
                     signatures.pop(path)  # Start again below.
-                    (files / path.relative_to(source.root)).unlink(missing_ok=True)
+                    (files / source.label(path)).unlink(missing_ok=True)
             if pending:
                 time.sleep(1.2)  # Windows waits a second between tries for a lock. Let writers in.
         with _waiting(lambda: _authoring_lock(org)):
