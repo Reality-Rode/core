@@ -8,6 +8,10 @@ One task is one harness session and one record. Tool calls are kept in a local d
 tool names and paths until the task is completed, replaced or abandoned. A hook never
 records a task as passed: a finished reply is not evidence that the work is right.
 
+`PreToolUse` refuses file edits that the role may not make and asks the user about calls
+it cannot judge. It guides a cooperative agent and is not a security sandbox. The Git
+check at the end of a task stays the final evidence.
+
 Tool events run on every call, so the harness is imported only when it is needed.
 """
 from __future__ import annotations
@@ -29,7 +33,7 @@ from typing import Any
 
 from .org_resolver import find_code_root
 
-EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure",
+EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
           "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
 # Claude Code replaces longer context with a file and a short preview.
 CONTEXT_LIMIT = 9_000
@@ -40,8 +44,22 @@ SWEEP_SECONDS = 5  # The user waits for a session to start.
 SWEEP_ATTEMPTS = 3
 FILE_WAIT_SECONDS = 2
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
-# The harness knows these two edit tools by name.
-_EDIT_TOOLS = {"Edit": "Edit", "Write": "Write", "MultiEdit": "Edit", "NotebookEdit": "Edit"}
+_EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
+_SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
+# Built-in tools that cannot change project files themselves. An agent they start has its own role.
+_OTHER_TOOLS = (
+    "Agent", "Artifact", "AskUserQuestion", "CronCreate", "CronDelete", "CronList", "EnterPlanMode", "ExitPlanMode",
+    "Glob", "Grep", "LSP", "ListAgents", "ListMcpResourcesTool", "PushNotification", "Read", "ReadMcpResourceTool",
+    "ReportFindings", "ScheduleWakeup", "SendMessage", "SendUserFile", "Skill", "StructuredOutput", "SubagentHandback",
+    "Task", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite", "ToolSearch",
+    "WebFetch", "WebSearch", "Workflow",
+)
+_READING_MCP_TOOL = re.compile(
+    r"mcp__(plugin_realityrode_)?realityrode-knowledge__(retrieve|search|metadata|status)")
+# How to register the policy hook. A crash or timeout must block the call, which needs this version.
+POLICY_MATCHER = f"^(?!({'|'.join(_OTHER_TOOLS)})$)"
+POLICY_ON_FAILURE = "block"
+MIN_VERSION = (2, 1, 295)
 _OWN_COMMAND = "pipeline.claude_hook"
 _OWN_CALL = re.compile(r"(?:& )?[^;&|\n]* -m pipeline\.claude_hook [^;&|\n]*")
 # Prompts can hold private text, so records get this name instead.
@@ -74,6 +92,8 @@ class Adapter:
         options = [f"--{name.replace('_', '-')}={value}" for name in ("data_dir", "knowledge_dir")
                    if (value := getattr(self, name))]
         organization = [f"--org={self.org}"] if self.org else []
+        if command[0] in ("admit", "show", "switch"):
+            options.append("--with-session-file")
         output = io.StringIO()
         try:
             with redirect_stdout(output):
@@ -199,13 +219,14 @@ class Adapter:
     def begin(self, event: dict[str, Any], key: str, parent: str | None, project: str, label: str,
               text: str, fallback_role: str | None = None) -> dict[str, Any]:
         """Admit a session that has no local draft yet. The fallback applies when the text suggests no role."""
+        _require_version()
         state = {"harness_session": key, "parent": parent, "project": project, "org": self.org, "tasks": 1,
                  "turn": 0, "open": False}
         # After an interruption the harness may already know this session. Keep its role.
         reply = self.harness("show", f"--session={key}", f"--repo={project}")
         if reply.get("ok") is True:
             self._check(reply)
-            state.update(open=True, role=reply["role_id"])
+            state.update(open=True, role=reply["role_id"], session_file=reply.get("session_file"))
             self.save(key, state)
         else:
             from .session_hook import SUGGESTION_THRESHOLD
@@ -224,7 +245,7 @@ class Adapter:
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
         self._check(reply)
-        state.update(open=True, delivered=False, role=reply["role_id"])
+        state.update(open=True, delivered=False, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
 
@@ -232,7 +253,7 @@ class Adapter:
         reply = self.harness("switch", f"--session={state['harness_session']}", f"--role={role}",
                              "--provider=anthropic", f"--repo={state['project']}")
         self._check(reply)
-        state.update(open=True, role=reply["role_id"])
+        state.update(open=True, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
 
@@ -246,6 +267,7 @@ class Adapter:
 
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
         """Return the role pack and session notes, within Claude Code's limit."""
+        _require_version()
         heading = f"RealityRode is active. Session: {state['harness_session']}\n"
         if state["parent"]:
             notes = "RealityRode records this agent when it finishes. Do not run admit or record yourself."
@@ -276,7 +298,19 @@ class Adapter:
     def show(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
         reply = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
         self._check(reply)
+        if reply.get("session_file") and state.get("session_file") != reply["session_file"]:
+            state["session_file"] = reply["session_file"]
+            self.save(key, state)
         return reply
+
+    def limits(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
+        """Read the harness's own file, so a handoff or role change applies to the next call."""
+        if not state.get("session_file"):  # Saved before this adapter kept the path.
+            with self.lock(key):
+                self.show(key, state)
+        path = Path(state["session_file"])
+        # The harness may be halfway through writing the file.
+        return _when_free(lambda: json.loads(path.read_text(encoding="utf-8")), (PermissionError, ValueError))
 
     # Events
 
@@ -320,6 +354,57 @@ class Adapter:
             "RealityRode already recorded the previous task. The role is unchanged. If this is a new task, first run "
             f"`{self.command('new-task', f'--session {key}', '--task \"<short summary>\"')}`."))
 
+    def policy(self, event: dict[str, Any]) -> dict[str, Any]:
+        """Decide one tool call from the limits that the harness saved for this session."""
+        tool = str(event.get("tool_name") or "")
+        if tool in _OTHER_TOOLS or _READING_MCP_TOOL.fullmatch(tool):
+            return {}
+        arguments = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
+        _require_version()
+        key = _actor(event)
+        state = self.load(key)
+        limits = self.limits(key, state) if state else {}
+        scopes = [limits]
+        # An agent has its own role, but it works inside the paths of the session that started it.
+        if state and state["parent"] and (owner := self.load(state["parent"])):
+            scopes.append(self.limits(state["parent"], owner))
+        role = limits.get("role_id")
+        assigned = [scope for scope in scopes if scope.get("assigned_paths")]
+        read_only = (not state or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
+                     or any(scope.get("cancelled") is True or scope.get("studio_project") and not scope.get("assigned_paths")
+                            for scope in scopes))
+        if not read_only and not assigned:
+            return {}
+        who = f"The role {role}" if role else "A session that RealityRode has not admitted"
+        if tool in _EDIT_TOOLS:
+            if read_only and limits.get("docs_only") is not True:
+                instead = ("Describe the change in your reply, or ask the user whether to change the role." if role
+                           else f"Ask the user to send a new message, or run `{self.command('check')}`.")
+                return _decision("deny", f"{who} may not edit files. {instead}")
+            path = str(arguments.get("file_path") or arguments.get("notebook_path") or "")
+            outside = next((scope for scope in assigned or scopes if not _assigned(path, event, state, scope)), None)
+            if outside is None:
+                return {}
+            return _decision("deny", f"{who} may edit only {json.dumps(outside.get('assigned_paths') or [])}. Work inside "
+                                     "these paths, or ask the user to assign this one. A folder must be assigned with a "
+                                     "\"/\" at the end.")
+        if tool in _SHELL_TOOLS:
+            command = str(arguments.get("command") or "")
+            # Changing the role or task can lift the limits, so the user decides.
+            if self._only_records(command) or (
+                    _only_reads(command) if read_only else not re.search(r"pipeline\.(claude|session)_hook", command)):
+                return {}
+            return _decision("ask", f"{who} has limits that this command could go around. Allow it only if it "
+                                    "changes nothing the role may not change.")
+        return _decision("ask", f"RealityRode does not know whether {tool} can change files, and {who[0].lower()}{who[1:]} "
+                                "has limits on edits.")
+
+    def _only_records(self, command: str) -> bool:
+        """The session must be able to finish its own task."""
+        command, complete = command.strip().removeprefix("& "), self.command("complete") + " "
+        return command == self.command("check") or (
+            command.startswith(complete) and _PLAIN_ARGUMENTS.fullmatch(command.removeprefix(complete)) is not None)
+
     def tool(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _actor(event)
         folder = self.folder(key)
@@ -348,9 +433,10 @@ class Adapter:
                 self.save(key, state)
                 return _context_reply(event, self.context(key, state, self.show(key, state)))
             owner = self.load(parent) or {}
+            role = self.limits(parent, owner).get("role_id") if owner else None  # A handoff may have changed it.
             kind = str(event.get("agent_type") or "agent")
             return self.begin(event, key, parent, owner.get("project") or _project(event),
-                              _summary(f"Claude Code agent: {kind}"), kind, owner.get("role"))
+                              _summary(f"Claude Code agent: {kind}"), kind, role)
 
     def subagent_stop(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _actor(event)
@@ -527,12 +613,85 @@ def _is_edit(item: dict[str, Any]) -> bool:
 
 
 def _harness_action(item: dict[str, Any]) -> dict[str, str]:
-    """Name the tool as the harness does. Only an edit needs its path."""
+    """Only an edit needs its path."""
     if item["tool"] not in _EDIT_TOOLS:
         return {"tool": item["tool"]}
     if item["failed"]:
         return {"tool": f"failed-{item['tool']}"}
-    return {"tool": _EDIT_TOOLS[item["tool"]], "path": item.get("path", "")}
+    return {"tool": item["tool"], "path": item.get("path", "")}
+
+
+# Reading commands that a role without edit rights can run unasked. This is not a shell
+# parser. Anything unusual, such as a redirect, substitution or variable, goes to the user.
+_READING_COMMANDS = {
+    "cat", "cd", "cut", "diff", "dir", "echo", "findstr", "get-childitem", "get-content", "get-item", "get-location",
+    "grep", "head", "ls", "nl", "pwd", "rg", "select-string", "stat", "tail", "test-path", "type", "wc", "which",
+}
+_READING_GIT = {"blame", "diff", "grep", "log", "ls-files", "ls-tree", "merge-base", "rev-parse", "show", "status"}
+# Options that write a file or start another program. Git accepts shortened option names.
+_ACTING_OPTION = re.compile(r"--(ou|op|ext|textc|pre$|pre=|hostname-bin)|-O")
+_UNUSUAL = re.compile(r"[<>`$(){}\r\n]|(?<!&)&(?!&)")
+_PLAIN_ARGUMENTS = re.compile(r"[A-Za-z0-9 _=-]*")
+
+
+def _only_reads(command: str) -> bool:
+    command = re.sub(r" 2>(&1| ?/dev/null)(?= |$)", "", command)  # Joins or drops error output only.
+    # Operators inside quotes are text. Skip this where Bash and PowerShell could disagree about where a quote ends.
+    if not re.search("[\\\\\u2018-\u201f]|--%", command):
+        command = re.sub(r"\"[^\"]*\"|'[^']*'", lambda quoted: re.sub(r"[|;&<>(){}]", "_", quoted[0]), command)
+    if _UNUSUAL.search(command):
+        return False
+    for part in re.split(r"&&|[|]{1,2}|;", command):
+        # Quotes and backslashes can hide an option from this check, but not from the shell.
+        words = re.sub(r"[\"'\\]", "", part).split()
+        if not words or any(_ACTING_OPTION.match(word) for word in words):
+            return False
+        if words[0] == "git":
+            if words[1:2] == ["--no-pager"]:
+                del words[1]
+            if words[1:] == ["branch", "--show-current"]:
+                continue
+            if len(words) < 2 or words[1] not in _READING_GIT:
+                return False
+        elif words[0].lower() not in _READING_COMMANDS:
+            return False
+    return True
+
+
+def _assigned(path: str, event: dict[str, Any], state: dict[str, Any], limits: dict[str, Any]) -> bool:
+    """Compare the file that would really change with the assigned paths, as the Git check does."""
+    from .git_enforcement import path_allowed
+
+    if not path:
+        return False
+    project = state["project"]
+    root = Path(os.path.realpath(
+        limits.get("studio_project") or (limits.get("git_baseline") or {}).get("worktree_root") or project))
+    try:
+        relative = Path(os.path.realpath(Path(event.get("cwd") or project) / path)).relative_to(root).as_posix()
+    except ValueError:
+        return False
+    # A colon names a hidden stream of another file on Windows.
+    if (os.name == "nt" and ":" in relative) or not path_allowed(relative, limits["assigned_paths"], literal=True):
+        return False
+    if limits.get("docs_only") is True:
+        from .edit_scope import is_document_claim
+
+        return is_document_claim(root, relative)
+    return True
+
+
+def _decision(decision: str, reason: str) -> dict[str, Any]:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
+                                   "permissionDecisionReason": f"RealityRode: {reason}"}}
+
+
+def _require_version() -> None:
+    """Older versions let a call through when its policy hook crashes."""
+    # Claude Code names itself to the programs it starts. Without that, the version is unknown.
+    found = re.match(r"claude-code_(\d+)-(\d+)-(\d+)", os.environ.get("AI_AGENT", ""))
+    if found and tuple(map(int, found.groups())) < MIN_VERSION:
+        raise HookError(f"Claude Code {'.'.join(map(str, MIN_VERSION))} or later is required. Update it and start again")
 
 
 def _identifier(event: dict[str, Any], name: str) -> str:
@@ -566,13 +725,13 @@ def _summary(text: str) -> str:
     return words if len(words) <= TASK_LIMIT else words[:TASK_LIMIT].rsplit(" ", 1)[0] + "..."
 
 
-def _when_free(action):
+def _when_free(action, busy: type[Exception] | tuple[type[Exception], ...] = PermissionError):
     """Windows refuses to read or replace a file for the moment another process has it open."""
     deadline = time.monotonic() + FILE_WAIT_SECONDS
     while True:
         try:
             return action()
-        except PermissionError:
+        except busy:
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.02)
@@ -609,6 +768,8 @@ def _failure(adapter: Adapter | None, name: str, problem: Exception) -> dict[str
             adapter.problem.write_text(f"{time.strftime('%Y-%m-%d %H:%M')} {name}: {reason}", encoding="utf-8")
         except OSError:
             pass  # The reply below still reports it.
+    if name == "PreToolUse":
+        return _decision("deny", f"The role limits could not be checked: {reason}. Tell the user.{check}")
     if name in ("SessionStart", "UserPromptSubmit", "SubagentStart"):
         notice = f"RealityRode is not active for this session: {reason}. No role or policies were added.{check}"
         return {"systemMessage": notice, **_context_reply({"hook_event_name": name}, notice)}
@@ -616,6 +777,14 @@ def _failure(adapter: Adapter | None, name: str, problem: Exception) -> dict[str
 
 
 def _run_event(args: argparse.Namespace) -> int:
+    # Claude Code ignores a reply with other text around it, and the call would go through.
+    with redirect_stdout(sys.stderr):
+        reply = _reply(args)
+    print(json.dumps(reply))
+    return 0
+
+
+def _reply(args: argparse.Namespace) -> dict[str, Any]:
     adapter = None
     try:
         adapter = Adapter(args)
@@ -627,7 +796,7 @@ def _run_event(args: argparse.Namespace) -> int:
             os.chdir(project)  # The harness finds the project's team from here.
         reply = {
             "SessionStart": adapter.session_start, "UserPromptSubmit": adapter.prompt,
-            "PostToolUse": adapter.tool, "PostToolUseFailure": adapter.tool,
+            "PreToolUse": adapter.policy, "PostToolUse": adapter.tool, "PostToolUseFailure": adapter.tool,
             "SubagentStart": adapter.subagent_start, "SubagentStop": adapter.subagent_stop,
             "Stop": adapter.stop, "SessionEnd": adapter.session_end,
         }[args.event](event)
@@ -636,8 +805,7 @@ def _run_event(args: argparse.Namespace) -> int:
     if adapter and adapter.damaged:
         notice = f"RealityRode set aside {adapter.damaged} damaged session file(s). That work was not recorded."
         reply["systemMessage"] = " ".join(filter(None, (reply.get("systemMessage"), notice)))
-    print(json.dumps(reply))
-    return 0
+    return reply
 
 
 def main(argv: list[str] | None = None) -> int:

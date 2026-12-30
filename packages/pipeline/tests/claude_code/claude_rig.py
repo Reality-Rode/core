@@ -228,9 +228,9 @@ class Workspace:
         self.home.mkdir()
         self.log.mkdir()
 
-    def add_hook(self, event: str, args: list[str], matcher: str | None = None) -> None:
+    def add_hook(self, event: str, args: list[str], matcher: str | None = None, **options: Any) -> None:
         """Register a Python hook without a shell, so quoting is the same on every system."""
-        entry: dict[str, Any] = {"hooks": [{"type": "command", "command": sys.executable, "args": args, "timeout": 60}]}
+        entry: dict[str, Any] = {"hooks": [{"type": "command", "command": sys.executable, "args": args, "timeout": 60, **options}]}
         if matcher:
             entry["matcher"] = matcher
         self.hooks.setdefault(event, []).append(entry)
