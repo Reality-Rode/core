@@ -190,7 +190,7 @@ def test_block_maps_each_host_to_its_provider(project):
 
 
 @pytest.mark.parametrize("original", [
-    b"# Mine", b"\xef\xbb\xbf# Mine\r\n\r\n", "\u500b\u4eba\n".encode(), b"# Mine\r", b"`@AGENTS.md`\n",
+    b"# Mine", b"<details>\nMine\n</details>\n", b"<div>Mine</div>", b"\xef\xbb\xbf# Mine\r\n\r\n", "\u500b\u4eba\n".encode(), b"# Mine\r", b"`@AGENTS.md`\n",
 ])
 def test_claude_import_is_offered_and_removal_restores_every_byte(project, original):
     setup, issue, path = project
@@ -206,6 +206,8 @@ def test_claude_import_is_offered_and_removal_restores_every_byte(project, origi
     assert claude.read_bytes() == original
     done = issue("install-claude", version=installed["claude"]["version"])["instructions"]
     assert done["claude"]["status"] == "current" and done["status"] == "current"
+    # Without a blank line first, Claude Code reads the import as part of preceding HTML.
+    assert b"-->\n\n@AGENTS.md" in claude.read_bytes().replace(b"\r\n", b"\n")
     assert claude.read_bytes().startswith(original) and claude.read_bytes().count(b"RealityRode:begin") == 1
     assert issue("install-claude", version=done["claude"]["version"])["error"] == "REFUSE_STALE"
     agents = path.read_bytes()
@@ -230,6 +232,20 @@ def test_claude_file_is_never_created(project):
     ("CLAUDE.md", "```\n@AGENTS.md\n```", "absent"),
     ("CLAUDE.md", "<!-- @AGENTS.md -->\ntext", "absent"),
     ("CLAUDE.md", "mail me@AGENTS.md", "absent"),
+    ("CLAUDE.md", "Example:\n\n    @AGENTS.md\n", "absent"),
+    ("CLAUDE.md", "`` @AGENTS.md ``", "absent"),
+    ("CLAUDE.md", "`code\n@AGENTS.md\nspan`", "absent"),
+    ("CLAUDE.md", "<div>\n@AGENTS.md\n</div>\n", "absent"),
+    ("CLAUDE.md", "<!--\n\n@AGENTS.md\n\n-->\n", "absent"),
+    ("CLAUDE.md", "<pre>\n\n@AGENTS.md\n\n</pre>\n", "absent"),
+    ("CLAUDE.md", "````\n```\n@AGENTS.md\n```\n````\n", "absent"),
+    ("CLAUDE.md", "- item\n\n    ```\n@AGENTS.md\n    ```\n", "absent"),
+    ("CLAUDE.md", "@AGENTS.md** x", "absent"),
+    ("CLAUDE.md", "```\ncode\n```\n\n@AGENTS.md\n", {"status": "imported"}),
+    ("CLAUDE.md", "[x]: @AGENTS.md", "absent"),
+    ("CLAUDE.md", "# Mine\n```\nnever closed\n", {"status": "refused"}),
+    ("CLAUDE.md", "<pre>\nnever closed\n", {"status": "refused"}),
+    ("CLAUDE.md", "<pre>closed</pre>\n", "absent"),
     ("CLAUDE.md", "@AGENTS.md.bak and @docs/AGENTS.md", "absent"),
     (".claude/CLAUDE.md", "text", {"status": "manual", "file": ".claude/CLAUDE.md", "line": "@../AGENTS.md"}),
     (".claude/CLAUDE.md", "@../AGENTS.md", {"status": "imported"}),
@@ -281,3 +297,31 @@ def test_claude_import_refuses_a_stale_preview(project):
 def test_claude_code_skill_matches_its_source():
     folder = "skills/realityrode-workflow/SKILL.md"
     assert (ROOT / ".claude" / folder).read_bytes() == (ROOT / ".agents" / folder).read_bytes()
+
+
+def test_import_without_agents_file_is_reported_and_can_be_removed(project):
+    setup, issue, path = project
+    setup()
+    claude = path.with_name("CLAUDE.md")
+    claude.write_bytes(b"# Mine\n")
+    result = issue("install", version=issue()["instructions"]["version"])["instructions"]
+    result = issue("install-claude", version=result["claude"]["version"])["instructions"]
+    result = issue("remove", version=result["version"])["instructions"]
+    assert not path.exists() and result["claude"]["status"] == "dangling"
+    result = issue("remove-claude", version=result["claude"]["version"])["instructions"]
+    assert result["claude"]["status"] == "absent" and claude.read_bytes() == b"# Mine\n"
+
+
+def test_import_can_be_removed_after_an_unclosed_fence_appears(project):
+    setup, issue, path = project
+    setup()
+    claude = path.with_name("CLAUDE.md")
+    claude.write_bytes(b"# Mine\n")
+    result = issue("install", version=issue()["instructions"]["version"])["instructions"]
+    issue("install-claude", version=result["claude"]["version"])
+    claude.write_bytes(b"```\n" + claude.read_bytes())
+    assert issue()["instructions"]["claude"] == {"status": "refused"}
+    org = project_onboarding.resolve_org(path.parent.parent / "engine", "sample")
+    version = project_onboarding._claude_edit(org)[2]["version"]
+    assert issue("remove-claude", version=version)["ok"]
+    assert claude.read_bytes() == b"```\n# Mine\n"

@@ -47,10 +47,12 @@ Report checks, results and blockers through the assigned workflow. For admitted 
 Include `--shell-ran` if you ran shell commands. Keep credentials and private configuration outside the repository.
 """
 # Claude Code skips AGENTS.md when a CLAUDE.md does not import it.
-_CLAUDE_BODY = "@AGENTS.md\n"
+# The blank line ends any HTML the file finishes with, where imports are ignored.
+_CLAUDE_BODY = "\n@AGENTS.md\n"
 _CLAUDE_ACTIONS = {"install-claude": "install", "update-claude": "update", "remove-claude": "remove"}
-# Claude Code ignores imports inside fenced code, code spans and HTML comments.
-_NOT_IMPORTS = re.compile(r"^ {0,3}(```|~~~).*?(?:^ {0,3}\1|\Z)|<!--.*?-->|`[^`\n]*`", re.MULTILINE | re.DOTALL)
+_FENCE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})")
+_RAW_HTML = re.compile(r"<(?:pre|script|style|textarea)\b", re.IGNORECASE)
+_OPEN_HTML = re.compile(r"<(pre|script|style|textarea)\b(?!.*</\1)", re.IGNORECASE | re.DOTALL)
 _START = "<!-- RealityRode:begin"
 _END = "<!-- RealityRode:end -->"
 _SECTION = re.compile(
@@ -141,9 +143,36 @@ def _preview(org: OrgPaths, data: bytes | None, expected: str, name: str = "AGEN
     }, updated, None if origin == "new" and not removed else removed
 
 
+def _outside_fences(text: str) -> tuple[list[str], bool]:
+    """Return the lines outside fenced code, and whether a fence is still open at the end."""
+    lines, fence = [], ""
+    for line in text.splitlines():
+        if fence:
+            mark = line.strip()
+            if len(mark) >= len(fence) and not mark.strip(fence[0]):
+                fence = ""
+        elif match := _FENCE.match(line):
+            fence = match[1]
+            lines.append("")
+        else:
+            lines.append(line)
+    return lines, bool(fence)
+
+
 def _imports_agents(data: bytes, reference: str) -> bool:
-    text = _NOT_IMPORTS.sub(" ", data.decode("utf-8-sig"))
-    return re.search(rf"(?:^|\s)@{reference}(?![\w/\\-])(?!\.\w)", text) is not None
+    """Report an import only where Claude Code certainly reads it.
+
+    A missed import costs a duplicate. A false one would hide the problem, so any
+    paragraph with code spans or HTML does not count.
+    """
+    text = "\n".join(_outside_fences(data.decode("utf-8-sig"))[0])
+    if _RAW_HTML.search(text):
+        return False
+    text = re.sub(r"<!--.*?(?:-->|\Z)", "<", text, flags=re.DOTALL)
+    return any(
+        re.search(rf"^(?!\[[^\]]*\]:)(?:\S.*\s)?@{reference}[.,;:!?]?(?=\s|$)", paragraph, re.MULTILINE)
+        for paragraph in re.split(r"\n\s*\n", text) if "`" not in paragraph and "<" not in paragraph
+    )
 
 
 def _claude_edit(org: OrgPaths) -> tuple[Path, bytes | None, dict, bytes, bytes | None]:
@@ -157,7 +186,8 @@ def _claude_state(org: OrgPaths) -> dict:
 
     `none`: nothing hides it. `imported`: the user's file already imports it.
     `absent`, `current`, `outdated`: the managed block in CLAUDE.md. `manual`: another
-    Claude file hides it, and Studio does not edit that file. `refused`: unsafe to manage.
+    Claude file hides it, and Studio does not edit that file. `dangling`: the managed
+    import remains but AGENTS.md is gone. `refused`: unsafe to manage.
     """
     path = _target(org, "CLAUDE.md")
     managed = None
@@ -168,8 +198,12 @@ def _claude_state(org: OrgPaths) -> dict:
         _, data, preview, _, _ = _claude_edit(org)
         if data and data.strip():
             managed = {key: preview[key] for key in ("status", "version", "block")}
+            before = data.decode("utf-8-sig").split(_START)[0]
+            lines, open_fence = _outside_fences(before)
+            if open_fence or _OPEN_HTML.search("\n".join(lines)):
+                return {"status": "refused"}
             if preview["status"] != "absent":
-                return managed
+                return managed if agents.exists() else {**managed, "status": "dangling"}
             if _imports_agents(data, r"(?:\./)?AGENTS\.md"):
                 return {"status": "imported"}
     except (OSError, ValueError):
@@ -307,7 +341,8 @@ def _setup(org: OrgPaths) -> Path:
 
 def _apply_claude(org: OrgPaths, action: str, version: str) -> None:
     """Edit only the managed import in an existing CLAUDE.md."""
-    if _claude_state(org)["status"] == "refused":
+    # Removal stays available after later edits elsewhere in the file.
+    if action != "remove" and _claude_state(org)["status"] == "refused":
         raise ValueError("REFUSE_INSTRUCTIONS")
     path, original, preview, updated, removed = _claude_edit(org)
     if original is None or version != preview["version"] or (action == "install") != (preview["status"] == "absent"):

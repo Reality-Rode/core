@@ -4,7 +4,7 @@ import { ArrowRight, FileText } from "@/components/icons";
 import { studioRequest } from "@/components/CodexSetup";
 
 type ClaudeFile = {
-  status: "none" | "imported" | "absent" | "current" | "outdated" | "manual" | "refused";
+  status: "none" | "imported" | "absent" | "current" | "outdated" | "dangling" | "manual" | "refused";
   version?: string;
   block?: string;
   file?: string;
@@ -186,19 +186,20 @@ function ClaudeImport({ state, installed, request }: {
   state?: ClaudeFile; installed: boolean; request: (action: ClaudeAction) => void;
 }) {
   if (!state || state.status === "none" || state.status === "imported") return null;
-  const managed = state.status === "current" || state.status === "outdated";
+  const managed = state.status === "current" || state.status === "outdated" || state.status === "dangling";
   return <section aria-labelledby="claude-import-heading" className="space-y-2 rounded-control border border-border bg-surface p-3">
     <h4 id="claude-import-heading" className="text-sm font-semibold">Claude Code and CLAUDE.md</h4>
     <p className="text-sm leading-6 text-secondary">
       {state.status === "current" ? <>This checkout’s <code>CLAUDE.md</code> imports <code>AGENTS.md</code>, so Claude Code reads these instructions.</>
         : state.status === "outdated" ? <>The RealityRode import in <code>CLAUDE.md</code> has an update.</>
-        : state.status === "refused" ? <>Studio could not safely manage <code>CLAUDE.md</code>. Check it for an edited RealityRode block or a linked file, then preview again.</>
+        : state.status === "dangling" ? <><code>CLAUDE.md</code> still imports <code>AGENTS.md</code>, but that file is gone. Install the instructions again or remove the import.</>
+        : state.status === "refused" ? <>Studio could not safely manage <code>CLAUDE.md</code>. Check it for an unclosed code block or HTML tag, an edited RealityRode block or a linked file, then preview again.</>
         : state.status === "manual" ? <>Claude Code skips <code>AGENTS.md</code> because this checkout has <code>{state.file}</code>. Add <code>{state.line}</code> on its own line in that file.</>
         : <>Claude Code skips <code>AGENTS.md</code> because this checkout has a <code>CLAUDE.md</code> that doesn’t import it. {installed
           ? "Studio can add the block below. The rest of the file stays the same."
           : "Install the instructions first, then add the import."}</>}
     </p>
-    {state.block && state.status !== "current" && <pre tabIndex={0} className="rr-focus overflow-auto whitespace-pre-wrap break-words rounded-control border border-border bg-page p-3 text-xs leading-5">{state.block}</pre>}
+    {state.block && (state.status === "absent" || state.status === "outdated") && <pre tabIndex={0} className="rr-focus overflow-auto whitespace-pre-wrap break-words rounded-control border border-border bg-page p-3 text-xs leading-5">{state.block}</pre>}
     <div className="flex flex-wrap gap-2">
       {installed && (state.status === "absent" || state.status === "outdated") && <button type="button" className={button}
         onClick={() => request(state.status === "absent" ? "install-claude" : "update-claude")}>
