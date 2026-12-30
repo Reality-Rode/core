@@ -6,6 +6,8 @@ Legacy session files and command arguments are operator-managed records. Session
 
 ## Open a request at assignment
 
+For the [20-request pilot](review-baseline.md#before-the-first-dispatch), append the independent assignment before dispatch even if registration fails. Preserve the full UTC timestamp and any missing request ID.
+
 Admission, a role handoff and a passing `record` turn can all succeed while the review summary stays empty. The coordinator must run `review-request` before sending the work for review, even for an expected clean approval. Keep the returned request ID, round and timestamp with the submission ID and digest in a private assignment log. Check that `review-triage` shows that ID as open. A plain `record --outcome passed` leaves it open. Only a linked verdict or linked return changes the decision counts.
 
 Run the examples with the pipeline installed from the same checkout that holds the sessions and supplies the dashboard. The examples assume the default organization there. For another organization, use its ID throughout. If you supplied `--repo` at admission, supply it again on each command. A visible turn from a linked worktree does not mean that its review ledger is included.

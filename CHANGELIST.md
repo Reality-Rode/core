@@ -1,25 +1,26 @@
 ## Summary
 
-Closes #91. Replay a coordinator-prepared timeline to see which branch owns each issue, who can write and which unblocked issue to consider next.
+Refs #89. Prepare a reproducible count of the first 20 consecutive real code reviews. Collection remains open for independent verification.
 
 ## Changes
 
-- [`scripts/issue_ownership.py:L1-L218`](https://github.com/Reality-Rode/core/blob/feat/issue-ownership-91-g5/scripts/issue_ownership.py#L1-L218) Check ordered events, exclusive paths, handoffs, delivery evidence and queue priority.
-- [`scripts/test_issue_ownership.py:L1-L183`](https://github.com/Reality-Rode/core/blob/feat/issue-ownership-91-g5/scripts/test_issue_ownership.py#L1-L183) Replay synthetic races, retries, incomplete reads, pauses, transfers and unmerged closures.
-- [`docs/issue-ownership.md:L44-L97`](https://github.com/Reality-Rode/core/blob/feat/issue-ownership-91-g5/docs/issue-ownership.md#L44-L97) Show how to prepare a snapshot and interpret the audit and merge checks.
-- [`docs/roadmap.md:L5`](https://github.com/Reality-Rode/core/blob/feat/issue-ownership-91-g5/docs/roadmap.md#L5) Link the check and identify remaining live verification.
-- [`CHANGELIST.md:L1-L25`](https://github.com/Reality-Rode/core/blob/feat/issue-ownership-91-g5/CHANGELIST.md#L1-L25) Record the scope and results for this PR.
+- [`scripts/review_pilot.py:L1-L154`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/scripts/review_pilot.py#L1-L154) Match private assignments to exact receipts and report aggregate gaps and registered coverage.
+- [`scripts/test_review_pilot.py:L1-L152`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/scripts/test_review_pilot.py#L1-L152) Exercise mixed decisions, retries, omissions and the 20-assignment boundary in disposable data.
+- [`docs/review-baseline.md:L1-L59`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/docs/review-baseline.md#L1-L59) Explain collection, independent verification, interpretation and replay selection.
+- [`docs/metrics.md:L70`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/docs/metrics.md#L70) Link the fixed sample to the dashboard definitions.
+- [`docs/review-ledger.md:L9`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/docs/review-ledger.md#L9) Keep registration failures visible before dispatch.
+- [`docs/roadmap.md:L14`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/docs/roadmap.md#L14) Record the disposable evidence and remaining live check.
+- [`CHANGELIST.md:L1-L26`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/CHANGELIST.md#L1-L26) Record scope and verification for this PR.
 
 ## Why
 
-Chats can share a GitHub account. A public branch and a confirmed writer distinguish concurrent claims. A missed update or closed PR must leave unfinished work visible.
+A dashboard built from registered requests cannot reveal assignments that never reached the ledger. An independent log preserves their place even if later reviews succeed.
 
 ## Subsystem Impact
 
-Contributor tooling only. The standard-library script reads JSON from stdin. A trusted coordinator still verifies authority, order, scope, verification quality and merge ancestry. There is no GitHub client, workflow deployment or automatic assignment.
+A local read-only script uses the existing organization resolver, ledger and review metrics. Dashboard behavior, registration and storage stay unchanged. The script relies on trusted private logs and readable stores. The baseline still needs a full sample, independent reconciliation and a decision on a recurring finding.
 
 ## Verification
 
-- `python -B -m unittest discover -s scripts -p 'test_issue_ownership.py'` passed all 13 synthetic checks.
-- `python -B -m unittest discover -s scripts` passed all 21 script tests.
-- `python -B scripts/issue_ownership.py` with the documented JSON reported issue 3 next, held the merge for confirmation, then recommended issue 2 when the synthetic merge was confirmed.
+- `python -B -m pytest -q scripts/test_review_pilot.py packages/pipeline/tests/test_review_capture.py packages/pipeline/tests/test_org_isolation.py packages/pipeline/tests/test_dispatch_boundaries.py --tb=line` passed 49 tests, including a regression for equivalent timestamps with different offsets. The mixed synthetic case gave coverage of 4/6 and first returns of 2/3. No pilot rates are inferred from these tests.
+- `git diff --cached --check` and `python -B scripts/publication_guard.py staged` passed.
