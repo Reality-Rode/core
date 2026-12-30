@@ -983,9 +983,38 @@ def test_role_tags_edit_an_indented_mapping_with_typed_nested_keys(role_tag_prev
     assert cleared == source.replace("...\n", "  studio_tags:\n    []\n...\n")
 
 
+@pytest.mark.parametrize(("source", "expected"), [
+    (
+        "type: role\nallowed_tags: &labels [coordination]\nstudio_tags: *labels # Studio\n",
+        "type: role\nallowed_tags: &labels [coordination]\nstudio_tags: [] # Studio\n",
+    ),
+    (
+        "type: role\nstudio_tags: &labels [coordination] # Studio\n"
+        "allowed_tags: *labels # Operations\nmetadata: {mirrored: *labels}\n",
+        "type: role\nstudio_tags: [] # Studio\n"
+        "allowed_tags: &labels [coordination] # Operations\nmetadata: {mirrored: *labels}\n",
+    ),
+    (
+        "{type: role, studio_tags: &labels [&tag coordination], "
+        "allowed_tags: *labels, metadata: {label: *tag, mirrored: *labels}}\n",
+        "{type: role, studio_tags: [], "
+        "allowed_tags: &labels [coordination], metadata: {label: &tag coordination, mirrored: *labels}}\n",
+    ),
+    (
+        "type: role\nmetadata: {label: &tag coordination}\nstudio_tags:\n  - *tag # Studio\n",
+        "type: role\nmetadata: {label: &tag coordination}\nstudio_tags:\n  [] # Studio\n",
+    ),
+])
+def test_role_tag_edit_preserves_shared_yaml_values(role_tag_preview, source, expected):
+    markdown = "---\n" + source + "---\nBody keeps its contents.\n"
+    assert role_tag_preview("draft", artifact_markdown=markdown)["tags"] == ["coordination"]
+    cleared = role_tag_preview("draft", artifact_markdown=markdown, tags=[])
+    assert cleared["artifact_markdown"] == "---\n" + expected + "---\nBody keeps its contents.\n"
+    assert role_tag_preview("draft", artifact_markdown=cleared["artifact_markdown"])["tags"] == []
+
+
 @pytest.mark.parametrize("yaml_text", [
     "type: role\nstudio_tags: [one]\nstudio_tags: [two]",
-    "type: role\ntags: &tags [one]\nstudio_tags: *tags",
     "type: role\nmetadata: &loop [*loop]",
     "type: role\nstudio_tags: [one, ONE]",
     "type: role\nstudio_tags: [Straße, STRASSE]",

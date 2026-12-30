@@ -81,7 +81,9 @@ async function fixture(root) {
     await writeFile(path.join(knowledge, primaryRole + ".md"), "---\n# Synthetic role\n" + fields + "---\n" + body);
     await writeFile(path.join(knowledge, emptyRole + ".md"), source(emptyRole, "Blank slate", []));
     if (org === "alpha") {
-      const [, fields, body] = source(donorRole, "Release coordinator", ["studio_tags: [" + existingTag + "]"])
+      const [, fields, body] = source(donorRole, "Release coordinator",
+        ["studio_tags: &labels [" + existingTag + "]", "allowed_tags: *labels"])
+        .replace("allowed_tags: [routing-only]\n", "")
         .split("---\n");
       const flow = "{" + fields.trimEnd().split("\n").join(", ") + "}";
       await writeFile(path.join(knowledge, donorRole + ".md"), "---\n" + flow + "\n---\n" + body);
@@ -304,7 +306,7 @@ async function checkBrowser(root, origin, cdp, evaluate) {
   await input(pickerSelector, "Straße");
   await key("Enter");
   await hasTag("Straße");
-  assert.match(await markdown(), /\{id:.*studio_tags: \[Alpha review, Straße\]\}/);
+  assert.match(await markdown(), /\{id:.*studio_tags: \[Alpha review, Straße\], allowed_tags: &labels \[Alpha review\]\}/);
   await input(pickerSelector, "STRASSE");
   await hasOption("Tag already added");
   await hasOption("Add “STRASSE”", false);

@@ -21,13 +21,14 @@ import tempfile
 import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 from yaml.events import AliasEvent
-from yaml.nodes import MappingNode, ScalarNode
-from yaml.tokens import BlockMappingStartToken, DocumentEndToken, FlowEntryToken, ScalarToken
+from yaml.nodes import MappingNode, Node, ScalarNode
+from yaml.tokens import AliasToken, BlockMappingStartToken, DocumentEndToken, FlowEntryToken, ScalarToken
 
 from .injector import injection_tags, reuse_frontmatter, reuse_snapshot_docs
 from .redaction import redact_obj
@@ -181,13 +182,19 @@ class _RoleTagLoader(yaml.SafeLoader):
         super().__init__(source)
         self._depth = 0
         self._open_anchors: set[str] = set()
+        self.source_anchors: dict[str, Node] = {}
+        self.tag_span: tuple[int, int] | None = None
 
     def compose_node(self, parent, index):
         event = self.peek_event()
         anchor = getattr(event, "anchor", None)
+        tag_value = (self._depth == 1 and isinstance(parent, MappingNode) and isinstance(index, ScalarNode)
+                     and index.tag == "tag:yaml.org,2002:str" and index.value == "studio_tags")
         if isinstance(event, AliasEvent):
             if anchor in self._open_anchors:
                 raise ValueError("Role YAML cannot contain recursive aliases")
+            if tag_value:
+                self.tag_span = event.start_mark.index, event.end_mark.index
             return super().compose_node(parent, index)
         if self._depth >= _MAX_DEPTH:
             raise ValueError("Role YAML is nested too deeply")
@@ -195,7 +202,12 @@ class _RoleTagLoader(yaml.SafeLoader):
         if anchor is not None:
             self._open_anchors.add(anchor)
         try:
-            return super().compose_node(parent, index)
+            node = super().compose_node(parent, index)
+            if tag_value:
+                self.tag_span = event.start_mark.index, node.end_mark.index
+            if anchor is not None:
+                self.source_anchors[anchor] = node
+            return node
         finally:
             if anchor is not None:
                 self._open_anchors.discard(anchor)
@@ -214,8 +226,16 @@ class _RoleTagLoader(yaml.SafeLoader):
         return node
 
 
-def _role_tag_frontmatter(source: str) -> tuple[dict[str, Any], MappingNode]:
+@dataclass
+class _RoleTagSource:
+    metadata: dict[str, Any]
+    flow_style: bool
+    end: int
+    tag_span: tuple[int, int] | None
+    tag_anchors: dict[str, Any]
 
+
+def _role_tag_frontmatter(source: str) -> _RoleTagSource:
     # Routing and injection split on the first opening and closing delimiter,
     # even when a separator-like string appears inside the YAML or a comment.
     if "---" in source:
@@ -225,13 +245,15 @@ def _role_tag_frontmatter(source: str) -> tuple[dict[str, Any], MappingNode]:
         loader = _RoleTagLoader(source)
         node = loader.get_single_node()
         if isinstance(node, MappingNode) and node.tag == "tag:yaml.org,2002:map":
-            # The safe constructor flattens YAML merges. The editor still
-            # needs the source marks of the keys written in this mapping.
-            source_entries = node.value.copy()
             metadata = loader.construct_document(node)
-            node.value = source_entries
             if metadata.get("type") == "role":
-                return metadata, node
+                anchors = {}
+                if loader.tag_span is not None:
+                    start, end = loader.tag_span
+                    anchors = {name: loader.construct_object(anchor, deep=True)
+                               for name, anchor in loader.source_anchors.items()
+                               if start <= anchor.start_mark.index < end}
+                return _RoleTagSource(metadata, bool(node.flow_style), node.end_mark.index, loader.tag_span, anchors)
     except (ValueError, TypeError, OverflowError, yaml.YAMLError):
         raise ValueError("Use valid role YAML with unique keys and non-recursive references") from None
     finally:
@@ -240,24 +262,29 @@ def _role_tag_frontmatter(source: str) -> tuple[dict[str, Any], MappingNode]:
     raise ValueError("Role Markdown must have a YAML mapping with type: role")
 
 
-def _splice_role_tags(source: str, node: MappingNode, tags: list[str], newline: str) -> str:
-    from .workflow_draft import _content_end
+def _tag_list_yaml(tags: list[str]) -> str:
+    return yaml.safe_dump(tags, default_flow_style=True, allow_unicode=True, width=float("inf")).strip()
 
-    rendered = yaml.safe_dump(tags, default_flow_style=True, allow_unicode=True, width=float("inf")).strip()
-    for key, value in node.value:
-        if key.tag != "tag:yaml.org,2002:str" or key.value != "studio_tags":
-            continue
-        start, end = value.start_mark.index, _content_end(value)
-        if start < key.end_mark.index or end <= start or end > node.end_mark.index:
-            raise ValueError("Use a direct YAML list for studio_tags before editing its values")
-        if not node.flow_style and value.start_mark.column == key.start_mark.column:
-            # A block list can align with its key. The replacement flow list must be indented.
-            rendered = "  " + rendered
+
+def _splice_role_tags(source: str, role: _RoleTagSource, tags: list[str], newline: str) -> str:
+    rendered = _tag_list_yaml(tags)
+    tokens = list(yaml.scan(source))
+    if role.tag_span is not None:
+        start, limit = role.tag_span
+        # Block collections end at the next key. Use actual content tokens
+        # so trailing comments and the source locations of aliases survive.
+        end = max(token.end_mark.index for token in tokens if
+                  start <= token.start_mark.index < token.end_mark.index <= limit)
+        line_start = source.rfind("\n", 0, start) + 1
+        if not role.flow_style and not source[line_start:start].strip():
+            indent = next(token.start_mark.column for token in tokens if isinstance(token, BlockMappingStartToken))
+            if start - line_start == indent:
+                rendered = "  " + rendered
         if "\n" in source[start:end]:
             # Only token gaps can contain comments. A quoted or block scalar can contain '#'.
             cursor = start
             comments = []
-            for token in yaml.scan(source):
+            for token in tokens:
                 token_start, token_end = token.start_mark.index, token.end_mark.index
                 if token_end <= start:
                     continue
@@ -269,7 +296,7 @@ def _splice_role_tags(source: str, node: MappingNode, tags: list[str], newline: 
                     comments.extend(re.findall(r"#.*", header))
                 cursor = token_end
             comments.extend(re.findall(r"#[^\r\n]*", source[cursor:end]))
-            if node.flow_style and comments:
+            if role.flow_style and comments:
                 rendered += newline
             elif source[end - 1] == "\n":
                 rendered += newline
@@ -279,13 +306,22 @@ def _splice_role_tags(source: str, node: MappingNode, tags: list[str], newline: 
                 rendered += source[end:line_end]
                 end = line_end
             rendered += "".join(comment + newline for comment in comments)
+        # An anchor defined by the old labels can still supply operational
+        # fields. Move its value to the first surviving reference.
+        references: dict[str, AliasToken] = {}
+        for token in tokens:
+            if isinstance(token, AliasToken) and token.start_mark.index >= end and token.value in role.tag_anchors:
+                references.setdefault(token.value, token)
+        for name, token in reversed(references.items()):
+            value = role.tag_anchors[name]
+            anchored = _tag_list_yaml(value) if isinstance(value, list) else _tag_list_yaml([value])[1:-1]
+            source = source[:token.start_mark.index] + f"&{name} {anchored}" + source[token.end_mark.index:]
         return source[:start] + rendered + source[end:]
-    if node.flow_style:
-        close = node.end_mark.index - 1
-        trailing = [token for token in yaml.scan(source) if token.end_mark.index <= close][-1]
+    if role.flow_style:
+        close = role.end - 1
+        trailing = [token for token in tokens if token.end_mark.index <= close][-1]
         separator = " " if isinstance(trailing, FlowEntryToken) else ", "
         return source[:close] + f"{separator}studio_tags: {rendered}" + source[close:]
-    tokens = list(yaml.scan(source))
     indent = next(token.start_mark.column for token in tokens if isinstance(token, BlockMappingStartToken))
     end = next((token.start_mark.index for token in tokens
                 if isinstance(token, DocumentEndToken)), len(source))
@@ -316,14 +352,15 @@ def _role_tag_preview(org: OrgPaths, payload: dict[str, Any]) -> dict[str, Any]:
     match = _role_tag_sections(payload.get("artifact_markdown"))
     markdown = match.string
     source = match["yaml"]
-    metadata, node = _role_tag_frontmatter(source)
+    role = _role_tag_frontmatter(source)
+    metadata = role.metadata
     tags = _display_role_tags(metadata)
     if "tags" in payload:
         tags = _studio_tags(payload["tags"])
         if metadata.get("studio_tags") != tags:
             newline = "\r\n" if "\r\n" in markdown[:match.start("yaml")] else "\n"
-            edited = _splice_role_tags(source, node, tags, newline)
-            candidate, _ = _role_tag_frontmatter(edited)
+            edited = _splice_role_tags(source, role, tags, newline)
+            candidate = _role_tag_frontmatter(edited).metadata
             # Compare serialized YAML so shared values stay shared without
             # repeatedly walking the same anchored collections.
             if yaml.safe_dump(candidate, sort_keys=False) != yaml.safe_dump(
