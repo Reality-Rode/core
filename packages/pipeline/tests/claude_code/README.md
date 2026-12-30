@@ -42,3 +42,5 @@ Seen with the pinned version:
 
 - Subagents run in the background by default. The main agent's `Stop` can fire while one is still working.
 - When a background subagent finishes, `UserPromptSubmit` fires with a `<task-notification>` prompt that no person typed. Do not treat every prompt as a new task.
+- Hooks run in parallel. On Windows, appending to one shared file from several hooks can lose entries.
+- The CLI does not load `CLAUDE.md` or `AGENTS.md` for a project inside Claude Code's own temporary folder. If an instruction test fails when you run it from a Claude session, set pytest's `--basetemp` to another folder.

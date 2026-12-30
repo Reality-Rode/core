@@ -85,3 +85,18 @@ def test_saved_hook_inputs_cover_each_event():
         "SessionStart", "UserPromptSubmit", "UserPromptSubmit.agent-finished", "PreToolUse", "PreToolUse.subagent",
         "PostToolUse", "PostToolUse.subagent", "PostToolUseFailure", "SubagentStart", "SubagentStop", "Stop", "SessionEnd",
     }
+
+
+def test_simultaneous_hooks_all_reach_the_log(space):
+    """Parallel appends to one file can overwrite each other on Windows."""
+    space.add_probe("PreToolUse")
+    hook = space.hooks["PreToolUse"][0]["hooks"][0]
+    count = 24
+    running = [subprocess.Popen([hook["command"], *hook["args"]], stdin=subprocess.PIPE, text=True) for _ in range(count)]
+    # Release them together. Each one waits for its input.
+    for number, process in enumerate(running):
+        process.stdin.write(json.dumps({"hook_event_name": "PreToolUse", "tool_use_id": str(number)}))
+    for process in running:
+        process.stdin.close()
+    assert [process.wait(timeout=30) for process in running] == [0] * count
+    assert {item["tool_use_id"] for item in space.fired("PreToolUse")} == {str(n) for n in range(count)}

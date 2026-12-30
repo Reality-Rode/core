@@ -3,7 +3,8 @@ import json
 import os
 from pathlib import Path
 import re
-import sys
+import threading
+import time
 
 import pytest
 
@@ -23,10 +24,17 @@ def _is_child(request):
 
 
 def _delegate(space, then=()):
-    """Script a main agent that writes a file and starts a child that writes another."""
+    """Script a main agent that writes a file and starts a child that writes another.
+
+    The child finishes last, so its result always arrives after the main agent's turn.
+    """
+    main_done = threading.Event()
+
     def script(request):
         if _is_child(request):
             if request.has_result("child-write"):
+                assert main_done.wait(30)
+                time.sleep(1)
                 return [text("child finished")]
             return [tool("Write", "child-write", file_path=str(space.project / "child.txt"), content="x")]
         calls = [
@@ -34,7 +42,11 @@ def _delegate(space, then=()):
             tool("Agent", "delegate", description="child", prompt="CHILD-TASK", subagent_type="general-purpose"),
             *then,
         ]
-        return next(([call] for call in calls if not request.has_result(call["id"])), [text("main finished")])
+        for call in calls:
+            if not request.has_result(call["id"]):
+                return [call]
+        main_done.set()
+        return [text("main finished")]
     return script
 
 

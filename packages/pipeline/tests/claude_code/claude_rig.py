@@ -148,11 +148,12 @@ class FakeApi:
                 with api._lock:
                     api.requests.append(request)
                     number = len(api.requests)
-                    try:
-                        blocks = script(request)
-                    except Exception as exc:  # Reported by run_claude, not lost in a server thread.
-                        api.errors.append(repr(exc))
-                        blocks = [text("script error")]
+                # Outside the lock, so a script may wait for another agent's request.
+                try:
+                    blocks = script(request)
+                except Exception as exc:  # Reported by run_claude, not lost in a server thread.
+                    api.errors.append(repr(exc))
+                    blocks = [text("script error")]
                 message = {
                     "id": f"msg_{number}", "type": "message", "role": "assistant",
                     "model": body.get("model"), "content": blocks, "stop_sequence": None,
@@ -222,9 +223,10 @@ class Workspace:
         # The space catches quoting mistakes that only show up in real user folders.
         self.project = self.root / "project folder"
         self.home = self.root / "home"
-        self.log = self.root / "hooks.jsonl"
+        self.log = self.root / "hook-log"
         self.project.mkdir(parents=True)
         self.home.mkdir()
+        self.log.mkdir()
 
     def add_hook(self, event: str, args: list[str], matcher: str | None = None) -> None:
         """Register a Python hook without a shell, so quoting is the same on every system."""
@@ -242,10 +244,8 @@ class Workspace:
 
     def fired(self, event: str) -> list[dict[str, Any]]:
         """Return the input of every logged run of one hook event."""
-        if not self.log.exists():
-            return []
-        lines = [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
-        return [line for line in lines if line.get("hook_event_name") == event]
+        saved = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(self.log.iterdir())]
+        return [item for item in saved if item.get("hook_event_name") == event]
 
 
 @dataclass
