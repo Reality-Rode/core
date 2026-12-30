@@ -2926,7 +2926,9 @@ def _directory_managed_command(args: argparse.Namespace, org: Any, team: _TeamAd
     # under the locks and takes its own authoring lock when registering a run.
     WorkflowAccess(org).require_operator()
     with (_team_data_lock(org.code_root, org.org_root, create=True), directory_lock(org.code_root)):
-        _verify_mutation_route(team)
+        current = _directory_route(org.code_root, None)
+        if current != team.route or args.workflow not in current.managed_workflow_ids:
+            raise ValueError("Directory team changed. Retry with the current team assignment.")
         args.team = team.route.team_id
         return _managed_command(args, org)
 

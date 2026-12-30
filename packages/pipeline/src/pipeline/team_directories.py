@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import os
@@ -26,7 +26,9 @@ class TeamRoute:
     role_ids: tuple[str, ...]
     policy_ids: tuple[str, ...]
     directory: Path
-    managed_workflow_ids: tuple[str, ...] = ()
+    # Adding a managed workflow does not change an existing session binding.
+    # Controller launches recheck their own membership under the registry lock.
+    managed_workflow_ids: tuple[str, ...] = field(default=(), compare=False)
 
 
 def _scope(root: Path) -> list[str]:

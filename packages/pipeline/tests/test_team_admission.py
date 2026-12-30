@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 from pathlib import Path
 import shutil
@@ -275,11 +276,12 @@ def test_directory_controller_rejects_scope_and_authorization_changes(managed_pr
     with monkeypatch.context() as patch:
         patch.delenv("RR_WORKFLOW_OPERATOR_TOKEN")
         assert "REFUSE_OPERATOR" in cli(*start, *flow, ok=False)["error"]
-    with monkeypatch.context() as patch:
-        route = team_directories.match_team(org.parents[1], Path.cwd())
-        routes = iter((route, None))
-        patch.setattr(team_directories, "match_team", lambda *_: next(routes))
-        assert "Directory team changed" in cli(*start, *flow, ok=False)["error"]
+    route = team_directories.match_team(org.parents[1], Path.cwd())
+    for changed in (None, replace(route, managed_workflow_ids=())):
+        with monkeypatch.context() as patch:
+            routes = iter((route, changed))
+            patch.setattr(team_directories, "match_team", lambda *_: next(routes))
+            assert "Directory team changed" in cli(*start, *flow, ok=False)["error"]
     settings = json.loads(config.read_text(encoding="utf-8"))
     settings["organizations"][0]["enabled"] = False
     config.write_text(json.dumps(settings), encoding="utf-8")
