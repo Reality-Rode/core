@@ -95,6 +95,25 @@ export function parseWatchdogDismissals(value: string | null): Set<string> {
   return new Set();
 }
 
+export function dismissWatchdogAlerts(current: readonly WatchdogSession[], dismissed: ReadonlySet<string>) {
+  const next = new Set(dismissed);
+  const added: string[] = [];
+  for (const row of current) {
+    if (row.completed || row.verdict === "ok") continue;
+    const key = watchdogAlertKey(row);
+    if (next.has(key)) continue;
+    next.add(key);
+    added.push(key);
+  }
+  return { dismissed: next, added };
+}
+
+export function undoWatchdogDismissals(dismissed: ReadonlySet<string>, added: readonly string[]) {
+  const next = new Set(dismissed);
+  for (const key of added) next.delete(key);
+  return next;
+}
+
 export function triageWatchdogAlerts(
   current: WatchdogSession[],
   visible: ReadonlySet<WatchdogAlertVerdict>,

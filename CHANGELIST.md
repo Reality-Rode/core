@@ -8,7 +8,7 @@ Start with edit attribution and cross-organization isolation, then measure real 
 - [docs/roadmap.md:L7](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/roadmap.md#L7) Separate shipped features, open reviews and the next decisions while retaining the 14 milestone numbers.
 - [docs/issue-ownership.md:L1](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/issue-ownership.md#L1) Define issue claims, overlap checks, handoffs, releases and roadmap updates for concurrent contributors.
 - [docs/architecture.md:L18](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/architecture.md#L18) Describe the current Studio pilot, proposal boundary and review evidence.
-- [docs/ui-spec.md:L29](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/ui-spec.md#L29) Explain empty teams, Organization Manager, connections and Watchdog controls.
+- [docs/ui-spec.md:L29](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/ui-spec.md#L29) Explain empty teams, Organization Manager, connections and Watchdog controls including bulk dismissal and undo.
 - [docs/metrics.md:L42](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/metrics.md#L42) Define the first 20 code-review requests and show how to reconcile returns.
 - [CHANGELIST.md:L1](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/CHANGELIST.md#L1) Summarize the documentation changes and checks for this PR.
 
@@ -22,6 +22,6 @@ Core documentation only. The proposed ownership convention uses issue comments, 
 
 ## Verification
 
-- `git diff --cached --check` passed. Checked 124 relative links and anchors, all 14 milestone identifiers and 30 cited merge commits against `gh pr list --state merged --limit 120 --json number,mergeCommit` and `git rev-list origin/main`.
+- `git diff --cached --check` passed. Checked 124 relative links and anchors, all 14 milestone identifiers and 31 cited merge commits against `gh pr list --state merged --limit 120 --json number,mergeCommit` and `git rev-list origin/main`.
 - With workspace package sources and `packages/pipeline/tests` on `PYTHONPATH`, `python -B -m pytest -q --import-mode=importlib packages/pipeline/tests/test_review_metrics.py packages/pipeline/tests/test_review_events.py packages/pipeline/tests/test_outcomes.py packages/harness/tests/test_trial_evidence.py packages/pipeline/tests/test_git_enforcement.py packages/pipeline/tests/test_folder_access.py` passed 94 tests. Two existing datetime deprecation warnings remain.
 - Confirmed the worked example against `review_metrics._gate` with and without a cancellation. Walked through simultaneous claims, overlapping files, handoff and closure without merge using synthetic examples. No live issues were modified.

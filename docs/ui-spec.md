@@ -30,7 +30,7 @@ On the local desktop, open **New organization** from Default. Choose **Start fro
 
 In **Studio → Roles**, look above **Active roles** for [Organization Manager](organization-manager.md). The built-in role stays visible across teams even when the roster is empty. Select **Draft with Agent**, choose what to draft and review the result before staging it. The read-only view has no drafting action. See [AI connections](studio-connections.md) for Codex, Gemini and Claude options. Mock drafting works offline for supported drafts.
 
-Use the [Watchdog shield](studio-watchdog.md) to filter warnings and stops. Dismissing an alert does not resume a stopped run. For a proposal blocked by active work, inspect [Runs blocking promotion](managed-run-recovery.md) before canceling or resuming anything.
+Use the [Watchdog shield](studio-watchdog.md) to filter warnings and stops. **Dismiss all** includes alerts hidden by filters in the selected scope. Check the count first. **Undo dismiss all** restores the most recent batch. Dismissing an alert does not resume a stopped run. For a proposal blocked by active work, inspect [Runs blocking promotion](managed-run-recovery.md) before canceling or resuming anything.
 
 On **Team**, arrows connect each role to the next recipient of work. Select a role for responsibilities, output, shared policies and restrictions. Supporting roles sit outside the handoff sequence. **Workflow map → Handoffs** shows the linear route, rework destinations and step details. **Run history** shows recorded attempts and accepts existing session and run links.
 
