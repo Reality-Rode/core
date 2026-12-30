@@ -292,3 +292,98 @@ def test_directory_controller_rejects_scope_and_authorization_changes(managed_pr
     assert "REFUSE_MANAGED" not in cli("suggest-role", "--task", "build", *flow, ok=False)["error"]
     assert not (org / "data" / session_hook.STORE_FILENAME).exists()
     assert not (org / "data" / "role-sessions").exists()
+
+
+@pytest.fixture
+def artist_project(harness, tmp_path, monkeypatch):
+    from test_studio_handoff import git_project
+
+    root, cli = harness
+    project = git_project(tmp_path / "game")
+    org = root / "orgs" / "games"
+    knowledge = org / "knowledge"
+    shutil.copytree(ROOT / "templates" / "game-dev-studio" / "knowledge", knowledge)
+    tickets = {"role-environment": ["Art/World/", "Proof/World/"], "role-character": ["Art/Cast/"]}
+    for role in [*tickets, "role-extra"]:
+        _document(knowledge, role, "role", required_ids=["policy-assigned-paths"])
+    roles = [*session_hook.STUDIO_STEPS, *tickets, "role-extra"]
+    (org / "org.yaml").write_text(yaml.safe_dump({
+        "id": "games", "name": "Games", "default_workflow": "game-delivery", "active_roles": roles,
+        "template": {"id": "game-dev-studio", "version": "1.0.0", "git_sha": "a" * 40},
+        "target_repo": {"path": str(project), "default_branch": "main"},
+        "teams": [{"id": "art", "name": "Art", "role_ids": list(roles), "workflow_ids": ["game-delivery"]}],
+    }), encoding="utf-8")
+    _document(knowledge, "game-delivery", "workflow", steps=session_hook.STUDIO_STEPS, ticket_roles=tickets)
+    _assign(root, "games", "art", project)
+    monkeypatch.chdir(project)
+    return cli, org, project
+
+
+@pytest.mark.parametrize("role,claim", [("role-environment", "Art/World/Town/"), ("role-character", "Art/Cast/a.txt")])
+def test_named_specialist_ticket_lifecycle(artist_project, role, claim):
+    cli, org, project = artist_project
+    task = ("--task", f"Assign {role} to prepare art")
+    assert cli("suggest-role", *task)["suggested_role"] == role
+    args = ("--session", "artist")
+    result = cli("admit", *args, *task, "--auto-role", "--assigned-paths", claim)
+    assert (result["role_id"], result["studio_mode"], result["assigned_paths"]) == (role, "ticket", [claim])
+    assert "policy-assigned-paths" in result["injected_ids"]
+    assert cli("admit", *args, "--task", "Continue")["role_id"] == role
+    assert cli("show", *args)["assigned_paths"] == [claim]
+    assert not cli("admit", *args, *task, "--assigned-paths", "Art/", ok=False)["ok"]
+    target = project / claim
+    if claim.endswith("/"):
+        target /= "model.txt"
+    target.parent.mkdir(parents=True)
+    target.write_text("candidate", encoding="utf-8")
+    assert cli("record", *args, "--actions", "edit_file", "--shell-ran", "--outcome", "passed")["passed"]
+    assert not cli("handoff", *args, "--text", "Skip review", ok=False)["ok"]
+    assert not cli("rework", *args, "--reason", "Switch", ok=False)["ok"]
+    assert session_hook.load_workflow_steps(org / "knowledge", "game-delivery") == session_hook.STUDIO_STEPS
+    _document(org / "knowledge", "game-delivery", "workflow", steps=session_hook.STUDIO_STEPS)
+    assert "unavailable" in cli("show", *args, ok=False)["error"]
+    assert "unavailable" in cli("admit", *args, *task, ok=False)["error"]
+
+
+def test_specialist_ticket_requires_explicit_role_and_bounded_paths(artist_project, monkeypatch):
+    cli, org, project = artist_project
+    args = ("admit", "--session", "check", "--task", "Assign role-environment")
+    assert "--auto-role" in cli(*args, ok=False)["error"]
+    for role in ("role-extra", "role-environment and role-character"):
+        assert cli("suggest-role", "--task", f"Assign {role}", ok=False)["error_code"] == "REFUSE_ROLE"
+    assert cli("suggest-role", "--task", "Model an environment")["suggested_role"] in session_hook.STUDIO_STEPS
+    for claim in ("Art/", "Art/Worlds/", "Art/World/../Cast/a", "Art/World/*", "Art/World/,Art/Cast/"):
+        assert not cli(*args, "--auto-role", "--assigned-paths", claim, ok=False)["ok"]
+    with monkeypatch.context() as patch:
+        def linked(*args, **kw):
+            raise ValueError("linked directory")
+        patch.setattr(session_hook.git_enforcement, "_broker_path_stat", linked)
+        assert not cli(*args, "--auto-role", "--assigned-paths", "Art/World/a", ok=False)["ok"]
+    assert not (org / "data" / "role-sessions" / "check.json").exists()
+    assert cli(*args, "--auto-role")["role_id"] == "role-environment"
+    shown = cli("show", "--session", "check")
+    assert shown["assigned_paths"] == [] and "This ticket is read-only" in shown["pack_text"]
+    (project / "unexpected.txt").write_text("unassigned", encoding="utf-8")
+    row = cli("record", "--session", "check", "--actions", "edit_file", "--shell-ran", "--outcome", "passed")
+    assert not row["passed"] and "assigned-paths" in row["git_check"]["violations"]
+
+
+def test_specialist_needs_active_team_membership_and_valid_roots(artist_project):
+    cli, org, _ = artist_project
+    manifest = org / "org.yaml"
+    original = manifest.read_text(encoding="utf-8")
+    role = "role-environment"
+    for restriction in ("excluded", "inactive", "unassigned"):
+        config = yaml.safe_load(original)
+        config["teams"][0]["role_ids"].remove(role)
+        if restriction != "unassigned":
+            config["active_roles"].remove(role)
+        if restriction == "excluded":
+            config["excluded_ids"] = [role]
+        manifest.write_text(yaml.safe_dump(config), encoding="utf-8")
+        assert cli("suggest-role", "--task", f"Assign {role}", ok=False)["error_code"] == "REFUSE_ROLE"
+    manifest.write_text(original, encoding="utf-8")
+    for roots in ([], ["Art"], ["Art/../"], "Art/"):
+        _document(org / "knowledge", "game-delivery", "workflow", steps=session_hook.STUDIO_STEPS,
+                  ticket_roles={role: roots})
+        assert cli("suggest-role", "--task", f"Assign {role}", ok=False)["error_code"] == "REFUSE_ROLE"

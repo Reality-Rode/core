@@ -757,6 +757,9 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         resp["studio_mode"] = state["studio_mode"]
     if state.get("assigned_paths"):
         resp["assigned_paths"] = list(state["assigned_paths"])
+    elif state.get("studio_mode") == "ticket" and state.get("assigned_paths") == []:
+        resp["assigned_paths"] = []
+        resp["pack_text"] += "\n\nThis ticket is read-only. No project paths are assigned for editing."
     if state.get("docs_only") and not state.get("completed"):
         resp["docs_only"] = True
         resp["pack_text"] += (
@@ -1182,12 +1185,13 @@ def suggest_role(
     if _studio_manifest(kdir) or team is not None:
         qualified = set(re.findall(r"(?<![\w-])role-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])", active_task.lower()))
         if qualified:
-            if len(qualified) != 1 or not qualified <= (role_ids & set(steps)):
+            role = next(iter(qualified))
+            if (len(qualified) != 1 or role not in role_ids
+                    or (role not in steps and not _ticket_allowed(kdir, workflow_id, role, team, []))):
                 return {
                     "ok": False, "error_code": "REFUSE_ROLE",
                     "error": "Specify one qualified role from the active workflow",
                 }
-            role = qualified.pop()
             signals = [f"name:{role}"]
             return {
                 "ok": True, "task": task, "suggested_role": role, "confidence": 1.0,
@@ -1586,6 +1590,14 @@ def admit_session(
             return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
     use_auto_role = not refresh and auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
     if project is not None and not existing_studio:
+        specialist = suggestion.get("suggested_role")
+        if specialist and specialist not in steps:
+            if not use_auto_role:
+                return {"ok": False, "error": "A specialist ticket requires --auto-role and one explicit role ID"}
+            # Pin a no-path assignment as read-only, including for documentation.
+            parsed_assigned = parsed_assigned or []
+            if not _ticket_allowed(kdir, effective_wf, specialist, team, parsed_assigned, project):
+                return {"ok": False, "error": "Assigned paths are outside the specialist ticket scope"}
         state["studio_mode"] = "ticket" if use_auto_role else "workflow"
         state["studio_project"] = str(project)
 
@@ -2977,25 +2989,48 @@ def _team_workflow(
     return workflow_id
 
 
-def _existing_ticket_allowed(kdir: Path, state: dict, team: _TeamAdmission) -> bool:
-    """Recheck a specialist ticket without adding the specialist to workflow gates."""
-    role = state.get("role_id")
-    if (state.get("studio_mode") != "ticket" or state.get("completed")
-            or not _studio_manifest(kdir) or state.get("workflow_id") != STUDIO_WORKFLOW_ID
+def _ticket_allowed(
+    kdir: Path, workflow_id: str | None, role: str, team: _TeamAdmission | None, claims: list[str],
+    project: Path | None = None,
+) -> bool:
+    """Check an explicit Studio specialist without adding it to workflow gates."""
+    if (team is None or workflow_id != STUDIO_WORKFLOW_ID or not _studio_manifest(kdir)
             or role not in team.route.role_ids or role in team.excluded_ids
             or role not in (_org_active_roles(kdir) or set())):
         return False
     path = _workflow_path(kdir, STUDIO_WORKFLOW_ID)
     tickets = _parse_frontmatter(path.read_text(encoding="utf-8")).get("ticket_roles")
     roots = tickets.get(role) if isinstance(tickets, dict) else None
-    claims = state.get("assigned_paths")
-    if not isinstance(roots, list) or not roots or not isinstance(claims, list) or not claims:
+    if not isinstance(roots, list) or not roots or not isinstance(claims, list):
         return False
-    directories = tuple(git_enforcement.broker_relative_path(root, allow_directory=True) for root in roots)
-    return all(root.endswith("/") for root in directories) and all(
-        git_enforcement.broker_relative_path(claim, allow_directory=True).startswith(directories)
-        for claim in claims
-    )
+    try:
+        directories = tuple(git_enforcement.broker_relative_path(root, allow_directory=True) for root in roots)
+        if not all(root.endswith("/") for root in directories):
+            return False
+        for claim in claims:
+            path = git_enforcement.broker_relative_path(claim, allow_directory=True)
+            if not path.startswith(directories):
+                return False
+            if project is not None:
+                # Reject aliases even when they point elsewhere inside this project.
+                # The artist may be creating the remaining directories or files.
+                current = project
+                parts = path.rstrip("/").split("/")
+                for index, part in enumerate(parts):
+                    current /= part
+                    directory = index < len(parts) - 1 or path.endswith("/")
+                    if not git_enforcement._broker_path_stat(current, directory=directory):
+                        break
+        return True
+    except ValueError:
+        return False
+
+
+def _existing_ticket_allowed(kdir: Path, state: dict, team: _TeamAdmission) -> bool:
+    project = state.get("studio_project")
+    return (state.get("studio_mode") == "ticket" and not state.get("completed")
+            and _ticket_allowed(kdir, state.get("workflow_id"), state.get("role_id"), team,
+                                state.get("assigned_paths"), Path(project) if project else None))
 
 
 def _check_team_session(
