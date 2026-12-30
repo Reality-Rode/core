@@ -38,13 +38,13 @@ export function planRequest(description: string, model: ManagedSelection) {
   return { description: description.trim(), ...exactSelection(model) };
 }
 
-export function wizardError(err: unknown) {
+export function wizardError(err: unknown, provider?: string) {
   const message = err instanceof Error ? err.message : "";
   if (message === "REFUSE_RESULT") return "The model returned a team with missing or invalid details. Try generating it again.";
   if (message === "REFUSE_REQUEST") return "Check the project description and remove any sensitive details before trying again.";
   if (message === "REFUSE_JOB_EXPIRED") return "The saved team request expired. Generate again to start a fresh request.";
   if (message === "REFUSE_JOB_OFFLINE") return "Studio lost contact with the team request. Use the same description and model to reconnect.";
-  if (message.startsWith("REFUSE_")) return providerError(message) ??
+  if (message.startsWith("REFUSE_")) return providerError(message, provider) ??
     "Studio could not finish the request. Check the connection and try again.";
   return message || "Setup could not finish. Your choices are still here.";
 }

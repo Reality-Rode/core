@@ -164,6 +164,10 @@ Each type has a label and an icon. Blue identifies roles and agents, violet iden
 
 A policy keeps its violet gavel whether the check **Passed** (green check) or **Failed** (red cross). Amber flags attention. Teal marks active work or interaction. Pending, unknown and unavailable states have distinct labels. Read the text and symbols even when the colors are hard to distinguish.
 
+## Display errors
+
+A failure while drawing one part of the dashboard leaves the rest usable. A failed page keeps the header, organization and team selectors and navigation; opening another page clears the error. Summary and control panels that pages compose, such as the token ledger or run watchdog, fail on their own while the other panels stay. **Try again** draws the failed part again. If a page's code could not be loaded, the button is **Reload page**, which is the only way to fetch it again. **Technical details** holds the error message, which is shown on the page and in the browser console only. These boundaries cover errors raised while drawing. Failed data requests and actions keep their own messages.
+
 ## Editing boundary
 
 Knowledge and Studio authoring create staged proposals. Studio supports artifact Markdown, optional sidecar eval YAML, dry-run impact, diff inspection, refinement and explicit promotion or discard. Proposal promotion updates the selected organization artifacts through the local authoring service. Release approval is a separate action.

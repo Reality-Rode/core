@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { displayName, timeLabel } from "@/lib/displayNames";
 import { RecordType } from "@/components/RecordType";
-import { EfficiencySummary } from "@/components/EfficiencySummary";
-import { summarizeEfficiency, comparedCost } from "@/lib/efficiency";
+import { ReviewedEfficiency } from "@/components/EfficiencySummary";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { comparedCost } from "@/lib/efficiency";
 import { isUsageUnavailable, TokenLedger, type TokenLedgerData, type TokenLedgerRow } from "@/components/TokenLedger";
 import { Page } from "@/components/shell";
 import { PaginationBar, StatusBadge } from "@/components/ui";
@@ -156,8 +157,8 @@ export function EconomicsPage() {
     : !reviewed ? "Loading reviewed work…" : !routed.length ? "No reviewed work yet." : "";
   return <Page title="Cost and efficiency" lede="Explore completed work, repeated attempts and estimated model charges.">
     {reviewedStatus && <p role="status" className="mb-3 text-sm text-secondary">{reviewedStatus}</p>}
-    {reviewed && <EfficiencySummary summary={summarizeEfficiency(reviewed)} />}
-    <div className="my-5"><TokenLedger data={ledger} error={ledgerError} /></div>
+    {reviewed && <ErrorBoundary variant="panel" name="Cost and retries"><ReviewedEfficiency runs={reviewed} /></ErrorBoundary>}
+    <div className="my-5"><ErrorBoundary variant="panel" name="Token ledger"><TokenLedger data={ledger} error={ledgerError} /></ErrorBoundary></div>
     <div className="mb-4 flex flex-wrap items-end gap-3">
       <div className="mr-auto"><h2 className="text-lg font-semibold">Recent work</h2><p className="text-sm text-secondary">Direct sessions and reviewed runs, newest first. Expand an entry for details.</p></div>
       <label className="text-sm">Search <input className="ml-2 rounded-control border border-border p-2" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} placeholder="Task or session ID" /></label>

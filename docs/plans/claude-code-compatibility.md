@@ -369,6 +369,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-11. Studio drafting through Claude Code: interface
 
+**Status.** Built, awaiting merge. Every state was checked with synthetic replies, because a live draft still waits for D3. The browser check is `dashboard/scripts/claude-connection-smoke.mjs`. It needs a local Chromium browser and does not run in CI.
+
 **Problem.** The paste path is easily mistaken for a Claude Code connection.
 
 **Files.** `dashboard/src/components/ClaudeHandoff.tsx`, the Studio model picker and connection components, `dashboard/src/lib/{claudeHandoff,modelSelection,studioCatalog}.ts`, dashboard tests, `docs/studio-connections.md`.
