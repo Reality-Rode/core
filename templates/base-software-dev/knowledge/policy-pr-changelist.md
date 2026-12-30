@@ -39,5 +39,5 @@ Every feature-delivery pull request must maintain a committed `CHANGELIST.md` at
 - Mark it ready (`gh pr ready <number>`) only when its reviews and required checks are finished and it is safe to merge on its own.
 - Keep it a draft while it depends on another unmerged pull request or a pending decision. Say in the pull request what it is waiting for.
 - If a problem appears after it is marked ready, return it to draft (`gh pr ready <number> --undo`) before doing anything else.
-- The completion hook opens new pull requests as ready. Open the draft before completing the workflow. The hook then only updates the description and leaves the draft state alone.
+- Open the draft before completing the workflow. The completion hook then updates its description and leaves the draft state alone.
 - If the repository does not support draft pull requests, push the branch and open the pull request only when it is ready.

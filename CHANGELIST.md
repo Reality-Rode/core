@@ -15,7 +15,7 @@ Some teams merge ready pull requests automatically. An unfinished pull request t
 
 Knowledge and role instructions. The coordinator role receives this policy. Organizations that already exist keep their own copy. No code changes.
 
-The completion hook still opens new pull requests as ready, because it does not pass `--draft`. The policy says to open the draft first, and the hook then only updates it.
+The completion hook opens new pull requests as ready today. A separate pull request changes that. This policy is correct with or without it, because the hook leaves an existing draft alone.
 
 ## Verification
 
