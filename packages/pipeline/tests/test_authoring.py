@@ -783,6 +783,7 @@ def role_tag_preview(tmp_path, monkeypatch, capsys):
 
 
 def test_role_tag_preview_roundtrip_and_promotion_keep_routing(tmp_path, role_tag_preview):
+    from pipeline.injector import build_pack
     from pipeline.session_hook import suggest_role
 
     kdir, edir = _seed_kdir(tmp_path)
@@ -790,12 +791,15 @@ def test_role_tag_preview_roundtrip_and_promotion_keep_routing(tmp_path, role_ta
     original = live.read_text(encoding="utf-8")
     source = original.replace(
         "tags: [coordination]\nrequired_ids:",
-        "tags: [coordination] # routing\nrouting_keywords: [handoff]\n"
+        "tags: &routing [coordination] # routing\nrouting_keywords: [handoff]\n"
         "metadata: {studio_tags: [nested]}\nrequired_ids:",
-    ) + "\nA code example with `studio_tags: [body]`.\n"
+    ).replace("allowed_tags: [coordination]", "allowed_tags: *routing")
+    source += "\nA code example with `studio_tags: [body]`.\n"
     live.write_text(source, encoding="utf-8")
     routing_before = suggest_role("orchards coordination", kdir, "feature-delivery")
     assert routing_before["ok"]
+    pack_before = build_pack(kdir, "role-coordinator", "orchards coordination")
+    assert pack_before["ok"]
     draft = role_tag_preview("draft", artifact_markdown=source)
     assert draft["tags"] == ["coordination"]
     assert draft["artifact_markdown"] == source
@@ -804,7 +808,8 @@ def test_role_tag_preview_roundtrip_and_promotion_keep_routing(tmp_path, role_ta
     metadata = yaml.safe_load(source.split("---")[1])
     updated, body = edited["artifact_markdown"].split("---")[1:]
     assert yaml.safe_load(updated) == {**metadata, "studio_tags": values}
-    assert "tags: [coordination] # routing" in updated
+    assert "tags: &routing [coordination] # routing" in updated
+    assert "allowed_tags: *routing" in updated
     assert body == source.split("---")[2]
     assert not (kdir / "proposals").exists()
     cleared = role_tag_preview("draft", artifact_markdown=edited["artifact_markdown"], tags=[])
@@ -820,6 +825,15 @@ def test_role_tag_preview_roundtrip_and_promotion_keep_routing(tmp_path, role_ta
     assert role_tag_preview("draft", artifact_markdown=reopened)["tags"] == values
     assert role_tag_preview("catalog")["roles"] == [{"id": "role-coordinator", "tags": values}]
     assert suggest_role("orchards coordination", kdir, "feature-delivery") == routing_before
+    pack_after = build_pack(kdir, "role-coordinator", "orchards coordination")
+    assert pack_after["ok"]
+    assert pack_after["injected_ids"] == pack_before["injected_ids"]
+    assert pack_after["required_ids"] == pack_before["required_ids"]
+    assert pack_after["forbidden"] == pack_before["forbidden"]
+    _, prompt_yaml, prompt_body = pack_after["injected"][0]["text"].split("---", 2)
+    assert yaml.safe_load(prompt_yaml) == metadata
+    assert prompt_body == body
+    assert "Orchards" not in pack_after["injected"][0]["text"]
 
     cleared_proposal = stage_proposal(kind="role", target_id="role-coordinator", knowledge_dir=kdir,
                                       evals_dir=edir, artifact_markdown=cleared["artifact_markdown"])["proposal"]
@@ -920,10 +934,39 @@ def test_role_tag_splice_keeps_block_scalar_header_comment(role_tag_preview):
     assert "studio_tags:\n  [Active]\n# keep this\nowner: team" in draft["artifact_markdown"]
 
 
+@pytest.mark.parametrize("source", [
+    "type: role\ntags: &labels [coordination]\nallowed_tags: *labels\n",
+    "{type: role, tags: &labels [coordination], allowed_tags: *labels}\n",
+    "{type: role, tags: &labels [coordination], allowed_tags: *labels, # keep me\n}\n",
+])
+def test_role_tag_splice_keeps_shared_metadata(role_tag_preview, source):
+    markdown = f"---\n{source}---\nBody stays here.\n"
+    assert role_tag_preview("draft", artifact_markdown=markdown)["tags"] == ["coordination"]
+    draft = role_tag_preview("draft", artifact_markdown=markdown, tags=["Active"])
+    edited = draft["artifact_markdown"]
+    assert "&labels [coordination]" in edited
+    assert "allowed_tags: *labels" in edited
+    assert edited.endswith("---\nBody stays here.\n")
+    if "# keep me" in source:
+        assert "# keep me" in edited
+    cleared = role_tag_preview("draft", artifact_markdown=edited, tags=[])["artifact_markdown"]
+    assert cleared == edited.replace("studio_tags: [Active]", "studio_tags: []")
+
+
+def test_role_tag_splice_keeps_comments_in_flow_lists(role_tag_preview):
+    source = "---\n{type: role, studio_tags: [one, # keep me\n two], owner: team}\n---\n"
+    edited = role_tag_preview("draft", artifact_markdown=source, tags=["Active"])["artifact_markdown"]
+    assert "# keep me" in edited
+    assert "owner: team" in edited
+    assert role_tag_preview("draft", artifact_markdown=edited)["tags"] == ["Active"]
+
+
 @pytest.mark.parametrize("yaml_text", [
     "type: role\nstudio_tags: [one]\nstudio_tags: [two]",
     "type: role\ntags: &tags [one]\nstudio_tags: *tags",
+    "type: role\nmetadata: &loop [*loop]",
     "type: role\nstudio_tags: [one, ONE]",
+    "type: role\nstudio_tags: [Straße, STRASSE]",
     "type: role\nstudio_tags: ['  ']",
     "type: role\nstudio_tags: [false]",
     "type: role\n# break --- delimiter\nstudio_tags: [one]",

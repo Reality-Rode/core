@@ -74,11 +74,14 @@ async function fixture(root) {
       await cp(path.join(root, "shared", "policies", id, "1.0.0.md"), path.join(knowledge, id + ".md"));
     }
     await writeFile(path.join(knowledge, primaryRole + ".md"),
-      source(primaryRole, "Cross-team operator", ["tags: [" + firstTag + "]"]));
+      source(primaryRole, "Cross-team operator", ["tags: [" + firstTag + "]", "metadata: {access: *access}"])
+        .replace("allowed_tags: [routing-only]", "allowed_tags: &access [routing-only]"));
     await writeFile(path.join(knowledge, emptyRole + ".md"), source(emptyRole, "Blank slate", []));
     if (org === "alpha") {
-      await writeFile(path.join(knowledge, donorRole + ".md"),
-        source(donorRole, "Release coordinator", ["studio_tags: [" + existingTag + "]"]));
+      const [, fields, body] = source(donorRole, "Release coordinator", ["studio_tags: [" + existingTag + "]"])
+        .split("---\n");
+      const flow = "{" + fields.trimEnd().split("\n").join(", ") + "}";
+      await writeFile(path.join(knowledge, donorRole + ".md"), "---\n" + flow + "\n---\n" + body);
     }
   }
   return packageNames.map(name => path.join(root, "packages", name, "src")).join(path.delimiter);
@@ -292,6 +295,20 @@ async function checkBrowser(root, origin, cdp, evaluate) {
   await edit("Blank slate", emptyRole);
   await until("role without tags opened", async () => (await markdown())?.includes("id: " + emptyRole));
   await visible("No tags");
+
+  await edit("Release coordinator", donorRole);
+  await hasTag(existingTag);
+  await input(pickerSelector, "Straße");
+  await key("Enter");
+  await hasTag("Straße");
+  assert.match(await markdown(), /\{id:.*studio_tags: \[Alpha review, Straße\]\}/);
+  await input(pickerSelector, "STRASSE");
+  await hasOption("Tag already added");
+  await hasOption("Add “STRASSE”", false);
+  await key("Escape");
+  await click("Cancel tag changes");
+  await hasTag(existingTag);
+  assert.doesNotMatch(await markdown(), /Straße/);
 
   await edit("Cross-team operator", primaryRole);
   await hasTag(originalTag);

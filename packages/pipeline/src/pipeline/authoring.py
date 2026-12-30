@@ -25,8 +25,9 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from yaml.events import AliasEvent
 from yaml.nodes import MappingNode
-from yaml.tokens import ScalarToken
+from yaml.tokens import FlowEntryToken, ScalarToken
 
 from .injector import injection_tags, reuse_frontmatter, reuse_snapshot_docs
 from .redaction import redact_obj
@@ -37,6 +38,7 @@ from .role_injection_export import (
     discover_active_docs,
     traces as role_traces,
 )
+from .workflow_draft import _DraftLoader, _MAX_DEPTH
 from .workflow_spec import parse_workflow_spec
 
 try:
@@ -135,7 +137,7 @@ def _studio_tags(value: object) -> list[str]:
         raise ValueError("Role tags must be a list of non-blank strings")
     if any("---" in tag or re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", tag) for tag in value):
         raise ValueError("Role tags cannot contain '---', line breaks or control characters")
-    if len({tag.strip().casefold() for tag in value}) != len(value):
+    if len({tag.strip().lower().upper().lower() for tag in value}) != len(value):
         raise ValueError("Role tags must be unique, ignoring case")
     return value
 
@@ -158,8 +160,34 @@ def _role_tag_sections(markdown: object) -> re.Match[str]:
     return match
 
 
+class _RoleTagLoader(_DraftLoader):
+    """Preserve unrelated anchors while refusing recursive YAML references."""
+
+    def __init__(self, source: str):
+        super().__init__(source)
+        self._open_anchors: set[str] = set()
+
+    def compose_node(self, parent, index):
+        event = self.peek_event()
+        anchor = getattr(event, "anchor", None)
+        if isinstance(event, AliasEvent):
+            if anchor in self._open_anchors:
+                raise ValueError("Role YAML cannot contain recursive aliases")
+            return yaml.SafeLoader.compose_node(self, parent, index)
+        if self._depth >= _MAX_DEPTH:
+            raise ValueError("Role YAML is nested too deeply")
+        self._depth += 1
+        if anchor is not None:
+            self._open_anchors.add(anchor)
+        try:
+            return yaml.SafeLoader.compose_node(self, parent, index)
+        finally:
+            if anchor is not None:
+                self._open_anchors.discard(anchor)
+            self._depth -= 1
+
+
 def _role_tag_frontmatter(source: str) -> tuple[dict[str, Any], MappingNode]:
-    from .workflow_draft import _DraftLoader
 
     # Routing and injection split on the first opening and closing delimiter,
     # even when a separator-like string appears inside the YAML or a comment.
@@ -167,14 +195,14 @@ def _role_tag_frontmatter(source: str) -> tuple[dict[str, Any], MappingNode]:
         raise ValueError("Remove '---' from the role YAML before editing Studio tags")
     loader = None
     try:
-        loader = _DraftLoader(source)
+        loader = _RoleTagLoader(source)
         node = loader.get_single_node()
         if isinstance(node, MappingNode) and node.tag == "tag:yaml.org,2002:map":
             metadata = loader.construct_document(node)
             if metadata.get("type") == "role":
                 return metadata, node
     except (ValueError, TypeError, OverflowError, yaml.YAMLError):
-        raise ValueError("Use valid role YAML with unique keys and without anchors or aliases") from None
+        raise ValueError("Use valid role YAML with unique keys and non-recursive references") from None
     finally:
         if loader is not None:
             loader.dispose()
@@ -184,14 +212,14 @@ def _role_tag_frontmatter(source: str) -> tuple[dict[str, Any], MappingNode]:
 def _splice_role_tags(source: str, node: MappingNode, tags: list[str], newline: str) -> str:
     from .workflow_draft import _content_end
 
-    if node.flow_style:
-        raise ValueError("Use a block-style YAML mapping to edit role tags")
     rendered = yaml.safe_dump(tags, default_flow_style=True, allow_unicode=True, width=float("inf")).strip()
     for key, value in node.value:
         if key.value != "studio_tags":
             continue
         start, end = value.start_mark.index, _content_end(value)
-        if value.start_mark.column == 0:
+        if start < key.end_mark.index or end <= start or end > node.end_mark.index:
+            raise ValueError("Use a direct YAML list for studio_tags before editing its values")
+        if not node.flow_style and value.start_mark.column == 0:
             # Indentless block lists are valid at column zero, but flow lists need indentation.
             rendered = "  " + rendered
         if "\n" in source[start:end]:
@@ -210,7 +238,9 @@ def _splice_role_tags(source: str, node: MappingNode, tags: list[str], newline: 
                     comments.extend(re.findall(r"#.*", header))
                 cursor = token_end
             comments.extend(re.findall(r"#[^\r\n]*", source[cursor:end]))
-            if source[end - 1] == "\n":
+            if node.flow_style and comments:
+                rendered += newline
+            elif source[end - 1] == "\n":
                 rendered += newline
             elif comments:
                 # Keep any trailing comment on the original last value line.
@@ -219,6 +249,11 @@ def _splice_role_tags(source: str, node: MappingNode, tags: list[str], newline: 
                 end = line_end
             rendered += "".join(comment + newline for comment in comments)
         return source[:start] + rendered + source[end:]
+    if node.flow_style:
+        close = node.end_mark.index - 1
+        trailing = [token for token in yaml.scan(source) if token.end_mark.index <= close][-1]
+        separator = " " if isinstance(trailing, FlowEntryToken) else ", "
+        return source[:close] + f"{separator}studio_tags: {rendered}" + source[close:]
     return source + f"studio_tags: {rendered}{newline}"
 
 
@@ -254,7 +289,11 @@ def _role_tag_preview(org: OrgPaths, payload: dict[str, Any]) -> dict[str, Any]:
             newline = "\r\n" if "\r\n" in markdown[:match.start("yaml")] else "\n"
             edited = _splice_role_tags(source, node, tags, newline)
             candidate, _ = _role_tag_frontmatter(edited)
-            if candidate != {**metadata, "studio_tags": tags}:
+            # Compare serialized YAML so shared values stay shared without
+            # repeatedly walking the same anchored collections.
+            if yaml.safe_dump(candidate, sort_keys=False) != yaml.safe_dump(
+                {**metadata, "studio_tags": tags}, sort_keys=False,
+            ):
                 raise ValueError("Role tags could not be updated without changing other metadata")
             markdown = markdown[:match.start("yaml")] + edited + markdown[match.end("yaml"):]
     return {"ok": True, "tags": tags, "artifact_markdown": markdown}

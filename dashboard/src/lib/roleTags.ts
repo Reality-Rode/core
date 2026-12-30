@@ -1,4 +1,5 @@
-const key = (value: string) => value.trim().toLowerCase();
+// Match the author's tag validation, including case expansions such as ß to SS.
+const key = (value: string) => value.trim().toLowerCase().toUpperCase().toLowerCase();
 
 export function roleTagOptions(available: string[], selected: string[], query: string) {
   const seen = new Set(selected.map(key));

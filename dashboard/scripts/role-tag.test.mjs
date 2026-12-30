@@ -8,6 +8,7 @@ test("the picker offers distinct remaining labels and no blank or duplicate crea
     { tag: "Build", create: false }, { tag: "Reviews", create: false },
   ]);
   deepEqual(roleTagOptions(available, ["REVIEW"], " review "), []);
+  deepEqual(roleTagOptions([], ["Straße"], "STRASSE"), []);
   deepEqual(roleTagOptions([], [], " "), []);
   deepEqual(roleTagOptions([], ["Blue"], "  green team  "), [{ tag: "green team", create: true }]);
 });

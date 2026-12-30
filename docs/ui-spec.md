@@ -60,7 +60,7 @@ In the local **Studio → Roles** tab, search by role name, ID or tag. Choose **
 
 Use the remove button on a chip or **Clear tags** to leave the role with no tags. **Cancel tag changes** restores the source from before the chip edits. Editing the Markdown directly starts a new set of edits. Preview the diff and choose **Stage Proposal** to save it for review. If an active run or session depends on this role, choose **Keep draft** and return to **Organization proposals** after it finishes. Promotion updates search and suggestions in the current organization.
 
-The advanced editor stores these labels in `studio_tags`. A role without that field starts with its existing `tags`. Clearing the chips writes `studio_tags: []` so the old labels stay cleared on reload. The picker leaves routing inputs (`tags` and `routing_keywords`), eligible knowledge (`allowed_tags`), required policies and permissions unchanged. As with other role metadata, use labels suitable for the role's instructions.
+The advanced editor stores these labels in `studio_tags`. A role without that field starts with its existing `tags`. Clearing the chips writes `studio_tags: []` so the old labels stay cleared on reload. Runtime prompts omit the Studio labels. Routing inputs (`tags` and `routing_keywords`), eligible knowledge (`allowed_tags`), required policies and permissions stay unchanged.
 
 ### Editing a workflow
 
