@@ -6,7 +6,10 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import authoringPlugin from "../server/authoringPlugin.ts";
 import { liveOrganizationRegistries } from "../server/liveDataPlugin.ts";
-import { parseWatchdogLimits, scopeWatchdog, watchdogSessions } from "../src/lib/watchdog.ts";
+import {
+  parseWatchdogDismissals, parseWatchdogLimits, scopeWatchdog, triageWatchdogAlerts,
+  watchdogAlertKey, watchdogSessions,
+} from "../src/lib/watchdog.ts";
 
 const draft = { token_warn: "100000", token_limit: "150000", cadence_turns: "5" };
 
@@ -24,6 +27,51 @@ test("Watchdog accepts only ordered whole token limits and supported cadences", 
 const key = { workflow_id: "delivery", role_id: "role-implementer" };
 const session = (session_id, verdict = "ok", extra) => ({
   ...key, session_id, verdict, updated_at: "2026-12-29T12:00:00Z", completed: false, ...extra,
+});
+
+test("severity filters leave counts, reset acknowledgements and healthy sessions intact", () => {
+  const warning = session("warning", "warn");
+  const stop = session("stop", "reset_or_compact");
+  const ack = session("ack", "ok", { acknowledged: true });
+  const healthy = session("healthy");
+  const rows = [stop, warning, ack, healthy];
+  for (const selected of [[stop, warning], [warning], [stop], []]) {
+    const visible = new Set(selected.map(row => row.verdict));
+    const result = triageWatchdogAlerts(rows, visible, new Set());
+    assert.deepEqual(result.alerts, [...selected, ack]);
+    assert.deepEqual(result.otherSessions, [healthy]);
+    assert.equal(result.warnings, 1);
+    assert.equal(result.stops, 1);
+  }
+});
+
+test("dismissals survive refresh, stay restorable under filters and apply only to the same check", () => {
+  const visible = new Set(["warn", "reset_or_compact"]);
+  const warning = session("a", "warn", { team_id: "studio" });
+  const stop = session("b", "reset_or_compact");
+  const saved = JSON.stringify([stop, warning].map(watchdogAlertKey));
+  const dismissed = parseWatchdogDismissals(saved);
+  const refreshed = triageWatchdogAlerts([{ ...stop }, { ...warning }], new Set(), dismissed);
+  assert.deepEqual(refreshed.dismissedAlerts, [stop, warning]);
+  assert.deepEqual([refreshed.stops, refreshed.warnings], [0, 0]);
+  assert.deepEqual(triageWatchdogAlerts([stop, warning], visible, dismissed).alerts, []);
+  dismissed.delete(watchdogAlertKey(stop));
+  const restored = triageWatchdogAlerts([stop, warning], visible, dismissed);
+  assert.deepEqual(restored.alerts, [stop]);
+  assert.equal(restored.stops, 1);
+  for (const change of [
+    { updated_at: "2026-12-29T12:01:00Z" }, { verdict: "reset_or_compact" },
+    { team_id: "other" }, { session_id: "new" },
+  ]) {
+    const fresh = { ...warning, ...change };
+    assert.deepEqual(triageWatchdogAlerts([fresh], visible, dismissed).alerts, [fresh]);
+  }
+});
+
+test("missing or malformed browser data cannot suppress Watchdog alerts", () => {
+  for (const value of [null, "{", "null", "{}", "[null,42,{}]"]) {
+    assert.equal(parseWatchdogDismissals(value).size, 0);
+  }
 });
 
 test("Watchdog team scope uses live membership for settings and recorded ownership for sessions", () => {
