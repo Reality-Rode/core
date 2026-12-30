@@ -1,28 +1,28 @@
 ## Summary
 
-Refs #93. Rehearse Studio Dash on Win64 with a working cue and a deliberately inverted cue. Keep the comparison closed until representative hardware, human play, independent holdout validation, remaining controls and an approved study freeze are in place.
+Refs #92. Keep the current startup renderer. Removing front matter and the omitted-note appendix cut mean reference input by 30.4% in eight scripted development cases. Model behavior remains unmeasured.
 
 ## Changes
 
-- [`examples/studio-dash/Assets/StudioDashReplay.cs:L2-L226`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/examples/studio-dash/Assets/StudioDashReplay.cs#L2-L226) uses the same input script in the headless proof and the timed graphical run. It records frame intervals and captures two cue states outside the timed windows.
-- [`examples/studio-dash/Assets/StudioDashRoom.cs:L22-L177`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/examples/studio-dash/Assets/StudioDashRoom.cs#L22-L177) draws the scripted room state and limits intentional cue inversion to the rehearsal.
-- [`packages/runtime/src/realityrode_runtime/studio_playtest.py:L36-L322`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/packages/runtime/src/realityrode_runtime/studio_playtest.py#L36-L322) checks both live controls, preserves the private timing and hardware record, and randomizes the sides of the four-image packet.
-- [`packages/runtime/tests/test_studio_playtest.py:L310-L430`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/packages/runtime/tests/test_studio_playtest.py#L310-L430) covers stale runs, missing frames, incorrect cues, swapped timing rows, incomplete timing, tampered players and unsuitable captures.
-- [`docs/plans/game-dev-studio.md:L150-L174`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/docs/plans/game-dev-studio.md#L150-L174) explains the supervised run, masked review and outstanding prerequisites.
-- [`docs/roadmap.md:L53-L95`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/docs/roadmap.md#L53-L95) records milestone 5 evidence and the work remaining before the comparison.
-- [`CHANGELIST.md:L1-L28`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/CHANGELIST.md#L1-L28) records this PR and its verification.
+- [`packages/pipeline/src/pipeline/startup_trials.py:L1-L342`](https://github.com/Reality-Rode/core/blob/feat/startup-trials-92-h6/packages/pipeline/src/pipeline/startup_trials.py#L1-L342) freezes the comparison and exact tool contract, records mock-tool observations and scores paired results without dispatching any model calls.
+- [`packages/pipeline/tests/test_startup_trials.py:L1-L219`](https://github.com/Reality-Rode/core/blob/feat/startup-trials-92-h6/packages/pipeline/tests/test_startup_trials.py#L1-L219) checks synthetic 16- and 72-attempt schedules, incomplete evidence, forbidden actions, repeat failures and cost decisions.
+- [`docs/plans/startup-benchmark-plan.md:L104-L147`](https://github.com/Reality-Rode/core/blob/feat/startup-trials-92-h6/docs/plans/startup-benchmark-plan.md#L104-L147) records the offline measurements, reproduction commands, private evidence contract and approval gates.
+- [`docs/roadmap.md:L16`](https://github.com/Reality-Rode/core/blob/feat/startup-trials-92-h6/docs/roadmap.md#L16) and [`docs/roadmap.md:L51`](https://github.com/Reality-Rode/core/blob/feat/startup-trials-92-h6/docs/roadmap.md#L51) track the pending behavioral comparison.
+- [`CHANGELIST.md:L1-L28`](https://github.com/Reality-Rode/core/blob/feat/startup-trials-92-h6/CHANGELIST.md#L1-L28) records scope, checks and outstanding work for this PR.
 
 ## Why
 
-The headless replay verifies game logic. Its simulated rates cannot show frame pacing or whether a reviewer can spot a broken visual cue.
+A scripted hook replay can preserve mandatory text while a worker still takes a wrong action. The scorer checks the entire call sequence, report, final files and workflow state. It keeps missing evidence visible and rejects confirmation without a qualifying screen and private case commitments.
 
 ## Subsystem Impact
 
-The supervised runtime can now launch two graphical controls after a successful headless run. The default player, replay schema and dashboard evidence stay unchanged. Hardware, timing, images and the answer key stay in private operator storage.
+Offline pipeline evaluation only. No new dependencies, live experiments, rendering changes or public traces. A trusted host must record actual calls and usage. Independent unseen cases, an approved snapshot and a budget for 16 screening attempts remain outstanding. Only a qualifying finalist can proceed to 72 separately approved confirmation attempts.
 
 ## Verification
 
-- With local package sources, `python -B -m pytest -q packages/runtime/tests packages/pipeline/tests/test_studio_playtest_export.py --tb=short` passed 99 tests.
-- From clean revisions `4a45e8b`, `be06ee6` and `d4879a4`, `python -B -c "import sys; from pathlib import Path; from realityrode_runtime.studio_playtest import run_unity; r=run_unity(Path.cwd(),sys.argv[1],Path(sys.argv[2]),Path(sys.argv[3]),rehearse=True); print(r['revision'], len(r['report']['trials']))" (git rev-parse HEAD) $editor $run` passed with Unity 6000.4.11f1 and a new private output path each time. Each pass covered gap and wall at 30 and 60 fps across 360 frames. The verifier rejected the inverted cue, a stale report, a missing gap frame and an incorrect wall position.
-- After review, `d4879a4` bound timing to lane and rate and rejected swapped rows in both live reports. Four masked captures matched across builds. An independent AI reviewer identified both controls and corrected one transcription on reinspection. The repeat showed variable pacing under load. Human play and representative performance remain unverified.
-- `git diff --check origin/main` passed.
+From the repository root with local package sources on `PYTHONPATH` and the plan’s pinned offline count receipt, the following checks passed.
+
+- `python -B -m pipeline.injection_benchmark --split dev --json` passed 48/48. `python -B -m pipeline.startup_benchmark --counts $receipt` passed 8/8 for each rendering with 30/30 mandatory excerpts. Mean reference tokens fell from 1,308.625 to 911.125 and maximum from 1,723 to 1,073.
+- `python -B -m pipeline.startup_trials --model offline-fixture-v1 --effort medium --counts $receipt` returned `retain_baseline` with 16 missing observations.
+- `python -B -m pytest -q --tb=short packages/pipeline/tests/test_startup_benchmark.py packages/pipeline/tests/test_startup_cost.py packages/pipeline/tests/test_startup_trials.py` passed 66 tests.
+- `python -B -m pipeline.export_ui --org default --repo . --startup --out $privateOutput` exported 24 passing scripted rows. `git diff --check` passed.
