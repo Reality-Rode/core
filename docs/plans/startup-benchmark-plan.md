@@ -103,7 +103,7 @@ The shortest projection cuts the reference mean by 36.3%. Keep the current rende
 
 ## Freeze and score paired attempts
 
-[Issue #92](https://github.com/Reality-Rode/core/issues/92) remains open. **Keep the current renderer.** At base `85324c5` with the [offline scorer](../../packages/pipeline/src/pipeline/startup_trials.py), the injection suite passed 48/48. Each rendering passed 8/8 scripted cases and retained 30/30 mandatory excerpts. No model attempts were made. The shorter input saved 30.4% on the pinned reference encoding. Adherence, extra reads, cache use and whole-task charges remain unknown.
+[Issue #92](https://github.com/Reality-Rode/core/issues/92) remains open. **Keep the current renderer.** At base `17129b9` with the [offline scorer](../../packages/pipeline/src/pipeline/startup_trials.py), the injection suite passed 48/48. Each rendering passed 8/8 scripted cases and retained 30/30 mandatory excerpts. No model attempts were made. The shorter input saved 30.4% on the pinned reference encoding. Adherence, extra reads, cache use and whole-task charges remain unknown.
 
 | Rendering | Cold mean | Resumed mean | Overall mean | Maximum |
 | --- | ---: | ---: | ---: | ---: |
@@ -126,7 +126,7 @@ $card.decision
 & $py -B -m pytest -q packages/pipeline/tests/test_startup_trials.py
 ```
 
-The development freeze for this revision is `4c8a5494a501f35d93ba3237908bee429637837afef422c226b77a7e96293d83`. The command reconstructs the inputs locally. It binds source, knowledge, cases, date, provider, model label, effort, tools, initial files, tokenizer, measured surfaces and replay result. Omitting counts leaves token metrics unavailable. The expected offline decision is `retain_baseline` with 16 missing observations, unavailable usage and cost, and no private commitments. Exit zero means scoring succeeded. A changed digest or malformed receipt invalidates the comparison. Never replace an earlier freeze after seeing results.
+The development freeze for the scorer integrated with `17129b9` is `ae76bd6d6dbd16476af4dca9428fe630d2dde4cd8b5184d40bcfb4d33b243a54`. A later change to any pipeline module requires a new freeze even if the measurements stay the same. The command reconstructs the inputs locally. It binds source, knowledge, cases, date, provider, model label, effort, tools, initial files, tokenizer, measured surfaces and replay result. Omitting counts leaves token metrics unavailable. The expected offline decision is `retain_baseline` with 16 missing observations, unavailable usage and cost, and no private commitments. Exit zero means scoring succeeded. A changed digest or malformed receipt invalidates the comparison. Never replace an earlier freeze after seeing results.
 
 ### Before live collection
 
