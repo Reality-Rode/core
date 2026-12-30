@@ -1,14 +1,18 @@
 """Synthetic project and owner approval tests for organization manager authoring."""
 
 import json
+import subprocess
+
 import pytest
 import yaml
 
-from pipeline import authoring, workflow_access
+from pipeline import authoring, manager_session, session_hook, workflow_access
+from pipeline.live_catalog import project_team_catalog
 from pipeline.org_context import resolve_org
 from pipeline.organization_manager import approve_manager_proposal, manager_request
 from pipeline.session_hook import STUDIO_STEPS, STUDIO_TEMPLATE, STUDIO_WORKFLOW_ID
 from pipeline.team_directories import list_directories, match_team, save_directories
+from pipeline.team_setup import add_team_workflow, create_team
 
 
 def markdown(kind, identifier, body="Guidance.", **fields):
@@ -83,6 +87,188 @@ def approve(org, proposal):
     detail = authoring.get_proposal(org.knowledge_dir, proposal, include_preview=True)
     assert detail["diffs"]
     return approve_manager_proposal(org, {"id": proposal, "revision": detail["manager_review_revision"]})
+
+
+@pytest.fixture
+def local_team_scope(scope):
+    org, route, secondary = scope
+    manifest_path = org.org_root / "org.yaml"
+    manifest = yaml.safe_load(manifest_path.read_bytes())
+    team = manifest["teams"].pop(0)
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    assert create_team(org.code_root, org.org_id, team)["ok"]
+    org = resolve_org(org.code_root, org.org_id)
+    return org, match_team(org.code_root, route.directory), secondary
+
+
+def catalog_workflows(org):
+    fresh = resolve_org(org.code_root, org.org_id)
+    catalog, _ = project_team_catalog(fresh.knowledge_dir, fresh.code_root, fresh, use_default_settings=False)
+    return {team["id"]: team["workflow_ids"] for team in catalog["teams"]}
+
+
+def workflow_fields(target, **frontmatter):
+    return {
+        "kind": "workflow", "target_id": target,
+        "artifact_markdown": markdown("workflow", target, steps=["role-engineer"], **frontmatter),
+    }
+
+
+@pytest.mark.parametrize("owner", ["team", "core"])
+def test_owner_approval_assigns_new_workflow_to_local_directory_team(local_team_scope, owner, monkeypatch, capsys):
+    org, route, secondary = local_team_scope
+    project = org.target_repo_root
+    for policy, version in (("policy-pinned", "1"), ("policy-destructive-ops", "1.0.0"), ("policy-secrets", "1.0.0")):
+        local_policy = install(org.knowledge_dir, "policy", policy)
+        shared_policy = org.code_root / "shared" / "policies" / policy / f"{version}.md"
+        shared_policy.parent.mkdir(parents=True)
+        shared_policy.write_bytes(local_policy.read_bytes())
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    subprocess.run(
+        ["git", "-C", str(project), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+         "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Synthetic fixture"],
+        check=True,
+    )
+    monkeypatch.setattr(session_hook, "find_core_root", lambda: org.code_root)
+    monkeypatch.delenv("RR_ORG", raising=False)
+    monkeypatch.chdir(route.directory)
+
+    def invoke(*args, expected=0):
+        result = session_hook.main(list(args))
+        body = json.loads(capsys.readouterr().out)
+        assert result == expected, body
+        return body
+
+    manager = invoke("admit", "--session", "manager", "--task",
+                     "Organization Manager, create a workflow for our team", "--auto-role")
+    assert (manager["role_id"], manager["team_id"]) == (manager_session.ROLE_ID, "core")
+    target = "promoted-flow"
+    payload = json.dumps(workflow_fields(target, source="studio", owner=owner))
+    preview = invoke("org-edit", "preview", "--session", "manager", "--request-json", payload)
+    staged = invoke("org-edit", "stage", "--session", "manager", "--request-json", payload)
+    proposal = staged["proposal"]["id"]
+    assert preview["workflow_team_ids"] == staged["workflow_team_ids"] == ["core"]
+    draft = authoring.get_proposal(org.knowledge_dir, proposal)["proposal"]
+    assert draft["manager_scope"]["assign_workflow"] is True
+
+    def admit_workflow(session, *, expected=0):
+        return invoke("admit", "--session", session, "--task", "Implement a feature",
+                      "--workflow", target, "--auto-role", expected=expected)
+
+    assert catalog_workflows(org) == {"core": ["delivery"], "client": ["client-flow"]}
+    assert "unavailable for the directory team" in admit_workflow("before-approval", expected=1)["error"]
+    assert approve(org, proposal)["ok"]
+    live = (org.knowledge_dir / "workflows" / f"{target}.md").read_text(encoding="utf-8")
+    assert yaml.safe_load(live.split("---", 2)[1])["owner"] == owner
+    assert catalog_workflows(org) == {"core": ["delivery", target], "client": ["client-flow"]}
+    assert match_team(org.code_root, route.directory).workflow_ids == ("delivery", target)
+    approved = admit_workflow("approved-workflow")
+    assert (approved["workflow_id"], approved["role_id"]) == (target, "role-engineer")
+    monkeypatch.chdir(secondary)
+    assert "unavailable for the directory team" in admit_workflow("other-team", expected=1)["error"]
+
+
+def test_ordinary_studio_workflow_requires_explicit_local_team_assignment(local_team_scope):
+    org, route, _ = local_team_scope
+    for target in ("studio-unassigned", "studio-assigned"):
+        draft = authoring.stage_proposal(knowledge_dir=org.knowledge_dir, org=org, **workflow_fields(target))
+        assert authoring.promote_proposal(org.knowledge_dir, draft["proposal"]["id"], org=org)["ok"]
+    assert catalog_workflows(org) == {"core": ["delivery"], "client": ["client-flow"]}
+    assert add_team_workflow(org.code_root, org.org_id, {"team_id": "core", "workflow_id": "studio-assigned"})["ok"]
+    assert match_team(org.code_root, route.directory).workflow_ids == ("delivery", "studio-assigned")
+    assert catalog_workflows(org) == {"core": ["delivery", "studio-assigned"], "client": ["client-flow"]}
+
+
+@pytest.mark.parametrize("derive_roles", [False, True])
+def test_manager_workflow_on_manifest_team_stays_unassigned(scope, derive_roles):
+    org, route, secondary = scope
+    manifest_path = org.org_root / "org.yaml"
+    manifest = yaml.safe_load(manifest_path.read_bytes())
+    manifest["teams"][0]["derive_roles"] = derive_roles
+    manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    org = resolve_org(org.code_root, org.org_id)
+    scope = org, match_team(org.code_root, route.directory), secondary
+    payload = workflow_fields("fixed-roster-flow", owner="team")
+    preview = issue(scope, "preview", **payload)
+    staged = issue(scope, "stage", **payload)
+    proposal = staged["proposal"]["id"]
+    assert approve(org, proposal)["ok"]
+    assert catalog_workflows(org) == {"core": ["delivery"], "client": ["client-flow"]}
+    assert match_team(org.code_root, route.directory).workflow_ids == ("delivery",)
+    assert preview["workflow_team_ids"] == staged["workflow_team_ids"] == []
+
+
+def test_legacy_staged_manager_workflow_can_publish_without_assignment(local_team_scope):
+    org, route, _ = local_team_scope
+    target = "legacy-staged-flow"
+    proposal = stage(local_team_scope, "workflow", target, owner="team", steps=["role-engineer"])
+    metadata = org.knowledge_dir / "proposals" / proposal / "proposal.json"
+    reviewed = authoring.get_proposal(org.knowledge_dir, proposal, include_preview=True)
+    legacy_proposal = json.loads(metadata.read_bytes())
+    assert legacy_proposal["manager_scope"].pop("assign_workflow") is True
+    metadata.write_text(json.dumps(legacy_proposal), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Proposal changed"):
+        approve_manager_proposal(org, {"id": proposal, "revision": reviewed["manager_review_revision"]})
+    assert approve(org, proposal)["ok"]
+    assert (org.knowledge_dir / "workflows" / f"{target}.md").is_file()
+    assert match_team(org.code_root, route.directory).workflow_ids == ("delivery",)
+
+
+def test_manager_workflow_approval_rejects_changed_team_eligibility(local_team_scope):
+    org, route, _ = local_team_scope
+    target = "new-flow"
+    proposal = stage(local_team_scope, "workflow", target, owner="team", steps=["role-engineer"])
+    reviewed = authoring.get_proposal(org.knowledge_dir, proposal, include_preview=True)
+    team_file = org.data_dir / "teams.yaml"
+    teams = yaml.safe_load(team_file.read_bytes())
+    teams["teams"][0]["derive_roles"] = False
+    team_file.write_text(yaml.safe_dump(teams), encoding="utf-8")
+    changed_teams = team_file.read_bytes()
+
+    with pytest.raises(ValueError, match="Workflow team assignment changed"):
+        approve_manager_proposal(org, {"id": proposal, "revision": reviewed["manager_review_revision"]})
+    assert authoring.get_proposal(org.knowledge_dir, proposal)["proposal"]["status"] == "staged"
+    assert not (org.knowledge_dir / "workflows" / f"{target}.md").exists()
+    assert team_file.read_bytes() == changed_teams
+    assert match_team(org.code_root, route.directory).workflow_ids == ("delivery",)
+
+
+def test_manager_workflow_assignment_rejects_caller_scope_overrides(local_team_scope):
+    for operation in ("preview", "stage"):
+        for override in ({"workflow_team_ids": ["client"]}, {"team_id": "client"},
+                         {"manager_scope": {"assign_workflow": False}}):
+            with pytest.raises(ValueError, match="Unexpected"):
+                issue(local_team_scope, operation, **workflow_fields("scope-override", owner="team"), **override)
+
+
+@pytest.mark.parametrize("failed_file", ["teams.yaml", "proposal.json"])
+def test_manager_workflow_assignment_rolls_back_on_write_failure(local_team_scope, monkeypatch, failed_file):
+    org, route, _ = local_team_scope
+    target = "rollback-flow"
+    staged = issue(local_team_scope, "stage", **workflow_fields(target, owner="team"))
+    proposal = staged["proposal"]["id"]
+    metadata = org.knowledge_dir / "proposals" / proposal / "proposal.json"
+    workflow = org.knowledge_dir / "workflows" / f"{target}.md"
+    team_file = org.data_dir / "teams.yaml"
+    original_metadata, original_teams = metadata.read_bytes(), team_file.read_bytes()
+    write = authoring._atomic_write_bytes
+
+    def fail_promotion_write(path, content):
+        if path.name == failed_file:
+            raise OSError("Synthetic promotion write failure")
+        write(path, content)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(authoring, "_atomic_write_bytes", fail_promotion_write)
+        with pytest.raises(OSError, match="Synthetic promotion write failure"):
+            approve(org, proposal)
+    assert metadata.read_bytes() == original_metadata
+    assert team_file.read_bytes() == original_teams
+    assert not workflow.exists()
+    assert match_team(org.code_root, route.directory).workflow_ids == ("delivery",)
+    assert approve(org, proposal)["ok"]
+    assert match_team(org.code_root, route.directory).workflow_ids == ("delivery", target)
 
 
 def test_owner_publishes_policy_role_and_workflow_in_order(scope):

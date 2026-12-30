@@ -327,6 +327,15 @@ def add_team_workflow(root: Path, selected_org: str, request: dict) -> dict:
     workflow_id = _slug(request["workflow_id"])
     org_id = _slug(selected_org)
     org_root, manifest = _team_scope(root, org_id)
+    with _team_data_lock(root, org_root) as path:
+        projected = _add_team_workflow_locked(path, org_root, manifest, team_id, workflow_id)
+    return {"ok": True, "team": projected}
+
+
+def _add_team_workflow_locked(
+    path: Path, org_root: Path, manifest: OrgManifest | None, team_id: str, workflow_id: str,
+) -> dict:
+    """Link a live workflow while the caller holds the organization's team data lock."""
     if manifest is not None:
         if manifest.status != "active":
             raise SetupError("Choose an active organization")
@@ -335,29 +344,28 @@ def add_team_workflow(root: Path, selected_org: str, request: dict) -> dict:
         if workflow_id in manifest.excluded_ids:
             raise SetupError("Choose an existing workflow with active participants")
 
-    with _team_data_lock(root, org_root) as path:
-        local = local_team_directory(org_root, require_valid=True) or TeamDirectory()
-        team = next((team for team in local.teams if team.id == team_id), None)
-        if team is None or not team.derive_roles:
-            raise SetupError("Choose a local team with derived roles")
-        knowledge = org_root / "knowledge"
-        _stat(knowledge, directory=True)
-        current_map = build_team_map(
-            knowledge, active_role_ids=manifest.active_roles if manifest is not None else None,
-            organization_id=org_id,
-        )
-        workflow_ids = list(dict.fromkeys([*team.workflow_ids, workflow_id]))
-        projected = export_teams([team.model_copy(update={"workflow_ids": workflow_ids})], current_map)[0]
-        if workflow_id not in projected["workflow_ids"]:
-            raise SetupError("Choose an existing workflow with active participants")
-        updated = OrgTeam.model_validate({
-            **team.model_dump(), "workflow_ids": workflow_ids, "role_ids": projected["role_ids"],
-        })
-        if updated != team:
-            _write_team_data(path, TeamDirectory(teams=[
-                updated if entry.id == team_id else entry for entry in local.teams
-            ]))
-    return {"ok": True, "team": projected}
+    local = local_team_directory(org_root, require_valid=True) or TeamDirectory()
+    team = next((team for team in local.teams if team.id == team_id), None)
+    if team is None or not team.derive_roles:
+        raise SetupError("Choose a local team with derived roles")
+    knowledge = org_root / "knowledge"
+    _stat(knowledge, directory=True)
+    current_map = build_team_map(
+        knowledge, active_role_ids=manifest.active_roles if manifest is not None else None,
+        organization_id=manifest.id if manifest else "default",
+    )
+    workflow_ids = list(dict.fromkeys([*team.workflow_ids, workflow_id]))
+    projected = export_teams([team.model_copy(update={"workflow_ids": workflow_ids})], current_map)[0]
+    if workflow_id not in projected["workflow_ids"]:
+        raise SetupError("Choose an existing workflow with active participants")
+    updated = OrgTeam.model_validate({
+        **team.model_dump(), "workflow_ids": workflow_ids, "role_ids": projected["role_ids"],
+    })
+    if updated != team:
+        _write_team_data(path, TeamDirectory(teams=[
+            updated if entry.id == team_id else entry for entry in local.teams
+        ]))
+    return projected
 
 
 def upgrade_guided_project(root: Path, selected_org: str, request: dict) -> dict:

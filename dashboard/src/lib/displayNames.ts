@@ -60,21 +60,31 @@ export function displayName({ title, id, kind, role, timestamp, attempt, ordinal
   return `${category}${number} · Name unavailable`;
 }
 
+function safeDefinitionId(key: string, name: string): boolean {
+  return key.length <= 128 && /^[a-z0-9][a-z0-9_.-]*$/.test(name) &&
+    !/^(?:(?:id|run|trace|eval|ref|job)[-_.][a-f0-9]{8,}|[a-f0-9]{24,}|[a-f0-9]{8}-[a-f0-9-]{27,})$|(?:^|[-_.])(?:sk|gh[pousr]|github[-_]pat|akia)[-_.]?[a-z0-9_-]{16,}$/i.test(name);
+}
+
 // Definitions in workflow snapshots use public IDs. Keep their fallback separate
 // from generic titles and IDs coming from traces, tasks and references.
 export function definitionName(kind: "workflow" | "role", id?: string | null): string {
-  const key = id?.trim().toLowerCase();
-  if (key && Object.hasOwn(approved, key)) return approved[key];
-  const name = kind === "role" ? key?.replace(/^role[-_]/, "") : key;
-  if (!name || !key || key.length > 128 ||
-      !/^[a-z0-9][a-z0-9_.-]*$/.test(name) ||
-      /^(?:(?:id|run|trace|eval|ref|job)[-_.][a-f0-9]{8,}|[a-f0-9]{24,}|[a-f0-9]{8}-[a-f0-9-]{27,})$|(?:^|[-_.])(?:sk|gh[pousr]|github[-_]pat|akia)[-_.]?[a-z0-9_-]{16,}$/i.test(name)) {
-    return displayName({ kind });
-  }
+  const key = id?.trim().toLowerCase() ?? "";
+  if (Object.hasOwn(approved, key)) return approved[key];
+  const name = kind === "role" ? key.replace(/^role[-_]/, "") : key;
+  if (!safeDefinitionId(key, name)) return displayName({ kind });
   return name.split(/[-_.]+/).map(word => {
     if (["api", "qa", "ui", "pr"].includes(word)) return word.toUpperCase();
     return titleCase(word);
   }).join(" ");
+}
+
+// A proposal can reference new definitions without a catalog title yet.
+export function proposalDefinitionName(kind: "workflow" | "role" | "policy", id: string, title?: string): string {
+  if (title && !unsafeTitle(title, id)) return title.trim();
+  const key = id.trim().toLowerCase();
+  if (Object.hasOwn(approved, key)) return approved[key];
+  const name = key.replace(/^(?:role|policy|workflow)[-_]/, "");
+  return safeDefinitionId(key, name) ? id.trim() : displayName({ kind });
 }
 
 export function faultLabel(code?: string | null): string {

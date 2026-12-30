@@ -173,6 +173,8 @@ def _remember_session_pack(state: dict[str, Any], team: _TeamAdmission | None, p
 def load_workflow_config(
     knowledge_dir: Path,
     workflow_id: str = DEFAULT_WORKFLOW_ID,
+    *,
+    team: _TeamAdmission | None = None,
 ) -> dict[str, Any]:
     """Load workflow configuration (steps, rework_roles, rework_target, on_complete)."""
     from .authoring import require_complete_library
@@ -189,8 +191,17 @@ def load_workflow_config(
     if _custom_org(knowledge_dir) and (not wf_path.is_file() or not isinstance(raw_steps, list) or not raw_steps or any(not isinstance(s, str) or not s.strip() for s in raw_steps)):
         raise ValueError(f"Organization workflow {workflow_id!r} is missing or has no valid steps")
     steps = [str(s) for s in raw_steps if str(s).strip()] if isinstance(raw_steps, list) and raw_steps else list(DEFAULT_STEPS)
-    if _studio_manifest(knowledge_dir) and (workflow_id != STUDIO_WORKFLOW_ID or steps != STUDIO_STEPS):
-        raise ValueError("Studio workflow must follow the seven game-delivery steps")
+    studio = _studio_manifest(knowledge_dir)
+    if studio is not None:
+        if workflow_id == STUDIO_WORKFLOW_ID:
+            if steps != STUDIO_STEPS:
+                raise ValueError("Studio workflow must follow the seven game-delivery steps")
+        elif team is None or team.route.org_id != studio.id or workflow_id not in team.workflow_ids:
+            raise ValueError("Studio workflow must follow the seven game-delivery steps unless assigned to the directory team")
+        elif (fm.get("id"), fm.get("type")) != (workflow_id, "workflow"):
+            raise ValueError("Studio workflow document does not match the assigned workflow")
+        elif not set(steps) <= set(team.route.role_ids):
+            raise ValueError("Workflow contains a role outside the directory team")
 
     raw_rework_roles = fm.get("rework_roles")
     if isinstance(raw_rework_roles, list) and raw_rework_roles:
@@ -245,8 +256,10 @@ def load_workflow_config(
     }
 
 
-def load_workflow_steps(knowledge_dir: Path, workflow_id: str = DEFAULT_WORKFLOW_ID) -> list[str]:
-    return list(load_workflow_config(knowledge_dir, workflow_id)["steps"])
+def load_workflow_steps(
+    knowledge_dir: Path, workflow_id: str = DEFAULT_WORKFLOW_ID, *, team: _TeamAdmission | None = None,
+) -> list[str]:
+    return list(load_workflow_config(knowledge_dir, workflow_id, team=team)["steps"])
 
 
 def _strip_yaml_quotes(value: str) -> str:
@@ -1086,7 +1099,7 @@ def suggest_role(
         if team is None or (d["id"] not in team.excluded_ids and (d["type"] != "policy" or d["id"] in team.policy_ids))
     }
     try:
-        steps = load_workflow_steps(kdir, workflow_id or _default_workflow(kdir))
+        steps = load_workflow_steps(kdir, workflow_id or _default_workflow(kdir), team=team)
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
     role_ids = {r["id"] for r in roles}
@@ -1443,7 +1456,7 @@ def admit_session(
         return refusal
     try:
         effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else _default_workflow(kdir))
-        steps = load_workflow_steps(kdir, effective_wf)
+        steps = load_workflow_steps(kdir, effective_wf, team=team)
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
         if refresh:
@@ -1652,7 +1665,7 @@ def switch_session(
         return {"ok": False, "error": "Session organization does not match selected organization"}
     try:
         effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else _default_workflow(kdir))
-        steps = load_workflow_steps(kdir, effective_wf)
+        steps = load_workflow_steps(kdir, effective_wf, team=team)
         project = _studio_project(kdir, state, repo or worktree)
         if project is not None:
             if state is None:
@@ -1780,7 +1793,7 @@ def handoff_session(
         return refusal
     try:
         resolved_workflow = str(state.get("workflow_id")) if state and state.get("workflow_id") else (_default_workflow(kdir) if workflow_id == DEFAULT_WORKFLOW_ID else workflow_id)
-        steps = load_workflow_steps(kdir, resolved_workflow)
+        steps = load_workflow_steps(kdir, resolved_workflow, team=team)
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
         if project is not None:
@@ -1978,7 +1991,7 @@ def rework_session(
     initial_state = json.dumps(state, sort_keys=True) if review_request_id is not None else None
     wf_id = str(state.get("workflow_id") or workflow_id)
     try:
-        wf_cfg = load_workflow_config(kdir, wf_id)
+        wf_cfg = load_workflow_config(kdir, wf_id, team=team)
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
         if project is not None and state.get("studio_mode") == "ticket" and not state.get("completed"):
@@ -2015,7 +2028,7 @@ def rework_session(
 
     default_target = str(wf_cfg.get("rework_target") or "role-implementer")
     target = (target_role or default_target).strip()
-    if project is not None:
+    if project is not None and wf_id == STUDIO_WORKFLOW_ID:
         if from_role not in STUDIO_STEPS[4:]:
             return {"ok": False, "error": "Studio rework requires QA or review"}
         if target != steps[0]:
@@ -2029,6 +2042,8 @@ def rework_session(
 
     from_step = int(state.get("step", 0))
     to_step = steps.index(target)
+    if project is not None and wf_id != STUDIO_WORKFLOW_ID and (target != default_target or to_step >= from_step):
+        return {"ok": False, "error": "Studio rework must return to the configured earlier step"}
     rework_count = int(state.get("rework_count", 0)) + 1
     ts = _utc_now()
     handoff_text = f"Rework #{rework_count} from {from_role} (step {from_step}): {reason}"
@@ -2156,9 +2171,9 @@ def _watchdog_knowledge_dir(knowledge_dir: Path | None, worktree: Path | None) -
     return find_core_root() / "knowledge"
 
 
-def _watchdog_config(kdir: Path, ddir: Path, state: dict) -> dict:
+def _watchdog_config(kdir: Path, ddir: Path, state: dict, *, team: _TeamAdmission | None = None) -> dict:
     workflow = str(state.get("workflow_id") or DEFAULT_WORKFLOW_ID)
-    base = load_workflow_config(kdir, workflow).get("watchdog")
+    base = load_workflow_config(kdir, workflow, team=team).get("watchdog")
     return effective_config(ddir, workflow, state.get("role_id") or "", base)
 
 
@@ -2220,6 +2235,7 @@ def watchdog_session(
     knowledge_dir: Path | None = None,
     data_dir: Path | None = None,
     worktree: Path | None = None,
+    team: _TeamAdmission | None = None,
 ) -> dict[str, Any]:
     """Inspect or update watchdog state without switching the session role."""
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
@@ -2232,7 +2248,7 @@ def watchdog_session(
     if state is None:
         return {"ok": False, "error": "missing session"}
     kdir = _watchdog_knowledge_dir(knowledge_dir, worktree)
-    cfg = _watchdog_config(kdir, ddir, state)
+    cfg = _watchdog_config(kdir, ddir, state, team=team)
     if state.get("studio_mode") and (ack_reset or telemetry is not None):
         if (state.get("watchdog", {}).get("intervention") or {}).get("acknowledged"):
             return _studio_resume_refusal(state)
@@ -2319,6 +2335,7 @@ def record_session(
     no_git_check: bool = False,
     experiment_id: str | None = None,
     review_decision: dict | None = None,
+    team: _TeamAdmission | None = None,
 ) -> dict[str, Any]:
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
     managed = _managed_refusal(ddir, session_id)
@@ -2449,7 +2466,10 @@ def record_session(
             telemetry_data.setdefault(key, value)
     decision = None
     if not manager:
-        watchdog_cfg = _watchdog_config(_watchdog_knowledge_dir(knowledge_dir, worktree), ddir, state)
+        try:
+            watchdog_cfg = _watchdog_config(_watchdog_knowledge_dir(knowledge_dir, worktree), ddir, state, team=team)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
         decision = update_watchdog(
             state,
             telemetry_data,
@@ -2616,7 +2636,7 @@ def run_completion_hook_session(
             if not state or state.get("studio_mode") != "workflow" or not state.get("completed"):
                 raise ValueError("Studio workflow completion is available after security review")
             return {
-                "ok": True, "session_id": session_id, "workflow_id": STUDIO_WORKFLOW_ID,
+                "ok": True, "session_id": session_id, "workflow_id": state["workflow_id"],
                 "completion_hook": {"status": "skipped", "reason": "Project publication requires a director decision"},
             }
     except (ValueError, OSError) as exc:
@@ -2817,7 +2837,7 @@ def _team_workflow(
             raise ValueError("Directory team workflow is ambiguous. Select an approved workflow with --workflow")
     if workflow_id not in workflow_ids:
         raise ValueError("Workflow is unavailable for the directory team")
-    steps = load_workflow_steps(knowledge_dir, workflow_id)
+    steps = load_workflow_steps(knowledge_dir, workflow_id, team=team)
     if not set(steps) <= set(team.route.role_ids):
         raise ValueError("Workflow contains a role outside the directory team")
     return workflow_id
@@ -2859,7 +2879,7 @@ def _check_team_session(
     if team is None or refresh or not state.get("role_id"):
         return
     role_id = state["role_id"]
-    if (role_id not in load_workflow_steps(knowledge_dir, state["workflow_id"])
+    if (role_id not in load_workflow_steps(knowledge_dir, state["workflow_id"], team=team)
             and not _existing_ticket_allowed(knowledge_dir, state, team)):
         raise ValueError("Session role is unavailable for the current workflow")
     pack = _build_session_pack(knowledge_dir, role_id, "", handoff=None, provider=None, team=team)
@@ -3019,7 +3039,9 @@ def _organization_management(
     return {"ok": True, **manager_request(org, route, args.session, args.operation, request)}
 
 
-def _record_command(args: argparse.Namespace, review_decision: dict | None = None) -> dict:
+def _record_command(
+    args: argparse.Namespace, review_decision: dict | None = None, *, team: _TeamAdmission | None = None,
+) -> dict:
     try:
         actions = json.loads(args.actions)
         if not isinstance(actions, list):
@@ -3032,7 +3054,7 @@ def _record_command(args: argparse.Namespace, review_decision: dict | None = Non
         worktree=args.worktree, repo=args.repo, assigned_paths=args.assigned_paths,
         no_git_check=args.no_git_check, experiment_id=args.experiment_id,
         tokens=args.tokens, telemetry=args.telemetry_json, knowledge_dir=args.knowledge_dir,
-        review_decision=review_decision,
+        review_decision=review_decision, team=team,
     )
 
 
@@ -3442,7 +3464,7 @@ def main(argv: list[str] | None = None) -> int:
             title_override=getattr(args, "title", None),
         )
     elif args.cmd == "record":
-        out = _record_command(args, review_decision)
+        out = _record_command(args, review_decision, team=team)
     elif args.cmd == "watchdog":
         try:
             out = watchdog_session(
@@ -3452,6 +3474,7 @@ def main(argv: list[str] | None = None) -> int:
                 knowledge_dir=args.knowledge_dir,
                 data_dir=args.data_dir,
                 worktree=args.worktree,
+                team=team,
             )
         except ValueError as exc:
             out = {"ok": False, "error": redact_text(str(exc))}

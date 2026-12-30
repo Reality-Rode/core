@@ -19,7 +19,7 @@ from .role_injection_export import discover_active_docs
 from .session_hook import STUDIO_STEPS, STUDIO_TEMPLATE, STUDIO_WORKFLOW_ID
 from .team_directories import TeamRoute, directory_lock, list_directories, match_team
 from .team_maps import build_team_map, installed_teams
-from .team_setup import _team_data_lock
+from .team_setup import _add_team_workflow_locked, _team_data_lock
 from .workflow_draft import _parse_sections
 
 _RESERVED = {"role-organization-manager", "organization-management"}
@@ -328,20 +328,29 @@ def _request(org: OrgPaths, route: TeamRoute, session_id: str, operation: str, p
         "target_relpath": path.relative_to(org.knowledge_dir).as_posix(),
         "attach_roles": attachments, "org": org,
     }
+    manager_scope = {
+        "organization_id": org.org_id, "team_id": route.team_id, "session_id": session_id,
+        "directory": _path_id(route.directory),
+    }
+    assignment = {}
+    if kind == "workflow":
+        # The document owner is attribution. Only a new definition for a
+        # writable team proposes a membership change for the owner to review.
+        if doc is None:
+            _, writable = installed_teams(org.org_root, org.manifest)
+            manager_scope["assign_workflow"] = route.team_id in writable
+        assigned = target_id in route.workflow_ids or manager_scope.get("assign_workflow")
+        assignment["workflow_team_ids"] = [route.team_id] if assigned else []
     if operation == "preview":
         preview = authoring.preview_proposal(**fields)
         if preview["security_weakening_detected"]:
             raise ValueError("The draft must preserve security safeguards")
         return {"ok": True, "kind": kind, "target_id": target_id, "diffs": preview["diffs"],
-                "warnings": preview["warnings"]}
-    manager_scope = {
-        "organization_id": org.org_id, "team_id": route.team_id, "session_id": session_id,
-        "directory": _path_id(route.directory),
-    }
+                "warnings": preview["warnings"], **assignment}
     staged = authoring.stage_proposal(**fields, manager_scope=manager_scope,
                                      author=f"organization manager ({session_id})", summary=summary)
     return {"ok": True, "proposal": _public_meta(staged["proposal"]), "diffs": staged["diffs"],
-            "warnings": staged["warnings"]}
+            "warnings": staged["warnings"], **assignment}
 
 
 def _attachments(kind: str, value: object, docs: dict, scope: set[str], other: set[str]) -> list[str]:
@@ -372,7 +381,7 @@ def approve_manager_proposal(org: OrgPaths, payload: dict) -> dict:
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision):
         raise ValueError("Approve a reviewed proposal revision")
     org = _scope_org(org)
-    with (_team_data_lock(org.code_root, org.org_root, create=True),
+    with (_team_data_lock(org.code_root, org.org_root, create=True) as teams_path,
           directory_lock(org.code_root), authoring._authoring_lock(org)):
         org = _scope_org(org)
         meta = _proposal_meta(org.knowledge_dir, proposal_id)
@@ -397,7 +406,20 @@ def approve_manager_proposal(org: OrgPaths, payload: dict) -> dict:
                 or authoring._manager_base(path) != scope["base"]):
             raise ValueError("The live definition changed. Ask the organization manager for a new proposal.")
         _validate_candidate(org, kind, target_id, artifact, doc["frontmatter"] if doc else {}, docs, allowed)
+        team_assignment = None
+        if "assign_workflow" in scope:
+            _, writable = installed_teams(org.org_root, org.manifest)
+            if (kind != "workflow" or doc is not None
+                    or scope["assign_workflow"] is not (route.team_id in writable)):
+                raise ValueError("Workflow team assignment changed. Stage a new proposal.")
+            if scope["assign_workflow"]:
+                _stat(teams_path)
+
+                def assign(path: Path) -> None:
+                    _add_team_workflow_locked(path, org.org_root, org.manifest, route.team_id, target_id)
+
+                team_assignment = (teams_path, assign)
         return authoring._promote_proposal(
             org.knowledge_dir, proposal_id, _evals(org), False, "Studio owner", org,
-            reviewed_manager_revision=revision,
+            reviewed_manager_revision=revision, team_assignment=team_assignment,
         )

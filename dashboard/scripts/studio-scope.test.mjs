@@ -2,6 +2,8 @@ import { deepEqual, equal } from "node:assert/strict";
 import { test } from "node:test";
 import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "../src/lib/studioScope.ts";
 import { canReviewDocuments, documentScope, hasDocumentApproval, matchesDocumentScope, matchingDocumentApprovals } from "../src/lib/workflowDocuments.ts";
+import { displayName, proposalDefinitionName } from "../src/lib/displayNames.ts";
+import { workflowAssignment } from "../src/lib/workflowAssignment.ts";
 
 const definitions = (...ids) => ids.map((id) => ({ id }));
 
@@ -42,6 +44,59 @@ test("the complete starter still uses its existing workflow and required policie
 test("new active roles can be assigned without listing another team's members", () => {
   const teams = [{ role_ids: ["ours"] }, { role_ids: ["theirs"] }];
   deepEqual(unassignedRoles(definitions("ours", "new", "theirs"), teams), definitions("new"));
+});
+
+const proposedWorkflow = { target_id: "custom-delivery", status: "staged",
+  manager_scope: { organization_id: "studio", team_id: "delivery", assign_workflow: true } };
+const deliveryTeam = { id: "delivery", name: "Delivery Team", workflow_ids: [] };
+const otherTeam = { id: "other", name: "Other Team", workflow_ids: [] };
+const eligibleTeams = ["delivery", "other"];
+
+test("a new manager workflow previews assignment to its proposing team on approval", () => {
+  const review = workflowAssignment(proposedWorkflow, [deliveryTeam, otherTeam], eligibleTeams, "studio", true);
+  deepEqual(review.current, []);
+  equal(review.proposingTeamName, "Delivery Team");
+  deepEqual(review.afterApproval, ["Delivery Team"]);
+  equal(review.manualTeam, undefined);
+});
+
+test("legacy and fixed-team proposals preserve current memberships on approval", () => {
+  for (const assign_workflow of [undefined, false]) {
+    const proposal = { ...proposedWorkflow, manager_scope: { ...proposedWorkflow.manager_scope, assign_workflow } };
+    const unassigned = workflowAssignment(proposal, [deliveryTeam], [], "studio", true);
+    deepEqual(unassigned.current, []);
+    deepEqual(unassigned.afterApproval, []);
+    const assignedTeam = { ...otherTeam, workflow_ids: [proposal.target_id] };
+    const assigned = workflowAssignment(proposal, [deliveryTeam, assignedTeam], eligibleTeams, "studio", true);
+    equal(assigned.proposingTeamName, "Delivery Team");
+    deepEqual(assigned.current, [assignedTeam]);
+    deepEqual(assigned.afterApproval, ["Other Team"]);
+  }
+});
+
+test("manual assignment is available only for an authorized owner and an eligible proposing team", () => {
+  const proposal = { ...proposedWorkflow, status: "promoted" };
+  const teams = [deliveryTeam, otherTeam];
+  equal(workflowAssignment(proposal, teams, eligibleTeams, "studio", true).manualTeam, deliveryTeam);
+  equal(workflowAssignment(proposal, teams, ["other"], "studio", true).manualTeam, undefined);
+  equal(workflowAssignment(proposal, [otherTeam], eligibleTeams, "studio", true).manualTeam, undefined);
+  equal(workflowAssignment(proposal, teams, eligibleTeams, "external", true).manualTeam, undefined);
+  equal(workflowAssignment(proposal, teams, eligibleTeams, "studio", false).manualTeam, undefined);
+  equal(workflowAssignment({ ...proposal, status: "discarded" }, teams, eligibleTeams, "studio", true).manualTeam, undefined);
+  const linkedTeam = { ...otherTeam, workflow_ids: [proposal.target_id] };
+  equal(workflowAssignment(proposal, [deliveryTeam, linkedTeam], eligibleTeams, "studio", true).manualTeam, undefined);
+});
+
+test("proposal records and attached roles have stable definition labels", () => {
+  equal(proposalDefinitionName("workflow", "custom-delivery"), "custom-delivery");
+  equal(proposalDefinitionName("policy", "policy-handbook"), "policy-handbook");
+  equal(proposalDefinitionName("role", "role-sound-editor"), "role-sound-editor");
+  equal(proposalDefinitionName("role", "role-sound-editor", "Sound Editor"), "Sound Editor");
+  equal(proposalDefinitionName("role", "role-reviewer"), "Code reviewer");
+  equal(proposalDefinitionName("policy", "policy-" + "a".repeat(64)), "Policy · Name unavailable");
+  equal(proposalDefinitionName("policy", "D:/Studio/Private.md"), "Policy · Name unavailable");
+  equal(proposalDefinitionName("role", "someone@example.org"), "Role · Name unavailable");
+  equal(displayName({ kind: "role", id: "role-sound-editor" }), "Role · Name unavailable");
 });
 
 test("document reviews allow handoffs alone and preserve explicit revision and file names", () => {
