@@ -778,12 +778,100 @@ def test_a_first_read_over_budget_reports_progress_then_the_whole_board(root, mo
     assert "features" in project_board._request(root, boards, {"kind": "index", "org": "default"})
 
 
-def test_a_save_reads_to_the_end_whatever_the_budget(root, monkeypatch):
+def test_a_save_before_there_is_a_board_is_refused_in_time(root, monkeypatch):
     _many_sessions(root / "data")
     fid = _index(root)["features"][0]["id"]
     monkeypatch.setattr(project_board, "_BUDGET_SECONDS", 0)
+    opened = _slow_reads(monkeypatch, lambda name: 0.02)
+    boards = {}
     request = {"action": "rename", "revision": 0, "feature_id": fid, "name": "Castle"}
-    assert project_board._request(root, {}, {"kind": "save", "org": "default", "request": request})["ok"]
+    save = {"kind": "save", "org": "default", "request": request}
+    assert project_board._request(root, boards, save) == {
+        "ok": False, "error": "Your records are still being read. Try again in a moment."}
+    assert len(opened) < 40 and not (root / "data" / "project-board" / "board.json").exists()
+    _until_board(root, boards)
+    assert project_board._request(root, boards, save)["ok"]
+    # A direct call is not limited: it reads everything.
+    assert project_board.save(_org(root), {**request, "revision": 1, "name": "Tower"})["ok"]
+
+
+def test_a_build_that_always_fails_is_reported_after_one_restart(root, monkeypatch):
+    _many_sessions(root / "data")
+    monkeypatch.setattr(project_board, "_BUDGET_SECONDS", 0)
+    opened = _slow_reads(monkeypatch, lambda name: 0.01)
+    monkeypatch.setattr(project_board, "_assemble", lambda *args: {}["always"])
+    boards, replies = {}, 0
+    with pytest.raises(KeyError):
+        while replies < 30:
+            project_board._request(root, boards, {"kind": "index", "org": "default"})
+            replies += 1
+    assert replies < 12 and len(opened) <= 80
+    reads = len(opened)
+    for _ in range(3):
+        with pytest.raises(KeyError):
+            project_board._request(root, boards, {"kind": "index", "org": "default"})
+    assert len(opened) == reads
+
+
+def _timed(root, boards):
+    start = time.perf_counter()
+    reply = project_board._request(root, boards, {"kind": "index", "org": "default"})
+    return reply, time.perf_counter() - start
+
+
+def test_many_slow_unreadable_files_never_hold_up_a_reply(root, monkeypatch):
+    _many_sessions(root / "data", 80)
+    real = project_board._read_snapshot
+    attempts = []
+
+    def unreadable(path):
+        if path.parent.name == "role-sessions" and int(path.stem[1:]) < 60:
+            attempts.append(path.name)
+            time.sleep(0.2)
+            raise ValueError("unstable")
+        return real(path)
+
+    monkeypatch.setattr(project_board, "_read_snapshot", unreadable)
+    monkeypatch.setattr(project_board, "_BUDGET_SECONDS", 0.3)
+    boards, took = {}, []
+    reply = {"reading": None}
+    while "reading" in reply:
+        reply, seconds = _timed(root, boards)
+        took.append(seconds)
+        assert len(took) < 30
+    # Each failed file was tried once, and the board shows what could be read.
+    assert len(attempts) == 60 and sum(f["sessions"] for f in reply["features"]) == 20
+    attempts.clear()
+    for _ in range(8):
+        before = len(attempts)
+        reply, seconds = _timed(root, boards)
+        took.append(seconds)
+        assert 8 <= len(attempts) - before <= 32  # Only some of the failed files per reply.
+    # Retries take turns, so each file gets another chance. All of them at once would take 1.6 seconds.
+    assert len(set(attempts)) == 60 and boards["default"].built is None
+    print(f"longest reply {max(took):.2f} s")
+    assert max(took) < 3
+
+
+def test_files_that_keep_changing_do_not_keep_the_first_read_going(root, monkeypatch):
+    _many_sessions(root / "data")
+    real = project_board._read_snapshot
+    changes = []
+
+    def churning(path):
+        result = real(path)
+        if path.parent.name == "role-sessions":
+            time.sleep(0.02)
+            if int(path.stem[1:]) < 20:
+                changes.append(1)
+                os.utime(path, ns=(len(changes) * 10**9, len(changes) * 10**9))
+        return result
+
+    monkeypatch.setattr(project_board, "_read_snapshot", churning)
+    monkeypatch.setattr(project_board, "_BUDGET_SECONDS", 0)
+    boards = {}
+    replies = _until_board(root, boards)
+    assert len(replies) <= 6 and sum(f["sessions"] for f in replies[-1]["features"]) == 40
 
 
 def test_default_reads_linked_worktree_data_once_per_session(root):
