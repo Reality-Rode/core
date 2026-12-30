@@ -141,12 +141,12 @@ def _ensure(state: dict[str, Any]) -> dict[str, Any]:
 
 def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict[str, Any]:
     """Read the bound usage meter without writing caches; return only numeric metadata."""
-    from . import usage
+    from . import claude_usage, usage
 
     meter = state.get("meter") or {}
     source = meter.get("source")
     ident = meter.get("id")
-    if not ident or source not in {"codex", "routing"}:
+    if not ident or source not in {"codex", "routing", claude_usage.SOURCE}:
         return {}
     try:
         if source == "routing":
@@ -160,6 +160,11 @@ def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict
                     if counts:
                         return {"context_tokens": normalize_tokens(counts["input"] or counts["total"])}
             return {}
+
+        if source == claude_usage.SOURCE:
+            owner = state["claude_usage"]
+            size = claude_usage.context_tokens(data_dir, owner["session"], owner["agent"], owner.get("compacted", 0)) if data_dir else None
+            return {"context_tokens": normalize_tokens(size)}
 
         thread = os.getenv("CODEX_THREAD_ID", "")
         if not re.fullmatch("[0-9a-fA-F-]{36}", thread):
