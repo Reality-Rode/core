@@ -136,20 +136,24 @@ def _project(run: Record, assignments: dict[str, Record], events: list[Record]) 
     }
     requests = {}
     actor_requests = {}
+    members = defaultdict(set)
     rounds: dict[str, int] = defaultdict(int)
     for event in events:
         if event["type"] == "assigned":
             assignment_id = event["data"]["assignment_id"]
             assignment = assignments[assignment_id]
             gate = assignment["step_id"]
-            if not gates.get(gate) or not _live(assignment):
+            if not gates.get(gate):
+                continue
+            parents = assignment["predecessor_submission_ids"]
+            key = (gate, assignment["revision"], tuple(sorted(parents)))
+            members[key].add(assignment_id)
+            if not _live(assignment):
                 continue
             contract, check_id = gates[gate]
-            parents = assignment["predecessor_submission_ids"]
             if not _live_inputs(assignment, run["submissions"], assignments):
                 continue
             engine._timestamp(event["timestamp"], "REFUSE_ASSIGNMENT")
-            key = (gate, assignment["revision"], tuple(sorted(parents)))
             if key not in requests:
                 rounds[gate] += 1
                 valid = (
@@ -188,33 +192,29 @@ def _project(run: Record, assignments: dict[str, Record], events: list[Record]) 
     # The latter retains proof of a join even after a subsequent rewind.
     joined = {s["submission_id"] for step in run["accepted"].values() for s in step.values()}
     joined.update(parent for a in assignments.values() for parent in a["predecessor_submission_ids"])
-    accepted = {
-        (actor["step_id"], actor["revision"])
-        for event in events if event["type"] == "step_accepted"
-        if (actor := assignments.get(event["actor_assignment_id"]))
-    }
-    for submission_id in joined:
-        actor_id = run["submissions"][submission_id]["assignment_id"]
-        if actor_id in actor_requests:
-            request, actor, _ = actor_requests[actor_id]
-            if request["status"] == "open" and (actor["step_id"], actor["revision"]) not in accepted:
-                request["status"] = "missing"
-    # A recorded rejection by an excluded actor (e.g. a mock peer) must
-    # never be attributed to a live reviewer of the same predecessor.
-    recorded = {event["event_id"] for event in events if event["type"] == "rejected"}
+    joiners = {run["submissions"][sid]["assignment_id"] for sid in joined}
+    submitted = {s["assignment_id"] for s in run["submissions"].values()}
+    partial = {e["actor_assignment_id"] for e in events if e["type"] == "worker_submitted"}
+    decided = {e["actor_assignment_id"] for e in events if e["type"] in {"step_accepted", "rejected"}}
     returned = set()
     for finding in run["findings"].values():
         for entry in finding.get("history", []):
             try:
-                packet = entry["packet"]
-                if packet["event_id"] not in recorded:
-                    returned.add((entry["reviewer_step_id"], packet["revision"], entry["submission_id"]))
+                returned.add((entry["reviewer_step_id"], entry["packet"]["revision"], entry["submission_id"]))
             except (KeyError, TypeError):
                 continue
-    for (gate, revision, parents), request in requests.items():
+    for key, request in requests.items():
         if request["status"] != "open":
             continue
+        gate, revision, parents = key
+        # Partial contributors cannot have decided the gate. Never attribute
+        # a lost event to live work if an excluded peer could have decided it.
+        workers = members[key]
         if any((gate, revision, parent) in returned for parent in parents):
+            candidates = workers - submitted
+        else:
+            candidates = (workers & joiners) - partial
+        if not workers & decided and candidates and candidates <= actor_requests.keys():
             request["status"] = "missing"
         elif run["status"] == "cancelled" or revision < run["revision"]:
             request["status"] = "canceled"

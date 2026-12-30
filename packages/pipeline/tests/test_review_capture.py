@@ -48,8 +48,19 @@ def test_lost_managed_decision_is_neither_pending_nor_canceled(tmp_path, verdict
     assert gate["first"] == {"count": 0, "n": 0, "value": None}
 
 
-@pytest.mark.parametrize("scenario", ["pending", "mock-return", "partial-then-mock-return", "joined"])
-def test_partial_work_and_excluded_workers_are_not_lost_decisions(tmp_path, scenario):
+@pytest.mark.parametrize("left_provider,right_provider,partial,verdict,lost,status", [
+    ("codex-local", "codex-local", "lost", None, False, "open"),
+    ("codex-local", "mock", None, "return", False, "canceled"),
+    ("codex-local", "mock", "lost", "return", False, "canceled"),
+    ("codex-local", "codex-local", "lost", "accept", True, "missing"),
+    ("codex-local", "mock", "saved", "accept", True, "open"),
+    ("codex-local", "mock", "saved", "return", True, "canceled"),
+    ("mock", "codex-local", "saved", "accept", True, "missing"),
+    ("mock", "codex-local", "saved", "return", True, "missing"),
+])
+def test_partial_work_and_excluded_workers_are_not_lost_decisions(
+    tmp_path, left_provider, right_provider, partial, verdict, lost, status,
+):
     store = WorkflowStore(tmp_path / STORE_FILENAME)
     path = Path(__file__).resolve().parents[3] / "knowledge/workflows/feature-delivery-v2.md"
     raw = _parse_frontmatter(path.read_text(encoding="utf-8"))
@@ -69,22 +80,26 @@ def test_partial_work_and_excluded_workers_are_not_lost_decisions(tmp_path, scen
             provider=provider_binding("default", provider, "fixture"),
         )
 
-    left = worker("left", "codex-local")
-    right = worker("right", "mock" if "mock" in scenario else "codex-local")
-    if scenario != "mock-return":
-        partial = submit(store, left, "partial")
+    def lose_event(receipt):
         with store.transaction() as db:
-            assert db.execute("DELETE FROM events WHERE event_id = ?", (partial["event_id"],)).rowcount == 1
-    if "mock" in scenario:
-        packet = {**rejection(right, "mock-return", "art-report"), "failed_check": "trusted-review"}
-        send_return(store, right, "report", packet)
-    elif scenario == "joined":
-        accepted = submit(store, right, "joined")
-        with store.transaction() as db:
-            assert db.execute("DELETE FROM events WHERE event_id = ?", (accepted["event_id"],)).rowcount == 1
+            assert db.execute("DELETE FROM events WHERE event_id = ?", (receipt["event_id"],)).rowcount == 1
+
+    left = worker("left", left_provider)
+    right = worker("right", right_provider)
+    if partial:
+        contribution = submit(store, left, "partial")
+        if partial == "lost":
+            lose_event(contribution)
+    if verdict == "return":
+        packet = {**rejection(right, "send-back", "art-report"), "failed_check": "trusted-review"}
+        receipt = send_return(store, right, "report", packet)
+    elif verdict == "accept":
+        receipt = submit(store, right, "joined")
+    if lost:
+        lose_event(receipt)
     rows = review_metrics.load_reviews(tmp_path, "default")
     review, = [r for r in rows if r["gate"] == "review"]
-    assert review["status"] == {"pending": "open", "joined": "missing"}.get(scenario, "canceled")
+    assert review["status"] == status
     assert review["decision"] is None
 
 
