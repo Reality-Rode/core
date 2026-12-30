@@ -4,13 +4,13 @@ A new **Projects** page shows each project's features, their status and the work
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/project_board.py:L1-L931`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/packages/pipeline/src/pipeline/project_board.py#L1-L931) builds the board from existing session records, run history and managed runs, and saves the owner's choices beside them.
-- [`packages/pipeline/tests/test_project_board.py:L1-L745`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/packages/pipeline/tests/test_project_board.py#L1-L745) covers grouping, statuses, choices, damaged files, privacy and organization separation.
+- [`packages/pipeline/src/pipeline/project_board.py:L1-L976`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/packages/pipeline/src/pipeline/project_board.py#L1-L976) builds the board from existing session records, run history and managed runs, and saves the owner's choices beside them.
+- [`packages/pipeline/tests/test_project_board.py:L1-L798`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/packages/pipeline/tests/test_project_board.py#L1-L798) covers grouping, statuses, choices, damaged files, privacy and organization separation.
 - [`dashboard/server/projectBoardPlugin.ts:L1-L126`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/server/projectBoardPlugin.ts#L1-L126) serves the small index and one feature's work from one long-lived reader, with unchanged replies answered as 304.
 - [`dashboard/server/authoringPlugin.ts:L467-L497`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/server/authoringPlugin.ts#L467-L497) accepts a save behind the existing token, origin and host checks and passes it to that reader. The same file no longer crashes on a request for `//`.
 - [`dashboard/server/liveDataPlugin.ts:L358-L360`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/server/liveDataPlugin.ts#L358-L360) keeps the board's own files from triggering a dashboard refresh.
 - [`dashboard/vite.config.ts:L9-L10`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/vite.config.ts#L9-L10) loads the plugin.
-- [`dashboard/src/pages/Projects.tsx:L1-L90`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/pages/Projects.tsx#L1-L90) adds the Projects page.
+- [`dashboard/src/pages/Projects.tsx:L1-L101`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/pages/Projects.tsx#L1-L101) adds the Projects page.
 - [`dashboard/src/lib/projectBoard.ts:L1-L385`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/lib/projectBoard.ts#L1-L385) holds status rules, sorting, polling, token totals and saving, without React components.
 - [`dashboard/src/components/projects/Board.tsx:L1-L113`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/components/projects/Board.tsx#L1-L113) lists projects and features.
 - [`dashboard/src/components/projects/FeatureView.tsx:L1-L117`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/components/projects/FeatureView.tsx#L1-L117) shows one feature, with rename, merge and done.
@@ -45,12 +45,13 @@ Limits:
 - Names that look like a password, key or path are refused, including some harmless ones such as "Password: reset page".
 - Records marked as experiments are left out. A comparison run recorded without that mark cannot be recognized.
 - The Team selector does not filter this page.
-- The first read of a large history can take several seconds. Later reads use a cache.
+- The first read of a large history can take a minute, mostly waiting for virus scanning. It reads eight files at a time, saves its progress and resumes if it is stopped. Later reads use a cache.
 
 ## Verification
 
 - `npm test` in `dashboard`: 257 passed, 0 failed. `npm run build`: passed.
-- `test_project_board.py`: 62 passed after the last change. The live catalog, export performance, dashboard sources and organization isolation tests also passed before that small change.
+- `test_project_board.py`: 64 passed. All GitHub checks passed on the previous version of this branch.
+- First read of 1,070 freshly written synthetic files: 79 to 103 s before reading in parallel, 14 to 20 s after.
 - Browser check with a synthetic organization: grouping with linked and removed worktrees, rename, refused name, undo merge, mark done, create a feature by keyboard, move to a feature, move back to Unsorted, dark and light themes, and 375 px width with no sideways scrolling. Undo merge and create were each saved even though the page was left at once. A rename took about 0.15 s. No synthetic session or run record changed.
 - Independent code and security reviews ran, and their medium findings are fixed. One low finding remains: a local link that points to a network share is still followed while looking for a repository. Using it needs the ability to create links on the computer.
 - Not run: Firefox, Safari, macOS and Linux by hand, and two windows editing the board at the same moment in a browser (unit tests cover it).

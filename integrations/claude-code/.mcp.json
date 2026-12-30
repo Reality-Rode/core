@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "realityrode-knowledge": {
+      "command": "${user_config.python}",
+      "args": [
+        "-I",
+        "-B",
+        "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+        "--checkout=${user_config.checkout}",
+        "--org=${user_config.organization}",
+        "knowledge"
+      ]
+    }
+  }
+}
