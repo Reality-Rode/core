@@ -368,6 +368,17 @@ def build_team_map(
         name = _plain(fm.get("name"), 96) if fm.get("source") == "guided-setup" else ""
         return {"name": name} if name else {}
 
+    def policy_metadata(doc_id: str) -> dict:
+        fm = docs[doc_id][0]
+        result = guided_name(doc_id)
+        if title := _plain(fm.get("title"), 120):
+            result["name"] = title
+        if description := _plain(fm.get("description"), 320):
+            result["description"] = description
+        if isinstance(fm.get("tags"), list):
+            result["tags"] = [text for tag in fm["tags"] if (text := _plain(tag, 64))]
+        return result
+
     policies = {doc_id: _plain(body, 320) for doc_id, (fm, body) in docs.items() if fm["type"] == "policy"}
     roles = {}
     for doc_id, (fm, body) in docs.items():
@@ -400,4 +411,4 @@ def build_team_map(
         except ValueError:
             continue
     return {"roles": list(roles.values()),
-            "policies": [{"id": doc_id, **guided_name(doc_id), "summary": text} for doc_id, text in policies.items()], "workflows": flows}
+            "policies": [{"id": doc_id, **policy_metadata(doc_id), "summary": text} for doc_id, text in policies.items()], "workflows": flows}

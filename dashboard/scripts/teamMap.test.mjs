@@ -1,7 +1,8 @@
+import { metadataDraft, metadataUpdate } from "../src/lib/policyMetadata.ts";
 import { explorerView } from "../src/lib/studioCatalog.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { matchesTeamRun, deliveryChoices, messageCounts, channels, channelPairs, groupMap, guidedWorkflowPair, stepName, rolePolicies, scopedActivity, scopedTraceRows, teamSelectionFromQuery } from "../src/lib/teamMap.ts";
+import { matchesTeamRun, deliveryChoices, messageCounts, channels, channelPairs, groupMap, guidedWorkflowPair, stepName, policyRoles, rolePolicies, scopedActivity, scopedTraceRows, teamSelectionFromQuery } from "../src/lib/teamMap.ts";
 
 const steps = [
   { id: "plan", role: "role-planner", policies: ["brief"] },
@@ -106,6 +107,21 @@ test("role detail combines role and workflow rules only for the current particip
   assert.deepEqual(role.policies, ["shared"]);
 });
 
+test("a policy reports every role requiring it through role or workflow configuration", () => {
+  const roles = [
+    { id: "writer", policies: ["shared"] },
+    { id: "reader", policies: [] },
+    { id: "reviewer", policies: ["different-policy"] },
+  ];
+  const map = { roles, workflows: [
+    { steps: [{ role: "reader", policies: ["shared"] }, { role: "writer", policies: ["shared"] }] },
+    { preview_only: true, steps: [{ role: "reader", policies: ["unattached"] }] },
+  ] };
+  assert.deepEqual(policyRoles(map, "shared"), { assigned: [roles[0]], workflowOnly: [roles[1]] });
+  assert.deepEqual(policyRoles(map, "different-policy"), { assigned: [roles[2]], workflowOnly: [] });
+  assert.deepEqual(policyRoles(map, "unattached"), { assigned: [], workflowOnly: [] });
+});
+
 test("one delivery choice follows the installed default and keeps version-specific teams", () => {
   const legacy = {id: "feature-delivery"};
   const v2 = {id: "feature-delivery-v2"};
@@ -182,4 +198,13 @@ test("guided projects show the managed map by default while preserving explicit 
   assert.equal(view("view=runs"), "runs");
   assert.equal(view("run=managed-run&view=team"), "runs");
   assert.equal(view("session=folder-chat&view=flow"), "runs");
+});
+
+test("a bulk title edit leaves legacy tags and descriptions untouched", () => {
+  const original = { title: "Old", description: " Original ", tags: ["QA Review", "QA"] };
+  const draft = metadataDraft(original);
+  assert.equal(metadataUpdate("p", original, draft), null);
+  assert.deepEqual(metadataUpdate("p", original, { ...draft, title: "New" }), { id: "p", title: "New" });
+  assert.deepEqual(metadataUpdate("p", original, { ...draft, tags: "qa, qa, regression" }),
+    { id: "p", tags: ["qa", "regression"] });
 });

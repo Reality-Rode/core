@@ -99,7 +99,7 @@ def stage_guided_plan(root: Path, stage: Path, manifest: dict, plan: WizardPlan)
     (stage / "data").mkdir()
     for policy in plan.policies:
         tags = policy.tags if "tags" in policy.model_fields_set else [policy.id.removeprefix("policy-")]
-        _write_card(knowledge, _card_frontmatter(org_id, "policy", policy.id, policy.name, tags=tags), policy.body)
+        _write_card(knowledge, _card_frontmatter(org_id, "policy", policy.id, policy.name, tags=tags, injection_tags=[]), policy.body)
     for policy_id, version in _BASE_POLICIES.items():
         relative = f"shared/policies/{policy_id}/{version}.md"
         source = confined_path(root, relative)

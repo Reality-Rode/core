@@ -21,8 +21,9 @@ def _strip_front_matter(note: str, note_id: str) -> str:
     lines = header.split("\n")
     if (
         closing_delimiter
-        and lines[:2] == ["---", f"id: {note_id}"]
-        and all(not line or _METADATA_LINE.fullmatch(line) for line in lines[2:])
+        and lines[0] == "---"
+        and [line for line in lines[1:] if line.startswith("id:")] == [f"id: {note_id}"]
+        and all(not line or _METADATA_LINE.fullmatch(line) for line in lines[1:])
     ):
         return body.removeprefix("\n")
     return note

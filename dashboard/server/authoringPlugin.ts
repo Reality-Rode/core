@@ -15,6 +15,11 @@ import { MAX_ORGANIZATION_PACK_BYTES } from "../src/lib/organizationPack.ts";
 const MAX_BODY_BYTES = 262_144;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
+const STUDIO_OWNER_ACTIONS = new Map([
+  ["approve-manager", "from pipeline.authoring import studio_approve_manager; raise SystemExit(studio_approve_manager())"],
+  ["approve-feedback", "from pipeline.feedback_review import studio_approve_feedback; raise SystemExit(studio_approve_feedback())"],
+  ["policy-metadata", "from pipeline.policy_metadata import studio_edit_metadata; raise SystemExit(studio_edit_metadata())"],
+]);
 const MANAGED_RUN_BRIDGE = "from pipeline.run_management import studio_manage_runs; raise SystemExit(studio_manage_runs())";
 const STUDIO_GET = new Set(["provider/status", "provider/catalog", "workflow/run"]);
 const STUDIO_POST = new Set([
@@ -189,7 +194,8 @@ function runPythonModule(
     const managedRuns = moduleName === "studio-manage-runs";
     const env: NodeJS.ProcessEnv = { ...process.env, PYTHONPATH: buildPythonPath(repoRoot), PYTHONIOENCODING: "utf-8" };
     if (!managedRuns) delete env.RR_WORKFLOW_OPERATOR_TOKEN;
-    const entry = managedRuns ? ["-c", MANAGED_RUN_BRIDGE] : ["-m", moduleName];
+    const bridge = managedRuns ? MANAGED_RUN_BRIDGE : STUDIO_OWNER_ACTIONS.get(moduleName);
+    const entry = bridge ? ["-c", bridge] : ["-m", moduleName];
     const child = spawn(py, ["-B", ...entry, ...args], {
       cwd: repoRoot,
       env,
@@ -421,6 +427,11 @@ export default function authoringPlugin(): Plugin {
         const method = (req.method || "GET").toUpperCase();
         const org = scoped?.[1] ?? "default";
         const command = pathname.slice("/api/author/".length);
+        const ownerAction = STUDIO_OWNER_ACTIONS.has(command);
+        if (ownerAction && (!scoped || method !== "POST" || req.headers["x-studio-job"] !== undefined ||
+            (command === "approve-manager" && org === "default"))) {
+          return sendJson(res, 404, { ok: false, error: "Not found" });
+        }
         if ((command === "pack" || command === "manage-runs") && (!scoped || method !== "POST")) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
@@ -517,6 +528,32 @@ export default function authoringPlugin(): Plugin {
           const reply = await pythonReply(mod, args, body);
           return sendJson(res, reply.status, reply.payload);
         };
+
+        if (ownerAction) {
+          const contentType = req.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+          if (contentType !== "application/json") {
+            return sendJson(res, 415, { ok: false, error: "Expected application/json" });
+          }
+          const result = await readBody(req, command === "policy-metadata" ? 128 * 1024 : 32 * 1024);
+          if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
+          try {
+            const payload: unknown = JSON.parse(result.body);
+            if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+              return sendJson(res, 400, { ok: false, error: "Expected a JSON object" });
+            }
+            if (command !== "policy-metadata") {
+              const { id, revision } = payload as { id?: unknown; revision?: unknown };
+              const pattern = command === "approve-feedback" ? /^feedback-[a-f0-9]{32}$/ : /^manager-[a-f0-9]{32}$/;
+              if (Object.keys(payload).length !== 2 || typeof id !== "string" || !pattern.test(id) ||
+                  typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision)) {
+                return sendJson(res, 400, { ok: false, error: "Expected a proposal ID and reviewed revision" });
+              }
+            }
+          } catch {
+            return sendJson(res, 400, { ok: false, error: "Invalid JSON" });
+          }
+          return forwardPython(command, [org], result.body);
+        }
 
         const forwardStudio = async (payload: Record<string, unknown> = {}) => {
           const reply = await studio.request(org, command, payload, browser);

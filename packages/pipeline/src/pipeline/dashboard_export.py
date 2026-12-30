@@ -16,7 +16,7 @@ from .dashboard_records import agent_title, parse_event_time
 from .redaction import redact_obj, redact_text
 
 from .alignment import score_alignment
-from . import experiment_registry
+from . import experiment_registry, manager_session
 
 DEFAULT_WORKFLOW_STEPS: list[str] = [
     "role-planner",
@@ -466,7 +466,10 @@ def load_sessions(
                 list(raw.get("injected_ids") or []),
             )
             sess_wf_id = str(raw.get("workflow_id") or "feature-delivery")
-            sess_steps = _steps_for(sess_wf_id)
+            if manager_session.is_manager_state(raw):
+                sess_steps = [manager_session.ROLE_ID]
+            else:
+                sess_steps = _steps_for(sess_wf_id)
             record = {
                 "session_id": sid,
                 "task": redact_text(str(raw.get("task") or "")),

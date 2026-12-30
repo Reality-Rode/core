@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -19,13 +20,13 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
 import yaml
 
-from .injector import reuse_frontmatter, reuse_snapshot_docs
+from .injector import injection_tags, reuse_frontmatter, reuse_snapshot_docs
 from .redaction import redact_obj
 from .org_resolver import OrgPaths
 from .role_injection_export import (
@@ -44,6 +45,10 @@ except ImportError:  # pragma: no cover
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 VALID_KINDS = frozenset({"policy", "role", "workflow"})
 VALID_STATUSES = frozenset({"staged", "promoted", "discarded"})
+MANAGER_PROPOSAL_PREFIX = "manager-"
+FEEDBACK_PREFIX = "feedback-"
+POLICY_REVISION_PREFIX = "policy-revision-"
+CHAT_POLICY_PREFIX = "policy-feedback-"
 PROTECTED_SECURITY_POLICIES: frozenset[str] = frozenset(
     {
         "policy-secrets",
@@ -59,7 +64,7 @@ def _utc_now() -> str:
 
 
 def _validate_id(value: str, label: str = "id") -> str:
-    if not isinstance(value, str) or not ID_RE.match(value):
+    if not isinstance(value, str) or not ID_RE.fullmatch(value):
         raise ValueError(f"Invalid {label} {value!r}: must match {ID_RE.pattern}")
     return value
 
@@ -197,12 +202,32 @@ def _unified_diff(relpath: str, old_text: str, new_text: str) -> str:
     )
 
 
-def _apply_attach_roles(
+def _attached_role_text(old_text: str, policy_id: str) -> str:
+    """Render exactly the role change used by both preview and owner approval."""
+    fm, body = _parse_doc(old_text)
+    req = list(fm.get("required_ids") or [])
+    if policy_id in req:
+        return old_text
+    fm["required_ids"] = [*req, policy_id]
+    if validate_frontmatter is not None:
+        validate_frontmatter(fm)
+    return _render_doc(fm, body)
+
+
+def _attach_role_ids(attach_roles: list[str] | None) -> list[str]:
+    if attach_roles is None:
+        return []
+    if not isinstance(attach_roles, list):
+        raise ValueError("attach_roles must be a list of role IDs")
+    return list(dict.fromkeys(_validate_id(role, "attach_role") for role in attach_roles))
+
+
+def _plan_attach_roles(
     kdir: Path,
     policy_id: str,
     attach_roles: list[str],
 ) -> dict[str, tuple[str, str]]:
-    """Apply policy_id to each role's required_ids inside kdir. Returns {relpath: (old, new)}."""
+    """Compute additive role attachments without changing live files."""
     changes: dict[str, tuple[str, str]] = {}
     if not attach_roles:
         return changes
@@ -216,17 +241,57 @@ def _apply_attach_roles(
         rel = rpath.resolve().relative_to(kdir.resolve()).as_posix()
         _confined_path(kdir, rel)
         old_text = rpath.read_text(encoding="utf-8")
-        fm, body = _parse_doc(old_text)
-        req = list(fm.get("required_ids") or [])
-        if policy_id not in req:
-            req.append(policy_id)
-            fm["required_ids"] = req
-            if validate_frontmatter is not None:
-                validate_frontmatter(fm)
-            new_text = _render_doc(fm, body)
-            _atomic_write_text(rpath, new_text)
+        new_text = _attached_role_text(old_text, policy_id)
+        if new_text != old_text:
             changes[rel] = (old_text, new_text)
     return changes
+
+
+def _apply_attach_roles(
+    kdir: Path, policy_id: str, attach_roles: list[str],
+) -> dict[str, tuple[str, str]]:
+    changes = _plan_attach_roles(kdir, policy_id, attach_roles)
+    for relpath, (_, text) in changes.items():
+        _atomic_write_text(_confined_path(kdir, relpath), text)
+    return changes
+
+
+def _prepare_artifact(kind: str, artifact: str, target: Path) -> str:
+    normalized = str(artifact).replace("\r\n", "\n")
+    if kind != "policy":
+        return normalized
+    from .policy_metadata import validate_changes
+
+    new, _ = _parse_doc(normalized)
+    old = _parse_doc(target.read_text(encoding="utf-8"))[0] if target.is_file() else {}
+    validate_changes(old, new)
+    if "injection_tags" in new:
+        if not isinstance(new["injection_tags"], list) or not all(isinstance(tag, str) for tag in new["injection_tags"]):
+            raise ValueError("injection_tags must be a list of strings")
+        return normalized
+    if "injection_tags" in old:
+        tags = old["injection_tags"]
+    elif old.get("source") == "role-feedback" or not old:
+        tags = []
+    elif old.get("tags", []) != new.get("tags", []):
+        tags = injection_tags(old)
+    else:
+        return normalized
+    close = re.search(r"\n---\s*(?:\n|$)", normalized[4:])
+    offset = 4 + close.start()
+    return normalized[:offset] + "\ninjection_tags: " + json.dumps(sorted(tags), ensure_ascii=False) + normalized[offset:]
+
+
+def _guard_reserved_document(target: Path, target_id: str, artifact: str) -> None:
+    fm, _ = _parse_doc(artifact)
+    if str(fm.get("supersedes") or "").casefold().startswith(CHAT_POLICY_PREFIX):
+        raise ValueError("Chat policy IDs are reserved for owner review")
+    if target.is_file():
+        from .injector import _parse_frontmatter
+
+        prior = _parse_frontmatter(target.read_text(encoding="utf-8"))
+        if str(prior.get("id") or "").casefold().startswith(CHAT_POLICY_PREFIX) and prior.get("id") != target_id:
+            raise ValueError("Chat policy IDs are reserved for owner review")
 
 
 def _validate_eval_yaml(eval_yaml: str | None) -> str | None:
@@ -263,11 +328,13 @@ def preview_proposal(
     target_relpath: str | None = None,
     attach_roles: list[str] | None = None,
     eval_yaml: str | None = None,
+    org: OrgPaths | None = None,
 ) -> dict[str, Any]:
     """Dry-run a candidate artifact in a temp copy and return diffs + eval/trace delta."""
     _validate_kind(kind)
     _validate_id(target_id, "target_id")
     kdir = Path(knowledge_dir).resolve()
+    require_complete_library(kdir)
     edir = Path(evals_dir).resolve() if evals_dir is not None else _find_evals_roles_dir(kdir).resolve()
 
     relpath = target_relpath or default_target_relpath(kind, target_id)
@@ -277,8 +344,9 @@ def preview_proposal(
     if "proposals" in live_target.relative_to(kdir).parts:
         raise ValueError("target_relpath cannot target the proposals directory")
 
-    norm_artifact = str(artifact_markdown).replace("\r\n", "\n")
+    norm_artifact = _prepare_artifact(kind, artifact_markdown, live_target)
     new_fm, _ = _parse_doc(norm_artifact)
+    _guard_reserved_document(live_target, target_id, norm_artifact)
     if str(new_fm.get("id") or "") != target_id:
         raise ValueError(f"Frontmatter id {new_fm.get('id')!r} does not match target_id {target_id!r}")
     if str(new_fm.get("type") or "") != kind:
@@ -291,12 +359,36 @@ def preview_proposal(
         workflow = validate_candidate(kdir, new_fm)
 
     clean_eval = _validate_eval_yaml(eval_yaml)
-    attach_list = [_validate_id(r, "attach_role") for r in (attach_roles or [])]
+    attach_list = _attach_role_ids(attach_roles)
     if attach_list and kind != "policy":
         raise ValueError("attach_roles is only valid for kind='policy'")
 
     old_text = live_target.read_text(encoding="utf-8") if live_target.is_file() else ""
     weakened, warnings = _detect_security_weakening(old_text if old_text else None, new_fm)
+    required_roles = set()
+    if kind == "policy":
+        from .policy_promotion import mandatory_ids, policy_role_bases
+
+        # The managed workflow authority compares mandatory policies with
+        # their shared versions verbatim. An attachment may reference one
+        # unchanged, but a local edit would invalidate every managed run.
+        if target_id in mandatory_ids(org) and norm_artifact != old_text:
+            raise ValueError("Mandatory shared policies cannot be edited locally")
+        if not new_fm.get("tags"):
+            warnings.append("This policy has no tags.")
+        if org and org.manifest and target_id in org.manifest.excluded_ids:
+            raise ValueError("This policy is excluded by the organization")
+        required_roles = set(policy_role_bases(kdir, target_id, attach_list, org))
+        if required_roles:
+            from datetime import date
+            from .injector import _is_temporally_active
+
+            if (new_fm.get("active", True) is not True or new_fm.get("preview_only")
+                    or not _is_temporally_active(new_fm, date.today().isoformat())
+                    or (org and new_fm.get("organization_id", org.org_id) != org.org_id)):
+                raise ValueError("A required policy must be active in the selected organization")
+        if not required_roles:
+            warnings.append("No active role has this policy in required_ids.")
 
     with tempfile.TemporaryDirectory(prefix="rr-author-preview-") as tmp:
         tmp_root = Path(tmp)
@@ -308,8 +400,9 @@ def preview_proposal(
         else:
             tmp_edir.mkdir(parents=True, exist_ok=True)
 
+        scope = org.manifest.active_roles if kind == "policy" and org and org.manifest else None
         with reuse_snapshot_docs(tmp_kdir):
-            before_tr = role_traces(knowledge_dir=tmp_kdir, evals_dir=tmp_edir)
+            before_tr = role_traces(knowledge_dir=tmp_kdir, evals_dir=tmp_edir, active_roles=scope)
 
         tmp_target = _confined_path(tmp_kdir, relpath)
         _atomic_write_text(tmp_target, norm_artifact)
@@ -336,14 +429,14 @@ def preview_proposal(
                 diffs[f"evals/roles/{eval_rel}"] = ediff
 
         with reuse_snapshot_docs(tmp_kdir):
-            after_tr = role_traces(knowledge_dir=tmp_kdir, evals_dir=tmp_edir)
+            after_tr = role_traces(knowledge_dir=tmp_kdir, evals_dir=tmp_edir, active_roles=scope)
 
     before_by_id = {str(t["id"]): t for t in before_tr}
     after_by_id = {str(t["id"]): t for t in after_tr}
 
     newly_passing: list[str] = []
     newly_failing: list[str] = []
-    affected_roles_set: set[str] = set(attach_list)
+    affected_roles_set: set[str] = required_roles
     if kind == "role":
         affected_roles_set.add(target_id)
 
@@ -468,30 +561,103 @@ def stage_proposal(
     eval_yaml: str | None = None,
     author: str = "studio",
     summary: str = "",
+    manager_scope: dict[str, Any] | None = None,
+    feedback_scope: dict[str, Any] | None = None,
+    org: OrgPaths | None = None,
+    review_policy: bool = False,
 ) -> dict[str, Any]:
     """Stage or update a proposal bundle under knowledge/proposals/<proposal-id>/."""
+    from .policy_promotion import chat_policy_path, policy_role_bases, validate_chat_edit, validate_policy_path
+
+    if proposal_id and _validate_id(proposal_id, "proposal_id").startswith(
+        (MANAGER_PROPOSAL_PREFIX, FEEDBACK_PREFIX, POLICY_REVISION_PREFIX),
+    ):
+        raise ValueError("Owner-reviewed proposals cannot be re-staged")
+    if manager_scope is not None and (proposal_id or eval_yaml is not None or feedback_scope is not None):
+        raise ValueError("Organization manager proposals cannot override proposal fields")
+    kdir = Path(knowledge_dir).resolve()
+    require_complete_library(kdir)
+    attach_list = _attach_role_ids(attach_roles)
+    chat_policy = target_id.startswith(CHAT_POLICY_PREFIX)
+    if review_policy and (kind != "policy" or chat_policy or proposal_id or eval_yaml or manager_scope or feedback_scope):
+        raise ValueError("Use ordinary owner review for existing non-chat policies")
+    if review_policy:
+        _require_host_authoring()
+        existing = get_live_doc(kdir, evals_dir, "policy", target_id)
+        if target_relpath and target_relpath != existing["target_relpath"]:
+            raise ValueError("The revision must use the original policy target")
+        target_relpath = existing["target_relpath"]
+        eval_yaml = None
+    if feedback_scope is not None:
+        if (proposal_id or eval_yaml is not None or target_relpath or kind != "policy"
+                or attach_list != [feedback_scope["role_id"]]
+                or not re.fullmatch(r"policy-feedback-[0-9a-f]{32}", target_id)):
+            raise ValueError("Chat proposals require one new policy and one role")
+    elif chat_policy:
+        _require_host_authoring()
+        if kind != "policy" or proposal_id or eval_yaml:
+            raise ValueError("Chat policy revisions require a new owner review")
+        original = chat_policy_path(kdir, target_id, org)
+        canonical_relpath = original.relative_to(kdir).as_posix()
+        if target_relpath and target_relpath != canonical_relpath:
+            raise ValueError("Chat policy revisions must use the original target")
+        target_relpath = canonical_relpath
+        eval_yaml = None
+
+    target = _confined_path(kdir, target_relpath or default_target_relpath(kind, target_id))
+    if target.name.casefold().startswith(CHAT_POLICY_PREFIX) and not chat_policy:
+        raise ValueError("Chat policy IDs are reserved for owner review")
+    artifact = _prepare_artifact(kind, artifact_markdown, target)
+    if kind == "policy":
+        validate_policy_path(kdir, target, target_id)
+        fm, _ = _parse_doc(artifact)
+        if fm.get("source") == "role-feedback" and not chat_policy:
+            raise ValueError("Chat policy provenance is reserved for owner review")
+    if chat_policy and feedback_scope is None:
+        validate_chat_edit(target, artifact)
+
     preview = preview_proposal(
-        kind=kind,
-        target_id=target_id,
-        artifact_markdown=artifact_markdown,
-        knowledge_dir=knowledge_dir,
-        evals_dir=evals_dir,
-        target_relpath=target_relpath,
-        attach_roles=attach_roles,
-        eval_yaml=eval_yaml,
+        kind=kind, target_id=target_id, artifact_markdown=artifact, knowledge_dir=kdir,
+        evals_dir=evals_dir, target_relpath=target_relpath, attach_roles=attach_list, eval_yaml=eval_yaml, org=org,
     )
-    pid = _validate_id(proposal_id, "proposal_id") if proposal_id else f"prop-{target_id}-{uuid.uuid4().hex[:6]}"
-    pdir = _proposal_dir(knowledge_dir, pid)
-    pdir.mkdir(parents=True, exist_ok=True)
+    policy_scope = None
+    reviewed = review_policy or manager_scope is not None or (chat_policy and feedback_scope is None)
+    if reviewed:
+        if preview["security_weakening_detected"] or not preview["diffs"]:
+            raise ValueError("Stage an actual change that preserves security safeguards")
+        binding = {
+            "artifact": hashlib.sha256(artifact.encode("utf-8")).hexdigest(),
+            "base": _manager_base(target),
+        }
+        if kind == "policy":
+            binding["roles"] = policy_role_bases(kdir, target_id, attach_list, org)
+        if manager_scope is not None:
+            manager_scope = {**manager_scope, **binding}
+        else:
+            policy_scope = binding | {"organization_id": org.org_id if org else "default"}
+    if manager_scope is not None:
+        pid = MANAGER_PROPOSAL_PREFIX + uuid.uuid4().hex
+    elif feedback_scope is not None:
+        pid = target_id.removeprefix("policy-")
+    elif policy_scope is not None:
+        pid = POLICY_REVISION_PREFIX + uuid.uuid4().hex
+    else:
+        pid = _validate_id(proposal_id, "proposal_id") if proposal_id else f"prop-{target_id}-{uuid.uuid4().hex[:6]}"
+    if reviewed or feedback_scope is not None:
+        from .operator_store import _stat
+
+        if os.path.lexists(_proposals_root(kdir)):
+            _stat(_proposals_root(kdir), directory=True)
+    pdir = _proposal_dir(kdir, pid)
+    pdir.mkdir(parents=True, exist_ok=not reviewed and feedback_scope is None)
 
     now = _utc_now()
     meta_path = pdir / "proposal.json"
     existing_meta: dict[str, Any] = {}
     if meta_path.is_file():
-        try:
-            existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except Exception:
-            existing_meta = {}
+        existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        if existing_meta.get("status") != "staged":
+            raise ValueError("Closed proposals cannot be re-staged")
 
     rev_history = list(existing_meta.get("revision_history") or [])
     rev_history.append(
@@ -519,20 +685,53 @@ def stage_proposal(
         "dry_run_summary": preview["dry_run_summary"],
         "revision_history": rev_history,
     }
+    if manager_scope is not None:
+        meta["manager_scope"] = manager_scope
+    if feedback_scope is not None:
+        meta["feedback_scope"] = feedback_scope
+    if policy_scope is not None:
+        meta["policy_scope"] = policy_scope
 
-    _atomic_write_text(pdir / "artifact.md", str(artifact_markdown).replace("\r\n", "\n"))
-    if eval_yaml is not None and str(eval_yaml).strip():
-        _atomic_write_text(pdir / "eval.yaml", str(eval_yaml).replace("\r\n", "\n"))
-    elif (pdir / "eval.yaml").is_file() and eval_yaml == "":
-        (pdir / "eval.yaml").unlink()
-
-    _atomic_write_text(meta_path, json.dumps(meta, indent=2) + "\n")
+    try:
+        _atomic_write_text(pdir / "artifact.md", artifact)
+        if eval_yaml is not None and str(eval_yaml).strip():
+            _atomic_write_text(pdir / "eval.yaml", str(eval_yaml).replace("\r\n", "\n"))
+        elif (pdir / "eval.yaml").is_file() and eval_yaml == "":
+            (pdir / "eval.yaml").unlink()
+        _atomic_write_text(meta_path, json.dumps(meta, indent=2) + "\n")
+    except BaseException:
+        if reviewed or feedback_scope is not None:
+            (pdir / "artifact.md").unlink(missing_ok=True)
+            meta_path.unlink(missing_ok=True)
+            pdir.rmdir()
+        raise
 
     return {
         "ok": True,
         "proposal": meta,
         "diffs": preview["diffs"],
+        "warnings": preview["warnings"],
     }
+
+
+def _manager_read_base(target: Path) -> bytes | None:
+    from .operator_store import _stat
+
+    try:
+        _stat(target)
+    except FileNotFoundError:
+        return None
+    return target.read_bytes()
+
+
+def _manager_base(target: Path) -> str | None:
+    content = _manager_read_base(target)
+    return hashlib.sha256(content).hexdigest() if content is not None else None
+
+
+def _manager_revision(meta: dict, artifact: str, diffs: dict | None = None) -> str:
+    review = json.dumps([meta, artifact, diffs], sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(review.encode("ascii")).hexdigest()
 
 
 def list_proposals(knowledge_dir: Path, status: str | None = None) -> list[dict[str, Any]]:
@@ -563,8 +762,20 @@ def get_proposal(
     *,
     evals_dir: Path | None = None,
     include_preview: bool = False,
+    org: OrgPaths | None = None,
 ) -> dict[str, Any]:
     """Load a single proposal bundle (metadata + artifact + optional eval.yaml + optional live diff)."""
+    if proposal_id.startswith((MANAGER_PROPOSAL_PREFIX, FEEDBACK_PREFIX, POLICY_REVISION_PREFIX)):
+        from .operator_store import _stat
+
+        root = _proposals_root(knowledge_dir)
+        directory = root / _validate_id(proposal_id, "proposal_id")
+        _stat(root, directory=True)
+        _stat(directory, directory=True)
+        for name in ("proposal.json", "artifact.md", "eval.yaml"):
+            path = directory / name
+            if os.path.lexists(path):
+                _stat(path)
     pdir = _proposal_dir(knowledge_dir, proposal_id)
     meta_path = pdir / "proposal.json"
     if not meta_path.is_file():
@@ -581,6 +792,45 @@ def get_proposal(
         "artifact_markdown": artifact,
         "eval_yaml": eval_yaml,
     }
+    if proposal_id.startswith(FEEDBACK_PREFIX):
+        from .feedback_review import review_detail
+
+        return review_detail(Path(knowledge_dir).resolve(), proposal_id, result, include_preview)
+    manager = proposal_id.startswith(MANAGER_PROPOSAL_PREFIX)
+    policy_revision = proposal_id.startswith(POLICY_REVISION_PREFIX)
+    review_channel = None
+    if include_preview and (manager or policy_revision):
+        from .policy_promotion import chat_policy_path, policy_role_bases, validate_chat_edit
+
+        scope = meta.get("manager_scope" if manager else "policy_scope")
+        channel = "manager" if manager else "policy"
+        if (not isinstance(scope, dict) or meta.get("id") != proposal_id
+                or (policy_revision and meta.get("kind") != "policy")):
+            raise ValueError("Owner-reviewed proposal is invalid")
+        if meta.get("status") == "staged":
+            try:
+                kdir = Path(knowledge_dir).resolve()
+                target = _confined_path(kdir, meta["target_relpath"])
+                if org and (scope.get("organization_id") != org.org_id or kdir != org.knowledge_dir):
+                    raise ValueError("The proposal belongs to another organization")
+                if _manager_base(target) != scope.get("base"):
+                    raise ValueError("The live definition changed. Stage a new revision.")
+                if scope.get("artifact") != hashlib.sha256(artifact.encode("utf-8")).hexdigest():
+                    raise ValueError("The staged draft changed. Stage a new revision.")
+                if eval_yaml is not None or (meta.get("attach_roles") and meta["kind"] != "policy"):
+                    raise ValueError("Owner-reviewed proposal has unexpected side effects")
+                if meta["kind"] == "policy":
+                    attach_list = _attach_role_ids(meta.get("attach_roles"))
+                    bases = policy_role_bases(kdir, meta["target_id"], attach_list, org)
+                    if bases != scope.get("roles", {}):
+                        raise ValueError("The role definitions changed. Stage a new revision.")
+                    if meta["target_id"].startswith(CHAT_POLICY_PREFIX):
+                        if chat_policy_path(kdir, meta["target_id"], org) != target:
+                            raise ValueError("The chat policy target changed")
+                        validate_chat_edit(target, artifact)
+                review_channel = channel
+            except (KeyError, OSError, TypeError, ValueError, yaml.YAMLError) as exc:
+                return {**result, f"{channel}_review_error": str(exc)}
     if include_preview and meta["kind"] == "workflow" and not artifact.strip():
         raise ValueError("The workflow proposal has no definition to validate")
     if include_preview and artifact:
@@ -593,8 +843,11 @@ def get_proposal(
             target_relpath=meta.get("target_relpath"),
             attach_roles=meta.get("attach_roles") or [],
             eval_yaml=eval_yaml,
+            org=org,
         )
         result["diffs"] = prev["diffs"]
+        if review_channel:
+            result[f"{review_channel}_review_revision"] = _manager_revision(meta, artifact, prev["diffs"])
         result["dry_run_summary"] = prev["dry_run_summary"]
         result["warnings"] = prev["warnings"]
         result["security_weakening_detected"] = prev["security_weakening_detected"]
@@ -603,38 +856,41 @@ def get_proposal(
     return result
 
 
-def _require_host_authoring() -> None:
-    from .workflow_access import _profile_directory
-
-    prefix = Path(sys.prefix).resolve()
-    if prefix.parent == _profile_directory() / "project-runtimes":
-        raise ValueError("Live authoring requires the local Studio host")
-
-
 PACK_JOURNAL = ".organization-pack-transaction.json"
 
 
 def require_complete_library(knowledge_dir: Path) -> None:
-    # An interrupted pack may leave only part of a workflow and its roster.
-    # Reads must never replay a write. Only the local pack endpoint can recover.
+    # Read paths cannot replay an interrupted local pack write.
     if os.path.lexists(knowledge_dir.parent / "data" / PACK_JOURNAL):
         raise ValueError("Pack import pending. Reopen Import pack in local Studio to recover.")
 
 
+@contextmanager
 def _authoring_lock(org: OrgPaths | None):
-    if org is None or org.manifest is None:
-        return nullcontext()
+    if org is None:
+        yield
+        return
+    # Run start, restart and cancellation use the organization data lock.
+    # Default organization pack imports also guard the production directory.
+    with _authoring_data_lock(org.data_dir):
+        if org.manifest is None:
+            with _authoring_data_lock(org.data_dir, production=True):
+                yield
+        else:
+            yield
 
-    return _authoring_data_lock(org.org_root / "data")
 
-
-def _authoring_data_lock(data: Path):
-    """Serialize named-organization publication with managed run startup."""
+def _authoring_data_lock(data: Path, *, production: bool = False):
+    """Serialize live authoring with managed run startup in the same organization."""
     from .operator_store import _stat
     from .orgs import _CreationLock
 
     data.mkdir(parents=True, exist_ok=True)
     _stat(data, directory=True)
+    if production:
+        data = data / "production"
+        data.mkdir(exist_ok=True)
+        _stat(data, directory=True)
     return _CreationLock(data / ".authoring.lock")
 
 
@@ -664,21 +920,29 @@ def _new_role_manifest_update(org: OrgPaths, meta: dict, target: Path) -> tuple[
     return None
 
 
-def _apply_promotion(writes: list[tuple[Path, bytes]], manifest_update: tuple[Path, bytes, bytes]) -> None:
+def _apply_promotion(
+    writes: list[tuple[Path, bytes]],
+    manifest_update: tuple[Path, bytes, bytes] | None,
+    *,
+    verify: Callable[[], None] | None = None,
+) -> None:
     from .operator_store import _stat
 
-    manifest, original, updated = manifest_update
     snapshots = [(path, path.read_bytes() if path.exists() else None) for path, _ in writes]
     written = 0
     try:
-        for path, content in writes:
+        for index, (path, content) in enumerate(writes):
+            if verify is not None and index == len(writes) - 1:
+                verify()
             _atomic_write_bytes(path, content)
             written += 1
-        # Publish the metadata that activates the new files last.
-        _stat(manifest)
-        if manifest.read_bytes() != original:
-            raise ValueError("Organization manifest changed before promotion")
-        _atomic_write_bytes(manifest, updated)
+        # Commit the role activation last, after all of its files are ready.
+        if manifest_update:
+            manifest, original, updated = manifest_update
+            _stat(manifest)
+            if manifest.read_bytes() != original:
+                raise ValueError("Organization manifest changed before promotion")
+            _atomic_write_bytes(manifest, updated)
     except BaseException:
         for path, content in reversed(snapshots[:written]):
             if content is None:
@@ -696,11 +960,14 @@ def promote_proposal(
     confirm_security_weakening: bool = False,
     author: str = "studio",
     org: OrgPaths | None = None,
+    reviewed_policy_revision: str | None = None,
 ) -> dict[str, Any]:
     """Atomically promote a staged proposal into live knowledge/ and evals/."""
-    lock = _authoring_data_lock(org.data_dir) if org is not None else nullcontext()
-    with lock:
-        return _promote_proposal(knowledge_dir, proposal_id, evals_dir, confirm_security_weakening, author, org)
+    with _authoring_lock(org):
+        return _promote_proposal(
+            knowledge_dir, proposal_id, evals_dir, confirm_security_weakening, author, org,
+            reviewed_policy_revision=reviewed_policy_revision,
+        )
 
 
 def _promote_proposal(
@@ -710,14 +977,45 @@ def _promote_proposal(
     confirm_security_weakening: bool,
     author: str,
     org: OrgPaths | None,
+    *,
+    reviewed_manager_revision: str | None = None,
+    reviewed_policy_revision: str | None = None,
 ) -> dict[str, Any]:
+    _require_host_authoring()
     kdir = Path(knowledge_dir).resolve()
     edir = Path(evals_dir).resolve() if evals_dir is not None else _find_evals_roles_dir(kdir).resolve()
 
-    bundle = get_proposal(kdir, proposal_id, evals_dir=edir, include_preview=True)
+    from .policy_promotion import policy_write_bytes, validate_policy_path
+
+    require_complete_library(kdir)
+    if org is not None and org.manifest is not None and kdir != org.knowledge_dir:
+        raise ValueError("Promotion does not match the organization knowledge directory")
+    if proposal_id.startswith(FEEDBACK_PREFIX):
+        raise ValueError("Chat proposals require owner approval in local Studio")
+    manager = proposal_id.startswith(MANAGER_PROPOSAL_PREFIX)
+    policy_revision = proposal_id.startswith(POLICY_REVISION_PREFIX)
+    reviewed = manager or policy_revision
+    revision = reviewed_manager_revision if manager else reviewed_policy_revision
+    channel = "manager" if manager else "policy"
+    if reviewed and (not revision or confirm_security_weakening):
+        raise ValueError("This proposal requires owner approval of the reviewed revision in local Studio")
+    bundle = get_proposal(kdir, proposal_id, evals_dir=edir, include_preview=True, org=org)
     meta = dict(bundle["proposal"])
-    if meta.get("status") == "discarded":
-        raise ValueError(f"Cannot promote discarded proposal {proposal_id!r}")
+    if not reviewed and (
+        "manager_scope" in meta or "feedback_scope" in meta or "policy_scope" in meta
+        or str(meta.get("target_id", "")).startswith(CHAT_POLICY_PREFIX)
+        or Path(str(meta.get("target_relpath", ""))).name.casefold().startswith(CHAT_POLICY_PREFIX)
+    ):
+        raise ValueError("Chat policies require owner approval of the reviewed revision in local Studio")
+    if reviewed:
+        if meta.get("status") != "staged":
+            raise ValueError("The proposal is no longer staged")
+        if revision != bundle.get(f"{channel}_review_revision"):
+            raise ValueError(bundle.get(f"{channel}_review_error") or "Proposal changed. Review it again in Studio.")
+        if bundle.get("security_weakening_detected"):
+            raise ValueError("Owner-reviewed proposals must preserve security safeguards")
+    if meta.get("status") != "staged":
+        raise ValueError(f"Cannot promote closed proposal {proposal_id!r}")
 
     if bundle.get("security_weakening_detected") and not confirm_security_weakening:
         return {
@@ -740,7 +1038,12 @@ def _promote_proposal(
 
         check_publication(org, meta, bundle["artifact_markdown"])
     manifest_update = _new_role_manifest_update(org, meta, live_target) if org and org.manifest else None
-    artifact = str(bundle["artifact_markdown"])
+    artifact = _prepare_artifact(meta["kind"], bundle["artifact_markdown"], live_target)
+    _guard_reserved_document(live_target, meta["target_id"], artifact)
+    if meta["kind"] == "policy":
+        validate_policy_path(kdir, live_target, meta["target_id"])
+        if not reviewed and _parse_doc(artifact)[0].get("source") == "role-feedback":
+            raise ValueError("Chat policy provenance is reserved for owner review")
     eval_target = _confined_path(edir, f"{meta['target_id']}.yaml") if bundle.get("eval_yaml") else None
 
     now = _utc_now()
@@ -753,7 +1056,8 @@ def _promote_proposal(
     rev.append(
         {
             "ts": now,
-            "action": "promoted",
+            "action": "owner-approved" if reviewed else "promoted",
+            **({"revision": revision} if reviewed else {}),
             "author": author,
             "summary": "Promoted to live knowledge"
             + (" (security weakening confirmed)" if confirm_security_weakening and meta["security_weakening_detected"] else ""),
@@ -763,29 +1067,40 @@ def _promote_proposal(
 
     meta_path = _proposal_dir(kdir, proposal_id) / "proposal.json"
     meta_text = json.dumps(meta, indent=2) + "\n"
-    attached: list[str] = []
-    if manifest_update:
-        if not artifact.strip() or meta.get("attach_roles"):
-            raise ValueError("The role proposal has no valid definition to activate")
-        writes = [(live_target, artifact.encode("utf-8"))]
-        if eval_target:
-            writes.append((eval_target, str(bundle["eval_yaml"]).encode("utf-8")))
-        writes.append((meta_path, meta_text.encode("utf-8")))
-        _apply_promotion(writes, manifest_update)
-    else:
-        _atomic_write_text(live_target, artifact)
-        if meta.get("attach_roles"):
-            changes = _apply_attach_roles(kdir, meta["target_id"], list(meta["attach_roles"]))
-            attached = sorted(changes.keys())
-        if eval_target:
-            _atomic_write_text(eval_target, str(bundle["eval_yaml"]))
-        _atomic_write_text(meta_path, meta_text)
+    changes = _plan_attach_roles(kdir, meta["target_id"], _attach_role_ids(meta.get("attach_roles")))
+    content = policy_write_bytes(live_target, artifact) if meta["kind"] == "policy" else artifact.encode("utf-8")
+    writes = [(live_target, content)]
+    writes.extend((_confined_path(kdir, path), text.encode("utf-8")) for path, (_, text) in changes.items())
+    if eval_target:
+        writes.append((eval_target, str(bundle["eval_yaml"]).encode("utf-8")))
+    writes.append((meta_path, meta_text.encode("utf-8")))
+    verify = None
+    run_guard = nullcontext()
+    if meta["kind"] == "policy":
+        from .policy_injection import verify_policy
+        from .policy_promotion import mandatory_ids, policy_role_bases
+
+        if meta["target_id"] in mandatory_ids(org) and _manager_read_base(live_target) != content:
+            raise ValueError("Mandatory shared policies cannot be edited locally")
+        required = policy_role_bases(kdir, meta["target_id"], _attach_role_ids(meta.get("attach_roles")), org)
+        if reviewed:
+            scope = meta["manager_scope" if manager else "policy_scope"]
+            if _manager_base(live_target) != scope["base"] or required != scope.get("roles", {}):
+                raise ValueError("Live knowledge changed during approval")
+            if org:
+                from .policy_injection import no_affected_runs
+
+                run_guard = no_affected_runs(org, meta["target_id"], required)
+        if required:
+            verify = lambda: verify_policy(kdir, meta["target_id"], sorted(required), org=org)
+    with run_guard:
+        _apply_promotion(writes, manifest_update, verify=verify)
 
     return {
         "ok": True,
         "proposal": meta,
         "written_path": str(live_target),
-        "attached_role_files": attached,
+        "attached_role_files": sorted(changes),
         "eval_written": str(eval_target) if eval_target else None,
     }
 
@@ -799,11 +1114,20 @@ def discard_proposal(
 ) -> dict[str, Any]:
     """Mark a proposal bundle as discarded without touching live knowledge."""
     kdir = Path(knowledge_dir).resolve()
+    if proposal_id.startswith((FEEDBACK_PREFIX, MANAGER_PROPOSAL_PREFIX, POLICY_REVISION_PREFIX)):
+        from .operator_store import _stat
+
+        root = kdir / "proposals"
+        _stat(root, directory=True)
+        _stat(root / _validate_id(proposal_id), directory=True)
+        _stat(root / proposal_id / "proposal.json")
     pdir = _proposal_dir(kdir, proposal_id)
     meta_path = pdir / "proposal.json"
     if not meta_path.is_file():
         raise FileNotFoundError(f"Proposal not found: {proposal_id}")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("status") != "staged":
+        raise ValueError("The proposal is no longer staged")
     now = _utc_now()
     meta["status"] = "discarded"
     meta["updated_at"] = now
@@ -829,6 +1153,32 @@ def _read_stdin_json() -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise ValueError("JSON stdin payload must be an object")
     return parsed
+
+
+def _require_host_authoring() -> None:
+    from .workflow_access import _profile_directory
+
+    prefix = Path(sys.prefix).resolve()
+    if prefix.parent == _profile_directory() / "project-runtimes":
+        raise ValueError("Live authoring requires the local Studio host")
+
+
+def studio_approve_manager() -> int:
+    """Stdio bridge invoked by the authenticated local Studio server."""
+    from .org_context import resolve_org
+    from .org_resolver import find_code_root
+    from .organization_manager import approve_manager_proposal
+
+    try:
+        _require_host_authoring()
+        root = find_code_root()
+        if len(sys.argv) != 2 or Path.cwd().resolve() != root:
+            raise ValueError("Organization manager proposals require local Studio")
+        result = approve_manager_proposal(resolve_org(root, sys.argv[1]), _read_stdin_json())
+    except (OSError, ValueError, RuntimeError, yaml.YAMLError) as exc:
+        result = {"ok": False, "error": str(exc)}
+    print(json.dumps(redact_obj(result)))
+    return 0 if result["ok"] else 1
 
 
 def studio_workflow(
@@ -909,14 +1259,6 @@ def studio_workflow(
     return {"dispatch": dispatch}
 
 
-def _require_host_authoring() -> None:
-    from .workflow_access import _profile_directory
-
-    prefix = Path(sys.prefix).resolve()
-    if prefix.parent == _profile_directory() / "project-runtimes":
-        raise ValueError("Live authoring requires the local Studio host")
-
-
 def _printable(command: str, out: dict[str, Any]) -> dict[str, Any]:
     # Local editor round trips must preserve the owner's source verbatim.
     if command in ("workflow-draft", "pack"):
@@ -945,7 +1287,9 @@ def _panel_read(root: Path, request: dict[str, Any]) -> dict[str, Any]:
         if command == "get-doc":
             out = get_live_doc(kdir, edir, request["docKind"], request["id"])
         elif command == "get":
-            out = get_proposal(kdir, request["id"], evals_dir=edir, include_preview=request.get("preview") is True)
+            out = get_proposal(
+                kdir, request["id"], evals_dir=edir, include_preview=request.get("preview") is True, org=org,
+            )
         elif command == "list":
             out = {"ok": True, "proposals": list_proposals(kdir, status=request.get("status"))}
         else:
@@ -974,8 +1318,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--evals-dir", type=Path, default=None)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("pack")
     sub.add_parser("workflow-draft")
+    sub.add_parser("pack")
     sub.add_parser("preview")
     sub.add_parser("stage")
 
@@ -993,6 +1337,7 @@ def main(argv: list[str] | None = None) -> int:
     p_promote = sub.add_parser("promote")
     p_promote.add_argument("--id", default=None)
     p_promote.add_argument("--allow-security-weakening", action="store_true")
+    p_promote.add_argument("--revision", default=None)
 
     p_discard = sub.add_parser("discard")
     p_discard.add_argument("--id", default=None)
@@ -1000,6 +1345,7 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     try:
+        _require_host_authoring()
         from .org_context import resolve_org
         from .org_resolver import find_code_root, select_org
         org = resolve_org(args.repo or find_code_root(), select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org"))
@@ -1013,7 +1359,6 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         if args.cmd == "pack":
-            _require_host_authoring()
             from .organization_pack import handle_pack
 
             if not args.org or args.knowledge_dir is not None or args.evals_dir is not None:
@@ -1034,6 +1379,7 @@ def main(argv: list[str] | None = None) -> int:
                 target_relpath=payload.get("target_relpath"),
                 attach_roles=payload.get("attach_roles"),
                 eval_yaml=payload.get("eval_yaml"),
+                org=org if kdir == org.knowledge_dir else None,
             )
         elif args.cmd == "stage":
             payload = _read_stdin_json()
@@ -1050,11 +1396,13 @@ def main(argv: list[str] | None = None) -> int:
                     eval_yaml=payload.get("eval_yaml"),
                     author=str(payload.get("author") or "studio"),
                     summary=str(payload.get("summary") or ""),
+                    org=org if kdir == org.knowledge_dir else None,
                 )
         elif args.cmd == "list":
             out = {"ok": True, "proposals": list_proposals(kdir, status=args.status)}
         elif args.cmd == "get":
-            out = get_proposal(kdir, args.id, evals_dir=edir, include_preview=bool(args.preview))
+            out = get_proposal(kdir, args.id, evals_dir=edir, include_preview=bool(args.preview),
+                               org=org if kdir == org.knowledge_dir else None)
         elif args.cmd == "get-doc":
             out = get_live_doc(kdir, edir, args.kind, args.id)
         elif args.cmd == "promote":
@@ -1068,6 +1416,7 @@ def main(argv: list[str] | None = None) -> int:
                 confirm_security_weakening=allow_weak,
                 author=str(payload.get("author") or "studio"),
                 org=org,
+                reviewed_policy_revision=args.revision or payload.get("reviewed_policy_revision"),
             )
         elif args.cmd == "discard":
             payload = _read_stdin_json() if not args.id else {}

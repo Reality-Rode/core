@@ -1,3 +1,4 @@
+import { PolicyAssignments } from "@/components/PolicyAssignments";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
@@ -26,6 +27,8 @@ import { definitionName, displayName } from "@/lib/displayNames";
 import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "@/components/RunControls";
 import { canPromoteProposal, visibleRunControls } from "@/lib/runControls";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
+import { BulkPolicyMetadataEditor, PolicyMetadataFields } from "@/components/PolicyMetadataEditor";
+import { metadataDraft, metadataFromDraft } from "@/lib/policyMetadata";
 import { FolderAccessPolicy } from "@/components/FolderAccessPolicy";
 import { WatchdogPanel } from "@/components/WatchdogPanel";
 import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
@@ -34,6 +37,8 @@ import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
 import {
   addTeamWorkflow,
+  approveOwnerProposal,
+  editFeedbackMetadata,
   discardAuthorProposal,
   draftWithAgent,
   fetchAuthorDoc,
@@ -47,6 +52,7 @@ import {
   refineWithAgent,
   resumeDraft,
   stageAuthorProposal,
+  stageSharedPolicyAssignment,
   type AuthoringPreviewResponse,
   type AuthoringProposal,
   type AuthoringProposalDetail,
@@ -209,7 +215,7 @@ function RoleMultiSelect({
 
   return (
     <div className="relative flex flex-col gap-1 text-xs">
-      <span className="font-medium text-secondary">Attach to Roles (optional)</span>
+      <span className="font-medium text-secondary">Attach to additional roles</span>
       <div className="flex flex-wrap items-center gap-1.5 rounded-control border border-border bg-page px-2 py-1.5 focus-within:border-accent">
         {value.map((roleId) => (
           <span
@@ -229,6 +235,7 @@ function RoleMultiSelect({
         ))}
         <input
           type="text"
+          aria-label="Find roles to attach"
           value={query}
           onFocus={() => setOpen(true)}
           onBlur={() => setOpen(false)}
@@ -358,6 +365,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       const next = new URLSearchParams(current);
       next.set("tab", id);
       next.delete("edit");
+      if (id !== "proposals") next.delete("proposal");
       return next;
     }, { replace });
   }, [setSearchParams]);
@@ -366,7 +374,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const { catalog, catalogError, refreshCatalog } = snapshot;
   const knowledge = catalog?.knowledge ?? emptyKnowledge;
   const catalogWorkflows = catalog?.workflow.workflows ?? emptyWorkflows;
-  const activeRoles = catalog?.workflow.team_maps?.current?.roles;
+  const organizationMap = catalog?.workflow.team_maps?.current;
+  const activeRoles = organizationMap?.roles;
+  const policyCards = new Map(organizationMap?.policies.map(policy => [policy.id, policy]));
   const groups = catalog?.workflow.teams;
   const assignableTeams = catalog?.workflow.workflow_assignment_team_ids ?? [];
   const availableToAssign = useMemo(() => activeRoles && groups ? unassignedRoles(activeRoles, groups) : [], [activeRoles, groups]);
@@ -383,6 +393,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [providersError, setProvidersError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
+  const [bulkMetadata, setBulkMetadata] = useState(false);
   const [packReview, setPackReview] = useState<PackReviewTarget>();
   const [authoringBusy, setBusy] = useState(false);
   const [pendingJob, setPendingJob] = useState<AgentJob | null>(null);
@@ -402,6 +413,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [shadow, setShadow] = useState<{kind: "role" | "policy"; id: string; markdown: string} | null>(null);
   const [undoShadow, setUndoShadow] = useState<{before: string; after: string} | null>(null);
   const [evalYaml, setEvalYaml] = useState("");
+  const chatPolicy = editorKind === "policy" && targetId.trim().startsWith("policy-feedback-");
   const [preview, setPreview] = useState<AuthoringPreviewResponse | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
@@ -432,6 +444,20 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [proposalDetail, setProposalDetail] = useState<AuthoringProposalDetail | null>(null);
+  const [feedbackDraft, setFeedbackDraft] = useState(metadataDraft);
+  const [reviewActionError, setReviewActionError] = useState<string | null>(null);
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
+  const feedbackScope = proposalDetail?.proposal.feedback_scope;
+  const managerScope = proposalDetail?.proposal.manager_scope;
+  const policyReview = proposalDetail?.proposal.id.startsWith("policy-revision-");
+  const ownerReview = Boolean(feedbackScope || managerScope || policyReview);
+  const newMetadata = metadataFromDraft(feedbackDraft);
+  const existingMetadata = proposalDetail?.feedback_metadata;
+  const metadataDirty = Boolean(existingMetadata && (
+    newMetadata.title !== existingMetadata.title ||
+    newMetadata.description !== existingMetadata.description ||
+    JSON.stringify(newMetadata.tags) !== JSON.stringify(existingMetadata.tags)
+  ));
   const [teamChoice, setTeamChoice] = useState<string>();
   const [teamError, setTeamError] = useState<string | null>(null);
   const [confirmWeakening, setConfirmWeakening] = useState(false);
@@ -522,7 +548,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     };
   }, [activeTab, refreshProposals]);
 
-  const needsProviders = draftOpen || proposalDetail?.proposal.status === "staged";
+  const needsProviders = draftOpen || (proposalDetail?.proposal.status === "staged" && !ownerReview);
   useEffect(() => {
     if (!authoringEnabled || !needsProviders) return;
     const controller = new AbortController();
@@ -685,7 +711,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         target_relpath: editorKind === "workflow" ? workflowPath : undefined,
         artifact_markdown: artifactMd,
         attach_roles,
-        eval_yaml: evalYaml.trim() || null,
+        eval_yaml: chatPolicy ? null : evalYaml.trim() || null,
       });
       if (editorKind === "workflow") setCheckedSource(workflowSource);
       setPreview(res);
@@ -720,6 +746,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     setTeamError(null);
     setProposalDetail(null);
     setProposalError(null);
+    setReviewActionError(null);
+    setReviewNotice(null);
     setPromotionError(null);
     setConfirmWeakening(false);
     setRefineFeedback("");
@@ -727,19 +755,69 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     setRefineError(null);
     setError(null);
     try {
-      const detail = await getAuthorProposal(id, true, controller.signal);
-      if (mounted.current && request === proposalRequest.current) setProposalDetail(detail);
+      const detail = await getAuthorProposal(id, true, controller.signal, organization);
+      if (mounted.current && request === proposalRequest.current) {
+        setProposalDetail(detail);
+        setFeedbackDraft(metadataDraft(detail.feedback_metadata));
+      }
     } catch (err) {
       if (mounted.current && request === proposalRequest.current) setProposalError(err instanceof Error ? err.message : String(err));
     }
-  }, [stopRefinement]);
+  }, [organization, stopRefinement]);
 
-  const requestedProposal = activeTab === "proposals" ? searchParams.get("proposal") : null;
+  const linkedProposal = activeTab === "proposals" ? searchParams.get("proposal") : null;
   useEffect(() => {
-    if (authoringEnabled && requestedProposal && /^[a-z0-9][a-z0-9-]*$/.test(requestedProposal)) {
-      void handleOpenProposal(requestedProposal);
+    if (authoringEnabled && linkedProposal && /^[a-z0-9][a-z0-9-]*$/.test(linkedProposal)) {
+      void handleOpenProposal(linkedProposal);
     }
-  }, [authoringEnabled, requestedProposal, handleOpenProposal]);
+  }, [authoringEnabled, handleOpenProposal, linkedProposal]);
+
+  const handleSaveFeedbackMetadata = async () => {
+    if (busy || !proposalDetail?.feedback_review_revision || !metadataDirty) return;
+    const request = proposalRequest.current;
+    setBusy(true);
+    setReviewActionError(null);
+    setReviewNotice(null);
+    try {
+      const next = await editFeedbackMetadata(
+        organization, proposalDetail.proposal.id, proposalDetail.feedback_review_revision, newMetadata,
+      );
+      if (mounted.current && request === proposalRequest.current) {
+        setProposalDetail(next);
+        setFeedbackDraft(metadataDraft(next.feedback_metadata));
+        setReviewNotice("Metadata saved. Review the updated changes before approving.");
+      }
+      void refreshProposals();
+    } catch (err) {
+      if (request === proposalRequest.current) setReviewActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleStageSharedAssignment = async () => {
+    if (busy || !proposalDetail?.feedback_review_revision || !proposalDetail.shared_policy || !canManageDocuments) return;
+    const request = proposalRequest.current;
+    setBusy(true);
+    setReviewActionError(null);
+    try {
+      const { proposals: revisions } = await stageSharedPolicyAssignment(organization, proposalDetail.proposal.id,
+        proposalDetail.feedback_review_revision, proposalDetail.shared_policy.id);
+      if (mounted.current && request === proposalRequest.current && revisions[0]) {
+        setSearchParams(current => {
+          const next = new URLSearchParams(current);
+          next.set("proposal", revisions[0].id);
+          return next;
+        }, { replace: true });
+        setBanner("Shared assignment staged. Review the role change before approving.");
+      }
+      void refreshProposals();
+    } catch (err) {
+      if (request === proposalRequest.current) setReviewActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleStage = async () => {
     if (!canSubmit || (editorKind === "workflow" && !workflowChecked)) return;
@@ -760,7 +838,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         target_relpath: editorKind === "workflow" ? workflowPath : undefined,
         artifact_markdown: artifactMd,
         attach_roles,
-        eval_yaml: evalYaml.trim() || null,
+        eval_yaml: chatPolicy ? null : evalYaml.trim() || null,
         summary: summary.trim() || `Stage ${editorKind} ${targetId.trim()}`,
       });
       setBanner(`Staged proposal ${res.proposal.id}`);
@@ -830,15 +908,27 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     if (!proposalDetail || busy) return;
     const { kind, target_id, status, id } = proposalDetail.proposal;
     const promote = status === "staged";
-    const team = kind === "workflow" ? destination : undefined;
-    if (promote ? !blockersClear : status !== "promoted" || !team) return;
+    const team = kind === "workflow" && !managerScope ? destination : undefined;
+    if (promote && (!blockersClear || (ownerReview && !ownerCanApprove))) return;
+    if (!promote && (status !== "promoted" || !team)) return;
     const request = proposalRequest.current;
     setBusy(true);
     setError(null);
     setTeamError(null);
+    setReviewActionError(null);
     setPromotionError(null);
     try {
-      if (promote) await promoteAuthorProposal({ id, confirm_security_weakening: confirmWeakening });
+      if (promote && feedbackScope && proposalDetail.feedback_review_revision) {
+        await approveOwnerProposal(organization, "approve-feedback", id, proposalDetail.feedback_review_revision);
+      } else if (promote && managerScope && proposalDetail.manager_review_revision) {
+        await approveOwnerProposal(organization, "approve-manager", id, proposalDetail.manager_review_revision);
+      } else if (promote) {
+        await promoteAuthorProposal({
+          id,
+          confirm_security_weakening: confirmWeakening && !ownerReview,
+          reviewed_policy_revision: proposalDetail.policy_review_revision,
+        });
+      }
       // Assignment is separately retryable. Stay bound to the organization
       // approved above even if the user navigates during promotion.
       let linkError: string | null = null;
@@ -851,7 +941,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         }
       }
       if (!mounted.current) return;
-      const message = promote ? `Promoted ${target_id} to live knowledge.` : `${target_id} is live.`;
+      const message = promote ? (ownerReview ? "Approved and published the change." : `Promoted ${target_id} to live knowledge.`) : `${target_id} is live.`;
       setBanner(linkError ?? (message + (team ? ` Added to ${team.name}.` :
         kind === "role" && map ? " Check the role picker when editing a workflow step." : "")));
       await Promise.all([refreshCatalog(), refreshProposals()]);
@@ -873,7 +963,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   };
 
   const handleDiscard = async () => {
-    if (!proposalDetail) return;
+    if (!proposalDetail || (ownerReview && !canManageDocuments)) return;
     setBusy(true);
     setError(null);
     try {
@@ -892,7 +982,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   };
 
   const handleRefineProposal = async () => {
-    if (busy || refinement || !proposalDetail || !refineFeedback.trim() || !refinePayload || (refineSelection.model && connections.busy)) return;
+    if (busy || refinement || ownerReview || !proposalDetail || !refineFeedback.trim() || !refinePayload || (refineSelection.model && connections.busy)) return;
     const controller = beginAgentJob("refine");
     if (!controller) return;
     setRefineModel(refineSelection.value);
@@ -924,7 +1014,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   };
 
   const acceptRefinement = async () => {
-    if (busy || !refinement || !proposalDetail || proposalDetail.proposal.status !== "staged") return;
+    if (busy || ownerReview || !refinement || !proposalDetail || proposalDetail.proposal.status !== "staged") return;
     const refined = refinement;
     setBusy(true);
     setRefineError(null);
@@ -955,6 +1045,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     proposalDetail?.security_weakening_detected ?? proposalDetail?.proposal.security_weakening_detected,
   );
   const warnings = proposalDetail?.warnings ?? proposalDetail?.proposal.warnings ?? [];
+  const reviewError = proposalDetail?.feedback_review_error ?? proposalDetail?.manager_review_error ?? proposalDetail?.policy_review_error;
+  const ownerCanApprove = canManageDocuments && !reviewError && !weakeningDetected &&
+    (feedbackScope ? feedbackScope.organization_id === organization && !metadataDirty && Boolean(proposalDetail?.feedback_review_revision)
+      : managerScope ? managerScope.organization_id === organization && Boolean(proposalDetail?.manager_review_revision)
+      : Boolean(proposalDetail?.policy_review_revision));
 
   return (
     <Page
@@ -1224,7 +1319,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                     >
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2">
-                          <button type="button" onClick={() => handleOpenProposal(p.id)} className="rr-focus min-h-10 min-w-0 break-words rounded-control text-left text-sm font-semibold underline decoration-border underline-offset-4 hover:decoration-current">{displayName({ kind: "proposal", title: p.summary, id: p.id })}</button>
+                          <button type="button" onClick={() => handleOpenProposal(p.id)} className="rr-focus min-h-10 min-w-0 break-words rounded-control text-left text-sm font-semibold underline decoration-border underline-offset-4 hover:decoration-current">{p.feedback_scope ? p.summary : displayName({ kind: "proposal", title: p.summary, id: p.id })}</button>
                           {p.security_weakening_detected ? (
                             <span className="inline-flex items-center gap-1 rounded border border-warn/40 bg-warn-tint px-1.5 py-0.5 text-[11px] text-warn">
                               <AlertTriangle size={12} />
@@ -1232,7 +1327,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                             </span>
                           ) : null}
                         </div>
-                        <div className="mt-1 flex items-center gap-2"><RecordType kind="proposal" compact /><span className="text-xs text-secondary">Previewed change</span></div>
+                        <div className="mt-1 flex items-center gap-2"><RecordType kind="proposal" compact /><span className="text-xs text-secondary">{p.feedback_scope ? "From chat"
+                          : p.manager_scope ? "Organization manager" : "Previewed change"}</span></div>
                       </td>
                       <td className="px-4 py-3"><RecordType kind={p.kind} compact /></td>
                       <td className="px-4 py-3">
@@ -1264,6 +1360,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 Active {activeTab}{map ? ` · ${scopeLabel}` : ""}
               </h2>
               <div className="flex flex-wrap items-center gap-2">
+                {activeTab === "policies" && authoringEnabled && canManageDocuments && policies.length > 0 &&
+                  <button type="button" onClick={() => setBulkMetadata(true)}
+                    className="rr-focus rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-page">
+                    Bulk edit metadata
+                  </button>}
                 {canTransferPacks && <button type="button"
                   onClick={() => setPackReview({ action: "export", kind: "organization", id: organizationId })}
                   className="rr-focus rounded-control border border-border bg-surface px-2.5 py-1 text-xs font-medium hover:bg-page">
@@ -1326,13 +1427,14 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               </div>
             ) : (
               <div className="space-y-2">
-                {(activeTab === "policies" ? policies : roles).map((doc) => (
-                  <div
+                {(activeTab === "policies" ? policies : roles).map((doc) => {
+                  const policy = activeTab === "policies" ? policyCards.get(doc.id) : undefined;
+                  return <div
                     key={doc.id}
                     className="rounded-control border border-border bg-surface p-3 text-xs"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-mono font-semibold text-fg">{doc.id}</span>
+                      <span className="font-semibold text-fg">{policy?.name || doc.id}</span>
                       <div className="flex items-center gap-2">
                         {canTransferPacks && <ExportPackButton kind={activeTab === "roles" ? "role" : "policy"}
                           id={doc.id} onOpen={setPackReview} />}
@@ -1349,10 +1451,12 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                       </div>
                     </div>
                     <div className="mt-1.5">
-                      <ChipList items={doc.tags || []} limit={4} />
+                      <ChipList items={policy?.tags ?? doc.tags ?? []} limit={4} />
                     </div>
-                  </div>
-                ))}
+                    {policy?.description && <p className="mt-2 text-secondary">{policy.description}</p>}
+                    {activeTab === "policies" && <PolicyAssignments map={organizationMap} id={doc.id} />}
+                  </div>;
+                })}
               </div>
             )}
             {canTransferPacks && activeTab === "workflows" && groups && groups.length > 0 && (
@@ -1484,7 +1588,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   editorVersion.current += 1;
                   setAttachRolesRaw(next.join(", "));
                 }}
-                availableRoles={roles.map((r) => ({ id: r.id, title: r.owner }))}
+                availableRoles={scopedDefinitions(roles, activeRoles).map((r) => ({
+                  id: r.id, title: activeRoles?.find(role => role.id === r.id)?.name || displayName({ kind: "role", id: r.id }),
+                }))}
                 scoped={Boolean(map)}
               />
             ) : null}
@@ -1531,6 +1637,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               />
             </label>
 
+            {chatPolicy ? (
+              <p className="text-xs text-secondary">Existing evaluation coverage stays in place for this chat policy.</p>
+            ) : (
             <label className="flex flex-col gap-1 text-xs">
               <span className="font-medium text-secondary">Optional Sidecar Eval YAML (evals/roles/&lt;id&gt;.yaml)</span>
               <textarea
@@ -1541,6 +1650,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 className="rounded-control border border-border bg-page p-2.5 font-mono text-xs"
               />
             </label>
+            )}
 
             {preview && (editorKind !== "workflow" || workflowChecked) ? (
               <div className="space-y-3 rounded-control border border-border bg-page p-3 text-xs">
@@ -1549,9 +1659,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   <span className="num">{preview.dry_run_summary.before_passed} of {preview.dry_run_summary.before_total} passed before · {preview.dry_run_summary.after_passed} of {preview.dry_run_summary.after_total} passed after</span>
                 </div>
                 <div className="grid gap-2 sm:grid-cols-2"><div className="rounded-lg border border-border bg-surface p-3"><p className="font-semibold text-pass">Newly passing checks · {preview.dry_run_summary.newly_passing.length}</p>{preview.dry_run_summary.newly_passing.length ? <ChipList items={preview.dry_run_summary.newly_passing} limit={20} /> : <p className="mt-1 text-secondary">None reported</p>}</div><div className="rounded-lg border border-border bg-surface p-3"><p className="font-semibold text-fail">Newly failing checks · {preview.dry_run_summary.newly_failing.length}</p>{preview.dry_run_summary.newly_failing.length ? <ChipList items={preview.dry_run_summary.newly_failing} limit={20} /> : <p className="mt-1 text-secondary">None reported</p>}</div></div>
-                {preview.security_weakening_detected ? (
+                {preview.warnings.length > 0 ? (
                   <div className="rounded border border-warn/40 bg-warn-tint p-2 text-warn">
-                    <p className="font-semibold">Security weakening detected:</p>
+                    <p className="font-semibold">{preview.security_weakening_detected ? "Security weakening detected" : "Policy warnings"}</p>
                     <ul className="mt-1 list-disc pl-4">
                       {preview.warnings.map((w, i) => (
                         <li key={i}>{w}</li>
@@ -1568,6 +1678,22 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         </div>
       )}
 
+      {bulkMetadata && <Drawer open onClose={() => setBulkMetadata(false)} title="Bulk edit policy metadata">
+        <BulkPolicyMetadataEditor organization={organization}
+          policies={policies.map(doc => {
+            const card = policyCards.get(doc.id);
+            return { id: doc.id, metadata: {
+              title: card?.name ?? "", description: card?.description ?? "", tags: card?.tags ?? doc.tags ?? [],
+            } };
+          })}
+          onClose={() => setBulkMetadata(false)}
+          onStaged={ids => {
+            setBulkMetadata(false);
+            setBanner(`Staged ${ids.length} metadata ${ids.length === 1 ? "proposal" : "proposals"} for review.`);
+            setTab("proposals");
+          }} />
+      </Drawer>}
+
       <Drawer
         open={selectedProposalId !== null}
         onClose={() => {
@@ -1576,13 +1702,13 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           stopRefinement();
           setSelectedProposalId(null);
           setProposalDetail(null);
-          if (requestedProposal) {
-            const next = new URLSearchParams(searchParams);
+          if (linkedProposal) setSearchParams(current => {
+            const next = new URLSearchParams(current);
             next.delete("proposal");
-            setSearchParams(next, { replace: true });
-          }
+            return next;
+          }, { replace: true });
         }}
-        title={proposalHeader ? displayName({ kind: "proposal", title: proposalHeader.summary, id: proposalHeader.id }) : "Proposal details"}
+        title={proposalHeader?.feedback_scope ? proposalHeader.summary : proposalHeader ? displayName({ kind: "proposal", title: proposalHeader.summary, id: proposalHeader.id }) : "Proposal details"}
         subtitle={proposalHeader ? `${proposalHeader.author || "Author unavailable"} · ${proposalHeader.updated_at}` : undefined}
         headerActions={
           proposalHeader ? <StatusBadge status={proposalHeader.status} /> : undefined
@@ -1629,7 +1755,39 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               </p>}
             </section>}
 
-            {workflowProposal && workflowProposal.status !== "discarded" && (
+            {feedbackScope && (
+              <section className="space-y-3 rounded-control border border-border bg-page p-3">
+                <h3 className="font-semibold">Role feedback from chat</h3>
+                <p>Submitted for {displayName({ kind: "role", id: feedbackScope.role_id })}.</p>
+                {feedbackScope.workflows.length > 0 && <p className="text-secondary">Affected workflows{" · "}
+                  {feedbackScope.workflows.map(id => displayName({ kind: "workflow", id })).join(", ")}</p>}
+                {proposalDetail.proposal.status === "staged" && proposalDetail.shared_policy && canManageDocuments && (
+                  <div className="space-y-2 rounded-control border border-border bg-surface p-3">
+                    <p><strong>{proposalDetail.shared_policy.title || proposalDetail.shared_policy.id}</strong> already covers this rule.
+                      Stage a change to share that policy with the requested role.</p>
+                    <button type="button" disabled={busy || metadataDirty || !proposalDetail.feedback_review_revision}
+                      className="rr-focus rounded-control border border-border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                      onClick={() => void handleStageSharedAssignment()}>Stage shared assignment</button>
+                  </div>
+                )}
+                {proposalDetail.proposal.status === "staged" && proposalDetail.feedback_metadata && canManageDocuments &&
+                  <div className="space-y-2 rounded-control border border-border bg-surface p-3">
+                    <h4 className="font-semibold">Policy metadata</h4>
+                    <PolicyMetadataFields draft={feedbackDraft} onChange={setFeedbackDraft} disabled={busy} />
+                    <button type="button" disabled={busy || !metadataDirty || !proposalDetail.feedback_review_revision}
+                      className="rr-focus rounded-control border border-border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                      onClick={() => void handleSaveFeedbackMetadata()}>Save metadata for review</button>
+                  </div>}
+              </section>
+            )}
+            {managerScope && <p className="rounded-control border border-border bg-page p-3">
+              Organization manager proposal for {groups?.find(team => team.id === managerScope.team_id)?.name || managerScope.team_id}.
+            </p>}
+            {proposalDetail.proposal.kind === "policy" && proposalDetail.proposal.attach_roles.length > 0 &&
+              <p className="text-sm"><strong>Attach to</strong>{" · "}{proposalDetail.proposal.attach_roles.map(id =>
+                displayName({ kind: "role", id })).join(", ")}</p>}
+
+            {workflowProposal && !managerScope && workflowProposal.status !== "discarded" && (
               <section className="space-y-2 rounded-control border border-border bg-page p-3">
                 <h3 className="text-sm font-semibold">Workflow teams</h3>
                 <p className="text-xs text-secondary">{linked.length
@@ -1714,7 +1872,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                     <li key={idx}>{w}</li>
                   ))}
                 </ul>
-                {proposalDetail.proposal.status === "staged" ? (
+                {proposalDetail.proposal.status === "staged" && !ownerReview ? (
                   <label className="mt-2.5 flex items-center gap-2 font-medium text-fg">
                     <input
                       type="checkbox"
@@ -1726,6 +1884,15 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 ) : null}
               </section>
             ) : null}
+
+            {!weakeningDetected && warnings.length > 0 && (
+              <ul className="list-disc space-y-1 rounded-control border border-warn/40 bg-warn-tint py-3 pl-8 pr-3 text-xs text-warn">
+                {warnings.map((warning, index) => <li key={index}>{warning}</li>)}
+              </ul>
+            )}
+            {reviewError && <p role="alert" className="text-fail">{reviewError}</p>}
+            {reviewActionError && <p role="alert" className="text-fail">{reviewActionError}</p>}
+            {reviewNotice && <p role="status" className="text-pass">{reviewNotice}</p>}
 
             <section className="space-y-2">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">Unified Diff</h3>
@@ -1743,7 +1910,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               )}
             </section>
 
-            {proposalDetail.proposal.status === "staged" ? (
+            {proposalDetail.proposal.status === "staged" && !ownerReview ? (
               <section className="space-y-2 rounded-control border border-border bg-page p-3">
                 <h3 className="flex items-center gap-1.5 text-xs font-semibold">
                   <Sparkles size={13} className="text-accent-mid" />
@@ -1798,8 +1965,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             ) : null}
 
             <ErrorBanner message={promotionError} title="Promotion error" />
-            {proposalDetail.proposal.status === "staged" ? (
-              <div className="flex items-center justify-end gap-2 border-t border-border pt-4">
+            {proposalDetail.proposal.status === "staged" && (!ownerReview || canManageDocuments) ? (
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
+                {ownerReview && <button type="button" disabled={busy}
+                  className="rr-focus rounded-control border border-border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                  onClick={() => void handleOpenProposal(proposalDetail.proposal.id)}>Refresh review</button>}
                 <button
                   type="button"
                   disabled={busy || Boolean(proposalRuns.mutation)}
@@ -1811,12 +1981,13 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 </button>
                 <button
                   type="button"
-                  disabled={busy || !blockersClear || (weakeningDetected && !confirmWeakening)}
+                  disabled={busy || !blockersClear || (ownerReview ? !ownerCanApprove : weakeningDetected && !confirmWeakening)}
                   onClick={handlePromote}
                   className="inline-flex items-center gap-1 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
                   <CheckCircle2 size={14} />
-                  {workflowProposal && destination ? `Promote to Live and add to ${destination.name}` : "Promote to Live"}
+                  {ownerReview ? "Approve and publish" : workflowProposal && destination
+                    ? `Promote to Live and add to ${destination.name}` : "Promote to Live"}
                 </button>
               </div>
             ) : null}

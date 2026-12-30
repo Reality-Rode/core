@@ -36,6 +36,7 @@ from .workflow_store import Record, WorkflowStore, canonical_json, digest, read_
 
 STORE_FILENAME = "workflow-v2.sqlite3"
 PACK_BYTES = 32_000
+DISPATCH_ACTIONS = ("read", "submit", "reject", "message", "propose_patch")
 MAX_ARTIFACT_BYTES = 256_000
 Check = Callable[[Mapping[str, bytes], Mapping[str, bytes]], int]
 Hook = Callable[[Record], None]
@@ -591,7 +592,7 @@ class WorkflowController:
             step["exclusive_paths"],
         )
         preview_pack = self._pack(
-            {"allowed_actions": ["read", "submit", "reject", "message", "propose_patch"],
+            {"allowed_actions": list(DISPATCH_ACTIONS),
              "exclusive_paths": paths, "required_policy_ids": step["required_policy_ids"]},
             step["role_id"], task, handoff=handoff,
         )

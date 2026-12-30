@@ -62,7 +62,8 @@ class KnowledgeStore:
             q = query.lower()
             tokens = [t for t in q.replace("-", " ").split() if len(t) >= 3] or [q]
             def hit(doc: KnowledgeDoc) -> bool:
-                blob = f"{doc.id} {getattr(doc, '_content', '') or ''}".lower()
+                blob = " ".join((doc.id, doc.title or "", doc.description or "",
+                                 getattr(doc, "_content", "") or "")).lower()
                 return any(tok in blob for tok in tokens)
             results = [d for d in results if hit(d)]
         return results

@@ -247,6 +247,10 @@ def export_ui(
                 add_controls("shadowing", shadowing_controls())
                 add_controls("portability", portability_controls())
                 add_controls("trial", trial_controls())
+                if (repo_root / "evals" / "role_feedback").is_dir():
+                    from .feedback_controls import controls as feedback_controls
+
+                    add_controls("verification", feedback_controls(repo_root))
 
     # 4. agents.json derived from evals + live run status/timestamps
     _write_json(dest / "agents.json", agents_list)

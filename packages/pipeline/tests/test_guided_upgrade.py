@@ -287,3 +287,14 @@ def test_publication_rolls_back_when_membership_write_fails(garden, monkeypatch)
     with pytest.raises(OSError, match="disk full"):
         apply(root, review)
     assert snapshot(org) == before
+
+
+def test_upgrade_does_not_grant_optional_access_from_catalog_tags(garden):
+    root, org = garden
+    policy = org.knowledge_dir / "policy-soil-test.md"
+    fm, body = authoring._parse_doc(policy.read_text(encoding="utf-8"))
+    fm.update(tags=["horticulture"], injection_tags=[])
+    policy.write_text(authoring._render_doc(fm, body), encoding="utf-8")
+    plan = upgrade_guided_project(root, "garden", PREVIEW)["plan"]
+    assert plan["policies"][0]["tags"] == ["horticulture"]
+    assert plan["roles"][1]["allowed_tags"] == []

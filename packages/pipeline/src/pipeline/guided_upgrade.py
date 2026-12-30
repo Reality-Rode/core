@@ -21,6 +21,7 @@ import yaml
 
 from . import authoring, orgs
 from .guided_setup import managed_frontmatter, validate_managed_packs
+from .injector import injection_tags
 from .operator_store import _stat
 from .org_context import resolve_org
 from .org_resolver import OrgPaths
@@ -188,7 +189,12 @@ def _plan(org: OrgPaths, team: OrgTeam, docs: dict, options: dict,
         raise UpgradeError("Tag settings must reference this guided team's own definitions.")
     # Infer allowed_tags only from already required policies. A tag shared with
     # another active note would silently widen optional injection, so omit it.
-    by_policy = {p["id"]: p["tags"] for p in policies}
+    by_policy = {}
+    for pid in policy_ids:
+        original = cards[pid][1]
+        # Preserve the legacy ID-based suggestion when neither field was present.
+        by_policy[pid] = (injection_tags(original) if "injection_tags" in original or "tags" in original
+                          else [pid.removeprefix("policy-")])
     for role in roles:
         rid = role["id"]
         fm = cards[rid][1]
@@ -196,7 +202,7 @@ def _plan(org: OrgPaths, team: OrgTeam, docs: dict, options: dict,
             role["allowed_tags"] = fm.get("allowed_tags", allowed.get(rid))
             continue
         other_tags = {tag for key, doc in docs.items() if doc["type"] not in {"workflow", "role"}
-                      and key not in fm["required_ids"] for tag in by_policy.get(key, doc["tags"])}
+                      and key not in fm["required_ids"] for tag in injection_tags(doc["frontmatter"])}
         role["allowed_tags"] = list(dict.fromkeys(
             tag for pid in role["required_ids"] for tag in by_policy[pid] if tag not in other_tags
         ))[:12]
@@ -211,6 +217,8 @@ def _plan(org: OrgPaths, team: OrgTeam, docs: dict, options: dict,
         metadata = {"tags": (fm.get("tags") or ["workflow"]) if item is plan.workflow else item.tags}
         if fm["type"] == "role":
             metadata["allowed_tags"] = item.allowed_tags
+        elif fm["type"] == "policy" and "injection_tags" not in fm and fm.get("tags") != item.tags:
+            metadata["injection_tags"] = injection_tags(fm)
         updated = _add_metadata(originals[path], fm, metadata)
         if updated != originals[path]:
             writes[path] = updated
