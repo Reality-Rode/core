@@ -94,7 +94,17 @@ Assignments are private to the OS user and harness checkout. The dashboard does 
 python -B -m pipeline.session_hook admit --session game-001 --task "Implement player movement" --auto-role --provider openai
 ```
 
-Check the returned organization, team, workflow, role and required policies. Keep using the same assignment for the session. A conflicting explicit organization, path override or unavailable team blocks admission. If several workflows are assigned and none is the organization default, specify one with `--workflow`. Unassigned directories use the existing organization selection. Directory routing is for session workflows with a list of role IDs as their steps. The visual workflow editor creates managed definitions, which require a separate controller and rollout. A managed-only team cannot be assigned to a directory. Directory settings are excluded from dashboard exports.
+Check the returned organization, team, workflow, role and required policies. Keep using the same assignment for the session. A conflicting explicit organization, path override or unavailable team blocks admission. If several session workflows are assigned and none is the organization default, specify one with `--workflow`. Unassigned directories use the existing organization selection. A directory team needs at least one session workflow with a list of role IDs as its steps. Directory settings are excluded from dashboard exports.
+
+Game Delivery can assign individual specialist tickets without changing its seven review and delivery steps. The specialist must be active, belong to the directory team and have a list of approved directory roots under `ticket_roles` in the organization's `game-delivery` workflow. Each root ends in `/`. Use a fresh session, `--workflow game-delivery --auto-role` and exactly one role ID in the task. Supply only the producer-approved files or directories under those roots via `--assigned-paths`. Omitting paths makes the ticket read-only. Use a separate ticket for a different assignment.
+
+The visual editor creates managed workflows. If local admission returns `REFUSE_MANAGED`, continue an existing assignment through Studio. A failed admission creates no local session to record. For a new run, an authorized operator with an enabled rollout can preview the team's managed workflow from its assigned folder inside the organization's target repository. Use the project's configured interpreter and supply the exact workflow ID.
+
+```shell
+python -B -m pipeline.session_hook workflow preview --workflow example-v2 --task "Review the design"
+```
+
+Review the steps, policies and permissions. If approved, run `workflow start` with the same arguments and a fresh `--run <id>`. The controller pins the directory's organization and team. Other managed operations remain in Studio or the operator CLI outside assigned folders. Keep operator credentials out of worker environments.
 
 An empty organization has no installed safety policies. Before admitting chats, add the reviewed versions of `policy-secrets` and `policy-destructive-ops` from `shared/policies/<id>/1.0.0.md` to the organization's knowledge directory. Admission checks those documents against the required versions. Engineering and Game Dev Studio already include them. For a custom session workflow use the Studio source editor and a role list such as `steps: [role-designer, role-reviewer]` with your own active IDs, omitting managed-only fields including `schema_version`. Keep managed workflows separate.
 

@@ -27,15 +27,18 @@ _BODY = """## RealityRode project workflow
 {setup}
 From the assigned project directory, check `{hook} --help`.
 If Python cannot find pipeline, ask the owner to check Project instructions in Studio. Do not search other checkouts.
-Run `{hook} admit --session <unique-id> --task "<short non-sensitive summary>" --auto-role --provider <provider>`.
+For local sessions, run `{hook} admit --session <unique-id> --task "<short non-sensitive summary>" --auto-role --provider <provider>`.
 Check the returned organization, team, workflow, role, required policies and forbidden actions before working.
-If admission fails or the team is missing or unexpected, pause and check Team directories in Studio with the owner.
+If admission fails, do not record that attempt. For a missing or unexpected team, check Team directories in Studio with the owner.
 
-For a managed assignment, follow the existing Studio controller and its handoffs. Do not start another session.
+For a managed assignment or `REFUSE_MANAGED`, follow the existing Studio run and its handoffs. Do not start another session.
+For a new managed run, ask an authorized operator to use `workflow preview --workflow <id> --task "<summary>"`
+with the same session hook from the assigned project. Only after review may the operator use `workflow start`
+with the same workflow and task plus `--run <unique-id>`.
 Stay within the assigned project, paths and permissions. For missing documents, request the exact paths and
 revision through Studio document access. Wait for operator approval before dispatch. Never expand your own access.
 
-Report checks, results and blockers through the assigned workflow. For local sessions, finish with
+Report checks, results and blockers through the assigned workflow. For admitted local sessions, finish with
 `{hook} record --session <same-id> --actions <comma-separated-actions> --outcome <passed|failed|unknown>`.
 Include `--shell-ran` if you ran shell commands. Keep credentials and private configuration outside the repository.
 """
