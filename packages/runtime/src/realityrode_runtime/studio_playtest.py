@@ -67,7 +67,11 @@ def _verify_trials(report: object, run_id: str, revision: str, *, inverted: bool
 def run_unity(
     repo: Path, revision: str, editor: Path, output: Path, *, timeout: float = 600, rehearse: bool = False,
 ) -> dict:
-    """Run an operator-trusted committed project in a fresh private directory."""
+    """Run an operator-trusted committed project in a fresh private directory.
+
+    With rehearse=True, open two graphical players after the headless proof.
+    Keep their private control key and measurements out of the technical result.
+    """
     if not _identifier(revision, 40):
         raise ValueError("Revision must be the full lowercase Git commit SHA")
     if type(timeout) not in (int, float) or not 0 < timeout < math.inf:
@@ -198,15 +202,19 @@ def _check_control(data: dict, result: dict, inverted: bool) -> list[dict]:
     fields = _HARDWARE | {"run_id", "revision", "inverted", "trials", "timing"}
     if type(data) is not dict or data.keys() != fields or data["inverted"] is not inverted:
         raise ValueError("Unexpected rehearsal fields or control")
-    if any(type(data[k]) is not str or not data[k].strip() or data[k].lower() in {"null", "n/a"}
-           for k in _HARDWARE - {"width", "height"}) or (
-        data["width"], data["height"]
-    ) != (_WIDTH, _HEIGHT):
+    if any(
+        type(data[key]) is not str or data[key].strip().lower() in {"", "null", "n/a"}
+        for key in _HARDWARE - {"width", "height"}
+    ) or (data["width"], data["height"]) != (_WIDTH, _HEIGHT):
         raise ValueError("Missing graphics or unexpected rehearsal environment")
 
     report = dict(schema=1, run_id=data["run_id"], revision=data["revision"], trials=data["trials"])
     # Check all frames against the specified fault before testing the normal gate.
     _verify_trials(report, result["run_id"], result["revision"], inverted=inverted)
+    # The fixture emits timing rows in rate-then-lane order, unlike a headless
+    # replay, which allows arbitrary order. Do not relabel intervals on a swap.
+    if [(t["fps"], t["lane"]) for t in data["trials"]] != sorted(_TRIALS):
+        raise ValueError("Unexpected rehearsal trial order")
     if inverted:
         try:
             verify_replay(report, result["run_id"], result["revision"])
@@ -239,6 +247,9 @@ def _png(rgb: bytes) -> bytes:
     stride = 3 * _WIDTH
     if len(rgb) != stride * _HEIGHT:
         raise ValueError("Incomplete rehearsal capture")
+
+    if rgb == rgb[:3] * (_WIDTH * _HEIGHT):
+        raise ValueError("Uniform rehearsal capture")
 
     def chunk(kind: bytes, body: bytes) -> bytes:
         return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
