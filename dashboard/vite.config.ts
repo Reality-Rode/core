@@ -6,6 +6,7 @@ import tailwindcss from "@tailwindcss/vite";
 import notesPlugin from "./server/notesPlugin";
 import liveDataPlugin from "./server/liveDataPlugin";
 import authoringPlugin from "./server/authoringPlugin";
+import bugReportPlugin from "./server/bugReportPlugin";
 
 const themeScript = "assets/theme.js";
 
@@ -13,7 +14,7 @@ export default defineConfig({
   // Never copy local exports into a distributable build.
   build: { copyPublicDir: false },
   plugins: [
-    react(), tailwindcss(), notesPlugin(), liveDataPlugin(), authoringPlugin(),
+    react(), tailwindcss(), notesPlugin(), bugReportPlugin(), liveDataPlugin(), authoringPlugin(),
     {
       name: "dashboard-theme-startup",
       transformIndexHtml() {

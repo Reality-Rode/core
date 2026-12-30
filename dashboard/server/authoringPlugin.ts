@@ -81,7 +81,7 @@ function buildPythonPath(repoRoot: string): string {
   return [...pkgs, ...existing].join(path.delimiter);
 }
 
-function extractHostname(hostHeader: string): string {
+export function extractHostname(hostHeader: string): string {
   const trimmed = hostHeader.trim().toLowerCase();
   if (trimmed.startsWith("[")) {
     const close = trimmed.indexOf("]");
@@ -91,7 +91,7 @@ function extractHostname(hostHeader: string): string {
   return colon > 0 ? trimmed.slice(0, colon) : trimmed;
 }
 
-function isAllowedHost(hostname: string): boolean {
+export function isAllowedHost(hostname: string): boolean {
   let norm = hostname.trim().toLowerCase();
   if (norm.startsWith("[") && norm.endsWith("]")) {
     norm = norm.slice(1, -1);
@@ -99,26 +99,26 @@ function isAllowedHost(hostname: string): boolean {
   return LOOPBACK_HOSTS.has(norm);
 }
 
-function isAuthoringEnabled(): boolean {
+export function isAuthoringEnabled(): boolean {
   const configured = process.env.RR_DASHBOARD_HOST?.trim();
   if (!configured) return true;
   return isAllowedHost(extractHostname(configured));
 }
 
-function isResolvedServerHostLoopback(host: unknown): boolean {
+export function isResolvedServerHostLoopback(host: unknown): boolean {
   if (host === undefined || host === false) return true;
   if (host === true) return false;
   if (typeof host !== "string") return false;
   return isAllowedHost(host);
 }
 
-function isLoopbackRemoteAddress(remoteAddress: string | undefined): boolean {
+export function isLoopbackRemoteAddress(remoteAddress: string | undefined): boolean {
   if (!remoteAddress) return false;
   const norm = remoteAddress.trim().toLowerCase();
   return norm === "127.0.0.1" || norm === "::1" || norm === "::ffff:127.0.0.1";
 }
 
-function verifyBearerToken(authHeader: string | undefined, expectedToken: string): boolean {
+export function verifyBearerToken(authHeader: string | undefined, expectedToken: string): boolean {
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return false;
   }
@@ -131,7 +131,7 @@ function verifyBearerToken(authHeader: string | undefined, expectedToken: string
   return crypto.timingSafeEqual(a, b);
 }
 
-function isLocalOrigin(req: IncomingMessage, host: string): boolean {
+export function isLocalOrigin(req: IncomingMessage, host: string): boolean {
   if (req.headers["sec-fetch-site"] === "cross-site" || req.headers.forwarded ||
       Object.keys(req.headers).some((key) => key.startsWith("x-forwarded-"))) {
     return false;
@@ -147,14 +147,14 @@ function isLocalOrigin(req: IncomingMessage, host: string): boolean {
   }
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+export function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
   res.end(JSON.stringify(payload));
 }
 
-function readBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<{ ok: true; body: string } | { ok: false; status: number; error: string }> {
+export function readBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<{ ok: true; body: string } | { ok: false; status: number; error: string }> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let total = 0;
