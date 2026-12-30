@@ -24,7 +24,7 @@ export const providerNames: Record<ManagedProvider, string> = {
   "claude-code": "Claude chat (copy and paste)",
 };
 export function modelLabel(source: ModelSource) {
-  if (source.provider !== "claude-code" && source.provider !== "claude-local") return source.model;
+  if (source.provider !== "claude-code" && source.provider !== "claude-local" || source.model.startsWith("claude-")) return source.model;
   return source.model.charAt(0).toUpperCase() + source.model.slice(1);
 }
 
@@ -34,7 +34,7 @@ export function sourceLabel(source: ModelSource) {
       ? "Pasted reply · " + modelLabel(source) + " requested · model unverified"
       : "Claude " + modelLabel(source);
   }
-  if (source.provider === "claude-local") return "Claude " + modelLabel(source) + " · Claude Code";
+  if (source.provider === "claude-local") return (source.model.startsWith("claude-") ? "" : "Claude ") + modelLabel(source) + " · Claude Code";
   return source.model + " · " + providerNames[source.provider];
 }
 
@@ -73,12 +73,18 @@ export function billingNote(connection?: ProviderConnection) {
     : connection?.billing === "api" ? "Uses the API key set up in Claude Code. You pay for each request." : "";
 }
 
-// Offer the same model in copy and paste. The user decides whether to switch.
+export function sampleCost(connection?: ProviderConnection) {
+  return connection?.billing === "api" ? "is also billed to that API key" : "may use quota";
+}
+
+// Offer the same kind of model in copy and paste, which lists only the short
+// names. The user decides whether to switch.
 export function pasteAlternative(catalog: ModelCatalog | null, value: string) {
   let key: unknown;
   try { key = JSON.parse(value); } catch { return undefined; }
   if (!Array.isArray(key) || key[0] !== "managed" || key[1] !== "claude-local") return undefined;
-  return availableModels(catalog).find(item => item.provider === "claude-code" && item.model === key[2]);
+  const choices = availableModels(catalog).filter(item => item.provider === "claude-code");
+  return choices.find(item => String(key[2]).split("-").includes(item.model)) ?? choices[0];
 }
 
 export function isManagedProvider(provider: string): provider is ManagedProvider {
@@ -139,11 +145,11 @@ export function verifiedAuthorizationUrl(provider: ManagedProvider, value: strin
 
 function claudeCodeError(code: string) {
   switch (code) {
-    case "REFUSE_NOT_INSTALLED": return "Claude Code isn’t installed on this computer. Open AI settings for the next step.";
-    case "REFUSE_CLI_VERSION": return "Claude Code needs an update. Open AI settings for the next step.";
+    case "REFUSE_NOT_INSTALLED": return "Claude Code isn’t installed on this computer. Install it, then refresh status in AI settings.";
+    case "REFUSE_CLI_VERSION": return "Claude Code needs an update. Run “claude update” in a terminal, then refresh status in AI settings.";
     case "REFUSE_SIGNED_OUT":
-    case "REFUSE_AUTH_EXPIRED": return "Claude Code is signed out. Open AI settings for the next step.";
-    case "REFUSE_AUTH_POLICY": return "Studio can’t use this Claude Code sign-in. Open AI settings for the next step.";
+    case "REFUSE_AUTH_EXPIRED": return "Claude Code is signed out. Run “claude auth login” in a terminal, then refresh status in AI settings.";
+    case "REFUSE_AUTH_POLICY": return "Studio can’t use this Claude Code sign-in. Run “claude auth login” in a terminal and choose a Claude account, then refresh status in AI settings.";
     case "REFUSE_ACCOUNT_CHANGED": return "The Claude Code account changed. Refresh status in AI settings and choose the model again.";
     case "REFUSE_QUOTA":
     case "REFUSE_RATE_LIMIT": return "Your Claude account reached its usage limit. Try again later or choose another model.";

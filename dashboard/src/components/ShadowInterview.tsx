@@ -57,6 +57,7 @@ export function ShadowInterview({
   const payload = selectionPayload(selection);
   const local = Boolean(selection.configured?.local);
   const [error, setError] = useState("");
+  const [requestFailed, setRequestFailed] = useState(false);
   const [applyError, setApplyError] = useState("");
   const [scenarios, setScenarios] = useState<Scenario[]>([]);
   const [trail, setTrail] = useState<Scenario[]>([]);
@@ -103,6 +104,7 @@ export function ShadowInterview({
 
   async function start() {
     if (request.current || !payload || (!local && connections.busy)) return;
+    setRequestFailed(false);
     const cleanBrief = brief.trim();
     if (!cleanBrief && briefRequired) {
       setError(`Add a short example or describe what this ${kind} should cover.`);
@@ -148,6 +150,7 @@ export function ShadowInterview({
     } catch (reason) {
       if (!controller.signal.aborted) {
         const message = reason instanceof Error ? reason.message : "";
+        setRequestFailed(true);
         switch (message) {
           case "REFUSE_RESULT":
             setError("The scenarios failed validation. Try a different example or start on this device.");
@@ -264,7 +267,7 @@ export function ShadowInterview({
             </div>
             <div className="mt-3 space-y-2">
               <ModelPicker setup={connections} legacy={offlineScenarios} value={selection.value}
-                onChange={value => { setPicked(value); setError(""); }} disabled={pending} unavailable={selection.unavailable} failed={Boolean(error)} />
+                onChange={value => { setPicked(value); setError(""); }} disabled={pending} unavailable={selection.unavailable} failed={requestFailed && Boolean(error)} />
               {selection.model && <p className="text-xs">
                 {selection.model.provider === "claude-code" ? "The prompt includes approved draft details and your example."
                   : <>Scenario generation sends approved details from the draft and your example to {sourceLabel(selection.model)}.</>} Your answers stay here.

@@ -3,7 +3,7 @@ import { Settings2, X } from "lucide-react";
 import { GeminiSetup } from "./GeminiSetup";
 import { studioRequest, type StudioEndpoint } from "@/lib/studioRequest";
 import {
-  billingNote, claudeCodeState, exactSelection, modelLabel, managedKey, managedProviders, providerError, providerNames, sourceLabel, verifiedAuthorizationUrl,
+  billingNote, claudeCodeState, exactSelection, modelLabel, managedKey, managedProviders, providerError, providerNames, sampleCost, sourceLabel, verifiedAuthorizationUrl,
   type ModelCatalog, type ManagedProvider, type ProviderConnection,
 } from "@/lib/modelSelection";
 
@@ -105,7 +105,7 @@ export function useAIConnections(organization: string, enabled: boolean) {
         setSnapshot(state => ({ ...state, busy: false }));
         return;
       }
-      error = connectionError(reason);
+      error = connectionError(reason, provider);
     }
     try {
       signal.throwIfAborted();
@@ -154,9 +154,9 @@ export function useAIConnections(organization: string, enabled: boolean) {
   return { ...state, organization, update };
 }
 
-function connectionError(reason: unknown) {
+function connectionError(reason: unknown, provider?: ManagedProvider) {
   const message = reason instanceof Error ? reason.message : "";
-  return providerError(message) ??
+  return providerError(message, provider) ??
     (message === "The provider returned an unsupported sign-in address." ? message
       : "Studio could not check this connection. Refresh status and try again.");
 }
@@ -256,7 +256,7 @@ function ProviderCard({ provider, connection, setup }: {
         <button className={button} type="button" disabled={setup.busy || !model || isDefault}
           onClick={() => model && void setup.update("provider/default", exactSelection(model), provider)}>Make default</button>
       </div>
-      {!manual && <p className="text-xs text-secondary">Testing sends a small sample request that may use quota.</p>}
+      {!manual && <p className="text-xs text-secondary">Testing sends a small sample request that {claudeCode ? sampleCost(connection) : "may use quota"}.</p>}
     </div> : <p className="text-xs text-secondary">No eligible models are available. Refresh status after checking this account’s access.</p>)}
   </section>;
 }

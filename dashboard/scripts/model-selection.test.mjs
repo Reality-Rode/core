@@ -78,6 +78,7 @@ test("the two Claude choices are named apart everywhere", () => {
   assert.equal(providerNames["claude-local"], "Claude Code (automatic)");
   assert.equal(providerNames["claude-code"], "Claude chat (copy and paste)");
   assert.notEqual(optionLabel(automatic), optionLabel(paste));
+  assert.equal(optionLabel({ ...automatic, model: "claude-sonnet-5-6" }), "claude-sonnet-5-6 · Claude Code");
   assert.notEqual(sourceLabel(automatic), sourceLabel(paste));
   assert.throws(() => verifiedAuthorizationUrl("claude-local", "https://claude.ai/"), /unsupported sign-in address/);
 });
@@ -101,6 +102,9 @@ test("each Claude Code state has one next step, and only ready has none", () => 
 
 test("Claude Code errors keep other providers’ wording unchanged", () => {
   assert.notEqual(providerError("REFUSE_SIGNED_OUT", "claude-local"), providerError("REFUSE_SIGNED_OUT"));
+  for (const code of ["REFUSE_SIGNED_OUT", "REFUSE_AUTH_EXPIRED", "REFUSE_AUTH_POLICY"]) {
+    assert.match(providerError(code, "claude-local"), /claude auth login/);
+  }
   assert.equal(providerError("REFUSE_SIGNED_OUT", "gemini"), providerError("REFUSE_SIGNED_OUT"));
 });
 
@@ -113,6 +117,12 @@ test("copy and paste is offered for the same model but never chosen for the user
   assert.equal(selectionPayload(current), undefined);
   assert.equal(pasteAlternative(signedOut, value), paste);
   assert.equal(pasteAlternative(signedOut, managedKey(codex, codex.revision)), undefined);
+  // Claude Code also lists exact names, which copy and paste does not have.
+  const pasteModels = ["sonnet", "opus", "haiku"].map(model => ({ ...paste, model }));
+  const all = catalog([connection(automatic), connection(paste, { signed_in: false, handoff: true, models: pasteModels })]);
+  for (const [model, expected] of [["sonnet", "sonnet"], ["claude-opus-5-6", "opus"], ["claude-haiku-5-5", "haiku"], ["claude-new-1", "sonnet"]]) {
+    assert.equal(pasteAlternative(all, managedKey({ ...automatic, model }, "3")).model, expected);
+  }
   for (const other of ["", "not json", legacyKey("mock")]) assert.equal(pasteAlternative(signedOut, other), undefined);
 });
 

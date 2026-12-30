@@ -1,7 +1,8 @@
+import { useRef } from "react";
 import { AIConnectionsShortcut, type AIConnectionState } from "@/components/AIConnections";
 import {
   availableModels, billingNote, claudeCodeState, legacyKey, managedKey, managedProviders, optionLabel, pasteAlternative,
-  providerNames, type LegacyModel,
+  providerNames, sampleCost, type LegacyModel,
 } from "@/lib/modelSelection";
 
 export function ModelPicker({ setup, legacy = [], value, onChange, disabled, unavailable, failed = false, label = "Model" }: {
@@ -14,6 +15,7 @@ export function ModelPicker({ setup, legacy = [], value, onChange, disabled, una
   failed?: boolean;
   label?: string;
 }) {
+  const select = useRef<HTMLSelectElement>(null);
   const models = availableModels(setup.catalog);
   const model = models.find(item => managedKey(item, item.revision) === value);
   const claudeCode = setup.catalog?.providers.find(item => item.provider === "claude-local");
@@ -23,7 +25,7 @@ export function ModelPicker({ setup, legacy = [], value, onChange, disabled, una
     <div className="flex flex-wrap items-end gap-2">
       <label className="flex min-w-0 flex-col gap-1 text-xs font-medium">
         {label}
-        <select
+        <select ref={select}
           className="rr-focus max-w-full rounded-control border border-border bg-page px-2.5 py-1.5 text-sm disabled:opacity-50"
           value={value} onChange={event => onChange(event.target.value)} disabled={disabled}
         >
@@ -40,7 +42,7 @@ export function ModelPicker({ setup, legacy = [], value, onChange, disabled, una
               {connectedModels.length ? connectedModels.map(item =>
                 <option key={managedKey(item, item.revision)} value={managedKey(item, item.revision)}>{optionLabel(item)}</option>,
               ) : <option value={provider} disabled>
-                {provider === "claude-local" ? claudeCodeState(claudeCode).label : providerNames[provider] + " · No available models"}
+                {setup.busy ? "Checking…" : provider === "claude-local" ? claudeCodeState(claudeCode).label : providerNames[provider] + " · No available models"}
               </option>}
             </optgroup>;
           })}
@@ -55,10 +57,13 @@ export function ModelPicker({ setup, legacy = [], value, onChange, disabled, una
     {!setup.busy && !value && models.length === 0 && <p className="text-xs text-secondary">
       Check AI settings to choose an available model.
     </p>}
-    {alternative && <div role="status" className="space-y-1.5 text-xs text-secondary">
-      <p>Your text is still here. You can use Claude chat instead and copy the prompt yourself.</p>
+    {alternative && <div className="space-y-1.5 text-xs text-secondary">
+      <p role="status">Your text is still here. You can use Claude chat instead and copy the prompt yourself.</p>
       <button type="button" className="rr-focus rounded-control border border-border bg-page px-2.5 py-1.5 font-medium text-fg hover:bg-surface-subtle"
-        onClick={() => onChange(managedKey(alternative, alternative.revision))}>Switch to copy and paste</button>
+        onClick={() => {
+          onChange(managedKey(alternative, alternative.revision));
+          select.current?.focus();  // This button leaves the page.
+        }}>Switch to copy and paste</button>
     </div>}
     {model?.provider === "claude-local" && <p className="text-xs text-secondary">
       Studio sends the request through Claude Code on this computer. {billingNote(claudeCode)}
@@ -66,7 +71,7 @@ export function ModelPicker({ setup, legacy = [], value, onChange, disabled, una
     {model?.provider === "claude-code" ? <p className="text-xs text-secondary">
       We’ll prepare a prompt for you to copy into Claude. Paste the reply here to review it.
     </p> : model && <p className="text-xs text-secondary">
-      The first use of each response format sends a sample check that may use quota.
+      The first use of each response format sends a sample check that {model.provider === "claude-local" ? sampleCost(claudeCode) : "may use quota"}.
     </p>}
   </div>;
 }

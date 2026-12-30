@@ -24,9 +24,10 @@ const shots = process.env.RR_SMOKE_SHOTS;
 
 const automatic = { provider: "claude-local", model: "sonnet", choice: "auto-choice", revision: "auto-1", verified: false };
 const paste = { provider: "claude-code", model: "sonnet", choice: "paste-choice", revision: "interactive", verified: false };
+const exact = { ...automatic, model: "claude-sonnet-5-6", choice: "exact-choice" };
 const local = patch => ({ provider: "claude-local", installed: true, signed_in: false, login_pending: false,
   refusal: null, billing: null, models: [], ...patch });
-const ready = billing => local({ signed_in: true, billing, models: [automatic] });
+const ready = billing => local({ signed_in: true, billing, models: [automatic, exact] });
 
 // Each state shows its name and exactly one next step.
 const states = [
@@ -80,6 +81,7 @@ function stubPlugin(worker) {
             stub.row,
             { provider: "claude-code", installed: false, signed_in: false, login_pending: false, handoff: true, refusal: null, models: [paste] },
           ] });
+          if (author[1] === "provider/test") return reply(503, { ok: false, error: "REFUSE_MANAGED_SETTINGS" });
           if (author[1] === "providers") return reply(200, { ok: true, providers: [] });
           if (author[1] === "draft") {
             let body = "";
@@ -223,6 +225,8 @@ async function checkBrowser(origin, cdp, evaluate) {
     return style.outlineStyle !== "none" && style.outlineWidth !== "0px" || style.boxShadow !== "none";
   });
   const selectByKeyboard = async (label, optionText) => {
+    await until("model option " + optionText, () => evaluate(wanted => [...document.querySelectorAll("select:not(:disabled) option")]
+      .some(item => item.textContent === wanted), optionText));
     await tabTo(label, "SELECT");
     for (let press = 0; press < 12; press++) {
       const current = await evaluate(() => document.activeElement.selectedOptions[0]?.textContent);
@@ -262,7 +266,8 @@ async function checkBrowser(origin, cdp, evaluate) {
     await cdp("Page.navigate", { url: "about:blank" });
     await until("blank page", () => evaluate(() => location.href === "about:blank"));
     await cdp("Page.navigate", { url: origin + "/o/" + org + page });
-    await until("page " + page, () => evaluate(() => document.readyState === "complete" && Boolean(document.querySelector("h1, h2"))));
+    await until("page " + page, () => evaluate(() => document.readyState === "complete" && Boolean(document.querySelector("h1, h2")) &&
+      !document.body.innerText.includes("Loading page")));
   };
   const card = () => evaluate(() => [...document.querySelectorAll("h3")]
     .find(item => item.textContent === "Claude Code (automatic)")?.closest("section").innerText);
@@ -297,19 +302,30 @@ async function checkBrowser(origin, cdp, evaluate) {
       await shot(theme + "-" + state.name);
     }
 
+    // A failed model test names the cause in Claude Code's own terms.
+    await selectByKeyboard("Claude model", "Sonnet");
+    await tabTo("Test model", "BUTTON");
+    await enter();
+    await visible("Claude Code loaded extra settings or tools");
+
     // Draft by keyboard alone. A failure keeps the text and offers, but never
     // makes, the switch to copy and paste.
-    stub.row = ready("subscription");
+    const [billing, billingText, option] = theme === "light"
+      ? ["subscription", "Uses your Claude subscription.", "Claude Sonnet · Claude Code"]
+      : ["api", "You pay for each request.", "claude-sonnet-5-6 · Claude Code"];
+    stub.row = ready(billing);
     stub.sent = [];
     stub.reply = { status: 503, payload: { ok: false, error: "REFUSE_TOOL_ISOLATION" } };
     await evaluate(() => sessionStorage.clear());
     await open("/studio?tab=policies");
+    await visible("Draft with Agent");
     await tabTo("Draft with Agent", "BUTTON");
     await enter();
     await visible("Describe what you want to enforce or automate");
-    await selectByKeyboard("Model", "Claude Sonnet · Claude Code");
-    await visible("Studio sends the request through Claude Code on this computer. Uses your Claude subscription.");
-    await visible("Drafting shares the description and relevant definition IDs with Claude Sonnet · Claude Code.");
+    await selectByKeyboard("Model", option);
+    await visible("Studio sends the request through Claude Code on this computer.");
+    await visible(billingText);
+    await visible("Drafting shares the description and relevant definition IDs with " + option + ".");
     await tabTo("Describe what you want", "TEXTAREA");
     await cdp("Input.insertText", { text: prompt });
     assert.equal(stub.sent.length, 0);
@@ -323,7 +339,7 @@ async function checkBrowser(origin, cdp, evaluate) {
     const chosen = () => evaluate(() => [...document.querySelectorAll("select")]
       .find(item => item.closest("label")?.innerText.startsWith("Model")).selectedOptions[0].textContent);
     assert.equal(await draft(), prompt);
-    assert.equal(await chosen(), "Claude Sonnet · Claude Code");
+    assert.equal(await chosen(), option);
     assert.deepEqual(stub.sent.map(item => item.provider), ["claude-local"]);
     await shot(theme + "-failed");
     await tabTo("Switch to copy and paste", "BUTTON");
@@ -331,15 +347,28 @@ async function checkBrowser(origin, cdp, evaluate) {
     await until("paste choice", async () => await chosen() === "Claude Sonnet · Copy and paste");
     assert.equal(await draft(), prompt);
     await visible("Ask Claude");
+    assert.equal(await evaluate(() => document.activeElement.tagName), "SELECT", "Focus moves to the model");
+    await sleep(1500);
     assert.equal(stub.sent.length, 1, "Switching sends nothing by itself");
 
     // A saved copy and paste default still opens that path.
     stub.fallback = { provider: "claude-code", model: "sonnet" };
     await open("/studio?tab=policies");
+    await visible("Draft with Agent");
     await tabTo("Draft with Agent", "BUTTON");
     await enter();
     await until("saved paste default", async () => await chosen() === "Claude Sonnet · Copy and paste");
     await visible("prepare a prompt for you to copy into Claude");
+
+    // A saved Claude Code default that is signed out offers the same switch.
+    stub.fallback = { provider: "claude-local", model: "claude-sonnet-5-6" };
+    stub.row = local({ refusal: "REFUSE_SIGNED_OUT" });
+    await open("/studio?tab=policies");
+    await visible("Draft with Agent");
+    await tabTo("Draft with Agent", "BUTTON");
+    await enter();
+    await visible("Switch to copy and paste");
+    assert.equal(stub.sent.length, 1);
     stub.fallback = null;
   }
 }
