@@ -70,7 +70,7 @@ function setup(t) {
   const watchMock = t.mock.method(fs, "watch", (dir, _options, listener) => {
     const watcher = new EventEmitter();
     watcher.close = () => { watcher.closed = true; };
-    watchers.set(path.basename(dir), { watcher, listener });
+    watchers.set(path.basename(dir), { watcher, listener, dir: path.resolve(dir) });
     return watcher;
   });
   const logMock = t.mock.method(console, "warn", (message) => diagnostics.push(message));
@@ -93,6 +93,7 @@ function setup(t) {
   return {
     calls,
     diagnostics,
+    folder: (dir) => watchers.get(dir).dir,
     watcher: (dir) => watchers.get(dir).watcher,
     event: (dir, file, event = "change") => watchers.get(dir).listener(event, file),
     tick: (elapsed) => t.mock.timers.tick(elapsed),
@@ -131,6 +132,29 @@ const revision = async (response) => {
   assert.equal(result.headers["Cache-Control"], "no-store");
   return JSON.parse(result.text).revision;
 };
+
+test("records outside the checkout are watched there, and a new setting takes effect at once", async (t) => {
+  const home = path.resolve("synthetic records", "home");
+  let outside = false;
+  const read = fs.readFileSync;
+  const readMock = t.mock.method(fs, "readFileSync", (file, ...rest) => {
+    if (!String(file).endsWith(".records-location.json")) return read(file, ...rest);
+    if (!outside) throw new Error("ENOENT");
+    return JSON.stringify({ home });
+  });
+  const app = setup(t);
+  t.after(() => readMock.mock.restore());
+  const root = path.dirname(app.folder("data"));
+  assert.equal(app.folder("orgs"), path.join(root, "orgs"));
+  const former = app.watcher("data");
+  outside = true;
+  app.event(path.basename(root), ".records-location.json", "rename");
+  assert.ok(former.closed);
+  assert.equal(app.folder("data"), path.join(home, "default", "data"));
+  assert.equal(app.folder("orgs"), path.join(home, "orgs"));
+  assert.equal(app.folder("knowledge"), path.join(root, "knowledge"));
+  await app.close();
+});
 
 test("the first default report serves legacy and scoped bursts while the shared org list runs", async (t) => {
   const app = setup(t);

@@ -27,6 +27,7 @@ import tempfile
 import time
 
 from .org_resolver import _DEVICES, OrgPaths, validate_slug
+from .records_location import records_home
 from .session_management import session_file_lock
 
 DEFINITIONS = ("org.yaml", "knowledge", "evals")
@@ -64,11 +65,20 @@ class _Source:
     """One organization's folder and the resolved folders that belong in its backup."""
 
     root: Path
+    data: Path
     bases: tuple[Path, ...]
 
     @classmethod
-    def of(cls, root: Path) -> _Source:
-        return cls(root, tuple(_real(root) / name for name in DEFINITIONS + RECORDS))
+    def of(cls, org: OrgPaths) -> _Source:
+        # An owner can keep the default organization's data outside the checkout.
+        root, data = _io(org.org_root), _io(org.data_dir)
+        return cls(root, data, (*(_real(root) / name for name in DEFINITIONS + RECORDS if name != "data"), _real(data)))
+
+    def top(self, name: str) -> Path:
+        return self.data if name == "data" else self.root / name
+
+    def label(self, path: Path) -> str:
+        return path.relative_to(self.data.parent if path.is_relative_to(self.data) else self.root).as_posix()
 
     def includes(self, target: Path) -> bool:
         return any(target == base or target.is_relative_to(base) for base in self.bases)
@@ -110,6 +120,8 @@ def _outside_checkouts(folder: Path, org: OrgPaths) -> None:
     for root in (org.code_root, org.org_root, org.target_repo_root):
         if _real(folder).is_relative_to(_real(root)):
             raise BackupError("Choose a backup folder outside the checkout and project")
+    if (home := records_home(org.code_root)) and _real(folder).is_relative_to(_real(home)):
+        raise BackupError("Choose a backup folder outside the records folder")
 
 
 def _absolute(path: Path, purpose: str) -> Path:
@@ -199,15 +211,14 @@ def _signature(entry: os.stat_result) -> tuple:
 
 def _walk(source: _Source, name: str, skipped: list[dict]) -> list[Path]:
     """List regular files under one top-level name without following links."""
-    root = source.root
-    found, pending = [], [root / name]
+    found, pending = [], [source.top(name)]
     while pending:
         path = pending.pop()
-        label = path.relative_to(root).as_posix()
+        label = source.label(path)
         try:
             entry = path.lstat()
             if _is_link(path):
-                if path == root / name or not source.includes(_real(path)):
+                if path == source.top(name) or not source.includes(_real(path)):
                     raise BackupError(f"{label} is a link that leads outside this organization's records")
                 skipped.append({"path": label, "reason": "link to a folder or file already included"})
             elif stat.S_ISDIR(entry.st_mode):
@@ -336,7 +347,7 @@ def _store(path: Path, read: tuple[os.stat_result, bytes], target: Path, source:
         size, checksum = _digest(target)
     else:
         size, checksum = len(raw), hashlib.sha256(raw).hexdigest()
-    return {"path": path.relative_to(source.root).as_posix(), "size": size, "sha256": checksum,
+    return {"path": source.label(path), "size": size, "sha256": checksum,
             "mtime_ns": before.st_mtime_ns, "kind": "sqlite" if database else "file"}
 
 
@@ -360,17 +371,17 @@ def _waiting(lock) -> Iterator[None]:
         lock_now.__exit__(None, None, None)
 
 
-def _record_lock(root: Path, path: Path):
+def _record_lock(top: Path, path: Path):
     """Return the harness's own lock for a file it rewrites in place, appends to or replaces."""
     from .orgs import _CreationLock
 
-    for data in (root / "data", root / "data" / "experiments" / "sessions"):
+    for data in (top, top / "experiments" / "sessions"):
         plain = Path(str(data).removeprefix("\\\\?\\")) if not str(data).startswith("\\\\?\\UNC") else data
         if path == data / "role-runs.jsonl":
             return lambda: session_file_lock(plain, "role-runs-log")
         if path.parent == data / "role-sessions":
             return lambda: session_file_lock(plain, path.name)
-    if path == root / "data" / "teams.yaml" and (control := path.parent / ".team-setup").is_dir():
+    if path == top / "teams.yaml" and (control := path.parent / ".team-setup").is_dir():
         return lambda: _CreationLock(control / "lock")
     return nullcontext
 
@@ -390,7 +401,7 @@ def _naming(path: Path, source: _Source) -> Iterator[None]:
     try:
         yield
     except (BackupError, OSError, sqlite3.Error) as exc:
-        raise BackupError(f"{path.relative_to(source.root).as_posix()}: {_reason(exc)}") from exc
+        raise BackupError(f"{source.label(path)}: {_reason(exc)}") from exc
 
 
 def _copy_records(source: _Source, name: str, files: Path, stage: Path, skipped: list[dict]) -> list[dict]:
@@ -399,11 +410,11 @@ def _copy_records(source: _Source, name: str, files: Path, stage: Path, skipped:
         with _naming(path, source):
             if _belongs_to_database(path):
                 continue  # The database copy already includes these pages.
-            target = files / path.relative_to(source.root)
+            target = files / source.label(path)
             for attempt in range(_ATTEMPTS):
                 try:
                     # Hold each lock for one read only. Waiting writers fail after ten seconds on Windows.
-                    with _waiting(_record_lock(source.root, path)):
+                    with _waiting(_record_lock(source.data, path)):
                         read = _read_file(path, source)
                         large = read and len(read[1]) > _IN_MEMORY and not read[1].startswith(_SQLITE)
                         item = _store(path, read, target, source, stage) if large else None
@@ -439,7 +450,7 @@ def _copy_definitions(org: OrgPaths, source: _Source, files: Path, stage: Path, 
                             reads.append((path, read))
             for path, read in reads:
                 with _naming(path, source):
-                    copied.append(_store(path, read, files / path.relative_to(source.root), source, stage))
+                    copied.append(_store(path, read, files / source.label(path), source, stage))
             if pending:
                 time.sleep(1.2)  # Windows waits a second between tries for a lock. Let writers in.
         with _waiting(lambda: _authoring_lock(org)):
@@ -712,7 +723,7 @@ def create_backup(org: OrgPaths, destination: Path, *, keep: int | None = None,
 
 
 def _build(org: OrgPaths, stage: Path, backup_id: str, now: datetime, source: str) -> dict:
-    origin, files, skipped = _Source.of(_io(org.org_root)), stage / "files", []
+    origin, files, skipped = _Source.of(org), stage / "files", []
     files.mkdir(mode=0o700, parents=True)
     copied = _copy_definitions(org, origin, files, stage, skipped)
     for name in RECORDS:

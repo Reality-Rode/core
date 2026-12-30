@@ -2,6 +2,8 @@
 
 Git ignores an organization's live records. `git worktree remove` deletes them with the checkout and shows no warning. Keep a backup outside every checkout before you remove one.
 
+You can also [keep the live records outside the checkout](records-location.md). They still need backups.
+
 A backup covers one organization:
 
 | Included | Contents |
