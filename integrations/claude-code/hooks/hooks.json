@@ -1,0 +1,187 @@
+{
+  "description": "Admit, brief, check and record sessions with RealityRode.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "SessionStart"
+            ],
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "UserPromptSubmit"
+            ],
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^(?!(Agent|Artifact|AskUserQuestion|CronCreate|CronDelete|CronList|EnterPlanMode|ExitPlanMode|Glob|Grep|LSP|ListAgents|ListMcpResourcesTool|PushNotification|Read|ReadMcpResourceTool|ReportFindings|ScheduleWakeup|SendMessage|SendUserFile|Skill|StructuredOutput|SubagentHandback|Task|TaskCreate|TaskGet|TaskList|TaskOutput|TaskStop|TaskUpdate|TodoWrite|ToolSearch|WebFetch|WebSearch|Workflow)$)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "PreToolUse"
+            ],
+            "timeout": 60,
+            "onFailure": "block"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "PostToolUse"
+            ],
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "PostToolUseFailure"
+            ],
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "SubagentStart"
+            ],
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "SubagentStop"
+            ],
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "Stop"
+            ],
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "SessionEnd"
+            ],
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
