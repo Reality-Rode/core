@@ -14,7 +14,21 @@ def load_reviews(data_dir: Path, org_id: str) -> list[dict]:
 
     from .workflow_review_events import load_managed_reviews
 
-    return legacy_reviews(data_dir, org_id) + load_managed_reviews(data_dir, org_id)
+    legacy = legacy_reviews(data_dir, org_id)
+    managed = load_managed_reviews(data_dir, org_id)
+    # A legacy receipt can describe a single immutable input only. Match
+    # historical mirrors on the exact scoped revision, never on a name alone.
+    authoritative = {
+        (r["team_id"] or "default", r["workflow_run_id"], r["gate"],
+         r["predecessor_submission_ids"][0], r["input_artifact_digests"][0].removeprefix("sha256:"))
+        for r in managed
+        if len(r["predecessor_submission_ids"]) == len(r["input_artifact_digests"]) == 1
+    }
+    return [
+        r for r in legacy
+        if (r["team_id"], r["workflow_run_id"], r["gate"], r["submission_id"], r["submission_digest"])
+        not in authoritative
+    ] + managed
 
 
 def _ratio(count: int, n: int) -> dict:

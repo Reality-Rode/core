@@ -1,36 +1,29 @@
 ## Summary
 
-Closes #87. Keep organization directories separate and verify that withdrawing a staged grant stops the next read without interrupting another organization.
+Closes #90. A handoff to a separate reviewer now registers the exact submission before returning instructions. A retry reuses the same request. The dashboard keeps missing evidence visible and counts an exact managed assignment once.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/org_resolver.py:L80-L116`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/packages/pipeline/src/pipeline/org_resolver.py#L80-L116) Reject a redirected organization directory and default paths that overlap the named organizations.
-- [`packages/pipeline/tests/test_org_isolation.py:L1-L38`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/packages/pipeline/tests/test_org_isolation.py#L1-L38) Reproduce the overlap with temporary directory links on Unix and junctions on Windows.
-- [`packages/pipeline/tests/test_dispatch_boundaries.py:L82-L236`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/packages/pipeline/tests/test_dispatch_boundaries.py#L82-L236) Check both private responses and local trace files after interleaved dispatches and retries. Block reads after grant withdrawal and retry the unaffected job.
-- [`docs/managed-project-reads.md:L85-L96`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/docs/managed-project-reads.md#L85-L96) Describe verification and the operator’s responsibilities.
-- [`docs/roadmap.md:L12`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/docs/roadmap.md#L12) Record the supervised result and the remaining check before unattended use.
-- [`CHANGELIST.md:L1-L36`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/CHANGELIST.md#L1-L36) Record this PR’s scope and verification.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1948-L1966`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/packages/pipeline/src/pipeline/session_hook.py#L1948-L1966) Lock both sessions, check role and workflow scope and withhold dispatch instructions on failure or closure.
+- [`packages/pipeline/src/pipeline/review_events.py:L152-L240`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/packages/pipeline/src/pipeline/review_events.py#L152-L240) Derive the gate and request ID, validate exact retries and link corrections in the ledger transaction.
+- [`packages/pipeline/src/pipeline/workflow_review_events.py:L132-L191`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/packages/pipeline/src/pipeline/workflow_review_events.py#L132-L191) Keep managed rounds in assignment order even when a dispatch receipt is missing.
+- [`packages/pipeline/src/pipeline/review_metrics.py:L12-L31`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/packages/pipeline/src/pipeline/review_metrics.py#L12-L31) Prefer managed evidence for an exact historical duplicate.
+- [`packages/pipeline/tests/test_review_registration.py:L1-L202`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/packages/pipeline/tests/test_review_registration.py#L1-L202) Exercise both workflows and reconcile disposable assignments with dashboard counts.
+- [`docs/managed-reviews.md:L1-L39`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/docs/managed-reviews.md#L1-L39) Explain the handoff, retries and evidence gaps.
+- [`docs/roadmap.md:L13`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/docs/roadmap.md#L13) Track the remaining supervised reconciliation.
+- [`CHANGELIST.md:L1-L29`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/CHANGELIST.md#L1-L29) Record this delivery and the checks below.
 
 ## Why
 
-The default organization shares its root with the checkout. A link into a named organization could pass the existing root check and select its private files. The new checks reject that overlap before callers receive paths.
+The legacy workflow could finish a clean review without a request. Capturing the assignment before dispatch keeps an unanswered request visible and gives the reviewer a stable ID for the verdict.
 
 ## Subsystem Impact
 
-Organization resolution now rejects overlapping layouts. Dispatch, retry and tracing behavior stays unchanged. These tests use temporary projects, private mock responses and a local trace processor. A trusted operator must still protect the files and confirm non-delivery before retrying. Revocation cannot recall material already sent.
+The legacy session hook accepts a separate reviewer and exact submission metadata. Ordinary role changes and old manual clients remain supported. The managed controller retains sole authority over its dispatches and decisions. No historical verdicts are added. The 20-request pilot remains separate.
 
 ## Verification
 
-| Synthetic check | Original | Changed |
-| --- | --- | --- |
-| Five default directories and one redirected organization directory | Six overlaps accepted | Six refused |
-| Same paths and run IDs, distinct instructions and inputs, reverse-order retries | Passed | Passed with separate trace destinations and stable operation IDs |
-| Foreign provider and foreign retry ID | Refused | Refused |
-| Grant removed after claim, before retry or after retry claim | Passed | No snapshot read or stale response. Peer retry succeeded. |
-
-Run from the repository root with the corresponding package sources on PYTHONPATH.
-
-- `python -B -m pytest -q packages/pipeline/tests/test_org_isolation.py packages/pipeline/tests/test_dispatch_boundaries.py -k "directory_cannot_alias or namespace_cannot_be_redirected or interleaved_private or withdrawal_blocks" --tb=line` gave six failures and four passes with the original sources and ten passes with this branch.
-- `python -B -m pytest -q packages/pipeline/tests/test_org_resolver.py packages/pipeline/tests/test_org_runtime.py packages/pipeline/tests/test_org_workflow_integration.py packages/pipeline/tests/test_workflow_inputs.py packages/pipeline/tests/test_workflow_access.py packages/pipeline/tests/test_workflow_controller.py packages/pipeline/tests/test_dispatch_boundaries.py packages/pipeline/tests/test_folder_access.py packages/pipeline/tests/test_workflow_references.py packages/pipeline/tests/test_studio_documents.py packages/runtime/tests/test_trace_isolation.py packages/pipeline/tests/test_org_isolation.py --tb=short` passed all 208 tests.
-- `python -B -m pytest -q packages/pipeline/tests packages/runtime/tests --tb=line` started as a separate regression run. See the issue handoff for the final result.
+- `python -B -m pytest -q packages/pipeline/tests/test_review_registration.py packages/pipeline/tests/test_review_events.py packages/pipeline/tests/test_review_capture.py packages/pipeline/tests/test_review_metrics.py packages/pipeline/tests/test_workflow_review_events.py --tb=short` passed all 29 checks. Five synthetic legacy assignments yielded two decisions, one cancellation, one conflict and one open request. Both dashboard exports showed two decisions out of four eligible requests.
+- `python -B -m pytest -q packages/pipeline/tests/test_review_registration.py -k concurrent --tb=short` passed all three gates after correcting a Windows race during first use.
 - `git diff --check` passed.
+- `python -B -m pytest -q packages --tb=line` encountered two modules named test_store during collection. Separate package runs with `python -B -m pytest -q packages/<package>/tests --tb=line` avoid the collision. See the issue handoff for results.
