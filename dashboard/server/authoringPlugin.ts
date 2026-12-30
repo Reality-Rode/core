@@ -441,6 +441,9 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
         if (command === "watchdog" && (!scoped || (method !== "GET" && method !== "POST"))) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
+        if (command === "project-board" && (!scoped || method !== "POST")) {
+          return sendJson(res, 404, { ok: false, error: "Not found" });
+        }
         const session = req.headers["x-studio-session"];
         const browser = typeof session === "string" && /^[0-9a-f-]{36}$/.test(session)
           ? crypto.createHash("sha256").update(session).digest("hex") : "";
@@ -592,6 +595,24 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
           const result = await readBody(req, MAX_GUIDE_REQUEST_BYTES);
           if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
           return forwardPython("pipeline.authoring", [...orgArgs, "guides"], result.body);
+        }
+
+        if (command === "project-board") {
+          const contentType = req.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+          if (contentType !== "application/json") {
+            return sendJson(res, 415, { ok: false, error: "Expected application/json" });
+          }
+          const result = await readBody(req, 64 * 1024);
+          if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
+          try {
+            const payload: unknown = JSON.parse(result.body);
+            if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+              return sendJson(res, 400, { ok: false, error: "Expected a JSON object" });
+            }
+          } catch {
+            return sendJson(res, 400, { ok: false, error: "Invalid JSON" });
+          }
+          return forwardPython("pipeline.project_board", [...orgArgs, "save"], result.body);
         }
 
         if (command === "watchdog") {

@@ -9,6 +9,7 @@ The app selects data under `/o/<org-id>`. This route is a view selector, not an 
 | Page | Route | Question it answers |
 | --- | --- | --- |
 | Overview | `/` | What was independently verified? Which runs failed and how much work needed a retry? |
+| Projects | `/projects` | What is each project working on and which features need attention? |
 | Teams and workflows | `/workflow` | Who can communicate, which step is active and what can unblock it? |
 | Activity history | `/traces` and `/traces/:id` | What happened in this session or check? |
 | Roles and rules | `/agents` and `/agents/:id` | Which responsibilities, rules and system components were involved? |
@@ -21,6 +22,23 @@ The app selects data under `/o/<org-id>`. This route is a view selector, not an 
 | Data and settings | `/settings` | Which folders select this team for new chats? How do I show technical details? |
 
 The interface loads JSON or JSONL snapshots from the selected organization data directory. Workflow, experiment and authoring views also call Vite development-server endpoints. Missing data is shown as unavailable or empty according to the view. The dashboard does not infer that an absent record is a failed run.
+
+## Projects and features
+
+**Projects** shows one section per Git repository, with linked worktrees counted as the same project. It covers all teams in the selected organization; the **Team** selector does not filter it. Projects with a feature needing attention come first, then the most recently active. Search by name or filter by status. Opening a feature or a project's **Unsorted** list changes the address, so reload, Back and saved links work.
+
+| Status | Rule |
+| --- | --- |
+| Needs attention | The last check failed, or a reviewer sent work back after the last passing check. |
+| Active | Work was recorded in the last 15 minutes. |
+| Quiet | Neither of the above. The page shows for how long. |
+| Done | You marked it done. It stays done, and the page says when new activity was recorded afterward. |
+
+A feature gathers the sessions and managed runs that share a workflow run ID, plus anything you put in it. Everything else is listed under **Unsorted** for its project. A feature shows its status, working role, last check, recent sessions and runs, and recorded token use. A turn shared by several sessions counts once. Token use reads **Not recorded** when there is no measurement and is marked partial when some are missing.
+
+On the local dashboard you can rename projects and features, mark a feature done, merge features, undo a merge, and move selected work to another feature, a new feature or back to Unsorted. Other copies are read-only, and a static export cannot show this page. Your choices are saved in `project-board/board.json` inside the organization's data folder. Session and run records are never changed. If someone else changed the board first, the change is refused and the board reloads so you can try again.
+
+While the page is visible it checks for changes every five seconds. A hidden tab does not ask.
 
 ## Organization and workflow maps
 
