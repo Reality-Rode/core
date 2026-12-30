@@ -155,15 +155,32 @@ def test_managed_restart_and_exact_historical_mirror(tmp_path):
     owner = session("owner", "role-implementer", team="pilot")
     reader = session("reader", "role-reviewer", team="pilot")
     digest = review["input_artifact_digests"][0].removeprefix("sha256:")
-    review_events.open_request(tmp_path, owner, reader, request(1, submission_id="report", submission_digest=digest))
+    review_events.open_request(tmp_path, owner, reader, request(
+        1, work_item_id="shared-run", submission_id="report", submission_digest=digest,
+    ))
     review_events.append_decision(tmp_path, reader, decision(1, "accept", submission_digest=digest))
+    # Same bytes and submission ID on another legacy work item remain independent.
+    review_events.open_request(tmp_path, owner, reader, request(
+        3, work_item_id="independent-item", submission_id="report", submission_digest=digest,
+    ))
+    review_events.append_decision(tmp_path, reader, decision(
+        3, "return", submission_digest=digest,
+        findings=[{"finding_id": "independent-finding", "criterion_id": "save-once",
+                   "severity": "medium", "caused_return": True, "category": "behavior",
+                   "expected": "One write", "observed": "Independent fixture finding"}],
+    ))
     review_events.open_request(tmp_path, owner, reader, request(2, submission_id="report", submission_digest="a" * 64))
 
     def rows():
         return [r for r in review_metrics.load_reviews(tmp_path, "default") if r["gate"] == "review"]
 
-    distinct, first = rows()
+    all_rows = rows()
+    distinct = next(r for r in all_rows if r["request_id"] == "request-2")
+    first = next(r for r in all_rows if r["source"] == "managed" and r["work_item_id"] == "shared-run")
     assert distinct["request_id"] == "request-2"
+    independent = next(r for r in all_rows if r["request_id"] == "request-3")
+    assert independent["work_item_id"] == "independent-item"
+    assert independent["decision"] == "return"
     assert first["status"] == "open" and first["decision"] is None
     store = WorkflowStore(path)
     packet = {**rejection(review, "send-back", "art-report"), "failed_check": "trusted-review"}
@@ -172,11 +189,13 @@ def test_managed_restart_and_exact_historical_mirror(tmp_path):
     submit(store, assign(store, "shared-run"), "repair", supersedes="report", repairs=packet["finding_ids"])
     corrected = assign(store, "shared-run")
     submit(store, corrected, "approved")
-    _, returned, accepted = rows()
+    after_retry = rows()
+    returned = next(r for r in after_retry if r["source"] == "managed" and r["decision"] == "return")
+    accepted = next(r for r in after_retry if r["source"] == "managed" and r["round"] == 2)
     assert returned["request_id"] == first["request_id"] and returned["decision"] == "return"
     assert accepted["parent_request_id"] == first["request_id"] and accepted["round"] == 2
     assert accepted["revision"] == corrected["revision"] and accepted["decision"] == "accept"
-    assert review_metrics.summarize_reviews(rows())["all"]["review"]["coverage"]["n"] == 3
+    assert review_metrics.summarize_reviews(rows())["all"]["review"]["coverage"]["n"] == 4
 
 
 @pytest.mark.parametrize("lose_canceled_dispatch", [False, True])
