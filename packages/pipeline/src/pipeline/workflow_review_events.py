@@ -180,8 +180,31 @@ def _project(run: Record, assignments: dict[str, Record], events: list[Record]) 
             request.update(_decision(run, event, assignment, check_id), status="decided")
         except (KeyError, ValueError, TypeError):
             request["status"] = "invalid"
-    for (_, revision, _), request in requests.items():
-        if request["status"] == "open" and (run["status"] == "cancelled" or revision < run["revision"]):
+    # A saved submission or rejection history can outlive a lost verdict event.
+    # Keep that assignment in coverage without inferring a verdict from run state.
+    if not any(request["status"] == "open" for request in requests.values()):
+        return list(requests.values())
+    # Individual worker submissions don't complete a multi-worker gate.
+    partial = {event["actor_assignment_id"] for event in events if event["type"] == "worker_submitted"}
+    for submission in run["submissions"].values():
+        actor_id = submission.get("assignment_id")
+        if actor_id in actor_requests and actor_id not in partial:
+            request, _, _ = actor_requests[actor_id]
+            if request["status"] == "open":
+                request["status"] = "missing"
+    returned = set()
+    for finding in run["findings"].values():
+        for entry in finding.get("history", []):
+            try:
+                returned.add((entry["reviewer_step_id"], entry["packet"]["revision"], entry["submission_id"]))
+            except (KeyError, TypeError):
+                continue
+    for (gate, revision, parents), request in requests.items():
+        if request["status"] != "open":
+            continue
+        if any((gate, revision, parent) in returned for parent in parents):
+            request["status"] = "missing"
+        elif run["status"] == "cancelled" or revision < run["revision"]:
             request["status"] = "canceled"
     return list(requests.values())
 

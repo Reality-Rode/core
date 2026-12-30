@@ -1,36 +1,27 @@
 ## Summary
 
-Studio now asks how a workflow will run before generating its definition. A local session needs an ordered role list. A managed workflow includes controller checks and requires an authorized operator.
+Closes #88. The coordinator can now trace a code review from assignment to the selected organization’s dashboard. A managed request with surviving submission or rejection evidence and a missing decision event stays visible as missing.
 
 ## Changes
 
-- [`dashboard/src/pages/Studio.tsx:L42-L1776`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/dashboard/src/pages/Studio.tsx#L42-L1776) Require a unique ID and execution mode, generate the corresponding source, and invalidate stale previews.
-- [`dashboard/src/components/SessionWorkflowSteps.tsx:L1-L52`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/dashboard/src/components/SessionWorkflowSteps.tsx#L1-L52) Let users choose and reorder local handoffs, including repeat roles. Show the fixed Game Delivery order read-only.
-- [`dashboard/src/components/WorkflowEditor.tsx:L6-L181`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/dashboard/src/components/WorkflowEditor.tsx#L6-L181) Render the appropriate editor and verify the server’s interpretation before accepting a draft.
-- [`dashboard/src/components/WorkflowRouteEditor.tsx:L189-L204`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/dashboard/src/components/WorkflowRouteEditor.tsx#L189-L204) Mark required handoff fields and flag missing values.
-- [`dashboard/src/components/WorkflowChannelEditor.tsx:L74-L115`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/dashboard/src/components/WorkflowChannelEditor.tsx#L74-L115) Require valid message and retry limits.
-- [`dashboard/src/lib/workflowDraft.ts:L30-L93`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/dashboard/src/lib/workflowDraft.ts#L30-L93) Validate session and managed inputs separately and describe each execution mode.
-- [`dashboard/src/lib/api.ts:L551-L774`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/dashboard/src/lib/api.ts#L551-L774) Carry team and creation intent through workflow review and staging.
-- [`dashboard/scripts/workflowDraft.test.mjs:L4-L131`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/dashboard/scripts/workflowDraft.test.mjs#L4-L131) Cover mode mismatch, invalid inputs and scoped requests.
-- [`packages/pipeline/src/pipeline/authoring.py:L320-L1454`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/packages/pipeline/src/pipeline/authoring.py#L320-L1454) Prevent new workflow ID collisions and preserve creation and team constraints through promotion.
-- [`packages/pipeline/src/pipeline/workflow_draft.py:L1-L411`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/packages/pipeline/src/pipeline/workflow_draft.py#L1-L411) Validate both formats, the active roster and Game Delivery constraints using the same rules for visual and source edits. Accept flow-style mappings for raw proposals while reserving block-style source spans for visual edits.
-- [`packages/pipeline/tests/test_authoring.py:L441-L560`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/packages/pipeline/tests/test_authoring.py#L441-L560) Exercise raw YAML, duplicate IDs, stale team membership, promotion and downgrade protection.
-- [`packages/pipeline/tests/test_workflow_draft.py:L106-L188`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/packages/pipeline/tests/test_workflow_draft.py#L106-L188) Test session round trips, invalid roles, specialist directory bounds and fixed game step order.
-- [`docs/ui-spec.md:L59-L116`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/docs/ui-spec.md#L59-L116) Explain mode selection, handoffs, team assignment and operator requirements.
-- [`CHANGELIST.md:L1-L36`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/CHANGELIST.md#L1-L36) Record the implementation and verification for this change.
+- [`packages/pipeline/src/pipeline/workflow_review_events.py:L183-L209`](https://github.com/Reality-Rode/core/blob/fix/p0-reviews-30f2/packages/pipeline/src/pipeline/workflow_review_events.py#L183-L209) Match surviving evidence to the original gate before classifying open requests.
+- [`packages/pipeline/tests/test_review_capture.py:L1-L159`](https://github.com/Reality-Rode/core/blob/fix/p0-reviews-30f2/packages/pipeline/tests/test_review_capture.py#L1-L159) Reconcile synthetic legacy and managed requests through the dashboard and simulate lost events.
+- [`docs/review-ledger.md:L9-L68`](https://github.com/Reality-Rode/core/blob/fix/p0-reviews-30f2/docs/review-ledger.md#L9-L68) Explain when to register an assignment and how to verify its receipt.
+- [`docs/managed-reviews.md:L7-L9`](https://github.com/Reality-Rode/core/blob/fix/p0-reviews-30f2/docs/managed-reviews.md#L7-L9) Identify eligible managed inputs and distinguish missing decisions from missing assignments.
+- [`docs/metrics.md:L42-L66`](https://github.com/Reality-Rode/core/blob/fix/p0-reviews-30f2/docs/metrics.md#L42-L66) Provide the first-request check and expected counts.
+- [`docs/roadmap.md:L13`](https://github.com/Reality-Rode/core/blob/fix/p0-reviews-30f2/docs/roadmap.md#L13) Add the capture result and the next check before the pilot.
+- [`CHANGELIST.md:L1-L27`](https://github.com/Reality-Rode/core/blob/fix/p0-reviews-30f2/CHANGELIST.md#L1-L27) Record the diagnosis and verification for this PR.
 
 ## Why
 
-The editor always emitted schema version 2, even for a workflow named with a local suffix. Users discovered the operator requirement only when starting work. Explicit mode selection and validation catch mistakes while the draft can still be corrected.
+A passing legacy turn can leave the report empty. The coordinator must register the assignment and the reviewer must link the decision to the exact submission. In a disposable managed store, removing the acceptance event left a request open. Removing the return event made a rewind look like a cancellation and reduced the coverage denominator.
 
 ## Subsystem Impact
 
-Studio generates required fields and checks the reviewed source. The authoring service checks input again on staging and promotion. New team drafts retain the selected roster. Runtime permissions, team assignments, existing definitions and controller authorization remain unchanged.
+The managed reader preserves coverage without manufacturing a verdict or changing stored history. The dashboard and history keep their existing aggregate format. Missing assignments still require a private assignment log. Automatic registration remains in #90 and the real 20-request pilot remains in #89.
 
 ## Verification
 
-- `python -B -m pytest -q --tb=line packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_workflow_draft.py packages/pipeline/tests/test_workflow_spec.py packages/pipeline/tests/test_team_admission.py` passed 93 tests with the worktree package sources on PYTHONPATH.
-- `python -B -m pytest -q --tb=short packages/pipeline/tests/test_assignment_blockers.py packages/pipeline/tests/test_workflow_provider_api.py packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_workflow_draft.py` passed 84 tests after correcting the five initial CI failures on JSON frontmatter.
-- In `dashboard`, `npm test` passed 218 tests on Node 24 and `npm run build` succeeded.
-- In an isolated Studio browser session, an empty role list and a blank role blocked validation. A two-role session produced unversioned YAML. A managed step with no role or output contract blocked validation.
+- `python -B -m pytest -q --tb=short packages/pipeline/tests/test_review_capture.py packages/pipeline/tests/test_review_events.py packages/pipeline/tests/test_workflow_review_events.py packages/pipeline/tests/test_review_metrics.py packages/pipeline/tests/test_session_hook_rework.py packages/pipeline/tests/test_export_ui.py packages/pipeline/tests/test_dashboard_v2_export.py packages/pipeline/tests/test_export_ui_redaction.py` passed all 46 tests.
+- Eight synthetic code-review IDs matched. Five of seven noncanceled requests had decisions. Two of three first reviews returned, one high and one unrated. Both corrections passed. The dashboard export and history matched the private summary.
 - `git diff --cached --check` and `python -B scripts/publication_guard.py staged` passed.

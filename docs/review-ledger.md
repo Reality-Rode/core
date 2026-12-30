@@ -6,6 +6,10 @@ Legacy session files and command arguments are operator-managed records. Session
 
 ## Open a request at assignment
 
+Admission, a role handoff and a passing `record` turn can all succeed while the review summary stays empty. The coordinator must run `review-request` before sending the work for review, even for an expected clean approval. Keep the returned request ID, round and timestamp with the submission ID and digest in a private assignment log. Check that `review-triage` shows that ID as open. A plain `record --outcome passed` leaves it open. Only a linked verdict or linked return changes the decision counts.
+
+Run the examples with the pipeline installed from the same checkout that holds the sessions and supplies the dashboard. The examples assume the default organization there. For another organization, use its ID throughout. If you supplied `--repo` at admission, supply it again on each command. A visible turn from a linked worktree does not mean that its review ledger is included.
+
 Hash the exact immutable submission bytes that the reviewer will receive. Use an item ID that persists across corrections and a submission ID for each revision. For a resubmission at the same gate, use the previous submission ID as `parent_submission_id`. The ledger assigns the next round. Use one of `test`, `review`, or `security-review` for the gate.
 
 In PowerShell, pipe the approved request JSON to the session hook. Use the installed Python and package paths for this checkout.
@@ -60,6 +64,8 @@ python -B -m pipeline.session_hook rework --org default --session save-reviewer 
 ```
 
 Retry an interrupted record or rework with the identical command. A record retry restores any missing turn telemetry for the saved verdict. The saved receipt can finish the ledger write without repeating the transition. Reusing an event ID with a different receipt fails. Separate contradictory decisions are retained as conflicts for private triage.
+
+Check for `review_receipt.status` equal to `decided`. A stale digest must fail. For a correction, use a new request ID, submission ID, digest and decision event ID. Keep the original work item and set the parent to the returned submission. Verify the [dashboard counts](metrics.md#check-the-first-real-assignment) before continuing.
 
 ## Triage privately
 
