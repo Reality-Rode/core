@@ -407,6 +407,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-13. Managed workflow isolation study
 
+**Status.** [The study](claude-isolation.md) is written and waits for the owner's choice (D4). It recommends the installed program with strict flags and a check before any text is sent, and names three gaps to accept.
+
 **Problem.** Managed work requires a fresh thread, denied tools and a verified structured result. It is not yet known how well Claude Code can prove these (F14).
 
 **Files.** New `docs/plans/claude-isolation.md` and offline experiments under `T/claude_code/isolation/`. No production code.

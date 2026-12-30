@@ -32,6 +32,8 @@ Put CLI tests in this folder so they can import `claude_rig`. A script is a func
 
 `hook_inputs` holds one sanitized input per hook event for unit tests that don't need the CLI.
 
+The [`isolation`](isolation) folder holds the experiments behind the [managed workflow study](../../../../docs/plans/claude-isolation.md).
+
 ## Move the pinned version
 
 Change `cli-version.txt`, run once with `RR_UPDATE_HOOK_INPUTS=1`, then review the changes to the samples.
