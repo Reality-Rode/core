@@ -1,0 +1,32 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "C:\\Users\\example\\home\\.claude\\projects\\example-project-folder\\00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "C:\\Users\\example\\project folder",
+  "prompt_id": "00000000-0000-4000-8000-000000000002",
+  "permission_mode": "acceptEdits",
+  "agent_id": "a0000000000000001",
+  "agent_type": "general-purpose",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "example-model",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "PostToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "C:\\Users\\example\\project folder\\child.txt",
+    "content": "x"
+  },
+  "tool_response": {
+    "type": "create",
+    "filePath": "C:\\Users\\example\\project folder\\child.txt",
+    "content": "x",
+    "structuredPatch": [],
+    "originalFile": null,
+    "userModified": false
+  },
+  "tool_use_id": "child-write",
+  "duration_ms": 1
+}
