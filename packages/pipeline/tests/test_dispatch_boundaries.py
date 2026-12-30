@@ -79,7 +79,8 @@ def test_same_organization_cannot_reuse_another_repositorys_staged_bytes(host):
             assert controller.store.list_outbox("ticket")[0]["status"] == "failed"
 
 
-def test_same_job_and_logical_path_in_two_organizations_share_no_bytes_or_authority(host):
+@pytest.fixture
+def paired_host(host):
     root, config, authority = host
     other = root / "orgs" / "studio"
     copytree(root / "knowledge", other / "knowledge")
@@ -103,6 +104,15 @@ def test_same_job_and_logical_path_in_two_organizations_share_no_bytes_or_author
     (root / "Assets" / "brief.txt").write_text("unapproved workspace contents", encoding="utf-8")
     for org, text in markers.items():
         _stage(authority, root, org, text)
+        role = resolve_org(root, org).knowledge_dir / "role-first.md"
+        with role.open("a", encoding="utf-8") as stream:
+            stream.write(f"Private instructions for {org}.\n")
+    return root, config, markers
+
+
+def test_same_job_and_logical_path_in_two_organizations_share_no_bytes_or_authority(paired_host):
+    root, config, markers = paired_host
+    first = json.loads(config.read_bytes())["organizations"][0]
     for org, text in markers.items():
         access = workflow_access.WorkflowAccess(resolve_org(root, org))
         controller = access.controller(private_dispatch=True)
@@ -116,6 +126,114 @@ def test_same_job_and_logical_path_in_two_organizations_share_no_bytes_or_author
         assert "Assets/brief.txt" not in serialized
         assert b"MARKER-" not in controller.store.path.read_bytes()
         assert "MARKER-" not in json.dumps(controller.store.list_outbox("ticket"))
+
+
+def _paired_runs(root, markers):
+    runs = {}
+    for org in markers:
+        controller = workflow_access.WorkflowAccess(resolve_org(root, org)).controller(private_dispatch=True)
+        controller.start("ticket", "Implement a fixture", "managed")
+        runs[org] = controller
+    return runs
+
+
+def _queue_retry(controller):
+    # The private operator received the envelope, but the worker did not.
+    claimed, = controller.store.list_outbox("ticket")
+    assert claimed["status"] == "claimed"
+    controller.reconcile(
+        "ticket", expected_version=controller.inspect("ticket")["version"],
+        effect_id=claimed["effect_id"], outcome="not_delivered",
+        reason="Fixture stopped before worker delivery", event_id="confirmed",
+    )
+    return claimed["effect_id"]
+
+
+def _retry(controller, effect_id):
+    return controller.retry_dispatch(
+        "ticket", expected_version=controller.inspect("ticket")["version"], effect_id=effect_id,
+    )
+
+
+def _assert_private(response, org, markers):
+    assert response["assignment"]["organization_id"] == org
+    assert response["project_inputs"] == {"Assets/brief.txt": markers[org]}
+    assert f"Private instructions for {org}." in json.dumps(response["pack"]["injected"])
+    for other in markers.keys() - {org}:
+        assert markers[other] not in json.dumps(response)
+        assert f"Private instructions for {other}." not in json.dumps(response)
+
+
+def test_interleaved_private_envelopes_and_traces_survive_reconciled_retry(paired_host, monkeypatch):
+    from agents.tracing.provider import DefaultTraceProvider
+    from realityrode_runtime import tracing
+
+    root, _, markers = paired_host
+    runs = _paired_runs(root, markers)
+    provider = DefaultTraceProvider()
+    monkeypatch.setattr(tracing, "add_trace_processor", provider.register_processor)
+    paths = {org: resolve_org(root, org).traces_dir / "spans.jsonl" for org in runs}
+    with pytest.raises(ValueError, match="REFUSE_PROVIDER"):
+        runs["default"].dispatch("ticket", expected_version=1, provider=provider_binding("studio", "mock"))
+    assert not runs["default"].store.list_outbox("ticket")
+
+    def deliver(org, phase, effect_id=None):
+        trace = provider.create_trace(f"{phase}-{org}")
+        with tracing.trace_sink(paths[org], trace), trace:
+            response = _dispatch(runs[org]) if effect_id is None else _retry(runs[org], effect_id)
+            _assert_private(response, org, markers)
+            return response["operation_id"]
+
+    initial = {org: deliver(org, "first") for org in runs}
+    effects = {org: _queue_retry(controller) for org, controller in runs.items()}
+    with pytest.raises(ValueError, match="REFUSE_OUTBOX"):
+        _retry(runs["studio"], effects["default"])
+    for org in reversed(runs):
+        assert deliver(org, "retry", effects[org]) == initial[org]
+    for org, path in paths.items():
+        events = [json.loads(line) for line in path.read_bytes().splitlines()]
+        assert [row["event"] for row in events] == ["trace_start", "trace_end"] * 2
+        assert [row["name"] for row in events] == [f"first-{org}"] * 2 + [f"retry-{org}"] * 2
+        assert "MARKER-" not in json.dumps(events)
+        assert "Private instructions" not in json.dumps(events)
+
+
+@pytest.mark.parametrize("withdraw", ["after_claim", "before_retry", "after_retry_claim"])
+def test_withdrawal_blocks_snapshot_and_preserves_other_organization(paired_host, monkeypatch, withdraw):
+    root, config, markers = paired_host
+    runs = _paired_runs(root, markers)
+    affected = runs["default"]
+    peer = runs["studio"]
+    _assert_private(_dispatch(peer), "studio", markers)
+    peer_effect = _queue_retry(peer)
+    if withdraw != "after_claim":
+        _assert_private(_dispatch(affected), "default", markers)
+        effect = _queue_retry(affected)
+
+    with monkeypatch.context() as boundary:
+        if withdraw == "before_retry":
+            _configure(config, project_inputs=[])
+        else:
+            claim = workflow_engine.claim_outbox
+
+            def revoke(*args, **kwargs):
+                claimed = claim(*args, **kwargs)
+                _configure(config, project_inputs=[])
+                return claimed
+
+            boundary.setattr(workflow_engine, "claim_outbox", revoke)
+        boundary.setattr(workflow_controller, "read_inputs", lambda *args: pytest.fail("stale snapshot read"))
+        with pytest.raises(ValueError, match="REFUSE_POLICY") as exc:
+            if withdraw == "after_claim":
+                _dispatch(affected)
+            else:
+                _retry(affected, effect)
+    assert affected.inspect("ticket")["revoked"] is True
+    outbox = affected.store.list_outbox("ticket")
+    assert "MARKER-" not in str(exc.value) + json.dumps(outbox)
+    if withdraw != "before_retry":
+        assert any(row["status"] == "failed" for row in outbox)
+    _assert_private(_retry(peer, peer_effect), "studio", markers)
 
 
 def test_missing_snapshot_never_falls_back_to_another_project_or_worktree(host):

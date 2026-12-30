@@ -81,3 +81,16 @@ echo '{"expected_version":1}' | python -B -m pipeline.session_hook workflow disp
 The agent receives evidence as data in a tool-isolated turn. It can cite paths, revisions and lines or ask for missing material through an available question channel. A question cannot expand authority. Inspect the result before approving any downstream use. Source metadata in Run history describes supplied documents, not proof that an answer used them correctly. Private model outputs may quote the inputs. Keep local artifacts and operator access protected.
 
 Remove grants to revoke future access. The broker rechecks before delivery. Revocation cannot recall content already transmitted. Follow the [recovery procedure](plans/workflow-v2.md) for uncertain dispatches and never retry a provider call solely because the browser timed out.
+
+## Verify supervised isolation
+
+The [dispatch tests](../packages/pipeline/tests/test_dispatch_boundaries.py) use two temporary organizations in one checkout. Both request the same relative file for the same run, role and attempt. Each private mock response must contain only its approved text and its own role instructions. The tests wrap each operation in a local trace and check the events in both organizations’ trace files. They use no external provider.
+
+| Check | Expected result |
+| --- | --- |
+| Interleave first dispatches, confirm that neither worker received the response, then retry in reverse order | Each organization gets its own inputs and keeps its operation ID. A provider or retry ID from the other organization is refused. |
+| Withdraw one staged grant after the first claim, before retry or after the retry claim | The broker refuses the request before reading the snapshot. The other organization can still retry. |
+| Withdraw a grant during a staged read | The broker discards the result. A separate run remains usable. |
+| Redirect a default directory into a named organization, or redirect the named organization directory into default knowledge | [Organization resolution](../packages/pipeline/tests/test_org_isolation.py) refuses the overlap before returning paths. |
+
+These checks cover supervised use. Keep the checkout, organization directories, private copies, run stores and trace destinations under trusted operator control. Only confirm non-delivery when you have evidence the worker never received the material. A shared operating-system account can still read or replace local files directly. Unattended workers need separate identities and filesystem access controls.
