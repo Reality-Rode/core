@@ -12,7 +12,9 @@ allowed_tags: [testing, qa, replay, reproduction, frame-rate]
 forbidden: [edit-code, edit-protected-tests, repair-candidate, approve-release, release-build, accept-build, merge-changes, upload-to-store, publish-externally]
 model_hint: xai/grok-4.7#high
 model_hints:
+  xai: xai/grok-4.7#high
   openai: openai/gpt-6-luna#low
+  anthropic: anthropic/claude-sonnet-5-6
 output_contract: independent reproduction steps, candidate revision, replay evidence, and a pass or fail verdict
 ---
 

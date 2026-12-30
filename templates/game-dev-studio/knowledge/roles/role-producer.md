@@ -12,7 +12,9 @@ allowed_tags: [coordination, dependencies, integration, budget]
 forbidden: [edit-code, change-acceptance-criteria, expand-grants, approve-release, release-build, accept-build, merge-changes, upload-to-store, publish-externally]
 model_hint: xai/grok-4.3#low
 model_hints:
+  xai: xai/grok-4.3#low
   openai: openai/gpt-6-luna#low
+  anthropic: anthropic/claude-opus-5-6
 output_contract: ticket assignments with work type, exclusive paths, dependencies, input references, checks, and budget
 ---
 

@@ -12,7 +12,9 @@ allowed_tags: [ui, effects, hud, readability, presentation]
 forbidden: [import-unlicensed-assets, create-second-cooldown-clock, edit-gameplay-code, approve-release, release-build, accept-build, merge-changes, upload-to-store, publish-externally]
 model_hint: xai/grok-4.7#high
 model_hints:
+  xai: xai/grok-4.7#high
   openai: openai/gpt-6.2-sol#medium
+  anthropic: anthropic/claude-sonnet-5-6
 output_contract: assigned UI and effects assets, source and rights records, and matched quiet and busy captures
 ---
 
