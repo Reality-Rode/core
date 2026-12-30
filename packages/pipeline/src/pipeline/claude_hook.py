@@ -31,6 +31,7 @@ import tempfile
 import time
 from typing import Any
 
+from .claude_agents import role_of
 from .org_resolver import find_code_root
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
@@ -220,8 +221,11 @@ class Adapter:
     # Admission
 
     def begin(self, event: dict[str, Any], key: str, parent: str | None, project: str, label: str,
-              text: str, fallback_role: str | None = None) -> dict[str, Any]:
-        """Admit a session that has no local draft yet. The fallback applies when the text suggests no role."""
+              text: str, fallback_role: str | None = None, own_role: str | None = None) -> dict[str, Any]:
+        """Admit a session that has no local draft yet. The fallback applies when the text suggests no role.
+
+        A role agent has its own role, whatever its text says.
+        """
         _require_version()
         state = {"harness_session": key, "parent": parent, "project": project, "org": self.org, "tasks": 1,
                  "turn": 0, "open": False}
@@ -235,7 +239,15 @@ class Adapter:
             from .session_hook import SUGGESTION_THRESHOLD
 
             reply = self.admit(key, state, label, text)
-            if (fallback_role and fallback_role != reply["role_id"]
+            if own_role:
+                if own_role != reply["role_id"]:
+                    try:
+                        reply = self.switch(key, state, own_role)
+                    except Exception:
+                        # Another role could allow more. Without a state the agent may not edit at all.
+                        (self.folder(key) / "state.json").unlink(missing_ok=True)
+                        raise
+            elif (fallback_role and fallback_role != reply["role_id"]
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 reply = self.switch(key, state, fallback_role)
         return _context_reply(event, self.context(key, state, reply))
@@ -448,7 +460,7 @@ class Adapter:
             role = self.limits(parent, owner).get("role_id") if owner else None  # A handoff may have changed it.
             kind = str(event.get("agent_type") or "agent")
             return self.begin(event, key, parent, owner.get("project") or _project(event),
-                              _summary(f"Claude Code agent: {kind}"), kind, role)
+                              _summary(f"Claude Code agent: {kind}"), kind, role, role_of(kind))
 
     def subagent_stop(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _actor(event)

@@ -1,17 +1,14 @@
 ## Summary
 
-RealityRode can be installed in Claude Code as a plugin, with a health check that shows whether it really works.
+Claude Code can run each RealityRode role as its own agent.
 
 ## Changes
 
-- `integrations/claude-code/` packages the session hooks, the edit checks, the knowledge server and five skills. Its settings hold the Python program, the checkout and the organization, so no personal path is saved in the repository.
-- `realityrode.py setup` prints the installation commands and changes nothing. The guide covers installing, updating and removing.
-- `/realityrode:check` runs the new `claude_doctor.py`. It reports the Claude Code version, plugin, folder trust, interpreter, harness revision, organization, knowledge server and the last hook that ran. Good settings without a hook that ran are not a pass.
-- `claude_hook.py` adds a `handoff` command. It records the current role's work, moves to the next role and sets its assigned paths. It never runs a workflow's completion action. After the last role, edits stop until a new task starts.
-- CI validates the plugin with Claude Code's strict check.
+- The plugin has one agent for each default role, such as `realityrode:rr-reviewer`, with that role's Claude model. Agents of read-only roles have no editing tools.
+- `python -m pipeline.claude_agents` generates the files. For an organization it previews them, then writes them to the project. It never changes a file that someone else wrote.
+- An agent gets exactly the role in its name. Before, the hook guessed a role from the name. If the role can't be assigned, the agent may not edit.
 
 ## Verification
 
-- Unit tests cover the plugin files, launcher, health check and handoffs.
-- Tests with the real Claude Code CLI, offline and from a path with spaces, install, use, update and remove the plugin. Session records stay, and the user's own hook and server are unchanged.
-- Missing settings block edits and say why.
+- A test fails when a role changes and its agent file does not.
+- A test with the real Claude Code CLI, offline, shows a reviewer agent running on its model with only the reviewer's instructions and no editing tools.
