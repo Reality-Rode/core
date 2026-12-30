@@ -746,6 +746,20 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
     return resp
 
 
+def _assignment_response(state: dict[str, Any], knowledge: Path, data: Path) -> dict[str, Any]:
+    response = _pack_response(state)
+    if state.get("team_id") and not state.get("completed"):
+        # The optional knowledge package can be unavailable in isolated
+        # project runtimes (for example when Git is absent from PATH).
+        try:
+            from .guide_session import admission
+        except ImportError:
+            return response
+        if extra := admission(state, knowledge, data):
+            response.update(extra)
+    return response
+
+
 def _load_state(data_dir: Path, session_id: str) -> dict[str, Any] | None:
     p = _session_path(data_dir, session_id)
     if not p.exists():
@@ -1484,7 +1498,7 @@ def admit_session(
         if not refresh:
             if _mark_resumed(state):
                 _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-            return _attach_suggestion(_pack_response(state), suggestion, state.get("role_id"))
+            return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
     use_auto_role = not refresh and auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
     if project is not None and not existing_studio:
         state["studio_mode"] = "ticket" if use_auto_role else "workflow"
@@ -1497,7 +1511,7 @@ def admit_session(
         state["updated_at"] = _utc_now()
         _remember_suggestion(state, suggestion)
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
-        return _attach_suggestion(_pack_response(state), suggestion, state.get("role_id"))
+        return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
 
     if state.get("completed"):
         state["completed"] = False
@@ -1575,7 +1589,7 @@ def admit_session(
         state["role_feedback_scope"] = feedback_scope
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-    response = _attach_suggestion(_pack_response(state), suggestion, role_id)
+    response = _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id)
     if refresh and prior != state["team_pack_hashes"]:
         current = state["team_pack_hashes"]
         response["pack_changes"] = {
@@ -1647,7 +1661,7 @@ def switch_session(
                 raise ValueError("Studio roles can change only on handoff or rework")
             if not set(steps) <= active_roles:
                 raise ValueError("Studio workflow references missing or inactive roles")
-            return _pack_response(state) | {"switched_to": state["role_id"]}
+            return _assignment_response(state, kdir, ddir) | {"switched_to": state["role_id"]}
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
     prev_role = state.get("role_id") if state is not None else None
@@ -1731,7 +1745,7 @@ def switch_session(
         state["admitted_at"] = float(time.time())
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
-    resp = _pack_response(state)
+    resp = _assignment_response(state, kdir, ddir)
     resp["switched_to"] = target
     return resp
 
@@ -1905,7 +1919,7 @@ def handoff_session(
     _assign_studio_docs(kdir, state, team, parsed_assigned)
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
-    return _pack_response(state)
+    return _assignment_response(state, kdir, ddir)
 
 
 def rework_session(
@@ -1959,7 +1973,7 @@ def rework_session(
                 )
             except (ValueError, OSError, sqlite3.Error) as exc:
                 return {"ok": False, "error": redact_text(str(exc))}
-            return {**_pack_response(state), "review_request_id": review_request_id, "review_retry": True}
+            return {**_assignment_response(state, kdir, ddir), "review_request_id": review_request_id, "review_retry": True}
     reviewer_state = state.copy()
     initial_state = json.dumps(state, sort_keys=True) if review_request_id is not None else None
     wf_id = str(state.get("workflow_id") or workflow_id)
@@ -2098,7 +2112,7 @@ def rework_session(
     _remember_session_pack(state, team, pack)
     if review_request_id is None:
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
-        return _pack_response(state)
+        return _assignment_response(state, kdir, ddir)
 
     event_digest = hashlib.sha256(review_request_id.encode("utf-8")).hexdigest()
     payload = {
@@ -2131,7 +2145,7 @@ def rework_session(
         )
     except (ValueError, OSError, sqlite3.Error) as exc:
         return {"ok": False, "error": redact_text(str(exc))}
-    return {**_pack_response(state), "review_request_id": review_request_id}
+    return {**_assignment_response(state, kdir, ddir), "review_request_id": review_request_id}
 
 
 def _watchdog_knowledge_dir(knowledge_dir: Path | None, worktree: Path | None) -> Path:

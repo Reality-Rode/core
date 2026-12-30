@@ -7,6 +7,16 @@ import pytest
 from knowledge.mcp_server import on_list_tools, on_call_tool
 
 
+@pytest.mark.asyncio
+async def test_guide_tool_requires_a_team_and_assignment(monkeypatch):
+    from pipeline import team_directories
+    monkeypatch.setattr(team_directories, "match_team", lambda *a: None)
+    params = SimpleNamespace(name="guide", arguments={"session": "job", "assignment": "stale", "action": "list"})
+    result = await on_call_tool(_dummy_ctx(), params)
+    assert result.is_error
+    assert "refused" in result.content[0].text
+
+
 def _dummy_ctx():
     return SimpleNamespace()
 
@@ -15,6 +25,7 @@ def _dummy_ctx():
 async def test_list_tools_handler():
     result = await on_list_tools(_dummy_ctx(), None)
     names = [t.name for t in result.tools]
+    assert "guide" in names
     assert "retrieve" in names and "search" in names and "metadata" in names and "propose" in names and "status" in names and "refresh" in names
 
 

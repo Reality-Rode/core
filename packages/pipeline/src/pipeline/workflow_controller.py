@@ -495,14 +495,24 @@ class WorkflowController:
 
     def _pack(
         self, assignment: Record, role_id: str, task: str, *,
-        handoff: str | None = None, authorization: Record | None = None,
+        handoff: str | None = None, authorization: Record | None = None, run: Record | None = None,
     ) -> Record:
+        def guide_hints(candidate):
+            # The isolated project startup probe has no Git on PATH. Import the
+            # knowledge backend only for a team assignment that can consult it.
+            try:
+                from .workflow_guides import hints
+            except ImportError:
+                return None
+            return hints(self._store_path.parent, run, assignment, candidate, self._resolve_team)
+
         if authorization is None:
             authorization = self._authorization()
         pack = build_assignment_pack(
             self.knowledge_dir, assignment=assignment, role_id=role_id, task=task,
             restrictions=authorization["restrictions"],
             max_pack_bytes=PACK_BYTES, budget_notes=0, handoff=handoff, provider="openai",
+            guide_hints=guide_hints if run and assignment.get("team_id") else None,
         )
         if self.excluded_ids.intersection(pack["injected_ids"]):
             _refuse("REFUSE_POLICY", "a required document is excluded by the organization")
@@ -670,7 +680,7 @@ class WorkflowController:
         pack_assignment["rejected_submissions"] = redact_obj(pack_assignment["rejected_submissions"])
         pack_assignment["rejection_findings"] = redact_obj(pack_assignment["rejection_findings"])
         try:
-            pack = self._pack(pack_assignment, assignment["role_id"], task, handoff=handoff)
+            pack = self._pack(pack_assignment, assignment["role_id"], task, handoff=handoff, run=run)
         except WorkflowContractError:
             engine.revoke_run(
                 self.store, run_id=run["run_id"], expected_version=self.inspect(run["run_id"])["version"],
@@ -827,19 +837,31 @@ class WorkflowController:
                     task_input = canonical_json(task_data)
                 if images:
                     extra["images"] = tuple(images)
-            turn = connection.run_turn(
-                role_pack=role_pack, task_input=task_input, output_schema=_LIVE_SCHEMA,
-                validate_result=_live_payload, timeout_seconds=(
-                    references.remaining(assignment) if grant else assignment["remaining_budget"]["seconds"]
-                ), **extra,
-            )
+            if "guides" in dispatch["pack"]:
+                from .workflow_guides import run_turns
+
+                turn = run_turns(
+                    self, connection, dispatch, task_data, role_pack, _LIVE_SCHEMA, _live_payload, extra,
+                )
+            else:
+                turn = connection.run_turn(
+                    role_pack=role_pack, task_input=task_input, output_schema=_LIVE_SCHEMA,
+                    validate_result=_live_payload, timeout_seconds=(
+                        references.remaining(assignment) if grant else assignment["remaining_budget"]["seconds"]
+                    ), **extra,
+                )
             if lookup:
-                turn["usage"] = references.combined_usage(lookup["usage"], turn["usage"])
+                turn["usage"] = references.combined_usage(lookup["usage"] or {}, turn["usage"] or {})
             if grant is not None:
                 references.record_sources(self.store, assignment_id, sources)
         except Exception:
             engine.reconcile_outbox(self.store, effect_id=effect_id, outcome="uncertain")
             raise
+        if turn["result"] is None:
+            from .workflow_guides import pause_at_limit
+
+            receipt = pause_at_limit(self.store, assignment, effect_id, turn["usage"])
+            return {"assignment_id": assignment_id, "receipt": receipt}
         try:
             receipt = self._apply_live_action(assignment, effect_id, turn["result"], turn["usage"])
         except Exception:

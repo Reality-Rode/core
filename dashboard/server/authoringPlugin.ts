@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { MAX_ORGANIZATION_PACK_BYTES } from "../src/lib/organizationPack.ts";
 
 const MAX_BODY_BYTES = 262_144;
+const MAX_GUIDE_REQUEST_BYTES = 16 * 1024 * 1024;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 const STUDIO_OWNER_ACTIONS = new Map([
@@ -187,6 +188,7 @@ function runPythonModule(
   args: string[],
   stdinPayload?: string,
   timeout?: number,
+  signal?: AbortSignal,
 ): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const py = resolvePythonExe(repoRoot);
@@ -201,6 +203,7 @@ function runPythonModule(
       env,
       shell: false,
       timeout,
+      ...(signal ? { signal } : {}),
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -341,9 +344,8 @@ export function studioWorker(repoRoot: string) {
   return { stop, request };
 }
 
-export default function authoringPlugin(): Plugin {
+export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
   const bootToken = crypto.randomBytes(32).toString("hex");
-  const repoRoot = resolveRepoRoot();
   let resolvedHostAllowsAuthoring = true;
 
   const authoringEnabled = (): boolean => resolvedHostAllowsAuthoring && isAuthoringEnabled();
@@ -445,6 +447,9 @@ export default function authoringPlugin(): Plugin {
         const wizard = command === "project/plan" || command === "project/folder" || command === "create-guided-project";
         const guidedUpgrade = command === "upgrade-guided-project";
         const jobHeader = req.headers["x-studio-job"];
+        if (command === "guides" && (!scoped || method !== "POST" || jobHeader !== undefined)) {
+          return sendJson(res, 404, { ok: false, error: "Not found" });
+        }
         if (((wizard || geminiSetup) && (!scoped || org !== "default" || method !== "POST")) ||
             (guidedUpgrade && (!scoped || org === "default" || method !== "POST")) ||
             ((wizard || guidedUpgrade || geminiSetup) && command !== "project/plan" && jobHeader !== undefined)) {
@@ -514,8 +519,25 @@ export default function authoringPlugin(): Plugin {
         const baseDrafterArgs = orgArgs;
 
         const pythonReply = async (mod: string, args: string[], body?: string): Promise<StudioReply> => {
-          const timeout = GENERATION.has(command) ? GENERATION_WATCHDOG_MS : undefined;
-          const result = await runPythonModule(repoRoot, mod, args, body, timeout);
+          const timeout = GENERATION.has(command) ? GENERATION_WATCHDOG_MS : command === "guides" ? 120_000 : undefined;
+          // Abandon network reads when the owner cancels or leaves the team.
+          // Never interrupt a save, publication or withdrawal on disconnect.
+          let cancel: AbortController | undefined;
+          if (command === "guides" && body) {
+            try {
+              const action = JSON.parse(body)?.action;
+              if (action === "discover" || action === "import") cancel = new AbortController();
+            } catch {
+              return { status: 400, payload: { ok: false, error: "Invalid Guide request." } };
+            }
+          }
+          const onClose = () => cancel?.abort();
+          if (cancel) {
+            res.once("close", onClose);
+            if (res.destroyed) cancel.abort();
+          }
+          const result = await runPythonModule(repoRoot, mod, args, body, timeout, cancel?.signal)
+            .finally(() => { if (cancel) res.off("close", onClose); });
           try {
             const parsedOut = JSON.parse(result.stdout.trim());
             const status = result.code === 0 && parsedOut?.ok !== false ? 200 : 400;
@@ -559,6 +581,16 @@ export default function authoringPlugin(): Plugin {
           const reply = await studio.request(org, command, payload, browser);
           return sendJson(res, reply.status, reply.payload);
         };
+
+        if (command === "guides") {
+          const contentType = req.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+          if (contentType !== "application/json") {
+            return sendJson(res, 415, { ok: false, error: "Expected application/json" });
+          }
+          const result = await readBody(req, MAX_GUIDE_REQUEST_BYTES);
+          if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
+          return forwardPython("pipeline.authoring", [...orgArgs, "guides"], result.body);
+        }
 
         if (command === "watchdog") {
           if (method === "GET") {
