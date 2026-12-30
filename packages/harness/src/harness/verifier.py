@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from copy import deepcopy
 from pathlib import Path
 from threading import Lock
@@ -15,8 +15,9 @@ class SystemOfRecord:
     def __init__(self) -> None:
         self.state: dict[str, Any] = {}
 
-    def record(self, key: str, value: Any) -> None:
+    def record(self, key: str, value: Any) -> bool:
         self.state[key] = value
+        return True
 
     def get(self, key: str) -> Any:
         return self.state.get(key)
@@ -48,7 +49,7 @@ class FileSystemOfRecord(SystemOfRecord):
         with self._lock:
             return self._read_file()
 
-    def record(self, key: str, value: Any) -> None:
+    def record(self, key: str, value: Any) -> bool:
         with self._lock:
             state = self._read_file()
             state[key] = value
@@ -56,48 +57,56 @@ class FileSystemOfRecord(SystemOfRecord):
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_text(encoded, encoding="utf-8")
             self.state = state
+            return True
 
 
 class TrialSystemOfRecord(SystemOfRecord):
-    """An agent's handle for recording side effects during one trial."""
+    """Worker view. Only the runner receives the function that seals the trial."""
 
-    def __init__(self, store: SystemOfRecord, keys: Collection[str]) -> None:
-        self._store = store
-        self._keys = frozenset(keys)
-        self._writes: dict[str, Any] | None = {}
-        self._lock = Lock()
+    def __init__(self, read: Callable[[], dict[str, Any]], record: Callable[[str, Any], bool]) -> None:
+        self._read = read
+        self._record = record
+
+    def record(self, key: str, value: Any) -> bool:
+        return self._record(key, value)
 
     @property
     def state(self) -> dict[str, Any]:
-        return self._store.state
-
-    @state.setter
-    def state(self, value: dict[str, Any]) -> None:
-        self._store.state = value
+        return deepcopy(self._read())
 
     def get(self, key: str) -> Any:
-        return self._store.get(key)
+        return self.state.get(key)
 
     def read_state(self) -> dict[str, Any]:
-        return self._store.read_state()
+        return self.state
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._store, name)
 
-    def record(self, key: str, value: Any) -> None:
-        with self._lock:
-            if self._writes is None or key not in self._keys:
-                self._store.record(key, value)
-                return
-            recorded = deepcopy(value)
-            self._store.record(key, value)
-            self._writes[key] = recorded
+def start_trial(
+    store: SystemOfRecord, keys: Collection[str],
+) -> tuple[TrialSystemOfRecord, Callable[[], dict[str, Any]]]:
+    """Keep the witness outside the worker handle and reject writes after return."""
+    lock = Lock()
+    writes: dict[str, Any] = {}
+    closed = False
 
-    def finish(self) -> dict[str, Any]:
-        with self._lock:
-            writes = self._writes
-            self._writes = None
-        return writes if writes is not None else {}
+    def record(key: str, value: Any) -> bool:
+        with lock:
+            if closed:
+                raise RuntimeError("Trial already closed")
+            snapshot = deepcopy(value)
+            if store.record(key, deepcopy(snapshot)) is not True:
+                raise RuntimeError("Backing store did not acknowledge the write")
+            if key in keys:
+                writes[key] = snapshot
+            return True
+
+    def finish() -> dict[str, Any]:
+        nonlocal closed
+        with lock:
+            closed = True
+            return writes
+
+    return TrialSystemOfRecord(lambda: store.read_state(), record), finish
 
 
 def _same_value(actual: Any, expected: Any) -> bool:

@@ -1,35 +1,31 @@
 ## Summary
 
-Closes #45. Owners can find roles by tag and edit labels with a keyboard or touch in Studio. Changes stay in a draft until the owner stages and promotes them.
+Closes #96. Require independent, authenticated evidence for supervised jobs. The synthetic dashboard export reports one verified job, one failed, four pending and one missing out of seven expected attempts.
 
 ## Changes
 
-- [`dashboard/src/pages/Studio.tsx:L468-L493`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/pages/Studio.tsx#L468-L493) filters role cards by name, ID and published tags. [The proposal editor](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/pages/Studio.tsx#L1810-L1821) keeps the original role path and provides a way to keep a blocked draft.
-- [`dashboard/src/components/RoleTagEditor.tsx:L1-L158`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/components/RoleTagEditor.tsx#L1-L158) adds searchable choices, removable chips, clear and cancel actions, and synchronizes the controls with the current Markdown.
-- [`dashboard/src/lib/roleTags.ts:L1-L32`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/lib/roleTags.ts#L1-L32) matches labels, retains other results when the exact label is already selected, and keeps new role IDs aligned with generated starter text.
-- [`dashboard/src/lib/api.ts:L753-L763`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/lib/api.ts#L753-L763) requests the selected organization's tag catalog and draft previews.
-- [`packages/pipeline/src/pipeline/authoring.py:L135-L373`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/src/pipeline/authoring.py#L135-L373) reads active roles and edits display labels using YAML source positions. Shared references retain their values. Preview and staging validate explicit labels. The YAML loader imports its depth limit when needed so isolated Studio runtimes can start.
-- [`packages/pipeline/src/pipeline/injector.py:L254-L267`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/src/pipeline/injector.py#L254-L267) omits Studio labels from runtime role prompts.
-- [`packages/pipeline/tests/test_authoring.py:L769-L1049`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/tests/test_authoring.py#L769-L1049) covers role prompts, routing, permissions, organization isolation, promotion, clearing, YAML preservation and active managed runs.
-- [`dashboard/scripts/role-tag.test.mjs:L1-L41`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/scripts/role-tag.test.mjs#L1-L41) tests filtering, duplicates, empty labels and changing a starter ID.
-- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/package.json#L8) includes the role tag tests in the dashboard suite.
-- [`dashboard/scripts/role-tag-smoke.mjs:L220-L410`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/scripts/role-tag-smoke.mjs#L220-L410) exercises the editor in a headless browser against two disposable organizations.
-- [`docs/ui-spec.md:L57-L63`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/docs/ui-spec.md#L57-L63) explains how to edit and publish labels.
-- [`docs/roadmap.md:L15`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/docs/roadmap.md#L15) records the verification evidence and [milestone 11](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/docs/roadmap.md#L59) lists the remaining collaborative workflow checks.
-- [`CHANGELIST.md:L1-L34`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/CHANGELIST.md#L1-L34) records this change and its verification.
+- [`packages/pipeline/src/pipeline/outcomes.py:L25-L336`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/pipeline/src/pipeline/outcomes.py#L25-L336) Authenticates intake, observations and owner decisions. Excludes unknown effects from labeled samples.
+- [`packages/pipeline/src/pipeline/export_ui.py:L86-L587`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/pipeline/src/pipeline/export_ui.py#L86-L587) Accepts trusted writer keys through the Python API or an opt-in standard input stream.
+- [`packages/harness/src/harness/verifier.py:L18-L109`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/harness/src/harness/verifier.py#L18-L109) Keeps the write log outside the worker handle, checks store acknowledgment and closes late writes.
+- [`packages/harness/src/harness/runner.py:L64-L141`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/harness/src/harness/runner.py#L64-L141) Preserves the run ID and effect verdict alongside the overall evaluation result.
+- [`packages/harness/tests/test_trial_evidence.py:L239-L289`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/harness/tests/test_trial_evidence.py#L239-L289) Tests spoofed writes, stale values, closed handles and independent JSONL verdicts.
+- [`packages/pipeline/tests/test_outcomes.py:L14-L296`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/pipeline/tests/test_outcomes.py#L14-L296) Checks writer separation, exact binding, duplicate receipts, legacy jobs and dashboard totals.
+- [`docs/outcome-integrity.md:L1-L64`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/docs/outcome-integrity.md#L1-L64) Documents the supervised procedure, trust boundary and disposable example.
+- [`docs/roadmap.md:L49`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/docs/roadmap.md#L49) Records milestone 1 evidence and the remaining isolation check.
+- [`CHANGELIST.md:L1-L3`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/CHANGELIST.md#L1-L3) Summarizes this delivery and links the issue.
 
 ## Why
 
-Role suggestions already use `tags`. Studio reads the distinct labels from that field until the first label edit and then writes `studio_tags`. An explicit empty list keeps a cleared role empty after reload. Routing keywords, allowed knowledge tags, required policies and permissions stay unchanged.
+A worker's claim or an unsigned observation could previously look like independent confirmation. A stale value could also survive a dropped write. Each observation now requires a distinct assigned writer and matches the expected turn, input digest, operation and revision.
 
 ## Subsystem Impact
 
-Studio uses the existing local authoring and proposal flow. Model instructions retain the role body and operational metadata while omitting Studio labels. Promotion waits for dependent work to finish, and the owner can leave the proposal staged. No new dependencies or migrations are required.
+The harness checks an acknowledged write and readback. Pipeline reporting keeps policy, declaration, independent effect and approval separate. Legacy intake remains visible. Without trusted keys the exporter awards no authenticated credit. Operators must protect writer identities, keys, the recorder and the history against deletion or rollback.
 
 ## Verification
 
-- From the repository root with local package sources, `python -B -m pytest -q packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_run_management.py packages/pipeline/tests/test_injector.py` passed 109 tests.
-- In `packages/pipeline` with local package sources, `python -B -m pytest -q --tb=line tests/test_project_runtime.py` passed all 5 tests after correcting an import that failed in isolated Studio runtimes.
-- In `dashboard` with Node 24, `npm ci --no-audit --no-fund`, `npm test` (222 tests) and `npm run build` passed.
-- In `dashboard` with a local Python environment and Chromium, `node scripts/role-tag-smoke.mjs` passed. It checked keyboard and touch input, cancellation, source edits, promotion, search after reload, organization separation and retaining a blocked proposal.
+With checkout package sources on the Python path, using synthetic jobs and temporary stores, the following checks passed.
+
+- `python -B -m pytest -q --import-mode=importlib packages/harness/tests/test_trial_evidence.py packages/pipeline/tests/test_outcomes.py --tb=line` passed 59 tests.
+- `python -B -m pytest -q --import-mode=importlib packages/harness/tests packages/pipeline/tests/test_outcomes.py packages/pipeline/tests/test_dashboard_sources.py packages/pipeline/tests/test_export_ui.py --tb=line --disable-warnings` passed 135 tests. Only the two independently labeled jobs entered the silent-failure sample. One declared success failed its effect check.
 - `git diff --check` passed.
