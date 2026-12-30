@@ -1,36 +1,33 @@
 ## Summary
 
-Closes #87. Keep organization directories separate and verify that withdrawing a staged grant stops the next read without interrupting another organization.
+Closes #45. Owners can find roles by tag and edit labels with a keyboard or touch in Studio. Changes stay in a draft until the owner stages and promotes them.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/org_resolver.py:L80-L116`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/packages/pipeline/src/pipeline/org_resolver.py#L80-L116) Reject a redirected organization directory and default paths that overlap the named organizations.
-- [`packages/pipeline/tests/test_org_isolation.py:L1-L38`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/packages/pipeline/tests/test_org_isolation.py#L1-L38) Reproduce the overlap with temporary directory links on Unix and junctions on Windows.
-- [`packages/pipeline/tests/test_dispatch_boundaries.py:L82-L236`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/packages/pipeline/tests/test_dispatch_boundaries.py#L82-L236) Check both private responses and local trace files after interleaved dispatches and retries. Block reads after grant withdrawal and retry the unaffected job.
-- [`docs/managed-project-reads.md:L85-L96`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/docs/managed-project-reads.md#L85-L96) Describe verification and the operator’s responsibilities.
-- [`docs/roadmap.md:L12`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/docs/roadmap.md#L12) Record the supervised result and the remaining check before unattended use.
-- [`CHANGELIST.md:L1-L36`](https://github.com/Reality-Rode/core/blob/fix/p0-isolation-30f2/CHANGELIST.md#L1-L36) Record this PR’s scope and verification.
+- [`dashboard/src/pages/Studio.tsx:L468-L493`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/pages/Studio.tsx#L468-L493) filters role cards by name, ID and published tags. [The proposal editor](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/pages/Studio.tsx#L1810-L1821) keeps the original role path and provides a way to keep a blocked draft.
+- [`dashboard/src/components/RoleTagEditor.tsx:L1-L158`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/components/RoleTagEditor.tsx#L1-L158) adds searchable choices, removable chips, clear and cancel actions, and synchronizes the controls with the current Markdown.
+- [`dashboard/src/lib/roleTags.ts:L1-L31`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/lib/roleTags.ts#L1-L31) matches labels, suppresses duplicate choices and keeps new role IDs aligned with generated starter text.
+- [`dashboard/src/lib/api.ts:L753-L763`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/lib/api.ts#L753-L763) requests the selected organization's tag catalog and draft previews.
+- [`packages/pipeline/src/pipeline/authoring.py:L133-L260`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/src/pipeline/authoring.py#L133-L260) reads active roles and edits only the top-level display labels. [Preview and staging](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/src/pipeline/authoring.py#L517-L519) validate explicit labels.
+- [`packages/pipeline/tests/test_authoring.py:L769-L955`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/tests/test_authoring.py#L769-L955) covers routing, permissions, organization isolation, promotion, clearing, YAML preservation and active managed runs.
+- [`dashboard/scripts/role-tag.test.mjs:L1-L41`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/scripts/role-tag.test.mjs#L1-L41) tests filtering, duplicates, empty labels and changing a starter ID.
+- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/package.json#L8) includes the role tag tests in the dashboard suite.
+- [`dashboard/scripts/role-tag-smoke.mjs:L217-L392`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/scripts/role-tag-smoke.mjs#L217-L392) exercises the editor in a headless browser against two disposable organizations.
+- [`docs/ui-spec.md:L57-L63`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/docs/ui-spec.md#L57-L63) explains how to edit and publish labels.
+- [`docs/roadmap.md:L15`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/docs/roadmap.md#L15) records the verification evidence and [milestone 11](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/docs/roadmap.md#L59) lists the remaining collaborative workflow checks.
+- [`CHANGELIST.md:L1-L33`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/CHANGELIST.md#L1-L33) records this change and its verification.
 
 ## Why
 
-The default organization shares its root with the checkout. A link into a named organization could pass the existing root check and select its private files. The new checks reject that overlap before callers receive paths.
+Role suggestions already use `tags`. Studio reads them until the first label edit and then writes `studio_tags`. An explicit empty list keeps a cleared role empty after reload. Routing keywords, allowed knowledge tags, required policies and permissions stay unchanged.
 
 ## Subsystem Impact
 
-Organization resolution now rejects overlapping layouts. Dispatch, retry and tracing behavior stays unchanged. These tests use temporary projects, private mock responses and a local trace processor. A trusted operator must still protect the files and confirm non-delivery before retrying. Revocation cannot recall material already sent.
+Studio uses the existing local authoring and proposal flow. The role definition still includes its frontmatter in model instructions. Promotion waits for dependent work to finish, and the owner can leave the proposal staged. No new dependencies or migrations are required.
 
 ## Verification
 
-| Synthetic check | Original | Changed |
-| --- | --- | --- |
-| Five default directories and one redirected organization directory | Six overlaps accepted | Six refused |
-| Same paths and run IDs, distinct instructions and inputs, reverse-order retries | Passed | Passed with separate trace destinations and stable operation IDs |
-| Foreign provider and foreign retry ID | Refused | Refused |
-| Grant removed after claim, before retry or after retry claim | Passed | No snapshot read or stale response. Peer retry succeeded. |
-
-Run from the repository root with the corresponding package sources on PYTHONPATH.
-
-- `python -B -m pytest -q packages/pipeline/tests/test_org_isolation.py packages/pipeline/tests/test_dispatch_boundaries.py -k "directory_cannot_alias or namespace_cannot_be_redirected or interleaved_private or withdrawal_blocks" --tb=line` gave six failures and four passes with the original sources and ten passes with this branch.
-- `python -B -m pytest -q packages/pipeline/tests/test_org_resolver.py packages/pipeline/tests/test_org_runtime.py packages/pipeline/tests/test_org_workflow_integration.py packages/pipeline/tests/test_workflow_inputs.py packages/pipeline/tests/test_workflow_access.py packages/pipeline/tests/test_workflow_controller.py packages/pipeline/tests/test_dispatch_boundaries.py packages/pipeline/tests/test_folder_access.py packages/pipeline/tests/test_workflow_references.py packages/pipeline/tests/test_studio_documents.py packages/runtime/tests/test_trace_isolation.py packages/pipeline/tests/test_org_isolation.py --tb=short` passed all 208 tests.
-- `python -B -m pytest -q packages/pipeline/tests packages/runtime/tests --tb=line` started as a separate regression run. See the issue handoff for the final result.
+- From the repository root with local package sources, `python -B -m pytest -q packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_run_management.py` passed 70 tests.
+- In `dashboard` with Node 24, `npm ci --no-audit --no-fund`, `npm test` (222 tests) and `npm run build` passed.
+- In `dashboard` with a local Python environment and Chromium, `node scripts/role-tag-smoke.mjs` passed. It checked keyboard and touch input, cancellation, source edits, promotion, search after reload, organization separation and retaining a blocked proposal.
 - `git diff --check` passed.

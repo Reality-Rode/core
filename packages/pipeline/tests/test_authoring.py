@@ -766,6 +766,194 @@ def test_visual_workflow_cli_uses_loaded_path_and_only_stages_on_request(tmp_pat
     assert "max_transport_retries: 0" in nested.read_text(encoding="utf-8")
 
 
+@pytest.fixture
+def role_tag_preview(tmp_path, monkeypatch, capsys):
+    def request(action, *, organization="default", status=0, overrides=(), **fields):
+        payload = {"kind": "role", "role_tag_action": action, **fields}
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(payload)))
+        args = ["--repo", str(tmp_path)]
+        if organization is not None:
+            args += ["--org", organization]
+        assert authoring_main([*args, *overrides, "preview"]) == status
+        result = json.loads(capsys.readouterr().out)
+        assert result["ok"] is (status == 0)
+        return result
+
+    return request
+
+
+def test_role_tag_preview_roundtrip_and_promotion_keep_routing(tmp_path, role_tag_preview):
+    from pipeline.session_hook import suggest_role
+
+    kdir, edir = _seed_kdir(tmp_path)
+    live = kdir / "roles" / "role-coordinator.md"
+    original = live.read_text(encoding="utf-8")
+    source = original.replace(
+        "tags: [coordination]\nrequired_ids:",
+        "tags: [coordination] # routing\nrouting_keywords: [handoff]\n"
+        "metadata: {studio_tags: [nested]}\nrequired_ids:",
+    ) + "\nA code example with `studio_tags: [body]`.\n"
+    live.write_text(source, encoding="utf-8")
+    routing_before = suggest_role("orchards coordination", kdir, "feature-delivery")
+    assert routing_before["ok"]
+    draft = role_tag_preview("draft", artifact_markdown=source)
+    assert draft["tags"] == ["coordination"]
+    assert draft["artifact_markdown"] == source
+    values = ["Orchards", "Café 😀", "a: b # label", "yes"]
+    edited = role_tag_preview("draft", artifact_markdown=source, tags=values)
+    metadata = yaml.safe_load(source.split("---")[1])
+    updated, body = edited["artifact_markdown"].split("---")[1:]
+    assert yaml.safe_load(updated) == {**metadata, "studio_tags": values}
+    assert "tags: [coordination] # routing" in updated
+    assert body == source.split("---")[2]
+    assert not (kdir / "proposals").exists()
+    cleared = role_tag_preview("draft", artifact_markdown=edited["artifact_markdown"], tags=[])
+    assert "studio_tags: []\n---" in cleared["artifact_markdown"]
+    assert role_tag_preview("draft", artifact_markdown=cleared["artifact_markdown"])["tags"] == []
+
+    proposal = stage_proposal(kind="role", target_id="role-coordinator", knowledge_dir=kdir,
+                              evals_dir=edir, artifact_markdown=edited["artifact_markdown"])["proposal"]
+    assert live.read_text(encoding="utf-8") == source
+    assert promote_proposal(kdir, proposal["id"], evals_dir=edir)["ok"]
+    reopened = get_live_doc(kdir, edir, "role", "role-coordinator")["markdown"]
+    assert reopened == edited["artifact_markdown"]
+    assert role_tag_preview("draft", artifact_markdown=reopened)["tags"] == values
+    assert role_tag_preview("catalog")["roles"] == [{"id": "role-coordinator", "tags": values}]
+    assert suggest_role("orchards coordination", kdir, "feature-delivery") == routing_before
+
+    cleared_proposal = stage_proposal(kind="role", target_id="role-coordinator", knowledge_dir=kdir,
+                                      evals_dir=edir, artifact_markdown=cleared["artifact_markdown"])["proposal"]
+    assert promote_proposal(kdir, cleared_proposal["id"], evals_dir=edir)["ok"]
+    reopened = get_live_doc(kdir, edir, "role", "role-coordinator")["markdown"]
+    assert reopened == cleared["artifact_markdown"]
+    assert role_tag_preview("draft", artifact_markdown=reopened)["tags"] == []
+    assert role_tag_preview("catalog")["roles"] == [{"id": "role-coordinator", "tags": []}]
+    assert suggest_role("orchards coordination", kdir, "feature-delivery") == routing_before
+
+
+def test_role_tag_catalog_uses_authorized_org_roles_and_handles_missing_tags(tmp_path, role_tag_preview):
+    _seed_kdir(tmp_path)
+    for org_id in ("garden", "studio"):
+        create(tmp_path, org_id, org_id, template="empty")
+        org = resolve_org(tmp_path, org_id)
+        for role_id in (f"role-{org_id}", "role-common"):
+            staged = _stage_blank_org_role(org, role_id)
+            assert promote_proposal(org.knowledge_dir, staged["id"], org=org)["ok"]
+            org = resolve_org(tmp_path, org_id)
+        manifest_path = org.org_root / "org.yaml"
+        manifest = yaml.safe_load(manifest_path.read_bytes())
+        manifest["active_roles"].remove("role-common")
+        manifest["excluded_ids"] = ["role-common"]
+        manifest_path.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+
+        role_path = org.knowledge_dir / "roles" / f"role-{org_id}.md"
+        source = role_path.read_text(encoding="utf-8")
+        assert role_tag_preview("draft", organization=org_id, artifact_markdown=source)["tags"] == []
+        if org_id == "garden":
+            draft = role_tag_preview("draft", organization=org_id, artifact_markdown=source, tags=["Canopy"])
+            proposal = stage_proposal(kind="role", target_id="role-garden", knowledge_dir=org.knowledge_dir,
+                                      artifact_markdown=draft["artifact_markdown"], org=org)["proposal"]
+            assert promote_proposal(org.knowledge_dir, proposal["id"], org=org)["ok"]
+            reopened = get_live_doc(org.knowledge_dir, None, "role", "role-garden")["markdown"]
+            assert role_tag_preview("draft", organization=org_id, artifact_markdown=reopened)["tags"] == ["Canopy"]
+
+    assert role_tag_preview("catalog", organization="garden")["roles"] == [{"id": "role-garden", "tags": ["Canopy"]}]
+    assert role_tag_preview("catalog", organization="studio")["roles"] == [{"id": "role-studio", "tags": []}]
+    assert role_tag_preview("catalog")["roles"] == [{"id": "role-coordinator", "tags": ["coordination"]}]
+    legacy = tmp_path / "knowledge" / "roles" / "role-malformed.md"
+    legacy.write_text("---\nid: role-malformed\ntype: role\ntags: true\n---\n", encoding="utf-8")
+    assert role_tag_preview("catalog")["roles"] == [
+        {"id": "role-coordinator", "tags": ["coordination"]},
+        {"id": "role-malformed", "tags": []},
+    ]
+    assert "explicit organization" in role_tag_preview("catalog", organization=None, status=1)["error"]
+    rejected = role_tag_preview("catalog", status=1, overrides=("--knowledge-dir", str(tmp_path / "knowledge")))
+    assert "path overrides" in rejected["error"]
+
+
+def test_role_tag_promotion_stays_blocked_by_managed_run(tmp_path, monkeypatch, role_tag_preview):
+    from pipeline import run_management
+    from pipeline.workflow_access import WorkflowAccess
+    from test_workflow_access import _fixture
+
+    _fixture(tmp_path, monkeypatch)
+    org = resolve_org(tmp_path)
+    kdir, edir = org.knowledge_dir, org.org_root / "evals" / "roles"
+    live = kdir / "role-first.md"
+    original = (
+        "---\nid: role-first\ntype: role\nsource: studio\nowner: team\nconfidence: 0.9\n"
+        "effective_from: 2026-01-01\ntags: [coordination]\n---\nRole guidance.\n"
+    )
+    live.write_text(original, encoding="utf-8")
+    WorkflowAccess(org).controller().start("one", "Coordinate the fixture", "managed")
+    doc = get_live_doc(kdir, edir, "role", "role-first")
+    draft = role_tag_preview("draft", artifact_markdown=doc["markdown"], tags=["Descriptive"])
+    proposal = stage_proposal(kind="role", target_id="role-first", knowledge_dir=kdir, evals_dir=edir,
+                              target_relpath=doc["target_relpath"], artifact_markdown=draft["artifact_markdown"],
+                              org=org)["proposal"]
+    assert proposal["target_relpath"] == "role-first.md"
+    runs = run_management.manage_runs(org, {"action": "list", "proposal_id": proposal["id"]})["runs"]
+    assert [run["run_id"] for run in runs] == ["one"]
+    with pytest.raises(run_management.RunRequestError, match="managed runs"):
+        promote_proposal(kdir, proposal["id"], evals_dir=edir, org=org)
+    assert get_proposal(kdir, proposal["id"])["proposal"]["status"] == "staged"
+    assert live.read_text(encoding="utf-8") == original
+
+
+def test_role_tag_splice_preserves_comments_crlf_and_literals(role_tag_preview):
+    source = ("---  \n" "type: role\n" "studio_tags: # labels\n" "- 'Old # value' # old note\n"
+              "# another note\n" "- Previous # last note\n" "# keep above owner\n" "owner: team\n" "---\n" "\n"
+              "Body with a synthetic Bearer token: Bearer fixture-token-12345\n").replace("\n", "\r\n")
+    result = role_tag_preview("draft", artifact_markdown=source, tags=["Active"])
+    edited = result["artifact_markdown"]
+    assert edited.startswith("---  \r\ntype: role\r\nstudio_tags: # labels\r\n  [Active] # last note\r\n")
+    assert "# old note\r\n# another note\r\n# keep above owner\r\nowner: team\r\n" in edited
+    assert "Old # value" not in edited
+    assert edited.split("---")[-1] == source.split("---")[-1]
+    assert "\n" not in edited.replace("\r\n", "")
+    assert role_tag_preview("draft", artifact_markdown=edited)["tags"] == ["Active"]
+
+
+def test_role_tag_splice_keeps_block_scalar_header_comment(role_tag_preview):
+    source = "---\ntype: role\nstudio_tags:\n  - >- # keep this\n    Folded label\nowner: team\n---\n"
+    draft = role_tag_preview("draft", artifact_markdown=source, tags=["Active"])
+    assert "studio_tags:\n  [Active]\n# keep this\nowner: team" in draft["artifact_markdown"]
+
+
+@pytest.mark.parametrize("yaml_text", [
+    "type: role\nstudio_tags: [one]\nstudio_tags: [two]",
+    "type: role\ntags: &tags [one]\nstudio_tags: *tags",
+    "type: role\nstudio_tags: [one, ONE]",
+    "type: role\nstudio_tags: ['  ']",
+    "type: role\nstudio_tags: [false]",
+    "type: role\n# break --- delimiter\nstudio_tags: [one]",
+    "type: policy\nstudio_tags: [one]",
+])
+def test_role_tag_draft_rejects_invalid_source(role_tag_preview, yaml_text):
+    role_tag_preview("draft", status=1, artifact_markdown=f"---\n{yaml_text}\n---\n", tags=["New"])
+
+
+@pytest.mark.parametrize("invalid", [
+    "[one, ONE]", "['  ']", "[false]", "null", "['a---b']", "[one]\nstudio_tags: [two]",
+])
+def test_role_preview_and_stage_reject_invalid_explicit_tags(tmp_path, invalid):
+    kdir, edir = _seed_kdir(tmp_path)
+    markdown = (kdir / "roles" / "role-coordinator.md").read_text(encoding="utf-8")
+    payload = dict(kind="role", target_id="role-coordinator", knowledge_dir=kdir, evals_dir=edir,
+                   artifact_markdown=markdown.replace("required_ids:", f"studio_tags: {invalid}\nrequired_ids:"))
+    for command in (preview_proposal, stage_proposal):
+        with pytest.raises(ValueError, match="Role tags|unique keys"):
+            command(**payload)
+    assert not (kdir / "proposals").exists()
+
+
+@pytest.mark.parametrize("tag", ["a---b", "a\nb", "a\tb", "a\u2028b"])
+def test_role_tag_values_cannot_escape_the_frontmatter(role_tag_preview, tag):
+    source = "---\ntype: role\n---\nBody\n"
+    rejected = role_tag_preview("draft", status=1, artifact_markdown=source, tags=[tag])
+    assert "Role tags cannot contain" in rejected["error"]
+
+
 def test_panel_reads_recheck_org_and_current_source(tmp_path: Path) -> None:
     kdir, _ = _seed_kdir(tmp_path)
     for kind, doc_id in (("role", "role-coordinator"), ("workflow", "feature-delivery"), ("policy", "policy-auth")):

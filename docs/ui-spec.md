@@ -54,6 +54,14 @@ Managed runs must match the workflow ID and ordered step IDs and roles. For an a
 
 In local **Run history**, **Open sessions** lets the owner review direct sessions for the selected organization, team and workflow. **Cancel session** requires confirmation and a current session record. Cancellation preserves history and appears as a cancelled outcome. **Manage workflow runs** covers managed runs and requires operator authorization for cancellation.
 
+### Editing role tags
+
+In the local **Studio → Roles** tab, search by role name, ID or tag. Choose **Edit** or **New role**. Under **Role tags**, type part of a label and tap a suggestion, or use the arrow keys and Enter. Choose **Add** to create a label. Escape closes the list. A tag can appear only once on a role, regardless of case.
+
+Use the remove button on a chip or **Clear tags** to leave the role with no tags. **Cancel tag changes** restores the source from before the chip edits. Editing the Markdown directly starts a new set of edits. Preview the diff and choose **Stage Proposal** to save it for review. If an active run or session depends on this role, choose **Keep draft** and return to **Organization proposals** after it finishes. Promotion updates search and suggestions in the current organization.
+
+The advanced editor stores these labels in `studio_tags`. A role without that field starts with its existing `tags`. Clearing the chips writes `studio_tags: []` so the old labels stay cleared on reload. The picker leaves routing inputs (`tags` and `routing_keywords`), eligible knowledge (`allowed_tags`), required policies and permissions unchanged. As with other role metadata, use labels suitable for the role's instructions.
+
 ### Editing a workflow
 
 In **Studio → Workflows → New workflow**, enter a unique **Target ID** and select an execution mode. The ID does not determine the mode. For example, a name ending in `-local` can still refer to a managed workflow.
