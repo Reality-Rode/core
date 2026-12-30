@@ -86,8 +86,9 @@ Start PowerShell at the root of a checkout containing the evaluation CLI. Adjust
 ```powershell
 $harness = (Get-Location).Path
 $env:PYTHONPATH = (Get-ChildItem (Join-Path $harness 'packages') -Directory | ForEach-Object { Join-Path $_.FullName 'src' }) -join ';'
-$python = 'D:\reality-rode\core\.venv\Scripts\python.exe'
-& $python -B -m pipeline.studio_evaluation freeze --config 'D:\private\studio\config.json' --out 'D:\private\studio\plan.json'
+$python = Join-Path $harness '.venv\Scripts\python.exe' # or a shared environment
+$dir = Join-Path $HOME 'studio-private' # keep outside every checkout
+& $python -B -m pipeline.studio_evaluation freeze --config "$dir\config.json" --out "$dir\plan.json"
 & $python -B -m pipeline.studio_evaluation check
 ```
 
@@ -112,13 +113,13 @@ Use one to eight noninterlaced, 8-bit RGB or RGBA PNGs per review candidate. Eac
 Create a blind review packet from technically passing candidates. Open `review.html` locally. Keep the packet directory and `private-key.json` private, and share only `review.html` with the director. The page shuffles comparison order and assigns the sides independently. The labels omit team, checkout and run metadata. Inspect the larger image when a cue is too small to judge. Pairing may produce a solo candidate when only one arm passed. The director judges each visible candidate as acceptable or unacceptable, then selects left, right, tie or neither for a pair and records a reason. Check every displayed capture visually. Blank, uniform or otherwise unusable PNGs never establish acceptance. For a real decision, supply the corresponding anonymized playable build under its comparison number and side. The reviewer must play it before judging. Do not reveal the label mapping.
 
 ```powershell
-& $python -B -m pipeline.studio_evaluation review --plan 'D:\private\studio\plan.json' --attempts 'D:\private\studio\attempts.json' --media 'D:\private\studio\media' --out 'D:\private\studio\review-01'
+& $python -B -m pipeline.studio_evaluation review --plan "$dir\plan.json" --attempts "$dir\attempts.json" --media "$dir\media" --out "$dir\review-01"
 ```
 
 The director downloads a JSON answer file from the page. Keep the key private and score only with the matching packet's key and answers. Partial review is allowed. A solo candidate gets an individual acceptance decision and reason with no pair preference. A missing judgment remains undecided.
 
 ```powershell
-& $python -B -m pipeline.studio_evaluation score --plan 'D:\private\studio\plan.json' --attempts 'D:\private\studio\attempts.json' --media 'D:\private\studio\media' --key 'D:\private\studio\review-01\private-key.json' --answers 'D:\private\studio\director-decisions.json' --out 'D:\private\studio\aggregate.json'
+& $python -B -m pipeline.studio_evaluation score --plan "$dir\plan.json" --attempts "$dir\attempts.json" --media "$dir\media" --key "$dir\review-01\private-key.json" --answers "$dir\director-decisions.json" --out "$dir\aggregate.json"
 ```
 
 Scoring validates the frozen plan, receipts, pair eligibility and image digests. It reports technical and creative categories, effort totals, player measurements and accepted cost when the required data exists. Do not infer acceptance or a winner from missing player or director evidence, holdouts, controls, prices or unverified receipts. To measure coverage before review, omit both `--key` and `--answers` and choose a new score file. A recommendation is advisory. The release decision stays pending until a separate review of live controls and director signoff.
