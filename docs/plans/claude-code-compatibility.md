@@ -225,7 +225,7 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-05. Enforce role limits before edits
 
-**Status.** Built, awaiting merge. CC-06 registers the hook with `POLICY_MATCHER` and `POLICY_ON_FAILURE` from `P/claude_hook.py`. On Windows, 95% of checks finished within 300 ms, including about 70 ms to start Python, so the current design stays. A role without edit rights cannot write any file, including Claude Code's own plan file. Changing the role or task from a limited session asks the user first.
+**Status.** Built, awaiting merge. CC-06 registers the hook with `POLICY_MATCHER` and `POLICY_ON_FAILURE` from `P/claude_hook.py`. On Windows, 95% of checks finished within 300 ms, including about 70 ms to start Python, so the current design stays. A role without edit rights cannot write any file, including Claude Code's own plan file. Changing the role or task from a limited session asks the user first. A subagent works inside its parent's assigned paths, but has its own role. A reviewer can therefore start an implementer that may edit, as a coordinator does. CC-07 can narrow this.
 
 **Problem.** A reviewer's edit is discovered only when the session is recorded, and some edit tools are missed (F6).
 

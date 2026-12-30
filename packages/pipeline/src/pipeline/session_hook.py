@@ -880,7 +880,15 @@ def _save_state(
             temporary_path = Path(temporary.name)
         try:
             temporary_path.write_text(contents, encoding="utf-8")
-            temporary_path.replace(p)
+            # Windows refuses this for the moment another process reads the file.
+            for wait in (0.02, 0.05, 0.1, 0.2, 0.4, 0):
+                try:
+                    temporary_path.replace(p)
+                    break
+                except PermissionError:
+                    if not wait:
+                        raise
+                    time.sleep(wait)
         finally:
             temporary_path.unlink(missing_ok=True)
     else:

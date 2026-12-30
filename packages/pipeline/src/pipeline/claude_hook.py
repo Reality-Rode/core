@@ -267,6 +267,7 @@ class Adapter:
 
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
         """Return the role pack and session notes, within Claude Code's limit."""
+        _require_version()
         heading = f"RealityRode is active. Session: {state['harness_session']}\n"
         if state["parent"]:
             notes = "RealityRode records this agent when it finishes. Do not run admit or record yourself."
@@ -297,7 +298,19 @@ class Adapter:
     def show(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
         reply = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
         self._check(reply)
+        if reply.get("session_file") and state.get("session_file") != reply["session_file"]:
+            state["session_file"] = reply["session_file"]
+            self.save(key, state)
         return reply
+
+    def limits(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
+        """Read the harness's own file, so a handoff or role change applies to the next call."""
+        if not state.get("session_file"):  # Saved before this adapter kept the path.
+            with self.lock(key):
+                self.show(key, state)
+        path = Path(state["session_file"])
+        # The harness may be halfway through writing the file.
+        return _when_free(lambda: json.loads(path.read_text(encoding="utf-8")), (PermissionError, ValueError))
 
     # Events
 
@@ -347,14 +360,19 @@ class Adapter:
         if tool in _OTHER_TOOLS or _READING_MCP_TOOL.fullmatch(tool):
             return {}
         arguments = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
-        state = self.load(_actor(event))
-        # Read the harness's own file, so a handoff or role change applies to the next call.
-        limits = json.loads(_when_free(lambda: Path(state["session_file"]).read_text(encoding="utf-8"))) if state else {}
+        _require_version()
+        key = _actor(event)
+        state = self.load(key)
+        limits = self.limits(key, state) if state else {}
+        scopes = [limits]
+        # An agent has its own role, but it works inside the paths of the session that started it.
+        if state and state["parent"] and (owner := self.load(state["parent"])):
+            scopes.append(self.limits(state["parent"], owner))
         role = limits.get("role_id")
-        assigned = limits.get("assigned_paths") or []
-        read_only = (not state or limits.get("cancelled") is True
-                     or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
-                     or bool(limits.get("studio_project") and not assigned))
+        assigned = [scope for scope in scopes if scope.get("assigned_paths")]
+        read_only = (not state or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
+                     or any(scope.get("cancelled") is True or scope.get("studio_project") and not scope.get("assigned_paths")
+                            for scope in scopes))
         if not read_only and not assigned:
             return {}
         who = f"The role {role}" if role else "A session that RealityRode has not admitted"
@@ -364,10 +382,12 @@ class Adapter:
                            else f"Ask the user to send a new message, or run `{self.command('check')}`.")
                 return _decision("deny", f"{who} may not edit files. {instead}")
             path = str(arguments.get("file_path") or arguments.get("notebook_path") or "")
-            if _assigned(path, event, state, limits):
+            outside = next((scope for scope in assigned or scopes if not _assigned(path, event, state, scope)), None)
+            if outside is None:
                 return {}
-            return _decision("deny", f"{who} may edit only {json.dumps(assigned)}. Work inside these paths, or ask the "
-                                     "user to assign this one.")
+            return _decision("deny", f"{who} may edit only {json.dumps(outside.get('assigned_paths') or [])}. Work inside "
+                                     "these paths, or ask the user to assign this one. A folder must be assigned with a "
+                                     "\"/\" at the end.")
         if tool in _SHELL_TOOLS:
             command = str(arguments.get("command") or "")
             # Changing the role or task can lift the limits, so the user decides.
@@ -413,9 +433,10 @@ class Adapter:
                 self.save(key, state)
                 return _context_reply(event, self.context(key, state, self.show(key, state)))
             owner = self.load(parent) or {}
+            role = self.limits(parent, owner).get("role_id") if owner else None  # A handoff may have changed it.
             kind = str(event.get("agent_type") or "agent")
             return self.begin(event, key, parent, owner.get("project") or _project(event),
-                              _summary(f"Claude Code agent: {kind}"), kind, owner.get("role"))
+                              _summary(f"Claude Code agent: {kind}"), kind, role)
 
     def subagent_stop(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _actor(event)
@@ -614,7 +635,10 @@ _PLAIN_ARGUMENTS = re.compile(r"[A-Za-z0-9 _=-]*")
 
 
 def _only_reads(command: str) -> bool:
-    command = re.sub(r" 2>(&1|/dev/null)(?= |$)", "", command)  # Joins or drops error output only.
+    command = re.sub(r" 2>(&1| ?/dev/null)(?= |$)", "", command)  # Joins or drops error output only.
+    # Operators inside quotes are text. Skip this where Bash and PowerShell could disagree about where a quote ends.
+    if not re.search("[\\\\\u2018-\u201f]|--%", command):
+        command = re.sub(r"\"[^\"]*\"|'[^']*'", lambda quoted: re.sub(r"[|;&<>(){}]", "_", quoted[0]), command)
     if _UNUSUAL.search(command):
         return False
     for part in re.split(r"&&|[|]{1,2}|;", command):
@@ -623,6 +647,10 @@ def _only_reads(command: str) -> bool:
         if not words or any(_ACTING_OPTION.match(word) for word in words):
             return False
         if words[0] == "git":
+            if words[1:2] == ["--no-pager"]:
+                del words[1]
+            if words[1:] == ["branch", "--show-current"]:
+                continue
             if len(words) < 2 or words[1] not in _READING_GIT:
                 return False
         elif words[0].lower() not in _READING_COMMANDS:
@@ -697,13 +725,13 @@ def _summary(text: str) -> str:
     return words if len(words) <= TASK_LIMIT else words[:TASK_LIMIT].rsplit(" ", 1)[0] + "..."
 
 
-def _when_free(action):
+def _when_free(action, busy: type[Exception] | tuple[type[Exception], ...] = PermissionError):
     """Windows refuses to read or replace a file for the moment another process has it open."""
     deadline = time.monotonic() + FILE_WAIT_SECONDS
     while True:
         try:
             return action()
-        except PermissionError:
+        except busy:
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.02)

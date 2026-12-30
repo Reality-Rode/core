@@ -586,6 +586,48 @@ def test_an_agent_has_the_limits_of_its_own_role(host):
     assert host.fire("PreToolUse") == {}
 
 
+@pytest.fixture
+def agent(host):
+    """Start a general agent and return the decision for its edit."""
+    def edit(path="a.py"):
+        host.fire("SubagentStart", agent_type="general-purpose")
+        reply = host.fire("PreToolUse", sample="PreToolUse.subagent", tool_name="Write", cwd=str(host.project),
+                          tool_input={"file_path": path})
+        return reply.get("hookSpecificOutput", {}).get("permissionDecision")
+    return edit
+
+
+def test_an_agent_follows_the_parents_role_after_a_handoff(host, agent):
+    host.prompt()
+    assert session_hook.main([*host.options(), "handoff", f"--session={SESSION}", "--text=Check it", f"--repo={host.project}"]) == 0
+    assert host.session()["role_id"] != "role-implementer" and host.policy("Write", file_path="a.py")[0] == "deny"
+    assert agent() == "deny"
+    assert host.session(CHILD)["role_id"] == host.session()["role_id"]
+
+
+def test_an_agent_works_inside_the_parents_assigned_paths(host, agent):
+    host.git("init", "-q")
+    host.assign("src/")
+    assert agent("src/a.py") is None
+    assert host.session(CHILD)["role_id"] == "role-implementer" and not host.session(CHILD).get("assigned_paths")
+    assert agent("other.py") == "deny"
+    # A later change to the parent also reaches an agent that is already running.
+    saved = host.data / "role-sessions" / f"{SESSION}.json"
+    saved.write_text(json.dumps(host.session() | {"assigned_paths": ["docs/"]}))
+    assert agent("src/a.py") == "deny" and agent("docs/a.md") is None
+    saved.write_text(json.dumps(host.session() | {"cancelled": True}))
+    assert agent("docs/a.md") == "deny"
+
+
+def test_a_reviewing_agent_stays_read_only_beside_a_documentation_assignment(host):
+    host.prompt()
+    host.fire("SubagentStart", agent_type="code-reviewer")
+    saved = host.data / "role-sessions" / f"{SESSION}.json"
+    saved.write_text(json.dumps(host.session() | {"docs_only": True, "assigned_paths": ["docs/"]}))
+    child = host.fire("PreToolUse", sample="PreToolUse.subagent", tool_name="Write", tool_input={"file_path": "docs/a.md"})
+    assert child["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
 def test_an_edit_needs_an_assigned_path(host):
     host.git("init", "-q")
     host.assign("src/,docs/guide.md")
@@ -637,7 +679,8 @@ def test_paths_are_relative_to_the_top_of_the_repository(host):
 
 @pytest.mark.parametrize("command", [
     "git diff main | head -20", "git status && git log --oneline -5", "cat src/a.py", "rg -n 'a b' src 2>/dev/null",
-    "Get-Content src/a.py", "ls -la; pwd", "git diff 2>&1",
+    "Get-Content src/a.py", "ls -la; pwd", "git diff 2>&1", 'rg "foo|bar" src', 'git log --format="%h | %s"',
+    "git --no-pager diff", 'grep -rn "def f(" src', "git branch --show-current", "git show --stat 2> /dev/null",
 ])
 def test_a_reviewer_can_read_through_the_shell(host, command):
     host.prompt(REVIEW)
@@ -650,6 +693,10 @@ def test_a_reviewer_can_read_through_the_shell(host, command):
     "git diff --out\\put=a", "git diff --ext-diff", "git grep -Oless x", "git grep --open-files-in-pager=x y", "rg --pre x y",
     "cat a | tee b", "cat a & rm b", "cat $(rm a)", "cat `rm a`", "cat a\nrm b", "ls;", "", "sed -i s/a/b/ a", "find . -delete",
     "pytest", "cat a 2>b", "cat a 2>&1x", "Get-Content a | Set-Content b", "ls (rm a)", "& rm a",
+    # Quotes that end earlier in one shell than in another, or that still run something.
+    'echo \\"; rm x; echo "a"', 'echo "a\u201d; rm x; echo \u201cb"', 'echo "$(rm x)"', 'echo "a" ; rm x ; echo "b"',
+    "echo \"it's\"; rm x; echo 'a'", 'git log --% "a\' | rm x \'"', "git branch new", "git branch --show-current new",
+    "git --no-pager commit", 'git diff "--output=a|b"', 'echo "a; rm x',
 ])
 def test_the_user_decides_about_other_shell_commands(host, command):
     host.prompt(REVIEW)
@@ -690,6 +737,7 @@ def test_edits_are_refused_when_the_limits_are_unknown(host, monkeypatch):
     assert host.policy("Edit", file_path="a.py")[0] is None
     saved = host.data / "role-sessions" / f"{SESSION}.json"
     text = saved.read_text(encoding="utf-8")
+    monkeypatch.setattr(claude_hook, "FILE_WAIT_SECONDS", 0.1)
     for damaged in ("", "[]", "{"):
         saved.write_text(damaged)
         decision, reason = host.policy("Edit", file_path="a.py")
@@ -735,6 +783,39 @@ def test_an_old_claude_code_is_refused(host, monkeypatch, agent, admitted):
     reply = host.prompt()
     assert ("RealityRode is active" in context(reply)) is admitted
     assert ("2.1.295 or later" in context(reply)) is not admitted
+
+
+def test_an_admitted_session_is_refused_after_a_downgrade(host, monkeypatch):
+    host.prompt()
+    monkeypatch.setenv("AI_AGENT", "claude-code_2-1-200_harness")
+    assert "2.1.295 or later" in context(host.fire("SessionStart"))
+    decision, reason = host.policy("Edit", file_path="a.py")
+    assert decision == "deny" and "2.1.295 or later" in reason
+
+
+def test_a_draft_without_the_session_file_is_repaired(host):
+    host.prompt()
+    path = host.data / "claude-sessions" / SESSION / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    del state["session_file"]
+    path.write_text(json.dumps(state))
+    assert host.policy("Edit", file_path="a.py")[0] is None
+    assert json.loads(path.read_text(encoding="utf-8"))["session_file"]
+
+
+def test_policy_checks_and_harness_saves_do_not_break_each_other(host):
+    host.prompt()
+    state, adapter = host.session(), host.adapter()
+    event = {"hook_event_name": "PreToolUse", "session_id": SESSION, "tool_name": "Edit",
+             "tool_input": {"file_path": "a.py"}, "cwd": str(host.project)}
+    with ThreadPoolExecutor(1) as pool:
+        saves = pool.submit(lambda: [session_hook._save_state(host.data, SESSION, dict(state), atomic=turn % 2 == 0)
+                                     for turn in range(100)])
+        checks = 0
+        while not saves.done() or not checks:
+            assert adapter.policy(event) == {}
+            checks += 1
+        saves.result()
 
 
 def test_every_edit_tool_counts_as_an_edit_in_the_record(host):
