@@ -86,7 +86,7 @@ Using the same interpreter and private files as the review, select a pair from t
 
 ```powershell
 $org = 'studio-sandbox'
-$dir = 'D:\private\studio'
+$dir = Join-Path $HOME 'studio-private'
 $review = @(
     '--plan', "$dir\plan.json", '--attempts', "$dir\attempts.json",
     '--media', "$dir\media", '--key', "$dir\review-01\private-key.json",
@@ -117,11 +117,13 @@ Run the supervised Unity pilot with two separate checkouts. Start in a trusted h
 Adjust the example paths for your machine. In PowerShell, confirm the target revision and clean state.
 
 ```powershell
-$harness = 'D:\reality-rode\worktrees\studio-playtest-harness'
-$target = 'D:\reality-rode\worktrees\studio-playtest-target'
-$output = 'D:\reality-rode\output\studio-playtest\run-01'
-$editor = 'C:\Program Files\Unity\Hub\Editor\6000.4.11f1\Editor\Unity.exe'
-$env:PATH = 'C:\Program Files\Git\cmd;' + $env:PATH
+$rrRoot = Join-Path $HOME 'reality-rode' # the folder that contains your checkouts
+$harness = Join-Path $rrRoot 'worktrees\studio-playtest-harness'
+$target = Join-Path $rrRoot 'worktrees\studio-playtest-target'
+$output = Join-Path $rrRoot 'output\studio-playtest\run-01'
+$python = Join-Path $rrRoot 'core\.venv\Scripts\python.exe'
+$editor = Join-Path $env:ProgramFiles 'Unity\Hub\Editor\6000.4.11f1\Editor\Unity.exe'
+$env:PATH = (Join-Path $env:ProgramFiles 'Git\cmd') + ';' + $env:PATH
 Set-Location $harness
 $env:PYTHONPATH = (Get-ChildItem (Join-Path $harness 'packages') -Directory | ForEach-Object { Join-Path $_.FullName 'src' }) -join ';'
 $revision = (git -C $target rev-parse HEAD).Trim()
@@ -134,15 +136,15 @@ New-Item -ItemType Directory -Force -Path (Split-Path $output) | Out-Null
 Create and validate the named organization once in the harness checkout. Bind it to the clean target checkout.
 
 ```powershell
-& 'D:\reality-rode\core\.venv\Scripts\python.exe' -B -m pipeline.orgs create studio-pilot --name 'Studio Pilot' --template game-dev-studio --target-repo $target
-& 'D:\reality-rode\core\.venv\Scripts\python.exe' -B -m pipeline.orgs validate studio-pilot
+& $python -B -m pipeline.orgs create studio-pilot --name 'Studio Pilot' --template game-dev-studio --target-repo $target
+& $python -B -m pipeline.orgs validate studio-pilot
 ```
 
 Run the supervised build and replay. Use a fresh output directory and check the target revision each time. The export reads the selected organization’s latest evidence without launching Unity.
 
 ```powershell
-& 'D:\reality-rode\core\.venv\Scripts\python.exe' -B -m pipeline.studio_playtest --org studio-pilot --editor $editor --revision $revision --output $output --timeout 600 --trust-project
-& 'D:\reality-rode\core\.venv\Scripts\python.exe' -B -m pipeline.export_ui --org studio-pilot --out 'D:\reality-rode\output\dashboard-main\studio-pilot' --repo $harness
+& $python -B -m pipeline.studio_playtest --org studio-pilot --editor $editor --revision $revision --output $output --timeout 600 --trust-project
+& $python -B -m pipeline.export_ui --org studio-pilot --out (Join-Path $rrRoot 'output\studio-pilot') --repo $harness
 ```
 
 Keep the output directory private. It contains the generated project, logs, `replay.json` and `result.json`. Launch `player\StudioDash.exe` without arguments for a manual trial. Move with WASD or the arrow keys, dash with Space, pause with P or Escape and restart with R. In Evals, look for `studio-playtest`. A pass covers stored replay frames only. It does not certify the current checkout, visual quality, player experience or hardware performance.
@@ -153,7 +155,6 @@ For [#93](https://github.com/Reality-Rode/core/issues/93), use the reviewed Stud
 
 ```powershell
 $revision = (git -C $target rev-parse HEAD).Trim()
-$python = 'D:\reality-rode\core\.venv\Scripts\python.exe'
 $run = Join-Path (Split-Path $output) 'rehearsal-01'
 & $python -B -c "import sys; from pathlib import Path; from realityrode_runtime.studio_playtest import run_unity; run_unity(Path(sys.argv[1]),sys.argv[2],Path(sys.argv[3]),Path(sys.argv[4]),rehearse=True)" $target $revision $editor $run
 if ($LASTEXITCODE -ne 0) { throw 'Rehearsal incomplete. Keep the comparison closed.' }
@@ -178,7 +179,8 @@ Check the following evidence separately.
 For the CLI workflow alone, create an organization from the installed template and point it at an operator-trusted local Git checkout. The trust boundary includes checkout contents, Git attributes and Git configuration. Require at least one commit before work starts. This is a local trust model with no OS sandbox and no independent actor identity. The operator remains responsible for the checkout and its configuration. Run from the RealityRode checkout with the project interpreter and package source paths configured.
 
 ```powershell
-python -B -m pipeline.orgs create studio-sandbox --name "Studio sandbox" --template game-dev-studio --target-repo D:\games\sample-game
+$game = '<path to your game checkout>'
+python -B -m pipeline.orgs create studio-sandbox --name "Studio sandbox" --template game-dev-studio --target-repo $game
 python -B -m pipeline.orgs validate studio-sandbox
 ```
 
@@ -206,11 +208,12 @@ The CLI evaluates Git evidence at record and handoff time. A disallowed change f
 From the RealityRode checkout, admit one ticket against the target repository. Reuse the session and workflow IDs for all seven roles. The producer records the approved brief, checks, dependencies, budget and assigned paths. Before each handoff, record a passing turn within the assignment. The Git commit, staged changes and working files must still match that record. An empty assignment is read-only. Project paths such as `data/` and `traces/` need explicit grants just like other files.
 
 ```powershell
+$game = '<path to your game checkout>'
 $session = 'dash-pilot-01'
 $workflowRun = 'dash-pilot-run-01'
-python -B -m pipeline.session_hook admit --session $session --task "<approved ticket>" --workflow game-delivery --workflow-run-id $workflowRun --assigned-paths "docs/brief.md" --repo D:\games\sample-game --org studio-sandbox
-python -B -m pipeline.session_hook record --session $session --actions "read_file" --outcome passed --shell-ran --assigned-paths "docs/brief.md" --repo D:\games\sample-game --org studio-sandbox
-python -B -m pipeline.session_hook handoff --session $session --text "<decisions, evidence, open questions and next checks>" --assigned-paths "docs/design.md" --repo D:\games\sample-game --org studio-sandbox
+python -B -m pipeline.session_hook admit --session $session --task "<approved ticket>" --workflow game-delivery --workflow-run-id $workflowRun --assigned-paths "docs/brief.md" --repo $game --org studio-sandbox
+python -B -m pipeline.session_hook record --session $session --actions "read_file" --outcome passed --shell-ran --assigned-paths "docs/brief.md" --repo $game --org studio-sandbox
+python -B -m pipeline.session_hook handoff --session $session --text "<decisions, evidence, open questions and next checks>" --assigned-paths "docs/design.md" --repo $game --org studio-sandbox
 ```
 
 Each workflow session advances through producer, game designer, gameplay engineer, UI/effects artist, QA tester, reviewer and security reviewer. Keep each turn to the active role’s ticket. When the routing suggestion meets its confidence threshold, `--auto-role` creates a standalone single-role ticket. Otherwise it starts a producer workflow. Use explicit `--workflow game-delivery` admission for the supervised seven-stage handoff. Re-admission does not change an active studio role. Role and path changes require handoff or rework. A failed verification needs a passing rerun before handoff.
@@ -218,7 +221,7 @@ Each workflow session advances through producer, game designer, gameplay enginee
 QA and either reviewer may return a defect to the producer for bounded rework.
 
 ```powershell
-python -B -m pipeline.session_hook rework --session $session --reason "<defect and evidence>" --target-role role-producer --assigned-paths "docs/design.md" --repo D:\games\sample-game --org studio-sandbox
+python -B -m pipeline.session_hook rework --session $session --reason "<defect and evidence>" --target-role role-producer --assigned-paths "docs/design.md" --repo $game --org studio-sandbox
 ```
 
 The director decides whether to retry or stop after defects. After rework, rebuild and rerun affected and integrated checks against the new revision. Set the record outcome and shell flag to match checks actually run. Completion after security review records the director-decision boundary. The director reviews the exact candidate and evidence, resolves creative ambiguity and decides acceptance. Agents cannot merge, upload to a store, publish externally or release a build.
@@ -226,7 +229,7 @@ The director decides whether to retry or stop after defects. After rework, rebui
 To reproduce the dashboard view, set `PYTHONPATH` to every `packages/*/src` directory and export outside the checkout.
 
 ```powershell
-python -B -m pipeline.export_ui --org studio-sandbox --out D:\reality-rode\output\dashboard-main\studio-sandbox
+python -B -m pipeline.export_ui --org studio-sandbox --out "$HOME\reality-rode\output\studio-sandbox"
 ```
 
 Reproduce CLI checks with `python -B -m pytest -q packages/pipeline/tests/test_game_studio_org.py packages/pipeline/tests/test_orgs_cli.py`, `python -B -m pytest -q packages/pipeline/tests/test_studio_handoff.py` and `python -B -m pipeline.ci_gate`. The latest CLI pilot blocked all seven premature handoffs, advanced on seven recorded passes, covered 23 routing cases and reported 117/117 evals. The Unity runner separately passed four scripted trials across 360 frames. The local comparison CLI can freeze a 36-slot plan, validate operator receipts, prepare blind reviews and score submitted evidence. Eight default Evals entries cover offline validator controls only. The actual pilot, holdout validation, remaining live controls, blind acceptance, player observations, cost and review-time results remain outstanding.
