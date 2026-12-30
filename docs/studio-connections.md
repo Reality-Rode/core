@@ -10,11 +10,41 @@ Use a trusted, single-operator desktop. Within the dashboard tab that linked Goo
 
 Studio uses [desktop OAuth with PKCE](https://developers.google.com/identity/protocols/oauth2/native-app) and a temporary loopback callback. The Google access token stays in the local worker's memory until it expires, for at most one hour. Reconnect after expiry or a worker restart. Switching models leaves an active session intact.
 
-## Ask Claude
+## Choose how to use Claude
+
+Studio offers Claude in two separate ways. Pick either one in the model picker.
+
+| Choice | What happens | What you need |
+| --- | --- | --- |
+| **Claude Code (automatic)** | Studio sends the request through Claude Code on this computer and shows the result. | Claude Code 2.1.358 or later, installed and signed in |
+| **Claude chat (copy and paste)** | You copy a prompt into Claude and paste the reply back. | Any Claude chat |
+
+Studio never moves from one to the other by itself. If an automatic request fails, your text stays in the form and **Switch to copy and paste** selects the other choice. Nothing is sent until you ask again. Copy and paste choices saved earlier still work the same way.
+
+## Draft with Claude Code
+
+**AI connections → Claude Code (automatic)** shows the state of the connection and what to do next.
+
+| State | Next step |
+| --- | --- |
+| **Not installed** | Follow the [installation guide](https://code.claude.com/docs/en/setup). |
+| **Update needed** | Run `claude update` in a terminal. |
+| **Signed out** | Run `claude auth login` in a terminal. |
+| **Account not supported** | Run `claude auth login` and choose a Claude account. Studio does not use cloud providers or gateways set up in Claude Code. |
+| **Not working** | Follow the message in the card. |
+| **Ready** | Choose a model. |
+
+Select **Refresh status** after each step. Sign in and out with Claude Code itself. Studio never reads the sign-in token. Keys, tokens and gateways set in personal Claude Code settings or for the dashboard process are ignored, so a setup that depends on them shows as signed out.
+
+Before you send, the form says what will be shared. It also says whether the request uses your Claude subscription or an API key that is billed for each request.
+
+Each request runs in an empty folder with tools, project instructions, personal settings, hooks and MCP servers off. Studio refuses the reply if Claude Code reports that anything extra was loaded, including hooks from company-managed settings. Models stay unverified until **Test model** passes. While a workflow is being drafted, the organization's role and policy IDs are visible in this computer's process list. Your prompt and account details are not.
+
+## Use Claude chat
 
 You can use your usual Claude chat in a browser or app. There’s nothing to install or connect in Studio.
 
-1. Choose **Claude Sonnet**, **Claude Opus** or **Claude Haiku** in the model picker. In the project wizard, enter your idea and choose a folder. Select **Ask Claude**.
+1. Choose a model under **Claude chat (copy and paste)** in the model picker. In the project wizard, enter your idea and choose a folder. Select **Ask Claude**.
 2. Select **Preview prompt** to check for private details. If there’s anything you don’t want to share, choose **Cancel** and edit your request. When you’re ready, select **Copy prompt**. Studio includes your project description and instructions that help Claude return a team you can review. The wizard leaves out the folder path and files.
 3. Select **Open Claude** or switch to the app you already use. Start a new chat, choose the same model if available, paste the prompt and send it. Studio only shares what you choose to paste into Claude.
 4. Copy Claude’s entire answer. It may look like code. Leave it as is. Come back to the wizard, paste the reply and select **Review team**. Check the roles, policies and workflow before choosing **Create project**.
@@ -47,15 +77,9 @@ Keep model choice and billing separate from organization policy and approval. A 
 
 Connections are shared across organizations on this desktop. **Make default** remembers a provider and model for the current organization. An explicit choice in a draft takes precedence. **Clear default** removes the preference.
 
-Use **Model** in Studio, refinement, Shadowing or the new project wizard. Switching leaves the current text and results in place. Codex and Gemini receive the inputs described in that form. With Claude, you decide when to share the prompt. It never retries a prompt against a different provider. A result carries its own source label even after the selection changes. In Studio, review a suggestion before opening it over existing edits. In project setup, choose **Keep current team** or **Use replacement** before creation.
+Use **Model** in Studio, refinement, Shadowing or the new project wizard. Switching leaves the current text and results in place. Codex, Gemini and Claude Code receive the inputs described in that form. With Claude chat, you decide when to share the prompt. Studio never retries a prompt against a different provider. A result carries its own source label even after the selection changes. In Studio, review a suggestion before opening it over existing edits. In project setup, choose **Keep current team** or **Use replacement** before creation.
 
-For Codex and Gemini, **Test model** sends a small sample. The first use of each structured response format also sends a synthetic check before the real input. These requests can consume quota. A successful model test does not guarantee that every response format is supported.
-
-## Claude Code connection (backend only)
-
-The desktop worker can also draft through the operator's installed Claude Code, version 2.1.358 or later. The model picker does not offer it yet. Sign in and out with Claude Code itself. Studio never reads the sign-in token. It reports whether a request uses a Claude subscription or a billed API key. Keys, tokens and gateways set in personal Claude Code settings or for the dashboard process are ignored, so a setup that depends on them shows as signed out.
-
-Each request runs in an empty folder with tools, project instructions, personal settings, hooks and MCP servers off. Studio refuses the reply if Claude Code reports that anything extra was loaded, including hooks from company-managed settings. Models stay unverified until **Test model** passes.
+For Codex, Gemini and Claude Code, **Test model** sends a small sample. The first use of each structured response format also sends a synthetic check before the real input. These requests can consume quota. A successful model test does not guarantee that every response format is supported.
 
 ## Planned connections
 
