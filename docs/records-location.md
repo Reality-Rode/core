@@ -13,7 +13,7 @@ The records folder is `.reality-rode/records` in your user folder unless you pas
 
 ## Move the records
 
-[Back up every organization](record-backups.md) first. Stop the dashboard and finish active sessions and managed runs. Use the same Python environment as the harness.
+[Back up every organization](record-backups.md) first. Finish active sessions and managed runs, then stop the dashboard and any agent apps that use the RealityRode knowledge server. Use the same Python environment as the harness.
 
 ```text
 python -B -m pipeline.records_move preview --repo /path/to/checkout
@@ -22,9 +22,9 @@ python -B -m pipeline.records_move move --repo /path/to/checkout --confirm <code
 
 `preview` changes nothing. It lists the organizations, size and destination, and prints the code that `move` needs. Pass the same `--to` to both commands if you choose a folder.
 
-`move` copies every organization, checks each copy and then switches the checkout. If anything fails before the end, the checkout keeps using its own records. The move refuses to start when:
+`move` copies every organization, checks each copy and then switches the checkout. If anything fails before the end, the checkout keeps using its own records. If the last check fails after the switch, the checkout returns to its own records, and the error names the copy so that you can check it for new records. The move refuses to start when:
 
-- a managed run is unfinished, or an unfinished session was written in the last hour. Older unfinished sessions move with the rest and are counted under `idle_sessions`
+- a managed run is unfinished, or an unfinished session was written in the last hour. A Claude Code session blocks the move for an hour after its last activity, even if it ended. Older unfinished sessions move with the rest and are counted under `idle_sessions`
 - the records contain a link or a hard link
 - an organization's project folder is inside the records
 - the new location already has files, or not enough space
@@ -42,7 +42,7 @@ python -B -m pipeline.records_move remove-original --repo /path/to/checkout
 python -B -m pipeline.records_move remove-original --repo /path/to/checkout --confirm <code>
 ```
 
-The first command only shows how many files would go. **The second deletes them permanently.** It refuses if any original file was changed or added after the move. Files that Git tracks stay.
+The first command only shows how many files would go, and how many of those are no longer in the records folder because they were removed or renamed after the move. **The second deletes them permanently.** It refuses if any original file was changed or added after the move. It also refuses if an organization's records are gone from the new location. Files that Git tracks stay.
 
 To go back to the original instead, stop the dashboard and delete `.records-location.json` from the checkout. Records written after the move stay in the records folder.
 
@@ -52,10 +52,15 @@ To go back to the original instead, stop the dashboard and delete `.records-loca
 python -B -m pipeline.records_move use --repo /path/to/other-checkout --to /path/to/records
 ```
 
-Each checkout opts in separately. The command refuses a checkout that has records of its own, because they would be hidden.
+Each checkout opts in separately. The command refuses a checkout that has records of its own, because they would be hidden. Set each organization's project to an absolute path first. A relative path starts from the checkout, so two checkouts could work on different projects.
 
 ## If the folder is missing
 
-The harness and dashboard stop with an error if the records folder is missing, such as when a drive is disconnected. They never start an empty history in its place. Reconnect the drive or [restore a backup](record-backups.md#restore).
+The harness and dashboard stop with an error if the records folder is missing, such as when a drive is disconnected. They never start an empty history in its place. Reconnect the drive if you can. If the folder is lost, restore from backups:
+
+1. Stop the dashboard and agent apps, and delete `.records-location.json` from each checkout that used the folder.
+2. [Restore](record-backups.md#restore) each named organization to `orgs/<id>` in one checkout. Set aside an original that is still there first.
+3. Restore the default organization to a separate folder, and copy its `data/` into the checkout.
+4. Preview and move again.
 
 If a move is killed, `preview` lists the copy it left under `unfinished_copies`. The checkout still uses its own records, so you can delete that folder. A named organization needs a new backup folder after a move, because its records come from a new place.

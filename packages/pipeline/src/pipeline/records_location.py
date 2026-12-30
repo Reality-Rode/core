@@ -63,7 +63,24 @@ def records_home(root: Path) -> Path | None:
             f"The records folder is missing: {home}. Reconnect it or restore a backup. Nothing was created in its place.")
     if home.resolve() != home or read_marker(home)["id"] != value["id"]:
         raise RecordsLocationError(f"The records folder is not the one this checkout uses: {home}")
+    # Without these folders the harness would start an empty history.
+    for part in (home / "default", home / "default" / "data", home / "orgs"):
+        if is_link(part) or not part.is_dir():
+            raise RecordsLocationError(f"The records folder is incomplete: {part} is missing or is a link. Restore a backup")
     return home
+
+
+def superseded(path: Path) -> bool:
+    """Return whether a records path is in a checkout that now keeps its records outside."""
+    path = Path(path)
+    return any(path.relative_to(parent).parts[0] in ("data", "orgs") and os.path.lexists(parent / POINTER)
+               and not os.path.lexists(parent / "org.yaml") for parent in path.parents)
+
+
+def overlaps_engine(code_root: Path, path: Path) -> bool:
+    """Return whether a project folder contains, or is inside, the checkout or its records folder."""
+    roots = (Path(code_root), records_home(code_root))
+    return any(path.is_relative_to(root) or root.is_relative_to(path) for root in roots if root)
 
 
 def record_root(root: Path) -> Path:

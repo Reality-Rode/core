@@ -19,7 +19,7 @@ from knowledge.org_schema import OrgManifest, OrgTeam, TeamDirectory, validate_s
 from .operator_store import _stat
 from .org_resolver import find_code_root
 from .org_context import resolve_org
-from .records_location import orgs_root
+from .records_location import orgs_root, superseded
 
 if TYPE_CHECKING:
     from .wizard_plan import WizardPlan
@@ -113,6 +113,8 @@ class _CreationLock:
                 fcntl.flock(self.handle, fcntl.LOCK_EX)
             if not os.path.samestat(os.fstat(self.handle), _stat(self.path)):
                 raise ValueError("Creation lock changed while waiting")
+            if superseded(self.path):
+                raise ValueError("The records moved while this was waiting. Try again")
         except BaseException:
             os.close(self.handle)
             raise

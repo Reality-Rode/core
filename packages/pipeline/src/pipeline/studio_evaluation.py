@@ -16,6 +16,7 @@ from harness import studio_evaluation as evaluation
 
 from . import studio_review
 from .org_resolver import find_code_root
+from .records_location import overlaps_engine
 
 
 _JSON_LIMIT = 1024 * 1024
@@ -87,7 +88,7 @@ def _operator_path(path: Path) -> Path:
             for part in path.parts[1:]:
                 if ":" in part or part.rstrip(" .") != part or reserved(part):
                     raise ValueError("Reserved path")
-        if path.is_relative_to(find_code_root()):
+        if overlaps_engine(find_code_root(), path):
             raise ValueError("Path is in the engine checkout")
         if any(part.casefold() == ".env" or part.casefold().startswith(".env.") for part in path.parts):
             raise ValueError("Environment file")

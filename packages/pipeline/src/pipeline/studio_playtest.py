@@ -16,6 +16,7 @@ from tempfile import NamedTemporaryFile
 
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, find_code_root, validate_slug
+from .records_location import overlaps_engine
 from .records_location import orgs_root, record_root
 
 
@@ -270,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
         if org.org_id != "default" and (org.manifest is None or org.manifest.target_repo is None):
             raise ValueError("A named organization must declare a target repository")
         output = Path(os.path.abspath(args.output))
-        if output.is_relative_to(org.code_root) or output.is_relative_to(org.target_repo_root):
+        if overlaps_engine(org.code_root, output) or output.is_relative_to(org.target_repo_root):
             raise ValueError("Output must be outside the engine and target checkouts")
         _plain_directory(output.parent)
         if os.path.lexists(output):

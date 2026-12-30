@@ -492,7 +492,7 @@ def _resolve_session_data_dir(
     sessions_dir: Path | None = None,
 ) -> Path:
     if worktree is not None:
-        return Path(worktree).resolve() / "data" / "experiments" / "sessions"
+        return record_root(Path(worktree).resolve()) / "data" / "experiments" / "sessions"
     if sessions_dir is not None:
         directory = Path(sessions_dir)
         return directory.parent if directory.name == "role-sessions" else directory

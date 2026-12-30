@@ -33,11 +33,15 @@ ORIGINAL = "original.json"
 _PLACES = {"data": Path("default", "data"), "orgs": Path("orgs")}
 _STAGE = re.compile(r"\.moving-[0-9a-f]{32}")
 _RECENT = timedelta(hours=1)
-_SESSIONS = ("role-sessions", "experiments/sessions/role-sessions", "claude-sessions")
+_SESSIONS = ("role-sessions", "experiments/sessions/role-sessions")
 
 
 class MoveError(ValueError):
     """Nothing was switched, and the original records are unchanged."""
+
+
+class _NotSwitched(MoveError):
+    """The copy was used briefly, so it can hold new records."""
 
 
 def default_home() -> Path:
@@ -141,6 +145,11 @@ def _check_quiet(orgs: list[OrgPaths], now: datetime) -> int:
                 if now.timestamp() - path.stat().st_mtime < _RECENT.total_seconds():
                     raise MoveError(f"Sessions in {org.org_id} were active in the last hour. Finish them or wait")
                 idle += 1
+        # Claude Code sessions keep a folder each, with a state file and pending actions.
+        drafts = _io(org.data_dir / "claude-sessions")
+        if any(now.timestamp() - path.stat().st_mtime < _RECENT.total_seconds()
+               for pattern in ("*/state.json", "*/actions/*") for path in drafts.glob(pattern)):
+            raise MoveError(f"Claude Code sessions in {org.org_id} were active in the last hour. Finish them or wait")
     return idle
 
 
@@ -270,18 +279,28 @@ def move(repo: Path, home: Path, confirm: str, *, now: datetime | None = None) -
             _publish(stage, _io(home))
             published = True
             _write_json(pointer, {"tool": TOOL, "schema": 1, "id": home_id, "home": str(home)})
-            after = _organizations(root)
-            if [(org.org_id, org.target_repo_root) for org in after] != [(org.org_id, org.target_repo_root) for org in orgs]:
-                raise MoveError("The organizations did not match after the move")
-            if not all(org.data_dir.is_relative_to(home) for org in after):
-                raise MoveError("An organization still used the original records")
+            _confirm_switch(root, home, orgs)
     except BaseException:
-        if published:
-            pointer.unlink(missing_ok=True)
-        _remove_tree(_io(home) if published else stage)
+        # Once the setting exists, other programs can write to the new folder, so never delete it.
+        if not os.path.lexists(pointer) and not isinstance(sys.exception(), _NotSwitched):
+            _remove_tree(_io(home) if published else stage)
         raise
     return {"moved": True, "from": str(root), "to": str(home), "organizations": plan["organizations"], "files": len(copied),
             **converted, "original_kept": True}
+
+
+def _confirm_switch(root: Path, home: Path, before: list[OrgPaths]) -> None:
+    """Check that every organization resolves to its copy. Otherwise return to the original and keep the copy."""
+    try:
+        after = _organizations(root)
+        same = [(org.org_id, org.target_repo_root) for org in after] == [(org.org_id, org.target_repo_root) for org in before]
+        if same and all(org.data_dir.is_relative_to(home) for org in after):
+            return
+        problem = "the organizations did not match"
+    except (OSError, ValueError) as exc:
+        problem = _reason(exc)
+    (root / POINTER).unlink(missing_ok=True)
+    raise _NotSwitched(f"The checkout uses its original records again, because {problem}. The copy is still in {home}")
 
 
 def _remove_tree(folder: Path) -> None:
@@ -324,6 +343,20 @@ def _original(root: Path) -> tuple[Path, dict, dict]:
     return home, listed["files"], {label: item for label, item in _inventory(root).items() if label not in tracked}
 
 
+def _owner(label: str) -> str:
+    return "/".join(label.split("/")[:2]) if label.startswith("orgs/") else "data"
+
+
+def _absent(home: Path, labels: dict) -> tuple[list[str], list[str]]:
+    absent, kept = [], []
+    for label in labels:
+        if label.endswith(_SQLITE_SIDECARS):
+            continue  # The database copy already includes these pages.
+        top, *rest = label.split("/")
+        (kept if _io(home / _PLACES[top]).joinpath(*rest).is_file() else absent).append(label)
+    return absent, kept
+
+
 def remove_original(repo: Path, confirm: str | None = None) -> dict:
     """Delete the checkout's old copy after a move. Refuse if anything in it changed since."""
     root = _root(repo)
@@ -331,9 +364,14 @@ def remove_original(repo: Path, confirm: str | None = None) -> dict:
     changed = sorted(label for label, item in present.items() if listed.get(label) != item)
     if changed:
         raise MoveError(f"{len(changed)} original files changed after the move, so nothing was removed. First: {changed[0]}")
-    token = _token("remove", _real(root), _real(home), len(present))
+    absent, kept = _absent(home, present)
+    # Definitions and records can be removed after a move, but a whole organization should still be there.
+    if gone := sorted({_owner(label) for label in absent} - {_owner(label) for label in kept}):
+        raise MoveError(f"The records folder has nothing left from {gone[0]}, so nothing was removed. Check it first")
+    token = _token("remove", _real(root), _real(home), len(present), len(absent))
     if confirm is None:
-        return {"removed": False, "from": str(root), "files": len(present), "permanent": True, "confirm": token}
+        return {"removed": False, "from": str(root), "files": len(present), "not_in_records_folder": len(absent),
+                "permanent": True, "confirm": token}
     if confirm != token:
         raise MoveError("Preview the removal again and confirm it with the new code")
     tracked = _tracked(root)

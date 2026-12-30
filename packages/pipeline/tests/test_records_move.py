@@ -4,18 +4,23 @@ from datetime import UTC, datetime, timedelta
 import json
 import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import tempfile
 
 import pytest
 
-from pipeline import dashboard_export, git_attribution, record_backup, records_move
+from knowledge import mcp_server
+from pipeline import (dashboard_export, git_attribution, project_onboarding, record_backup, records_move,
+                      session_hook)
+from pipeline.authoring import _authoring_lock
 from pipeline.org_context import resolve_org
 from pipeline.orgs import list_orgs
 from pipeline.records_location import MARKER, POINTER
 from pipeline.records_move import MoveError, main, move, preview, remove_original, status, use
 from pipeline.run_management import STORE_FILENAME
+from pipeline.session_management import direct_session_lock, session_file_lock
 
 LATER = datetime.now(UTC) + timedelta(hours=2)
 RECEIPT = "INSERT INTO path_writes VALUES (?, ?, 'root', 'main', 'a.py', 'h', 'h', 'x', 'y', 's', 1.0)"
@@ -133,7 +138,7 @@ def test_edit_history_follows_the_records(checkout, home):
         assert (str((checkout / "data").resolve()),) in db.execute("SELECT data_dir FROM path_writes").fetchall()
 
 
-@pytest.mark.parametrize("folder", ["role-sessions", "claude-sessions", "experiments/sessions/role-sessions"])
+@pytest.mark.parametrize("folder", ["role-sessions", "experiments/sessions/role-sessions"])
 def test_a_move_waits_for_active_sessions(checkout, home, folder):
     for path in checkout.rglob("one.json"):
         os.utime(path, (1, 1))
@@ -145,6 +150,18 @@ def test_a_move_waits_for_active_sessions(checkout, home, folder):
     unchanged(checkout, home, before)
     write(session, '{"completed": true}')
     assert preview(checkout, home)["idle_sessions"] == 3
+
+
+@pytest.mark.parametrize("name", ["state.json", "actions/1.json"])
+def test_a_move_waits_for_claude_code_sessions(checkout, home, name):
+    for path in checkout.rglob("one.json"):
+        os.utime(path, (1, 1))
+    draft = checkout / "data" / "claude-sessions" / "key" / name
+    write(draft, "{}")
+    with pytest.raises(MoveError, match="Claude Code sessions in default"):
+        preview(checkout, home)
+    os.utime(draft, (1, 1))
+    assert preview(checkout, home)["files"]
 
 
 @pytest.mark.parametrize("state, allowed", [("ready", False), ("running", False), ("paused", False),
@@ -174,14 +191,12 @@ def test_a_session_that_starts_during_the_copy_stops_the_move(checkout, home, mo
     unchanged(checkout, home, before)
 
 
-@pytest.mark.parametrize("step", ["_convert_attribution", "_publish", "_organizations", "_copy_file"])
+@pytest.mark.parametrize("step", ["_convert_attribution", "_publish", "_copy_file"])
 def test_a_failure_at_any_step_leaves_the_checkout_as_it_was(checkout, home, monkeypatch, step):
-    before, original = contents(checkout), getattr(records_move, step)
+    before = contents(checkout)
     code = preview(checkout, home, now=LATER)["confirm"]
 
     def fail(*args):
-        if step == "_organizations" and not (checkout / POINTER).exists():
-            return original(*args)  # Fail in the last check, after the switch.
         raise OSError("synthetic failure")
 
     monkeypatch.setattr(records_move, step, fail)
@@ -190,6 +205,57 @@ def test_a_failure_at_any_step_leaves_the_checkout_as_it_was(checkout, home, mon
     monkeypatch.undo()
     unchanged(checkout, home, before)
     assert go(checkout, home)["moved"]
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_records_written_after_the_switch_are_never_deleted(checkout, home, monkeypatch, interrupted):
+    before, original = contents(checkout), records_move._organizations
+    new = home / "default" / "data" / "role-sessions" / "new.json"
+
+    def organizations(root):
+        if not (root / POINTER).exists():
+            return original(root)
+        write(new, "{}")
+        raise KeyboardInterrupt if interrupted else OSError("synthetic failure")
+
+    monkeypatch.setattr(records_move, "_organizations", organizations)
+    with pytest.raises(KeyboardInterrupt if interrupted else MoveError):
+        go(checkout, home)
+    assert new.exists() and contents(checkout) == before
+    assert (checkout / POINTER).exists() is interrupted
+
+
+def test_a_writer_that_waited_during_the_switch_cannot_use_the_original(checkout, home):
+    org = resolve_org(checkout, "alpha")
+    go(checkout, home)
+    for lock in (session_file_lock(org.data_dir, "one.json"), direct_session_lock(org.data_dir), _authoring_lock(org)):
+        with pytest.raises(ValueError, match="records moved"), lock:
+            pass
+    with _authoring_lock(resolve_org(checkout, "alpha")):
+        pass
+
+
+def test_a_running_knowledge_server_follows_the_records(checkout, home, monkeypatch):
+    monkeypatch.setattr(mcp_server, "_BOUND_ORG", resolve_org(checkout, "alpha"))
+    go(checkout, home)
+    assert mcp_server._proposals_dir() == home / "orgs" / "alpha" / "knowledge" / "proposals"
+    assert not (checkout / "orgs" / "alpha" / "knowledge" / "proposals").exists()
+
+
+def test_worktree_sessions_follow_the_records(checkout, home):
+    go(checkout, home)
+    folder = session_hook._resolve_session_data_dir(worktree=checkout)
+    assert folder == home / "default" / "data" / "experiments" / "sessions"
+
+
+def test_a_project_inside_the_records_folder_is_refused(checkout, home):
+    go(checkout, home)
+    project = home / "orgs" / "beta" / "project"
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    manifest = home / "orgs" / "alpha" / "org.yaml"
+    write(manifest, manifest.read_text() + f"target_repo:\n  path: {json.dumps(str(project))}\n")
+    with pytest.raises(ValueError, match="REFUSE_TARGET"):
+        project_onboarding._target(resolve_org(checkout, "alpha"))
 
 
 def test_a_damaged_copy_is_never_used(checkout, home, monkeypatch):
@@ -247,6 +313,19 @@ def test_the_original_is_removed_only_after_confirmation(checkout, home):
     assert [path.name for path in (checkout / "data").iterdir()] == [".gitkeep"]
     assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == moved
     assert status(checkout)["original_kept"] is False
+
+
+@pytest.mark.parametrize("lost", ["default", "orgs", "orgs/alpha"])
+def test_the_only_copy_is_never_removed(checkout, home, lost):
+    go(checkout, home)
+    plan, before = remove_original(checkout), contents(checkout)
+    shutil.rmtree(home / lost)
+    with pytest.raises(ValueError, match="incomplete|nothing left from orgs/alpha"):
+        remove_original(checkout, plan["confirm"])
+    if lost != "orgs/alpha":
+        with pytest.raises(ValueError, match="incomplete"):
+            resolve_org(checkout)
+    assert contents(checkout) == before
 
 
 @pytest.mark.parametrize("change", ["edit", "add"])
@@ -316,3 +395,16 @@ def test_the_commands_work_together(checkout, home, capsys):
     assert run("move", "--to", str(home), "--confirm", plan["confirm"])[1]["moved"]
     assert run("status")[1]["original_kept"] and (home / MARKER).exists()
     assert run("remove-original", "--confirm", run("remove-original")[1]["confirm"])[1]["removed"]
+
+
+def test_owner_choices_and_unknown_folders_move(checkout, home):
+    places = {"default": checkout / "data", "alpha": checkout / "orgs" / "alpha" / "data"}
+    for org_id, data in places.items():
+        write(data / "project-board" / "board.json", json.dumps({"pinned": [org_id]}))
+        write(data / "a-future-folder" / "nested" / "choice.txt", org_id)
+    go(checkout, home)
+    for org_id in places:
+        data = resolve_org(checkout, org_id).data_dir
+        assert data.is_relative_to(home)
+        assert json.loads((data / "project-board" / "board.json").read_text()) == {"pinned": [org_id]}
+        assert (data / "a-future-folder" / "nested" / "choice.txt").read_text() == org_id
