@@ -302,6 +302,16 @@ def test_codex_disconnect_survives_cancel_and_restart_and_blocks_prior_studio_cl
     assert select(catalog(service, "alpha")[CODEX]) != a
 
 
+def test_a_draft_with_broken_frontmatter_is_an_invalid_result(worker):
+    service, gemini = worker
+    selected = select(catalog(service)[GEMINI])
+    gemini.candidate = {"summary": "", "artifact_markdown":
+                        "---\ntype: policy\nid: policy-sample\nsource: Request: protect the beds\n---\n\n# Sample\n"}
+    assert service.request("default", "draft", {**selected, **BRIEF})["error"] == "REFUSE_RESULT"
+    gemini.candidate = None
+    assert service.request("default", "draft", {**selected, **BRIEF})["ok"]
+
+
 def test_refining_a_workflow_preserves_execution_settings(worker):
     service, gemini = worker
     route = select(catalog(service, "alpha")[GEMINI])
