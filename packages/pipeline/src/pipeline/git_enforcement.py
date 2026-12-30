@@ -13,7 +13,7 @@ import re
 import stat
 import subprocess
 from pathlib import Path, PureWindowsPath
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 RUNTIME_PREFIXES: tuple[str, ...] = (
     "data",
@@ -248,6 +248,97 @@ def _require_file_digest(digest: str) -> str:
     return digest
 
 
+def _head_history(root: Path, limit: int) -> list[str]:
+    # With an empty HEAD log, Git can silently show the branch log as
+    # HEAD history. A branch log cannot establish worktree-local movement.
+    location = _run_git(root, ["rev-parse", "--git-path", "logs/HEAD"], strict_encoding=True)
+    if location is None or location.returncode or not location.stdout.strip():
+        return []
+    try:
+        info = (root / location.stdout.rstrip("\n")).lstat()
+    except OSError:
+        return []
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        return []
+    # Include the reflog time so that returning to a previous commit does not
+    # by itself re-establish the admission point. Never persist log messages.
+    log = _run_git(root, [
+        "reflog", "show", "--no-show-signature", "--date=raw", "--format=%H %gD %gs",
+        "-n", str(limit), "HEAD",
+    ], strict_encoding=True)
+    if log is None or log.returncode:
+        return []
+    return log.stdout.splitlines()
+
+
+def _capture_branch(root: Path, result: dict[str, Any]) -> None:
+    refs = _run_git(root, [
+        "for-each-ref", "--format=%(HEAD) %(refname) %(upstream)", "--points-at=HEAD", "refs/heads/",
+    ], strict_encoding=True)
+    if refs is None or refs.returncode:
+        return
+    for line in refs.stdout.splitlines():
+        if not line.startswith("* "):
+            continue
+        branch, _, upstream = line[2:].partition(" ")
+        result["branch"] = branch
+        if upstream.startswith("refs/remotes/"):
+            history = _head_history(root, 1)
+            if history and history[0].startswith(result["head_sha"] + " "):
+                result["upstream"] = upstream
+                result["reflog_anchor"] = hashlib.sha256(history[0].encode()).hexdigest()
+        return
+
+
+def _fetched_upstream(root: Path, upstream: str, end: str) -> bool:
+    # A later fetch can advance the tracking branch without moving HEAD.
+    # Accept a recent, uninterrupted fetch history through the exact commit.
+    remote = _run_git(root, [
+        "reflog", "show", "--no-show-signature", "-n", "33", "--format=%H %gs", upstream,
+    ], strict_encoding=True)
+    if remote is None or remote.returncode:
+        return False
+    tip = _run_git(root, ["rev-parse", "--verify", upstream])
+    if tip is None or tip.returncode or not remote.stdout.startswith(tip.stdout.strip() + " "):
+        return False
+    for entry in remote.stdout.splitlines():
+        if not re.fullmatch(r"[0-9a-f]+ (?:fetch|pull)(?: .*?)?: fast-forward", entry, re.IGNORECASE):
+            return False
+        if entry.startswith(end + " "):
+            if end == tip.stdout.strip():
+                return True
+            ancestry = _run_git(root, ["merge-base", "--is-ancestor", end, tip.stdout.strip()])
+            return ancestry is not None and ancestry.returncode == 0
+    return False
+
+
+def _verified_fast_forward(root: Path, before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Require both fetched upstream history and uninterrupted local fast-forwards."""
+    upstream = after.get("upstream")
+    start, end = before.get("head_sha"), after.get("head_sha")
+    if (
+        not upstream or start == end or not before.get("reflog_anchor")
+        or before.get("upstream") != upstream or before.get("branch") != after.get("branch")
+    ):
+        return False
+    # Mere ancestry would also accept a local commit. Even equality with the
+    # tracking ref can be caused by pushing the local commit from this checkout.
+    if not _fetched_upstream(root, upstream, end):
+        return False
+    # A long-lived reader can span several updates. Fail closed on truncated
+    # history, a checkout/reset/commit in the interval, or a missing anchor.
+    history = _head_history(root, 33)
+    if not history or hashlib.sha256(history[0].encode()).hexdigest() != after.get("reflog_anchor"):
+        return False
+    for entry in history:
+        if hashlib.sha256(entry.encode()).hexdigest() == before["reflog_anchor"]:
+            ancestry = _run_git(root, ["merge-base", "--is-ancestor", start, end])
+            return entry.startswith(start + " ") and ancestry is not None and ancestry.returncode == 0
+        if not re.fullmatch(r"[0-9a-f]+ HEAD@\{[^}]+\} (?:merge|pull)(?: .*?)?: Fast-forward", entry):
+            return False
+    return False
+
+
 def _snapshot_at_root(root: Path, *, passive: bool) -> dict[str, Any]:
     head_args = ["rev-parse", "--verify", "HEAD^{commit}"] if passive else ["rev-parse", "HEAD"]
     head = _run_git(root, head_args, passive=passive)
@@ -280,11 +371,9 @@ def _snapshot_at_root(root: Path, *, passive: bool) -> dict[str, Any]:
         xy = entry[:2]
         rel = entry[3:]
         dirty_paths.add(rel)
-        if passive:
-            # A staged deletion with an untracked replacement reports both
-            # entries for the same path. Preserve both rather than accepting
-            # the replacement as an ordinary untracked file.
-            index.setdefault(rel, []).append(xy)
+        # A staged deletion with an untracked replacement reports both
+        # entries for the same path. Preserve both, including for receipts.
+        index.setdefault(rel, []).append(xy)
         if "R" in xy or "C" in xy:
             old_rel = tokens[i] if i < len(tokens) else ""
             if i < len(tokens):
@@ -300,9 +389,13 @@ def _snapshot_at_root(root: Path, *, passive: bool) -> dict[str, Any]:
         dirty[path] = _require_file_digest(digest) if passive else digest
 
     result = {"head_sha": head_sha, "dirty": dirty, "worktree_root": str(root)}
-    if passive:
-        staged = _run_git(root, ["ls-files", "--stage", "-z"], passive=True)
+    if not passive and head_sha:
+        _capture_branch(root, result)
+    if passive or any(entries != ["??"] for entries in index.values()):
+        staged = _run_git(root, ["ls-files", "--stage", "-z"], passive=passive, strict_encoding=True)
         if staged is None or staged.returncode:
+            if not passive:
+                return result
             raise _GitInspectionError("index-unavailable", "Cannot inspect the current Git index")
         # Keep index metadata for dirty paths only. Mode, blob ID and stage
         # stay stable across Git's stat-cache refreshes.
@@ -311,10 +404,13 @@ def _snapshot_at_root(root: Path, *, passive: bool) -> dict[str, Any]:
                 continue
             metadata, delimiter, path = entry.partition("\t")
             if not delimiter or not path:
+                if not passive:
+                    return result
                 raise _GitInspectionError("index-unavailable", "Cannot parse the current Git index")
             if path in index:
                 index[path].append(metadata)
-        result["index"] = index
+    # Never accept an ordinary snapshot as a passive Studio baseline.
+    result["index" if passive else "worktree_index"] = index
     return result
 
 
@@ -359,6 +455,14 @@ def _compare_snapshot(
         )
     else:
         curr = snapshot(root)
+        if curr is not None and isinstance(baseline.get("worktree_index"), dict):
+            previous = baseline["worktree_index"]
+            # A different staged blob can be hidden behind identical dirty
+            # working bytes. Keep the existing clean-commit exception below.
+            changed.update(
+                path for path, entry in curr.get("worktree_index", {}).items()
+                if previous.get(path) != entry
+            )
     curr_dirty: dict[str, str] = (curr.get("dirty") or {}) if curr is not None else {}
     clean_digests: dict[str, str] = {}
 
@@ -386,7 +490,7 @@ def _compare_snapshot(
             raise _GitInspectionError("baseline-head-unavailable", "Cannot verify the committed Git baseline")
         if verify is not None and verify.returncode == 0:
             # Committed diff between baseline HEAD and current HEAD (catches commits, rebases, resets)
-            target_head = curr["head_sha"] if passive else "HEAD"
+            target_head = (curr or {}).get("head_sha") or "HEAD"
             diff_head = _run_git(
                 root, ["diff", "--no-renames", "--name-only", "-z", base_head, target_head], passive=passive,
             )
@@ -528,6 +632,38 @@ def _document_changes_outside_scope(
     ]
 
 
+def _external_changes(
+    root: Path, baseline: dict[str, Any], current: dict[str, Any], paths: list[str],
+    attributed_paths: Callable[[dict[str, Any], list[str]], set[str]] | None,
+) -> dict[str, list[str]]:
+    """Explain observed changes without granting exemptions by path alone."""
+    if not paths or any(not isinstance(s.get("worktree_index"), dict) for s in (baseline, current)):
+        return {}
+    external: dict[str, list[str]] = {}
+    remaining = set(paths)
+    if _verified_fast_forward(root, baseline, current):
+        # A local edit on top of an incoming change must still be checked.
+        # Re-read the immutable commit pair, not the moving working tree.
+        diff = _run_git(root, [
+            "diff", "--no-renames", "--name-only", "-z", baseline["head_sha"], current["head_sha"],
+        ], strict_encoding=True)
+        if diff is not None and not diff.returncode:
+            incoming = remaining.intersection(diff.stdout.split("\0"))
+            for state in (baseline, current):
+                incoming.difference_update(state["dirty"], state["worktree_index"])
+            if incoming:
+                external["upstream_fast_forward"] = sorted(incoming)
+                remaining.difference_update(incoming)
+    if attributed_paths and remaining:
+        authorized = remaining.intersection(attributed_paths(current, sorted(remaining)))
+        if authorized:
+            external["authorized_writer"] = sorted(authorized)
+    # Do not explain away a later overwrite or a racing HEAD/index update.
+    if external and snapshot(root) != current:
+        return {}
+    return external
+
+
 def check_turn(
     repo: Path | None,
     baseline: dict[str, Any] | None,
@@ -555,6 +691,7 @@ def check_turn_with_snapshot(
     exclude_runtime: bool = True,
     passive: bool = False,
     docs_only: bool = False,
+    attributed_paths: Callable[[dict[str, Any], list[str]], set[str]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return the evaluation and the actual snapshot it compared against the baseline."""
     if docs_only and not passive:
@@ -590,9 +727,21 @@ def check_turn_with_snapshot(
 
     violations: list[str] = []
     reasons: list[str] = []
+    evidence: dict[str, Any] = {}
 
     if "edit-code" in forb_set:
         prohibited = checked_paths
+        if not passive and current is not None:
+            external = _external_changes(root, baseline, current, checked_paths, attributed_paths)
+            if external:
+                evidence["external"] = external
+                prohibited = sorted(set(checked_paths).difference(*external.values()))
+                if "upstream_fast_forward" in external:
+                    reasons.append("Git verified an upstream fast-forward during this turn.")
+                if "authorized_writer" in external:
+                    reasons.append("Another authorized session recorded matching file changes.")
+        if not passive and prohibited:
+            evidence["ambiguous"] = prohibited
         head_changed = False
         if docs_exception and current is not None and repo is not None:
             head_changed = current["head_sha"] != baseline["head_sha"]
@@ -608,10 +757,11 @@ def check_turn_with_snapshot(
         if head_changed:
             reasons.append("git check: docs-only edits require HEAD to stay at its baseline")
         if prohibited:
-            reasons.append(
+            message = (
                 "git check: forbidden action 'edit-code' violated by changes to: "
-                + ", ".join(prohibited)
+                if passive else "git check: edit-code is restricted. Unknown author for changes to "
             )
+            reasons.append(message + ", ".join(prohibited))
     else:
         allowed = [str(p).strip() for p in (assigned_paths or []) if str(p).strip()]
         if allowed:
@@ -628,4 +778,5 @@ def check_turn_with_snapshot(
         "changed": checked_paths,
         "violations": violations,
         "reasons": reasons,
+        **evidence,
     }, current
