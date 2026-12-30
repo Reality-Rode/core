@@ -29,10 +29,12 @@ Dashboard interface only. No data, server, pipeline or dependency changes. Healt
 
 ## Verification
 
-Run in `dashboard`:
+Run in `dashboard` after rebasing on the current `main`:
 
-- `node --experimental-strip-types --test scripts/error-boundary.test.mjs`: 4 passed.
-- `npm test`: 226 passed, 0 failed, before the last change (Overview panels clearing on refresh and a test comment). The focused test above and the build below were rerun after it.
+- `npm test`: 226 passed, 0 failed. This includes the four new tests in `scripts/error-boundary.test.mjs`.
 - `npm run build`: passed.
-- Before that last change, in a browser against a local dev server, with replies replaced from the console: a malformed metrics reply failed only the review returns panel and Try again recovered it; a malformed results reply failed the Overview page while navigation still worked, and opening another page cleared it; stopping the server before opening an unvisited page showed Reload page.
-- Not checked: Firefox and Safari in a real browser. Their messages are covered by the unit test only.
+- Browser check with synthetic records at desktop width and at 375 px. Replies were replaced from the console to cause each failure.
+  - A malformed metrics reply failed only the review returns panel. **Try again** recovered it, and so did **Refresh overview** with good data.
+  - A malformed results reply failed the Overview page. The menu still opened, and choosing another page cleared the error.
+  - With the server stopped, opening a page for the first time offered **Reload page**.
+- Not run: Firefox and Safari. Only their error messages are covered, by the unit test. The boundaries on other pages were built and type-checked but not made to fail in a browser.
