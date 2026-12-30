@@ -34,7 +34,10 @@ def test_direct_provider_table_parsers():
     from pipeline.pricing import anthropic_rates, google_rates
     anthropic = "<tr><td>Claude Opus 5.6</td>" + "".join(
         f"<td>${v} / MTok</td>" for v in (4, 20, 5, 8, 0.2)) + "</tr>"
-    assert anthropic_rates(anthropic)["claude-opus-5-6"] == {"input": 4, "output": 20, "cached": .2}
+    assert anthropic_rates(anthropic)["claude-opus-5-6"] == {
+        "input": 4, "output": 20, "cached": .2, "cache_write_5m": 5, "cache_write_1h": 8}
+    tiered = anthropic.replace("Opus 5.6", "Haiku 5.5").replace("$4 / MTok", "$4 / MTok for prompts up to 100,000 tokens")
+    assert anthropic_rates(tiered)["claude-haiku-5-5"]["max_prompt"] == 100_000
     rows = "".join(f"<tr><td>{name}</td><td>Free</td><td>${value}</td></tr>" for name, value in
                    [("Input price", 1), ("Output price (including thinking)", 5), ("Context caching price", .1)])
     page = "## Gemini Test {#test}\n\n*[`gemini-test`](/docs/models/gemini-test)*\nStandard\n<table>" + rows + "</table>"
