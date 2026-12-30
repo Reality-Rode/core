@@ -84,7 +84,8 @@ class Request:
         return None
 
 
-Script = Callable[[Request], list[dict[str, Any]]]
+Reply = list[dict[str, Any]]
+Script = Callable[[Request], Reply | tuple[Reply, dict[str, Any]]]
 
 
 class FakeApi:
@@ -150,15 +151,17 @@ class FakeApi:
                     number = len(api.requests)
                 # Outside the lock, so a script may wait for another agent's request.
                 try:
-                    blocks = script(request)
+                    reply = script(request)
                 except Exception as exc:  # Reported by run_claude, not lost in a server thread.
                     api.errors.append(repr(exc))
-                    blocks = [text("script error")]
+                    reply = [text("script error")]
+                # A script can add the token use to report.
+                blocks, used = reply if isinstance(reply, tuple) else (reply, {})
                 message = {
                     "id": f"msg_{number}", "type": "message", "role": "assistant",
                     "model": body.get("model"), "content": blocks, "stop_sequence": None,
                     "stop_reason": "tool_use" if any(b["type"] == "tool_use" for b in blocks) else "end_turn",
-                    "usage": {"input_tokens": 1, "output_tokens": 1},
+                    "usage": {"input_tokens": 1, "output_tokens": 1, **used},
                 }
                 if body.get("stream"):
                     self._send(200, _events(message), "text/event-stream")
@@ -203,7 +206,7 @@ def _events(message: dict[str, Any]) -> bytes:
         ]
     events += [
         {"type": "message_delta", "delta": {"stop_reason": message["stop_reason"], "stop_sequence": None},
-         "usage": {"output_tokens": 1}},
+         "usage": {"output_tokens": message["usage"]["output_tokens"]}},
         {"type": "message_stop"},
     ]
     return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
