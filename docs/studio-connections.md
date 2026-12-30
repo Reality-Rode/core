@@ -53,9 +53,9 @@ For Codex and Gemini, **Test model** sends a small sample. The first use of each
 
 ## Claude Code connection (backend only)
 
-The desktop worker can also draft through the operator's installed Claude Code, version 2.1.358 or later. The model picker does not offer it yet. Sign in and out with Claude Code itself. Studio never reads the sign-in token. It reports whether a request uses a Claude subscription or a billed API key, and ignores Anthropic keys set only for the dashboard process.
+The desktop worker can also draft through the operator's installed Claude Code, version 2.1.358 or later. The model picker does not offer it yet. Sign in and out with Claude Code itself. Studio never reads the sign-in token. It reports whether a request uses a Claude subscription or a billed API key. Keys, tokens and gateways set in personal Claude Code settings or for the dashboard process are ignored, so a setup that depends on them shows as signed out.
 
-Each request runs in an empty folder with tools, project instructions, personal hooks and MCP servers off. Studio refuses the reply if Claude Code reports that anything extra was loaded, including hooks from company-managed settings. Models stay unverified until **Test model** passes.
+Each request runs in an empty folder with tools, project instructions, personal settings, hooks and MCP servers off. Studio refuses the reply if Claude Code reports that anything extra was loaded, including hooks from company-managed settings. Models stay unverified until **Test model** passes.
 
 ## Planned connections
 

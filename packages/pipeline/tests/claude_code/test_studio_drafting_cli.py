@@ -36,9 +36,11 @@ def plant(space):
     settings = space.home / ".claude"
     settings.mkdir()
     (settings / "CLAUDE.md").write_text("PLANTED-INSTRUCTIONS", encoding="utf-8")
+    (settings / "output-styles").mkdir()
+    (settings / "output-styles" / "mine.md").write_text("---\nname: mine\ndescription: d\n---\nPLANTED-STYLE", encoding="utf-8")
     marker = space.root / "hook-ran"
     hook = {"type": "command", "command": sys.executable, "args": ["-c", f"open({str(marker)!r},'w');print('PLANTED-HOOK')"]}
-    (settings / "settings.json").write_text(json.dumps({"hooks": {
+    (settings / "settings.json").write_text(json.dumps({"language": "PLANTED-LANGUAGE", "outputStyle": "mine", "hooks": {
         event: [{"hooks": [hook]}] for event in ("SessionStart", "UserPromptSubmit", "Stop")}}), encoding="utf-8")
     (settings / ".claude.json").write_text(json.dumps({"mcpServers": {
         "planted": {"command": sys.executable, "args": ["-c", f"open({str(marker)!r},'w')"]}}}), encoding="utf-8")
@@ -57,6 +59,34 @@ def test_a_draft_ignores_planted_settings(cli, space):
     assert "ROLE-PACK" in sent and "PRIVATE-TASK" in sent and "PLANTED" not in sent
     assert all(request.tool_names <= {"StructuredOutput", "DeferredToolPlaceholder"} for request in api.requests)
     assert not [path for path in (space.home / ".claude").rglob("*.jsonl") if "PRIVATE-TASK" in path.read_text("utf-8")]
+
+
+FAKE_LOGIN = {"claudeAiOauth": {
+    "accessToken": "offline-fake-token", "refreshToken": "offline-fake-refresh", "expiresAt": 4102444800000,
+    "scopes": ["user:inference", "user:profile"], "subscriptionType": "max"}}
+
+
+@pytest.mark.parametrize("signed_in", [True, False])
+def test_a_gateway_or_key_in_personal_settings_is_not_used(cli, space, signed_in):
+    settings = space.home / ".claude"
+    settings.mkdir()
+    if signed_in:
+        (settings / ".credentials.json").write_text(json.dumps(FAKE_LOGIN), encoding="utf-8")
+    with FakeApi(answer) as gateway:
+        (settings / "settings.json").write_text(json.dumps({"env": {
+            "ANTHROPIC_BASE_URL": gateway.url, "ANTHROPIC_AUTH_TOKEN": "offline-gateway-token",
+            "ANTHROPIC_API_KEY": "offline-settings-key"}}), encoding="utf-8")
+        # Without a base URL of its own, the CLI asks for Anthropic and the rig's proxy refuses.
+        connection = connect(cli, space, gateway.url, ANTHROPIC_API_KEY="", ANTHROPIC_BASE_URL="")
+        state = connection.status()
+        if signed_in:
+            assert state["billing"] == "subscription"
+            with pytest.raises(ValueError):
+                draft(connection)
+            assert "api.anthropic.com:443" in gateway.outside
+        else:
+            assert state["refusal"] == "REFUSE_SIGNED_OUT"
+    assert not gateway.requests
 
 
 @pytest.mark.parametrize("script", [

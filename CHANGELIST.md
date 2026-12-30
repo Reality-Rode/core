@@ -5,7 +5,7 @@ Work package CC-10 of the Claude Code compatibility plan, offline parts. Studio'
 ## Changes
 
 - `packages/pipeline/src/pipeline/studio_providers/claude_cli.py` adds the `claude-local` connection. It runs one request at a time with tools, project instructions, personal hooks and MCP servers off, and refuses the reply if Claude Code reports otherwise.
-- The connection reports who pays, a subscription or an API key. It never reads a sign-in token.
+- The connection reports who pays, a subscription or an API key. It never reads a sign-in token, and ignores keys and gateways in personal settings.
 - Plan, draft, refine and Shadowing accept the connection. The copy and paste path is unchanged.
 - The dashboard server sends `claude-local` requests to the Studio worker.
 

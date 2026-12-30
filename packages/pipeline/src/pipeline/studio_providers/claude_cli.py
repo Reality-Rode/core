@@ -3,7 +3,9 @@
 Studio starts the unmodified `claude` program and reads its reply. It never reads, stores
 or passes on a sign-in token. Each request runs in an empty folder with tools, project
 instructions, hooks and MCP servers off, and the program's own start-up report must
-confirm that before a reply is released.
+confirm that before a reply is released. Personal settings files are ignored, so a
+language or output style cannot change a draft, and a key or gateway set there cannot
+receive the prompt or the bill. Only the operator's own Claude Code sign-in is used.
 
 Prompts go through stdin. The response format is a command argument, because the CLI
 accepts it no other way. For a new workflow it contains the organization's role and
@@ -33,9 +35,11 @@ MINIMUM_VERSION = (2, 1, 358)
 ALIASES = ("sonnet", "opus", "haiku")
 MODELS = (*ALIASES, "claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5")
 MAX_TURNS = 3
+_ASK_SECONDS = 10  # Every catalog request waits for these short questions.
 _MAX_OUTPUT = 8 * 1024 * 1024
 _MAX_COMMAND = 30_000  # Windows allows 32,767 characters.
-_BILLING = {"claude.ai": "subscription", "oauth_token": "subscription", "api_key": "api", "api_key_helper": "api"}
+_NO_SETTINGS = ("--setting-sources", "")
+_BILLING = {"claude.ai": "subscription", "api_key": "api", "api_key_helper": "api"}
 # What the program needs to start and find the operator's own sign-in. Anthropic keys,
 # tokens and endpoints from the dashboard's environment are left out on purpose.
 _ENVIRONMENT = (
@@ -121,7 +125,7 @@ class ClaudeCli:
             raise ValueError("REFUSE_NOT_INSTALLED") from None
         key = (str(executable), info.st_mtime_ns, info.st_size)
         if key not in self._versions:
-            found = re.match(r"(\d+)\.(\d+)\.(\d+)", self._ask(executable, "--version").stdout)
+            found = re.match(r"(\d+)\.(\d+)\.(\d+)", self._ask(executable, "--version"))
             if not found:
                 raise ValueError("REFUSE_CLI_VERSION")
             self._versions = {key: tuple(map(int, found.groups()))}
@@ -129,22 +133,20 @@ class ClaudeCli:
             raise ValueError("REFUSE_CLI_VERSION")
         return executable
 
-    def _ask(self, executable: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    def _ask(self, executable: Path, *arguments: str) -> str:
         with tempfile.TemporaryDirectory(prefix="rr-claude-", ignore_cleanup_errors=True) as folder:
             try:
-                return subprocess.run(
-                    [str(executable), *arguments], cwd=folder, env=self._environment(), stdin=subprocess.DEVNULL,
-                    capture_output=True, encoding="utf-8", errors="replace", timeout=20,
-                    creationflags=_NO_WINDOW,
-                )
-            except subprocess.TimeoutExpired:
-                raise ValueError("REFUSE_TIMEOUT") from None
+                running = _Process([str(executable), *arguments], Path(folder), self._environment())
             except OSError:
                 raise ValueError("REFUSE_LAUNCH") from None
+            try:
+                return running.finish(b"", _ASK_SECONDS).decode("utf-8", "replace")
+            finally:
+                running.end()
 
     def _sign_in(self, executable: Path) -> str:
         """Return who pays. Keep only a digest of the account, to notice a change."""
-        report = _object(self._ask(executable, "auth", "status", "--json").stdout)
+        report = _object(self._ask(executable, *_NO_SETTINGS, "auth", "status", "--json"))
         if report.get("loggedIn") is not True:
             raise ValueError("REFUSE_SIGNED_OUT")
         billing = _BILLING.get(str(report.get("authMethod")))
@@ -199,14 +201,14 @@ class ClaudeCli:
             command = [
                 str(executable), "-p", "--output-format", "stream-json", "--verbose", "--include-hook-events",
                 "--json-schema", json.dumps(output_schema, separators=(",", ":")), "--model", model,
-                "--tools", "", "--strict-mcp-config", "--safe-mode", "--no-session-persistence",
+                *_NO_SETTINGS, "--tools", "", "--strict-mcp-config", "--safe-mode", "--no-session-persistence",
                 "--max-turns", str(MAX_TURNS), "--system-prompt-file", str(instructions),
             ]
             if len(subprocess.list2cmdline(command)) > _MAX_COMMAND:
                 raise ValueError("REFUSE_TURN_INPUT")
             output = self._run(command, work, task_input, deadline)
         events = _events(output)
-        _check_isolation(events, self._billing)
+        _check_isolation(events, self._billing, direct="ANTHROPIC_BASE_URL" not in self._environment())
         reply = _reply(events, model)
         # Release nothing if the account changed while the request was running.
         self._check(expected_revision)
@@ -369,8 +371,8 @@ def _events(output: bytes) -> list[dict]:
     return [_object(line) for line in output.splitlines() if line.strip()]
 
 
-def _check_isolation(events: list[dict], billing: str | None) -> None:
-    """Refuse a reply unless the program reports that nothing extra was loaded."""
+def _check_isolation(events: list[dict], billing: str | None, *, direct: bool) -> None:
+    """Refuse a reply unless the program reports that nothing extra was loaded or in between."""
     # Company-managed hooks still run in safe mode. Report them instead of drafting with them.
     if any(str(event.get("subtype", "")).startswith("hook_") for event in events):
         raise ValueError("REFUSE_MANAGED_SETTINGS")
@@ -382,10 +384,13 @@ def _check_isolation(events: list[dict], billing: str | None) -> None:
     plugins = start.get("plugins")
     if (
         start.get("tools") != ["StructuredOutput"] or start.get("mcp_servers") != []
-        or not isinstance(plugins, list)
+        or start.get("output_style") != "default" or not isinstance(plugins, list)
         or any(not isinstance(item, dict) or not str(item.get("source", "")).endswith("@builtin") for item in plugins)
     ):
         raise ValueError("REFUSE_TOOL_ISOLATION")
+    # Company-managed settings can still send requests through a gateway.
+    if direct and start.get("served_by_anthropic") is not True:
+        raise ValueError("REFUSE_AUTH_POLICY")
     if (start.get("apiKeySource") == "none") != (billing == "subscription"):
         raise ValueError("REFUSE_ACCOUNT_CHANGED")
 
@@ -402,7 +407,7 @@ def _refusal(reply: dict) -> str:
         return "REFUSE_RATE_LIMIT"
     if "not logged in" in detail or "/login" in detail:
         return "REFUSE_SIGNED_OUT"
-    if "credit balance" in detail or "limit" in detail:
+    if any(phrase in detail for phrase in ("credit balance", "usage limit", "hit your limit", "limit reached")):
         return "REFUSE_QUOTA"
     return "REFUSE_CONNECTION_LOST"
 

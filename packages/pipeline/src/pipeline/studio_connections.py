@@ -277,6 +277,7 @@ class StudioConnections:
             return client.run_turn(model=item.model, expected_revision=item.revision, **turn)
         except ValueError as exc:
             if str(exc) in {"REFUSE_ACCOUNT_CHANGED", "REFUSE_AUTH_EXPIRED", "REFUSE_AUTH_POLICY",
-                            "REFUSE_SIGNED_OUT", "REFUSE_MODEL", "REFUSE_MODEL_CHANGED", "REFUSE_TOOL_ISOLATION"}:
+                            "REFUSE_SIGNED_OUT", "REFUSE_MODEL", "REFUSE_MODEL_CHANGED", "REFUSE_TOOL_ISOLATION",
+                            "REFUSE_MANAGED_SETTINGS"}:
                 item.invalidate()
             raise

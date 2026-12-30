@@ -27,7 +27,8 @@ ACCOUNT = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstPar
 
 def start(**changes):
     return {"type": "system", "subtype": "init", "tools": ["StructuredOutput"], "mcp_servers": [],
-            "plugins": [{"name": "x", "source": "x@builtin"}], "apiKeySource": "none", **changes}
+            "plugins": [{"name": "x", "source": "x@builtin"}], "apiKeySource": "none",
+            "output_style": "default", "served_by_anthropic": True, **changes}
 
 
 def done(**changes):
@@ -48,8 +49,7 @@ class Scripted(ClaudeCli):
         self.events, self.candidate, self.runs = None, None, []
 
     def _ask(self, executable, *arguments):
-        output = self.version if arguments == ("--version",) else json.dumps(self.account)
-        return subprocess.CompletedProcess(arguments, 0, output, "")
+        return self.version if arguments == ("--version",) else json.dumps(self.account)
 
     def _run(self, command, folder, task, deadline):
         assert not list(folder.iterdir())
@@ -136,6 +136,7 @@ def test_a_passed_check_marks_only_that_model_and_account(studio, cli):
     ("unexpected", {}, True, "REFUSE_CLI_VERSION"),
     (None, {"loggedIn": False, "authMethod": "none"}, True, "REFUSE_SIGNED_OUT"),
     (None, {"authMethod": "third_party", "apiProvider": "bedrock"}, True, "REFUSE_AUTH_POLICY"),
+    (None, {"authMethod": "oauth_token"}, True, "REFUSE_AUTH_POLICY"),
     (None, {"authMethod": "something_new"}, True, "REFUSE_AUTH_POLICY"),
 ])
 def test_connection_problems_offer_no_models(studio, cli, version, account, installed, refusal):
@@ -170,6 +171,8 @@ def test_the_dashboards_own_keys_are_not_passed_on(monkeypatch):
     ([start(tools=["StructuredOutput", "Bash"]), said(), done()], "REFUSE_TOOL_ISOLATION"),
     ([start(mcp_servers=[{"name": "x"}]), said(), done()], "REFUSE_TOOL_ISOLATION"),
     ([start(plugins=[{"name": "x", "source": "x@market"}]), said(), done()], "REFUSE_TOOL_ISOLATION"),
+    ([start(output_style="mine"), said(), done()], "REFUSE_TOOL_ISOLATION"),
+    ([start(served_by_anthropic=False), said(), done()], "REFUSE_AUTH_POLICY"),
     ([{"type": "system", "subtype": "hook_started"}, start(), said(), done()], "REFUSE_MANAGED_SETTINGS"),
     ([start(apiKeySource="ANTHROPIC_API_KEY"), said(), done()], "REFUSE_ACCOUNT_CHANGED"),
     ([start(), said("claude-haiku-5-5"), done()], "REFUSE_MODEL"),
@@ -184,6 +187,8 @@ def test_the_dashboards_own_keys_are_not_passed_on(monkeypatch):
     ([start(), done(is_error=True, api_error_status=429)], "REFUSE_RATE_LIMIT"),
     ([start(), done(is_error=True, api_error_status=400, result="Credit balance is too low")], "REFUSE_QUOTA"),
     ([start(), done(is_error=True, result="secret provider detail")], "REFUSE_CONNECTION_LOST"),
+    ([start(), done(is_error=True, api_error_status=400, result="max_tokens exceeds the limit for this model")],
+     "REFUSE_CONNECTION_LOST"),
 ])
 def test_unusable_replies_are_refused(cli, events, refusal):
     cli.events = events
@@ -284,6 +289,16 @@ def test_the_whole_process_tree_ends(tmp_path, ending):
     assert not late.exists()
     # The connection is free for the next request.
     assert connection._run([sys.executable, "-c", "print(input())"], tmp_path, "again", time.monotonic() + 20).split() == [b"again"]
+
+
+def test_a_status_question_cannot_hang(tmp_path, monkeypatch):
+    late, ready = tmp_path / "late", tmp_path / "ready"
+    monkeypatch.setattr(claude_cli, "_ASK_SECONDS", 2)
+    connection = ClaudeCli(find=lambda: None, environment=lambda: dict(os.environ))
+    began = time.monotonic()
+    with pytest.raises(ValueError, match="REFUSE_TIMEOUT"):
+        connection._ask(Path(sys.executable), "-c", TREE, str(late), str(ready))
+    assert ready.exists() and time.monotonic() - began < 10
 
 
 def test_only_one_request_runs_at_a_time(tmp_path):
