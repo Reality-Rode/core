@@ -34,7 +34,7 @@ from .injection_benchmark import (
 from .injector import reuse_frontmatter
 from .live_catalog import finish_workflow, load_workflow_runs, project_knowledge, project_workflow_history
 from .org_resolver import confined_path
-from .outcomes import load_outcomes, outcome_evals
+from .outcomes import WriterKeys, load_outcomes, outcome_evals, read_writer_keys
 from .redaction import redact_obj, redact_text
 from .role_injection_export import records as role_injection_records, reuse_evaluations, traces as role_injection_traces
 from .schema import AgentRow, EvalRow, KnowledgeRow, MetricsFile, TraceRow
@@ -83,6 +83,7 @@ def export_ui(
     org=None,
     startup: bool = False,
     skip_usage: bool = False,
+    outcome_keys: WriterKeys | None = None,
 ) -> dict[str, Any]:
     """Write Dashboard v2 JSON files under dest."""
     data_dir_overridden = data_dir is not None
@@ -140,7 +141,7 @@ def export_ui(
         knowledge_docs=kdocs,
     )
     # Independent evidence belongs only to the selected checkout and organization.
-    dashboard.update(load_outcomes(data_dir or repo_root / "data", org_id))
+    dashboard.update(load_outcomes(data_dir or repo_root / "data", org_id, keys=outcome_keys))
     from .review_metrics import load_reviews, summarize_reviews
     selected_data = data_dir or repo_root / "data"
     from .review_events import triage
@@ -549,6 +550,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Override knowledge directory path.",
     )
     parser.add_argument("--org", default=None)
+    parser.add_argument("--outcome-keys-stdin", action="store_true",
+                        help="Read trusted writer keys for the selected organization from stdin")
     parser.add_argument("--include-economics", action="store_true", help="Include economics.json with --usage-only")
     parser.add_argument("--startup", action="store_true", help="Include a fresh default-org startup dev screen")
     parser.add_argument("--repo", type=Path, default=None, help="RealityRode code root")
@@ -576,8 +579,12 @@ def main(argv: list[str] | None = None) -> int:
             from .economics import export_economics
             _write_json(dest / "economics.json", redact_obj(export_economics(org.data_dir)))
     else:
+        try:
+            keys = read_writer_keys(sys.stdin.read(), selected) if args.outcome_keys_stdin else None
+        except ValueError as exc:
+            parser.error(str(exc))
         export_ui(
-            dest, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, org=org,
+            dest, outcome_keys=keys, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, org=org,
             startup=args.startup, skip_usage=args.skip_usage,
         )
     print(f"Wrote UI data to {dest}")
