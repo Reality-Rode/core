@@ -1,8 +1,13 @@
 import { Link } from "react-router-dom";
-import { comparedCost, dollars, type summarizeEfficiency } from "@/lib/efficiency";
+import { comparedCost, dollars, summarizeEfficiency, type ReviewedRun } from "@/lib/efficiency";
 import { RecordType, typeClass } from "./RecordType";
 
 type Summary = ReturnType<typeof summarizeEfficiency>;
+
+/** Summarizes during its own render, so a bad record fails only the enclosing panel. */
+export function ReviewedEfficiency({runs, compact}: {runs: ReviewedRun[]; compact?: boolean}) {
+  return <EfficiencySummary summary={summarizeEfficiency(runs)} compact={compact}/>;
+}
 
 export function EfficiencySummary({summary: s, compact = false}: {summary: Summary; compact?: boolean}) {
   const stats = [
