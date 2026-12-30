@@ -1,0 +1,14 @@
+{
+  "name": "realityrode-local",
+  "description": "RealityRode for Claude Code, installed from a local checkout.",
+  "owner": {
+    "name": "RealityRode"
+  },
+  "plugins": [
+    {
+      "name": "realityrode",
+      "source": "./",
+      "description": "Roles, policies, edit checks and records for Claude Code sessions."
+    }
+  ]
+}

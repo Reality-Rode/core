@@ -103,7 +103,11 @@ If the interpreter is shared, point its executable at the shared environment, se
 }
 ```
 
-#### Claude Code (CLI or `.mcp.json`)
+#### Claude Code
+
+Install the [RealityRode plugin](integrations/claude-code/README.md). It adds this server, session hooks, role checks before edits, skills and a health check.
+
+To connect only the server, use the CLI or `.mcp.json`:
 ```bash
 claude mcp add realityrode-knowledge -- /path/to/reality-rode/.venv/bin/python -B -m knowledge.mcp_server --org default --repo /path/to/reality-rode --host claude-code --provider anthropic
 ```
