@@ -5,7 +5,7 @@ from threading import Event
 
 import pytest
 
-from pipeline import authoring, operator_store, session_hook, session_management
+from pipeline import authoring, operator_store, session_hook, session_management, team_directories
 from pipeline.dashboard_export import load_sessions
 from pipeline.org_context import resolve_org
 from pipeline.orgs import create
@@ -152,6 +152,23 @@ def test_in_flight_update_invalidates_an_earlier_close_request(tmp_path, monkeyp
         with pytest.raises(RunRequestError, match="changed"):
             cancel.result(timeout=15)
     assert not json.loads(path.read_bytes()).get("cancelled")
+
+
+def test_route_revalidation_detects_a_new_nested_repo_assignment(tmp_path, monkeypatch):
+    parent = tmp_path / "project"
+    repo = parent / "child"
+    first = team_directories.TeamRoute("default", "first", ("legacy",), ("role-first",), (), parent)
+    routes = {parent: first, repo: first}
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(team_directories, "match_team", lambda root, path: routes.get(path))
+    route = session_hook._directory_route(tmp_path, repo)
+    assert route == first
+    team = session_hook._TeamAdmission(route, (), frozenset(), route_root=tmp_path, route_repo=repo)
+    session_hook._verify_mutation_route(team)
+
+    routes[repo] = replace(first, team_id="second", directory=repo)
+    with pytest.raises(ValueError, match="Directory team changed"):
+        session_hook._verify_mutation_route(team)
 
 
 def test_publication_retries_record_replaced_during_dependency_lookup(tmp_path, monkeypatch):

@@ -125,6 +125,7 @@ class _TeamAdmission:
     mandatory_policies: tuple[str, ...]
     excluded_ids: frozenset[str]
     route_root: Path | None = None
+    route_repo: Path | None = None
 
     @property
     def policy_ids(self) -> frozenset[str]:
@@ -798,9 +799,7 @@ def _cancelled_refusal(state: dict | None) -> dict[str, Any] | None:
 
 def _verify_mutation_route(team: _TeamAdmission | None) -> None:
     if team and team.route_root is not None:
-        from .team_directories import match_team
-
-        if match_team(team.route_root, team.route.directory) != team.route:
+        if _directory_route(team.route_root, team.route_repo) != team.route:
             raise ValueError("Directory team changed. Retry with the current team assignment.")
 
 
@@ -3292,7 +3291,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("REFUSE_MANAGED: use the managed workflow controller from outside assigned directories")
             team = _TeamAdmission(
                 route, tuple(access.shared_policies()), frozenset(org.manifest.excluded_ids if org.manifest else ()),
-                route_root=host_root,
+                route_root=host_root, route_repo=repo_arg,
             )
             managed_path_override = False
         elif selected != "default":
