@@ -202,6 +202,8 @@ jobs:
           if [ "$CHANNEL" = pinned ]; then version=$(tr -d '[:space:]' < tests/claude_code/cli-version.txt); fi
           npm install --global "@anthropic-ai/claude-code@$version"
           claude --version
+      - name: Validate the Claude Code plugin
+        run: claude plugin validate ../../integrations/claude-code --strict
       - name: Run offline Claude Code tests
         env:
           RR_REQUIRE_CLAUDE_CLI: "1"
