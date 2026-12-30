@@ -136,6 +136,7 @@ def _project(run: Record, assignments: dict[str, Record], events: list[Record]) 
     }
     requests = {}
     actor_requests = {}
+    missing_dispatch = set()
     members = defaultdict(set)
     previous = {}
     issued = {e["data"]["assignment_id"]: e for e in events if e["type"] == "assigned"}
@@ -170,7 +171,11 @@ def _project(run: Record, assignments: dict[str, Record], events: list[Record]) 
                 "predecessor_submission_ids": parents, "input_artifact_digests": assignment["input_artifact_digests"],
             }
         if not event:
-            requests[key]["status"] = "missing"
+            # A missing worker receipt cannot authorize its verdict, or
+            # erase another worker's independently verified decision.
+            requests[key]["missing_dispatch"] = True
+            missing_dispatch.add(assignment_id)
+            continue
         actor_requests[assignment_id] = (requests[key], assignment, check_id)
     for event in events:
         actor = actor_requests.get(event["actor_assignment_id"])
@@ -219,10 +224,14 @@ def _project(run: Record, assignments: dict[str, Record], events: list[Record]) 
             candidates = workers - submitted
         else:
             candidates = (workers & joiners) - partial
-        if not workers & decided and candidates and candidates <= actor_requests.keys():
+        if workers & decided & missing_dispatch:
+            request["status"] = "missing"
+        elif not workers & decided and candidates and candidates <= actor_requests.keys():
             request["status"] = "missing"
         elif run["status"] == "cancelled" or revision < run["revision"]:
             request["status"] = "canceled"
+        elif request.get("missing_dispatch"):
+            request["status"] = "missing"
     return list(requests.values())
 
 

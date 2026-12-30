@@ -1,18 +1,21 @@
 """Assignment and retry checks use only temporary organization stores."""
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
 from pipeline import export_ui, review_events, review_metrics, session_hook, workflow_engine
+from pipeline.injector import _parse_frontmatter
 from pipeline.org_context import resolve_org
-from pipeline.workflow_controller import STORE_FILENAME
+from pipeline.workflow_controller import STORE_FILENAME, provider_binding
+from pipeline.workflow_spec import parse_workflow_spec
 from pipeline.workflow_store import WorkflowStore, write_event
 from test_org_runtime import org_repo
 from test_review_capture import _managed_review
 from test_review_events import decision, request, session
 from test_workflow_engine import rejection
-from test_workflow_review_events import assign, send_return, start, submit
+from test_workflow_review_events import assign, reach_test, send_return, start, submit
 
 
 def submission(number, **changes):
@@ -176,7 +179,8 @@ def test_managed_restart_and_exact_historical_mirror(tmp_path):
     assert review_metrics.summarize_reviews(rows())["all"]["review"]["coverage"]["n"] == 3
 
 
-def test_managed_missing_registration_conflict_and_cancellation(tmp_path):
+@pytest.mark.parametrize("lose_canceled_dispatch", [False, True])
+def test_managed_missing_registration_conflict_and_cancellation(tmp_path, lose_canceled_dispatch):
     store = WorkflowStore(tmp_path / STORE_FILENAME)
     missing = _managed_review(store, "missing")
     submit(store, missing, "pass")
@@ -187,10 +191,14 @@ def test_managed_missing_registration_conflict_and_cancellation(tmp_path):
     # Corrupt only this disposable store to model lost and contradictory receipts.
     assignment = next(e for e in store.list_events("missing") if e["type"] == "assigned"
                       and e["data"]["assignment_id"] == missing["assignment_id"])
+    withdrawn = next(e for e in store.list_events("withdrawn") if e["type"] == "assigned"
+                     and e["data"]["assignment_id"] == canceled["assignment_id"])
     accepted = next(e for e in store.list_events("conflict") if e["type"] == "step_accepted"
                     and e["actor_assignment_id"] == conflict["assignment_id"])
     with store.transaction() as db:
         db.execute("DELETE FROM events WHERE event_id = ?", (assignment["event_id"],))
+        if lose_canceled_dispatch:
+            assert db.execute("DELETE FROM events WHERE event_id = ?", (withdrawn["event_id"],)).rowcount == 1
         write_event(db, {**accepted, "event_id": "contradiction", "type": "rejected",
                          "data": {"submission_id": "report", "target_step_id": "test", "finding_ids": ["f"]}},
                     "fixture", {})
@@ -200,3 +208,43 @@ def test_managed_missing_registration_conflict_and_cancellation(tmp_path):
     summary = review_metrics.summarize_reviews(rows)
     assert summary["all"]["review"]["coverage"] == {"count": 0, "n": 2, "value": 0}
     assert summary["last_30_days"]["review"]["requests"]["missing"] == 0
+
+
+@pytest.mark.parametrize("lost, verdict", [(0, "accept"), (1, "return"), (1, "accept")])
+def test_missing_dispatch_is_specific_to_its_worker(tmp_path, lost, verdict):
+    store = WorkflowStore(tmp_path / STORE_FILENAME)
+    path = Path(__file__).resolve().parents[3] / "knowledge/workflows/feature-delivery-v2.md"
+    raw = _parse_frontmatter(path.read_text(encoding="utf-8"))
+    step = next(s for s in raw["steps"] if s["step_id"] == "review")
+    step["workers"] = [{"id": name, "assigned_paths": []} for name in ("left", "right")]
+    workflow_engine.create_run(
+        store, organization_id="default", repository_id="fixture", root_session_id="pair",
+        spec=parse_workflow_spec(raw, organization_id="default"), baseline_digest="sha256:" + "a" * 64,
+    )
+    reach_test(store, "pair")
+    submit(store, assign(store, "pair"), "report")
+    workers = [
+        workflow_engine.create_assignment(
+            store, run_id="pair", expected_version=store.get_run("pair")["version"],
+            step_id="review", agent_id=name, input_artifact_ids=["art-report"],
+            provider=provider_binding("default", "codex-local", "fixture"),
+        )
+        for name in ("left", "right")
+    ]
+    if verdict == "accept":
+        submit(store, workers[0], "partial")
+        submit(store, workers[1], "joined")
+    else:
+        packet = {**rejection(workers[0], "send-back", "art-report"), "failed_check": "trusted-review"}
+        send_return(store, workers[0], "report", packet)
+    event = next(e for e in store.list_events("pair") if e["type"] == "assigned"
+                 and e["data"]["assignment_id"] == workers[lost]["assignment_id"])
+    with store.transaction() as db:
+        assert db.execute("DELETE FROM events WHERE event_id = ?", (event["event_id"],)).rowcount == 1
+    row, = [r for r in review_metrics.load_reviews(tmp_path, "default") if r["gate"] == "review"]
+    assert row["request_id"] == "managed:" + workers[0]["assignment_id"]
+    assert row["missing_dispatch"] is True
+    if verdict == "accept" and lost == 1:
+        assert (row["status"], row["decision"]) == ("missing", None)
+    else:
+        assert (row["status"], row["decision"]) == ("decided", verdict)
