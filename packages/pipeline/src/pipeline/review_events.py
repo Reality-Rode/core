@@ -50,8 +50,11 @@ def _path(data_dir: Path, org_id: str) -> Path:
 
 @contextmanager
 def _writer(data_dir: Path, org_id: str):
+    # Resolve the ledger only after the directory exists. Concurrent first
+    # writers can otherwise race Windows resolution of the missing parent.
+    validate_slug(org_id)
+    confined_path(data_dir, "production").mkdir(parents=True, exist_ok=True, mode=0o700)
     path = _path(data_dir, org_id)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with closing(sqlite3.connect(path)) as connection:
         connection.execute("PRAGMA foreign_keys = ON")
         connection.executescript(_SCHEMA)
@@ -146,7 +149,7 @@ def _criteria(raw: Any) -> list[dict]:
     return criteria
 
 
-def open_request(data_dir: Path, owner: dict, reviewer: dict, payload: dict) -> dict:
+def open_request(data_dir: Path, owner: dict, reviewer: dict, payload: dict, *, automatic: bool = False) -> dict:
     """Bind an exact submission to two admitted legacy sessions in the same scope."""
     _keys(payload, {
         "request_id", "work_item_id", "gate", "submission_id", "submission_digest",
@@ -158,9 +161,14 @@ def open_request(data_dir: Path, owner: dict, reviewer: dict, payload: dict) -> 
     if owner.get("session_id") == reviewer.get("session_id"):
         raise ValueError("Author and reviewer must be separate sessions")
     gate = payload.get("gate")
+    if automatic:
+        if "request_id" in payload:
+            raise ValueError("Review handoff assigns its own request ID")
+        if "gate" not in payload:
+            gate = next((g for g, roles in GATE_ROLES.items() if reviewer.get("role_id") in roles), None)
     if not isinstance(gate, str) or reviewer.get("role_id") not in GATE_ROLES.get(gate, set()):
         raise ValueError("Reviewer role does not match the requested gate")
-    if owner.get("completed") or reviewer.get("completed"):
+    if any(s.get("completed") or s.get("cancelled") for s in (owner, reviewer)):
         raise ValueError("Review assignment requires active sessions")
     environment = payload.get("environment", "production")
     if environment not in ("production", *_NONPRODUCTION):
@@ -175,7 +183,6 @@ def open_request(data_dir: Path, owner: dict, reviewer: dict, payload: dict) -> 
         "workflow_run_id": _id(workflow_run_id, "workflow_run_id"),
         "workflow_id": _id(workflow_id, "workflow_id"),
         "work_item_id": _id(payload.get("work_item_id"), "work_item_id"),
-        "request_id": _id(payload.get("request_id"), "request_id"),
         "submission_id": _id(payload.get("submission_id"), "submission_id"),
         "submission_digest": _digest(payload.get("submission_digest")),
         "parent_submission_id": _optional_id(payload.get("parent_submission_id"), "parent_submission_id"),
@@ -188,33 +195,51 @@ def open_request(data_dir: Path, owner: dict, reviewer: dict, payload: dict) -> 
         "author": _assignment(owner),
         "reviewer": _assignment(reviewer),
     }
+    if automatic:
+        identity = {k: request[k] for k in (
+            "org_id", "team_id", "workflow_run_id", "work_item_id", "gate", "environment", "submission_id",
+        )}
+        request["request_id"] = "legacy:" + hashlib.sha256(_json(identity).encode()).hexdigest()
+    else:
+        request["request_id"] = _id(payload.get("request_id"), "request_id")
     with _writer(data_dir, org_id) as connection:
         rows = _rows(connection, org_id)
-        for row in rows:
-            if row["request_id"] == request["request_id"]:
-                if {k: row[k] for k in request} == request:
-                    return row
-                raise ValueError("Conflicting review request ID")
         same_gate = [
             row for row in rows
             if all(row[k] == request[k] for k in (
                 "team_id", "workflow_run_id", "work_item_id", "gate", "environment",
             ))
         ]
-        if any(row["submission_id"] == request["submission_id"] for row in same_gate):
-            raise ValueError("Submission already has a request at this gate")
+        for row in rows:
+            same_id = row["request_id"] == request["request_id"]
+            if not same_id and not (row["submission_id"] == request["submission_id"] and row in same_gate):
+                continue
+            # A manual registration may have won the race. Reuse it only if
+            # the entire assignment, including both role snapshots, matches.
+            if automatic and not same_id:
+                request["request_id"] = row["request_id"]
+            if {k: row[k] for k in request} != request:
+                if same_id:
+                    raise ValueError("Conflicting review request ID")
+                raise ValueError("Submission already has a request at this gate")
+            if automatic:
+                status, _ = _project(_events(connection, org_id, row["request_id"]))
+                return {**row, "status": status}
+            return row
         parent = request["parent_submission_id"]
-        if parent == request["submission_id"] or (
-            same_gate and parent != same_gate[-1]["submission_id"]
-        ):
+        if parent != (same_gate[-1]["submission_id"] if same_gate else None):
             raise ValueError("Parent must be the previous submission for this item and gate")
+        if automatic and same_gate:
+            status, verdict = _project(_events(connection, org_id, same_gate[-1]["request_id"]))
+            if status != "canceled" and (not verdict or verdict["decision"] != "return"):
+                raise ValueError("A correction requires a returned or canceled parent")
         request["round"] = len(same_gate) + 1
         request["requested_at"] = _now()
         connection.execute(
             "INSERT INTO requests (org, id, body) VALUES (?, ?, ?)",
             (org_id, request["request_id"], _json(request)),
         )
-    return request
+    return {**request, "status": "open"} if automatic else request
 
 
 def _findings(raw: Any, request: dict, decision: str) -> list[dict]:
@@ -460,7 +485,8 @@ def load_reviews(data_dir: Path, org_id: str) -> list[dict]:
             reviews.append({
                 **{k: row[k] for k in (
                     "request_id", "workflow_run_id", "team_id", "work_item_id", "gate",
-                    "round", "requested_at", "source", "environment",
+                    "round", "requested_at", "source", "environment", "submission_id",
+                    "submission_digest", "parent_submission_id",
                 )},
                 "status": status,
                 "decision": primary["decision"] if primary else None,

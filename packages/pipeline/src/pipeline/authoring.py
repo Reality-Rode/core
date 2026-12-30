@@ -21,10 +21,14 @@ import tempfile
 import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
+from yaml.events import AliasEvent
+from yaml.nodes import MappingNode, Node, ScalarNode
+from yaml.tokens import AliasToken, BlockMappingStartToken, DocumentEndToken, FlowEntryToken, ScalarToken
 
 from .injector import injection_tags, reuse_frontmatter, reuse_snapshot_docs
 from .redaction import redact_obj
@@ -126,6 +130,247 @@ def _render_doc(frontmatter: dict[str, Any], body: str) -> str:
         default_flow_style=False,
     ).strip()
     return f"---\n{fm_yaml}\n---\n\n{body.strip()}\n"
+
+
+def _role_tag_key(tag: str) -> str:
+    return tag.strip().lower().upper().lower()
+
+
+def _invalid_role_tag(tag: str) -> bool:
+    return "---" in tag or bool(re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", tag))
+
+
+def _studio_tags(value: object) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(tag, str) and tag.strip() for tag in value):
+        raise ValueError("Role tags must be a list of non-blank strings")
+    if any(_invalid_role_tag(tag) for tag in value):
+        raise ValueError("Role tags cannot contain '---', line breaks or control characters")
+    if len({_role_tag_key(tag) for tag in value}) != len(value):
+        raise ValueError("Role tags must be unique, ignoring case")
+    return value
+
+
+def _display_role_tags(frontmatter: dict[str, Any]) -> list[str]:
+    if "studio_tags" in frontmatter:
+        return _studio_tags(frontmatter["studio_tags"])
+    tags = frontmatter.get("tags", [])
+    if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
+        raise ValueError("Existing role tags must be a YAML list of strings")
+    # Legacy routing tags can contain blanks and duplicates. Display their
+    # distinct usable labels without rewriting the original routing metadata.
+    labels: dict[str, str] = {}
+    for tag in tags:
+        if tag.strip() and not _invalid_role_tag(tag):
+            labels.setdefault(_role_tag_key(tag), tag.strip())
+    return list(labels.values())
+
+
+def _role_tag_sections(markdown: object) -> re.Match[str]:
+    from .workflow_draft import _FRONTMATTER
+
+    match = _FRONTMATTER.match(markdown) if isinstance(markdown, str) else None
+    if not match:
+        raise ValueError("Role Markdown must begin with YAML frontmatter delimited by '---'")
+    return match
+
+
+class _RoleTagLoader(yaml.SafeLoader):
+    """Preserve unrelated anchors while refusing recursive YAML references."""
+
+    def __init__(self, source: str):
+        from .workflow_draft import _MAX_DEPTH
+
+        super().__init__(source)
+        self._max_depth = _MAX_DEPTH
+        self._depth = 0
+        self._open_anchors: set[str] = set()
+        self.source_anchors: dict[str, Node] = {}
+        self.tag_span: tuple[int, int] | None = None
+
+    def compose_node(self, parent, index):
+        event = self.peek_event()
+        anchor = getattr(event, "anchor", None)
+        tag_value = (self._depth == 1 and isinstance(parent, MappingNode) and isinstance(index, ScalarNode)
+                     and index.tag == "tag:yaml.org,2002:str" and index.value == "studio_tags")
+        if isinstance(event, AliasEvent):
+            if anchor in self._open_anchors:
+                raise ValueError("Role YAML cannot contain recursive aliases")
+            if tag_value:
+                self.tag_span = event.start_mark.index, event.end_mark.index
+            return super().compose_node(parent, index)
+        if self._depth >= self._max_depth:
+            raise ValueError("Role YAML is nested too deeply")
+        self._depth += 1
+        if anchor is not None:
+            self._open_anchors.add(anchor)
+        try:
+            node = super().compose_node(parent, index)
+            if tag_value:
+                self.tag_span = event.start_mark.index, node.end_mark.index
+            if anchor is not None:
+                self.source_anchors[anchor] = node
+            return node
+        finally:
+            if anchor is not None:
+                self._open_anchors.discard(anchor)
+            self._depth -= 1
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        keys: set[tuple[str, str]] = set()
+        for key, _ in node.value:
+            if not isinstance(key, ScalarNode):
+                continue
+            identity = (key.tag, key.value)
+            if identity in keys:
+                raise ValueError("Role YAML keys must be unique")
+            keys.add(identity)
+        return node
+
+
+@dataclass
+class _RoleTagSource:
+    metadata: dict[str, Any]
+    flow_style: bool
+    end: int
+    tag_span: tuple[int, int] | None
+    tag_anchors: dict[str, Any]
+
+
+def _role_tag_frontmatter(source: str) -> _RoleTagSource:
+    # Routing and injection split on the first opening and closing delimiter,
+    # even when a separator-like string appears inside the YAML or a comment.
+    if "---" in source:
+        raise ValueError("Remove '---' from the role YAML before editing Studio tags")
+    loader = None
+    try:
+        loader = _RoleTagLoader(source)
+        node = loader.get_single_node()
+        if isinstance(node, MappingNode) and node.tag == "tag:yaml.org,2002:map":
+            metadata = loader.construct_document(node)
+            if metadata.get("type") == "role":
+                anchors = {}
+                if loader.tag_span is not None:
+                    start, end = loader.tag_span
+                    anchors = {name: loader.construct_object(anchor, deep=True)
+                               for name, anchor in loader.source_anchors.items()
+                               if start <= anchor.start_mark.index < end}
+                return _RoleTagSource(metadata, bool(node.flow_style), node.end_mark.index, loader.tag_span, anchors)
+    except (ValueError, TypeError, OverflowError, yaml.YAMLError):
+        raise ValueError("Use valid role YAML with unique keys and non-recursive references") from None
+    finally:
+        if loader is not None:
+            loader.dispose()
+    raise ValueError("Role Markdown must have a YAML mapping with type: role")
+
+
+def _tag_list_yaml(tags: list[str]) -> str:
+    return yaml.safe_dump(tags, default_flow_style=True, allow_unicode=True, width=float("inf")).strip()
+
+
+def _splice_role_tags(source: str, role: _RoleTagSource, tags: list[str], newline: str) -> str:
+    rendered = _tag_list_yaml(tags)
+    tokens = list(yaml.scan(source))
+    if role.tag_span is not None:
+        start, limit = role.tag_span
+        # Block collections end at the next key. Use actual content tokens
+        # so trailing comments and the source locations of aliases survive.
+        end = max(token.end_mark.index for token in tokens if
+                  start <= token.start_mark.index < token.end_mark.index <= limit)
+        line_start = source.rfind("\n", 0, start) + 1
+        if not role.flow_style and not source[line_start:start].strip():
+            indent = next(token.start_mark.column for token in tokens if isinstance(token, BlockMappingStartToken))
+            if start - line_start == indent:
+                rendered = "  " + rendered
+        if "\n" in source[start:end]:
+            # Only token gaps can contain comments. A quoted or block scalar can contain '#'.
+            cursor = start
+            comments = []
+            for token in tokens:
+                token_start, token_end = token.start_mark.index, token.end_mark.index
+                if token_end <= start:
+                    continue
+                if token_start >= end:
+                    break
+                comments.extend(re.findall(r"#[^\r\n]*", source[cursor:token_start]))
+                if isinstance(token, ScalarToken) and token.style in {"|", ">"}:
+                    header = source[token_start:token_end].splitlines()[0]
+                    comments.extend(re.findall(r"#.*", header))
+                cursor = token_end
+            comments.extend(re.findall(r"#[^\r\n]*", source[cursor:end]))
+            if role.flow_style and comments:
+                rendered += newline
+            elif source[end - 1] == "\n":
+                rendered += newline
+            elif comments:
+                # Keep any trailing comment on the original last value line.
+                line_end = source.index("\n", end) + 1
+                rendered += source[end:line_end]
+                end = line_end
+            rendered += "".join(comment + newline for comment in comments)
+        # An anchor defined by the old labels can still supply operational
+        # fields. Move its value to the first surviving reference.
+        references: dict[str, AliasToken] = {}
+        for token in tokens:
+            if isinstance(token, AliasToken) and token.start_mark.index >= end and token.value in role.tag_anchors:
+                references.setdefault(token.value, token)
+        for name, token in reversed(references.items()):
+            value = role.tag_anchors[name]
+            anchored = _tag_list_yaml(value) if isinstance(value, list) else _tag_list_yaml([value])[1:-1]
+            source = source[:token.start_mark.index] + f"&{name} {anchored}" + source[token.end_mark.index:]
+        return source[:start] + rendered + source[end:]
+    if role.flow_style:
+        close = role.end - 1
+        trailing = [token for token in tokens if token.end_mark.index <= close][-1]
+        separator = " " if isinstance(trailing, FlowEntryToken) else ", "
+        return source[:close] + f"{separator}studio_tags: {rendered}" + source[close:]
+    indent = next(token.start_mark.column for token in tokens if isinstance(token, BlockMappingStartToken))
+    end = next((token.start_mark.index for token in tokens
+                if isinstance(token, DocumentEndToken)), len(source))
+    return source[:end] + " " * indent + f"studio_tags: {rendered}{newline}" + source[end:]
+
+
+def _role_tag_preview(org: OrgPaths, payload: dict[str, Any]) -> dict[str, Any]:
+    require_complete_library(org.knowledge_dir)
+    action = payload["role_tag_action"]
+    if payload.get("kind") != "role":
+        raise ValueError("Role tag actions require kind: role")
+    if action == "catalog" and payload.keys() == {"kind", "role_tag_action"}:
+        from .team_maps import _current_documents
+
+        allowed = set(org.manifest.active_roles) - set(org.manifest.excluded_ids) if org.manifest else None
+        roles = []
+        for role_id, (metadata, _) in _current_documents(org.knowledge_dir, org.org_id).items():
+            if metadata["type"] != "role" or (allowed is not None and role_id not in allowed):
+                continue
+            try:
+                tags = _display_role_tags(metadata)
+            except ValueError:
+                tags = []  # One malformed local tag field must not hide the other roles.
+            roles.append({"id": role_id, "tags": tags})
+        return {"ok": True, "roles": roles}
+    if action != "draft" or payload.keys() - {"kind", "role_tag_action", "artifact_markdown", "tags"}:
+        raise ValueError("Expected a role tag catalog request or a role draft with optional tags")
+    match = _role_tag_sections(payload.get("artifact_markdown"))
+    markdown = match.string
+    source = match["yaml"]
+    role = _role_tag_frontmatter(source)
+    metadata = role.metadata
+    tags = _display_role_tags(metadata)
+    if "tags" in payload:
+        tags = _studio_tags(payload["tags"])
+        if metadata.get("studio_tags") != tags:
+            newline = "\r\n" if "\r\n" in markdown[:match.start("yaml")] else "\n"
+            edited = _splice_role_tags(source, role, tags, newline)
+            candidate = _role_tag_frontmatter(edited).metadata
+            # Compare serialized YAML so shared values stay shared without
+            # repeatedly walking the same anchored collections.
+            if yaml.safe_dump(candidate, sort_keys=False) != yaml.safe_dump(
+                {**metadata, "studio_tags": tags}, sort_keys=False,
+            ):
+                raise ValueError("Role tags could not be updated without changing other metadata")
+            markdown = markdown[:match.start("yaml")] + edited + markdown[match.end("yaml"):]
+    return {"ok": True, "tags": tags, "artifact_markdown": markdown}
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
@@ -382,6 +627,9 @@ def preview_proposal(
         raise ValueError(f"Frontmatter id {new_fm.get('id')!r} does not match target_id {target_id!r}")
     if str(new_fm.get("type") or "") != kind:
         raise ValueError(f"Frontmatter type {new_fm.get('type')!r} does not match kind {kind!r}")
+    if kind == "role" and "studio_tags" in new_fm:
+        _studio_tags(new_fm["studio_tags"])
+        _role_tag_frontmatter(_role_tag_sections(norm_artifact)["yaml"])
 
     clean_eval = _validate_eval_yaml(eval_yaml)
     attach_list = _attach_role_ids(attach_roles)
@@ -1310,7 +1558,7 @@ def studio_workflow(
 
 def _printable(command: str, out: dict[str, Any]) -> dict[str, Any]:
     # Local editor round trips must preserve the owner's source verbatim.
-    if command in ("workflow-draft", "pack", "guides"):
+    if command in ("workflow-draft", "role-tag-draft", "pack", "guides"):
         return out
     if command == "get-doc" and out.get("ok") is not False:
         return {
@@ -1394,6 +1642,7 @@ def main(argv: list[str] | None = None) -> int:
     p_discard.add_argument("--reason", default="")
 
     args = parser.parse_args(argv)
+    output_command = args.cmd
     try:
         _require_host_authoring()
         from .org_context import resolve_org
@@ -1426,19 +1675,26 @@ def main(argv: list[str] | None = None) -> int:
             out = workflow_draft(kdir, _read_stdin_json())
         elif args.cmd == "preview":
             payload = _read_stdin_json()
-            out = preview_proposal(
-                kind=str(payload["kind"]),
-                target_id=str(payload["target_id"]),
-                artifact_markdown=str(payload["artifact_markdown"]),
-                knowledge_dir=kdir,
-                evals_dir=edir,
-                target_relpath=payload.get("target_relpath"),
-                workflow_team_id=payload.get("workflow_team_id"),
-                create_workflow=payload.get("create_workflow", False),
-                attach_roles=payload.get("attach_roles"),
-                eval_yaml=payload.get("eval_yaml"),
-                org=org if kdir == org.knowledge_dir else None,
-            )
+            if "role_tag_action" in payload:
+                if not args.org or args.knowledge_dir is not None or args.evals_dir is not None:
+                    raise ValueError("Select an explicit organization without path overrides")
+                out = _role_tag_preview(org, payload)
+                if payload["role_tag_action"] == "draft":
+                    output_command = "role-tag-draft"
+            else:
+                out = preview_proposal(
+                    kind=str(payload["kind"]),
+                    target_id=str(payload["target_id"]),
+                    artifact_markdown=str(payload["artifact_markdown"]),
+                    knowledge_dir=kdir,
+                    evals_dir=edir,
+                    target_relpath=payload.get("target_relpath"),
+                    workflow_team_id=payload.get("workflow_team_id"),
+                    create_workflow=payload.get("create_workflow", False),
+                    attach_roles=payload.get("attach_roles"),
+                    eval_yaml=payload.get("eval_yaml"),
+                    org=org if kdir == org.knowledge_dir else None,
+                )
         elif args.cmd == "stage":
             payload = _read_stdin_json()
             with _authoring_lock(org):
@@ -1493,7 +1749,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(redact_obj({"ok": False, "error": error})))
         return 1
 
-    print(json.dumps(_printable(args.cmd, out)))
+    print(json.dumps(_printable(output_command, out)))
     return 0 if out.get("ok", True) is not False else 1
 
 

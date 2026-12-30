@@ -252,15 +252,19 @@ def injection_tags(fm: dict[str, Any]) -> list[str]:
 
 
 def runtime_document(text: str, fm: dict[str, Any]) -> str:
-    """Keep catalog strings out of prompts, including required policy prompts."""
-    if fm.get("type") != "policy":
+    """Exclude display-only metadata from role and policy prompts."""
+    kind = fm.get("type")
+    if kind == "policy":
+        display = {"tags", "title", "description", "injection_tags"}
+    elif kind == "role" and "studio_tags" in fm:
+        display = {"studio_tags"}
+    else:
         return text
-    display = {"tags", "title", "description", "injection_tags"}
     body = _extract_body(text)
     if not HAS_YAML:
         return body
     header = {k: v for k, v in fm.items() if k not in display}
-    return "---\n" + yaml.safe_dump(header, allow_unicode=True) + "---" + body
+    return "---\n" + yaml.safe_dump(header, allow_unicode=True, sort_keys=kind == "policy") + "---" + body
 
 
 def _parse_md(path: Path) -> dict[str, Any]:

@@ -835,7 +835,11 @@ def _session_mutation(*, update_dependencies: bool = False, missing_read_only: b
                 try:
                     if update_dependencies or not path.exists():
                         stack.enter_context(direct_session_lock(data))
-                    stack.enter_context(session_file_lock(data, path.name))
+                    names = {path.name.casefold()}
+                    if kwargs.get("reviewer_session") is not None:
+                        names.add(_session_path(data, kwargs["reviewer_session"]).name.casefold())
+                    for name in sorted(names):
+                        stack.enter_context(session_file_lock(data, name))
                     if refusal := _cancelled_refusal(_load_state(data, session_id)):
                         return refusal
                     if update_dependencies:
@@ -1863,6 +1867,10 @@ def handoff_session(
     title_override: str | None = None,
     provider: str | None = None,
     team: _TeamAdmission | None = None,
+    reviewer_session: str | None = None,
+    submission: dict | None = None,
+    canonical_data: Path | None = None,
+    org_id: str = "default",
 ) -> dict[str, Any]:
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -1871,6 +1879,11 @@ def handoff_session(
     if managed is not None:
         return managed
     state = _load_state(ddir, session_id)
+    if reviewer_session is not None or submission is not None:
+        if not reviewer_session or submission is None or not state:
+            return {"ok": False, "error": "Review handoff requires an author, reviewer session and submission"}
+        if dry_run or assigned_paths is not None or experiment_id or worktree is not None:
+            return {"ok": False, "error": "Review handoff requires existing organization-local assignments"}
     refusal = _studio_resume_refusal(state) or _reset_refusal(state)
     if refusal is not None:
         return refusal
@@ -1931,6 +1944,25 @@ def handoff_session(
             return {"ok": False, "error": "Studio candidate changed after the passing record. Record the current candidate again."}
         for key in ("last_outcome", "last_alignment", "last_git_check", "studio_passed_snapshot"):
             state.pop(key, None)
+
+    # A separate review assignment does not advance or impersonate either
+    # role. Both sessions stay locked until registration commits.
+    if reviewer_session is not None:
+        try:
+            reviewer = _load_state(ddir, reviewer_session)
+            request = _register_review(
+                ddir, canonical_data or ddir, kdir, team, org_id, session_id, reviewer_session,
+                state, reviewer, submission, automatic=True,
+            )
+            receipt = {k: request[k] for k in (
+                "request_id", "round", "requested_at", "gate", "submission_id", "submission_digest", "status",
+            )}
+            return {
+                "ok": True, "review_request": receipt,
+                "handoff": sanitize_handoff(text) if receipt["status"] == "open" else None,
+            }
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            return workflow_refusal(exc)
 
     wf_id = state.get("workflow_id", workflow_id)
     next_step = int(state.get("step", 0)) + 1
@@ -3070,6 +3102,24 @@ def _check_team_session(
         raise ValueError(f"Session role pack is outdated ({', '.join(affected)}). {action}")
 
 
+def _register_review(
+    data: Path, canonical: Path, knowledge: Path, team: _TeamAdmission | None, org_id: str,
+    author_id: str, reviewer_id: str, author: dict | None, reviewer: dict | None,
+    payload: dict, *, automatic: bool,
+) -> dict:
+    """Validate both locked sessions, including runs that became managed after admission."""
+    for session_id, state in ((author_id, author), (reviewer_id, reviewer)):
+        if not state or state.get("session_id") != session_id or state.get("org_id", "default") != org_id:
+            raise ValueError("Review request requires admitted author and reviewer sessions")
+        for directory in {canonical, data}:
+            if _managed_refusal(directory, session_id, state.get("workflow_run_id")):
+                raise ValueError("Managed review assignments use the workflow controller")
+        _check_team_session(state, team, knowledge, refresh=False)
+        if automatic and (_reset_refusal(state) or _studio_resume_refusal(state)):
+            raise ValueError("Resume the assigned sessions before review")
+    return review_events.open_request(data, author, reviewer, payload, automatic=automatic)
+
+
 def _review_json(raw: str) -> dict:
     value = json.load(sys.stdin) if raw == "-" else json.loads(raw)
     if not isinstance(value, dict):
@@ -3266,6 +3316,8 @@ def main(argv: list[str] | None = None) -> int:
     p_handoff.add_argument("--session", required=True)
     p_handoff.add_argument("--provider", default=None)
     p_handoff.add_argument("--text", required=True)
+    p_handoff.add_argument("--reviewer-session", help="Assign to a separate admitted reviewer without switching roles")
+    p_handoff.add_argument("--submission-json", help="Exact submission metadata as JSON or - for stdin")
     p_handoff.add_argument("--dry-run", action="store_true")
     p_handoff.add_argument("--check-git", action="store_true")
     p_handoff.add_argument("--assigned-paths", default=None)
@@ -3428,8 +3480,12 @@ def main(argv: list[str] | None = None) -> int:
             out = _directory_managed_command(args, org, team) if team else _managed_command(args, org)
             print(json.dumps(out))
             return 0 if out.get("ok", True) else 1
+        review_handoff = args.cmd == "handoff" and (
+            args.reviewer_session is not None or args.submission_json is not None
+        )
         if (
             args.cmd in ("review-request", "review-resolve", "review-triage")
+            or review_handoff
             or (args.cmd == "record" and args.review_decision_json is not None)
             or (args.cmd == "rework" and args.review_request_id is not None)
         ) and args.data_dir is None and args.worktree is None:
@@ -3539,13 +3595,10 @@ def main(argv: list[str] | None = None) -> int:
                     stack.enter_context(session_file_lock(ddir, name))
                 state = _load_state(ddir, args.session)
                 reviewer = _load_state(ddir, args.reviewer_session)
-                if (
-                    state is None or state.get("session_id") != args.session
-                    or reviewer is None or reviewer.get("session_id") != args.reviewer_session
-                ):
-                    raise ValueError("Review request requires admitted author and reviewer sessions")
-                _check_team_session(reviewer, team, org.knowledge_dir, refresh=False)
-                request = review_events.open_request(ddir, state, reviewer, _review_json(args.request_json))
+                request = _register_review(
+                    ddir, canonical_data, org.knowledge_dir, team, selected, args.session, args.reviewer_session,
+                    state, reviewer, _review_json(args.request_json), automatic=False,
+                )
             print(json.dumps({k: request[k] for k in ("request_id", "round", "requested_at")}))
             return 0
         if args.cmd == "review-resolve":
@@ -3557,6 +3610,7 @@ def main(argv: list[str] | None = None) -> int:
                 out = review_events.resolve_request(ddir, state, _review_json(args.resolution_json))
             print(json.dumps(out))
             return 0
+        submission = _review_json(args.submission_json) if review_handoff and args.submission_json is not None else None
         review_decision = None
         if args.cmd == "record" and args.review_decision_json is not None:
             review_decision = _review_json(args.review_decision_json)
@@ -3615,6 +3669,10 @@ def main(argv: list[str] | None = None) -> int:
         out = handoff_session(
             args.session,
             args.text,
+            reviewer_session=args.reviewer_session,
+            submission=submission,
+            canonical_data=canonical_data,
+            org_id=selected,
             knowledge_dir=args.knowledge_dir,
             data_dir=args.data_dir,
             worktree=args.worktree,

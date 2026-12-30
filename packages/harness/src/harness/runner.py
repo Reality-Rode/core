@@ -11,7 +11,7 @@ from typing import Any, Callable, Literal
 
 from .faults import apply_faults, FaultInjector
 from .judges import DeterministicChecker, StubLLMJudge
-from .verifier import OutcomeVerifier, SystemOfRecord, TrialSystemOfRecord
+from .verifier import OutcomeVerifier, SystemOfRecord, start_trial
 
 
 def to_eval_record(run: RunResult, *, agent_id: str = "harness", faults: list[str] | None = None) -> dict:
@@ -61,16 +61,18 @@ class EvalRunner:
         expected: dict[str, Any] | None = None,
         faults: list[FaultInjector] | None = None,
     ) -> RunResult:
-        run_id = str(uuid.uuid4())[:8]
+        run_id = str(uuid.uuid4())
         verification: Literal["passed", "failed", "unverified"] = "unverified"
         try:
             expected = deepcopy(expected or {})
             fn = apply_faults(agent_fn, faults or [])
-            sor = TrialSystemOfRecord(self.verifier.sor, expected)
+            sor, finish = start_trial(self.verifier.sor, expected)
             try:
                 output = fn(task, sor)
             finally:
-                writes = sor.finish()
+                writes = finish()
+            if writes is None:
+                raise RuntimeError("Backing store did not acknowledge the write")
             passed = True
             reason = "completed"
 
@@ -133,10 +135,10 @@ class EvalRunner:
                 f.write(json.dumps(asdict(r)) + "\n")
 
     def export_eval_jsonl(self, results: list[RunResult], path: Path | str = "results/eval.jsonl") -> None:
-        """Write EvalRun-shaped records using to_eval_record (not raw asdict)."""
+        """Include the independent effect in JSONL. Keep to_eval_record compatible with EvalRun."""
         p = Path(path)
         p.parent.mkdir(parents=True, exist_ok=True)
         with p.open("a", encoding="utf-8") as f:
             for r in results:
-                rec = to_eval_record(r)
+                rec = {**to_eval_record(r), "run_id": r.run_id, "verification": r.verification}
                 f.write(json.dumps(rec) + "\n")
