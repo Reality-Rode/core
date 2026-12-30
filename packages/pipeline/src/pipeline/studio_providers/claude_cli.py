@@ -51,13 +51,17 @@ _ENVIRONMENT = (
 )
 
 
+_SWITCHES = {
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
+    # Without this, "@path" in the text sends that file's content, even with every tool off.
+    "CLAUDE_CODE_DISABLE_ATTACHMENTS": "1",
+    # A usage limit should be reported soon, not retried until the deadline.
+    "CLAUDE_CODE_MAX_RETRIES": "2",
+}
+
+
 def _environment() -> dict[str, str]:
-    return {
-        **{name: os.environ[name] for name in _ENVIRONMENT if name in os.environ},
-        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1",
-        # A usage limit should be reported soon, not retried until the deadline.
-        "CLAUDE_CODE_MAX_RETRIES": "2",
-    }
+    return {**{name: os.environ[name] for name in _ENVIRONMENT if name in os.environ}, **_SWITCHES}
 
 
 def find_executable() -> Path | None:
