@@ -26,7 +26,7 @@ import sys
 from .git_attribution import _DATABASE as ATTRIBUTION
 from .org_resolver import OrgPaths
 from .record_backup import (_SQLITE, _SQLITE_SIDECARS, _belongs_to_database, _checkout, _copy_sqlite, _create, _digest, _io,
-                            _is_link, _open, _publish, _real, _reason, _signature, _stamp, _waiting, _write_json)
+                            _is_link, _open, _private, _publish, _real, _reason, _signature, _stamp, _waiting, _write_json)
 from .records_location import MARKER, POINTER, TOOL, read_marker, record_root, records_home
 
 ORIGINAL = "original.json"
@@ -215,7 +215,7 @@ def _copy(root: Path, stage: Path) -> dict[str, list[int]]:
         target = stage.joinpath(_PLACES[top], *rest)
         try:
             if stat.S_ISDIR(entry.st_mode):
-                target.mkdir(mode=0o700, parents=True, exist_ok=True)
+                _private(target)
             elif not _leftover(path, entry.st_size):
                 copied[label] = [entry.st_size, entry.st_mtime_ns]
                 if not _belongs_to_database(path):  # The database copy already includes these pages.
@@ -254,14 +254,14 @@ def move(repo: Path, home: Path, confirm: str, *, now: datetime | None = None) -
     if confirm != plan["confirm"]:
         raise MoveError("Preview this move again and confirm it with the new code")
     root, home, home_id = _root(repo), _home(_root(repo), home), secrets.token_hex(16)
-    home.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _private(home.parent)
     if home.parent.resolve() != home.parent:
         raise MoveError("The records folder must not be a link")
     stage, pointer, published = _io(home.parent) / f".moving-{home_id}", root / POINTER, False
     try:
         stage.mkdir(mode=0o700)
         for place in _PLACES.values():
-            (stage / place).mkdir(mode=0o700, parents=True)
+            _private(stage / place)
         copied = _copy(root, stage)
         converted = _convert_attribution(root, stage, home)
         _write_json(stage / MARKER, {"tool": TOOL, "schema": 1, "id": home_id})
