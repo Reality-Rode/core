@@ -206,6 +206,8 @@ def _store_facts(path: Path, org_id: str) -> dict:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
         for run_id, state in db.execute("SELECT run_id, state FROM runs WHERE organization_id = ?", (org_id,)):
+            if not isinstance(run_id, str):
+                continue
             run = json.loads(state)
             compatibility.add(run_id)
             for (snapshot,) in db.execute("SELECT snapshot FROM assignments WHERE run_id = ?", (run_id,)):
@@ -349,6 +351,19 @@ def _merge_root(merged: dict, feature: str | None) -> str | None:
     return feature
 
 
+def _merge_roots(merged: dict) -> dict:
+    """Each merged feature's final target, following every link only once."""
+    roots: dict[str, str] = {}
+    for start in merged:
+        chain: dict[str, None] = {}
+        feature = start
+        while feature in merged and feature not in roots and feature not in chain:
+            chain[feature] = None
+            feature = merged[feature]
+        roots.update(dict.fromkeys(chain, roots.get(feature, feature)))
+    return roots
+
+
 def _feature_of_run(run: str) -> str:
     return _id("f-", "run:" + run)
 
@@ -425,6 +440,8 @@ class Board:
                          else facts is None or _valid_session_facts(facts))
                 if type(mtime) is not int or type(size) is not int or not valid:
                     return {}
+                if facts and not path.endswith(".jsonl"):
+                    facts["title"] = _text(facts["title"], 90)  # The cache file is not trusted to be clean.
                 files[path] = (mtime, size, facts)
             return files
         except Exception:
@@ -670,11 +687,16 @@ def _assemble(records: list[dict], board: dict) -> dict:
             "id": pid, "name": name or default, "named": bool(name), "unsorted": 0, "unsorted_last_activity": None,
         })
 
+    roots = _merge_roots(board["merged"])
+    sources: dict[str, list[str]] = {}
+    for source in sorted(board["merged"]):
+        sources.setdefault(roots[source], []).append(source)
+
     for record in records:
         key, run = record["key"], record["run"]
         record["moved"] = key in board["moves"]
         own = board["moves"][key] if record["moved"] else _feature_of_run(run) if run else None
-        record["feature"] = _merge_root(board["merged"], own)
+        record["feature"] = roots.get(own, own)
         if own is None:
             row = project(record)
             row["unsorted"] += 1
@@ -707,7 +729,7 @@ def _assemble(records: list[dict], board: dict) -> dict:
             "merged": [
                 {"id": source, "name": _shown_name(board["names"].get(source))
                  or _default_name(direct.get(source, []))}
-                for source in sorted(board["merged"]) if _merge_root(board["merged"], source) == fid
+                for source in sources.get(fid, ())
             ],
         })
     features.sort(key=lambda row: (row["last_activity"] or "", row["id"]), reverse=True)

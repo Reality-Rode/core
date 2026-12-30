@@ -1,8 +1,10 @@
+from contextlib import closing
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -635,6 +637,44 @@ def test_a_file_that_stays_broken_stops_being_read(root, monkeypatch):
     monkeypatch.setattr(project_board, "_read_snapshot", lambda path: pytest.fail("read again"))
     board.built = None
     board.reply({"kind": "index"})
+
+
+def test_cached_titles_are_cleaned_when_loaded(root):
+    _session(root / "data", "a", workflow_run_id="a")
+    project_board.Board(_org(root), write_cache=True).reply({"kind": "index"})
+    cache = root / "data" / "project-board" / "index-cache.json"
+    saved = json.loads(cache.read_text(encoding="utf-8"))
+    for entry in saved["files"].values():
+        entry[2]["title"] = "See /home/someone/x " + "y" * 200
+    cache.write_text(json.dumps(saved), encoding="utf-8")
+    name = _index(root)["features"][0]["name"]
+    assert name.startswith("See [path] y") and len(name) == 90
+
+
+def test_a_long_merge_chain_is_resolved_quickly(root):
+    _session(root / "data", "a", workflow_run_id="a")
+    start = _index(root)["features"][0]["id"]
+    chain = [start, *(f"f-{n:020x}" for n in range(3000))]
+    board = {"schema": 1, "revision": 0, "names": {}, "projects": {}, "moves": {}, "done": {},
+             "merged": dict(zip(chain, chain[1:]))}
+    path = root / "data" / "project-board" / "board.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(board), encoding="utf-8")
+    began = time.perf_counter()
+    feature, = _index(root)["features"]
+    assert time.perf_counter() - began < 2
+    assert feature["id"] == chain[-1] and len(feature["merged"]) == 3000
+
+
+def test_a_managed_run_without_a_text_id_is_skipped(root):
+    with closing(sqlite3.connect(root / "data" / project_board.STORE_FILENAME)) as db, db:
+        db.execute("CREATE TABLE runs (run_id, organization_id, state)")
+        db.execute("CREATE TABLE assignments (run_id, snapshot)")
+        db.execute("CREATE TABLE events (run_id, record)")
+        for run_id in (b"\x00\xff", "good"):
+            db.execute("INSERT INTO runs VALUES (?, 'default', ?)", (run_id, '{"workflow_id":"managed"}'))
+    feature, = _index(root)["features"]
+    assert feature["managed_runs"] == 1
 
 
 def test_default_reads_linked_worktree_data_once_per_session(root):
