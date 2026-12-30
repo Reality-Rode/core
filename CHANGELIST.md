@@ -1,15 +1,13 @@
 ## Summary
 
-Work package CC-08 of the Claude Code compatibility plan. Knowledge proposals now name the application they came from, and tool results are valid JSON.
+Setup and operating instructions no longer assume a D drive or a particular folder layout.
 
 ## Changes
 
-- `packages/knowledge/src/knowledge/mcp_server.py` accepts `--host` and `--provider` and uses them for a proposal's owner, tag and source. Without `--host`, OpenCode is recognized by its client name and other hosts are labeled `unknown`.
-- The same file returns JSON text from every tool, marks which tools only read, and tells clients when to search and when to propose.
-- `README.md` adds the new options to the Claude Code, Codex and Cursor setup.
-- `packages/knowledge/tests/` covers labels, JSON results and a real server process.
+- `README.md` clones into a folder chosen by `$rrRoot`, under the user's home folder by default.
+- Commands in `docs/experiment-loop.md`, `docs/folder-access.md`, `docs/plans/game-dev-studio.md` and `docs/plans/studio-benchmarks.md` use variables or named placeholders.
+- A comment in `packages/pipeline/src/pipeline/session_hook.py` no longer names a local path. No code behavior changes.
 
 ## Verification
 
-- `python -B -m pytest -q` passed in `packages/knowledge` and `packages/runtime` on Windows.
-- On Windows, the README command connected from Claude Code, run in a separate profile.
+- A search of the product code found no fixed drive paths that it depends on. The remaining matches are test data, example text in the dashboard and system fallbacks for Windows and Edge.

@@ -37,8 +37,9 @@ source .venv/bin/activate
 **Windows (PowerShell)**
 
 ```powershell
-git clone https://github.com/Reality-Rode/core.git D:\reality-rode\core
-cd D:\reality-rode\core
+$rrRoot = Join-Path $HOME 'reality-rode' # or any folder you prefer
+git clone https://github.com/Reality-Rode/core.git "$rrRoot\core"
+cd "$rrRoot\core"
 python -m venv .venv
 .venv\Scripts\pip.exe install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
 .\.venv\Scripts\Activate.ps1
@@ -69,8 +70,8 @@ intended worktree before running **each** admission, recording, and export
 command. In PowerShell, from any directory:
 
 ```powershell
-$rrCheckout = 'D:\path\to\your\current-worktree' # replace with your checkout
-$rrPython = 'D:\path\to\your\.venv\Scripts\python.exe' # existing environment
+$rrCheckout = '<path to your checkout or worktree>'
+$rrPython = '<path to your environment>\Scripts\python.exe'
 $env:PYTHONPATH = (Get-ChildItem (Join-Path $rrCheckout 'packages') -Directory |
     ForEach-Object { Join-Path $_.FullName 'src' }) -join ';'
 

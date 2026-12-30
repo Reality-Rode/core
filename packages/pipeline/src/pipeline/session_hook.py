@@ -1,7 +1,7 @@
 r"""Role-injection session hook CLI for OpenCode.
 
 Uses only stdlib plus pipeline.injector and pipeline.alignment so it runs with
-PYTHONPATH=D:\reality-rode\core\packages\pipeline\src alone.
+PYTHONPATH=<checkout>/packages/pipeline/src alone.
 """
 
 from __future__ import annotations

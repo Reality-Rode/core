@@ -99,21 +99,21 @@ Revert through a reviewed proposal if severe misses increase.
 
 ## Injection campaign
 
-This document defines the operating contract, isolation rules, gates, and publishing workflow for the Reality Rode experimentation loop harness in `D:\reality-rode\core`.
+This document defines the operating contract, isolation rules, gates, and publishing workflow for the Reality Rode experimentation loop harness. `<root>` is the folder that contains your primary checkout, `<root>\core`.
 
 This contract covers injection hypothesis campaigns. The [studio trials](plans/studio-benchmarks.md) and [startup comparisons](plans/startup-benchmark-plan.md) are separate proposals. When all development cases already pass, the strict improvement requirement cannot be met on that frozen set. Extend coverage in a separate review before starting a new campaign.
 
 ## Core Principles & Dev-Only Iteration Rules
 
 1. **Primary checkout stays untouched on `main`:**
-   - `experiment_runner.py init` creates a dedicated staging worktree at `D:\reality-rode\worktrees\staging` on branch `exp/staging` forked from `origin/main`.
-   - Each candidate hypothesis runs in its own worktree at `D:\reality-rode\worktrees\<id>` on branch `exp/<id>` forked from the current `exp/staging` tip.
+   - `experiment_runner.py init` creates a dedicated staging worktree at `<root>\worktrees\staging` on branch `exp/staging` forked from `origin/main`.
+   - Each candidate hypothesis runs in its own worktree at `<root>\worktrees\<id>` on branch `exp/<id>` forked from the current `exp/staging` tip.
 2. **Shared state lives in the primary checkout:**
    - Both the primary checkout and every linked worktree resolve shared experiment state via:
      ```powershell
      git -C <any-wt> rev-parse --path-format=absolute --git-common-dir
      ```
-   - The resolved directory is always `<primary-checkout>\data\experiments\` (`D:\reality-rode\core\data\experiments\{campaign.json,registry.jsonl}`), which is gitignored under `data/experiments/`.
+   - The resolved directory is always `<primary-checkout>\data\experiments\` (`<root>\core\data\experiments\{campaign.json,registry.jsonl}`), which is gitignored under `data/experiments/`.
 3. **Strict dev-only iteration:**
    - During hypothesis implementation and dev evaluation, agents use ONLY `pipeline.experiment_runner` (`init`, `start`, `eval-dev`, `gate-dev`) and `pipeline.injection_benchmark --split dev`.
    - `experiment_runner.py` never evaluates holdout cases, never runs `ci_gate` or `export_ui`, and never mutates `holdout_queries_used`.
@@ -136,7 +136,7 @@ Always invoke the core virtualenv Python with `-B` and an explicit 6-package `PY
 
 ```powershell
 $env:PYTHONPATH = "<wt>\packages\pipeline\src;<wt>\packages\knowledge\src;<wt>\packages\harness\src;<wt>\packages\metrics\src;<wt>\packages\closedloop\src;<wt>\packages\runtime\src"
-D:\reality-rode\core\.venv\Scripts\python.exe -B -m pipeline.injection_benchmark --split dev --json
+& "<root>\core\.venv\Scripts\python.exe" -B -m pipeline.injection_benchmark --split dev --json
 ```
 
 ## Exact Dev-Gate `pytest` Command
