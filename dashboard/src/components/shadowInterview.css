@@ -4,6 +4,21 @@
   --shadow-interview-teal: #065c53;
   --shadow-interview-border: #cedbd3;
   --shadow-interview-paper: #fdfcf8;
+  --shadow-interview-bar: #f1f6ef;
+  --shadow-interview-heading: #143c36;
+  --shadow-interview-control-border: #a8bbb0;
+  --shadow-interview-control: #fff;
+  --shadow-interview-placeholder: #62716c;
+  --shadow-interview-primary-ink: #fff;
+  --shadow-interview-primary-hover: #08473f;
+  --shadow-interview-hover: #eaf3eb;
+  --shadow-interview-callout-border: #e7d9b7;
+  --shadow-interview-callout: #fbf5e7;
+  --shadow-interview-callout-ink: #5e4f35;
+  --shadow-interview-error: #96382e;
+  --shadow-interview-invalid: #9b4035;
+  --shadow-interview-review: #f5f8f2;
+  --shadow-interview-legend: #23544a;
 
   position: fixed;
   inset: 0;
@@ -23,8 +38,36 @@
   line-height: 1.55;
 }
 
+:root[data-theme="dark"] .shadow-interview {
+  --shadow-interview-ink: var(--color-fg);
+  --shadow-interview-muted: var(--color-secondary);
+  --shadow-interview-teal: var(--color-accent);
+  --shadow-interview-border: var(--color-border);
+  --shadow-interview-paper: var(--color-surface);
+  --shadow-interview-bar: var(--color-sidebar);
+  --shadow-interview-heading: var(--color-fg);
+  --shadow-interview-control-border: var(--color-border-strong);
+  --shadow-interview-control: var(--color-page);
+  --shadow-interview-placeholder: var(--color-muted);
+  --shadow-interview-primary-ink: var(--color-accent-fg);
+  --shadow-interview-primary-hover: #fff09b;
+  --shadow-interview-hover: var(--color-accent-tint);
+  --shadow-interview-callout-border: var(--color-warn);
+  --shadow-interview-callout: var(--color-warn-tint);
+  --shadow-interview-callout-ink: var(--color-warn);
+  --shadow-interview-error: var(--color-fail);
+  --shadow-interview-invalid: var(--color-fail);
+  --shadow-interview-review: var(--color-sidebar);
+  --shadow-interview-legend: var(--color-secondary);
+  box-shadow: var(--shadow-float);
+}
+
 .shadow-interview::backdrop {
   background: rgb(17 43 38 / 50%);
+}
+
+:root[data-theme="dark"] .shadow-interview::backdrop {
+  background: rgb(0 0 0 / 70%);
 }
 
 .shadow-interview__bar {
@@ -38,7 +81,7 @@
   justify-content: space-between;
   gap: 0.5rem;
   border-bottom: 1px solid var(--shadow-interview-border);
-  background: #f1f6ef;
+  background: var(--shadow-interview-bar);
 }
 
 .shadow-interview__name {
@@ -55,7 +98,7 @@
 
 .shadow-interview__body h2 {
   margin: 0 0 0.5rem;
-  color: #143c36;
+  color: var(--shadow-interview-heading);
   font-size: clamp(1.5rem, 5vw, 2rem);
   line-height: 1.2;
   font-weight: 600;
@@ -98,16 +141,16 @@
   min-height: 2.75rem;
   padding: 0.5rem 0.75rem;
   margin-top: 0.25rem;
-  border: 1px solid #a8bbb0;
+  border: 1px solid var(--shadow-interview-control-border);
   border-radius: 0.5rem;
-  background: #fff;
+  background: var(--shadow-interview-control);
   color: var(--shadow-interview-ink);
   font: inherit;
   font-weight: 400;
 }
 
 .shadow-interview input::placeholder {
-  color: #62716c;
+  color: var(--shadow-interview-placeholder);
 }
 
 .shadow-interview textarea {
@@ -115,7 +158,7 @@
 }
 
 .shadow-interview textarea[aria-invalid="true"] {
-  border-color: #9b4035;
+  border-color: var(--shadow-interview-invalid);
 }
 
 .shadow-interview button {
@@ -150,21 +193,21 @@
 .shadow-interview button.shadow-interview__primary {
   border-color: var(--shadow-interview-teal);
   background: var(--shadow-interview-teal);
-  color: #fff;
+  color: var(--shadow-interview-primary-ink);
 }
 
 .shadow-interview button.shadow-interview__primary:hover:not(:disabled) {
-  border-color: #08473f;
-  background: #08473f;
+  border-color: var(--shadow-interview-primary-hover);
+  background: var(--shadow-interview-primary-hover);
 }
 
 .shadow-interview button.shadow-interview__secondary {
-  border-color: #a8bbb0;
-  background: #fff;
+  border-color: var(--shadow-interview-control-border);
+  background: var(--shadow-interview-control);
 }
 
 .shadow-interview button:is(.shadow-interview__secondary, .shadow-interview__icon, .shadow-interview__text):hover:not(:disabled) {
-  background: #eaf3eb;
+  background: var(--shadow-interview-hover);
 }
 
 .shadow-interview button.shadow-interview__icon {
@@ -179,14 +222,14 @@
   gap: 0.625rem 1rem;
   padding: 0.875rem 1rem;
   margin-top: 1.25rem;
-  border: 1px solid #e7d9b7;
+  border: 1px solid var(--shadow-interview-callout-border);
   border-radius: 0.625rem;
-  background: #fbf5e7;
+  background: var(--shadow-interview-callout);
 }
 
 .shadow-interview__codex p {
   flex: 1 1 16rem;
-  color: #5e4f35;
+  color: var(--shadow-interview-callout-ink);
   font-size: 0.875rem;
 }
 
@@ -201,8 +244,8 @@
   justify-content: space-between;
   gap: 1rem;
   padding: 0.625rem 0.875rem;
-  border-color: #a8bbb0;
-  background: #fff;
+  border-color: var(--shadow-interview-control-border);
+  background: var(--shadow-interview-control);
   color: var(--shadow-interview-ink);
   text-align: left;
   overflow-wrap: anywhere;
@@ -210,7 +253,7 @@
 
 .shadow-interview button.shadow-interview__choice:hover {
   border-color: var(--shadow-interview-teal);
-  background: #eaf3eb;
+  background: var(--shadow-interview-hover);
 }
 
 .shadow-interview__choice svg {
@@ -241,7 +284,7 @@
 
 .shadow-interview p.shadow-interview__error {
   margin-top: 0.375rem;
-  color: #96382e;
+  color: var(--shadow-interview-error);
   font-size: 0.875rem;
 }
 
@@ -250,12 +293,12 @@
   padding: 0.625rem 0.875rem 0.375rem;
   border: 1px solid var(--shadow-interview-border);
   border-radius: 0.75rem;
-  background: #f5f8f2;
+  background: var(--shadow-interview-review);
 }
 
 .shadow-interview__review-card legend {
   padding-inline: 0.3125rem;
-  color: #23544a;
+  color: var(--shadow-interview-legend);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -267,7 +310,7 @@
 .shadow-interview button.shadow-interview__remove {
   margin-top: 0.3125rem;
   margin-left: -0.625rem;
-  color: #96382e;
+  color: var(--shadow-interview-error);
   font-size: 0.875rem;
 }
 

@@ -55,6 +55,7 @@ import {
   ListTree as LucideListTree,
   ListChecks as LucideListChecks,
   MinusCircle as LucideMinusCircle,
+  Moon as LucideMoon,
   NotebookText as LucideNotebookText,
   ReceiptText as LucideReceiptText,
   Stamp as LucideStamp,
@@ -65,6 +66,7 @@ import {
   ShieldCheck as LucideShieldCheck,
   SlidersHorizontal as LucideSlidersHorizontal,
   Sparkles as LucideSparkles,
+  Sun as LucideSun,
   UserCheck as LucideUserCheck,
   UserRound as LucideUserRound,
   Wallet as LucideWallet,
@@ -142,6 +144,7 @@ export const Layers = withDefaults(LucideLayers);
 export const ListTree = withDefaults(LucideListTree);
 export const ListChecks = withDefaults(LucideListChecks);
 export const MinusCircle = withDefaults(LucideMinusCircle);
+export const Moon = withDefaults(LucideMoon);
 export const NotebookText = withDefaults(LucideNotebookText);
 export const ReceiptText = withDefaults(LucideReceiptText);
 export const Stamp = withDefaults(LucideStamp);
@@ -152,6 +155,7 @@ export const Settings = withDefaults(LucideSettings);
 export const ShieldCheck = withDefaults(LucideShieldCheck);
 export const SlidersHorizontal = withDefaults(LucideSlidersHorizontal);
 export const Sparkles = withDefaults(LucideSparkles);
+export const Sun = withDefaults(LucideSun);
 export const UserCheck = withDefaults(LucideUserCheck);
 export const UserRound = withDefaults(LucideUserRound);
 export const Wallet = withDefaults(LucideWallet);
