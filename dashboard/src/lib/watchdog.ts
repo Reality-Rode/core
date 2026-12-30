@@ -21,6 +21,7 @@ export type WatchdogSession = WatchdogProfileKey & Pick<WatchdogLimits, "token_w
   acknowledged: boolean;
 };
 export type WatchdogSnapshot = { ok: true; profiles: WatchdogProfile[]; sessions: WatchdogSession[] };
+export type WatchdogAlertVerdict = Exclude<WatchdogSession["verdict"], "ok">;
 
 type Definition = { id: string };
 export type WatchdogTeam = { workflows: Definition[]; roles: Definition[] };
@@ -77,4 +78,46 @@ export function watchdogSessions(rows: WatchdogSession[], profiles: WatchdogProf
     history: rows.filter(row => row.completed).sort(newestFirst),
     previous: previous.sort(newestFirst),
   };
+}
+
+export function watchdogAlertKey(row: WatchdogSession): string {
+  return JSON.stringify([
+    row.session_id, row.team_id ?? null, row.workflow_id, row.role_id, row.verdict, row.updated_at,
+  ]);
+}
+
+export function parseWatchdogDismissals(value: string | null): Set<string> {
+  if (value === null) return new Set();
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (Array.isArray(parsed)) return new Set(parsed.filter(key => typeof key === "string"));
+  } catch { /* Invalid browser storage starts with no dismissals. */ }
+  return new Set();
+}
+
+export function triageWatchdogAlerts(
+  current: WatchdogSession[],
+  visible: ReadonlySet<WatchdogAlertVerdict>,
+  dismissed: ReadonlySet<string>,
+) {
+  const alerts: WatchdogSession[] = [];
+  const dismissedAlerts: WatchdogSession[] = [];
+  const otherSessions: WatchdogSession[] = [];
+  let warnings = 0;
+  let stops = 0;
+
+  for (const row of current) {
+    if (row.verdict === "ok") {
+      if (row.acknowledged) alerts.push(row);
+      else otherSessions.push(row);
+    } else if (dismissed.has(watchdogAlertKey(row))) {
+      dismissedAlerts.push(row);
+    } else {
+      if (row.verdict === "warn") warnings++;
+      else stops++;
+      if (visible.has(row.verdict)) alerts.push(row);
+    }
+  }
+
+  return { alerts, dismissedAlerts, otherSessions, warnings, stops };
 }

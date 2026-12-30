@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { CircleAlert, CircleCheck, OctagonAlert, Shield, ShieldAlert, TriangleAlert, X } from "lucide-react";
+import { Check, CircleAlert, CircleCheck, OctagonAlert, Shield, ShieldAlert, TriangleAlert, X } from "lucide-react";
 import { definitionName, timeLabel } from "@/lib/displayNames";
 import { studioRequest } from "@/lib/studioRequest";
 import {
-  parseWatchdogLimits, scopeWatchdog, watchdogSessions,
-  type WatchdogDraft, type WatchdogLimits, type WatchdogProfile, type WatchdogSession,
+  parseWatchdogDismissals, parseWatchdogLimits, scopeWatchdog, triageWatchdogAlerts, watchdogAlertKey, watchdogSessions,
+  type WatchdogAlertVerdict, type WatchdogDraft, type WatchdogLimits, type WatchdogProfile, type WatchdogSession,
   type WatchdogSnapshot, type WatchdogTeam, type WatchdogUpdate,
 } from "@/lib/watchdog";
 
@@ -13,6 +13,7 @@ const PREVIEW_GRACE_MS = 250;
 const NUMBER = new Intl.NumberFormat();
 const FIELD = "rr-focus min-w-0 rounded-control border border-border bg-surface px-2.5 py-1.5 text-sm";
 const BUTTON = "rr-focus rounded-control px-3 py-1.5 text-xs font-semibold disabled:opacity-50";
+const ALL_ALERTS = new Set<WatchdogAlertVerdict>(["reset_or_compact", "warn"]);
 
 const verdicts = {
   reset_or_compact: { label: "Stop required", icon: OctagonAlert, style: "border-fail/30 bg-fail-tint text-fail" },
@@ -20,7 +21,12 @@ const verdicts = {
   ok: { label: "Within limits", icon: CircleCheck, style: "border-border bg-surface-subtle text-secondary" },
 };
 
-function SessionStatus({ row, adjust, previous }: { row: WatchdogSession; adjust?: () => void; previous?: boolean }) {
+function SessionStatus({ row, adjust, previous, alertAction }: {
+  row: WatchdogSession;
+  adjust?: () => void;
+  previous?: boolean;
+  alertAction?: { label: string; run: () => void };
+}) {
   const { label, icon: Icon, style } = verdicts[row.verdict];
   const status = previous ? "Previous warning" : row.acknowledged && row.verdict === "ok" ? "Reset acknowledged" : label;
   return (
@@ -45,8 +51,14 @@ function SessionStatus({ row, adjust, previous }: { row: WatchdogSession; adjust
       {row.action && <p className="mt-0.5 text-xs leading-5 text-fg">
         <span className="font-semibold">{row.completed || previous ? "Recorded guidance" : "Next action"}</span> · {row.action}
       </p>}
-      {adjust && <button type="button" className="rr-focus mt-1.5 text-xs font-semibold underline underline-offset-2"
-        onClick={adjust}>Adjust limits for {definitionName("role", row.role_id)}</button>}
+      {(adjust || alertAction) && <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+        {adjust && <button type="button" className="rr-focus text-xs font-semibold underline underline-offset-2"
+          onClick={adjust}>Adjust limits for {definitionName("role", row.role_id)}</button>}
+        {alertAction && <button type="button" className="rr-focus text-xs font-semibold underline underline-offset-2"
+          aria-label={`${alertAction.label} for session ${row.session_id}`} onClick={alertAction.run}>
+          {alertAction.label}
+        </button>}
+      </div>}
     </li>
   );
 }
@@ -161,20 +173,77 @@ function WatchdogControls({ profiles, saving, save, selection, select, editor }:
   );
 }
 
-export function WatchdogPanel({ organization, teamId, team }: {
+type WatchdogPanelProps = {
   organization: string;
   teamId?: string;
   team?: WatchdogTeam;
-}) {
+};
+
+export function WatchdogPanel(props: WatchdogPanelProps) {
+  return <OrganizationWatchdogPanel key={props.organization} {...props} />;
+}
+
+function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanelProps) {
   const title = useId();
   const panelId = useId();
+  const filters = useRef<HTMLDivElement>(null);
   const shield = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLElement>(null);
   const widget = useRef<HTMLDivElement>(null);
   const previewTimer = useRef<number | undefined>(undefined);
   const [mode, setMode] = useState<"closed" | "preview" | "pinned">("closed");
+  const [visibleAlerts, setVisibleAlerts] = useState(ALL_ALERTS);
+  const dismissalStorageKey = `rr.watchdog.dismissed.v1.${organization}`;
+  const [dismissedAlerts, setDismissedAlerts] = useState(() => {
+    try { return parseWatchdogDismissals(window.localStorage.getItem(dismissalStorageKey)); }
+    catch { return new Set<string>(); }
+  });
+  const [dismissalStorageError, setDismissalStorageError] = useState(false);
   const open = mode !== "closed";
+
+  useEffect(() => {
+    if (dismissalStorageError) return;
+    function syncDismissals(event: StorageEvent) {
+      if (event.key !== null && event.key !== dismissalStorageKey) return;
+      try {
+        if (event.storageArea === window.localStorage) {
+          setDismissedAlerts(parseWatchdogDismissals(window.localStorage.getItem(dismissalStorageKey)));
+        }
+      } catch { setDismissalStorageError(true); }
+    }
+    window.addEventListener("storage", syncDismissals);
+    return () => window.removeEventListener("storage", syncDismissals);
+  }, [dismissalStorageKey, dismissalStorageError]);
+
+  function toggleAlertVerdict(verdict: WatchdogAlertVerdict) {
+    setVisibleAlerts(current => {
+      const next = new Set(current);
+      if (next.has(verdict)) next.delete(verdict);
+      else next.add(verdict);
+      return next;
+    });
+  }
+
+  function changeDismissal(row: WatchdogSession, hide: boolean) {
+    const key = watchdogAlertKey(row);
+    let next = new Set(dismissedAlerts);
+    // Another tab's storage event may still be queued when the user clicks.
+    if (!dismissalStorageError) {
+      try { next = parseWatchdogDismissals(window.localStorage.getItem(dismissalStorageKey)); }
+      catch { setDismissalStorageError(true); }
+    }
+    if (hide) next.add(key);
+    else next.delete(key);
+    setDismissedAlerts(next);
+    try {
+      window.localStorage.setItem(dismissalStorageKey, JSON.stringify([...next]));
+      setDismissalStorageError(false);
+    } catch {
+      setDismissalStorageError(true);
+    }
+    filters.current?.focus();
+  }
 
   const cancelPreviewTimer = useCallback(() => window.clearTimeout(previewTimer.current), []);
   const dismiss = useCallback((restoreFocus: boolean) => {
@@ -290,20 +359,19 @@ export function WatchdogPanel({ organization, teamId, team }: {
 
   const scoped = snapshot && scopeWatchdog(snapshot, teamId, team);
   const { current, history, previous } = watchdogSessions(scoped?.sessions ?? [], scoped?.profiles ?? []);
-  const stops = current.filter(row => row.verdict === "reset_or_compact").length;
-  const warnings = current.filter(row => row.verdict === "warn").length;
-  const needsAttention = (row: WatchdogSession) => row.verdict !== "ok" || row.acknowledged;
-  const alerts = current.filter(needsAttention);
-  const otherSessions = current.filter(row => !needsAttention(row));
+  const { alerts, dismissedAlerts: hiddenAlerts, otherSessions, warnings, stops } =
+    triageWatchdogAlerts(current, visibleAlerts, dismissedAlerts);
   const count = stops + warnings;
   const stopLabel = `${stops} ${stops === 1 ? "stop" : "stops"} required`;
   const warningLabel = `${warnings} ${warnings === 1 ? "warning" : "warnings"}`;
+  const emptyLabel = hiddenAlerts.length ? "No undismissed warnings or stops" : "No active warnings or stops";
+  const allAlertsVisible = visibleAlerts.size === ALL_ALERTS.size;
   const status = [
     readError ? (scoped ? "Refresh failed, showing last status" : "Unavailable") : undefined,
     stops ? stopLabel : undefined,
     warnings ? warningLabel : undefined,
     !readError && !scoped ? "Loading" : undefined,
-    !readError && scoped && !count ? "No active warnings or stops" : undefined,
+    !readError && scoped && !count ? emptyLabel : undefined,
   ].filter(Boolean).join(", ");
   const ShieldIcon = stops || readError ? ShieldAlert : Shield;
   const shieldStyle = stops || readError ? "border-fail/30 bg-fail-tint text-fail"
@@ -357,16 +425,31 @@ export function WatchdogPanel({ organization, teamId, team }: {
           </button>
         </div>
         <div className="space-y-3 p-4">
-          {(count > 0 || (scoped && !readError)) && <div className="flex flex-wrap items-center gap-2" role="status">
-            {stops > 0 && <span className="rounded-full bg-fail-tint px-2 py-0.5 text-xs font-semibold text-fail">
-              {stopLabel}
-            </span>}
-            {warnings > 0 && <span className="rounded-full bg-warn-tint px-2 py-0.5 text-xs font-semibold text-warn">
-              {warningLabel}
-            </span>}
-            {count === 0 &&
-              <span className="text-xs text-secondary">No active warnings or stops</span>}
-          </div>}
+          {scoped && <>
+            <div ref={filters} tabIndex={-1} role="group" aria-label="Filter current alerts by severity"
+              className="rr-focus flex flex-wrap items-center gap-2 rounded-control">
+              {([
+                ["reset_or_compact", stopLabel], ["warn", warningLabel],
+              ] as const).map(([verdict, label]) => (
+                <button key={verdict} type="button" aria-pressed={visibleAlerts.has(verdict)}
+                  className={`rr-focus inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-semibold ${visibleAlerts.has(verdict)
+                    ? verdicts[verdict].style : "border-border bg-surface text-secondary"}`}
+                  onClick={() => toggleAlertVerdict(verdict)}>
+                  <Check size={14} aria-hidden="true" className={visibleAlerts.has(verdict) ? "" : "invisible"} />
+                  {label}
+                </button>
+              ))}
+              {!allAlertsVisible && <button type="button" className="rr-focus rounded-control px-2 py-1 text-xs font-semibold underline"
+                onClick={() => {
+                  setVisibleAlerts(ALL_ALERTS);
+                  filters.current?.focus({ preventScroll: true });
+                }}>Show all</button>}
+            </div>
+            <div role="status" className="text-xs text-secondary">
+              {count === 0 ? emptyLabel : alerts.every(row => row.verdict === "ok")
+                ? "No alerts match the selected severities." : <span className="sr-only">{stopLabel}, {warningLabel}</span>}
+            </div>
+          </>}
 
           {readError && (
             <div role="alert" className="flex flex-wrap items-center gap-2 text-xs text-fail">
@@ -381,11 +464,27 @@ export function WatchdogPanel({ organization, teamId, team }: {
               <h3 className="mb-1.5 text-xs font-semibold text-secondary">Current sessions</h3>
               <ul className="space-y-2">{alerts.map(row => (
                 <SessionStatus key={row.session_id} row={row}
+                  alertAction={row.verdict === "ok" ? undefined : { label: "Dismiss alert", run: () => changeDismissal(row, true) }}
                   adjust={!saving && scoped?.profiles.some(p => p.workflow_id === row.workflow_id && p.role_id === row.role_id)
                     ? () => adjust(row) : undefined} />
               ))}</ul>
             </section>
           )}
+          {hiddenAlerts.length > 0 && (
+            <details className="rounded-control border border-border px-3 py-2.5">
+              <summary className="rr-focus cursor-pointer text-xs font-semibold">Dismissed alerts ({hiddenAlerts.length})</summary>
+              <p className="mt-1.5 text-xs leading-5 text-secondary">
+                Dismissals apply in this browser. Stops still require recovery.
+              </p>
+              <ul className="mt-2 space-y-2">{hiddenAlerts.map(row => (
+                <SessionStatus key={row.session_id} row={row}
+                  alertAction={{ label: "Restore alert", run: () => changeDismissal(row, false) }} />
+              ))}</ul>
+            </details>
+          )}
+          {dismissalStorageError && <p role="status" className="text-xs text-secondary">
+            Browser storage is unavailable. Dismissal changes apply until you leave this page.
+          </p>}
           {otherSessions.length > 0 && (
             <details className="rounded-control border border-border px-3 py-2.5">
               <summary className="rr-focus cursor-pointer text-xs font-semibold">Current sessions within limits ({otherSessions.length})</summary>
