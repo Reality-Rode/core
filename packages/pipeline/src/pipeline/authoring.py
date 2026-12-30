@@ -27,7 +27,7 @@ from typing import Any
 import yaml
 from yaml.events import AliasEvent
 from yaml.nodes import MappingNode
-from yaml.tokens import FlowEntryToken, ScalarToken
+from yaml.tokens import DocumentEndToken, FlowEntryToken, ScalarToken
 
 from .injector import injection_tags, reuse_frontmatter, reuse_snapshot_docs
 from .redaction import redact_obj
@@ -38,7 +38,7 @@ from .role_injection_export import (
     discover_active_docs,
     traces as role_traces,
 )
-from .workflow_draft import _DraftLoader, _MAX_DEPTH
+from .workflow_draft import _MAX_DEPTH
 from .workflow_spec import parse_workflow_spec
 
 try:
@@ -132,12 +132,20 @@ def _render_doc(frontmatter: dict[str, Any], body: str) -> str:
     return f"---\n{fm_yaml}\n---\n\n{body.strip()}\n"
 
 
+def _role_tag_key(tag: str) -> str:
+    return tag.strip().lower().upper().lower()
+
+
+def _invalid_role_tag(tag: str) -> bool:
+    return "---" in tag or bool(re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", tag))
+
+
 def _studio_tags(value: object) -> list[str]:
     if not isinstance(value, list) or not all(isinstance(tag, str) and tag.strip() for tag in value):
         raise ValueError("Role tags must be a list of non-blank strings")
-    if any("---" in tag or re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", tag) for tag in value):
+    if any(_invalid_role_tag(tag) for tag in value):
         raise ValueError("Role tags cannot contain '---', line breaks or control characters")
-    if len({tag.strip().lower().upper().lower() for tag in value}) != len(value):
+    if len({_role_tag_key(tag) for tag in value}) != len(value):
         raise ValueError("Role tags must be unique, ignoring case")
     return value
 
@@ -148,7 +156,13 @@ def _display_role_tags(frontmatter: dict[str, Any]) -> list[str]:
     tags = frontmatter.get("tags", [])
     if not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags):
         raise ValueError("Existing role tags must be a YAML list of strings")
-    return tags
+    # Legacy routing tags can contain blanks and duplicates. Display their
+    # distinct usable labels without rewriting the original routing metadata.
+    labels: dict[str, str] = {}
+    for tag in tags:
+        if tag.strip() and not _invalid_role_tag(tag):
+            labels.setdefault(_role_tag_key(tag), tag.strip())
+    return list(labels.values())
 
 
 def _role_tag_sections(markdown: object) -> re.Match[str]:
@@ -160,11 +174,12 @@ def _role_tag_sections(markdown: object) -> re.Match[str]:
     return match
 
 
-class _RoleTagLoader(_DraftLoader):
+class _RoleTagLoader(yaml.SafeLoader):
     """Preserve unrelated anchors while refusing recursive YAML references."""
 
     def __init__(self, source: str):
         super().__init__(source)
+        self._depth = 0
         self._open_anchors: set[str] = set()
 
     def compose_node(self, parent, index):
@@ -173,18 +188,29 @@ class _RoleTagLoader(_DraftLoader):
         if isinstance(event, AliasEvent):
             if anchor in self._open_anchors:
                 raise ValueError("Role YAML cannot contain recursive aliases")
-            return yaml.SafeLoader.compose_node(self, parent, index)
+            return super().compose_node(parent, index)
         if self._depth >= _MAX_DEPTH:
             raise ValueError("Role YAML is nested too deeply")
         self._depth += 1
         if anchor is not None:
             self._open_anchors.add(anchor)
         try:
-            return yaml.SafeLoader.compose_node(self, parent, index)
+            return super().compose_node(parent, index)
         finally:
             if anchor is not None:
                 self._open_anchors.discard(anchor)
             self._depth -= 1
+
+    def compose_mapping_node(self, anchor):
+        node = super().compose_mapping_node(anchor)
+        keys: set[str] = set()
+        for key, _ in node.value:
+            if key.tag not in {"tag:yaml.org,2002:str", "tag:yaml.org,2002:merge"}:
+                raise ValueError("Role YAML keys must be strings or merge keys")
+            if key.value in keys:
+                raise ValueError("Role YAML keys must be unique")
+            keys.add(key.value)
+        return node
 
 
 def _role_tag_frontmatter(source: str) -> tuple[dict[str, Any], MappingNode]:
@@ -198,7 +224,11 @@ def _role_tag_frontmatter(source: str) -> tuple[dict[str, Any], MappingNode]:
         loader = _RoleTagLoader(source)
         node = loader.get_single_node()
         if isinstance(node, MappingNode) and node.tag == "tag:yaml.org,2002:map":
+            # The safe constructor flattens YAML merges. The editor still
+            # needs the source marks of the keys written in this mapping.
+            source_entries = node.value.copy()
             metadata = loader.construct_document(node)
+            node.value = source_entries
             if metadata.get("type") == "role":
                 return metadata, node
     except (ValueError, TypeError, OverflowError, yaml.YAMLError):
@@ -254,7 +284,9 @@ def _splice_role_tags(source: str, node: MappingNode, tags: list[str], newline: 
         trailing = [token for token in yaml.scan(source) if token.end_mark.index <= close][-1]
         separator = " " if isinstance(trailing, FlowEntryToken) else ", "
         return source[:close] + f"{separator}studio_tags: {rendered}" + source[close:]
-    return source + f"studio_tags: {rendered}{newline}"
+    end = next((token.start_mark.index for token in yaml.scan(source)
+                if isinstance(token, DocumentEndToken)), len(source))
+    return source[:end] + f"studio_tags: {rendered}{newline}" + source[end:]
 
 
 def _role_tag_preview(org: OrgPaths, payload: dict[str, Any]) -> dict[str, Any]:

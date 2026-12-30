@@ -8,9 +8,9 @@ Closes #45. Owners can find roles by tag and edit labels with a keyboard or touc
 - [`dashboard/src/components/RoleTagEditor.tsx:L1-L158`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/components/RoleTagEditor.tsx#L1-L158) adds searchable choices, removable chips, clear and cancel actions, and synchronizes the controls with the current Markdown.
 - [`dashboard/src/lib/roleTags.ts:L1-L32`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/lib/roleTags.ts#L1-L32) matches labels, applies the same case normalization as the server and keeps new role IDs aligned with generated starter text.
 - [`dashboard/src/lib/api.ts:L753-L763`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/lib/api.ts#L753-L763) requests the selected organization's tag catalog and draft previews.
-- [`packages/pipeline/src/pipeline/authoring.py:L135-L298`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/src/pipeline/authoring.py#L135-L298) reads active roles and edits only the top-level display labels. It handles block and flow mappings and preserves references in other fields. Preview and staging validate explicit labels.
+- [`packages/pipeline/src/pipeline/authoring.py:L135-L329`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/src/pipeline/authoring.py#L135-L329) reads active roles and edits only the top-level display labels. It handles block and flow mappings, preserves YAML references and merges, and inserts labels before document-end markers. Preview and staging validate explicit labels.
 - [`packages/pipeline/src/pipeline/injector.py:L254-L267`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/src/pipeline/injector.py#L254-L267) omits Studio labels from runtime role prompts.
-- [`packages/pipeline/tests/test_authoring.py:L769-L996`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/tests/test_authoring.py#L769-L996) covers role prompts, routing, permissions, organization isolation, promotion, clearing, YAML preservation and active managed runs.
+- [`packages/pipeline/tests/test_authoring.py:L769-L1011`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/tests/test_authoring.py#L769-L1011) covers role prompts, routing, permissions, organization isolation, promotion, clearing, YAML preservation and active managed runs.
 - [`dashboard/scripts/role-tag.test.mjs:L1-L41`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/scripts/role-tag.test.mjs#L1-L41) tests filtering, duplicates, empty labels and changing a starter ID.
 - [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/package.json#L8) includes the role tag tests in the dashboard suite.
 - [`dashboard/scripts/role-tag-smoke.mjs:L220-L410`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/scripts/role-tag-smoke.mjs#L220-L410) exercises the editor in a headless browser against two disposable organizations.
@@ -20,7 +20,7 @@ Closes #45. Owners can find roles by tag and edit labels with a keyboard or touc
 
 ## Why
 
-Role suggestions already use `tags`. Studio reads them until the first label edit and then writes `studio_tags`. An explicit empty list keeps a cleared role empty after reload. Routing keywords, allowed knowledge tags, required policies and permissions stay unchanged.
+Role suggestions already use `tags`. Studio reads the distinct labels from that field until the first label edit and then writes `studio_tags`. An explicit empty list keeps a cleared role empty after reload. Routing keywords, allowed knowledge tags, required policies and permissions stay unchanged.
 
 ## Subsystem Impact
 
@@ -28,7 +28,7 @@ Studio uses the existing local authoring and proposal flow. Model instructions r
 
 ## Verification
 
-- From the repository root with local package sources, `python -B -m pytest -q packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_run_management.py packages/pipeline/tests/test_injector.py` passed 103 tests.
+- From the repository root with local package sources, `python -B -m pytest -q packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_run_management.py packages/pipeline/tests/test_injector.py` passed 105 tests.
 - In `dashboard` with Node 24, `npm ci --no-audit --no-fund`, `npm test` (222 tests) and `npm run build` passed.
 - In `dashboard` with a local Python environment and Chromium, `node scripts/role-tag-smoke.mjs` passed. It checked keyboard and touch input, cancellation, source edits, promotion, search after reload, organization separation and retaining a blocked proposal.
 - `git diff --check` passed.

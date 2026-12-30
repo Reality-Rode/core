@@ -74,8 +74,8 @@ async function fixture(root) {
       await cp(path.join(root, "shared", "policies", id, "1.0.0.md"), path.join(knowledge, id + ".md"));
     }
     await writeFile(path.join(knowledge, primaryRole + ".md"),
-      source(primaryRole, "Cross-team operator", ["tags: [" + firstTag + "]", "metadata: {access: *access}"])
-        .replace("allowed_tags: [routing-only]", "allowed_tags: &access [routing-only]"));
+      source(primaryRole, "Cross-team operator", ["tags: [" + firstTag + ", " + firstTag.toLowerCase() + "]", "..."])
+        .replace("allowed_tags: [routing-only]", "access: &access {allowed_tags: [routing-only]}\n<<: *access"));
     await writeFile(path.join(knowledge, emptyRole + ".md"), source(emptyRole, "Blank slate", []));
     if (org === "alpha") {
       const [, fields, body] = source(donorRole, "Release coordinator", ["studio_tags: [" + existingTag + "]"])
