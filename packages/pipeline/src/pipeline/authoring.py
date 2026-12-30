@@ -39,7 +39,6 @@ from .role_injection_export import (
     discover_active_docs,
     traces as role_traces,
 )
-from .workflow_draft import _MAX_DEPTH
 from .workflow_spec import parse_workflow_spec
 
 try:
@@ -179,7 +178,10 @@ class _RoleTagLoader(yaml.SafeLoader):
     """Preserve unrelated anchors while refusing recursive YAML references."""
 
     def __init__(self, source: str):
+        from .workflow_draft import _MAX_DEPTH
+
         super().__init__(source)
+        self._max_depth = _MAX_DEPTH
         self._depth = 0
         self._open_anchors: set[str] = set()
         self.source_anchors: dict[str, Node] = {}
@@ -196,7 +198,7 @@ class _RoleTagLoader(yaml.SafeLoader):
             if tag_value:
                 self.tag_span = event.start_mark.index, event.end_mark.index
             return super().compose_node(parent, index)
-        if self._depth >= _MAX_DEPTH:
+        if self._depth >= self._max_depth:
             raise ValueError("Role YAML is nested too deeply")
         self._depth += 1
         if anchor is not None:

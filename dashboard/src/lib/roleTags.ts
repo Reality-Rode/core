@@ -5,7 +5,6 @@ export function roleTagOptions(available: string[], selected: string[], query: s
   const seen = new Set(selected.map(key));
   const term = key(query);
   const options: { tag: string; create: boolean }[] = [];
-  if (term && seen.has(term)) return options;
   for (const tag of available) {
     const id = key(tag);
     if (!id || seen.has(id) || !id.includes(term)) continue;
