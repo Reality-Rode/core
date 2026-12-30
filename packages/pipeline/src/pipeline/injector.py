@@ -215,12 +215,17 @@ def _stems_from_text(text: str) -> set[str]:
     return {_stem(tok) for tok in _tokenize(text)}
 
 
+_PROVIDER_ALIASES = {"codex": "openai", "claude": "anthropic", "claude-code": "anthropic"}
+
+
+def _provider_name(value: str) -> str:
+    name = value.strip().lower()
+    return _PROVIDER_ALIASES.get(name, name)
+
+
 def normalize_provider(provider: str | None = None) -> str | None:
     value = provider or os.environ.get("REALITY_RODE_PROVIDER")
-    if not value:
-        return None
-    value = value.strip().lower()
-    return "openai" if value == "codex" else (value or None)
+    return _provider_name(value) or None if value else None
 
 
 def normalize_model_hints(value: Any) -> dict[str, str]:
@@ -229,12 +234,32 @@ def normalize_model_hints(value: Any) -> dict[str, str]:
     return {str(k).strip().lower(): str(v) for k, v in value.items()}
 
 
-def resolve_model_hint(role_doc, provider: str | None = None) -> str | None:
+def resolve_model_hint_source(role_doc, provider: str | None = None) -> tuple[str | None, str]:
+    """Return the hint and whether it is `exact`, a `fallback` or `none`.
+
+    `fallback` is the role's default when no provider was requested. A requested
+    provider without a hint gets `none`, never another provider's model.
+    """
     active = normalize_provider(provider)
+    default = role_doc.get("model_hint")
+    if not active:
+        return (default, "fallback") if default else (None, "none")
     hints = normalize_model_hints(role_doc.get("model_hints"))
-    if active and active in hints:
-        return hints[active]
-    return role_doc.get("model_hint")
+    if active in hints:
+        return hints[active], "exact"
+    # Custom roles may key a hint by an alias such as `claude` or `codex`.
+    for name, hint in hints.items():
+        if _provider_name(name) == active:
+            return hint, "exact"
+    # The default names its provider, as in `xai/<model>`.
+    prefix, separator, _ = str(default or "").partition("/")
+    if separator and _provider_name(prefix) == active:
+        return default, "exact"
+    return None, "none"
+
+
+def resolve_model_hint(role_doc, provider: str | None = None) -> str | None:
+    return resolve_model_hint_source(role_doc, provider)[0]
 
 
 def injection_tags(fm: dict[str, Any]) -> list[str]:
@@ -970,10 +995,12 @@ def build_pack(
     omitted_ids = deduped_omitted
 
     forbidden = list(role_doc.get("forbidden", []) or [])
+    model_hint, hint_source = resolve_model_hint_source(role_doc, provider)
     return {
         "ok": True,
         "role_id": role_id,
-        "model_hint": resolve_model_hint(role_doc, provider),
+        "model_hint": model_hint,
+        "model_hint_source": hint_source,
         "model_hints": normalize_model_hints(role_doc.get("model_hints")),
         "output_contract": role_doc.get("output_contract"),
         "required_ids": required_ids,
