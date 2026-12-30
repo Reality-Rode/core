@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import textwrap
+from types import SimpleNamespace
 
 import pytest
 
@@ -517,7 +518,8 @@ def test_a_large_database_does_not_block_writers(checkout, store, monkeypatch):
             writes.append(1)
         return original()
 
-    monkeypatch.setattr(record_backup.time, "monotonic", between_steps)
+    # Threads left by other tests also read the shared clock, so replace it in this module only.
+    monkeypatch.setattr(record_backup, "time", SimpleNamespace(monotonic=between_steps, sleep=record_backup.time.sleep))
     create_backup(resolve_org(checkout), store)
     assert writes
 
@@ -786,7 +788,8 @@ def test_a_constantly_written_database_still_finishes(checkout, store, monkeypat
             writes.append(1)
         return original()
 
-    monkeypatch.setattr(record_backup.time, "monotonic", every_step)
+    clock = SimpleNamespace(monotonic=every_step, sleep=record_backup.time.sleep)
+    monkeypatch.setattr(record_backup, "time", clock)
     monkeypatch.setattr(record_backup, "_SQLITE_SECONDS", 20)
     assert create_backup(resolve_org(checkout), store)["created"]
     assert len(writes) >= record_backup._SQLITE_RESTARTS
