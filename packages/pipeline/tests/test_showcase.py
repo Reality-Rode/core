@@ -1,0 +1,867 @@
+"""Shared and picked up images and video. Everything here is synthetic."""
+from contextlib import closing
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import random
+import sqlite3
+import struct
+import subprocess
+import sys
+import time
+import zlib
+
+import pytest
+from PIL import Image
+
+from pipeline import project_board, showcase
+from pipeline.export_ui import export_ui
+from pipeline.org_context import resolve_org
+from pipeline.project_board import BoardError
+
+NOW = "2026-01-02T10:00:00Z"
+MP4 = struct.pack(">I", 24) + b"ftypisom" + b"\0\0\2\0isommp42" + b"\0" * 200
+MOV = struct.pack(">I", 20) + b"ftypqt  " + b"\0\0\2\0qt  " + b"\0" * 200
+WEBM = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\xf2\x81\x04\x42\xf3\x81\x08\x42\x82\x84webm" + b"\0" * 200
+
+
+def picture(color=(200, 30, 30), size=(64, 32), kind="PNG", **options):
+    Image.new("RGB", size, color).save(out := io.BytesIO(), kind, **options)
+    return out.getvalue()
+
+
+def noise(size, seed=1, kind="PNG"):
+    Image.frombytes("RGB", size, random.Random(seed).randbytes(size[0] * size[1] * 3)).save(out := io.BytesIO(), kind)
+    return out.getvalue()
+
+
+def write(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def link(path, target, *, folder=False):
+    """A folder junction on Windows, otherwise a symbolic link."""
+    if folder and os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(target)], check=True, capture_output=True)
+        return
+    try:
+        path.symlink_to(target, target_is_directory=folder)
+    except OSError:
+        pytest.skip("This system does not allow creating a symbolic link")
+
+
+class Place:
+    def __init__(self, tmp_path, org_id="default"):
+        self.code, self.app, self.org_id = tmp_path / "code", tmp_path / "app", org_id
+        home = self.code if org_id == "default" else self.code / "orgs" / org_id
+        (home / "data").mkdir(parents=True)
+        self.app.mkdir(exist_ok=True)
+        if org_id != "default":
+            write(home / "org.yaml", json.dumps({"id": org_id, "name": org_id}).encode())
+        self.org = resolve_org(self.code, org_id)
+        self.data, self.previews = home / "data", home / "data" / "previews"
+        self.media = self.previews / "media"
+        self.session("one")
+
+    def session(self, sid, *, run=None, root=None, data=None, **extra):
+        write((data or self.data) / "role-sessions" / f"{sid}.json", json.dumps({
+            "session_id": sid, "org_id": self.org_id, "task": f"Task {sid}", "updated_at": NOW, "workflow_run_id": run,
+            "git_baseline": {"worktree_root": str(root or self.app)}, **extra}).encode())
+
+    def turn(self, sid, number, *names, at=None, **extra):
+        at = at or showcase._time(time.time())
+        with (self.data / "role-runs.jsonl").open("a", encoding="utf-8", newline="") as log:
+            log.write(json.dumps({"id": f"run-{sid}-{number}", "org_id": self.org_id, "timestamp": at, "outcome": "passed",
+                                  "git_check": {"changed": list(names)}, **extra}) + "\n")
+
+    def add(self, name="shot.png", content=None, session="one", caption=""):
+        if content is not None:
+            write(self.app / name, content)
+        return showcase.share(self.org, session, name, caption)
+
+    def pickup(self):
+        added, picker = 0, showcase.Pickup(self.org)
+        while (reply := picker.run())["more"]:
+            added += reply["added"]
+        return added + reply["added"]
+
+    def items(self):
+        return {item["name"]: item for item in showcase._load(self.org)["items"]}
+
+    def files(self):
+        return {path.name for path in self.media.iterdir()} if self.media.exists() else set()
+
+    def board(self, **selector):
+        board = project_board.Board(self.org)
+        return board.reply({"kind": "items", **selector} if selector else {"kind": "index"})
+
+
+@pytest.fixture(autouse=True)
+def patient(monkeypatch):
+    monkeypatch.setattr(project_board, "_BUDGET_SECONDS", 600)
+    monkeypatch.setattr(showcase, "_BUDGET_SECONDS", 600)
+
+
+@pytest.fixture
+def place(tmp_path):
+    return Place(tmp_path)
+
+
+# Files outside the project
+
+
+def refused(place, name, match=None):
+    with pytest.raises(BoardError, match=match) as caught:
+        showcase.share(place.org, "one", str(name))
+    assert str(place.app.parent) not in str(caught.value)
+    assert place.files() == set() and place.items() == {}
+
+
+def test_paths_outside_the_project_are_refused(place, tmp_path):
+    outside = write(tmp_path / "private" / "secret.png", picture())
+    write(tmp_path / "app-other" / "near.png", picture())
+    write(place.app / "in" / "ok.png", picture())
+    for name in (outside, "../private/secret.png", "in/../../private/secret.png", "in/../in/ok.png",
+                 tmp_path / "app-other" / "near.png", "", ".", "\0.png", "//host/share/a.png", place.app):
+        refused(place, name)
+    if os.name == "nt":
+        for name in (r"\\host\share\a.png", r"\\?\C:\a.png", r"\\.\PhysicalDrive0.png", "C:a.png", r"\a.png",
+                     "in/ok.png:hidden.png", "in/ok.png::$DATA", "in/ok.png.", "in/ok.png ", "con.png", "in/NUL.png"):
+            refused(place, name)
+    assert place.add("in/ok.png")["stored"]
+    assert showcase.share(place.org, "one", str(place.app / "in" / "ok.png"))["name"] == "in/ok.png"
+
+
+def test_links_out_of_the_project_are_refused_and_never_opened(place, tmp_path, monkeypatch):
+    write(tmp_path / "private" / "secret.png", picture())
+    link(place.app / "shots", tmp_path / "private", folder=True)
+    real = showcase._open_plain
+    monkeypatch.setattr(showcase, "_open_plain", lambda path: real(path) if path.suffix == ".jsonl" else pytest.fail("opened"))
+    refused(place, "shots/secret.png", "Links")
+    place.turn("one", 1, "shots/secret.png")
+    assert place.pickup() == 0 and place.files() == set()
+
+
+def test_a_file_link_is_refused(place, tmp_path):
+    link(place.app / "a.png", write(tmp_path / "private" / "secret.png", picture()))
+    refused(place, "a.png", "Links")
+
+
+def test_a_hard_link_is_refused(place, tmp_path):
+    secret = write(tmp_path / "private" / "secret.png", picture())
+    os.link(secret, place.app / "a.png")
+    refused(place, "a.png", "hard link")
+
+
+def test_a_folder_swapped_for_a_link_after_the_check_is_refused(place, tmp_path, monkeypatch):
+    write(tmp_path / "private" / "a.png", picture((1, 2, 3)))
+    write(place.app / "shots" / "a.png", picture())
+    real = showcase._open_plain
+
+    def swap(path):
+        (place.app / "shots").rename(place.app / "moved")
+        link(place.app / "shots", tmp_path / "private", folder=True)
+        return real(path)
+
+    monkeypatch.setattr(showcase, "_open_plain", swap)
+    refused(place, "shots/a.png", "inside")
+
+
+def test_a_file_swapped_for_a_link_after_the_check_is_refused(place, tmp_path, monkeypatch):
+    secret = write(tmp_path / "private" / "a.png", picture((1, 2, 3)))
+    link(tmp_path / "probe", secret)
+    write(place.app / "a.png", picture())
+    real = showcase._open_plain
+
+    def swap(path):
+        path.unlink()
+        path.symlink_to(secret)
+        return real(path)
+
+    monkeypatch.setattr(showcase, "_open_plain", swap)
+    refused(place, "a.png")
+
+
+def test_what_was_opened_is_what_is_saved(place, tmp_path, monkeypatch):
+    """Replacing the file after it was opened changes nothing, as it is never opened again."""
+    first, second = picture((1, 1, 1)), picture((2, 2, 2))
+    write(place.app / "a.png", first)
+    real = showcase._opened_path
+
+    def swap(descriptor):
+        found = real(descriptor)
+        (place.app / "a.png").rename(tmp_path / "old.png")
+        write(place.app / "a.png", second)
+        return found
+
+    monkeypatch.setattr(showcase, "_opened_path", swap)
+    place.add("a.png")
+    assert (place.media / f"{hashlib.sha256(first).hexdigest()}.png").read_bytes() == first
+
+
+def test_git_and_every_kind_of_record_are_refused(tmp_path):
+    place = Place(tmp_path)
+    engine = place.app / "packages" / "pipeline" / "src" / "pipeline"
+    engine.mkdir(parents=True)
+    for name in (".git/a.png", "sub/.GIT/a.png", "data/a.png", "data/previews/media/a.png", "traces/a.png",
+                 "research/a.png", "orgs/other/knowledge/a.png"):
+        write(place.app / name, picture())
+        refused(place, name, "inside")
+    # The project can be the folder that holds the harness itself.
+    place.session("one", root=tmp_path)
+    for name in ("code/data/a.png", "code/orgs/other/a.png", "app/data/a.png"):
+        write(tmp_path / name, picture())
+        refused(place, name, "inside")
+    write(place.app / "docs" / "data" / "fine.png", picture())
+    assert showcase.share(place.org, "one", "app/docs/data/fine.png")["stored"]
+
+
+@pytest.mark.parametrize("root", ["gone", "//host/share", "relative", None])
+def test_an_unusable_project_folder_is_refused(place, tmp_path, root):
+    write(place.app / "a.png", picture())
+    place.session("one", root={"gone": tmp_path / "gone", None: Path(tmp_path.anchor)}.get(root, root))
+    refused(place, place.app / "a.png", "project folder")
+
+
+def test_the_projects_folder_can_be_reached_through_a_link_above_it(place, tmp_path):
+    write(place.app / "a.png", picture())
+    link(tmp_path / "alias", place.app, folder=True)
+    place.session("one", root=tmp_path / "alias")
+    assert showcase.share(place.org, "one", str(tmp_path / "alias" / "a.png"))["name"] == "a.png"
+    place.session("two")
+    assert showcase.share(place.org, "two", "a.png")["version"] == 1 and len(place.items()) == 1
+
+
+# What a file contains
+
+
+@pytest.mark.parametrize("name,content", [
+    ("a.png", b"plain text"), ("a.png", b""), ("a.png", MP4), ("a.mp4", picture()), ("a.txt", picture()), ("a", picture()),
+    ("a.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>"), ("a.png", b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
+    ("a.png", b"<!doctype html><script>1</script>"), ("a.html", b"<p>"), ("a.png", b"\x89PNG\r\n\x1a\n" + b"junk" * 9),
+    ("a.jpg", b"\xff\xd8\xff" + b"junk" * 9), ("a.png", picture(kind="BMP")), ("a.webm", WEBM.replace(b"webm", b"mkv ")),
+    ("a.mp4", MP4.replace(b"ftypisom", b"ftypheic")), ("a.webp", b"RIFF\0\0\0\0WEBPjunkjunkjunkjunk"),
+])
+def test_other_contents_are_refused(place, name, content):
+    write(place.app / name, content)
+    refused(place, name)
+
+
+@pytest.mark.parametrize("name,content,ext", [
+    ("a.png", picture(), "png"), ("a.JPG", picture(kind="JPEG"), "jpg"), ("a.jpeg", picture(kind="JPEG"), "jpg"),
+    ("a.webp", picture(kind="WEBP"), "webp"), ("b.webp", picture(kind="WEBP", lossless=True), "webp"),
+    ("a.gif", picture(kind="GIF"), "gif"), ("wrong.png", picture(kind="JPEG"), "jpg"),
+    ("a.mp4", MP4, "mp4"), ("a.mov", MOV, "mov"), ("a.webm", WEBM, "webm"),
+])
+def test_supported_contents_are_copied_unchanged(place, name, content, ext):
+    reply = place.add(name, content, caption="A caption")
+    image = reply["kind"] == "image"
+    assert reply["stored"] and reply["thumbnail"] == image and "note" not in reply
+    [version] = place.items()[name]["versions"]
+    assert version["ext"] == ext and (version["width"], version["height"]) == ((64, 32) if image else (None, None))
+    saved = place.media / f"{hashlib.sha256(content).hexdigest()}.{ext}"
+    assert saved.read_bytes() == content and saved.stat().st_nlink == 1
+    assert len(place.files()) == 1 + image
+
+
+def png_header(width, height):
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    chunk = lambda kind, body: struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"\0" * 1000)) + chunk(b"IEND", b"")
+
+
+def test_images_with_too_many_pixels_are_refused_before_decoding(place, monkeypatch):
+    monkeypatch.setattr(Image.Image, "thumbnail", lambda *args, **kwargs: pytest.fail("decoded"))
+    bombs = {"a.png": png_header(60_000, 60_000), "b.png": png_header(10_000, 5001),
+             "c.gif": b"GIF89a" + struct.pack("<HH", 65535, 65535) + b"\0\0\0;",
+             "d.webp": b"RIFF\x16\0\0\0WEBPVP8X\x0a\0\0\0\0\0\0\0\xff\x3f\0\xff\x3f\0"}
+    jpeg = bytearray(picture(kind="JPEG"))
+    at = jpeg.index(b"\xff\xc0")
+    jpeg[at + 5:at + 9] = struct.pack(">HH", 60_000, 60_000)
+    for name, content in {**bombs, "e.jpg": bytes(jpeg)}.items():
+        write(place.app / name, content)
+        refused(place, name, "too many pixels")
+
+
+def test_a_truncated_image_is_kept_without_a_thumbnail(place):
+    reply = place.add("a.png", noise((200, 200))[:20_000])
+    assert reply["stored"] and not reply["thumbnail"]
+    assert place.board()["projects"][0]["unsorted_previews"] == 1
+
+
+def test_thumbnails_are_small_upright_and_carry_no_details(place):
+    exif = Image.Exif()
+    exif[0x0112], exif[0x010E] = 6, "PRIVATE-DETAIL"
+    reply = place.add("a.jpg", picture(size=(1200, 600), kind="JPEG", exif=exif, icc_profile=b"PRIVATE-DETAIL" * 20))
+    [version] = place.items()["a.jpg"]["versions"]
+    assert reply["thumbnail"] and (version["width"], version["height"]) == (600, 1200)
+    raw = (place.media / f"{version['sha']}.thumb.webp").read_bytes()
+    assert Image.open(io.BytesIO(raw)).size == (240, 480)
+    assert not any(part in raw for part in (b"PRIVATE", b"EXIF", b"ICCP", b"XMP"))
+    frames = [Image.new("RGB", (900, 300), color) for color in ("red", "blue")]
+    frames[0].save(out := io.BytesIO(), "GIF", save_all=True, append_images=frames[1:])
+    place.add("b.gif", out.getvalue())
+    thumb = Image.open(place.media / f"{place.items()['b.gif']['versions'][0]['sha']}.thumb.webp")
+    assert thumb.size == (480, 160) and getattr(thumb, "n_frames", 1) == 1 and thumb.convert("RGB").getpixel((9, 9))[0] > 200
+
+
+def test_without_pillow_images_are_still_kept(place, monkeypatch):
+    content = picture()
+    monkeypatch.setitem(sys.modules, "PIL", None)
+    reply = place.add("a.png", content)
+    assert reply["stored"] and not reply["thumbnail"] and "pip install pillow" in reply["note"]
+    assert place.items()["a.png"]["versions"][0]["width"] == 64
+    refused_name = write(place.app / "b.png", png_header(60_000, 60_000)).name
+    with pytest.raises(BoardError, match="pixels"):
+        place.add(refused_name)
+    monkeypatch.undo()
+    # Sharing it again once Pillow is there adds the thumbnail.
+    assert place.add("a.png")["thumbnail"] and len(place.items()["a.png"]["versions"]) == 1
+
+
+def test_a_file_that_keeps_changing_is_refused(place, monkeypatch):
+    path = write(place.app / "a.png", picture())
+    real = showcase._opened_path
+
+    def grow(descriptor):
+        with path.open("ab") as stream:
+            stream.write(b"more")
+        return real(descriptor)
+
+    monkeypatch.setattr(showcase, "_opened_path", grow)
+    refused(place, "a.png", "kept changing")
+
+
+def test_private_names_are_refused_and_captions_cleaned(place):
+    write(place.app / "token=sk-ant-REDACTED.png", picture())
+    refused(place, "token=sk-ant-REDACTED.png", "private")
+    place.add("a.png", picture(), caption=f"From {place.app / 'a.png'}\nAPI_KEY=abcdefghijklmnop1234567890")
+    title = place.items()["a.png"]["title"]
+    assert str(place.app) not in title and "abcdefghijklmnop" not in title and "\n" not in title
+
+
+# Versions and space
+
+
+def test_an_overwritten_image_keeps_its_earlier_version(place):
+    first, second = picture((1, 1, 1)), picture((2, 2, 2))
+    assert place.add("a.png", first)["version"] == 1
+    assert place.add("a.png", first)["version"] == 1
+    assert place.add("a.png", second)["version"] == 2
+    [row] = place.board(unsorted=place.board()["projects"][0]["id"])["previews"]
+    assert [v["sha"] for v in row["versions"]] == [hashlib.sha256(c).hexdigest() for c in (second, first)]
+    assert [v["number"] for v in row["versions"]] == [2, 1] and all(v["stored"] and v["thumb"] for v in row["versions"])
+    # Going back to the first content makes it the latest again without a third version.
+    assert place.add("a.png", first)["version"] == 2
+    assert place.items()["a.png"]["versions"][-1]["sha"] == hashlib.sha256(first).hexdigest()
+
+
+def test_the_same_content_is_stored_once_and_outlives_one_owner(place):
+    ids = [place.add(name, picture())["id"] for name in ("a.png", "b.png")]
+    assert len(set(ids)) == 2 and len(place.files()) == 2
+    showcase.save(place.org, {"action": "remove", "id": ids[0]})
+    assert len(place.files()) == 2
+    showcase.save(place.org, {"action": "remove", "id": ids[1]})
+    assert place.files() == set()
+
+
+def test_only_the_newest_versions_are_kept(place):
+    for number in range(12):
+        place.add("a.png", picture((number, 0, 0)))
+    assert len(place.items()["a.png"]["versions"]) == 10 and len(place.files()) == 20
+
+
+def test_large_files_are_listed_without_a_copy(place, monkeypatch):
+    monkeypatch.setattr(showcase, "MAX_FILE_BYTES", {"image": 2000, "video": 100})
+    for name, content in (("a.png", noise((60, 60))), ("a.mp4", MP4)):
+        reply = place.add(name, content)
+        assert not reply["stored"] and "too large" in reply["note"]
+        assert place.add(name)["version"] == 1
+    assert place.files() == set()
+    assert place.add("a.mp4", MP4 + b"changed")["version"] == 2
+    row = place.board(unsorted=place.board()["projects"][0]["id"])["previews"][0]
+    assert row["versions"][0]["reason"] == "too_large" and not row["versions"][0]["stored"]
+
+
+def usage(place):
+    return sum(path.stat().st_size for path in place.media.iterdir())
+
+
+@pytest.fixture
+def small(place, monkeypatch):
+    """Room for three of these images. Everything written is checked against the limit."""
+    monkeypatch.setattr(showcase, "_pillow", lambda: None)
+    contents = [noise((40, 40), seed) for seed in range(12)]
+    monkeypatch.setattr(showcase, "MAX_BYTES", 3 * max(map(len, contents)) + 50)
+    real = showcase._atomic_write_bytes
+
+    def checked(path, content):
+        assert usage(place) + len(content) <= showcase.MAX_BYTES
+        real(path, content)
+
+    monkeypatch.setattr(showcase, "_atomic_write_bytes", checked)
+    return contents
+
+
+def test_automatic_files_make_room_before_shared_ones(place, small):
+    place.add("shared.png", small[0])
+    write(place.app / "auto.png", small[1])
+    place.turn("one", 1, "auto.png")
+    assert place.pickup() == 1
+    place.add("a.png", small[2])
+    place.add("b.png", small[3])
+    stored = {name: item["versions"][-1]["stored"] for name, item in place.items().items()}
+    assert stored == {"shared.png": True, "auto.png": False, "a.png": True, "b.png": True}
+    assert place.items()["auto.png"]["versions"][-1]["reason"] == "no_space"
+    place.add("c.png", small[4])
+    assert not place.items()["shared.png"]["versions"][-1]["stored"] and place.items()["a.png"]["versions"][-1]["stored"]
+
+
+def test_older_versions_leave_first_and_are_dropped(place, small):
+    for content in small[:4]:
+        place.add("a.png", content)
+    versions = place.items()["a.png"]["versions"]
+    assert [v["sha"] for v in versions] == [hashlib.sha256(c).hexdigest() for c in small[1:4]]
+    assert all(v["stored"] for v in versions)
+
+
+def test_pinned_items_are_never_removed(place, small):
+    for number in range(3):
+        reply = place.add(f"{number}.png", small[number])
+        showcase.save(place.org, {"action": "pin", "id": reply["id"], "pinned": True})
+    before = place.files()
+    reply = place.add("new.png", small[5])
+    assert not reply["stored"] and "no space" in reply["note"] and place.files() == before
+    showcase.save(place.org, {"action": "pin", "id": place.items()["0.png"]["id"], "pinned": False})
+    assert place.add("new.png")["stored"] and place.items()["new.png"]["versions"][0]["reason"] is None
+
+
+def test_a_copy_that_cannot_be_deleted_still_counts(place, small, monkeypatch):
+    for number in range(3):
+        place.add(f"{number}.png", small[number])
+    monkeypatch.setattr(Path, "unlink", lambda *args, **kwargs: (_ for _ in ()).throw(PermissionError("open")))
+    assert not place.add("new.png", small[5])["stored"]
+    monkeypatch.undo()
+    assert usage(place) <= 3 * max(map(len, small)) + 50
+
+
+def test_a_full_disk_lists_the_file_without_a_copy(place, monkeypatch):
+    real = showcase._atomic_write_bytes
+
+    def full(path, content):
+        if path.name.endswith(".thumb.webp"):
+            raise OSError(28, "No space left on device")
+        real(path, content)
+
+    monkeypatch.setattr(showcase, "_atomic_write_bytes", full)
+    assert not place.add("a.png", picture())["stored"] and place.files() == set()
+
+
+def test_the_number_of_items_is_limited(place, monkeypatch):
+    monkeypatch.setattr(showcase, "MAX_ITEMS", 3)
+    ids = [place.add(f"{number}.png", picture((number, 0, 0)))["id"] for number in range(3)]
+    showcase.save(place.org, {"action": "pin", "id": ids[0], "pinned": True})
+    write(place.app / "auto.png", picture((9, 9, 9)))
+    place.turn("one", 1, "auto.png")
+    place.pickup()
+    assert set(place.items()) == {"0.png", "2.png", "auto.png"}
+    place.add("3.png", picture((3, 0, 0)))
+    assert set(place.items()) == {"0.png", "2.png", "3.png"} and len(place.files()) == 6
+    for item in place.items().values():
+        showcase.save(place.org, {"action": "pin", "id": item["id"], "pinned": True})
+    with pytest.raises(BoardError, match="pinned"):
+        place.add("4.png", picture((4, 0, 0)))
+
+
+def test_files_left_by_a_crash_are_removed_but_others_stay(place):
+    place.add("a.png", picture())
+    kept = place.files()
+    for name in ("0" * 64 + ".png", "1" * 64 + ".thumb.webp", f".{'2' * 64}.png.abc.tmp", "notes.txt"):
+        write(place.media / name, b"x")
+    place.add("b.png", picture((5, 5, 5)))
+    assert kept < place.files() and len(place.files()) == 5 and "notes.txt" in place.files()
+
+
+def test_a_crash_before_the_index_is_saved_leaves_no_broken_promise(place, monkeypatch):
+    place.add("a.png", picture())
+    monkeypatch.setattr(showcase, "_write", lambda *args: (_ for _ in ()).throw(KeyboardInterrupt()))
+    with pytest.raises(KeyboardInterrupt):
+        place.add("a.png", picture((7, 7, 7)))
+    monkeypatch.undo()
+    assert len(place.items()["a.png"]["versions"]) == 1 and len(place.files()) == 4
+    showcase.save(place.org, {"action": "remove", "id": place.items()["a.png"]["id"]})
+    assert place.files() == set()
+
+
+WRITER = """
+import sys
+from pathlib import Path
+from pipeline import showcase
+from pipeline.org_context import resolve_org
+org = resolve_org(Path(sys.argv[1]))
+showcase.MAX_BYTES = int(sys.argv[3])
+real = showcase._atomic_write_bytes
+def checked(path, content):
+    assert sum(p.stat().st_size for p in path.parent.iterdir()) + len(content) <= showcase.MAX_BYTES
+    real(path, content)
+showcase._atomic_write_bytes = checked
+for number in range(12):
+    reply = showcase.share(org, "one", f"{sys.argv[2]}-{number}.png")
+    assert reply["stored"], reply
+"""
+
+
+def test_two_processes_adding_at_once_lose_nothing_and_stay_within_the_limit(place):
+    contents = {f"{side}-{number}.png": noise((60, 60), seed=number + 100 * (side == "b"))
+                for side in "ab" for number in range(12)}
+    for name, content in contents.items():
+        write(place.app / name, content)
+    limit = 10 * max(map(len, contents.values()))
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
+    writers = [subprocess.Popen([sys.executable, "-B", "-c", WRITER, str(place.code), side, str(limit)],
+                                stderr=subprocess.PIPE, text=True, env=env) for side in "ab"]
+    seen = 0
+    while any(writer.poll() is None for writer in writers):
+        try:
+            seen = max(seen, usage(place))
+        except OSError:
+            pass  # Files come and go meanwhile.
+    for writer in writers:
+        assert writer.communicate()[1] == "" and writer.returncode == 0
+    assert 0 < seen <= limit and usage(place) <= limit
+    items = place.items()
+    assert set(items) == set(contents)
+    wanted = {name for item in items.values() for version in item["versions"] for name in project_board.media_names(version)}
+    assert wanted == place.files() and len(wanted) >= 8
+
+
+# Sessions
+
+
+def test_unknown_foreign_and_compared_sessions_are_refused(place):
+    write(place.app / "a.png", picture())
+    place.session("trial", experiment_id="exp-1")
+    place.session("foreign", org_id="studio")
+    place.session("managed")
+    place.session("arm", run="run-managed")
+    with closing(sqlite3.connect(place.data / "workflow-v2.sqlite3")) as db, db:
+        db.execute("CREATE TABLE runs (run_id, state, organization_id)")
+        db.execute("CREATE TABLE assignments (run_id, snapshot)")
+        db.execute("CREATE TABLE events (run_id, record)")
+        db.execute("INSERT INTO runs VALUES ('run-managed', '{}', 'default')")
+        db.execute("""INSERT INTO assignments VALUES ('run-managed', '{"session_id": "managed"}')""")
+    trials = place.data / "experiments" / "sessions"
+    place.session("hidden", data=trials)
+    write(trials / "role-runs.jsonl", json.dumps({
+        "id": "run-hidden-1", "timestamp": NOW, "git_check": {"changed": ["a.png"]}}).encode() + b"\n")
+    for sid in ("nobody", "trial", "foreign", "managed", "arm", "hidden", "../role-sessions/one", ""):
+        with pytest.raises(BoardError):
+            showcase.share(place.org, sid, "a.png")
+        place.turn(sid, 1, "a.png")
+    place.turn("one", 1, "a.png", experiment_id="exp-1")
+    place.turn("one", 2, "a.png", org_id="studio")
+    assert place.pickup() == 0 and place.items() == {}
+    assert place.add("a.png")["stored"]
+
+
+def test_organizations_keep_their_own_previews(tmp_path):
+    studio = Place(tmp_path, "studio")
+    (studio.code / "data").mkdir()
+    studio.add("a.png", picture(), caption="Private to the studio")
+    default = resolve_org(studio.code)
+    assert showcase._load(default)["items"] == [] and not (studio.code / "data" / "previews").exists()
+    with pytest.raises(BoardError, match="No session"):
+        showcase.share(default, "one", "a.png")
+    [row] = studio.board(unsorted=studio.board()["projects"][0]["id"])["previews"]
+    assert row["title"] == "Private to the studio"
+
+
+# Pickup
+
+
+def test_pickup_takes_the_newest_files_that_people_may_want_to_see(place):
+    names = [f"shots/{number:02}.png" for number in range(15)]
+    now = time.time()
+    for number, name in enumerate(names):
+        os.utime(write(place.app / name, picture((number, 0, 0))), (now - 100 + number,) * 2)
+    skipped = ["Assets/Textures/a.png", "node_modules/b.png", ".cache/c.png", "Library/d.png", "gone.png", "e.txt",
+               "../out.png", "shots/bad.png"]
+    for name in skipped[:4]:
+        write(place.app / name, picture())
+    write(place.app / "shots/bad.png", b"text")
+    os.utime(place.app / "shots/bad.png", (now - 500,) * 2)
+    place.turn("one", 1, *names, *skipped)
+    records = {path: path.read_bytes() for path in place.data.rglob("*") if path.is_file()}
+    assert place.pickup() == 12
+    assert set(place.items()) == set(names[3:]) and all(i["source"] == "auto" for i in place.items().values())
+    assert showcase._load(place.org)["more"] == {"one": 4}
+    assert {path: path.read_bytes() for path in records} == records
+    rows = place.board(unsorted=place.board()["projects"][0]["id"])
+    assert rows["previews_total"] == 12 and {row["more"] for row in rows["previews"]} == {4}
+    before = (place.previews / "index.json").stat().st_mtime_ns
+    assert place.pickup() == 0 and (place.previews / "index.json").stat().st_mtime_ns == before
+
+
+def test_files_changed_long_after_a_turn_are_left_for_a_later_one(place):
+    write(place.app / "a.png", picture())
+    place.turn("one", 1, "a.png", at=showcase._time(time.time() - 3600))
+    assert place.pickup() == 0
+    place.turn("one", 2, "a.png")
+    assert place.pickup() == 1
+
+
+def test_a_first_pickup_reads_only_the_newest_lines(place, monkeypatch):
+    monkeypatch.setattr(showcase, "FIRST_LINES", 5)
+    for number in range(9):
+        write(place.app / f"{number}.png", picture((number, 0, 0)))
+        place.turn("one", number, f"{number}.png")
+    assert place.pickup() == 5 and set(place.items()) == {f"{number}.png" for number in range(4, 9)}
+
+
+def test_a_half_written_line_waits_and_bad_lines_are_skipped(place):
+    for name in "abc":
+        write(place.app / f"{name}.png", picture((ord(name), 0, 0)))
+    place.turn("one", 1, "a.png")
+    log = place.data / "role-runs.jsonl"
+    whole = log.read_bytes()
+    second = whole.replace(b"a.png", b"b.png")
+    log.write_bytes(whole + b"{broken\n[]\n" + b'{"git_check": 5}\n' + second[:40])
+    assert place.pickup() == 1 and set(place.items()) == {"a.png"}
+    with log.open("ab") as stream:
+        stream.write(second[40:])
+    assert place.pickup() == 1 and set(place.items()) == {"a.png", "b.png"}
+
+
+def test_a_truncated_or_replaced_log_is_read_again(place):
+    for name in "abcd":
+        write(place.app / f"{name}.png", picture((ord(name), 0, 0)))
+    log = place.data / "role-runs.jsonl"
+    place.turn("one", 1, "a.png")
+    place.turn("one", 2, "a.png")
+    assert place.pickup() == 1
+    log.write_bytes(b"")
+    place.turn("one", 3, "b.png")
+    assert place.pickup() == 1
+    size = log.stat().st_size
+    log.unlink()
+    place.turn("one", 4, "c.png")
+    assert log.stat().st_size == size and place.pickup() == 1
+    # Rewritten in place and longer than before.
+    log.write_bytes(b"")
+    place.turn("one", 5, "d.png")
+    place.turn("one", 6, "c.png")
+    assert place.pickup() == 1 and len(place.items()) == 4
+
+
+def test_a_long_log_is_read_in_parts(place, monkeypatch):
+    place.turn("one", 0, "none.txt")
+    place.pickup()
+    monkeypatch.setattr(showcase, "_LOG_CHUNK", 600)
+    for number in range(9):
+        write(place.app / f"{number}.png", picture((number, 0, 0)))
+        place.turn("one", number, f"{number}.png")
+    with (place.data / "role-runs.jsonl").open("ab") as log:
+        log.write(b"x" * 2000 + b"\n")
+    write(place.app / "last.png", picture((99, 0, 0)))
+    place.turn("one", 10, "last.png")
+    assert place.pickup() == 10
+
+
+def test_pickup_stops_in_time_and_continues(place, monkeypatch):
+    for number in range(4):
+        write(place.app / f"{number}.png", picture((number, 0, 0)))
+    place.turn("one", 1, *(f"{number}.png" for number in range(4)))
+    picker, clock = showcase.Pickup(place.org), [0.0]
+    monkeypatch.setattr(showcase, "_BUDGET_SECONDS", 5)
+    monkeypatch.setattr(showcase.time, "monotonic", lambda: clock.__setitem__(0, clock[0] + 2) or clock[0])
+    monkeypatch.setattr(showcase, "_waiting", lambda lock: lock())
+    replies = []
+    while not replies or replies[-1]["more"]:
+        replies.append(picker.run())
+        assert len(replies) < 20
+    assert len(replies) > 2 and sum(reply["added"] for reply in replies) == 4
+
+
+def test_nothing_is_read_or_decoded_under_the_lock(place, monkeypatch):
+    from pipeline.session_management import _LOCKS
+
+    real = {name: getattr(showcase, name) for name in ("_open_plain", "_picture")}
+    for name, function in real.items():
+        def outside(*args, _function=function):
+            assert not getattr(_LOCKS, "held", ())
+            return _function(*args)
+
+        monkeypatch.setattr(showcase, name, outside)
+    place.add("a.png", picture())
+    write(place.app / "b.png", picture((3, 3, 3)))
+    place.turn("one", 1, "b.png")
+    assert place.pickup() == 1
+
+
+def test_a_share_wins_over_a_picked_up_file(place):
+    write(place.app / "a.png", picture())
+    place.turn("one", 1, "a.png")
+    place.pickup()
+    assert place.add("a.png", caption="The new menu")["version"] == 1
+    write(place.app / "a.png", picture((8, 8, 8)))
+    place.turn("one", 2, "a.png")
+    assert place.pickup() == 1
+    item = place.items()["a.png"]
+    assert (item["source"], item["title"], len(item["versions"])) == ("shared", "The new menu", 2)
+
+
+def test_removed_content_is_not_picked_up_again(place):
+    first, second = picture((1, 1, 1)), picture((2, 2, 2))
+    write(place.app / "a.png", first)
+    place.turn("one", 1, "a.png")
+    place.pickup()
+    showcase.save(place.org, {"action": "remove", "id": place.items()["a.png"]["id"]})
+    assert place.files() == set()
+    write(place.app / "copy.png", first)
+    place.turn("one", 2, "a.png", "copy.png")
+    assert place.pickup() == 0 and place.items() == {}
+    write(place.app / "a.png", second)
+    place.turn("one", 3, "a.png")
+    assert place.pickup() == 1
+    assert place.add("copy.png")["stored"]  # Sharing it is a choice.
+
+
+def test_excluded_folders_apply_to_later_pickups_only(place):
+    write(place.app / "Shots/a.png", picture((1, 0, 0)))
+    place.turn("one", 1, "Shots/a.png")
+    place.pickup()
+    reply = showcase.save(place.org, {"action": "exclude", "folder": "Shots", "excluded": True})
+    assert reply == {"ok": True, "excluded_folders": ["Shots"]}
+    for name in ("Shots/b.png", "shots/sub/c.png", "Shots-other/d.png"):
+        write(place.app / name, picture((len(name), 1, 0)))
+    place.turn("one", 2, "Shots/b.png", "Shots/sub/c.png", "Shots-other/d.png")
+    assert place.pickup() == 1 and set(place.items()) == {"Shots/a.png", "Shots-other/d.png"}
+    assert place.board(unsorted=place.board()["projects"][0]["id"])["excluded_folders"] == ["Shots"]
+    showcase.save(place.org, {"action": "exclude", "folder": "shots", "excluded": False})
+    place.turn("one", 3, "Shots/b.png")
+    assert place.pickup() == 1
+
+
+@pytest.mark.parametrize("request_", [
+    None, [], {"action": "pin"}, {"action": "pin", "id": "x", "pinned": 1}, {"action": "nope"}, {"action": ["pin"]},
+    {"action": "remove", "id": "x"}, {"action": "remove", "id": {}}, {"action": "remove", "id": "x", "extra": 1},
+    *({"action": "exclude", "folder": folder, "excluded": True}
+      for folder in ("", ".", "..", "a/../b", "/etc", "a//b", "C:\\Users", "a\nb", 5, None, "x" * 2000)),
+])
+def test_invalid_choices_are_refused(place, request_):
+    with pytest.raises(BoardError):
+        showcase.save(place.org, request_)
+
+
+# The index file
+
+
+@pytest.mark.parametrize("content", [b"", b"{", b"[]", b'{"schema": 2}', b"[" * 100_000, b"\xff"])
+def test_a_broken_index_stops_writing_but_not_the_board(place, content):
+    place.add("a.png", picture())
+    saved = place.files()
+    (place.previews / "index.json").write_bytes(content)
+    for action in (lambda: place.add("a.png"), lambda: showcase.Pickup(place.org).run(),
+                   lambda: showcase.save(place.org, {"action": "remove", "id": "v"})):
+        with pytest.raises(BoardError, match="can't be read"):
+            action()
+    assert place.files() == saved and (place.previews / "index.json").read_bytes() == content
+    index = place.board()
+    assert index["projects"][0]["unsorted"] == 1 and index["projects"][0]["unsorted_previews"] == 0
+
+
+def test_a_linked_previews_folder_is_never_written(place, tmp_path):
+    write(place.app / "a.png", picture())
+    (tmp_path / "elsewhere").mkdir()
+    link(place.previews, tmp_path / "elsewhere", folder=True)
+    with pytest.raises(ValueError):
+        place.add("a.png")
+    assert list((tmp_path / "elsewhere").iterdir()) == [] and place.board()["projects"][0]["unsorted_previews"] == 0
+    os.rmdir(place.previews) if os.name == "nt" else place.previews.unlink()
+    place.previews.mkdir()
+    link(place.media, tmp_path / "elsewhere", folder=True)
+    with pytest.raises(ValueError):
+        place.add("a.png")
+    assert list((tmp_path / "elsewhere").iterdir()) == []
+
+
+def test_missing_copies_come_back_when_shared_again(place):
+    place.add("a.png", picture())
+    for path in place.media.iterdir():
+        path.unlink()
+    place.add("b.png", picture((4, 4, 4)))
+    assert place.items()["a.png"]["versions"][0]["reason"] == "missing"
+    assert place.add("a.png")["stored"] and len(place.files()) == 4
+
+
+# Processes
+
+
+def environment():
+    return {**{key: value for key, value in os.environ.items() if key != "RR_ORG"},
+            "PYTHONPATH": os.pathsep.join(path for path in sys.path if path)}
+
+
+def test_command_line(place, tmp_path):
+    (place.code / "packages" / "pipeline" / "src" / "pipeline").mkdir(parents=True)
+    write(place.app / "a.png", picture())
+
+    def run(*arguments):
+        done = subprocess.run([sys.executable, "-B", "-m", "pipeline.showcase", *arguments, "--org", "default",
+                               "--repo", str(place.code)], capture_output=True, text=True, env=environment(), cwd=tmp_path)
+        assert done.stderr == ""
+        return done.returncode, json.loads(done.stdout)
+
+    code, reply = run("add", "--session", "one", "--file", "a.png", "--caption", "The menu")
+    assert code == 0 and reply["ok"] and reply["stored"] and reply["title"] == "The menu"
+    code, reply = run("list", "--session", "one")
+    assert code == 0 and [item["name"] for item in reply["previews"]] == ["a.png"]
+    assert str(place.app) not in json.dumps(reply)
+    assert run("add", "--session", "one", "--file", "../x.png") == (1, {"ok": False, "error": showcase._OUTSIDE})
+    assert run("add", "--session", "none", "--file", "a.png")[0] == 1
+
+
+def test_the_worker_answers_one_line_per_request(place):
+    write(place.app / "a.png", picture())
+    place.turn("one", 1, "a.png")
+    requests = [{"kind": "pickup", "org": "default"}, {"kind": "save", "org": "default", "request": {"action": "nope"}},
+                {"kind": "save", "org": "default", "request": {"action": "exclude", "folder": "x", "excluded": True}},
+                {"kind": "pickup", "org": "missing"}, {"kind": "other", "org": "default"}, 5]
+    source = io.BytesIO(b"".join(json.dumps(request).encode() + b"\n" for request in requests))
+    project_board.serve(place.code, source, sink := io.BytesIO(), showcase._answer)
+    replies = [json.loads(line) for line in sink.getvalue().splitlines()]
+    assert replies[0] == {"ok": True, "data": {"more": False, "added": 1}}
+    assert replies[1]["data"]["ok"] is False and replies[2]["data"] == {"ok": True, "excluded_folders": ["x"]}
+    assert [reply["ok"] for reply in replies[3:]] == [False] * 3
+    assert str(place.app).encode() not in sink.getvalue()
+
+
+# Previews stay on this computer
+
+
+@pytest.mark.parametrize("org_id", ["default", "studio"])
+def test_exports_and_packs_leave_previews_out(tmp_path, org_id):
+    from pipeline import organization_pack
+    from test_organization_pack import org as make_org, write as write_doc
+
+    place = Place(tmp_path, org_id)
+    content = picture((123, 45, 67))
+    reply = place.add("PREVIEW-NAME.png", content, caption="PREVIEW-CAPTION")
+    marks = [b"PREVIEW-NAME", b"PREVIEW-CAPTION", hashlib.sha256(content).hexdigest().encode(), reply["id"].encode(), content]
+    out = tmp_path / "out"
+    export_ui(out, org=place.org)
+    exported = [path for path in out.rglob("*") if path.is_file()]
+    assert len(exported) > 5
+    for path in exported:
+        assert not any(mark in path.read_bytes() for mark in marks), path
+    if org_id == "default":
+        return
+    source = make_org(place.code, "source", ["role-artist"])
+    write_doc(source, "role-artist", "role", "Use meters.", output_contract="Files")
+    preview = write(source.parent / "data" / "previews" / "index.json", (place.previews / "index.json").read_bytes())
+    pack = organization_pack.handle_pack(place.code, "source", {"action": "export", "kind": "role", "id": "role-artist"})
+    assert preview.exists() and not any(mark.decode("latin-1") in json.dumps(pack) for mark in marks[:4])

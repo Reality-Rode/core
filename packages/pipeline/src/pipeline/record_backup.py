@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterator
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import errno
@@ -34,6 +34,8 @@ DEFINITIONS = ("org.yaml", "knowledge", "evals")
 RECORDS = ("data", "traces", "research")
 # Git recreates these in an empty checkout, so they do not count as records.
 PLACEHOLDERS = {"data/.gitkeep", "data/production/.gitkeep", "data/sor.example.json"}
+# Copies of images and video for the dashboard. They can be large, so a backup leaves them out unless asked.
+_MEDIA = "data/previews/media"
 _TOOL = "realityrode-record-backup"
 _ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
 _SQLITE = b"SQLite format 3\0"
@@ -222,8 +224,9 @@ def _empty_folders(source: _Source) -> list[str]:
     return found
 
 
-def _walk(source: _Source, name: str, skipped: list[dict]) -> list[Path]:
-    """List regular files under one top-level name without following links."""
+def _walk(source: _Source, name: str, skipped: list[dict], left_out: dict | None = None) -> list[Path]:
+    """List regular files under one top-level name without following links. Saved previews are only counted
+    if left_out is given."""
     root = source.root
     found, pending = [], [root / name]
     while pending:
@@ -235,6 +238,12 @@ def _walk(source: _Source, name: str, skipped: list[dict]) -> list[Path]:
                 if path == root / name or not source.includes(_real(path)):
                     raise BackupError(f"{label} is a link that leads outside this organization's records")
                 skipped.append({"path": label, "reason": "link to a folder or file already included"})
+            elif stat.S_ISDIR(entry.st_mode) and label == _MEDIA and left_out is not None:
+                left_out.update(files=0, bytes=0)
+                for child in os.listdir(path):
+                    with suppress(FileNotFoundError):  # Copies can be replaced while the backup runs.
+                        left_out["bytes"] += (path / child).lstat().st_size
+                        left_out["files"] += 1
             elif stat.S_ISDIR(entry.st_mode):
                 pending.extend(path / child for child in os.listdir(path))
             elif not stat.S_ISREG(entry.st_mode):
@@ -420,9 +429,10 @@ def _naming(path: Path, source: _Source) -> Iterator[None]:
         raise (_Changed if isinstance(exc, _Changed) else BackupError)(f"{path.relative_to(source.root).as_posix()}: {_reason(exc)}") from exc
 
 
-def _copy_records(source: _Source, name: str, files: Path, stage: Path, skipped: list[dict]) -> list[dict]:
+def _copy_records(source: _Source, name: str, files: Path, stage: Path, skipped: list[dict],
+                  left_out: dict | None) -> list[dict]:
     copied = []
-    for path in _walk(source, name, skipped):
+    for path in _walk(source, name, skipped, left_out):
         with _naming(path, source):
             if _belongs_to_database(path):
                 continue  # The database copy already includes these pages.
@@ -525,6 +535,8 @@ def _load_manifest(folder: Path, org_id: str) -> dict:
         if (any(not isinstance(item["path"], str) or not isinstance(item["reason"], str) for item in manifest["skipped"])
                 or not isinstance(manifest["folders"], list)):
             raise ValueError
+        if (left_out := manifest.get("previews_left_out")) and any(type(left_out[key]) is not int for key in ("files", "bytes")):
+            raise ValueError
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise BackupError("The backup manifest is missing or damaged") from None
     paths = [item["path"] for item in manifest["files"]]
@@ -612,12 +624,23 @@ def list_backups(destination: Path, org_id: str) -> list[dict]:
                     continue
                 found.append({"id": path.name, "created_at": manifest["created_at"], "files": len(manifest["files"]),
                               "records": _records(manifest["files"]), "source": manifest["source"],
-                              "bytes": sum(item["size"] for item in manifest["files"])})
+                              "bytes": sum(item["size"] for item in manifest["files"]), **_left_out(manifest)})
     return sorted(found, key=lambda item: item["id"])
 
 
 def _records(files: list[dict]) -> int:
-    return sum(item["path"].startswith("data/") and item["path"] not in PLACEHOLDERS for item in files)
+    return sum(item["path"].startswith("data/") and item["path"] not in PLACEHOLDERS
+               and not item["path"].startswith(_MEDIA + "/") for item in files)
+
+
+def _left_out(manifest: dict) -> dict:
+    """Say plainly that a backup has no saved previews. Older manifests never left any out."""
+    found = manifest.get("previews_left_out")
+    if not found:
+        return {}
+    return {"previews_left_out": {
+        "files": found["files"], "bytes": found["bytes"],
+        "note": "Saved images and video were left out. Use --include-previews to back them up."}}
 
 
 def status(destination: Path, org_id: str) -> dict:
@@ -628,7 +651,8 @@ def status(destination: Path, org_id: str) -> dict:
     # A backup can be complete even if the tool stopped before it saved its status.
     newest = max(backups, key=lambda item: item["created_at"], default=None)
     success = {"at": newest["created_at"], "id": newest["id"]} if newest else state.get("last_success")
-    return {"org_id": org_id, "last_success": success, "last_failure": state.get("last_failure"),
+    left_out = {"previews_left_out": newest["previews_left_out"]} if newest and "previews_left_out" in newest else {}
+    return {"org_id": org_id, **left_out, "last_success": success, "last_failure": state.get("last_failure"),
             "unfinished_since": state.get("started_at"), "backups": len(backups), "unreadable": unreadable}
 
 
@@ -680,7 +704,8 @@ def record_failure(destination: Path, org_id: str, exc: BaseException, now: date
 
 
 def create_backup(org: OrgPaths, destination: Path, *, keep: int | None = None,
-                  if_older_than: timedelta | None = None, now: datetime | None = None) -> dict:
+                  if_older_than: timedelta | None = None, now: datetime | None = None,
+                  include_previews: bool = False) -> dict:
     """Back up one organization. The destination must be outside every checkout."""
     if keep is not None and keep < 1:
         raise BackupError("Keep at least one backup")
@@ -713,7 +738,7 @@ def create_backup(org: OrgPaths, destination: Path, *, keep: int | None = None,
         state |= {"tool": _TOOL, "source": source, "started_at": _stamp(now), "started_id": backup_id}
         try:
             _write_json(folder / "state.json", state)
-            result = _build(org, stage, backup_id, now, source)
+            result = _build(org, stage, backup_id, now, source, include_previews)
             if not result["records"] and any(item["records"] for item in earlier):
                 # A recreated checkout starts empty. Never let that look like a successful backup.
                 raise BackupError("There are no records under data, but earlier backups have some. Check the checkout")
@@ -744,22 +769,26 @@ def create_backup(org: OrgPaths, destination: Path, *, keep: int | None = None,
                 "cleanup_error": problem}
 
 
-def _build(org: OrgPaths, stage: Path, backup_id: str, now: datetime, source: str) -> dict:
+def _build(org: OrgPaths, stage: Path, backup_id: str, now: datetime, source: str, include_previews: bool) -> dict:
     origin, files, skipped = _Source.of(_io(org.org_root)), stage / "files", []
     _private(files)
     copied = _copy_definitions(org, origin, files, stage, skipped)
+    left_out: dict = {}
     for name in RECORDS:
-        copied += _copy_records(origin, name, files, stage, skipped)
+        copied += _copy_records(origin, name, files, stage, skipped, None if include_previews else left_out)
     # A file can turn into a folder during the backup. The copied file wins.
     taken = {item["path"] for item in copied}
     folders = [name for name in _empty_folders(origin)
                if name not in taken and taken.isdisjoint(parent.as_posix() for parent in PurePosixPath(name).parents)]
-    _write_manifest(stage, {"tool": _TOOL, "schema": 1, "id": backup_id, "org_id": org.org_id, "source": source,
-                            "created_at": _stamp(now), "files": copied, "skipped": skipped,
-                            "folders": folders})
+    manifest = {"tool": _TOOL, "schema": 1, "id": backup_id, "org_id": org.org_id, "source": source,
+                "created_at": _stamp(now), "files": copied, "skipped": skipped, "folders": folders}
+    if left_out.get("files"):
+        manifest["previews_left_out"] = left_out
+    _write_manifest(stage, manifest)
     if problems := _problems(stage, _load_manifest(stage, org.org_id)):
         raise BackupError(f"The new backup did not match its manifest: {problems[0]}")
-    return {"files": len(copied), "records": _records(copied), "bytes": sum(item["size"] for item in copied), "skipped": skipped}
+    return {"files": len(copied), "records": _records(copied), "bytes": sum(item["size"] for item in copied), "skipped": skipped,
+            **_left_out(manifest)}
 
 
 def restore_backup(destination: Path, org_id: str, backup_id: str, target: Path) -> dict:
@@ -799,7 +828,8 @@ def restore_backup(destination: Path, org_id: str, backup_id: str, target: Path)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise
-    return {"id": backup_id, "files": len(manifest["files"]), "skipped": manifest["skipped"], "restored_to": str(target)}
+    return {"id": backup_id, "files": len(manifest["files"]), "skipped": manifest["skipped"], "restored_to": str(target),
+            **_left_out(manifest)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -816,6 +846,8 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--repo", type=Path, required=True, help="Checkout that holds the records")
             command.add_argument("--keep", type=int, help="Remove older complete backups beyond this number")
             command.add_argument("--if-older-than-hours", type=float, help="Do nothing if a newer backup exists")
+            command.add_argument("--include-previews", action="store_true",
+                                 help="Also back up saved images and video, up to 500 MB")
         if name in ("verify", "restore"):
             command.add_argument("--backup", required=True)
         if name == "restore":
@@ -827,7 +859,8 @@ def main(argv: list[str] | None = None) -> int:
             hours = args.if_older_than_hours
             org = resolve_org(args.repo, args.org)
             result = create_backup(org, args.destination, keep=args.keep,
-                                   if_older_than=None if hours is None else timedelta(hours=hours))
+                                   if_older_than=None if hours is None else timedelta(hours=hours),
+                                   include_previews=args.include_previews)
             result["source"] = str(org.org_root)
         elif args.command == "list":
             result = {"backups": list_backups(args.destination, args.org)}

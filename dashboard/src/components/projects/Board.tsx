@@ -5,26 +5,33 @@ import {
   countWords, agoWords, featureStatus, FEATURE_LIMIT, groupBoard, resultWords,
   projectName, type Board as BoardData, type BoardFeature, type BoardFilter, type ProjectGroup, type SaveChange, type StatusKey,
 } from "@/lib/projectBoard";
+import { mediaCount } from "@/lib/showcase";
+import { Cover } from "./Previews";
 import { buttonClass, fieldClass, linkClass, projectsLink, RenameForm, roleName, StatusMark } from "./shared";
 
-function FeatureCard({ feature, now, to }: { feature: BoardFeature; now: number; to: string }) {
+function FeatureCard({ organization, feature, now, to }: { organization: string; feature: BoardFeature; now: number; to: string }) {
   const status = featureStatus(feature, now);
   return <li className="min-w-0">
-    <Link to={to} className="rr-focus flex h-full flex-col items-start gap-2 rounded-control border border-border bg-surface p-4 hover:border-border-strong">
-      <span className="max-w-full break-words font-semibold">{feature.name}</span>
-      <StatusMark status={status} />
-      <span className="text-sm text-secondary">{status.time}</span>
-      {status.note && <span className="text-sm text-secondary">{status.note}</span>}
-      <span className="text-xs text-muted">
-        {countWords(feature.sessions, "session")}
-        {feature.managed_runs > 0 && ` · ${countWords(feature.managed_runs, "managed run")}`}
-        {` · ${resultWords(feature.last_result)} · Working role: ${roleName(feature.role_id)}`}
+    <Link to={to} className="rr-focus flex h-full items-start gap-3 rounded-control border border-border bg-surface p-4 hover:border-border-strong">
+      <span className="flex min-w-0 flex-1 flex-col items-start gap-2">
+        <span className="max-w-full break-words font-semibold">{feature.name}</span>
+        <StatusMark status={status} />
+        <span className="text-sm text-secondary">{status.time}</span>
+        {status.note && <span className="text-sm text-secondary">{status.note}</span>}
+        <span className="text-xs text-muted">
+          {countWords(feature.sessions, "session")}
+          {feature.managed_runs > 0 && ` · ${countWords(feature.managed_runs, "managed run")}`}
+          {` · ${resultWords(feature.last_result)} · Working role: ${roleName(feature.role_id)}`}
+          {Boolean(feature.previews) && ` · ${mediaCount(feature.previews!)}`}
+        </span>
       </span>
+      <Cover organization={organization} cover={feature.cover} />
     </Link>
   </li>;
 }
 
-function ProjectSection({ group, now, scopeQuery, expanded, onExpand, save }: {
+function ProjectSection({ organization, group, now, scopeQuery, expanded, onExpand, save }: {
+  organization: string;
   group: ProjectGroup;
   now: number;
   scopeQuery: string;
@@ -49,7 +56,7 @@ function ProjectSection({ group, now, scopeQuery, expanded, onExpand, save }: {
         onSave={async name => (await save({ action: "rename_project", project_id: project.id, name })).error} />}
     </div>
     {shown.length > 0 && <ul ref={list} className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-      {shown.map(feature => <FeatureCard key={feature.id} feature={feature} now={now}
+      {shown.map(feature => <FeatureCard key={feature.id} organization={organization} feature={feature} now={now}
         to={projectsLink(scopeQuery, { feature: feature.id })} />)}
     </ul>}
     {shown.length < features.length && <button type="button" className={`${buttonClass} mt-3`} onClick={showAll}>
@@ -59,7 +66,8 @@ function ProjectSection({ group, now, scopeQuery, expanded, onExpand, save }: {
       <Link to={projectsLink(scopeQuery, { unsorted: project.id })} className={`${linkClass} inline-flex min-h-11 items-center`}>
         Unsorted ({project.unsorted})<span className="sr-only"> in {projectName(project)}</span>
       </Link>
-      <span className="text-xs text-muted">Not in a feature yet · last activity {agoWords(project.unsorted_last_activity, now)}</span>
+      <span className="text-xs text-muted">Not in a feature yet · last activity {agoWords(project.unsorted_last_activity, now)}
+        {Boolean(project.unsorted_previews) && ` · ${mediaCount(project.unsorted_previews!)}`}</span>
     </div>}
   </section>;
 }
@@ -73,7 +81,8 @@ const filters: { value: StatusKey | "all"; label: string }[] = [
   { value: "done", label: "Done" },
 ];
 
-export function Board({ board, now, scopeQuery, filter, onFilter, expanded, onExpand, save }: {
+export function Board({ organization, board, now, scopeQuery, filter, onFilter, expanded, onExpand, save }: {
+  organization: string;
   board: BoardData;
   now: number;
   scopeQuery: string;
@@ -107,7 +116,7 @@ export function Board({ board, now, scopeQuery, filter, onFilter, expanded, onEx
         <button type="button" className={`${buttonClass} mt-3`} onClick={() => onFilter({ query: "", status: "all" })}>Clear search and status</button>
       </div>
       : <div className="mt-6 flex flex-col gap-8">
-        {groups.map(group => <ProjectSection key={group.project.id} group={group} now={now} scopeQuery={scopeQuery}
+        {groups.map(group => <ProjectSection key={group.project.id} organization={organization} group={group} now={now} scopeQuery={scopeQuery}
           expanded={expanded.has(group.project.id)} onExpand={() => onExpand(group.project.id)} save={save} />)}
       </div>}
   </>;

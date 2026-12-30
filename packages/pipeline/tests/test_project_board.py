@@ -592,11 +592,11 @@ def test_an_unexpected_build_error_drops_the_cache_and_rebuilds_once(root, monke
     real = project_board._assemble
     failures = []
 
-    def fail_once(records, board):
+    def fail_once(*args):
         if not failures:
             failures.append(1)
             raise KeyError("damaged")
-        return real(records, board)
+        return real(*args)
 
     monkeypatch.setattr(project_board, "_assemble", fail_once)
     board = project_board.Board(_org(root), write_cache=True)
@@ -940,3 +940,169 @@ def test_a_redirected_board_folder_is_refused(root, tmp_path):
         _index(root)
     assert list(outside.iterdir()) == []
     assert Path(folder).exists()
+
+
+# Saved images and video
+
+
+def _version(sha, session, at, *, ext="png", thumb=True, **extra):
+    return {"sha": sha * 64, "ext": ext, "size": 5, "width": 2, "height": 1, "at": at, "thumb": thumb, "stored": True,
+            "reason": None, "session": session, "run": None, "also": [], "mtime": 1, **extra}
+
+
+def _preview(number, *versions, source="auto", pinned=False, kind="image", title=None):
+    return {"id": f"v-{number:020x}", "session": versions[-1]["session"], "run": None, "source": source,
+            "name": f"shots/{number}.png", "title": title, "kind": kind, "pinned": pinned, "versions": list(versions)}
+
+
+def _save_previews(data, *items, files=True, **extra):
+    media = data / "previews" / "media"
+    media.mkdir(parents=True, exist_ok=True)
+    if files:
+        for name in {name for item in items for version in item["versions"] for name in project_board.media_names(version)}:
+            (media / name).write_bytes(b"saved")
+    index = {**project_board.empty_previews(), "items": list(items), **extra}
+    (data / "previews" / "index.json").write_text(json.dumps(index), encoding="utf-8")
+
+
+def _day(number):
+    return f"2026-01-{number:02}T10:00:00.000000Z"
+
+
+def test_previews_join_features_through_their_sessions(root, tmp_path):
+    data, app = root / "data", tmp_path / "app"
+    app.mkdir()
+    for sid, run in (("one", "run-1"), ("two", "run-2"), ("loose", None), ("trial", "run-1")):
+        _session(data, sid, root=app, workflow_run_id=run, **({"experiment_id": "x"} if sid == "trial" else {}))
+    both = _preview(1, _version("a", "one", _day(1)), _version("b", "two", _day(2)), _version("c", "two", _day(3)))
+    _save_previews(
+        data, both, _preview(2, _version("d", "loose", _day(4)), source="shared", title="A caption"),
+        _preview(3, _version("e", "trial", _day(5))), _preview(4, _version("f", "gone", _day(6))), more={"one": 7})
+    index = _index(root)
+    names = {name: row for name, row in _by_name(index).items()}
+    assert {name: (row["previews"], row["cover"]) for name, row in names.items()} == {
+        "Task one": (1, {"id": both["id"], "sha": "a" * 64, "kind": "image"}),
+        "Task two": (1, {"id": both["id"], "sha": "c" * 64, "kind": "image"})}
+    assert [row["unsorted_previews"] for row in index["projects"]] == [1]
+    board = project_board.Board(_org(root))
+    reply = board.reply({"kind": "items", "feature": names["Task one"]["id"]})
+    [row] = reply["previews"]
+    assert reply["previews_total"] == 1 and reply["version"] == index["version"]
+    # The feature's own version comes first, then the others from newest to oldest.
+    assert [(v["sha"][0], v["number"]) for v in row["versions"]] == [("a", 1), ("c", 3), ("b", 2)]
+    assert {key: row[key] for key in row if key != "versions"} == {
+        "id": both["id"], "source": "auto", "name": "shots/1.png", "title": None, "kind": "image", "pinned": False,
+        "at": _day(1), "session_title": "Task one", "more": 7}
+    assert row["versions"][0] == {"sha": "a" * 64, "at": _day(1), "number": 1, "size": 5, "width": 2, "height": 1,
+                                  "thumb": True, "stored": True, "reason": None}
+    [unsorted] = board.reply({"kind": "items", "unsorted": index["projects"][0]["id"]})["previews"]
+    assert unsorted["title"] == "A caption" and unsorted["source"] == "shared"
+    # Moving a session or merging features takes the previews along.
+    key = next(item["key"] for item in _items(root, unsorted=index["projects"][0]["id"]))
+    _save(root, "move", items=[key], feature_id=names["Task one"]["id"])
+    _save(root, "merge", feature_id=names["Task two"]["id"], into=names["Task one"]["id"])
+    [feature] = _index(root)["features"]
+    assert feature["previews"] == 2 and feature["cover"]["sha"] == "d" * 64
+    assert _index(root)["projects"][0]["unsorted_previews"] == 0
+
+
+def test_content_shared_again_by_another_session_shows_in_both_features(root):
+    _session(root / "data", "one", workflow_run_id="run-1")
+    _session(root / "data", "two", workflow_run_id="run-2")
+    _save_previews(root / "data", _preview(1, _version("a", "two", _day(1), also=["one"])))
+    assert [row["previews"] for row in _index(root)["features"]] == [1, 1]
+
+
+def test_covers_and_lists_prefer_pinned_then_shared_then_newest(root):
+    data = root / "data"
+    _session(data, "one", workflow_run_id="run-1")
+    items = [_preview(1, _version("1", "one", _day(9))), _preview(2, _version("2", "one", _day(8))),
+             _preview(3, _version("3", "one", _day(2)), source="shared"),
+             _preview(4, _version("4", "one", _day(3)), source="shared"),
+             _preview(5, _version("5", "one", _day(1)), pinned=True),
+             _preview(6, _version("6", "one", _day(7), ext="mp4", thumb=False), kind="video", source="shared", pinned=True)]
+
+    def state():
+        [feature] = _index(root)["features"]
+        reply = project_board.Board(_org(root)).reply({"kind": "items", "feature": feature["id"]})
+        return feature["cover"] and feature["cover"]["sha"][0], [row["name"][6] for row in reply["previews"]]
+
+    _save_previews(data, *items)
+    assert state() == ("5", ["6", "5", "4", "3", "1", "2"])
+    _save_previews(data, *items[:4])
+    assert state() == ("4", ["4", "3", "1", "2"])
+    _save_previews(data, *items[:2])
+    assert state() == ("1", ["1", "2"])
+    _save_previews(data, items[5])
+    assert state() == (None, ["6"])
+
+
+def test_only_the_opened_feature_looks_for_saved_files(root, monkeypatch):
+    data = root / "data"
+    _session(data, "one", workflow_run_id="run-1")
+    _save_previews(data, *(_preview(n, _version("a", "one", _day(1))) for n in range(70)))
+    looked = []
+    real = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda path: looked.append(path) or real(path))
+    board = project_board.Board(_org(root))
+    [feature] = board.reply({"kind": "index"})["features"]
+    assert feature["previews"] == 70 and not any("media" in path.parts for path in looked)
+    reply = board.reply({"kind": "items", "feature": feature["id"]})
+    assert len(reply["previews"]) == 60 and reply["previews_total"] == 70
+
+
+def test_missing_copies_are_reported_and_an_empty_restore_has_no_covers(root):
+    data = root / "data"
+    _session(data, "one", workflow_run_id="run-1")
+    _save_previews(data, _preview(1, _version("a", "one", _day(1)), _version("b", "one", _day(2))))
+    (data / "previews" / "media" / ("b" * 64 + ".png")).unlink()
+    [feature] = _index(root)["features"]
+    rows = lambda: project_board.Board(_org(root)).reply({"kind": "items", "feature": feature["id"]})["previews"]
+    assert [(v["stored"], v["thumb"], v["reason"]) for v in rows()[0]["versions"]] == [
+        (False, False, "missing"), (True, True, None)]
+    shutil.rmtree(data / "previews" / "media")
+    [feature] = _index(root)["features"]
+    assert feature["previews"] == 1 and feature["cover"] is None
+    assert {v["reason"] for v in rows()[0]["versions"]} == {"missing"}
+
+
+def test_an_open_board_notices_previews_but_not_reading_marks(root):
+    data = root / "data"
+    _session(data, "one", workflow_run_id="run-1")
+    board = project_board.Board(_org(root))
+    first = board.reply({"kind": "index"})["version"]
+    _save_previews(data, _preview(1, _version("a", "one", _day(1))))
+    second = board.reply({"kind": "index"})["version"]
+    _save_previews(data, _preview(1, _version("a", "one", _day(1))), logs={"l-1": {"offset": 5}})
+    assert first != second and board.reply({"kind": "index", "version": second}) == {"unchanged": True}
+    _save_previews(data, _preview(1, _version("a", "one", _day(1)), title="New caption"))
+    assert board.reply({"kind": "index"})["version"] != second
+    shutil.rmtree(data / "previews")
+    assert board.reply({"kind": "index"})["version"] == first
+
+
+@pytest.mark.parametrize("change", [
+    {"schema": 2}, {"items": {}}, {"items": [5]}, {"extra": 1}, {"more": {"one": "x"}},
+    {"items": [{**_preview(1, _version("a", "one", _day(1))), "id": "../x"}]},
+    {"items": [_preview(1, {**_version("a", "one", _day(1)), "sha": "../../secret"})]},
+    {"items": [_preview(1, {**_version("a", "one", _day(1)), "ext": "svg"})]},
+    {"items": [_preview(1, {**_version("a", "one", _day(1)), "stored": 1})]},
+    {"items": [{**_preview(1, _version("a", "one", _day(1))), "versions": []}]},
+])
+def test_a_damaged_previews_index_counts_as_empty(root, change):
+    _session(root / "data", "one", workflow_run_id="run-1")
+    _save_previews(root / "data", files=False)
+    path = root / "data" / "previews" / "index.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **change}), encoding="utf-8")
+    [feature] = _index(root)["features"]
+    assert feature["previews"] == 0 and feature["cover"] is None
+
+
+def test_private_text_in_the_previews_index_is_not_shown(root, tmp_path):
+    _session(root / "data", "one", workflow_run_id="run-1")
+    item = {**_preview(1, _version("a", "one", _day(1)), title=f"See {tmp_path / 'secret.png'}"),
+            "name": str(tmp_path / "secret.png")}
+    _save_previews(root / "data", item)
+    [feature] = _index(root)["features"]
+    reply = project_board.Board(_org(root)).reply({"kind": "items", "feature": feature["id"]})
+    assert reply["previews_total"] == 1 and tmp_path.name not in json.dumps(reply)

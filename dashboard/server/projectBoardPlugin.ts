@@ -16,6 +16,9 @@ type Reply = { notFound?: boolean; error?: string; unchanged?: boolean; version?
 export type SaveReply = { ok: boolean; error?: string; revision?: number; feature_id?: string };
 // The authoring plugin saves through the reader that already holds each organization's records.
 export const projectBoardSavers = new WeakMap<ViteDevServer, (org: string, request: object) => Promise<SaveReply>>();
+// Filled by the showcase plugin. Asking for a pickup returns at once.
+export const showcaseSavers = new WeakMap<ViteDevServer, (org: string, request: object) => Promise<SaveReply>>();
+export const showcasePickups = new WeakMap<ViteDevServer, (org: string) => void>();
 
 type Job = { payload: object; resolve: (value: unknown) => void; reject: (reason: unknown) => void };
 
@@ -113,6 +116,8 @@ export default function projectBoardPlugin(): Plugin {
             return unavailable(data.error,
               "The saved board file can't be read. Restore or remove project-board/board.json.");
           }
+          // An open board is what keeps new images and videos coming in.
+          if (!part && !data.reading) showcasePickups.get(server)?.(org);
           // A first read still under way has no version to remember yet.
           if (!items && !data.reading) res.setHeader("ETag", `"${data.unchanged ? version : data.version}"`);
           if (data.unchanged) return send(res, 304);

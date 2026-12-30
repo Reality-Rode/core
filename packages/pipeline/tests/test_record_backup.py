@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pipeline import record_backup, session_hook
+from pipeline import project_board, record_backup, session_hook
 from pipeline.org_context import resolve_org
 from pipeline.record_backup import BackupError, create_backup, list_backups, main, restore_backup, status, verify_backup
 
@@ -1022,3 +1022,91 @@ def test_a_large_definition_deleted_during_the_copy_is_left_out(checkout, store,
     backup = create_backup(resolve_org(checkout), store)["id"]
     assert verify_backup(store, "default", backup) == []
     assert not (store / "default" / backup / "files" / "knowledge" / "large.bin").exists()
+
+
+def add_previews(data: Path) -> dict[str, bytes]:
+    """One session with a saved image of two versions."""
+    versions, files = [], {}
+    for number, letter in enumerate("ab", 1):
+        sha = letter * 64
+        files |= {f"{sha}.png": letter.encode() * 3000, f"{sha}.thumb.webp": letter.encode() * 100}
+        versions.append({
+            "sha": sha, "ext": "png", "size": 3000, "width": 2, "height": 1, "at": f"2026-01-0{number}T10:00:00.000000Z",
+            "thumb": True, "stored": True, "reason": None, "session": "one", "run": "run-1", "also": [], "mtime": 1})
+    item = {"id": "v-" + "0" * 20, "session": "one", "run": "run-1", "source": "shared", "name": "shot.png", "title": None,
+            "kind": "image", "pinned": False, "versions": versions}
+    write(data / "previews" / "index.json", json.dumps({**project_board.empty_previews(), "items": [item]}))
+    write(data / "previews" / ".lock", "")
+    for name, raw in files.items():
+        (data / "previews" / "media").mkdir(exist_ok=True)
+        (data / "previews" / "media" / name).write_bytes(raw)
+    write(data / "role-sessions" / "one.json", json.dumps({
+        "session_id": "one", "org_id": data.parent.name, "workflow_run_id": "run-1", "updated_at": "2026-01-02T10:00:00Z"}))
+    return files
+
+
+@pytest.mark.parametrize("included", [False, True])
+def test_saved_previews_are_left_out_unless_asked(checkout, store, tmp_path, capsys, included):
+    org = resolve_org(checkout, "alpha")
+    plain = create_backup(org, store, now=START)
+    files = add_previews(org.data_dir)
+    (checkout / "packages/pipeline/src/pipeline").mkdir(parents=True)
+    common = ["--org", "alpha", "--destination", str(store)]
+    assert main(["backup", *common, "--repo", str(checkout), *["--include-previews"] * included]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert verify_backup(store, "alpha", result["id"]) == [] and result["skipped"] == []
+    # The index is one more record. The copies never count, so the other safeguards behave the same.
+    assert result["records"] == plain["records"] + 1
+    target = tmp_path / "fresh" / "orgs" / "alpha"
+    replies = [result, list_backups(store, "alpha")[-1], status(store, "alpha"), restore_backup(store, "alpha", result["id"], target)]
+    for reply in replies:
+        if included:
+            assert "previews_left_out" not in reply
+        else:
+            left_out = reply["previews_left_out"]
+            assert (left_out["files"], left_out["bytes"]) == (4, sum(map(len, files.values())))
+            assert "--include-previews" in left_out["note"]
+    media = target / "data" / "previews" / "media"
+    assert ({path.name: path.read_bytes() for path in media.iterdir()} if media.exists() else {}) == (files if included else {})
+    assert (target / "data/previews/index.json").read_bytes() == (org.data_dir / "previews/index.json").read_bytes()
+    board = project_board.Board(resolve_org(tmp_path / "fresh", "alpha"))
+    [feature] = board.reply({"kind": "index"})["features"]
+    [row] = board.reply({"kind": "items", "feature": feature["id"]})["previews"]
+    assert feature["previews"] == 1 and (feature["cover"] is not None) == included
+    assert {(v["stored"], v["thumb"], v["reason"]) for v in row["versions"]} == {
+        (True, True, None) if included else (False, False, "missing")}
+
+
+def test_saved_previews_do_not_hide_an_emptied_checkout(checkout, store):
+    org = resolve_org(checkout, "alpha")
+    create_backup(org, store, now=START)
+    shutil.rmtree(org.data_dir)
+    write(org.data_dir / "previews" / "media" / ("a" * 64 + ".png"), "copy")
+    for include in (False, True):
+        with pytest.raises(BackupError, match="There are no records"):
+            create_backup(org, store, include_previews=include)
+
+
+def test_many_saved_previews_do_not_count_as_records(checkout, store):
+    org = resolve_org(checkout, "alpha")
+    for number in range(40):
+        write(org.data_dir / "previews" / "media" / f"{number:064x}.png", "copy")
+    first = create_backup(org, store, now=START, include_previews=True)
+    second = create_backup(org, store, now=START + timedelta(days=1), keep=1)
+    assert first["files"] == second["files"] + 40 and second["removed"] == [first["id"]] and second["kept_larger"] == []
+
+
+def test_backups_made_before_previews_existed_still_work(checkout, store, tmp_path):
+    backup = create_backup(resolve_org(checkout, "alpha"), store)["id"]
+    assert "previews_left_out" not in json.loads((store / "alpha" / backup / "manifest.json").read_text())
+    assert "previews_left_out" not in list_backups(store, "alpha")[0] and verify_backup(store, "alpha", backup) == []
+    assert "previews_left_out" not in restore_backup(store, "alpha", backup, tmp_path / "restored")
+
+
+def test_a_linked_media_folder_stops_the_backup(checkout, store, tmp_path):
+    org = resolve_org(checkout, "alpha")
+    write(tmp_path / "private" / "a.png", "private")
+    (org.data_dir / "previews").mkdir()
+    junction(org.data_dir / "previews" / "media", tmp_path / "private")
+    with pytest.raises(BackupError, match="leads outside"):
+        create_backup(org, store)

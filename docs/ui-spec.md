@@ -41,6 +41,20 @@ On the local dashboard you can rename projects and features, mark a feature done
 
 While the page is visible it checks for changes every five seconds. A hidden tab does not ask. A first read that takes longer than a few seconds shows how many records have been read and continues until the whole board can be shown.
 
+### Images and video
+
+A feature and a project's **Unsorted** list show the images and video that agents made there. **Shared by agents** lists what an agent chose to show, with its caption. **Latest files** lists image and video files that were picked up from recorded changes, 12 at first. Pinned items come first, then the newest. A feature with a picture also shows a small one on the board. [Images and video from agents](./showcase.md) explains how to share a file and what is picked up.
+
+Open a card to see the full image or play the video. Video is loaded only when you play it. When a file changed, choose an earlier version or compare one with the version before it. If there is no saved copy, the page says why: it was too large, there was no space left, or the copy is missing.
+
+On the local dashboard you can also:
+
+- **Pin** an item to keep it first and keep its saved copies.
+- **Remove** an item with all its saved versions. The file in the project stays.
+- **Stop picking up files** from the folder of a picked up file, including the folders inside it. The same button starts it again.
+
+New files are picked up about every five seconds while the board is open, and never hold up the board or a save. Saved copies are served only to a browser on the same computer, only by the hash of a listed file and never to another site. The address is off when the dashboard is open to the network, so other copies say to use the dashboard on your computer. Previews are not part of exports or builds, and saving them does not refresh other pages.
+
 ### Needs you
 
 **Needs you** lists what is waiting for the owner in the selected organization, longest wait first.

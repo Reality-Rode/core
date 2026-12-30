@@ -1,0 +1,808 @@
+"""Images and video for the Projects page: shared by agents, or picked up from recorded changes.
+
+Copies live in <data>/previews with an index beside them. Both ways in use one function to
+accept a file (_accept) and one to save it (_put). Files are read and decoded before the lock
+is taken, and every write to the folder happens under it. Records are only read.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, deque
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime
+import hashlib
+import io
+import json
+import os
+from pathlib import Path, PureWindowsPath
+import re
+import stat
+import struct
+import sys
+import time
+import unicodedata
+import warnings
+
+from .authoring import _atomic_write_bytes
+from .org_context import resolve_org
+from .org_resolver import _DEVICES, OrgPaths, find_code_root, select_org
+from .operator_store import _stat
+from .project_board import (
+    MEDIA_EXTENSIONS, PREVIEWS, Board, BoardError, _board_path, _id, _network_path, _private, _raw, _save_text,
+    _store_facts, _text, _time, empty_previews, media_names, parse_previews, serve,
+)
+from .record_backup import _io, _is_link, _waiting
+from .session_hook import _safe_session_filename
+from .session_management import _read_snapshot, _session_lock
+from .workflow_controller import STORE_FILENAME
+
+VERSIONS_PER_ITEM = 10
+MAX_ITEMS = 2000
+MAX_BYTES = 500 * 1024 * 1024
+MAX_FILE_BYTES = {"image": 20 * 1024 * 1024, "video": 100 * 1024 * 1024}
+MAX_PIXELS = 50_000_000
+THUMB_SIDE = 480
+FILES_PER_TURN = 12
+FIRST_LINES = 200
+_PATHS_PER_TURN = 5000
+_LOG_CHUNK = 8 * 1024 * 1024
+_NEWER_SECONDS = 600
+_BUDGET_SECONDS = 5
+_READ_ATTEMPTS = 3
+_HEAD = 4096
+_REMEMBERED = 5000
+
+_KINDS = {"png": "image", "jpg": "image", "jpeg": "image", "webp": "image", "gif": "image",
+          "mp4": "video", "m4v": "video", "mov": "video", "webm": "video"}
+# Other files share this container, such as HEIC images and M4A sound.
+_MP4_BRANDS = {b"isom", *(b"iso%d" % n for n in range(2, 10)), b"mp41", b"mp42", b"avc1", b"M4V ", b"M4VH", b"M4VP",
+               b"MSNV", b"dash", b"msdh", b"f4v ", b"3gp4", b"3gp5", b"3gp6"}
+_WEBM = re.compile(rb"\x1a\x45\xdf\xa3.{1,200}?\x42\x82(?:\x84|\x40\x04|\x20\x00\x04|\x10\x00\x00\x04|\x01\x00{6}\x04)webm",
+                   re.DOTALL)
+_OWN_FILE = re.compile(rf"[0-9a-f]{{64}}\.(?:{'|'.join(MEDIA_EXTENSIONS)}|thumb\.webp)|\.[0-9a-f]{{64}}\..+\.tmp")
+# Game textures and build output would crowd out what people want to see.
+_NOISE = {"texture", "textures", "material", "materials", "sprite", "sprites", "node_modules", "dist", "build", "library"}
+_UNREADABLE = "The saved previews can't be read. Restore or remove the previews folder in the records folder."
+_OUTSIDE = "The file must be inside the session's project folder."
+_NO_PILLOW = "Pillow is not installed, so there is no thumbnail. Install it with: python -m pip install pillow"
+_REASONS = {"too_large": "The file is too large to keep a copy. It is only listed.",
+            "no_space": "There is no space left for a copy. Unpin or remove something on the Projects page."}
+
+
+@dataclass(frozen=True)
+class _Media:
+    id: str
+    name: str
+    kind: str
+    sha: str
+    ext: str
+    size: int
+    mtime: int
+    width: int | None
+    height: int | None
+    files: dict[str, bytes]  # What to save. Empty if the file is too large to keep.
+
+
+# Accepting a file
+
+
+def _open_plain(path: Path) -> int:
+    """Open for reading without following a final link. On Windows, others can still move or delete the file."""
+    if os.name != "nt":
+        return os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0))
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+
+    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                       wintypes.DWORD, wintypes.HANDLE]
+    create.restype = wintypes.HANDLE
+    generic_read, share_all, existing, open_link_itself = 0x80000000, 7, 3, 0x00200000
+    handle = create(str(_io(path)), generic_read, share_all, None, existing, open_link_itself, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+
+
+def _opened_path(descriptor: int) -> Path:
+    """Where an open file really is, asked of the system so that no link can be swapped in afterwards."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+        import msvcrt
+
+        final = ctypes.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+        final.argtypes = [wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD]
+        final.restype = wintypes.DWORD
+        text = ctypes.create_unicode_buffer(32768)
+        if not 0 < final(msvcrt.get_osfhandle(descriptor), text, len(text), 0) < len(text):
+            raise ctypes.WinError(ctypes.get_last_error())
+        path = text.value.removeprefix("\\\\?\\")
+        return Path("\\\\" + path[4:] if path.startswith("UNC\\") else path)
+    if sys.platform == "darwin":
+        import fcntl
+
+        return Path(os.fsdecode(fcntl.fcntl(descriptor, fcntl.F_GETPATH, bytes(1024)).split(b"\0")[0]))
+    return Path(os.readlink(f"/proc/self/fd/{descriptor}"))
+
+
+def _project_root(org: OrgPaths, state: dict) -> Path:
+    baseline = state.get("git_baseline") if isinstance(state.get("git_baseline"), dict) else {}
+    root = _raw(baseline.get("worktree_root")) or str(org.target_repo_root)
+    try:
+        if _network_path(root) or not Path(root).is_absolute():
+            raise ValueError("Unsupported project folder")
+        real = Path(os.path.realpath(root, strict=True))
+        if _network_path(str(real)) or not real.is_dir() or real == real.parent:
+            raise ValueError("Unsupported project folder")
+    except (OSError, ValueError):
+        raise BoardError("The session's project folder is missing or can't be used.") from None
+    return real
+
+
+def _relative(root: Path, given: str) -> Path:
+    """The path below the project as written. Nothing is opened."""
+    windows = os.name == "nt"
+    parts = re.split(r"[\\/]" if windows else "/", given)
+    if not given or "\0" in given or _network_path(given) or ".." in parts:
+        raise BoardError(_OUTSIDE)
+    path = Path(given)
+    try:
+        if path.is_absolute():
+            # The project may be named through a link above it, such as /tmp on macOS.
+            parent = next((p for p in path.parents if p == root), None) or next(
+                (p for p in path.parents if len(p.parts) > 1 and os.path.realpath(p) == str(root)), None)
+            path = path.relative_to(parent or root)
+        elif PureWindowsPath(given).drive and windows or path.root:
+            raise ValueError("Not below the project")
+    except ValueError:
+        raise BoardError(_OUTSIDE) from None
+    if not path.parts or windows and any(
+            ":" in part or part.endswith((".", " ")) or part.split(".")[0].casefold() in _DEVICES for part in path.parts):
+        raise BoardError(_OUTSIDE)
+    return path
+
+
+def _harness_private(org: OrgPaths, root: Path, path: Path) -> bool:
+    """Whether a file is in Git's own folder or among any harness checkout's records or organizations."""
+    if any(part.casefold() == ".git" for part in path.parts):
+        return True
+    if any(path.is_relative_to(os.path.realpath(folder)) for folder in (org.data_dir, org.traces_dir, org.research_dir)):
+        return True
+    code = Path(os.path.realpath(org.code_root))
+    records = {"data", "traces", "research"}
+    for parent in path.parents:
+        if parent == code or (parent / "packages" / "pipeline" / "src" / "pipeline").is_dir():
+            inside = [part.casefold() for part in path.relative_to(parent).parts]
+            if inside[0] in records or inside[0] == "orgs" and (
+                    not root.is_relative_to(parent / "orgs") or inside[2:3] and inside[2] in records):
+                return True
+    return False
+
+
+def _identify(head: bytes) -> str | None:
+    """The saved extension, decided by content alone."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    if head[4:8] == b"ftyp":
+        return "mov" if head[8:12] == b"qt  " else "mp4" if head[8:12] in _MP4_BRANDS else None
+    return "webm" if _WEBM.match(head) else None
+
+
+def _header_size(ext: str, head: bytes) -> tuple[int, int] | None:
+    """An image's size without decoding. Pillow reserves memory for a whole WebP as soon as it opens one."""
+    try:
+        if ext == "png":
+            return struct.unpack(">II", head[16:24])
+        if ext == "gif":
+            return struct.unpack("<HH", head[6:10])
+        if ext == "webp" and head[12:16] == b"VP8X":
+            return int.from_bytes(head[24:27], "little") + 1, int.from_bytes(head[27:30], "little") + 1
+        if ext == "webp" and head[12:16] == b"VP8L":
+            bits = struct.unpack("<I", head[21:25])[0]
+            return (bits & 0x3FFF) + 1, (bits >> 14 & 0x3FFF) + 1
+        if ext == "webp" and head[12:16] == b"VP8 ":
+            width, height = struct.unpack("<HH", head[26:30])
+            return width & 0x3FFF, height & 0x3FFF
+    except struct.error:
+        pass
+    return None
+
+
+def _pillow():
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return None
+    return Image, ImageOps
+
+
+def _picture(ext: str, payload: bytes) -> tuple[int | None, int | None, bytes | None]:
+    """Check an image and return its shown size and thumbnail."""
+    size = _header_size(ext, payload[:_HEAD])
+    too_many = BoardError("The image has too many pixels.")
+    if ext != "jpg" and (size is None or 0 in size):
+        raise BoardError("The file can't be read as an image.")
+    if size and size[0] * size[1] > MAX_PIXELS:
+        raise too_many
+    if not (pillow := _pillow()):
+        return *(size or (None, None)), None
+    Image, ImageOps = pillow
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        try:
+            image = Image.open(io.BytesIO(payload), formats=("PNG", "JPEG", "WEBP", "GIF"))
+            width, height = image.size
+        except (Image.DecompressionBombError, Image.DecompressionBombWarning):
+            raise too_many from None
+        except Exception:
+            raise BoardError("The file can't be read as an image.") from None
+        if width * height > MAX_PIXELS:
+            raise too_many
+        try:
+            if image.getexif().get(0x0112) in (5, 6, 7, 8):  # Shown on its side.
+                width, height = height, width
+            image.thumbnail((THUMB_SIDE, THUMB_SIDE))
+            image = ImageOps.exif_transpose(image)
+            image = image.convert("RGBA" if image.has_transparency_data else "RGB")
+            image.info.clear()  # Colour profiles and other details stay out of the thumbnail.
+            image.save(saved := io.BytesIO(), "WEBP", quality=80)
+            return width, height, saved.getvalue()
+        except Exception:
+            return width, height, None  # For example a truncated image, which browsers show in part.
+
+
+def _accept(org: OrgPaths, root: Path, given: str) -> _Media:
+    """Read an image or video that is inside the project, or refuse it.
+
+    Everything is checked on, and read from, one open file, so swapping the path changes nothing.
+    """
+    below = _relative(root, given)
+    kind = _KINDS.get(below.suffix[1:].lower())
+    if not kind:
+        raise BoardError("Only PNG, JPEG, WebP, GIF, MP4, MOV and WebM files can be shown.")
+    limit = MAX_FILE_BYTES[kind]
+    try:
+        for part in (*reversed(below.parents), below):
+            # Found before opening anything, as opening a link could contact another computer.
+            if part.parts and _is_link(root / part):
+                raise BoardError("Links can't be shared. Use the file itself.")
+        for _ in range(_READ_ATTEMPTS):
+            with open(_open_plain(root / below), "rb") as source:
+                before, path = os.fstat(source.fileno()), _opened_path(source.fileno())
+                if (not stat.S_ISREG(before.st_mode)
+                        or getattr(before, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                        or not path.is_relative_to(root) or _harness_private(org, root, path)):
+                    raise BoardError(_OUTSIDE)
+                if before.st_nlink != 1:
+                    raise BoardError("The file has a second name elsewhere (a hard link). Share a separate copy.")
+                payload = source.read(_HEAD)
+                if (ext := _identify(payload)) is None or MEDIA_EXTENSIONS[ext] != kind:
+                    raise BoardError("The file's contents don't match its extension.")
+                large = before.st_size > limit
+                if large:  # Hashing all of it would be slow, so its size, start and end stand for it.
+                    source.seek(max(0, before.st_size - _HEAD))
+                    payload = b"large %d " % before.st_size + payload + source.read(_HEAD)
+                else:
+                    payload += source.read(limit + 1)
+                after = os.fstat(source.fileno())
+            if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns) and (
+                    large or len(payload) == before.st_size):
+                break
+            time.sleep(0.1)
+        else:
+            raise BoardError("The file kept changing while it was read. Try again when it is finished.")
+    except FileNotFoundError:
+        raise BoardError("The file doesn't exist.") from None
+    except OSError:
+        raise BoardError("The file can't be read.") from None
+    name = path.relative_to(root).as_posix()
+    if len(name) > 1024 or _private(name) or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in name):
+        raise BoardError("The file's name contains something private or unusual. Rename it first.")
+    sha, width, height, files = hashlib.sha256(payload).hexdigest(), None, None, {}
+    if not large:
+        files[f"{sha}.{ext}"] = payload
+        if kind == "image":
+            width, height, thumb = _picture(ext, payload)
+            if thumb:
+                files[f"{sha}.thumb.webp"] = thumb
+    return _Media(_item_id(root, name), name, kind, sha, ext, before.st_size, before.st_mtime_ns, width, height, files)
+
+
+def _item_id(root: Path, name: str) -> str:
+    return _id("v-", f"{os.path.normcase(root)}\0{name}")
+
+
+# The saved copies
+
+
+def _load(org: OrgPaths) -> dict:
+    try:
+        path = _board_path(org.data_dir, "index.json", PREVIEWS)
+        if not os.path.lexists(path):
+            return empty_previews()
+        return parse_previews(_read_snapshot(path)[1])
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        # Starting over would delete every copy, so that is left to the owner.
+        raise BoardError(_UNREADABLE) from None
+
+
+def _write(org: OrgPaths, index: dict) -> None:
+    _save_text(_board_path(org.data_dir, "index.json", PREVIEWS), json.dumps(index, separators=(",", ":")))
+
+
+@contextmanager
+def _locked(org: OrgPaths):
+    _board_path(org.data_dir, "index.json", PREVIEWS)
+    with _waiting(lambda: _session_lock(org.data_dir.absolute() / PREVIEWS / ".lock")):
+        yield _load(org)
+
+
+def _sizes(folder: Path) -> dict[str, int]:
+    with os.scandir(folder) as entries:
+        return {entry.name: entry.stat(follow_symlinks=False).st_size
+                for entry in entries if entry.is_file(follow_symlinks=False)}
+
+
+def _make_room(index: dict, disk: dict[str, int], new: dict | None, files: dict[str, bytes], need: int) -> bool:
+    """Give up the copies that matter least until the new files fit. Change nothing if they never will."""
+    stored = [(item, version) for item in index["items"] for version in item["versions"] if version["stored"]]
+    uses = Counter(name for _item, version in stored for name in media_names(version))
+    used = sum(size for name, size in disk.items() if name in uses or name in files or not _OWN_FILE.fullmatch(name))
+    victims = []
+    for item, version in sorted(stored, key=lambda pair: (pair[0]["source"] == "shared", pair[1]["at"])):
+        if used + need <= MAX_BYTES:
+            break
+        if item["pinned"] or new and version["sha"] == new["sha"]:
+            continue
+        victims.append((item, version))
+        for name in media_names(version):
+            uses[name] -= 1
+            if not uses[name]:
+                used -= disk.get(name, 0)
+    if used + need > MAX_BYTES:
+        return False
+    for item, version in victims:
+        if version is item["versions"][-1]:
+            version.update(stored=False, thumb=False, reason="no_space")
+        else:
+            item["versions"].remove(version)
+    return True
+
+
+def _commit(org: OrgPaths, index: dict, new: dict | None = None, files: dict[str, bytes] | None = None) -> None:
+    """Save the index and make the media folder match it, adding one version's files if they fit.
+
+    Room is made on disk before anything is written, so the limit holds at every moment. The index
+    never promises a file before it is there. Whatever a crash leaves behind is removed next time.
+    """
+    files = files or {}
+    folder = _board_path(org.data_dir, "media", PREVIEWS)
+    if files or os.path.lexists(folder):
+        folder.mkdir(exist_ok=True)
+        _stat(folder, directory=True)
+        disk = _sizes(folder)
+    else:
+        disk = {}
+    for item in index["items"]:
+        for version in item["versions"]:
+            if version["stored"] and f"{version['sha']}.{version['ext']}" not in disk:
+                version.update(stored=False, thumb=False, reason="missing")
+            version["thumb"] = version["thumb"] and f"{version['sha']}.thumb.webp" in disk
+    missing = {name: content for name, content in files.items() if disk.get(name) != len(content)}
+    if files:
+        copy, *thumb = files
+        there = copy not in missing
+        new.update(stored=there, thumb=there and bool(thumb) and thumb[0] not in missing,
+                   reason=None if there else "no_space")
+    need = sum(map(len, missing.values()))
+    fits = _make_room(index, disk, new, files, need)
+    wanted = {name for item in index["items"] for version in item["versions"] for name in media_names(version)}
+    stale = [name for name in disk.keys() - wanted - files.keys() if _OWN_FILE.fullmatch(name)]
+    if stale:
+        _write(org, index)
+        for name in stale:
+            try:
+                (folder / name).unlink()
+            except OSError:
+                pass  # Still open somewhere. It keeps counting until it can be removed.
+    if missing and fits and sum(_sizes(folder).values()) + need <= MAX_BYTES:
+        try:
+            for name, content in missing.items():
+                _atomic_write_bytes(folder / name, content)
+            new.update(stored=True, thumb=bool(thumb), reason=None)
+        except OSError:  # The disk is full, for example.
+            for name in missing.keys() - wanted:
+                (folder / name).unlink(missing_ok=True)
+    _write(org, index)
+
+
+def _put(org: OrgPaths, index: dict, media: _Media, *, session: str, run: str | None, at: str,
+         shared: bool = False, title: str | None = None) -> tuple[dict, bool] | None:
+    """Record a file under the lock. Returns its item and whether this added a version."""
+    if media.sha in index["removed"]:
+        if not shared:
+            return None
+        index["removed"].remove(media.sha)
+    items = index["items"]
+    item = next((item for item in items if item["id"] == media.id), None)
+    if item is None:
+        item = {"id": media.id, "session": session, "run": run, "source": "auto", "name": media.name, "title": None,
+                "kind": media.kind, "pinned": False, "versions": []}
+        items.append(item)
+    if shared:
+        item["source"], item["title"] = "shared", title or item["title"]
+    versions = item["versions"]
+    latest = versions[-1] if versions else None
+    version = next((version for version in versions if version["sha"] == media.sha), None)
+    added = version is None
+    if added:
+        version = {"sha": media.sha, "ext": media.ext, "size": media.size, "width": media.width, "height": media.height,
+                   "at": at, "thumb": False, "stored": False, "reason": "too_large", "session": session, "run": run,
+                   "also": [], "mtime": media.mtime}
+    elif version is not latest or shared:
+        # The same content again. It stays one version, which every session that brought it keeps showing.
+        version["also"] = [sid for sid in dict.fromkeys((*version["also"], version["session"])) if sid != session][-20:]
+        version.update(at=at, session=session, run=run)
+    if latest and version is not latest:
+        version["at"] = max(at, latest["at"])
+    version["mtime"] = media.mtime
+    item["session"], item["run"] = version["session"], version["run"]
+    kept = [old for old in versions if old is not version and (old["stored"] or old["reason"] != "no_space")]
+    item["versions"] = [*kept, version][-VERSIONS_PER_ITEM:]
+    while len(items) > MAX_ITEMS:
+        oldest = min((old for old in items if old is not item and not old["pinned"]),
+                     key=lambda old: (old["source"] == "shared", old["versions"][-1]["at"]), default=None)
+        if oldest is None:
+            raise BoardError("Every place is taken by a pinned item. Unpin or remove something on the Projects page.")
+        items.remove(oldest)
+    _commit(org, index, version, media.files)
+    return item, added
+
+
+# Sessions
+
+
+def _compared(folders: list[Path], org: OrgPaths) -> set[str]:
+    """Sessions and runs of managed work, which the board leaves out because they can be blind comparisons."""
+    found: set[str] = set()
+    for data in folders:
+        if os.path.lexists(data / STORE_FILENAME):
+            found |= _store_facts(data / STORE_FILENAME, org.org_id)["compatibility"]
+    return found
+
+
+def _session(org: OrgPaths, data: Path, session: str) -> dict | None:
+    """A session's record if it belongs to this organization."""
+    path = data / "role-sessions" / f"{_safe_session_filename(session)}.json"
+    if not os.path.lexists(path) or path.parent.resolve() != data.resolve() / "role-sessions":
+        return None
+    snapshot = _read_snapshot(path)
+    state = json.loads(snapshot[1].decode("utf-8-sig")) if snapshot else None
+    if not isinstance(state, dict) or state.get("org_id", "default") != org.org_id:
+        return None
+    sid = _raw(state.get("session_id"))
+    return state if sid and _safe_session_filename(sid) == path.stem else None
+
+
+def _hidden(state: dict, compared: set[str]) -> bool:
+    return bool(state.get("experiment_id")) or not compared.isdisjoint(
+        value for value in (state["session_id"], state.get("workflow_run_id")) if isinstance(value, str))
+
+
+def share(org: OrgPaths, session: str, file: str, caption: str = "") -> dict:
+    """Show one file on the Projects page for a session."""
+    folders = sorted({org.data_dir, *Board(org).data_dirs()}, key=lambda data: (data != org.data_dir, str(data)))
+    try:
+        state = next((state for data in folders if (state := _session(org, data, session))), None)
+        compared = _compared(folders, org)
+    except Exception:
+        raise BoardError("The session's record can't be read right now. Try again.") from None
+    if state is None:
+        raise BoardError("No session with that ID was found in this organization.")
+    if _hidden(state, compared):
+        raise BoardError("Sessions of experiments and managed runs can't share files.")
+    media = _accept(org, _project_root(org, state), file)
+    with _locked(org) as index:
+        item, _added = _put(org, index, media, session=state["session_id"], run=_raw(state.get("workflow_run_id")),
+                            at=_time(time.time()), shared=True, title=_text(caption, 300) or None)
+    version = item["versions"][-1]
+    reply = {"ok": True, "id": item["id"], "name": item["name"], "title": item["title"], "kind": item["kind"],
+             "version": len(item["versions"]), "stored": version["stored"], "thumbnail": version["thumb"]}
+    if note := _REASONS.get(version["reason"]) or (_NO_PILLOW if media.kind == "image" and not _pillow() else None):
+        reply["note"] = note
+    return reply
+
+
+# Automatic pickup
+
+
+def _in_folder(name: str, folder: str) -> bool:
+    return name.casefold().startswith(folder.casefold() + "/")
+
+
+class Pickup:
+    """Finds images and video that recorded turns changed, a few seconds of work at a time.
+
+    How far each run log was read is saved once everything found there is dealt with. After a
+    crash the same lines are read again, which adds nothing twice.
+    """
+
+    def __init__(self, org: OrgPaths):
+        self.org, self.board = org, Board(org)
+        self.turns: deque[tuple] = deque()
+        self.files: deque[tuple] = deque()
+        self.seen: set[str] = set()
+        self.marks: dict[str, dict] = {}
+        self.more: dict[str, int] = {}
+        self.compared: set[str] | None = None
+        self.unfinished = False
+
+    def run(self) -> dict:
+        deadline = time.monotonic() + _BUDGET_SECONDS
+        index, added = _load(self.org), 0
+        if not (self.turns or self.files or self.marks):
+            self._read(index)
+        if self.turns and self.compared is None:
+            self.compared = _compared(self.board.data_dirs(), self.org)
+        while self.turns or self.files:
+            if time.monotonic() >= deadline:
+                return {"more": True, "added": added}
+            try:
+                if self.files:
+                    added += self._take(*self.files.popleft())
+                else:
+                    self._choose(index, *self.turns.popleft())
+            except (OSError, ValueError, RecursionError):
+                continue  # Gone, refused or unreadable. The rest can still be picked up.
+        if self.marks:
+            with _locked(self.org) as index:
+                known = {self._log_key(data) for data in self.board.data_dirs()}
+                index["logs"] = {key: mark for key, mark in {**index["logs"], **self.marks}.items() if key in known}
+                for session, count in self.more.items():
+                    index["more"][session] = max(count, index["more"].pop(session, 0))
+                index["more"] = dict(list(index["more"].items())[-_REMEMBERED:])
+                _write(self.org, index)
+            self.marks, self.more = {}, {}
+        return {"more": self.unfinished, "added": added}
+
+    @staticmethod
+    def _log_key(data: Path) -> str:
+        return _id("l-", os.path.normcase(data.resolve()))
+
+    def _read(self, index: dict) -> None:
+        """Queue the turns in new complete lines, newest first."""
+        self.seen, self.compared, self.unfinished = set(), None, False
+        found = []
+        for data in self.board.data_dirs():
+            path, key = data / "role-runs.jsonl", self._log_key(data)
+            try:
+                _stat(path)
+                with open(_open_plain(path), "rb") as log:
+                    lines = self._new_lines(log, key, index["logs"].get(key))
+            except (OSError, ValueError):
+                continue
+            for line in lines:
+                if turn := self._turn(data, line):
+                    found.append(turn)
+        self.turns.extend(sorted(found, key=lambda turn: turn[0], reverse=True))
+
+    def _new_lines(self, log, key: str, mark: object) -> list[bytes]:
+        info = os.fstat(log.fileno())
+        identity = f"{info.st_dev}:{info.st_ino}"
+
+        def ending(offset: int) -> str:
+            log.seek(max(0, offset - 64))
+            return hashlib.sha256(log.read(min(offset, 64))).hexdigest()[:16]
+
+        offset = mark.get("offset") if isinstance(mark, dict) and mark.get("log") == identity else None
+        # A log that was cut short or rewritten is read like a new one.
+        follow = type(offset) is int and 0 <= offset <= info.st_size and mark.get("ending") == ending(offset)
+        start = offset if follow else max(0, info.st_size - _LOG_CHUNK)
+        log.seek(start)
+        chunk = log.read(_LOG_CHUNK)
+        end = chunk.rfind(b"\n") + 1  # A half-written last line waits.
+        if not end:
+            if len(chunk) < _LOG_CHUNK:
+                return []
+            end = len(chunk)  # No turn is this long.
+        self.marks[key] = {"log": identity, "offset": start + end, "ending": ending(start + end)}
+        if follow:
+            self.unfinished = self.unfinished or len(chunk) == _LOG_CHUNK
+            return chunk[:end].split(b"\n")
+        return chunk[:end].split(b"\n")[-FIRST_LINES - 1:]
+
+    def _turn(self, data: Path, line: bytes) -> tuple | None:
+        if b'"git_check"' not in line:
+            return None
+        try:
+            row = json.loads(line)
+            if row.get("org_id", "default") != self.org.org_id or row.get("experiment_id"):
+                return None
+            session = re.fullmatch(r"run-(.+)-\d+", row["id"])[1]
+            names = [name for name in row["git_check"]["changed"]
+                     if isinstance(name, str) and name.rpartition(".")[2].lower() in _KINDS]
+            at = _time(row["timestamp"])
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return None
+        return (at, data, session, names[:_PATHS_PER_TURN]) if at and names else None
+
+    def _choose(self, index: dict, at: str, data: Path, session: str, names: list[str]) -> None:
+        """Queue a turn's newest files that people may want to see."""
+        state = _session(self.org, data, session)
+        if state is None or _hidden(state, self.compared):
+            return
+        root = _project_root(self.org, state)
+        excluded = index["settings"]["excluded_folders"]
+        latest = datetime.fromisoformat(at).timestamp() + _NEWER_SECONDS
+        plain = {root: True}
+
+        def is_plain(folder: Path) -> bool:
+            if folder not in plain:
+                plain[folder] = is_plain(folder.parent) and not _is_link(folder)
+            return plain[folder]
+
+        found = []
+        for name in names:
+            folders = name.casefold().split("/")[:-1]
+            item = _item_id(root, name)
+            if item in self.seen or any(folder in _NOISE or folder.startswith(".") for folder in folders) or any(
+                    _in_folder(name, folder) for folder in excluded):
+                continue
+            self.seen.add(item)
+            try:
+                path = root / _relative(root, name)
+                if not is_plain(path.parent):
+                    continue
+                info = path.lstat()
+            except (OSError, BoardError):
+                continue
+            # A much newer file belongs to a later turn.
+            if stat.S_ISREG(info.st_mode) and info.st_mtime <= latest:
+                found.append((info.st_mtime_ns, info.st_size, item, name))
+        found.sort(reverse=True)
+        if len(found) > FILES_PER_TURN:
+            self.more[state["session_id"]] = max(self.more.get(state["session_id"], 0), len(found) - FILES_PER_TURN)
+        known = {item["id"]: item["versions"][-1] for item in index["items"]}
+        for mtime, size, item, name in found[:FILES_PER_TURN]:
+            version = known.get(item)
+            # Turns keep listing files that are not committed yet.
+            if not version or (version["mtime"], version["size"]) != (mtime, size) or version["reason"] == "missing":
+                self.files.append((root, name, state["session_id"], _raw(state.get("workflow_run_id")), at))
+
+    def _take(self, root: Path, name: str, session: str, run: str | None, at: str) -> bool:
+        media = _accept(self.org, root, name)
+        with _locked(self.org) as index:
+            if any(_in_folder(media.name, folder) for folder in index["settings"]["excluded_folders"]):
+                return False
+            placed = _put(self.org, index, media, session=session, run=run, at=at)
+            return bool(placed and placed[1])
+
+
+# The owner's choices
+
+
+_ACTIONS = {"pin": {"id", "pinned"}, "remove": {"id"}, "exclude": {"folder", "excluded"}}
+
+
+def save(org: OrgPaths, request: object) -> dict:
+    action = request.get("action") if isinstance(request, dict) else None
+    if not isinstance(action, str) or action not in _ACTIONS or request.keys() != _ACTIONS[action] | {"action"}:
+        raise BoardError("Invalid previews request.")
+    if any(type(request[key]) is not bool for key in ("pinned", "excluded") if key in request):
+        raise BoardError("Invalid previews request.")
+    with _locked(org) as index:
+        excluded = index["settings"]["excluded_folders"]
+        if action == "exclude":
+            folder = request["folder"]
+            if (not isinstance(folder, str) or not 0 < len(folder) <= 1024 or _private(folder) or "\\" in folder
+                    or any(part in ("", ".", "..") for part in folder.split("/"))
+                    or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in folder)):
+                raise BoardError("Choose a folder inside the project.")
+            excluded[:] = [old for old in excluded if old.casefold() != folder.casefold()] + [folder] * request["excluded"]
+            _write(org, index)
+        else:
+            item = next((item for item in index["items"] if item["id"] == request["id"]), None)
+            if item is None:
+                raise BoardError("That file is no longer listed. Refresh and try again.")
+            if action == "pin":
+                item["pinned"] = request["pinned"]
+                _write(org, index)
+            else:
+                index["items"].remove(item)
+                shas = [version["sha"] for version in item["versions"]]
+                index["removed"] = list(dict.fromkeys((*index["removed"], *shas)))[-_REMEMBERED:]
+                _commit(org, index)
+    return {"ok": True, "excluded_folders": excluded}
+
+
+# Processes
+
+
+def _answer(root: Path, pickups: dict[str, Pickup], request: object) -> dict:
+    if not isinstance(request, dict) or not isinstance(request.get("org"), str):
+        raise ValueError("Invalid request")
+    org = resolve_org(root, request["org"])
+    if request.get("kind") == "save" and request.keys() == {"kind", "org", "request"}:
+        try:
+            return save(org, request["request"])
+        except BoardError as exc:
+            return {"ok": False, "error": str(exc)}
+        except Exception:
+            return {"ok": False, "error": "Could not save this change. Try again."}
+    if request.get("kind") != "pickup" or request.keys() != {"kind", "org"}:
+        raise ValueError("Invalid request")
+    pickup = pickups.get(org.org_id)
+    if pickup is None or pickup.org != org:
+        pickup = pickups[org.org_id] = Pickup(org)
+    return pickup.run()
+
+
+def _resolve(repo: Path | None, requested: str | None) -> OrgPaths:
+    """The organization that session_hook uses for the same --org, --repo and current folder."""
+    from .session_hook import STUDIO_TEMPLATE, _directory_route
+
+    host = root = find_code_root()
+    route = _directory_route(host, repo)
+    if route is not None:
+        if any(value is not None and value != route.org_id for value in (requested, os.environ.get("RR_ORG"))):
+            raise ValueError("Requested organization conflicts with the directory assignment")
+        return resolve_org(root, route.org_id)
+    selected = select_org(requested, pointer=Path.home() / ".reality-rode" / "active-org")
+    if repo and (repo / "packages" / "pipeline" / "src" / "pipeline").is_dir():
+        root = repo
+    if selected != "default" and root != host and (host / "orgs" / selected).exists():
+        template = resolve_org(host, selected).manifest.template
+        if template and template.id == STUDIO_TEMPLATE:
+            root = host
+    return resolve_org(root, selected)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m pipeline.showcase",
+                                     description="Show images and video on the dashboard's Projects page.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name in ("add", "list", "serve"):
+        command = commands.add_parser(name)
+        command.add_argument("--repo", type=Path)
+        if name != "serve":
+            command.add_argument("--org")
+            command.add_argument("--session", required=name == "add")
+        if name == "add":
+            command.add_argument("--file", required=True, help="Path inside the session's project, absolute or relative to it")
+            command.add_argument("--caption", default="", help="One plain sentence about what it shows")
+    args = parser.parse_args(argv)
+    if args.command == "serve":
+        serve(args.repo.resolve() if args.repo else find_code_root(), sys.stdin.buffer, sys.stdout.buffer, _answer)
+        return 0
+    try:
+        org = _resolve(args.repo, args.org)
+        if args.command == "add":
+            reply = share(org, args.session, args.file, args.caption)
+        else:
+            index = _load(org)
+            reply = {"ok": True, "previews": [
+                {**{key: item[key] for key in ("id", "session", "source", "name", "title", "kind", "pinned")},
+                 "versions": [{key: version[key] for key in ("sha", "at", "size", "stored", "reason")}
+                              for version in item["versions"]]}
+                for item in index["items"] if args.session in (None, *(
+                    sid for version in item["versions"] for sid in (version["session"], *version["also"])))
+            ], "excluded_folders": index["settings"]["excluded_folders"]}
+    except ValueError as exc:
+        reply = {"ok": False, "error": str(exc)}
+    except Exception as exc:
+        reply = {"ok": False, "error": getattr(exc, "strerror", None) or "The previews could not be saved. Try again."}
+    print(json.dumps(reply))
+    return 0 if reply["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
