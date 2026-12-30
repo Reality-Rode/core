@@ -284,10 +284,12 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
         </div>
         {emptyTeam && group ? <section aria-label="Empty team" className="rounded-xl border border-border bg-surface p-4 sm:p-5">
           <h2 className="text-base font-semibold text-fg">This team has no workflows yet</h2>
-          <p className="mt-1 max-w-2xl text-sm leading-6 text-secondary">Create roles and workflows in Studio, then choose {group.name} when you promote a workflow to a team.</p>
-          {authoring && <div className="mt-3 flex flex-wrap gap-2">
+          {authoring && scope.snapshot.catalog?.workflow.workflow_assignment_team_ids?.includes(group.id) && <>
+            <p className="mt-1 max-w-2xl text-sm leading-6 text-secondary">Create roles and workflows in Studio, then choose this team when you promote a workflow.</p>
+            <div className="mt-3 flex flex-wrap gap-2">
             {guide.map(([tab, label]) => <Link key={tab} className={action} to={`/studio?tab=${tab}`}>{label}<ArrowRight /></Link>)}
-          </div>}
+            </div>
+          </>}
         </section> : props && (!hasBlankSetup || props.team.roles.length > 0) ? <div key={(example || "current") + "/" + (group ? group.id : "") + "/" + flow?.id}
           className="min-w-0 [overflow-wrap:anywhere]">
           {!example && flow && !flow.preview_only && !scope.snapshot.teamOnly && <ExecutionBar
