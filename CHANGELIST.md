@@ -1,16 +1,23 @@
 ## Summary
 
-Work package CC-03 of the Claude Code compatibility plan. Claude Code can now find the RealityRode skill and the generated project instructions.
+Refs #89. Document the private reconciliation and why the evidence does not yet qualify for #95. Live counts remain private pending owner approval.
 
 ## Changes
 
-- `packages/pipeline/src/pipeline/project_onboarding.py` reports when a Claude file hides `AGENTS.md` and can add or remove a managed `@AGENTS.md` import in an existing `CLAUDE.md`. It never creates that file.
-- The same file replaces the `<provider>` placeholder with the provider name for each host. Installed blocks will show an available update.
-- `dashboard/src/components/ProjectInstructions.tsx` shows the state and the matching action.
-- `.claude/skills/realityrode-workflow/` is a copy of the skill for Claude Code. A test keeps both copies the same.
-- `docs/ui-spec.md` describes the new behavior.
+- [`docs/review-baseline.md:L3-L11`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/docs/review-baseline.md#L3-L11) Explain the fixed-window comparison, the replay decision and the proposed next experiment.
+- [`docs/review-baseline.md:L67`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/docs/review-baseline.md#L67) State the evidence required before selecting a case.
+- [`docs/roadmap.md:L14`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/docs/roadmap.md#L14) Update queue row 3 with the result and the outstanding approval.
+- [`CHANGELIST.md:L1-L23`](https://github.com/Reality-Rode/core/blob/pilot/review-baseline-89-g5/CHANGELIST.md#L1-L23) Record this PR’s scope and checks.
+
+## Why
+
+An all-time dashboard includes requests outside a fixed sample. Repeated returns on one item also cannot establish that the same failure recurred on a comparable fixture.
+
+## Subsystem Impact
+
+Documentation only. The ledger, dashboard calculations and instructions remain unchanged. No trial started.
 
 ## Verification
 
-- `tests/test_project_onboarding.py`, `tests/test_automatic_onboarding.py` and `tests/test_guided_setup.py` passed on Windows. In `dashboard`, the type check and `npm test` passed.
-- Offline runs of the real Claude Code CLI showed the skill and the generated instructions reaching the model, with and without a `CLAUDE.md`.
+- `python -B -m pytest -q scripts/test_review_pilot.py packages/pipeline/tests/test_review_capture.py packages/pipeline/tests/test_org_isolation.py packages/pipeline/tests/test_dispatch_boundaries.py --tb=line` passed all 49 tests.
+- `git diff --cached --check` and `python -B scripts/publication_guard.py staged` passed. The private reconstruction agreed with the same-window dashboard calculation.
