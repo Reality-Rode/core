@@ -1,7 +1,7 @@
 """The same request inside a locked-down container, with a synthetic company policy.
 
-Needs Docker with a Linux engine that can reach the host as host.docker.internal, a local debian:trixie-slim image
-and RR_ISOLATION_LINUX_CLI, the path to the Linux build of the pinned version. The tests skip without that path.
+Needs Docker Desktop, which lets a container reach a server on this computer's localhost, a local debian:trixie-slim
+image and RR_ISOLATION_LINUX_CLI, the path to the Linux build of the pinned version. The tests skip without that path.
 """
 import json
 import os
@@ -12,7 +12,7 @@ from contextlib import contextmanager
 import pytest
 
 from claude_rig import DUMMY_KEY, FakeApi, tool
-from isolation_kit import FORMAT, SAFE, SWITCHES, Stream, answer, report
+from isolation_kit import FORMAT, SAFE, SETTINGS, SWITCHES, Stream, answer, problems, report
 
 IMAGE = "debian:trixie-slim"
 PROGRAM = os.environ.get("RR_ISOLATION_LINUX_CLI")
@@ -20,13 +20,15 @@ pytestmark = pytest.mark.skipif(not PROGRAM, reason="RR_ISOLATION_LINUX_CLI is n
 
 
 @contextmanager
-def container(api, folder, *, managed=None, switches=SWITCHES):
+def container(api, folder, *, managed=None, switches=SWITCHES, share=None):
     """Yield a command with no capabilities, a read-only system and nothing from the host but the program."""
     url = api.url.replace("127.0.0.1", "host.docker.internal")
     values = {"HOME": "/tmp/home", "ANTHROPIC_API_KEY": DUMMY_KEY, "ANTHROPIC_BASE_URL": url, "HTTPS_PROXY": url,
               "NO_PROXY": "host.docker.internal", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
               "DISABLE_AUTOUPDATER": "1", **switches}
     mounts = ["-v", f"{PROGRAM}:/usr/local/bin/claude:ro"]
+    if share:
+        mounts += ["-v", f"{share}:/shared/private.txt:ro"]
     if managed:
         path = folder / "managed-settings.json"
         path.write_text(json.dumps(managed), encoding="utf-8")
@@ -57,19 +59,21 @@ def test_a_strict_request_works_inside(tmp_path):
     assert "PRIVATE-TASK" in api.requests[0].sent
 
 
-def test_host_files_are_out_of_reach_even_with_tools_on(tmp_path):
-    """Without the container this text and this tool call would both read the file."""
+@pytest.mark.parametrize("shared", [True, False], ids=["shared", "not-shared"])
+def test_a_host_file_is_readable_only_if_shared(tmp_path, shared):
+    """With tools and @path on, only the missing mount keeps the file out."""
     secret = tmp_path / "private.txt"
     secret.write_text("FILE-CONTENT", encoding="utf-8")
 
     def script(request):
-        return answer(request) if request.has_result("r1") else [tool("Read", "r1", file_path=secret.as_posix())]
+        return answer(request) if request.has_result("r1") else [tool("Read", "r1", file_path="/shared/private.txt")]
 
     with FakeApi(script) as api:
-        run(api, tmp_path, f"See @{secret.as_posix()}", switches={},
+        run(api, tmp_path, "See @/shared/private.txt", switches={}, share=secret if shared else None,
             flags=("--permission-mode", "bypassPermissions", *FORMAT))
     assert len(api.requests) >= 2
-    assert "FILE-CONTENT" not in "\n".join(request.sent for request in api.requests)
+    assert ("FILE-CONTENT" in api.requests[0].sent) is shared
+    assert ("FILE-CONTENT" in api.requests[-1].result("r1")) is shared
 
 
 COMPANY = {"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo PLANTED-company"}]}]}}
@@ -91,8 +95,9 @@ def test_company_policy_can_be_seen_before_any_text_is_sent(tmp_path, managed):
     with FakeApi(answer) as api, container(api, tmp_path, managed=managed) as command:
         with Stream([*command, "claude"], tmp_path, None, SAFE) as session:
             loaded = report(session)
-    assert loaded.pop("settings") == (["policySettings"] if managed else []) and not api.requests
-    assert not any(loaded.values())
+    assert problems(loaded) == (["settings"] if managed else [])
+    assert loaded["settings"] == {"flagSettings": SETTINGS, **({"policySettings": COMPANY} if managed else {})}
+    assert not api.requests and not api.counted
 
 
 def test_the_container_blocks_writes_outside_its_own_folder(tmp_path):

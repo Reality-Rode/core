@@ -13,14 +13,16 @@ import time
 from pathlib import Path
 from typing import Any
 
-from claude_rig import FakeApi, Request, Workspace, _environment, _stop, text, tool
+from claude_rig import PINNED_VERSION, FakeApi, Request, Run, Workspace, _environment, _stop, text, tool
 
 SCHEMA = {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False}
 MODEL = "claude-sonnet-5-6"
 EVENTS = ("SessionStart", "UserPromptSubmit", "Stop")
-# Tools, settings files, MCP servers and saved transcripts off.
+# Other sessions on this computer can otherwise put text into this one.
+SETTINGS = {"crossSessionInbound": "refuse"}
+# Tools, settings files, MCP servers, messages and saved transcripts off.
 CLOSED = ("--setting-sources", "", "--tools", "", "--strict-mcp-config", "--no-session-persistence",
-          "--disable-slash-commands", "--include-hook-events", "--model", MODEL)
+          "--disable-slash-commands", "--include-hook-events", "--model", MODEL, "--settings", json.dumps(SETTINGS))
 SAFE = (*CLOSED, "--safe-mode")
 BARE = (*CLOSED, "--bare")  # Accepts an API key only.
 FORMAT = ("--json-schema", json.dumps(SCHEMA))
@@ -90,6 +92,7 @@ class Stream:
             command, cwd=folder, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", start_new_session=sys.platform != "win32")
         self._lines: queue.Queue[dict[str, Any] | None] = queue.Queue()
+        self.events: list[dict[str, Any]] = []
         threading.Thread(target=self._read, daemon=True).start()
 
     def __enter__(self) -> Stream:
@@ -113,11 +116,12 @@ class Stream:
         while True:
             event = self._lines.get(timeout=max(deadline - time.monotonic(), 0.01))
             assert event is not None, "Claude Code ended early"
+            self.events.append(event)
             if wanted(event):
                 return event
 
-    def ask(self, subtype: str) -> dict[str, Any]:
-        self._send({"type": "control_request", "request_id": subtype, "request": {"subtype": subtype}})
+    def ask(self, subtype: str, **details: Any) -> dict[str, Any]:
+        self._send({"type": "control_request", "request_id": subtype, "request": {"subtype": subtype, **details}})
         reply = self.until(lambda e: e["type"] == "control_response" and e["response"]["request_id"] == subtype)["response"]
         assert reply["subtype"] == "success", reply
         return reply["response"]
@@ -130,13 +134,33 @@ def open_stream(cli: list[str], space: Workspace, api: FakeApi, args: tuple[str,
     return Stream(cli, space.project, _environment(space, api.url, SWITCHES), args)
 
 
-def report(session: Stream) -> dict[str, list]:
-    """What the session has loaded, asked before it gets any text. Empty lists mean nothing extra.
+def turn(cli: list[str], space: Workspace, task: str, script=answer, *, args: tuple[str, ...] = (),
+         env: dict[str, str] | None = None) -> Run:
+    """Run one task in an open session, the way a managed step would."""
+    with FakeApi(script) as api:
+        with Stream(cli, space.project, _environment(space, api.url, env), args) as session:
+            session.say(task)
+            session.until(lambda event: event["type"] == "result")
+    assert not api.errors, api.errors
+    return Run(api, 0, session.events, "")
+
+
+def report(session: Stream) -> dict[str, Any]:
+    """What the session has loaded, asked before it gets any text.
 
     `get_settings` is not in the public documentation, so a new version could change it.
     """
-    session.ask("initialize")
-    context = session.ask("get_context_usage")
+    start = session.ask("initialize")
+    # The default detail sends the instructions to Anthropic to count their tokens.
+    context = session.ask("get_context_usage", detail="summary")
     servers = session.ask("mcp_status")["mcpServers"]
-    return {"instructions": context["memoryFiles"], "servers": servers, "server_tools": context["mcpTools"],
-            "agents": context["agents"], "settings": [item["source"] for item in session.ask("get_settings")["sources"]]}
+    return {"version": start["claude_code_version"], "instructions": context["memoryFiles"], "servers": servers,
+            "server_tools": context["mcpTools"], "agents": context["agents"],
+            "settings": {item["source"]: item["settings"] for item in session.ask("get_settings")["sources"]}}
+
+
+def problems(loaded: dict[str, Any], version: str = PINNED_VERSION) -> list[str]:
+    """Name everything that differs from a clean session of the reviewed version."""
+    clean = {"version": version, "instructions": [], "servers": [], "server_tools": [], "agents": [],
+             "settings": {"flagSettings": SETTINGS}}
+    return [name for name, value in clean.items() if loaded[name] != value]
