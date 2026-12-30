@@ -1,6 +1,6 @@
 import pytest
 from pathlib import Path
-from pipeline.injector import build_pack
+from pipeline.injector import _parse_frontmatter, build_pack, normalize_provider, resolve_model_hint, resolve_model_hint_source
 
 
 def _find_knowledge_dir(start: Path) -> Path:
@@ -661,3 +661,61 @@ def test_first_metadata_edit_keeps_required_pack_identical(tmp_path):
     assert "policy-first" in before["injected_ids"]
     path.write_text(path.read_text().replace("type: policy", "type: policy\ntitle: Report\ntags: [review]"))
     assert build_pack(tmp_path, "role-reader", "") == before
+
+
+_CODE_ROOT = Path(__file__).resolve().parents[3]
+_SHIPPED_ROLES = sorted([
+    *_CODE_ROOT.glob("knowledge/roles/role-*.md"),
+    *_CODE_ROOT.glob("templates/*/knowledge/roles/role-*.md"),
+])
+_BUILT_IN_CLAUDE_HINTS = {
+    "role-planner": "anthropic/claude-opus-5-6",
+    "role-coordinator": "anthropic/claude-opus-5-6",
+    "role-reviewer": "anthropic/claude-opus-5-6",
+    "role-security-reviewer": "anthropic/claude-opus-5-6",
+    "role-implementer": "anthropic/claude-sonnet-5-6",
+    "role-tester": "anthropic/claude-sonnet-5-6",
+    "role-researcher": "anthropic/claude-sonnet-5-6",
+    "role-monitor": "anthropic/claude-haiku-5-5",
+}
+
+
+@pytest.mark.parametrize("name", ["anthropic", "claude", "claude-code", " Claude-Code "])
+def test_claude_names_share_one_provider_and_hint(name, monkeypatch):
+    monkeypatch.delenv("REALITY_RODE_PROVIDER", raising=False)
+    assert normalize_provider(name) == "anthropic"
+    for role, hint in _BUILT_IN_CLAUDE_HINTS.items():
+        pack = build_pack(_CODE_ROOT / "knowledge", role, "task", provider=name)
+        assert (pack["model_hint"], pack["model_hint_source"]) == (hint, "exact")
+    monkeypatch.setenv("REALITY_RODE_PROVIDER", name)
+    assert normalize_provider() == "anthropic"
+
+
+@pytest.mark.parametrize("path", _SHIPPED_ROLES, ids=lambda p: p.relative_to(_CODE_ROOT).as_posix())
+def test_shipped_roles_have_a_hint_for_each_provider(path):
+    role = _parse_frontmatter(path.read_text(encoding="utf-8"))
+    for provider in ("xai", "openai", "anthropic"):
+        hint, source = resolve_model_hint_source(role, provider)
+        assert source == "exact"
+        assert hint.startswith(f"{provider}/")
+
+
+def test_shipped_role_check_covers_core_and_both_templates():
+    assert set(_BUILT_IN_CLAUDE_HINTS) <= {path.stem for path in _SHIPPED_ROLES}
+    assert {path.relative_to(_CODE_ROOT).parts[0] for path in _SHIPPED_ROLES} == {"knowledge", "templates"}
+
+
+@pytest.mark.parametrize(("role", "provider", "expected"), [
+    ({"model_hint": "xai/m"}, None, ("xai/m", "fallback")),
+    ({}, None, (None, "none")),
+    ({"model_hint": "xai/m"}, "claude", (None, "none")),
+    ({"model_hint": "xai/m", "model_hints": {"openai": "openai/m"}}, "anthropic", (None, "none")),
+    ({"model_hint": "unlabelled"}, "anthropic", (None, "none")),
+    ({"model_hint": "xai/m"}, "xai", ("xai/m", "exact")),
+    ({"model_hint": "xai/m", "model_hints": {"Claude": "custom"}}, "anthropic", ("custom", "exact")),
+    ({"model_hints": {"codex": "custom"}}, "openai", ("custom", "exact")),
+])
+def test_hint_source_never_offers_another_providers_model(role, provider, expected, monkeypatch):
+    monkeypatch.delenv("REALITY_RODE_PROVIDER", raising=False)
+    assert resolve_model_hint_source(role, provider) == expected
+    assert resolve_model_hint(role, provider) == expected[0]
