@@ -4,6 +4,7 @@ import { formatRunLabel, InjectionBenchmark, type HistoryPoint, type MatrixFilte
 import { RecordType } from "@/components/RecordType";
 import { ResultDetails } from "@/components/ResultDetails";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { PaginationBar, StatusBadge, SubTabs } from "@/components/ui";
 import {
   isInjectionBenchmarkError, loadEvalsResult, loadHistoryResult, loadInjectionBenchmarkResult,
@@ -216,12 +217,14 @@ export function EvalsPage() {
       </div>}
 
       {activeTab !== "matrix" && !searchOverview && (
-        <InjectionBenchmark report={report} benchError={benchError} history={history} loaded={benchLoaded}
-          section={activeTab} matrixFilter={matrixFilter} caseParams={params} onCaseParamChange={patch} historyError={historyError}
-          onOpenCase={showCase}
-          onBrowseCases={(kind, failedOnly) => patch({ ...clearBrowse, q: null, tab: "cases", kind: kind ?? null, status: failedOnly ? "fail" : null })}
-          onSelectMatrixCell={(expected, actual) => patch({ ...clearBrowse, q: null, tab: "cases", expected, actual })}
-          onClearMatrixFilter={() => patch({ expected: null, actual: null, page: null, case: null })} />
+        <ErrorBoundary variant="panel" name="Scenario results" resetKey={location.key}>
+          <InjectionBenchmark report={report} benchError={benchError} history={history} loaded={benchLoaded}
+            section={activeTab} matrixFilter={matrixFilter} caseParams={params} onCaseParamChange={patch} historyError={historyError}
+            onOpenCase={showCase}
+            onBrowseCases={(kind, failedOnly) => patch({ ...clearBrowse, q: null, tab: "cases", kind: kind ?? null, status: failedOnly ? "fail" : null })}
+            onSelectMatrixCell={(expected, actual) => patch({ ...clearBrowse, q: null, tab: "cases", expected, actual })}
+            onClearMatrixFilter={() => patch({ expected: null, actual: null, page: null, case: null })} />
+        </ErrorBoundary>
       )}
 
       {activeTab === "overview" && !searchOverview && (

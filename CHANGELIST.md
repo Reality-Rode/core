@@ -1,21 +1,38 @@
 ## Summary
 
-Claude Code is stopped before it makes an edit that its role does not allow.
+A failing page or panel no longer blanks the dashboard.
 
 ## Changes
 
-- `packages/pipeline/src/pipeline/claude_hook.py` handles `PreToolUse`. It refuses file edits when the role may not edit or the file is outside the assigned paths, and tells Claude what to do instead. Links, `..`, letter case and Windows path spellings are resolved first.
-- Roles without edit rights can run a small set of reading commands. The user decides about other shell commands, and about tools and MCP servers that RealityRode does not know.
-- A subagent works inside its parent's current assigned paths. If its type suggests no role, it takes the parent's current role.
-- An edit is refused if the session was not admitted or its limits cannot be read. Claude Code 2.1.295 or later is required, because older versions let a call through when its hook crashes.
-- `session_hook.py` and `watchdog.py` share one list of edit tools, which now includes `NotebookEdit`. Records from tools such as `apply_patch` and `multiedit` now count as edits.
-- Atomic session saves wait briefly when another process is reading the file on Windows.
-- `session_hook.py --with-session-file` adds the saved session's path to a reply.
+- [`dashboard/src/components/ErrorBoundary.tsx:L1-L51`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/components/ErrorBoundary.tsx#L1-L51) adds the boundary, with page and panel forms, Try again or Reload page, closed technical details and a reset key.
+- [`dashboard/src/lib/errorBoundary.ts:L1-L12`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/lib/errorBoundary.ts#L1-L12) recognizes a failed module load in Chromium, Firefox, Safari and Vite wording.
+- [`dashboard/src/components/shell.tsx:L259-L271`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/components/shell.tsx#L259-L271) keeps the header, selectors and navigation usable when a page fails. Navigating clears the error.
+- [`dashboard/src/main.tsx:L12-L15`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/main.tsx#L12-L15) adds a last-resort boundary around the whole app.
+- [`dashboard/src/components/EfficiencySummary.tsx:L7-L11`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/components/EfficiencySummary.tsx#L7-L11) summarizes runs inside the panel, so a bad record fails only that panel.
+- [`dashboard/src/pages/Overview.tsx:L107-L166`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Overview.tsx#L107-L166) isolates the job results, cost, review returns and check history panels.
+- [`dashboard/src/pages/Economics.tsx:L160-L161`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Economics.tsx#L160-L161) isolates the cost summary and token ledger.
+- [`dashboard/src/pages/Evals.tsx:L220-L228`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Evals.tsx#L220-L228) isolates the scenario results.
+- [`dashboard/src/pages/Workflow.tsx:L358-L392`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Workflow.tsx#L358-L392) isolates the team map, run controls and session controls.
+- [`dashboard/src/pages/Settings.tsx:L78-L81`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Settings.tsx#L78-L81) isolates team directories and AI connections.
+- [`dashboard/src/pages/Studio.tsx:L1182-L1182`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Studio.tsx#L1182-L1182) isolates the run watchdog.
+- [`dashboard/scripts/error-boundary.test.mjs:L1-L171`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/scripts/error-boundary.test.mjs#L1-L171) mounts the boundary with React on a minimal stand-in DOM.
+- [`dashboard/package.json:L8-L8`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/package.json#L8-L8) adds that test to `npm test`.
+- [`docs/ui-spec.md:L167-L170`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/docs/ui-spec.md#L167-L170) describes what users see.
 
-These checks guide a cooperative agent. They are not a security sandbox. The Git check at the end of a task stays the final evidence. The hook is not registered for users until CC-06.
+## Why
+
+The dashboard had no error boundary, so one unexpected record shape removed every page, including the navigation needed to leave it.
+
+## Subsystem Impact
+
+Dashboard interface only. No data, server, pipeline or dependency changes. Healthy pages and panels render as before.
 
 ## Verification
 
-- Unit tests cover roles, subagents, handoffs, paths, links, shell commands, unknown tools, damaged data and old versions.
-- Tests with the real Claude Code CLI, offline, show that a reviewer's `Edit`, `Write` and `NotebookEdit` leave files unchanged, an implementer can edit only assigned paths, and a crashed or timed-out hook blocks the edit.
-- On Windows, 95% of checks finished within 300 ms.
+Run in `dashboard`:
+
+- `node --experimental-strip-types --test scripts/error-boundary.test.mjs`: 4 passed.
+- `npm test`: 226 passed, 0 failed.
+- `npm run build`: passed.
+- In a browser against a local dev server, with replies replaced from the console: a malformed metrics reply failed only the review returns panel and Try again recovered it; a malformed results reply failed the Overview page while navigation still worked, and opening another page cleared it; stopping the server before opening an unvisited page showed Reload page.
+- Not checked: Firefox and Safari in a real browser. Their messages are covered by the unit test only.

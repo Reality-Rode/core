@@ -8,6 +8,7 @@ import { useTeamScope } from "@/lib/teamScope";
 import { Link, useSearchParams  } from "react-router-dom";
 import { CheckCircle2, CircleDot, MinusCircle } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { TeamExplorer, explorerView } from "@/components/TeamExplorer";
 import { ActivityWorkflowFilter } from "@/components/ActivityWorkflowFilter";
 import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "@/components/RunControls";
@@ -354,9 +355,11 @@ export function WorkflowPage() {
 
       {loaded && error && <button type="button" disabled={refreshing} onClick={refresh}
         className="rr-focus mb-3 text-sm font-semibold text-accent-mid hover:underline">Retry update</button>}
-      {loaded && payload?.team_maps && <TeamExplorer maps={payload.team_maps} groups={groups}
-        sessions={sessions} runs={managedRuns} generatedAt={payload.generated_at}
-        refreshing={refreshing} refresh={refresh} />}
+      {loaded && payload?.team_maps && <ErrorBoundary variant="panel" name="Team map" resetKey={searchParams.toString()}>
+        <TeamExplorer maps={payload.team_maps} groups={groups}
+          sessions={sessions} runs={managedRuns} generatedAt={payload.generated_at}
+          refreshing={refreshing} refresh={refresh} />
+      </ErrorBoundary>}
       {loaded && inHistory && !preview && <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <ActivityWorkflowFilter workflows={workflows} value={workflowId ?? ""} onChange={value => {
           const next = new URLSearchParams(scopeQuery);
@@ -370,11 +373,15 @@ export function WorkflowPage() {
           className="rr-focus text-xs font-semibold text-accent-mid hover:underline">{refreshing ? "Refreshing…" : "Refresh"}</button>
       </div>}
       {canManageRuns && <>
-        <ManagedRunControls key={JSON.stringify([organizationId, teamId, workflowId])}
-          workflowId={workflowId} requestedRunId={requestedRunId} suggestedRunId={activeManagedRun?.run_id}
-          selectRun={handleSelectWorkflowRun} />
-        <SessionControls key={JSON.stringify([organizationId, teamId, workflowId, requestedReference])}
-          workflowId={workflowId} requestedReference={requestedReference} />
+        <ErrorBoundary variant="panel" name="Run controls" resetKey={JSON.stringify([organizationId, teamId, workflowId])}>
+          <ManagedRunControls key={JSON.stringify([organizationId, teamId, workflowId])}
+            workflowId={workflowId} requestedRunId={requestedRunId} suggestedRunId={activeManagedRun?.run_id}
+            selectRun={handleSelectWorkflowRun} />
+        </ErrorBoundary>
+        <ErrorBoundary variant="panel" name="Session controls" resetKey={JSON.stringify([organizationId, teamId, workflowId, requestedReference])}>
+          <SessionControls key={JSON.stringify([organizationId, teamId, workflowId, requestedReference])}
+            workflowId={workflowId} requestedReference={requestedReference} />
+        </ErrorBoundary>
       </>}
       {loaded && inHistory && ((requestedRunId && !requestedRunIsValid) || (requestedId && !requestedSession)) &&
         <p role="status" className="mb-4 text-sm text-warn">The requested run or session is unavailable for this selection.</p>}

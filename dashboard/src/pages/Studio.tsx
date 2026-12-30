@@ -1,4 +1,5 @@
 import { OrganizationManager } from "../components/OrganizationManager";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { PolicyAssignments } from "@/components/PolicyAssignments";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -1178,7 +1179,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         </div>
       ) : null}
       {activeTab !== "guides" && authoringEnabled && canStartRun && organization &&
-        <WatchdogPanel organization={organization} teamId={teamId} team={map} />}
+        <ErrorBoundary variant="panel" name="Watchdog"><WatchdogPanel organization={organization} teamId={teamId} team={map} /></ErrorBoundary>}
       <ErrorBanner message={error} title="Authoring error" />
       {needsProviders && <ErrorBanner message={providersError} title="Draft providers unavailable" />}
       <ErrorBanner message={catalogError} title="Team catalog unavailable" />
