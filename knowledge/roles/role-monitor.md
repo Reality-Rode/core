@@ -23,6 +23,7 @@ model_hint: xai/grok-4.3#low
 model_hints:
   xai: xai/grok-4.3#low
   openai: openai/gpt-6-luna#low
+  anthropic: anthropic/claude-haiku-5-5
 routing_keywords:
 - token runaway
 - watchdog
