@@ -147,6 +147,34 @@ Run the supervised build and replay. Use a fresh output directory and check the 
 
 Keep the output directory private. It contains the generated project, logs, `replay.json` and `result.json`. Launch `player\StudioDash.exe` without arguments for a manual trial. Move with WASD or the arrow keys, dash with Space, pause with P or Escape and restart with R. In Evals, look for `studio-playtest`. A pass covers stored replay frames only. It does not certify the current checkout, visual quality, player experience or hardware performance.
 
+### Rehearse the visual controls before comparing teams
+
+For [#93](https://github.com/Reality-Rode/core/issues/93), use the reviewed Studio Dash fixture only. With the same trusted editor, interpreter and package paths as above, choose a **new** output folder. The following Python call explicitly authorizes local execution of the committed fixture. It opens two player windows in sequence. Leave both visible, at their original size, with other work paused. Keep every generated file outside Git. This private rehearsal does not update Evals.
+
+```powershell
+$revision = (git -C $target rev-parse HEAD).Trim()
+$python = 'D:\reality-rode\core\.venv\Scripts\python.exe'
+$run = Join-Path (Split-Path $output) 'rehearsal-01'
+& $python -B -c "import sys; from pathlib import Path; from realityrode_runtime.studio_playtest import run_unity; run_unity(Path(sys.argv[1]),sys.argv[2],Path(sys.argv[3]),Path(sys.argv[4]),rehearse=True)" $target $revision $editor $run
+if ($LASTEXITCODE -ne 0) { throw 'Rehearsal incomplete. Keep the comparison closed.' }
+```
+
+Check the following evidence separately.
+
+| Evidence | What to verify |
+| --- | --- |
+| Technical completion | `result.json` identifies the build, source commit, run and headless replay. Expect gap and wall at 30 and 60 simulated ticks per second, 360 frames total. A later graphics failure can leave this file behind. Require a successful exit and `rehearsal.json` for the control check. |
+| Live controls | The same player runs both cases. One uses the normal cue and the other inverts it on every frame. Both must satisfy all other gameplay assertions. The ordinary verifier must reject the inverted trace. A missing frame, other fault, changed player or different environment invalidates the rehearsal. |
+| Frame pacing and hardware | Inspect each side’s `rendered.json` and the private summary in `rehearsal.json`. Each lane discards ten warm-up frames, then records elapsed milliseconds between end-of-frame callbacks with VSync off. Compare nearest-rank p50, p95 and worst intervals with separately agreed limits. These measure player loop pacing. GPU time, input latency and target hardware suitability need separate checks. |
+| Blind visual review | Verify the four PNG digests against the private summary. Give an independent reviewer only the images in `blind/`. Inspect for identifying text, blank frames, clipping and readability. For each side, transcribe the cue and color at frame 2 (mid-dash) and frame 90 (first eligible tick) of the 60 fps gap sequence. These captures use a separate untimed replay. Record both decisions before opening the key. Keep corrections. Stop on a leak, a missed failure or rejection of the good control. |
+| Player observations | Supply the anonymous playable candidate to an independent player. Record goal completion, accidental retries, cue recognition, pause behavior, visual obstructions and perceived response separately from automated results. Keep a dated record tied to the run, build and capture digests. Leave missing observations unknown. Screenshots alone cannot answer these questions. |
+
+**Rehearsal result.** Clean Win64 builds at `4a45e8b` and `be06ee6` passed all four headless trials. Each build ran two graphical controls and the verifier rejected the inverted cue. All four matched images were byte-identical across builds after aligning the randomized sides. A separate AI reviewer picked the correct control before seeing the key. It corrected one frame transcription on reinspection without changing the verdict. During the repeat with concurrent tests, p95 intervals ranged from 35.45 to 61.32 ms at 30 fps and 22.42 to 24.59 ms at 60 fps. Retest on an idle, agreed target machine before judging performance.
+
+**Keep the comparison closed.** A separate tester prepared private inputs and expected checks for tickets 5 and 6. Retire any disclosed input and keep replacements hidden until both candidates are frozen. These checks still need independent validation. Before scheduling attempts, obtain player baselines and director approval of the six starting revisions, input and check digests, shared startup configuration, hardware, drivers, quality, pacing limits, time and spend limits. Follow the [freeze procedure](studio-benchmarks.md#operator-workflow) and independently verify the plan ID. Run the remaining [live controls](studio-benchmarks.md) under those same conditions. No study budget, comparative runs or director acceptance follow from this rehearsal.
+
+### Run the CLI workflow alone
+
 For the CLI workflow alone, create an organization from the installed template and point it at an operator-trusted local Git checkout. The trust boundary includes checkout contents, Git attributes and Git configuration. Require at least one commit before work starts. This is a local trust model with no OS sandbox and no independent actor identity. The operator remains responsible for the checkout and its configuration. Run from the RealityRode checkout with the project interpreter and package source paths configured.
 
 ```powershell
@@ -201,4 +229,4 @@ To reproduce the dashboard view, set `PYTHONPATH` to every `packages/*/src` dire
 python -B -m pipeline.export_ui --org studio-sandbox --out D:\reality-rode\output\dashboard-main\studio-sandbox
 ```
 
-Reproduce CLI checks with `python -B -m pytest -q packages/pipeline/tests/test_game_studio_org.py packages/pipeline/tests/test_orgs_cli.py`, `python -B -m pytest -q packages/pipeline/tests/test_studio_handoff.py` and `python -B -m pipeline.ci_gate`. The latest CLI pilot blocked all seven premature handoffs, advanced on seven recorded passes, covered 23 routing cases and reported 117/117 evals. The Unity runner separately passed four scripted trials across 360 frames. The local comparison CLI can freeze a 36-slot plan, validate operator receipts, prepare blind reviews and score submitted evidence. Eight default Evals entries cover offline validator controls only. The actual pilot, reviewer holdouts, live controls, blind acceptance, player observations, cost and review-time results remain outstanding.
+Reproduce CLI checks with `python -B -m pytest -q packages/pipeline/tests/test_game_studio_org.py packages/pipeline/tests/test_orgs_cli.py`, `python -B -m pytest -q packages/pipeline/tests/test_studio_handoff.py` and `python -B -m pipeline.ci_gate`. The latest CLI pilot blocked all seven premature handoffs, advanced on seven recorded passes, covered 23 routing cases and reported 117/117 evals. The Unity runner separately passed four scripted trials across 360 frames. The local comparison CLI can freeze a 36-slot plan, validate operator receipts, prepare blind reviews and score submitted evidence. Eight default Evals entries cover offline validator controls only. The actual pilot, holdout validation, remaining live controls, blind acceptance, player observations, cost and review-time results remain outstanding.
