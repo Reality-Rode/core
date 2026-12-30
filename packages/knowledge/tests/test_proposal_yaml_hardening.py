@@ -32,7 +32,7 @@ def test_write_proposal_prevents_yaml_key_injection(tmp_path: Path) -> None:
 
     fm = _parse_frontmatter(out_path.read_text(encoding="utf-8"))
     assert set(fm.keys()) == {"id", "type", "source", "owner", "confidence", "effective_from", "tags"}
-    assert fm["owner"] == "opencode"
+    assert fm["owner"] == "unknown"
     assert fm["confidence"] == 0.4
     assert "priority" not in fm
     assert "forbidden" not in fm
