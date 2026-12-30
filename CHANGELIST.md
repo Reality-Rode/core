@@ -1,17 +1,19 @@
 ## Summary
 
-Work package CC-04 of the Claude Code compatibility plan. A hook adapter admits Claude Code sessions, gives them their role and records them, with no manual commands. CC-06 will register the hooks for users.
+Claude Code is stopped before it makes an edit that its role does not allow.
 
 ## Changes
 
-- `packages/pipeline/src/pipeline/claude_hook.py` handles session, prompt, tool, subagent and stop events. It admits once per task and adds the role pack to the conversation, again after resume or compaction.
-- Each task gives one record. Hooks always record the outcome as `unknown`. `complete` sets a checked outcome.
-- `new-task`, `role` and `check` are explicit commands. A failed hook shows a notice in the session.
-- The local draft keeps tool names and paths. Prompts, tool input and tool output are not saved, so a first task is recorded as "Claude Code session".
+- `packages/pipeline/src/pipeline/claude_hook.py` handles `PreToolUse`. It refuses file edits when the role may not edit or the file is outside the assigned paths, and tells Claude what to do instead. Links, `..`, letter case and Windows path spellings are resolved first.
+- Roles without edit rights can run a small set of reading commands. The user decides about other shell commands, and about tools and MCP servers that RealityRode does not know.
+- An edit is refused if the session was not admitted or its limits cannot be read. Claude Code 2.1.295 or later is required, because older versions let a call through when its hook crashes.
+- `session_hook.py` and `watchdog.py` share one list of edit tools, which now includes `NotebookEdit`. Records from tools such as `apply_patch` and `multiedit` now count as edits.
+- `session_hook.py --with-session-file` adds the saved session's path to a reply.
 
-- `packages/pipeline/src/pipeline/session_hook.py` locks the run log. Records written at the same moment could be lost on Windows. `admit --label`, `record --expected-turn` and `record --git-check-note` are new options for the adapter.
+These checks guide a cooperative agent. They are not a security sandbox. The Git check at the end of a task stays the final evidence. The hook is not registered for users until CC-06.
 
 ## Verification
 
-- `tests/test_claude_hook.py` replays saved hook inputs.
-- `tests/claude_code/test_claude_hook_cli.py` runs the real CLI offline: admission, parallel subagents, compaction and a visible failure.
+- Unit tests cover roles, paths, links, shell commands, unknown tools, damaged data and old versions.
+- Tests with the real Claude Code CLI, offline, show that a reviewer's `Edit`, `Write` and `NotebookEdit` leave files unchanged, an implementer can edit only assigned paths, and a crashed or timed-out hook blocks the edit.
+- On Windows, 95% of checks finished within 300 ms.

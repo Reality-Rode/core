@@ -42,6 +42,7 @@ from .workflow_controller import (
 )
 from .watchdog_profiles import effective_config, guidance
 from .watchdog import (
+    EDIT_TOOLS,
     acknowledge_reset,
     build_monitor_payload,
     meter_telemetry,
@@ -73,7 +74,6 @@ STUDIO_STEPS = [
     "role-ui-effects-artist", "role-qa-tester", "role-reviewer", "role-security-reviewer",
 ]
 SHELL_TOOLS = {"bash", "shell", "powershell", "cmd", "terminal", "sh"}
-EDIT_TOOLS = {"write", "edit"}
 
 
 def find_core_root() -> Path:
@@ -3308,6 +3308,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--worktree", type=Path, default=None)
     parser.add_argument("--experiment-id", type=str, default=None)
+    parser.add_argument("--with-session-file", action="store_true", help="Include the saved session's path in the reply")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_admit = sub.add_parser("admit")
@@ -3768,6 +3769,9 @@ def main(argv: list[str] | None = None) -> int:
         # Telemetry gap only: keep the command result, flag usage as unavailable.
         out.setdefault("usage_status", "unavailable")
         out.setdefault("usage_note", "Token usage unavailable")
+    if args.with_session_file and out.get("ok") is True:
+        out["session_file"] = str(_session_path(
+            _resolve_session_data_dir(data_dir=args.data_dir, worktree=args.worktree), args.session).absolute())
     print(json.dumps(out))
     return 0 if out.get("ok", True) is not False else 1
 

@@ -225,6 +225,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-05. Enforce role limits before edits
 
+**Status.** Built, awaiting merge. CC-06 registers the hook with `POLICY_MATCHER` and `POLICY_ON_FAILURE` from `P/claude_hook.py`. On Windows, 95% of checks finished within 300 ms, including about 70 ms to start Python, so the current design stays. A role without edit rights cannot write any file, including Claude Code's own plan file. Changing the role or task from a limited session asks the user first.
+
 **Problem.** A reviewer's edit is discovered only when the session is recorded, and some edit tools are missed (F6).
 
 **Files.** `P/claude_hook.py`, `P/session_hook.py` (tool mapping), `P/watchdog.py` (edit tool list), related tests. Reuse `P/edit_scope.py`.

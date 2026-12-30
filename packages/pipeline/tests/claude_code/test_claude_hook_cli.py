@@ -6,6 +6,8 @@ import subprocess
 import threading
 
 from claude_rig import run_claude, text, tool
+from pipeline import claude_hook, session_hook
+import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure",
@@ -19,6 +21,9 @@ def _install(space, tmp_path, knowledge=ROOT / "knowledge"):
     for event in EVENTS:
         space.add_hook(event, ["-B", "-m", "pipeline.claude_hook", "--data-dir", str(data),
                                "--knowledge-dir", str(knowledge), event])
+    space.add_hook("PreToolUse", ["-B", "-m", "pipeline.claude_hook", "--data-dir", str(data), "--knowledge-dir",
+                                  str(knowledge), "PreToolUse"],
+                   claude_hook.POLICY_MATCHER, onFailure=claude_hook.POLICY_ON_FAILURE)
     subprocess.run(["git", "init", "-q", str(space.project)], check=True)
     return data
 
@@ -116,3 +121,67 @@ def test_failed_admission_reaches_the_user_and_the_model(cli, space, tmp_path):
     assert run.reached_model("RealityRode is not active for this session")
     assert "RealityRode is not active for this session" in json.dumps(run.events)
     assert not (data / "role-sessions").exists()
+
+
+def _one_by_one(*calls):
+    """Make each call in turn, then finish."""
+    def script(request):
+        return next(([call] for call in calls if not request.has_result(call["id"])), [text("done")])
+    return script
+
+
+def test_a_reviewers_edits_are_blocked(cli, space, tmp_path):
+    data = _install(space, tmp_path)
+    source, notebook = space.project / "a.py", space.project / "n.ipynb"
+    cell = {"cell_type": "code", "id": "c1", "metadata": {}, "outputs": [], "execution_count": None, "source": "1"}
+    notebook.write_text(json.dumps({"cells": [cell], "metadata": {}, "nbformat": 4, "nbformat_minor": 5}), encoding="utf-8")
+    source.write_text("original", encoding="utf-8")
+    before = source.read_bytes(), notebook.read_bytes()
+    edits = {
+        "edit": tool("Edit", "edit", file_path=str(source), old_string="original", new_string="changed"),
+        "write": tool("Write", "write", file_path=str(source), content="changed"),
+        "new": tool("Write", "new", file_path=str(space.project / "new.py"), content="x"),
+        "cell": tool("NotebookEdit", "cell", notebook_path=str(notebook), cell_id="c1", new_source="2"),
+        "shell": tool("Bash", "shell", command="echo changed > a.py"),
+    }
+    reads = [tool("Read", "r1", file_path=str(source)), tool("Read", "r2", file_path=str(notebook)),
+             tool("Bash", "r3", command="cat a.py")]
+    # Even a mode that skips every permission prompt must not lift a role's limits.
+    run = run_claude(cli, space, "Review the login diff", _one_by_one(*reads, *edits.values()),
+                     args=("--permission-mode", "bypassPermissions"), env=ENV)
+    _ok(run)
+    last = run.api.requests[-1]
+    assert "original" in last.result("r1") and "original" in last.result("r3")
+    assert all("role-reviewer" in last.result(call) for call in edits)
+    assert (source.read_bytes(), notebook.read_bytes()) == before and not (space.project / "new.py").exists()
+    [saved] = _sessions(data).values()
+    assert saved["role_id"] == "role-reviewer"
+
+
+def test_an_implementer_edits_only_assigned_paths(cli, space, tmp_path):
+    data = _install(space, tmp_path)
+    first = run_claude(cli, space, "Coordinate the login work", lambda request: [text("done")], env=ENV)
+    _ok(first)
+    session = first.result["session_id"]
+    options = ["--data-dir", str(data), "--knowledge-dir", str(ROOT / "knowledge")]
+    if _sessions(data)[session]["role_id"] != "role-coordinator":
+        assert session_hook.main([*options, "switch", "--session", session, "--role", "role-coordinator",
+                                  "--repo", str(space.project)]) == 0
+    assert session_hook.main([*options, "handoff", "--session", session, "--text", "Build it", "--assigned-paths", "src/",
+                              "--repo", str(space.project)]) == 0
+    calls = [tool("Write", name, file_path=str(space.project / name / "a.py"), content="x") for name in ("src", "other")]
+    run = run_claude(cli, space, "Continue", _one_by_one(*calls), args=("--resume", session, *ACCEPT_EDITS), env=ENV)
+    _ok(run)
+    assert (space.project / "src" / "a.py").exists() and not (space.project / "other").exists()
+    assert "may edit only" in run.api.requests[-1].result("other")
+
+
+@pytest.mark.parametrize("problem", ["raise SystemExit(1)", "print('{\"hookSpecificOutput\": 1}')", "import time; time.sleep(30)"])
+def test_a_broken_policy_hook_blocks_the_edit(cli, space, problem):
+    space.add_hook("PreToolUse", ["-c", problem], claude_hook.POLICY_MATCHER, timeout=3,
+                   onFailure=claude_hook.POLICY_ON_FAILURE)
+    target = space.project / "a.py"
+    run = run_claude(cli, space, "go", _one_by_one(tool("Write", "write", file_path=str(target), content="x")),
+                     args=ACCEPT_EDITS)
+    _ok(run)
+    assert not target.exists()

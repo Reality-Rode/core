@@ -33,6 +33,7 @@ class Host:
         monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(self.project))
         monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+        monkeypatch.delenv("AI_AGENT", raising=False)  # The tests may run inside Claude Code themselves.
         monkeypatch.chdir(self.project)
 
     def git(self, *args):
@@ -57,6 +58,20 @@ class Host:
     def edit(self, call="call-1", path="src/a.py", **changes):
         return self.fire("PostToolUse", tool_name="Edit", tool_use_id=call,
                          tool_input={"file_path": str(self.project / path), "new_string": "PRIVATE"}, **changes)
+
+    def policy(self, tool, **arguments):
+        """Return the decision for one call and its reason."""
+        reply = self.fire("PreToolUse", tool_name=tool, tool_input=arguments, cwd=str(self.project))
+        output = reply.get("hookSpecificOutput", {})
+        return output.get("permissionDecision"), output.get("permissionDecisionReason", "")
+
+    def assign(self, paths):
+        """Hand the session to an implementer with these paths, as a coordinator does."""
+        self.prompt()
+        assert self.command("role", "--session", SESSION, "--role", "role-coordinator")[0] == 0
+        assert session_hook.main([*self.options(), "handoff", f"--session={SESSION}", "--text=Build it", f"--repo={self.project}",
+                                  f"--assigned-paths={paths}"]) == 0
+        assert self.session()["role_id"] == "role-implementer"
 
     def command(self, *args):
         self.capsys.readouterr()
@@ -536,3 +551,209 @@ def test_parallel_records_from_separate_processes_are_all_kept(tmp_path):
     assert [worker.wait(60) for worker in workers] == [0] * 6
     lines = (tmp_path / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()
     assert len({json.loads(line)["id"] for line in lines}) == 240
+
+
+REVIEW = "Review the login diff"
+
+
+@pytest.mark.parametrize("tool", ["Edit", "Write", "MultiEdit", "NotebookEdit"])
+def test_a_reviewer_may_not_edit(host, tool):
+    host.prompt(REVIEW)
+    assert host.session()["role_id"] == "role-reviewer"
+    decision, reason = host.policy(tool, file_path=str(host.project / "a.py"))
+    assert decision == "deny" and "role-reviewer may not edit" in reason and "ask the user" in reason
+
+
+def test_a_role_without_limits_is_left_to_claude_code(host):
+    host.prompt()
+    assert host.policy("Edit", file_path=str(host.project / "a.py")) == (None, "")
+    assert host.policy("Bash", command="make > log") == (None, "")
+    assert host.policy("mcp__files__write") == (None, "")
+
+
+def test_a_role_change_applies_to_the_next_call(host):
+    host.prompt(REVIEW)
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"
+    host.command("role", "--session", SESSION, "--role", "role-implementer")
+    assert host.policy("Edit", file_path="a.py")[0] is None
+
+
+def test_an_agent_has_the_limits_of_its_own_role(host):
+    host.prompt()
+    host.fire("SubagentStart", agent_type="code-reviewer")
+    child = host.fire("PreToolUse", sample="PreToolUse.subagent")
+    assert child["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert host.fire("PreToolUse") == {}
+
+
+def test_an_edit_needs_an_assigned_path(host):
+    host.git("init", "-q")
+    host.assign("src/,docs/guide.md")
+    (host.project / "src").mkdir()
+    for path in ("src/a.py", "src/new/b.py", "docs/guide.md", "docs/../src/a.py", str(host.project / "src" / "a.py")):
+        assert host.policy("Edit", file_path=path)[0] is None, path
+        assert host.policy("NotebookEdit", notebook_path=path)[0] is None, path
+    for path in ("README.md", "src/../README.md", "srcs/a.py", "docs/other.md", str(host.project.parent / "src" / "a.py"),
+                 "../project folder/README.md", ""):
+        decision, reason = host.policy("Write", file_path=path)
+        assert decision == "deny" and "src/" in reason, path
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows paths")
+def test_windows_spellings_of_a_path_are_the_same_file(host):
+    host.git("init", "-q")
+    host.assign("src/")
+    (host.project / "src").mkdir()
+    (host.project / "other").mkdir()
+    full = str(host.project)
+    for path in (f"{full}\\SRC\\a.py".swapcase(), f"{full.replace(chr(92), '/')}/src/a.py"):
+        assert host.policy("Edit", file_path=path)[0] is None, path
+    for path in (f"{full}\\src\\..\\other\\a.py", f"{full}\\OTHER\\a.py", f"{full}\\src\\a.py:hidden"):
+        assert host.policy("Edit", file_path=path)[0] == "deny", path
+
+
+def test_a_link_does_not_widen_the_assigned_paths(host):
+    host.git("init", "-q")
+    host.assign("src/")
+    (host.project / "src").mkdir()
+    (host.project / "secret").mkdir()
+    link = host.project / "src" / "link"
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(host.project / "secret")], check=True, capture_output=True)
+    else:
+        link.symlink_to(host.project / "secret")
+    assert host.policy("Write", file_path=str(link / "a.py"))[0] == "deny"
+
+
+def test_paths_are_relative_to_the_top_of_the_repository(host):
+    host.git("init", "-q")
+    app = host.project / "app"
+    app.mkdir()
+    host.monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(app))
+    host.assign("app/src/")
+    assert host.policy("Write", file_path=str(app / "src" / "a.py"))[0] is None
+    assert host.policy("Write", file_path=str(host.project / "src" / "a.py"))[0] == "deny"
+
+
+@pytest.mark.parametrize("command", [
+    "git diff main | head -20", "git status && git log --oneline -5", "cat src/a.py", "rg -n 'a b' src 2>/dev/null",
+    "Get-Content src/a.py", "ls -la; pwd", "git diff 2>&1",
+])
+def test_a_reviewer_can_read_through_the_shell(host, command):
+    host.prompt(REVIEW)
+    assert host.policy("Bash", command=command)[0] is None
+    assert host.policy("PowerShell", command=command)[0] is None
+
+
+@pytest.mark.parametrize("command", [
+    "echo x > a.py", "git commit -m x", "git -C . status", "git diff --output=a", "git diff --outp a", 'git diff "--out"put=a',
+    "git diff --out\\put=a", "git diff --ext-diff", "git grep -Oless x", "git grep --open-files-in-pager=x y", "rg --pre x y",
+    "cat a | tee b", "cat a & rm b", "cat $(rm a)", "cat `rm a`", "cat a\nrm b", "ls;", "", "sed -i s/a/b/ a", "find . -delete",
+    "pytest", "cat a 2>b", "cat a 2>&1x", "Get-Content a | Set-Content b", "ls (rm a)", "& rm a",
+])
+def test_the_user_decides_about_other_shell_commands(host, command):
+    host.prompt(REVIEW)
+    for tool in ("Bash", "PowerShell", "Monitor"):
+        decision, reason = host.policy(tool, command=command)
+        assert decision == "ask" and "role-reviewer" in reason
+
+
+def test_a_limited_session_can_finish_but_not_lift_its_limits(host):
+    own = host.adapter().command
+    host.prompt(REVIEW)
+    finish = own("complete", "--session", SESSION, "--outcome", "passed")
+    for command in (finish, "& " + finish, own("check")):
+        assert host.policy("Bash", command=command)[0] is None
+    lift = own("role", "--session", SESSION, "--role", "role-implementer")
+    for command in (lift, finish + " > a.py", finish + "; rm a", finish.replace("complete", "completely")):
+        assert host.policy("Bash", command=command)[0] == "ask"
+    host.command("complete", "--session", SESSION, "--outcome", "passed")
+    host.assign("src/")
+    assert host.policy("Bash", command=lift)[0] == "ask"
+    assert host.policy("Bash", command="pytest > log")[0] is None
+
+
+def test_unknown_tools_are_the_users_decision(host):
+    host.prompt(REVIEW)
+    for tool in ("mcp__files__write", "mcp__other__search", "REPL", "SomethingNew", "mcp__realityrode-knowledge__propose"):
+        assert host.policy(tool)[0] == "ask"
+    for tool in ("Read", "Agent", "StructuredOutput", "mcp__realityrode-knowledge__search",
+                 "mcp__plugin_realityrode_realityrode-knowledge__retrieve"):
+        assert host.policy(tool)[0] is None
+
+
+def test_edits_are_refused_when_the_limits_are_unknown(host, monkeypatch):
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"  # Not admitted.
+    assert host.policy("Bash", command="make")[0] == "ask"
+    assert host.policy("Bash", command="git status")[0] is None
+    host.prompt()
+    assert host.policy("Edit", file_path="a.py")[0] is None
+    saved = host.data / "role-sessions" / f"{SESSION}.json"
+    text = saved.read_text(encoding="utf-8")
+    for damaged in ("", "[]", "{"):
+        saved.write_text(damaged)
+        decision, reason = host.policy("Edit", file_path="a.py")
+        assert decision == "deny" and "could not be checked" in reason
+    saved.unlink()
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"
+    saved.write_text(json.dumps({**json.loads(text), "cancelled": True}))
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"
+
+
+@pytest.mark.parametrize("path,decision", [("docs/a.md", None), ("docs/tests/a.md", "deny"), ("docs/a.py", "deny"), ("a.md", "deny")])
+def test_a_documentation_assignment_allows_only_documents(host, path, decision):
+    host.prompt(REVIEW)
+    saved = host.data / "role-sessions" / f"{SESSION}.json"
+    state = host.session() | {"docs_only": True, "assigned_paths": ["docs/"], "studio_project": str(host.project)}
+    saved.write_text(json.dumps(state))
+    assert host.policy("Write", file_path=path)[0] == decision
+
+
+def test_a_studio_step_without_paths_is_read_only(host):
+    host.prompt()
+    saved = host.data / "role-sessions" / f"{SESSION}.json"
+    saved.write_text(json.dumps(host.session() | {"assigned_paths": [], "studio_project": str(host.project)}))
+    assert host.policy("Write", file_path="a.py")[0] == "deny"
+
+
+def test_a_shell_write_outside_the_assigned_paths_is_reported(host):
+    host.git("init", "-q")
+    host.git("commit", "-q", "--allow-empty", "-m", "start")
+    host.assign("src/")
+    assert host.policy("Bash", command="make")[0] is None
+    (host.project / "other.py").write_text("written through the shell")
+    host.command("complete", "--session", SESSION, "--outcome", "unknown")
+    run = host.runs()[-1]
+    assert run["git_check"]["violations"] == ["assigned-paths"] and not run["compliant"]
+
+
+@pytest.mark.parametrize("agent,admitted", [
+    ("claude-code_2-1-294_harness", False), ("claude-code_2-1-295_harness", True), ("claude-code_3-0-0_harness", True), ("", True),
+])
+def test_an_old_claude_code_is_refused(host, monkeypatch, agent, admitted):
+    monkeypatch.setenv("AI_AGENT", agent)
+    reply = host.prompt()
+    assert ("RealityRode is active" in context(reply)) is admitted
+    assert ("2.1.295 or later" in context(reply)) is not admitted
+
+
+def test_every_edit_tool_counts_as_an_edit_in_the_record(host):
+    assert {tool.lower() for tool in claude_hook._EDIT_TOOLS} <= session_hook.EDIT_TOOLS
+    assert session_hook.map_tool_action("NotebookEdit", "a.ipynb") == ("edit-code a.ipynb", False)
+
+
+def test_a_policy_check_does_not_load_the_harness(host):
+    host.prompt(REVIEW)
+    event = json.loads((SAMPLES / "PreToolUse.json").read_text(encoding="utf-8"))
+    code = ("import sys\nfrom pipeline import claude_hook\nclaude_hook.main(sys.argv[1:])\n"
+            "assert 'pipeline.session_hook' not in sys.modules")
+    run = subprocess.run([sys.executable, "-B", "-c", code, *host.options(), "PreToolUse"], input=json.dumps(event),
+                         capture_output=True, text=True)
+    assert run.returncode == 0 and '"deny"' in run.stdout, run.stderr
+
+
+def test_only_the_reply_reaches_claude_code(host, monkeypatch):
+    host.prompt(REVIEW)
+    real = claude_hook.Adapter.policy
+    monkeypatch.setattr(claude_hook.Adapter, "policy", lambda *args: print("a stray message") or real(*args))
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"
