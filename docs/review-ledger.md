@@ -4,6 +4,30 @@ The pilot records review assignments and final decisions in the selected checkou
 
 Legacy session files and command arguments are operator-managed records. Session and role checks establish the recorded assignment, with the operator responsible for verifying the artifact and its digest. Use a separate admitted session for the author and for the reviewer, both in the same team and with the same explicit `--workflow-run-id`.
 
+## Review a specialist ticket
+
+Specialist tickets have no workflow handoff, so the reviewer names the work at admission. The harness opens the request, fingerprints the files and fills in the identifiers. No shared run ID is needed, and the two tickets can use different workflows of the same team.
+
+1. The author records a passing turn. The reply names the option to use.
+2. Admit a separate reviewer session with `--reviews <author-session>`. Give every review of the same job the same `--work-item`, so a correction from a new author session becomes the next round.
+3. The reviewer finishes with a verdict. A `passed` or `failed` turn is refused without one, and a return needs at least one finding.
+
+```powershell
+python -B -m pipeline.session_hook admit --session settler-reader --task "Assign role-reviewer to review the settler" --auto-role --reviews settler-artist --work-item settler
+@{
+  decision = "return"
+  findings = @(@{ severity = "high"; expected = "Lids touch the eyes"; observed = "A gap shows in the side view" })
+} | ConvertTo-Json -Depth 5 | python -B -m pipeline.session_hook record --session settler-reader --actions read_file --outcome passed --review-decision-json -
+```
+
+- **Files.** The fingerprint covers the author's assigned paths and changed files, up to 5,000 files and 8 GB. Name fewer with `--submission`. Folders that contain links are refused. Work held only in memory has no files, so the fingerprint covers just the author's session and turn.
+- **Changes during review.** An acceptance is refused if the files changed after admission. A return is still recorded, because it describes the version that was read.
+- **Severity.** Use `high`, `medium`, `low` or `unknown`. Unknown ratings appear in triage.
+- **Lost reviewers.** Link a new reviewer session. The abandoned request stays open in triage.
+- **Gates.** An organization's own testers and reviewers are matched by role name, such as `role-qa-engineer` or `role-release-reviewer`.
+
+A reviewer ticket recorded without a link still works and appears under `unlinked_reviews` in triage. It supplies no verdict. Earlier reviews are not linked after the fact.
+
 ## Open a request at assignment
 
 For the [20-request pilot](review-baseline.md#before-the-first-dispatch), append the independent assignment before dispatch even if registration fails. Preserve the full UTC timestamp and any missing request ID.

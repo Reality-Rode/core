@@ -1,29 +1,26 @@
 ## Summary
 
-Select several staged proposals in Studio, review them in one place and approve or discard them together.
+Record every verdict on specialist work against the author's session, with what was wrong.
 
 ## Changes
 
-- [`dashboard/src/pages/Studio.tsx:L641`](https://github.com/Reality-Rode/core/blob/feat/studio-bulk-proposals-e61c/dashboard/src/pages/Studio.tsx#L641) adds checkboxes to staged rows, a select-all box and the action bar. Opening a single proposal works as before.
-- [`dashboard/src/components/BulkProposals.tsx:L43`](https://github.com/Reality-Rode/core/blob/feat/studio-bulk-proposals-e61c/dashboard/src/components/BulkProposals.tsx#L43) shows each selected proposal with its warnings, test results and diff, then approves or discards one at a time. Failures appear beside the proposal and the rest continue. **Stop** leaves the remaining proposals staged.
-- [`dashboard/src/lib/bulkProposals.ts:L37`](https://github.com/Reality-Rode/core/blob/feat/studio-bulk-proposals-e61c/dashboard/src/lib/bulkProposals.ts#L37) holds back a proposal that removes a safeguard, is used by an open run or session, has a review error or replaces the same document as another selected proposal.
-- [`dashboard/src/lib/bulkProposals.ts:L71`](https://github.com/Reality-Rode/core/blob/feat/studio-bulk-proposals-e61c/dashboard/src/lib/bulkProposals.ts#L71) decides whether a proposal can still be approved after an earlier approval edited the same file.
-- [`dashboard/src/lib/bulkProposals.ts:L17`](https://github.com/Reality-Rode/core/blob/feat/studio-bulk-proposals-e61c/dashboard/src/lib/bulkProposals.ts#L17) moves the existing approval calls into one function shared by the single and combined reviews.
-- [`dashboard/scripts/bulk-proposals.test.mjs:L1`](https://github.com/Reality-Rode/core/blob/feat/studio-bulk-proposals-e61c/dashboard/scripts/bulk-proposals.test.mjs#L1) covers these rules. [`docs/ui-spec.md:L175`](https://github.com/Reality-Rode/core/blob/feat/studio-bulk-proposals-e61c/docs/ui-spec.md#L175) documents the feature.
+- [`packages/pipeline/src/pipeline/review_links.py`](https://github.com/Reality-Rode/core/blob/feat/record-every-return/packages/pipeline/src/pipeline/review_links.py) connects a reviewer to one author session, fingerprints the submitted files, continues returned work as the next round and fills in the ledger's identifiers.
+- [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/record-every-return/packages/pipeline/src/pipeline/session_hook.py) adds `--reviews`, `--work-item` and `--submission` to `admit`. A linked reviewer cannot record a passed or failed turn without a verdict.
+- [`packages/pipeline/src/pipeline/review_events.py`](https://github.com/Reality-Rode/core/blob/feat/record-every-return/packages/pipeline/src/pipeline/review_events.py) recognizes an organization's own testers and reviewers by role name, returns both sessions with each review and lists unlinked reviews in triage.
+- [`packages/pipeline/tests/test_review_links.py`](https://github.com/Reality-Rode/core/blob/feat/record-every-return/packages/pipeline/tests/test_review_links.py) covers returns, corrections, retries, lost reviewers, edited files and refused links. [`docs/review-ledger.md`](https://github.com/Reality-Rode/core/blob/feat/record-every-return/docs/review-ledger.md#review-a-specialist-ticket) explains the steps.
 
 ## Why
 
-Proposals could only be handled one at a time. Several rules for one role made this slower, because each approval edits that role's file and makes the next open review out of date.
+A failed review of a specialist ticket was saved without naming whose work came back or what was wrong. The ledger already held that information, but it required a shared run ID, one workflow and several hand-written identifiers, so specialist reviews never reached it. Scoring how well a role works depends on these records.
 
-**Please check this choice.** When an earlier approval in the same batch edits a shared file, Studio loads the next proposal again and approves the new revision without asking a second time. It does so only when the proposed text, role assignments and proposal record are unchanged, no new check fails, no warning is new except the expected notice that the role changed, and every added or removed line was already in the reviewed diff. Otherwise the proposal is held back. After a refused approval, later proposals keep the revision that was reviewed, so an edit made outside the batch is still refused.
+**Please check this choice.** If files change during a review, an acceptance is refused but a return is still recorded. A return describes the version that was read. An acceptance would cover files nobody reviewed.
 
 ## Subsystem Impact
 
-Studio's proposal review in the dashboard. The authoring service, its endpoints and its approval checks are unchanged. Refining, and choosing a team for a workflow, stay in the single proposal view.
+Legacy session admission and recording, and the review ledger. Managed reviews, permissions and existing `review-request`, `handoff` and `rework` commands are unchanged. Earlier reviews are not linked after the fact. A reviewer admitted without `--reviews` can still record, and appears in triage as unlinked.
 
 ## Verification
 
-- `npm test` and `npm run build` in `dashboard` pass.
-- In a browser with a disposable organization and synthetic proposals, five selected proposals were published in one action. Four of them edited the same role, and the role kept all four rules.
-- After the synthetic role was edited behind an open review, all selected approvals were refused. **Check again** loaded the new version and they could then be approved.
-- In the same organization, two versions of one policy and a proposal that weakened a role were held back. **Stop** during a discard left the second proposal staged. The review was also checked at phone width.
+- The pipeline test suite passes, including 14 new tests.
+- The new tests use an artist and a reviewer on separate tickets from different workflows with no run ID, which is the case that was being lost.
+- Not yet tried on a live review or on Windows.
