@@ -294,3 +294,12 @@ def test_mixed_export_matches_independent_observations_and_no_private_fields(tmp
 def test_writer_configuration_rejects_wrong_org_ambiguous_or_weak_keys(config):
     with pytest.raises(ValueError, match="^Invalid outcome writer configuration for selected organization$"):
         read_writer_keys(config, "default")
+
+
+def test_untrusted_duplicate_cannot_disappear_during_authentication(tmp_path):
+    write(tmp_path, "role-runs.jsonl", run(1))
+    write(tmp_path, "production/intake.jsonl", job(1))
+    for key in (KEYS["reader"], KEYS["owner"]):
+        append_receipt(tmp_path, Evidence(**binding(1), effect="passed"), writer_id="reader", key=key)
+    report = load_outcomes(tmp_path, "default", keys=KEYS)["job_outcomes"]
+    assert report["pending"] == 1 and report["labeled"] == 0

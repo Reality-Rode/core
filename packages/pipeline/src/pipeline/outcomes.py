@@ -165,16 +165,16 @@ def _rows(
     return rows, invalid
 
 
-def _unique_receipts(rows: list[_Label], keys: WriterKeys) -> dict[str, _Label]:
+def _unique_receipts(rows: list[_Label]) -> dict[str, _Label]:
     jobs = Counter(row.job_id for row in rows)
     runs = Counter(row.run_id for row in rows)
     return {
         row.job_id: row for row in rows
-        if jobs[row.job_id] == runs[row.run_id] == 1 and _authenticated(row, keys)
+        if jobs[row.job_id] == runs[row.run_id] == 1
     }
 
 
-def _reconcile(
+def _from_receipts(
     jobs: list[Job],
     runs: list[dict[str, Any]],
     evidence: list[Evidence],
@@ -183,17 +183,34 @@ def _reconcile(
     keys: WriterKeys,
     invalid_rows: int = 0,
 ) -> dict[str, Any]:
-    """Join one organization's snapshot by exact identity, never by task name or recency."""
+    # The trust map comes from the operator, never from a receipt or a worker run.
+    if any(not isinstance(key, bytes) for key in keys.values()) or len(set(keys.values())) != len(keys):
+        keys = {}
+    # Authenticate before joining, but count duplicates before discarding bad signatures.
+    rejected = {row.job_id for row in jobs if not _authenticated(row, keys)}
+    observations = [r for r in _unique_receipts(evidence).values() if _authenticated(r, keys)]
+    approvals = [r for r in _unique_receipts(decisions).values() if _authenticated(r, keys)]
+    return _reconcile(jobs, runs, observations, approvals, rejected=rejected, invalid_rows=invalid_rows)
+
+
+def _reconcile(
+    jobs: list[Job],
+    runs: list[dict[str, Any]],
+    evidence: list[Evidence],
+    decisions: list[Decision],
+    *,
+    rejected: set[str] | None = None,
+    invalid_rows: int = 0,
+) -> dict[str, Any]:
+    """Join trusted in-memory fixtures or prechecked receipts. Never ingest files here."""
+    rejected = rejected or set()
     attempts = defaultdict(list)
     for run in runs:
         attempts[(run.get("org_id", "default"), run["id"])].append(run)
     job_counts = Counter(job.job_id for job in jobs)
     run_counts = Counter(job.run_id for job in jobs)
-    # The trust map comes from the operator, never from a receipt or a worker run.
-    if any(not isinstance(key, bytes) for key in keys.values()) or len(set(keys.values())) != len(keys):
-        keys = {}
-    observations = _unique_receipts(evidence, keys)
-    approvals = _unique_receipts(decisions, keys)
+    observations = _unique_receipts(evidence)
+    approvals = _unique_receipts(decisions)
     observed = {row.job_id for row in evidence}
     details = []
     scores, effects = [], []
@@ -207,7 +224,7 @@ def _reconcile(
         declared = run.get("outcome")
         if declared not in ("passed", "failed"):
             declared = "unknown"
-        trusted = _authenticated(job, keys)
+        trusted = job.job_id not in rejected
         observation = observations.get(job.job_id)
         decision = approvals.get(job.job_id)
         if not (run and trusted and observation and observation.matches(job)):
@@ -274,11 +291,11 @@ def _reconcile(
 def load_outcomes(data_dir: Path, org_id: str, *, keys: WriterKeys | None = None) -> dict[str, Any]:
     jobs, invalid = _rows(data_dir, "production/intake.jsonl", org_id, Job)
     if not jobs:
-        return _reconcile([], [], [], [], keys={}, invalid_rows=invalid)
+        return _reconcile([], [], [], [], invalid_rows=invalid)
     runs, bad_runs = _rows(data_dir, "role-runs.jsonl", org_id, None)
     evidence, bad_evidence = _rows(data_dir, "production/evidence.jsonl", org_id, Evidence)
     decisions, bad_decisions = _rows(data_dir, "production/decisions.jsonl", org_id, Decision)
-    return _reconcile(
+    return _from_receipts(
         jobs, runs, evidence if not bad_evidence else [], decisions if not bad_decisions else [],
         keys={} if invalid or bad_runs else keys or {},
         invalid_rows=invalid + bad_runs + bad_evidence + bad_decisions,
@@ -320,7 +337,7 @@ def outcome_evals() -> list[dict[str, Any]]:
         signed(Evidence, 3, revision="old", effect="passed"),
         duplicate, duplicate, forged, signed(Evidence, 6, effect="passed"),
     ]
-    rows = _reconcile(jobs, runs, evidence, [], keys=keys)["job_outcomes"]["jobs"]
+    rows = _from_receipts(jobs, runs, evidence, [], keys=keys)["job_outcomes"]["jobs"]
     checks = {
         "Fresh write verifies": (first.passed and rows[0]["status"] == "verified", rows[0]),
         "No-op cannot reuse a prior write": (not repeat.passed and rows[1]["status"] == "failed", rows[1]),
