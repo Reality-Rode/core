@@ -82,7 +82,7 @@ test("approvals run in order, recheck shared files and continue after a failure"
   }, async item => {
     approved.push([item.proposal.id, item.revision]);
     if (item.proposal.id === "two") throw new Error("Refused");
-  }, new Set());
+  }, { edited: new Set(), uncertain: new Set() });
   await runInOrder(reviewed.map(item => ({ id: item.proposal.id, item })), ({ item }) => approve(item), () => false,
     (id, result) => { results[id] = result; });
   assert.deepEqual(loaded, ["two", "three"], "only proposals sharing an edited file are loaded again");
@@ -90,6 +90,27 @@ test("approvals run in order, recheck shared files and continue after a failure"
   assert.deepEqual(results, {
     one: { ok: true }, two: { ok: false, error: "Refused" }, three: { ok: false, error: changedSinceReview }, four: { ok: true },
   });
+});
+
+test("a refused approval never lets later proposals use a newer revision", async () => {
+  const approved = [];
+  const results = [];
+  const batch = { edited: new Set(), uncertain: new Set() };
+  // Someone else edited the role after the review, so the service refuses every reviewed revision.
+  const approve = reviewedApproval(async id => ({ ...detail(id), revision: "fresh" }), async item => {
+    approved.push(item.revision);
+    throw new Error("The role changed. Review it again in Studio.");
+  }, batch);
+  await runInOrder([detail("one"), detail("two")].map(item => ({ id: item.proposal.id, item })), ({ item }) => approve(item),
+    () => false, (_, result) => results.push(result.ok));
+  assert.deepEqual(approved, [undefined, undefined]);
+  assert.deepEqual(results, [false, false]);
+  assert.equal(batch.edited.size, 0);
+
+  // A lost reply can hide an approval that was applied. A diff that moved is then held back.
+  const moved = reviewedApproval(async id => ({ ...detail(id), diffs: { [role]: roleDiff("policy-" + id, " - policy-one\n") } }),
+    async () => assert.fail("must not approve"), batch);
+  await assert.rejects(moved(detail("two")), new RegExp(changedSinceReview));
 });
 
 test("stopping leaves the remaining proposals untouched", async () => {

@@ -15,7 +15,7 @@ Select several staged proposals in Studio, review them in one place and approve 
 
 Proposals could only be handled one at a time. Several rules for one role made this slower, because each approval edits that role's file and makes the next open review out of date.
 
-**Please check this choice.** When an earlier approval in the same batch edits a shared file, Studio loads the next proposal again and approves the new revision without asking a second time. It does so only when the proposed text, role assignments and proposal record are unchanged, no new check fails, no warning is new except the expected notice that the role changed, and every added or removed line was already in the reviewed diff. Otherwise the proposal is held back.
+**Please check this choice.** When an earlier approval in the same batch edits a shared file, Studio loads the next proposal again and approves the new revision without asking a second time. It does so only when the proposed text, role assignments and proposal record are unchanged, no new check fails, no warning is new except the expected notice that the role changed, and every added or removed line was already in the reviewed diff. Otherwise the proposal is held back. After a refused approval, later proposals keep the revision that was reviewed, so an edit made outside the batch is still refused.
 
 ## Subsystem Impact
 
@@ -25,4 +25,5 @@ Studio's proposal review in the dashboard. The authoring service, its endpoints 
 
 - `npm test` and `npm run build` in `dashboard` pass.
 - In a browser with a disposable organization and synthetic proposals, five selected proposals were published in one action. Four of them edited the same role, and the role kept all four rules.
+- After the synthetic role was edited behind an open review, all selected approvals were refused. **Check again** loaded the new version and they could then be approved.
 - In the same organization, two versions of one policy and a proposal that weakened a role were held back. **Stop** during a discard left the second proposal staged. The review was also checked at phone width.

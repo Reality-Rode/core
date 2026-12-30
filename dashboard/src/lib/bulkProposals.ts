@@ -105,19 +105,29 @@ export async function runInOrder<T extends { id: string }>(
   }
 }
 
+/** Files this batch edited, and files where a failed approval may or may not have been applied. */
+export type BatchFiles = { edited: Set<string>; uncertain: Set<string> };
+
 export function reviewedApproval(
   load: (id: string) => Promise<AuthoringProposalDetail>, approve: (detail: AuthoringProposalDetail) => Promise<unknown>,
-  changed: Set<string>,
+  batch: BatchFiles,
 ) {
   return async (reviewed: AuthoringProposalDetail) => {
     const files = [reviewed.proposal.target_relpath, ...Object.keys(reviewed.diffs ?? {})];
+    const moved = files.some(file => batch.edited.has(file));
     let current = reviewed;
-    if (files.some(file => changed.has(file))) {
-      current = await load(reviewed.proposal.id);
-      if (!sameChange(reviewed, current, changed)) throw new Error(changedSinceReview);
+    if (moved || files.some(file => batch.uncertain.has(file))) {
+      const latest = await load(reviewed.proposal.id);
+      if (!sameChange(reviewed, latest, batch.edited)) throw new Error(changedSinceReview);
+      // Only an edit made here justifies a newer revision. Otherwise the service must match the reviewed one.
+      if (moved) current = latest;
     }
-    // A lost reply can still mean the change was applied, so later proposals check these files either way.
-    files.forEach(file => changed.add(file));
-    await approve(current);
+    try {
+      await approve(current);
+    } catch (error) {
+      files.forEach(file => batch.uncertain.add(file));
+      throw error;
+    }
+    files.forEach(file => batch.edited.add(file));
   };
 }

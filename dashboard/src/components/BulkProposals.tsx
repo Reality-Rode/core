@@ -5,7 +5,7 @@ import { RecordType } from "@/components/RecordType";
 import { Drawer } from "@/components/ui";
 import { discardAuthorProposal, getAuthorProposal, listProposalBlockers, type AuthoringProposal } from "@/lib/api";
 import {
-  approvalOrder, approveReviewedProposal, holdReason, isOwnerReviewed, reviewedApproval, runInOrder, type BulkResult, type BulkReview,
+  approvalOrder, approveReviewedProposal, holdReason, isOwnerReviewed, reviewedApproval, runInOrder, type BatchFiles, type BulkResult, type BulkReview,
 } from "@/lib/bulkProposals";
 
 export type BulkAction = "approve" | "discard";
@@ -58,8 +58,8 @@ export function BulkProposalDrawer({ action, proposals, organization, organizati
   const [running, setRunning] = useState(false);
   const [stopping, setStopping] = useState(false);
   const stopped = useRef(false);
-  // Files edited by approvals here. It outlives one run so continuing after Stop still checks for overlap.
-  const changed = useRef(new Set<string>());
+  // Outlives one run so continuing after Stop still checks for overlap.
+  const batch = useRef<BatchFiles>({ edited: new Set(), uncertain: new Set() });
   const loading = useRef<AbortController | null>(null);
   const summary = useRef<HTMLParagraphElement>(null);
 
@@ -124,7 +124,7 @@ export function BulkProposalDrawer({ action, proposals, organization, organizati
       const approve = reviewedApproval(
         id => getAuthorProposal(id, true, undefined, organization),
         detail => approveReviewedProposal(organization, detail),
-        changed.current,
+        batch.current,
       );
       const details = ready.flatMap(item => {
         const review = reviews[item.id];
