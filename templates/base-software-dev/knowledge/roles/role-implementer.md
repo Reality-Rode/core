@@ -10,6 +10,10 @@ required_ids: [note-eval-on-dashboard, policy-auth, policy-secrets, policy-assig
 allowed_tags: [implementation]
 forbidden: [redesign-plan]
 model_hint: xai/grok-4.3#low
+model_hints:
+  xai: xai/grok-4.3#low
+  openai: openai/gpt-6.2-sol#medium
+  anthropic: anthropic/claude-sonnet-5-6
 output_contract: code and tests inside the assigned paths, with files changed and the test commands run and their results
 ---
 

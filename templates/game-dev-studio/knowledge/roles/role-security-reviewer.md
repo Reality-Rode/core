@@ -12,7 +12,9 @@ allowed_tags: [security, threat-model, trust-boundaries]
 forbidden: [edit-code, redesign-plan, approve-release, release-build, accept-build, merge-changes, upload-to-store, publish-externally]
 model_hint: xai/grok-4.7#high
 model_hints:
+  xai: xai/grok-4.7#high
   openai: openai/gpt-6.2-sol#medium
+  anthropic: anthropic/claude-opus-5-6
 output_contract: security verdict with severity, exact references, and evidence for each finding
 ---
 

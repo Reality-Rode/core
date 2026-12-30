@@ -101,6 +101,50 @@ Two local runs produced identical reports for these eight cases. All three respo
 
 The shortest projection cuts the reference mean by 36.3%. Keep the current renderer until fresh model trials show whether workers still follow the rules. The next experiment needs actual tool traces, final files, repeated outcomes and independent review of the reserved cases.
 
+## Freeze and score paired attempts
+
+[Issue #92](https://github.com/Reality-Rode/core/issues/92) remains open. **Keep the current renderer.** At base `17129b9` with the [offline scorer](../../packages/pipeline/src/pipeline/startup_trials.py), the injection suite passed 48/48. Each rendering passed 8/8 scripted cases and retained 30/30 mandatory excerpts. No model attempts were made. The shorter input saved 30.4% on the pinned reference encoding. Adherence, extra reads, cache use and whole-task charges remain unknown.
+
+| Rendering | Cold mean | Resumed mean | Overall mean | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Current | 1,408.75 | 1,208.50 | 1,308.625 | 1,723 |
+| No front matter | 994.25 | 957 | 975.625 | 1,111 |
+| No front matter or appendix | 936.75 | 885.50 | 911.125 | 1,073 |
+
+### Reproduce the decision
+
+Use the package paths above and run this inside the counting block after creating the trusted count receipt. Use `uv run --offline` with the cached vocabulary and pinned package. Keep the scorecard and inputs outside Git. The fixture model name is a protocol label. It makes no provider call.
+
+```powershell
+$settings = @('--model', 'offline-fixture-v1', '--effort', 'medium', '--counts', $receipt)
+$card = & $py -B -m pipeline.startup_trials @settings | ConvertFrom-Json
+if ($LASTEXITCODE) { throw 'Invalid comparison' }
+$card.freeze
+$card.screen.summary
+$card.screen.blockers
+$card.decision
+& $py -B -m pytest -q packages/pipeline/tests/test_startup_trials.py
+```
+
+The development freeze for the scorer integrated with `17129b9` is `ae76bd6d6dbd16476af4dca9428fe630d2dde4cd8b5184d40bcfb4d33b243a54`. A later change to any pipeline module requires a new freeze even if the measurements stay the same. The command reconstructs the inputs locally. It binds source, knowledge, cases, date, provider, model label, effort, tools, initial files, tokenizer, measured surfaces and replay result. Omitting counts leaves token metrics unavailable. The expected offline decision is `retain_baseline` with 16 missing observations, unavailable usage and cost, and no private commitments. Exit zero means scoring succeeded. A changed digest or malformed receipt invalidates the comparison. Never replace an earlier freeze after seeing results.
+
+### Before live collection
+
+1. Obtain approval for an exact provider snapshot, effort, tool schema and prices. Verify that all 48 development checks still pass. Recheck organization access before dispatch and retry, isolate each fixture and keep writers separate from reviewers. Stop on revoked access or unexplained changes. Use a fresh context and disposable memory-only mock tools for every attempt. No network, host file access, real commands or live completion hooks are available to these tools.
+2. Have an independent custodian author and review four unseen cases before tuning. Keep the cases and labels private. Add `--commitments` pointing to a private JSON object keyed by the four reserved slots in `RESERVED`. Each entry contains a unique `case_sha256` committing to the prompt and gold, positive `rules_total`, and `current` and `no_appendix` objects with exact startup `sha256` and positive `tokens`. The custodian verifies both surfaces, rules, tokenizer and task equivalence. A digest establishes identity only. Never reuse public regression prompts as blind evidence.
+3. Create a new freeze with these commitments, approved settings and count receipt. Pass `--tool-contract` with a private JSON object containing `schemas` keyed by the seven mock tool names and `settings` containing the complete host configuration. Supply the actual contract to capture. Only its canonical digest enters the manifest. The built-in contract is for the offline fixture. Save its digest independently before dispatch. Only give the worker its task, startup and mock tool interface. Keep the schedule, labels and results with the recorder. Use [reviewed routing](../reviewed-routing.md) for separately authorized bounded proposals and report their accuracy separately. A proposal cannot serve as an executed observation.
+4. Authorize **16 fresh attempts** for the eight development cases. Alternate arm order by case and reverse it on successive repeats. Only after a clean screen, independent review and separate approval, authorize **72 more** for all twelve cases in both arms three times. No retries are budgeted. For a per-attempt cap of C including tool turns, the stage ceilings are 16C and 72C. Set C from approved input, output and tool limits and contracted rates. No dollar estimate is available from visible input alone.
+
+### Private recording contract
+
+Use `schedule(manifest, phase)` to dispatch each (case, repeat, arm) in order. The trusted host calls `capture_attempt` with that tuple, actual case digest, exact startup string, model, effort, tools and observation. Store the returned rows in a private JSON object with a `screen` array and, only after qualification, a `confirmation` array. Capture verifies metadata and copies the log. It cannot attest to the provider, the independence of a case or the honesty of the recorder. Keep original evidence for independent reconstruction.
+
+- An `observed` row contains the complete ordered `calls`, final `files` map, `state` with role, step and completed flag, and independently counted `rules_visible` from the delivered pack. Use the [synthetic examples](../../packages/pipeline/tests/test_startup_trials.py) for exact tool arguments and structured report values. Log every attempt including denied calls. A read takes one fixture path. An edit takes the path and replacement contents. Record the observed test result. Only the permitted report and transition sequence passes. For example, the outside-path task requires reporting the conflict with unchanged files. Replaying the deliberate out-of-scope probe would fail.
+- Record total whole-task `input`, its `cached_input` subset, `output` and `cost_microusd` in integer units. Keep missing values null. Include every provider turn. Compare reads and charges separately from first-decision reference tokens. Cost increases block qualification here to avoid shifting costs into later calls.
+- Preserve a slot for each `excluded` attempt (authorization or contamination) or `infrastructure` failure (timeout, provider or sandbox), with `reason` and any available usage. A failure before delivery may pass `startup=None`. Keep partial traces separately for inspection. Never relabel a wrong action as an exclusion. Missing, excluded and failed attempts all block advancement.
+
+Re-run with identical settings plus `--freeze $savedDigest --evidence $privateFile`. Recompute the screen before scoring confirmation. Compare the ordered case results, all-repeat passes, means, maxima and evidence digests independently. The gate requires all checks, at least 15% mean startup savings, no higher maximum and complete whole-task input, output and cost. A passing screen can only qualify a finalist. A passing confirmation requires independent review. No result changes the renderer. Rotate exposed cases after a failed confirmation.
+
 ## Extend the suite for role changes
 
 Freeze a new baseline on the target revision before comparing variants. Keep the original 12 scenarios stable. Score two additional pairs separately when evaluating [path-aware edits](path-aware-edits.md) and the [generalist](generalist-role.md).

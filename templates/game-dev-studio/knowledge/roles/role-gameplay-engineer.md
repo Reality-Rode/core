@@ -12,7 +12,9 @@ allowed_tags: [gameplay, implementation, movement, collision, cooldown]
 forbidden: [edit-protected-tests, change-acceptance-criteria, approve-release, release-build, accept-build, merge-changes, upload-to-store, publish-externally]
 model_hint: xai/grok-4.3#low
 model_hints:
+  xai: xai/grok-4.3#low
   openai: openai/gpt-6.2-sol#medium
+  anthropic: anthropic/claude-sonnet-5-6
 output_contract: assigned gameplay code, one readiness signal, an input replay, and a measured trajectory
 ---
 
