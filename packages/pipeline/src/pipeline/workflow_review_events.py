@@ -184,19 +184,31 @@ def _project(run: Record, assignments: dict[str, Record], events: list[Record]) 
     # Keep that assignment in coverage without inferring a verdict from run state.
     if not any(request["status"] == "open" for request in requests.values()):
         return list(requests.values())
-    # Individual worker submissions don't complete a multi-worker gate.
-    partial = {event["actor_assignment_id"] for event in events if event["type"] == "worker_submitted"}
-    for submission in run["submissions"].values():
-        actor_id = submission.get("assignment_id")
-        if actor_id in actor_requests and actor_id not in partial:
-            request, _, _ = actor_requests[actor_id]
-            if request["status"] == "open":
+    # Only joined steps appear in accepted or feed a downstream assignment.
+    # The latter retains proof of a join even after a subsequent rewind.
+    joined = {s["submission_id"] for step in run["accepted"].values() for s in step.values()}
+    joined.update(parent for a in assignments.values() for parent in a["predecessor_submission_ids"])
+    accepted = {
+        (actor["step_id"], actor["revision"])
+        for event in events if event["type"] == "step_accepted"
+        if (actor := assignments.get(event["actor_assignment_id"]))
+    }
+    for submission_id in joined:
+        actor_id = run["submissions"][submission_id]["assignment_id"]
+        if actor_id in actor_requests:
+            request, actor, _ = actor_requests[actor_id]
+            if request["status"] == "open" and (actor["step_id"], actor["revision"]) not in accepted:
                 request["status"] = "missing"
+    # A recorded rejection by an excluded actor (e.g. a mock peer) must
+    # never be attributed to a live reviewer of the same predecessor.
+    recorded = {event["event_id"] for event in events if event["type"] == "rejected"}
     returned = set()
     for finding in run["findings"].values():
         for entry in finding.get("history", []):
             try:
-                returned.add((entry["reviewer_step_id"], entry["packet"]["revision"], entry["submission_id"]))
+                packet = entry["packet"]
+                if packet["event_id"] not in recorded:
+                    returned.add((entry["reviewer_step_id"], packet["revision"], entry["submission_id"]))
             except (KeyError, TypeError):
                 continue
     for (gate, revision, parents), request in requests.items():

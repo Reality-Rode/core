@@ -1,12 +1,15 @@
 """Reconcile synthetic assignments with the two private readers and dashboard."""
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
-from pipeline import export_ui, review_events, review_metrics, session_hook
+from pipeline import export_ui, review_events, review_metrics, session_hook, workflow_engine
+from pipeline.injector import _parse_frontmatter
 from pipeline.org_context import resolve_org
-from pipeline.workflow_controller import STORE_FILENAME
+from pipeline.workflow_controller import STORE_FILENAME, provider_binding
+from pipeline.workflow_spec import parse_workflow_spec
 from pipeline.workflow_store import WorkflowStore
 from test_org_runtime import org_repo
 from test_review_events import decision, finding, request, session
@@ -43,6 +46,46 @@ def test_lost_managed_decision_is_neither_pending_nor_canceled(tmp_path, verdict
     assert gate["requests"]["missing"] == 1
     assert gate["coverage"] == {"count": 0, "n": 1, "value": 0}
     assert gate["first"] == {"count": 0, "n": 0, "value": None}
+
+
+@pytest.mark.parametrize("scenario", ["pending", "mock-return", "partial-then-mock-return", "joined"])
+def test_partial_work_and_excluded_workers_are_not_lost_decisions(tmp_path, scenario):
+    store = WorkflowStore(tmp_path / STORE_FILENAME)
+    path = Path(__file__).resolve().parents[3] / "knowledge/workflows/feature-delivery-v2.md"
+    raw = _parse_frontmatter(path.read_text(encoding="utf-8"))
+    step = next(step for step in raw["steps"] if step["step_id"] == "review")
+    step["workers"] = [{"id": name, "assigned_paths": []} for name in ("left", "right")]
+    workflow_engine.create_run(
+        store, organization_id="default", repository_id="fixture", root_session_id="pair",
+        spec=parse_workflow_spec(raw, organization_id="default"), baseline_digest="sha256:" + "a" * 64,
+    )
+    reach_test(store, "pair")
+    submit(store, assign(store, "pair"), "report")
+
+    def worker(name, provider):
+        return workflow_engine.create_assignment(
+            store, run_id="pair", expected_version=store.get_run("pair")["version"],
+            step_id="review", agent_id=name, input_artifact_ids=["art-report"],
+            provider=provider_binding("default", provider, "fixture"),
+        )
+
+    left = worker("left", "codex-local")
+    right = worker("right", "mock" if "mock" in scenario else "codex-local")
+    if scenario != "mock-return":
+        partial = submit(store, left, "partial")
+        with store.transaction() as db:
+            assert db.execute("DELETE FROM events WHERE event_id = ?", (partial["event_id"],)).rowcount == 1
+    if "mock" in scenario:
+        packet = {**rejection(right, "mock-return", "art-report"), "failed_check": "trusted-review"}
+        send_return(store, right, "report", packet)
+    elif scenario == "joined":
+        accepted = submit(store, right, "joined")
+        with store.transaction() as db:
+            assert db.execute("DELETE FROM events WHERE event_id = ?", (accepted["event_id"],)).rowcount == 1
+    rows = review_metrics.load_reviews(tmp_path, "default")
+    review, = [r for r in rows if r["gate"] == "review"]
+    assert review["status"] == {"pending": "open", "joined": "missing"}.get(scenario, "canceled")
+    assert review["decision"] is None
 
 
 def test_assignment_to_dashboard_in_selected_organization(org_repo, capsys):
