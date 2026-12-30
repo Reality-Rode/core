@@ -553,8 +553,10 @@ def test_provider_scoped_model_hints(tmp_path: Path, monkeypatch, capsys):
     assert default["model_hint"] == "xai/grok-4.7#high"
     assert default["provider"] is None
     assert default["model_hints"] == {
-        "xai": "xai/grok-4.7#high", "openai": "openai/gpt-6.3-astra#high"
+        "xai": "xai/grok-4.7#high", "openai": "openai/gpt-6.3-astra#high",
+        "anthropic": "anthropic/claude-opus-5-6",
     }
+    assert default["model_hint_source"] == "fallback"
 
     for provider in ("openai", " Codex "):
         session = "openai" if provider == "openai" else "codex"
@@ -580,4 +582,12 @@ def test_provider_scoped_model_hints(tmp_path: Path, monkeypatch, capsys):
     assert cli("env-xai", "admit", "--task", "plan", "--provider", "xai")["model_hint"] == "xai/grok-4.7#high"
 
     unknown = cli("unknown", "admit", "--task", "plan", "--provider", "unknown")
-    assert unknown["model_hint"] == "xai/grok-4.7#high"
+    assert unknown["model_hint"] is None
+    assert unknown["model_hint_source"] == "none"
+    assert unknown["model_hints"]["xai"] == "xai/grok-4.7#high"
+
+    for provider in ("anthropic", "claude", " Claude-Code "):
+        claude = cli(f"claude-{provider.strip()}", "admit", "--task", "plan", "--provider", provider)
+        assert claude["provider"] == "anthropic"
+        assert claude["model_hint"] == "anthropic/claude-opus-5-6"
+        assert claude["model_hint_source"] == "exact"

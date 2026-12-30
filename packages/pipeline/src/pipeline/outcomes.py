@@ -6,8 +6,12 @@ must protect the input files from workers. This is not an authorization gate.
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import json
+import secrets
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
 
@@ -18,6 +22,8 @@ from .org_resolver import confined_path
 
 
 Identifier = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^\S+$")]
+Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+WriterKeys = Mapping[str, bytes]
 
 
 class _Binding(BaseModel):
@@ -28,9 +34,25 @@ class _Binding(BaseModel):
     run_id: Identifier
     operation_id: Identifier
     revision: Identifier
+    # Legacy intake still contributes to the denominator, never to verified credit.
+    input_sha256: Digest | None = None
+    worker_id: Identifier | None = None
+    verifier_id: Identifier | None = None
+    owner_id: Identifier | None = None
+    mac: Digest | None = None
+
+    def writer(self) -> str:
+        participants = {"intake", self.worker_id, self.verifier_id, self.owner_id}
+        if not (self.worker_id and self.verifier_id and self.owner_id and self.input_sha256) or len(participants) != 4:
+            raise ValueError("Require exact input and distinct intake, worker, verifier and owner")
+        if isinstance(self, Evidence):
+            return self.verifier_id
+        if isinstance(self, Decision):
+            return self.owner_id
+        return "intake"
 
     def matches(self, job: Job) -> bool:
-        return all(getattr(self, name) == getattr(job, name) for name in _Binding.model_fields)
+        return all(getattr(self, name) == getattr(job, name) for name in _Binding.model_fields if name != "mac")
 
 
 class Job(_Binding):
@@ -39,11 +61,51 @@ class Job(_Binding):
 
 
 class Evidence(_Binding):
-    effect: Literal["passed", "failed"]
+    effect: Literal["passed", "failed", "unverified"]
 
 
 class Decision(_Binding):
     approval: Literal["accepted", "rejected"]
+
+
+_FILES = {Job: "production/intake.jsonl", Evidence: "production/evidence.jsonl",
+          Decision: "production/decisions.jsonl"}
+
+
+def _mac(row: _Binding, key: bytes) -> str:
+    if not isinstance(key, bytes) or len(key) != 32:
+        raise ValueError("A separate 32-byte writer key is required")
+    message = json.dumps(
+        ["outcome-v1", _FILES[type(row)], row.model_dump(exclude={"mac"})],
+        sort_keys=True, separators=(",", ":"),
+    ).encode("ascii")
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+def seal(row: Job | Evidence | Decision, *, writer_id: str, key: bytes) -> dict[str, Any]:
+    """Create a receipt with the caller's own key. The reader pins trusted keys separately."""
+    if row.mac is not None or row.writer() != writer_id:
+        raise ValueError("Unexpected writer or already sealed receipt")
+    return {**row.model_dump(), "mac": _mac(row, key)}
+
+
+def append_receipt(data_dir: Path, row: Job | Evidence | Decision, *, writer_id: str, key: bytes) -> None:
+    """Append only. A repeated job or attempt makes the corresponding result ambiguous."""
+    receipt = seal(row, writer_id=writer_id, key=key)
+    path = confined_path(data_dir, _FILES[type(row)])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("ab") as stream:
+        stream.write(json.dumps(receipt).encode("ascii") + b"\n")
+
+
+def _authenticated(row: _Binding, keys: WriterKeys) -> bool:
+    try:
+        key = keys.get(row.writer())
+        if key is None:
+            return False
+        return row.mac is not None and hmac.compare_digest(row.mac, _mac(row, key))
+    except ValueError:
+        return False
 
 
 _Label = TypeVar("_Label", Evidence, Decision)
@@ -54,6 +116,21 @@ def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     if len(obj) != len(pairs):
         raise ValueError("Ambiguous JSON object")
     return obj
+
+
+def read_writer_keys(source: str, org_id: str) -> dict[str, bytes]:
+    """Decode one trusted organization key map from a dedicated input stream."""
+    try:
+        config = json.loads(source, object_pairs_hook=_unique_keys)
+        if not isinstance(config, dict) or set(config) != {org_id} or not isinstance(config[org_id], dict):
+            raise ValueError
+        keys = {name: bytes.fromhex(value) for name, value in config[org_id].items()}
+        if ("intake" not in keys or any(len(key) != 32 for key in keys.values())
+                or len(set(keys.values())) != len(keys)):
+            raise ValueError
+        return keys
+    except (TypeError, ValueError, RecursionError):
+        raise ValueError("Invalid outcome writer configuration for selected organization") from None
 
 
 def _rows(
@@ -88,17 +165,32 @@ def _rows(
     return rows, invalid
 
 
-def _by_job(rows: list[_Label]) -> dict[str, list[_Label]]:
-    index = defaultdict(list)
-    for row in rows:
-        index[row.job_id].append(row)
-    return index
+def _unique_receipts(rows: list[_Label]) -> dict[str, _Label]:
+    jobs = Counter(row.job_id for row in rows)
+    runs = Counter(row.run_id for row in rows)
+    return {
+        row.job_id: row for row in rows
+        if jobs[row.job_id] == runs[row.run_id] == 1
+    }
 
 
-def _single_match(job: Job, candidates: list[_Label]) -> _Label | None:
-    if len(candidates) == 1 and candidates[0].matches(job):
-        return candidates[0]
-    return None
+def _from_receipts(
+    jobs: list[Job],
+    runs: list[dict[str, Any]],
+    evidence: list[Evidence],
+    decisions: list[Decision],
+    *,
+    keys: WriterKeys,
+    invalid_rows: int = 0,
+) -> dict[str, Any]:
+    # The trust map comes from the operator, never from a receipt or a worker run.
+    if any(not isinstance(key, bytes) for key in keys.values()) or len(set(keys.values())) != len(keys):
+        keys = {}
+    # Authenticate before joining, but count duplicates before discarding bad signatures.
+    rejected = {row.job_id for row in jobs if not _authenticated(row, keys)}
+    observations = [r for r in _unique_receipts(evidence).values() if _authenticated(r, keys)]
+    approvals = [r for r in _unique_receipts(decisions).values() if _authenticated(r, keys)]
+    return _reconcile(jobs, runs, observations, approvals, rejected=rejected, invalid_rows=invalid_rows)
 
 
 def _reconcile(
@@ -107,16 +199,19 @@ def _reconcile(
     evidence: list[Evidence],
     decisions: list[Decision],
     *,
+    rejected: set[str] | None = None,
     invalid_rows: int = 0,
 ) -> dict[str, Any]:
-    """Join one organization's snapshot by exact identity, never by task name or recency."""
+    """Join trusted in-memory fixtures or prechecked receipts. Never ingest files here."""
+    rejected = rejected or set()
     attempts = defaultdict(list)
     for run in runs:
         attempts[(run.get("org_id", "default"), run["id"])].append(run)
     job_counts = Counter(job.job_id for job in jobs)
     run_counts = Counter(job.run_id for job in jobs)
-    observations = _by_job(evidence)
-    approvals = _by_job(decisions)
+    observations = _unique_receipts(evidence)
+    approvals = _unique_receipts(decisions)
+    observed = {row.job_id for row in evidence}
     details = []
     scores, effects = [], []
     labeled = known_claims = silent = 0
@@ -129,11 +224,15 @@ def _reconcile(
         declared = run.get("outcome")
         if declared not in ("passed", "failed"):
             declared = "unknown"
-        candidates = observations[job.job_id]
-        observation = _single_match(job, candidates) if run else None
-        decision = _single_match(job, approvals[job.job_id]) if run else None
+        trusted = job.job_id not in rejected
+        observation = observations.get(job.job_id)
+        decision = approvals.get(job.job_id)
+        if not (run and trusted and observation and observation.matches(job)):
+            observation = None
+        if not (run and trusted and decision and decision.matches(job)):
+            decision = None
         approval = "not_required"
-        if job.approval_required:
+        if job.approval_required or not trusted:
             approval = decision.approval if decision else "pending"
         effect = observation.effect if observation else "unverified"
         if ambiguous:
@@ -144,9 +243,13 @@ def _reconcile(
             status, reason = "failed", "Policy check failed"
         elif effect == "failed":
             status, reason = "failed", "Independent check failed"
+        elif not trusted:
+            status, reason = "pending", "Intake not authenticated"
         elif not observation:
-            reason = "Stale or conflicting evidence" if candidates else "Awaiting independent check"
+            reason = "Stale or conflicting evidence" if job.job_id in observed else "Awaiting independent check"
             status = "pending"
+        elif effect == "unverified":
+            status, reason = "pending", "Independent result unknown"
         elif policy == "unknown":
             status, reason = "pending", "Policy result unknown"
         else:
@@ -156,7 +259,7 @@ def _reconcile(
             "number": number, "status": status, "policy": policy, "declared": declared,
             "effect": effect, "approval": approval, "reason": reason,
         })
-        if observation:
+        if effect in ("passed", "failed"):
             labeled += 1
             if declared != "unknown":
                 known_claims += 1
@@ -185,15 +288,16 @@ def _reconcile(
     }
 
 
-def load_outcomes(data_dir: Path, org_id: str) -> dict[str, Any]:
+def load_outcomes(data_dir: Path, org_id: str, *, keys: WriterKeys | None = None) -> dict[str, Any]:
     jobs, invalid = _rows(data_dir, "production/intake.jsonl", org_id, Job)
     if not jobs:
         return _reconcile([], [], [], [], invalid_rows=invalid)
     runs, bad_runs = _rows(data_dir, "role-runs.jsonl", org_id, None)
     evidence, bad_evidence = _rows(data_dir, "production/evidence.jsonl", org_id, Evidence)
     decisions, bad_decisions = _rows(data_dir, "production/decisions.jsonl", org_id, Decision)
-    return _reconcile(
-        jobs, runs, evidence, decisions,
+    return _from_receipts(
+        jobs, runs, evidence if not bad_evidence else [], decisions if not bad_decisions else [],
+        keys={} if invalid or bad_runs else keys or {},
         invalid_rows=invalid + bad_runs + bad_evidence + bad_decisions,
     )
 
@@ -210,23 +314,40 @@ def outcome_evals() -> list[dict[str, Any]]:
     expected = {"build": "current"}
     first = runner.run_single(write, "build", expected)
     repeat = runner.run_single(lambda task, sor: dict(expected), "build", expected)
-    binding = dict(org_id="default", job_id="j1", run_id="r1", operation_id="o1", revision="current")
-    jobs = [
-        Job(**binding, approval_required=False),
-        Job(**{**binding, "job_id": "j2", "run_id": "r2"}, approval_required=False),
+    # Require the positive and negative paths to pass the same authentication checks.
+    keys = {name: secrets.token_bytes(32) for name in ("intake", "reader", "owner")}
+    binding = dict(org_id="default", operation_id="o1", revision="current",
+                   input_sha256=hashlib.sha256(b"build").hexdigest(),
+                   worker_id="worker", verifier_id="reader", owner_id="owner")
+
+    attempts = {1: first.run_id, 2: repeat.run_id}
+
+    def signed(model, n, **fields):
+        row = model(**{**binding, "job_id": f"j{n}", "run_id": attempts.get(n, f"r{n}"), **fields})
+        return model(**seal(row, writer_id=row.writer(), key=keys[row.writer()]))
+
+    jobs = [signed(Job, n, approval_required=False) for n in range(1, 7)]
+    runs = [dict(id=attempts.get(n, f"r{n}"), outcome="passed", compliant=True) for n in range(1, 6)]
+    duplicate = signed(Evidence, 4, effect="passed")
+    forged = Evidence(**seal(Evidence(**binding, job_id="j5", run_id="r5", effect="passed"),
+                             writer_id="reader", key=keys["owner"]))
+    evidence = [
+        signed(Evidence, 1, effect=first.verification),
+        signed(Evidence, 2, effect=repeat.verification),
+        signed(Evidence, 3, revision="old", effect="passed"),
+        duplicate, duplicate, forged, signed(Evidence, 6, effect="passed"),
     ]
-    stale = Evidence(**{**binding, "revision": "old"}, effect="passed")
-    report = _reconcile(jobs, [{"id": "r1", "outcome": "passed", "compliant": True}], [stale], [])
-    rows = report["job_outcomes"]["jobs"]
+    rows = _from_receipts(jobs, runs, evidence, [], keys=keys)["job_outcomes"]["jobs"]
     checks = {
-        "Fresh write verifies": first.passed and first.verification == "passed",
-        "No-op cannot reuse a prior write": not repeat.passed and repeat.verification == "failed",
-        "Stale revision stays unverified": rows[0]["status"] == "pending" and rows[0]["effect"] == "unverified",
-        "Intake without a run stays visible": rows[1]["status"] == "missing",
+        "Fresh write verifies": (first.passed and rows[0]["status"] == "verified", rows[0]),
+        "No-op cannot reuse a prior write": (not repeat.passed and rows[1]["status"] == "failed", rows[1]),
+        "Stale revision stays unverified": (
+            all(r["status"] == "pending" and r["effect"] == "unverified" for r in rows[2:5]), rows[2]),
+        "Intake without a run stays visible": (rows[5]["status"] == "missing", rows[5]),
     }
     now = datetime.now(timezone.utc).isoformat()
     return [
-        dict(task_id=name, agent_id="outcome-integrity", passed=passed,
+        dict(task_id=name, agent_id="outcome-integrity", passed=passed, verification=row["effect"],
              score=float(passed), faults=[] if passed else ["outcome-integrity"], timestamp=now)
-        for name, passed in checks.items()
+        for name, (passed, row) in checks.items()
     ]

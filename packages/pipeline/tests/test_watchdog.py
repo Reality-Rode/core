@@ -432,7 +432,8 @@ def test_schema_and_workflow_configuration():
     role = validate_frontmatter(
         _parse_frontmatter((KDIR / "roles" / "role-monitor.md").read_text(encoding="utf-8"))
     )
-    assert role.model_hints == {"xai": "xai/grok-4.3#low", "openai": "openai/gpt-6-luna#low"}
+    assert role.model_hints == {"xai": "xai/grok-4.3#low", "openai": "openai/gpt-6-luna#low",
+                                "anthropic": "anthropic/claude-haiku-5-5"}
     assert role.forbidden == ["edit-code"]
     validate_frontmatter(
         _parse_frontmatter((KDIR / "workflows" / "feature-delivery.md").read_text(encoding="utf-8"))
