@@ -112,7 +112,7 @@ def test_harness_writers_and_readers_agree(checkout, home, monkeypatch):
     monkeypatch.setattr(claude_hook, "find_code_root", lambda: checkout)
     monkeypatch.setattr(experiment_registry, "resolve_primary_checkout", lambda _=None: checkout)
     assert session_hook._resolve_session_data_dir() == data
-    arguments = type("Arguments", (), {"org": None, "data_dir": None, "knowledge_dir": None})
+    arguments = type("Arguments", (), {"org": None, "data_dir": None, "knowledge_dir": None, "launcher": None})
     assert claude_hook.Adapter(arguments).data == data
     assert experiment_registry.resolve_experiments_dir(checkout) == data / "experiments"
     write(data / PACK_JOURNAL, "{}")
