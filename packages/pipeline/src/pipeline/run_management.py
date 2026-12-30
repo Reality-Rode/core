@@ -282,7 +282,7 @@ def _health(org: OrgPaths, run: dict, saved: str | None, task: str | None, catal
         return "unknown", "Could not verify the current workflow or permissions. Check recovery in chat.", False
 
 
-def _list(org: OrgPaths, payload: dict, target: Impact | None) -> list[dict]:
+def _list(org: OrgPaths, payload: dict, target: Impact | None, *, active_only: bool = False) -> list[dict]:
     path = _store_path(org)
     if not path.exists():
         return []
@@ -297,6 +297,8 @@ def _list(org: OrgPaths, payload: dict, target: Impact | None) -> list[dict]:
             args.append(resolve_reference(org, payload["run_id"]))
         for key, encoded, saved, task in db.execute(query + " ORDER BY r.rowid DESC", args).fetchall():
             run = json.loads(encoded)
+            if active_only and run.get("status") not in ACTIVE:
+                continue
             block_reason = target.block_reason(run) if target else None
             if target and block_reason is None:
                 continue
@@ -318,6 +320,11 @@ def _list(org: OrgPaths, payload: dict, target: Impact | None) -> list[dict]:
                 "can_cancel": run["status"] in ACTIVE, "can_restart": restart,
             })
     return rows
+
+
+def list_active(org: OrgPaths) -> list[dict]:
+    """Active runs and their health. Reading changes no run and needs no operator credential."""
+    return _list(org, {}, None, active_only=True)
 
 
 def _cancel(org: OrgPaths, key: str, version: int) -> None:

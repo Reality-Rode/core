@@ -83,6 +83,10 @@ export function watchdogSessions(rows: WatchdogSession[], profiles: WatchdogProf
   };
 }
 
+export const watchdogDismissalStorageKey = (organization: string) => `rr.watchdog.dismissed.v1.${organization}`;
+// Storage events reach other tabs only, so the shield also tells its own tab.
+export const WATCHDOG_DISMISSALS_CHANGED = "rr:watchdog-dismissals";
+
 export function watchdogAlertKey(row: WatchdogSession): string {
   return JSON.stringify([
     row.session_id, row.team_id ?? null, row.workflow_id, row.role_id, row.verdict, row.updated_at,

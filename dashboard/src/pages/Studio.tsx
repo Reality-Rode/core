@@ -1185,7 +1185,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         </div>
       ) : null}
       {activeTab !== "guides" && authoringEnabled && canStartRun && organization &&
-        <ErrorBoundary variant="panel" name="Watchdog"><WatchdogPanel organization={organization} teamId={teamId} team={map} /></ErrorBoundary>}
+        <ErrorBoundary variant="panel" name="Watchdog"><WatchdogPanel organization={organization} teamId={teamId} team={map}
+          startOpen={searchParams.get("watchdog") === "open"} /></ErrorBoundary>}
       <ErrorBanner message={error} title="Authoring error" />
       {needsProviders && <ErrorBanner message={providersError} title="Draft providers unavailable" />}
       <ErrorBanner message={catalogError} title="Team catalog unavailable" />
