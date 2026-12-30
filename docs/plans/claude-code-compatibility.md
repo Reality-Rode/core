@@ -186,6 +186,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-04. Hook adapter: admit, inject, record
 
+**Status.** Built, awaiting merge. It also handles `SessionEnd`, so a finished session is recorded at the next start. Without that event, a draft waits 24 hours. A child's role is chosen from its agent type, or is its parent's role when the type suggests none, because `SubagentStart` carries no prompt. Prompts are not saved, so a first task is recorded as "Claude Code session". Nothing is registered for users until CC-06.
+
 **Problem.** Admission and recording depend on the model remembering to run commands, and the obvious hook setup fails silently (F2).
 
 **Files.** New `P/claude_hook.py`, new `T/test_claude_hook.py`, small additions to `P/session_hook.py` if a public function is missing.
