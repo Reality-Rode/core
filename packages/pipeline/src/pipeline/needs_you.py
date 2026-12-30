@@ -21,13 +21,17 @@ from .workflow_store import read_assignment, read_run
 _REFRESH_SECONDS = 30
 
 
-def stop_row(state: dict) -> dict | None:
-    """The shield's row for a session that is stopped now, with the time it stopped."""
+def stop_row(state: dict) -> dict | bool | None:
+    """The shield's row for a session that is stopped now, with the time it stopped. False if it can't be made out."""
     try:
         row = _summary(state, {})
     except (ValueError, TypeError, AttributeError):
-        return None
-    if (row is None or row["verdict"] != "reset_or_compact" or row["completed"] or row["acknowledged"]
+        row = None
+    if row is None:
+        watchdog = state.get("watchdog")
+        latched = isinstance(watchdog, dict) and watchdog.get("reset_required")
+        return False if latched and not state.get("completed") and state.get("cancelled") is not True else None
+    if (row["verdict"] != "reset_or_compact" or row["completed"] or row["acknowledged"]
             or row.get("cancelled")):
         return None
     # The decision keeps the time of the stop. Any other time moves with each later check.
@@ -78,8 +82,8 @@ def _paused_since(db: sqlite3.Connection, run_id: str) -> object:
 
 
 def _waiting_runs(org: OrgPaths) -> tuple[list[dict], bool]:
-    rows, checked = [], True
-    active = list_active(org)
+    rows = []
+    active, checked = list_active(org)
     if not active:
         return rows, checked
     path = org.data_dir / STORE_FILENAME

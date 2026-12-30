@@ -18,14 +18,17 @@ export type NeedsItem = ItemBase & (
   | { kind: "proposal"; proposal_id: string | null }
 );
 export type NeedsSource = "stops" | "runs" | "proposals";
-type NeedsReply = { version: string; items: NeedsItem[]; unavailable: NeedsSource[] };
+type NeedsReply = { version: string; items: NeedsItem[]; unavailable: (NeedsSource | "board")[] };
 export type NeedsState = { reply: NeedsReply | null; error: string | null; missing: boolean };
 export type NeedsYou = {
   // What still waits after the shield's dismissals, longest wait first.
   items: NeedsItem[];
   // False until a first reply arrives.
   checked: boolean;
+  // Sources that may hold items this list lacks.
   unavailable: NeedsSource[];
+  // True when the saved project choices can't be read. The list is complete, but names no features.
+  featuresUnknown: boolean;
   error: string | null;
   // True when this dashboard has no such service, as in a static export.
   missing: boolean;
@@ -35,7 +38,6 @@ export type NeedsYou = {
 // Off the Projects page only the menu's count needs the list.
 export const MENU_POLL_MS = 30_000;
 const NO_ITEMS: NeedsItem[] = [];
-const NO_SOURCES: NeedsSource[] = [];
 const emptyState: NeedsState = { reply: null, error: null, missing: false };
 
 const startOf = (item: NeedsItem) => {
@@ -94,6 +96,12 @@ export function actionLink(item: NeedsItem): { to: string; label: string } {
 const sourceWords: Record<NeedsSource, string> = {
   stops: "sessions told to stop", runs: "managed runs", proposals: "proposed changes",
 };
+export const FEATURES_UNKNOWN = "Could not read your saved project choices, so features are not shown here.";
+
+export function splitUnavailable(names: NeedsReply["unavailable"]) {
+  return { unavailable: names.filter(name => name !== "board"), featuresUnknown: names.includes("board") };
+}
+
 export const uncheckedWords = (sources: NeedsSource[]) =>
   `Could not check ${sources.map(source => sourceWords[source] ?? "some records").join(" or ")}. More may be waiting for you.`;
 
@@ -169,5 +177,5 @@ export function useNeedsYou(organization: string, onProjects: boolean): NeedsYou
   const { reply, error, missing } = state;
   const items = useMemo(() => reply ? waitingItems(reply.items, parseWatchdogDismissals(saved)) : NO_ITEMS, [reply, saved]);
   const reload = useCallback(() => poller.current?.refresh(true) ?? Promise.resolve(), []);
-  return { items, checked: Boolean(reply), unavailable: reply?.unavailable ?? NO_SOURCES, error, missing, reload };
+  return { items, checked: Boolean(reply), ...splitUnavailable(reply?.unavailable ?? []), error, missing, reload };
 }

@@ -3,7 +3,7 @@ import { EmptyState } from "@/components/shell";
 import { StateMark } from "@/components/StateMark";
 import { isAuthoringAvailable } from "@/lib/api";
 import {
-  actionLink, itemTitle, kindWords, nothingWaiting, reasonWords, tabLabel, uncheckedWords, waitWords, type NeedsItem, type NeedsYou,
+  actionLink, FEATURES_UNKNOWN, itemTitle, kindWords, nothingWaiting, reasonWords, tabLabel, uncheckedWords, waitWords, type NeedsItem, type NeedsYou,
 } from "@/lib/needsYou";
 import { cn } from "@/lib/cn";
 import { buttonClass, linkClass, projectsLink } from "./shared";
@@ -19,7 +19,7 @@ export function ProjectsTabs({ view, needs, scopeQuery }: { view: "projects" | "
   </nav>;
 }
 
-function NeedsRow({ item, now, scopeQuery }: { item: NeedsItem; now: number; scopeQuery: string }) {
+function NeedsRow({ item, showFeature, now, scopeQuery }: { item: NeedsItem; showFeature: boolean; now: number; scopeQuery: string }) {
   const title = itemTitle(item);
   const link = actionLink(item);
   return <li className="flex min-w-0 flex-col items-start gap-2 rounded-control border border-border bg-surface p-4 text-sm">
@@ -32,7 +32,7 @@ function NeedsRow({ item, now, scopeQuery }: { item: NeedsItem; now: number; sco
       {item.reason && <><dt className="text-muted">Why</dt><dd className="break-words">{reasonWords(item)}</dd></>}
       {item.action && <><dt className="text-muted">What to do</dt><dd className="break-words">{item.action}</dd></>}
       {item.kind === "stop" && <><dt className="text-muted">Look for</dt><dd className="break-all font-mono text-xs leading-5">{item.session_id}</dd></>}
-      {item.kind !== "proposal" && <><dt className="text-muted">Feature</dt><dd className="break-words">{item.feature
+      {showFeature && item.kind !== "proposal" && <><dt className="text-muted">Feature</dt><dd className="break-words">{item.feature
         ? <Link className={linkClass} to={projectsLink(scopeQuery, { feature: item.feature.id })}>{item.feature.name}</Link>
         : "Not in a feature"}</dd></>}
     </dl>
@@ -41,7 +41,7 @@ function NeedsRow({ item, now, scopeQuery }: { item: NeedsItem; now: number; sco
 }
 
 export function NeedsList({ needs, now, scopeQuery }: { needs: NeedsYou; now: number; scopeQuery: string }) {
-  const { items, checked, unavailable, error, missing, reload } = needs;
+  const { items, checked, unavailable, featuresUnknown, error, missing, reload } = needs;
   const retry = <button type="button" className={linkClass} onClick={() => void reload()}>Retry</button>;
   if (missing) {
     return <EmptyState title="This copy can't check what is waiting for you"
@@ -55,10 +55,11 @@ export function NeedsList({ needs, now, scopeQuery }: { needs: NeedsYou; now: nu
     {error && <p role="status" className="text-sm text-secondary">Could not refresh. {items.length
       ? "Showing the last records read." : "Something new may be waiting for you."} {error} {retry}</p>}
     {unavailable.length > 0 && <p role="status" className="text-sm text-secondary">{uncheckedWords(unavailable)} {retry}</p>}
+    {featuresUnknown && items.length > 0 && <p role="status" className="text-sm text-secondary">{FEATURES_UNKNOWN}</p>}
     {items.length > 0 && !isAuthoringAvailable() && <p className="text-sm text-secondary">
       This copy is read-only. To act on these, open the dashboard on your computer.</p>}
     {items.length > 0 && <ul className="flex flex-col gap-3">
-      {items.map(item => <NeedsRow key={item.id} item={item} now={now} scopeQuery={scopeQuery} />)}
+      {items.map(item => <NeedsRow key={item.id} item={item} showFeature={!featuresUnknown} now={now} scopeQuery={scopeQuery} />)}
     </ul>}
     {nothingWaiting(needs) ? <EmptyState title="Nothing is waiting for you."
       hint="Ordinary chats waiting for an answer cannot be detected yet." />

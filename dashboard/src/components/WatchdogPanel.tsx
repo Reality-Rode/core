@@ -180,14 +180,16 @@ type WatchdogPanelProps = {
   organization: string;
   teamId?: string;
   team?: WatchdogTeam;
+  // Opens the panel once, then calls onOpened so the caller can drop the request.
   startOpen?: boolean;
+  onOpened?: () => void;
 };
 
 export function WatchdogPanel(props: WatchdogPanelProps) {
   return <OrganizationWatchdogPanel key={props.organization} {...props} />;
 }
 
-function OrganizationWatchdogPanel({ organization, teamId, team, startOpen }: WatchdogPanelProps) {
+function OrganizationWatchdogPanel({ organization, teamId, team, startOpen, onOpened }: WatchdogPanelProps) {
   const title = useId();
   const panelId = useId();
   const bulkFilterNoteId = useId();
@@ -197,7 +199,7 @@ function OrganizationWatchdogPanel({ organization, teamId, team, startOpen }: Wa
   const popup = useRef<HTMLElement>(null);
   const widget = useRef<HTMLDivElement>(null);
   const previewTimer = useRef<number | undefined>(undefined);
-  const [mode, setMode] = useState<"closed" | "preview" | "pinned">(startOpen ? "pinned" : "closed");
+  const [mode, setMode] = useState<"closed" | "preview" | "pinned">("closed");
   const [visibleAlerts, setVisibleAlerts] = useState(ALL_ALERTS);
   const dismissalStorageKey = watchdogDismissalStorageKey(organization);
   const [dismissedAlerts, setDismissedAlerts] = useState(() => {
@@ -305,6 +307,12 @@ function OrganizationWatchdogPanel({ organization, teamId, team, startOpen }: Wa
   }, [cancelPreviewTimer]);
 
   useEffect(() => cancelPreviewTimer, [cancelPreviewTimer]);
+
+  useEffect(() => {
+    if (!startOpen) return;
+    setMode("pinned");
+    onOpened?.();
+  }, [startOpen, onOpened]);
 
   useEffect(() => {
     if (mode === "pinned" && !popup.current?.contains(document.activeElement)) {

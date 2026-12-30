@@ -137,9 +137,9 @@ def _exact(value: object) -> str | None:
     return value if _raw(value) and not _private(value) else _text(value) or None
 
 
-def _stop_facts(row: dict | None) -> dict | None:
-    if row is None:
-        return None
+def _stop_facts(row: dict | bool | None) -> dict | bool | None:
+    if not row:
+        return row  # False marks a stop that can't be made out.
     limits = {key: row[key] if type(row[key]) is int else 0 for key in ("token_warn", "token_limit")}
     return {
         "session_id": _exact(row["session_id"]) or "", "workflow_id": _exact(row["workflow_id"]) or "",
@@ -181,7 +181,7 @@ _SESSION_FIELDS = {
     "sid": _TEXT, "experiment": (bool,), "title": _TEXT, "run": _OPTIONAL, "role": _OPTIONAL,
     "workflow": _OPTIONAL, "provider": _OPTIONAL, "updated": _TEXT, "created": _OPTIONAL,
     "sent_back": _OPTIONAL, "root": _OPTIONAL, "sha": _OPTIONAL, "turn": (int,), "step": (int,),
-    "stop": (dict, type(None)),
+    "stop": (dict, bool, type(None)),
 }
 _STOP_FIELDS = {
     "session_id": _TEXT, "workflow_id": _TEXT, "role_id": _TEXT, "team_id": _OPTIONAL, "updated_at": _TEXT,
@@ -198,7 +198,7 @@ def _valid_fields(value: object, fields: dict) -> bool:
 
 def _valid_session_facts(facts: object) -> bool:
     return (_valid_fields(facts, _SESSION_FIELDS) and (facts["sha"] is None or bool(_SHA.fullmatch(facts["sha"])))
-            and (facts["stop"] is None or _valid_fields(facts["stop"], _STOP_FIELDS)))
+            and (not facts["stop"] or _valid_fields(facts["stop"], _STOP_FIELDS)))
 
 
 def _valid_run_facts(runs: object) -> bool:
@@ -368,11 +368,15 @@ def _board_path(data: Path, name: str) -> Path:
     return folder / name
 
 
+def _empty_board() -> dict:
+    return {"schema": 1, "revision": 0, **{key: {} for key in _BOARD_MAPS}}
+
+
 def _load_board(data: Path) -> dict:
     try:
         path = _board_path(data, "board.json")
         if not os.path.lexists(path):
-            return {"schema": 1, "revision": 0, **{key: {} for key in _BOARD_MAPS}}
+            return _empty_board()
         snapshot = _read_snapshot(path)
         if snapshot is None:
             raise ValueError("Not a regular file")
@@ -709,15 +713,24 @@ class Board:
                 pass
         except (OSError, ValueError):
             return [], False
-        return ([facts for path, (_mtime, _size, facts) in self.files.items()
-                 if os.path.dirname(path) in self.own and facts and facts["stop"]],
-                not any(os.path.dirname(path) in self.own for path in self.unread))
+        found = [facts for path, (_mtime, _size, facts) in self.files.items()
+                 if os.path.dirname(path) in self.own and facts]
+        return ([facts for facts in found if facts["stop"]],
+                bool(self.own) and not any(facts["stop"] is False for facts in found)
+                and not any(os.path.dirname(path) in self.own for path in self.unread))
 
     def needs(self, request: dict) -> dict:
         """Everything waiting for the owner, longest wait first."""
-        result = self.index(_load_board(self.org.data_dir))
+        if not self.own and os.path.lexists(self.org.data_dir / "role-sessions"):
+            self.dirs = None  # The data folder appeared after the folders were listed.
+        try:
+            board, board_read = _load_board(self.org.data_dir), True
+        except BoardUnreadable:
+            board, board_read = _empty_board(), False
+        result = self.index(board)
         names = {row["id"]: row["name"] for row in result["reply"]["features"]}
-        placed = {record["key"]: record["feature"] for record in result["records"]}
+        # Without the owner's choices a feature link could be wrong, so none is given.
+        placed = {record["key"]: record["feature"] for record in result["records"]} if board_read else {}
 
         def feature(*keys: str) -> dict | None:
             fid = next((placed[key] for key in keys if key in placed), None)
@@ -758,7 +771,8 @@ class Board:
             })
         items.sort(key=lambda item: (item["since"] is None, item["since"] or "", item["id"]))
         reply = {"items": items, "unavailable": [name for name, read in (
-            ("stops", stops_read), ("runs", runs_read), ("proposals", proposals_read)) if not read]}
+            ("stops", stops_read), ("runs", runs_read), ("proposals", proposals_read),
+            ("board", board_read)) if not read]}
         version = hashlib.sha256(json.dumps(reply, sort_keys=True).encode()).hexdigest()[:32]
         return {"unchanged": True} if request.get("version") == version else {"ok": True, "version": version, **reply}
 

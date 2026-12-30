@@ -258,3 +258,61 @@ def test_a_staged_proposal_from_authoring_is_listed(root):
                                       knowledge_dir=root / "knowledge", evals_dir=root / "evals" / "roles")
     item, = _needs(root)["items"]
     assert item["proposal_id"] == staged["proposal"]["id"] and item["since"]
+
+
+def test_a_damaged_board_file_hides_no_waiting_item(root):
+    _stop(root / "data", "stopped", workflow_run_id="a")
+    folder = root / "data" / "project-board"
+    folder.mkdir()
+    (folder / "board.json").write_text("{", encoding="utf-8")
+    reply = _needs(root)
+    assert [(item["session_id"], item["feature"]) for item in reply["items"]] == [("stopped", None)]
+    assert reply["unavailable"] == ["board"]
+
+
+def test_a_data_folder_created_after_the_start_is_found_at_once(root):
+    (root / "data").rmdir()
+    board = project_board.Board(_org(root))
+    assert board.reply({"kind": "needs"})["items"] == []
+    _stop(root / "data", "stopped")
+    assert [item["session_id"] for item in board.reply({"kind": "needs"})["items"]] == ["stopped"]
+
+
+@pytest.mark.parametrize("damage", [{"watchdog": {"intervention": "text"}},
+                                    {"role_id": 5, "watchdog": {"intervention": None}}])
+def test_a_stop_that_cannot_be_made_out_is_reported_unless_closed(root, damage):
+    _stop(root / "data", "damaged", **damage)
+    for _ in range(2):  # The second reader starts from the cache.
+        reply = project_board.Board(_org(root), write_cache=True).reply({"kind": "needs"})
+        assert (reply["items"], reply["unavailable"]) == ([], ["stops"])
+    _stop(root / "data", "damaged", completed=True, **damage)
+    assert _needs(root)["unavailable"] == []
+
+
+@pytest.mark.parametrize("field", ["run_id", "organization_id", "repository_id"])
+def test_an_active_run_that_does_not_match_its_row_is_reported(managed, field):
+    org, controller = managed
+
+    def change(assignment, *values):
+        with controller.store.transaction() as db:
+            db.execute(f"UPDATE runs SET {assignment}", values)
+
+    change("state=json_set(state,?,'another')", "$." + field)
+    reply = _needs(org)
+    assert (reply["items"], reply["unavailable"]) == ([], ["runs"])
+    change("state=json_set(state,'$.status','cancelled')")
+    assert _needs(org)["unavailable"] == []
+    change("state=json_set(state,'$.status','ready'), organization_id='another'")
+    assert _needs(org)["unavailable"] == []
+
+
+def test_many_runs_share_one_controller_per_listing(managed, monkeypatch):
+    org, controller = managed
+    monkeypatch.setenv("RR_WORKFLOW_OPERATOR_TOKEN", "a1" * 32)
+    controller.start("two", "Another task", "managed")
+    built = []
+    real = WorkflowAccess.controller
+    monkeypatch.setattr(WorkflowAccess, "controller", lambda self: (built.append(1), real(self))[1])
+    for expected in (1, 2):
+        assert [row["health"] for row in manage_runs(org, {"action": "list"})["runs"]] == ["current", "current"]
+        assert len(built) == expected

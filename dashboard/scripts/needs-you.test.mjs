@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  actionLink, createNeedsPoller, itemTitle, kindWords, MENU_POLL_MS, nothingWaiting, reasonWords, tabLabel, uncheckedWords,
+  actionLink, createNeedsPoller, itemTitle, kindWords, MENU_POLL_MS, nothingWaiting, reasonWords, splitUnavailable, tabLabel, uncheckedWords,
   waitingItems, waitWords, withWaiting,
 } from "../src/lib/needsYou.ts";
 import { featureStatus, groupBoard, POLL_MS, sortFeatures } from "../src/lib/projectBoard.ts";
@@ -23,7 +23,7 @@ const feature = (id, extra = {}) => ({
 });
 const none = new Set();
 const ids = items => items.map(item => item.id);
-const needs = (extra = {}) => ({ items: [], checked: true, unavailable: [], error: null, missing: false, ...extra });
+const needs = (extra = {}) => ({ items: [], checked: true, unavailable: [], featuresUnknown: false, error: null, missing: false, ...extra });
 
 test("the longest wait leads and unrecorded waits come last", () => {
   const items = [proposal("unknown", { since: null }), run("new", { since: ago(1) }), stop("old", { since: ago(500) }),
@@ -91,6 +91,18 @@ test("only a complete check says nothing is waiting", () => {
   assert.equal(tabLabel(needs({ items: [run("a")], error: "x" })), "Needs you (1, not fully checked)");
   assert.equal(uncheckedWords(["stops", "runs"]),
     "Could not check sessions told to stop or managed runs. More may be waiting for you.");
+});
+
+test("an unreadable board hides features but leaves the list complete", () => {
+  const boardOnly = splitUnavailable(["board"]);
+  assert.deepEqual(boardOnly, { unavailable: [], featuresUnknown: true });
+  assert.equal(tabLabel(needs({ ...boardOnly, items: [run("a")] })), "Needs you (1)");
+  assert.equal(nothingWaiting(needs(boardOnly)), true);
+  const both = splitUnavailable(["runs", "board"]);
+  assert.deepEqual(both, { unavailable: ["runs"], featuresUnknown: true });
+  assert.equal(nothingWaiting(needs(both)), false);
+  assert.equal(uncheckedWords(both.unavailable), "Could not check managed runs. More may be waiting for you.");
+  assert.equal(splitUnavailable([]).featuresUnknown, false);
 });
 
 const settle = () => new Promise(resolve => setImmediate(resolve));

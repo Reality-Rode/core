@@ -10,6 +10,7 @@ import sys
 from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import date
+from functools import cache
 from pathlib import Path
 
 import yaml
@@ -240,7 +241,8 @@ def restart_scope_problem(controller, run: dict, task: str) -> str | None:
     return None
 
 
-def _health(org: OrgPaths, run: dict, saved: str | None, task: str | None, catalogs: dict) -> tuple[str, str | None, bool]:
+def _health(org: OrgPaths, run: dict, saved: str | None, task: str | None, catalogs: dict,
+            shared_controller) -> tuple[str, str | None, bool]:
     # Use the controller's real catalog, including run-specific grants. Calling its
     # normal dispatch policy check here would revoke runs just by opening a page.
     try:
@@ -255,7 +257,7 @@ def _health(org: OrgPaths, run: dict, saved: str | None, task: str | None, catal
             if run["status"] != "cancelled" or not saved:
                 return "ended", None, False
             if run.get("plan_only") is not False:
-                problem = restart_scope_problem(WorkflowAccess(org).controller(), run, task or "")
+                problem = restart_scope_problem(shared_controller(), run, task or "")
                 if problem:
                     return "ended", problem, False
             return "ended", None, True
@@ -263,7 +265,7 @@ def _health(org: OrgPaths, run: dict, saved: str | None, task: str | None, catal
             return "invalid", "Authorization was revoked. Resolve the policy issue or cancel before restarting.", False
         if not saved:
             return "invalid", "The saved workflow configuration is missing.", False
-        controller = WorkflowAccess(org).controller()
+        controller = shared_controller()
         auth = controller._authorization(run["run_id"])
         key = (run["workflow_id"], json.dumps(auth, sort_keys=True))
         if key not in catalogs:
@@ -282,12 +284,21 @@ def _health(org: OrgPaths, run: dict, saved: str | None, task: str | None, catal
         return "unknown", "Could not verify the current workflow or permissions. Check recovery in chat.", False
 
 
-def _list(org: OrgPaths, payload: dict, target: Impact | None, *, active_only: bool = False) -> list[dict]:
+def _list(org: OrgPaths, payload: dict, target: Impact | None, *, active_only: bool = False,
+          skipped: list | None = None) -> list[dict]:
     path = _store_path(org)
     if not path.exists():
         return []
     rows = []
     catalogs = {}
+
+    @cache
+    def shared_controller():
+        # One listing checks every run against the same organization policy.
+        controller = WorkflowAccess(org).controller()
+        controller.authorization = cache(controller.authorization)
+        return controller
+
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         query = ("SELECT r.run_id, r.state, b.catalog_digest, b.task FROM runs r "
                  "LEFT JOIN broker_runs b ON b.run_id=r.run_id WHERE r.organization_id=?")
@@ -306,8 +317,10 @@ def _list(org: OrgPaths, payload: dict, target: Impact | None, *, active_only: b
                     or run.get("repository_id") != str(org.target_repo_root)):
                 if target:
                     raise RunRequestError("A blocker belongs to an unavailable repository. Check the organization setup.")
+                if skipped is not None:
+                    skipped.append(key)
                 continue
-            health, reason, restart = _health(org, run, saved, task, catalogs)
+            health, reason, restart = _health(org, run, saved, task, catalogs, shared_controller)
             reference = run_reference(key)
             if restart and not task:
                 restart, reason = False, "The original task is unavailable."
@@ -322,9 +335,10 @@ def _list(org: OrgPaths, payload: dict, target: Impact | None, *, active_only: b
     return rows
 
 
-def list_active(org: OrgPaths) -> list[dict]:
-    """Active runs and their health. Reading changes no run and needs no operator credential."""
-    return _list(org, {}, None, active_only=True)
+def list_active(org: OrgPaths) -> tuple[list[dict], bool]:
+    """Active runs with their health, and whether none was left out. Changes no run and needs no operator."""
+    skipped = []
+    return _list(org, {}, None, active_only=True, skipped=skipped), not skipped
 
 
 def _cancel(org: OrgPaths, key: str, version: int) -> None:
