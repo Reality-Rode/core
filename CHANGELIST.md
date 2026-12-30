@@ -1,57 +1,55 @@
 ## Summary
 
-A new **Projects** page shows each project's features, their status and the work not yet sorted, using records the harness already has.
+**Projects** now has a **Needs you** list: everything the harness knows is waiting for the owner, longest wait first.
+
+This builds on the Projects page in #134 and is stacked on its branch. Merge that one first.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/project_board.py:L1-L976`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/packages/pipeline/src/pipeline/project_board.py#L1-L976) builds the board from existing session records, run history and managed runs, and saves the owner's choices beside them.
-- [`packages/pipeline/tests/test_project_board.py:L1-L798`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/packages/pipeline/tests/test_project_board.py#L1-L798) covers grouping, statuses, choices, damaged files, privacy and organization separation.
-- [`dashboard/server/projectBoardPlugin.ts:L1-L126`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/server/projectBoardPlugin.ts#L1-L126) serves the small index and one feature's work from one long-lived reader, with unchanged replies answered as 304.
-- [`dashboard/server/authoringPlugin.ts:L467-L497`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/server/authoringPlugin.ts#L467-L497) accepts a save behind the existing token, origin and host checks and passes it to that reader. The same file no longer crashes on a request for `//`.
-- [`dashboard/server/liveDataPlugin.ts:L358-L360`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/server/liveDataPlugin.ts#L358-L360) keeps the board's own files from triggering a dashboard refresh.
-- [`dashboard/vite.config.ts:L9-L10`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/vite.config.ts#L9-L10) loads the plugin.
-- [`dashboard/src/pages/Projects.tsx:L1-L101`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/pages/Projects.tsx#L1-L101) adds the Projects page.
-- [`dashboard/src/lib/projectBoard.ts:L1-L385`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/lib/projectBoard.ts#L1-L385) holds status rules, sorting, polling, token totals and saving, without React components.
-- [`dashboard/src/components/projects/Board.tsx:L1-L113`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/components/projects/Board.tsx#L1-L113) lists projects and features.
-- [`dashboard/src/components/projects/FeatureView.tsx:L1-L117`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/components/projects/FeatureView.tsx#L1-L117) shows one feature, with rename, merge and done.
-- [`dashboard/src/components/projects/UnsortedView.tsx:L1-L23`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/components/projects/UnsortedView.tsx#L1-L23) lists work with no feature.
-- [`dashboard/src/components/projects/WorkList.tsx:L1-L103`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/components/projects/WorkList.tsx#L1-L103) lists sessions and runs and lets the owner select them.
-- [`dashboard/src/components/projects/MoveDialog.tsx:L1-L99`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/components/projects/MoveDialog.tsx#L1-L99) moves selected work to an existing feature, a new one or back to Unsorted.
-- [`dashboard/src/components/projects/TokenUse.tsx:L1-L38`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/components/projects/TokenUse.tsx#L1-L38) shows token use, or "Not recorded".
-- [`dashboard/src/components/shell.tsx:L22-L22`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/components/shell.tsx#L22-L22) adds the menu entry.
-- [`dashboard/src/lib/studioRequest.ts:L49-L49`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/src/lib/studioRequest.ts#L49-L49) lets a small save finish after the user leaves the page.
-- [`dashboard/scripts/project-board.test.mjs:L1-L273`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/scripts/project-board.test.mjs#L1-L273) tests the page logic.
-- [`dashboard/scripts/project-board-server.test.mjs:L1-L229`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/dashboard/scripts/project-board-server.test.mjs#L1-L229) tests the server routes, including a client that disconnects during a save.
-- [`docs/ui-spec.md:L26-L42`](https://github.com/Reality-Rode/core/blob/feat/projects-board-vd2/docs/ui-spec.md#L26-L42) describes the page.
+- [`packages/pipeline/src/pipeline/needs_you.py:L1-L142`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/packages/pipeline/src/pipeline/needs_you.py#L1-L142) reads Watchdog stops, managed runs and staged proposals, each on its own so one unreadable source does not hide the others.
+- [`packages/pipeline/src/pipeline/project_board.py:L722-L777`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/packages/pipeline/src/pipeline/project_board.py#L722-L777) builds the list, longest wait first, and links each item to its feature after moves and merges.
+- [`packages/pipeline/src/pipeline/run_management.py:L338-L343`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/packages/pipeline/src/pipeline/run_management.py#L338-L343) lists active runs and their health without an operator credential or any change to a run. One listing now shares one controller.
+- [`packages/pipeline/tests/test_needs_you.py:L1-L318`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/packages/pipeline/tests/test_needs_you.py#L1-L318) covers each source appearing and clearing, other organizations, damaged records, privacy and that reading changes nothing.
+- [`dashboard/server/projectBoardPlugin.ts:L93-L110`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/server/projectBoardPlugin.ts#L93-L110) adds the read-only `/projects/needs` route with the same checks as the board.
+- [`dashboard/src/lib/needsYou.ts:L1-L181`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/lib/needsYou.ts#L1-L181) holds the list rules, wording, links and polling.
+- [`dashboard/src/components/projects/NeedsList.tsx:L1-L68`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/components/projects/NeedsList.tsx#L1-L68) shows the tabs and the list.
+- [`dashboard/src/lib/projectBoard.ts:L58-L72`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/lib/projectBoard.ts#L58-L72) adds the Needs you status. The board and the list now share one poller.
+- [`dashboard/src/pages/Projects.tsx:L71-L78`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/pages/Projects.tsx#L71-L78) adds the `?view=needs` view.
+- [`dashboard/src/components/shell.tsx:L44-L68`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/components/shell.tsx#L44-L68) shows the count beside Projects in the menu.
+- [`dashboard/src/pages/Studio.tsx:L386-L392`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/pages/Studio.tsx#L386-L392) opens the Watchdog shield from a `?watchdog=open` link, once.
+- [`dashboard/src/components/WatchdogPanel.tsx:L263-L263`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/components/WatchdogPanel.tsx#L263-L263) tells the count straight away when a stop is dismissed.
+- [`dashboard/scripts/needs-you.test.mjs:L1-L187`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/scripts/needs-you.test.mjs#L1-L187) tests the page logic.
+- [`docs/ui-spec.md:L44-L57`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/docs/ui-spec.md#L44-L57) describes the list.
 
 ## Why
 
-Sessions could only be read one at a time. There was no view of which feature they belonged to, how it was going or what had been left loose.
+Stopped sessions, paused runs and proposals to review were each shown in a different place, so it was easy to miss that work was waiting.
 
-How it works:
+What is listed:
 
-- Projects are Git repositories. Linked worktrees collapse into one project.
-- Work joins a feature by its shared workflow run. The owner's own move always wins. Everything else is listed as Unsorted.
-- A feature is Active for 15 minutes after its last record, then Quiet. A failed last result or a review that sent work back shows Needs attention. Done is set only by the owner. A session's own "completed" flag is not used.
-- Renames, merges, moves and done marks are saved in `project-board/board.json` in the organization's data folder. Session and run records are never changed.
+- **Watchdog stops** in the organization's own data folder, with the shield's own rules and dismissals. Warnings are not listed.
+- **Managed runs** that are paused, or that cannot go on because an assignment expired, a delivery is uncertain or the workflow changed. A run whose worker still has time is not listed.
+- **Staged proposals.**
+
+Each item says why it waits, for how long and where to act. It goes away when its cause is resolved. A feature with a waiting item shows **Needs you**, and the menu shows the count.
 
 ## Subsystem Impact
 
-Adds one page, one read-only endpoint, one Studio save command and one Python module. It adds a `project-board` folder to an organization's data, which backups should include. No hooks, recorders, exports or dependencies change.
+One read-only endpoint, one page view and one small Python module. No hooks, recorders, exports or dependencies change, and nothing is written except the board's own cache, which is rebuilt once.
 
 Limits:
 
-- Removed worktrees rejoin their project only for the organization's own repository. For other repositories they appear under the old folder's name. Git is never run in a repository that is only named by a record.
-- Names that look like a password, key or path are refused, including some harmless ones such as "Password: reset page".
-- Records marked as experiments are left out. A comparison run recorded without that mark cannot be recognized.
-- The Team selector does not filter this page.
-- The first read of a large history can take a minute, mostly waiting for virus scanning. It reads eight files at a time, saves its progress and resumes if it is stopped. Later reads use a cache.
+- An ordinary chat waiting for an answer cannot be detected yet. The page says so. Quiet chats are not listed.
+- Stops from linked worktrees are not listed, matching the shield.
+- Some older stops have no recorded time. They show "Wait time not recorded" and come last.
+- Dismissals are kept in the browser, as in the shield, so another browser can show a different count.
+- If a workflow changes while a worker still holds its assignment, the run is listed when the assignment expires or the controller next checks it.
 
 ## Verification
 
-- `npm test` in `dashboard`: 257 passed, 0 failed. `npm run build`: passed.
-- `test_project_board.py`: 64 passed. All GitHub checks passed on the previous version of this branch.
-- First read of 1,070 freshly written synthetic files: 79 to 103 s before reading in parallel, 14 to 20 s after.
-- Browser check with a synthetic organization: grouping with linked and removed worktrees, rename, refused name, undo merge, mark done, create a feature by keyboard, move to a feature, move back to Unsorted, dark and light themes, and 375 px width with no sideways scrolling. Undo merge and create were each saved even though the page was left at once. A rename took about 0.15 s. No synthetic session or run record changed.
-- Independent code and security reviews ran, and their medium findings are fixed. One low finding remains: a local link that points to a network share is still followed while looking for a repository. Using it needs the ability to create links on the computer.
-- Not run: Firefox, Safari, macOS and Linux by hand, and two windows editing the board at the same moment in a browser (unit tests cover it).
+- `npm test` in `dashboard`: 271 passed, 0 failed. `npm run build`: passed.
+- Python tests for this list, the project board, run management, the Watchdog, organization isolation and the live catalog: 205 passed.
+- Browser check with a synthetic organization holding two stops, a real paused run and a proposal, in light and dark themes and at 375 px with no sideways scrolling. All four were listed with the right links. Dismissing a stop, cancelling the run and discarding the proposal each removed its item. Session, run history and proposal files were unchanged by browsing.
+- The first request after one server start failed while test suites were loading the computer, and the next check recovered. A restart on a quiet computer answered the first request in 7 s.
+- Independent code and security reviews ran. Their one medium finding and most low ones are fixed. One low one remains: a stop whose session ID looks like a path or secret stays listed after it is dismissed in the shield, until it is acknowledged or closed.
+- Not run: Firefox, Safari, macOS and Linux by hand, and a screen reader.
