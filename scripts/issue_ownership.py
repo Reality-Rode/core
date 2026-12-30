@@ -51,7 +51,6 @@ class Claim:
     branch: str | None = None
     owner: str | None = None
     successor: str | None = None
-    resume_state: str | None = None
     delivery: str | None = None
     missing: tuple = ()
 
@@ -134,10 +133,9 @@ def replay(snapshot):
             return "no matching claim"
         state = claim.state
         if action == "ACK":
-            if state != "handoff" or actor != claim.successor:
+            if actor != claim.successor:
                 return "no matching transfer"
             claim.owner, claim.successor = actor, None
-            claim.state, claim.resume_state = claim.resume_state, None
             return "transferred"
         if not admin and actor != claim.owner:
             return "unauthorized"
@@ -145,21 +143,23 @@ def replay(snapshot):
             claim.state = "active"
         elif action == "WITHDRAW" and actor == claim.owner and state == "pending":
             claims[i] = Claim()
-        elif action == "HANDOFF" and actor == claim.owner and state in ("active", "blocked", "stale", "review"):
+        elif action == "HANDOFF" and actor == claim.owner and state != "pending" and not claim.successor:
             successor = label(event["to"])
             if successor not in writers or successor == actor:
                 return "invalid successor"
-            claim.resume_state = state
-            claim.successor, claim.state = successor, "handoff"
+            # Keep tracking pauses and PR evidence while both writers wait for ACK.
+            claim.successor = successor
         elif action in ("BLOCKED", "STALE") and state in ("active", "blocked", "stale", "review"):
             claim.state = action.lower()
-        elif action == "RESUME" and state in ("blocked", "stale", "review") and claim.delivery != "merged":
+        elif (action == "RESUME" and state in ("blocked", "stale", "review")
+              and not claim.successor and claim.delivery != "merged"):
             claim.state = "active"
         elif action == "REVIEW" and state in ("active", "review", "blocked", "stale"):
             pr = event["pr"]
-            if pr["branch"] != branch or (claim.delivery == "merged" and pr["state"] != "merged"):
+            delivery, missing = evidence(pr, i, main)
+            if label(pr["branch"]) != branch or (claim.delivery == "merged" and delivery != "merged"):
                 return "mismatched delivery"
-            claim.delivery, claim.missing = evidence(pr, i, main)
+            claim.delivery, claim.missing = delivery, missing
             claim.state = "review"
         elif action == "RELEASE":
             label(event["reason"])
@@ -182,7 +182,9 @@ def replay(snapshot):
     report = {}
     for i, claim in claims.items():
         row = asdict(claim)
-        row["writer"] = claim.owner if claim.state == "active" else None
+        if claim.successor:
+            row["state"], row["resume_state"] = "handoff", claim.state
+        row["writer"] = claim.owner if row["state"] == "active" else None
         if claim.state == "free":
             row["wait"] = unavailable(i)
             if not row["wait"]:

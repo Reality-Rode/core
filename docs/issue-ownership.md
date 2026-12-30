@@ -76,7 +76,9 @@ A trusted coordinator checks the account, authority, branch, scope and order aga
 
 Keep the five event fields in the example. Each new claim uses a fresh branch. A pending owner can `WITHDRAW`. A losing withdrawal cannot remove another reservation. Only the coordinator can `CONFIRM`. An owner or coordinator can mark `BLOCKED` or `STALE` after checking the update deadline. Use `RESUME` on the same branch to clear a pause or return from review for rework. To transfer, the owner sends `HANDOFF` with `"to": "right"`, then that successor sends `ACK` on the original branch. Neither writes while awaiting acknowledgement. A paused assignment stays paused after transfer.
 
-For `REVIEW`, supply the PR's actual head branch, linked issue numbers, verification result, changed files and state (`open`, `closed` for unmerged, or `merged`). Append another review event as evidence changes. For example, append these events to the first timeline:
+During a transfer, `resume_state` tracks interruptions and review updates. A block or PR recorded before acknowledgement still applies afterward.
+
+For `REVIEW`, supply the PR's actual head branch, linked issue numbers, verification result, changed files and state (`open`, `closed` for unmerged, or `merged`). Append another review event as evidence changes. For example, append these events to the first timeline.
 
 ```json
 [

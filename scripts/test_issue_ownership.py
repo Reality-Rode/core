@@ -94,6 +94,24 @@ class OwnershipTests(unittest.TestCase):
             self.assertEqual(first(pause, ABANDON)["state"], "free")
             self.assertEqual(first(pause, ABANDON, event(10, "CLAIM"))["state"], "free")
 
+    def test_interruptions_during_transfer_survive_acknowledgement(self):
+        hand = event(3, "HANDOFF", to="right")
+        ack = event(6, "ACK", "right")
+        for action in ("BLOCKED", "STALE"):
+            pause = event(4, action, "lead")
+            row = first(hand, pause, ack)
+            self.assertEqual((row["state"], row["writer"]), (action.lower(), None))
+            self.assertEqual(first(hand, pause, ack, event(7, "RESUME", "right"))["writer"], "right")
+        for state in ("open", "merged"):
+            delivery = dict(review(state), actor="lead")
+            self.assertEqual(first(hand, delivery, ABANDON)["state"], "handoff")
+            row = first(hand, delivery, ack)
+            self.assertEqual((row["state"], row["delivery"], row["writer"]), ("review", state, None))
+
+    def test_unknown_pr_head_cannot_leave_an_active_writer(self):
+        with self.assertRaises(ValueError):
+            first(review("open", branch=None))
+
     def test_delivery_evidence_and_merge_are_independent(self):
         data = snapshot(CLAIM, CONFIRM, review("merged"), COMPLETE)
         self.assertEqual(replay(data)["issues"]["1"]["missing"], ("merge-on-main",))
