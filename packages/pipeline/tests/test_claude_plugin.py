@@ -1,0 +1,176 @@
+"""The Claude Code plugin's files, launcher and health check, without the CLI."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+import pytest
+
+from pipeline import claude_doctor, claude_hook
+
+ROOT = Path(__file__).resolve().parents[3]
+PLUGIN = ROOT / "integrations" / "claude-code"
+
+
+def _json(name):
+    return json.loads((PLUGIN / name).read_text(encoding="utf-8"))
+
+
+def _launch(*arguments, checkout=ROOT, **options):
+    return subprocess.run([sys.executable, "-I", "-B", str(PLUGIN / "realityrode.py"), f"--checkout={checkout}", *arguments],
+                          capture_output=True, text=True, encoding="utf-8", **options)
+
+
+def test_every_event_is_registered_without_a_shell():
+    hooks = _json("hooks/hooks.json")["hooks"]
+    assert set(hooks) == set(claude_hook.EVENTS)
+    for event, [group] in hooks.items():
+        [hook] = group["hooks"]
+        assert hook["command"] == "${user_config.python}" and hook["args"][-2:] == ["hook", event]
+        assert hook.get("onFailure") == (claude_hook.POLICY_ON_FAILURE if event == "PreToolUse" else None)
+        assert group.get("matcher") == (claude_hook.POLICY_MATCHER if event == "PreToolUse" else None)
+
+
+def test_the_manifest_requires_a_version_that_blocks_on_failure():
+    manifest = _json(".claude-plugin/plugin.json")
+    assert manifest["engines"]["claude-code"] == ">=" + ".".join(map(str, claude_hook.MIN_VERSION))
+    # Claude Code does not pass a default value to a hook, so each setting must be entered.
+    assert all(option["required"] and "default" not in option for option in manifest["userConfig"].values())
+
+
+def test_the_workflow_skill_matches_the_shared_one():
+    shared = (ROOT / ".claude/skills/realityrode-workflow/SKILL.md").read_text(encoding="utf-8").splitlines()
+    packaged = (PLUGIN / "skills/workflow/SKILL.md").read_text(encoding="utf-8")
+    packaged = re.sub(r'"\$\{user_config\.python\}".* session workflow', "python -m pipeline.session_hook workflow", packaged)
+    packaged = packaged.replace("```bash", "```powershell").replace("name: workflow", "name: realityrode-workflow")
+    packaged = packaged.replace("In PowerShell, put `& ` in front of the command.\n\n", "")
+    assert packaged.splitlines() == shared
+
+
+@pytest.mark.parametrize("event", ["PreToolUse", "UserPromptSubmit"])
+def test_a_wrong_checkout_is_explained_and_never_blocks_a_prompt(tmp_path, event):
+    run = _launch("--org=default", "hook", event, checkout=tmp_path, input="{}")
+    reply = json.loads(run.stdout)
+    assert run.returncode == 0 and "/plugin configure realityrode" in run.stdout
+    assert (reply.get("hookSpecificOutput", {}).get("permissionDecision") == "deny") is (event == "PreToolUse")
+
+
+def test_the_launcher_uses_the_checkout_in_its_settings(tmp_path):
+    fake = tmp_path / "a checkout" / "packages" / "pipeline" / "src" / "pipeline"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").touch()
+    (fake / "claude_hook.py").write_text("def main(arguments, launcher):\n    print(arguments, launcher[-1], __file__)\n    return 0\n")
+    run = _launch("--org=team", "hook", "Stop", checkout=tmp_path / "a checkout")
+    assert run.returncode == 0 and "['--org=team', 'Stop'] hook" in run.stdout and "a checkout" in run.stdout
+
+
+def test_setup_only_prints_commands(tmp_path):
+    run = subprocess.run([sys.executable, "-I", "-B", str(PLUGIN / "realityrode.py"), "setup"], cwd=tmp_path,
+                         capture_output=True, text=True, encoding="utf-8")
+    assert run.returncode == 0 and "have not been run" in run.stdout and "--scope local" in run.stdout
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.fixture
+def doctor(tmp_path, monkeypatch, capsys):
+    """Run the check with a stand-in for the Claude Code program."""
+    project, home = tmp_path / "project folder", tmp_path / "home"
+    project.mkdir()
+    home.mkdir()
+    listed = [{"id": "realityrode@realityrode-local", "enabled": True, "version": "0.1.0", "scope": "local",
+               "projectPath": str(project)}]
+
+    def write(trusted=True, hook=True):
+        projects = {project.as_posix(): {"hasTrustDialogAccepted": trusted}}
+        (home / ".claude.json").write_text(json.dumps({"projects": projects}))
+        note = claude_hook.Adapter(args).last_hook(str(project))
+        note.parent.mkdir(parents=True, exist_ok=True)
+        note.unlink(missing_ok=True)
+        if hook:
+            note.write_text(json.dumps({"event": "Stop", "time": time.time()}))
+
+    def answer(command, **options):
+        out = json.dumps(listed) if "plugin" in command else "2.1.358 (Claude Code)" if "--version" in command else "abc1234"
+        return subprocess.CompletedProcess(command, 0, out, "")
+
+    def run(*arguments):
+        capsys.readouterr()
+        code = claude_doctor.main([f"--data-dir={tmp_path / 'data'}", f"--knowledge-dir={ROOT / 'knowledge'}",
+                                   f"--project={project}", "--json", *arguments])
+        reply = json.loads(capsys.readouterr().out)
+        assert (code == 0) is reply["active"]
+        return {item["name"]: (item["result"], item["detail"]) for item in reply["checks"]}
+
+    args = type("Args", (), {"org": None, "data_dir": tmp_path / "data", "knowledge_dir": None, "launcher": None})
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    monkeypatch.delenv("AI_AGENT", raising=False)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    monkeypatch.chdir(project)
+    monkeypatch.setattr(claude_doctor.shutil, "which", lambda name: "claude")
+    monkeypatch.setattr(claude_doctor, "_run", answer)
+    monkeypatch.setattr(claude_doctor, "_knowledge", lambda launcher: ("OK", "Knowledge server", "7 tools"))
+    write()
+    run.write, run.listed, run.project = write, listed, project
+    return run
+
+
+def _failed(checks):
+    return {name for name, (result, _) in checks.items() if result == "FAIL"}
+
+
+def test_a_working_installation_passes(doctor):
+    assert _failed(doctor()) == set()
+
+
+def test_good_settings_without_a_hook_are_not_a_pass(doctor):
+    doctor.write(hook=False)
+    checks = doctor()
+    assert _failed(checks) == {"Last hook"} and "No hook has run in this folder" in checks["Last hook"][1]
+
+
+def test_an_untrusted_folder_is_named_with_its_fix(doctor):
+    doctor.write(trusted=False, hook=False)
+    result, detail = doctor()["Folder trust"]
+    assert result == "FAIL" and "hooks are inactive here" in detail and "accept the trust question" in detail
+    # A hook that ran is stronger evidence than the saved setting.
+    doctor.write(trusted=False)
+    assert doctor()["Folder trust"][0] == "NOTE"
+
+
+def test_trust_covers_folders_inside(doctor):
+    inside = doctor.project / "sub"
+    inside.mkdir()
+    assert claude_doctor._trust(str(inside), False)[0] == "OK"
+    assert claude_doctor._trust(str(doctor.project.parent), False)[0] == "FAIL"
+
+
+@pytest.mark.parametrize("change,words", [
+    ({"enabled": False}, "turned off"), ({"projectPath": os.path.abspath(os.sep)}, "Not installed for this folder"),
+    ({"errors": ["broken"]}, "could not load"),
+])
+def test_plugin_problems_are_named(doctor, change, words):
+    doctor.listed[0].update(change)
+    result, detail = doctor()["Plugin"]
+    assert result == "FAIL" and words in detail
+
+
+def test_an_old_claude_code_and_an_unknown_session_fail(doctor, monkeypatch):
+    monkeypatch.setenv("AI_AGENT", "claude-code_2-1-200_harness")
+    checks = doctor("--session", "not-admitted")
+    assert "claude update" in checks["Claude Code"][1] and "has not admitted" in checks["Last hook"][1]
+
+
+def test_a_wrong_organization_and_a_failed_hook_are_reported(doctor, tmp_path):
+    (tmp_path / "data" / "claude-sessions" / "last-problem.txt").write_text("PreToolUse: broken")
+    checks = doctor("--org=missing-team")
+    assert _failed(checks) == {"Organization", "Last hook"} and "broken" in checks["Last hook"][1]
+
+
+def test_the_knowledge_server_is_really_started():
+    launcher = [sys.executable, "-I", "-B", str(PLUGIN / "realityrode.py"), f"--checkout={ROOT}", "--org=default"]
+    assert claude_doctor._knowledge(launcher)[0] == "OK"
+    result, name, detail = claude_doctor._knowledge([*launcher[:-1], "--org=missing-team"])
+    assert result == "FAIL" and "gave no answer" in detail

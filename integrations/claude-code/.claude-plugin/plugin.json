@@ -1,0 +1,33 @@
+{
+  "name": "realityrode",
+  "version": "0.1.0",
+  "description": "Gives each Claude Code session a RealityRode role and its policies, checks edits against that role and records the work.",
+  "author": {
+    "name": "RealityRode"
+  },
+  "repository": "https://github.com/Reality-Rode/core",
+  "license": "Apache-2.0",
+  "engines": {
+    "claude-code": ">=2.1.295"
+  },
+  "userConfig": {
+    "python": {
+      "type": "file",
+      "title": "Python program",
+      "description": "Full path to the Python 3.12 or later that has the RealityRode packages, such as the one in the checkout's .venv folder.",
+      "required": true
+    },
+    "checkout": {
+      "type": "directory",
+      "title": "RealityRode checkout",
+      "description": "Full path to the folder that holds the RealityRode repository. Session records are saved in its data folder.",
+      "required": true
+    },
+    "organization": {
+      "type": "string",
+      "title": "Organization",
+      "description": "Organization ID. Enter default unless you set up another one.",
+      "required": true
+    }
+  }
+}

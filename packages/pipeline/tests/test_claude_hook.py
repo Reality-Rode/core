@@ -79,7 +79,7 @@ class Host:
         return code, self.capsys.readouterr()
 
     def adapter(self):
-        return claude_hook.Adapter(argparse.Namespace(org=None, data_dir=self.data, knowledge_dir=self.knowledge))
+        return claude_hook.Adapter(argparse.Namespace(org=None, data_dir=self.data, knowledge_dir=self.knowledge, launcher=None))
 
     def runs(self):
         path = self.data / "role-runs.jsonl"
@@ -838,3 +838,43 @@ def test_only_the_reply_reaches_claude_code(host, monkeypatch):
     real = claude_hook.Adapter.policy
     monkeypatch.setattr(claude_hook.Adapter, "policy", lambda *args: print("a stray message") or real(*args))
     assert host.policy("Edit", file_path="a.py")[0] == "deny"
+
+
+def test_a_handoff_records_the_work_and_applies_the_next_roles_limits(host):
+    host.git("init", "-q")
+    host.prompt()
+    host.command("role", "--session", SESSION, "--role", "role-coordinator")
+    before = len(host.runs())
+    code, output = host.command("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Build it",
+                                "--assigned-paths", "src/")
+    assert code == 0 and "Build it" in output.out and '["src/"]' in output.out
+    assert host.runs()[before]["role_id"] == "role-coordinator" and host.runs()[before]["outcome"] == "passed"
+    assert host.session()["role_id"] == "role-implementer"
+    assert host.policy("Edit", file_path="src/a.py")[0] is None and host.policy("Edit", file_path="a.py")[0] == "deny"
+
+
+def test_the_last_handoff_publishes_nothing_and_ends_edit_rights(host, monkeypatch):
+    calls = []
+    monkeypatch.setattr(session_hook, "run_on_complete", lambda *args, **options: calls.append(options["mode"]))
+    host.git("init", "-q")
+    host.prompt()
+    for _ in range(9):
+        code, output = host.command("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Next")
+        assert code == 0, output.err
+        if "workflow is complete" in output.out:
+            break
+    assert host.session()["completed"] and set(calls) <= {"dry_run"}
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"
+    assert host.command("new-task", "--session", SESSION, "--task", "Implement the next form")[0] == 0
+    assert host.policy("Edit", file_path="a.py")[0] is None
+
+
+def test_the_plugins_commands_are_the_adapters_own(host):
+    launcher = ["python", "-I", "-B", str(host.project / "realityrode.py"), "--checkout=a b", "hook"]
+    adapter = claude_hook.Adapter(argparse.Namespace(org="default", data_dir=host.data, knowledge_dir=None, launcher=launcher))
+    finish = adapter.command("complete", "--session x", "--outcome passed")
+    assert finish.count("--org") == 0 and "'--checkout=a b'" in finish and "\\" not in finish
+    assert claude_hook._OWN_CALL.fullmatch(finish) and not claude_hook._OWN_CALL.fullmatch(finish + "; rm a")
+    assert adapter._only_records(finish) and not adapter._only_records(finish + "; rm a")
+    host.assign("src/")
+    assert host.policy("Bash", command=adapter.command("role", "--session x", "--role y"))[0] == "ask"

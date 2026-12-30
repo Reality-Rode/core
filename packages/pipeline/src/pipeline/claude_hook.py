@@ -61,7 +61,9 @@ POLICY_MATCHER = f"^(?!({'|'.join(_OTHER_TOOLS)})$)"
 POLICY_ON_FAILURE = "block"
 MIN_VERSION = (2, 1, 295)
 _OWN_COMMAND = "pipeline.claude_hook"
-_OWN_CALL = re.compile(r"(?:& )?[^;&|\n]* -m pipeline\.claude_hook [^;&|\n]*")
+_LAUNCHER = r"realityrode\.py"  # The plugin's own way to start this module.
+_OWN_CALL = re.compile(rf"(?:& )?[^;&|\n]*(?: -m pipeline\.claude_hook|/{_LAUNCHER}'?) [^;&|\n]*")
+_LIMIT_CHANGE = re.compile(rf"pipeline\.(claude|session)_hook|{_LAUNCHER}")
 # Prompts can hold private text, so records get this name instead.
 _LABEL = "Claude Code session"
 _FINISHED_AGENT = "<task-notification>"
@@ -79,6 +81,7 @@ class Adapter:
         self.data = Path(args.data_dir or find_code_root() / "data").absolute()
         self.root = self.data / "claude-sessions"
         self.problem = self.root / "last-problem.txt"
+        self.launcher = args.launcher
         self.damaged = 0
 
     # Harness
@@ -107,6 +110,8 @@ class Adapter:
 
     def command(self, *arguments: str) -> str:
         """Return a command line for this adapter that works in the user's shell."""
+        if self.launcher:  # It already names the organization.
+            return " ".join([shlex.join(part.replace(os.sep, "/") for part in self.launcher), *arguments])
         python = [Path(sys.executable).as_posix(), *(["-I"] if sys.flags.isolated else []), "-B", "-m", _OWN_COMMAND]
         options = [f"--{name.replace('_', '-')}={Path(value).as_posix() if name != 'org' else value}"
                    for name in ("org", "data_dir", "knowledge_dir") if (value := getattr(self, name))]
@@ -279,7 +284,9 @@ class Adapter:
                 f"- When the task is finished, run `{self.command('complete', session, '--outcome <passed|failed|unknown>')}`. "
                 "Use passed only if you checked the result.\n"
                 f"- For a new, unrelated task, run `{self.command('new-task', session, '--task \"<short summary>\"')}`.\n"
-                f"- To change role, run `{self.command('role', session, '--role <role-id>')}`."
+                f"- To change role, run `{self.command('role', session, '--role <role-id>')}`.\n"
+                "- To hand off to the next role, run "
+                f"`{self.command('handoff', session, '--outcome <passed|unknown>', '--assigned-paths \"<paths>\"', '--text \"<notes>\"')}`."
             )
         if "assigned_paths" in reply:
             notes += f"\n- Edit only these assigned paths: {json.dumps(reply['assigned_paths'])}"
@@ -372,7 +379,8 @@ class Adapter:
         assigned = [scope for scope in scopes if scope.get("assigned_paths")]
         read_only = (not state or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
                      or any(scope.get("cancelled") is True or scope.get("studio_project") and not scope.get("assigned_paths")
-                            for scope in scopes))
+                            for scope in scopes)
+                     or bool(limits.get("completed") and not role))  # The last step was handed off.
         if not read_only and not assigned:
             return {}
         who = f"The role {role}" if role else "A session that RealityRode has not admitted"
@@ -392,7 +400,7 @@ class Adapter:
             command = str(arguments.get("command") or "")
             # Changing the role or task can lift the limits, so the user decides.
             if self._only_records(command) or (
-                    _only_reads(command) if read_only else not re.search(r"pipeline\.(claude|session)_hook", command)):
+                    _only_reads(command) if read_only else not _LIMIT_CHANGE.search(command)):
                 return {}
             return _decision("ask", f"{who} has limits that this command could go around. Allow it only if it "
                                     "changes nothing the role may not change.")
@@ -545,6 +553,35 @@ class Adapter:
             if self.has_work(args.session, state):
                 self.finalize(args.session, state)
             return self.context(args.session, state, self.switch(args.session, state, args.role))
+
+    def handoff(self, args: argparse.Namespace) -> str:
+        with self.lock(args.session):
+            state = self._admitted(args.session)
+            if self.has_work(args.session, state):
+                self.finalize(args.session, state, args.outcome)
+            # The dry run is for the last step: a hook must never publish anything when a workflow ends.
+            reply = self.harness("handoff", f"--session={state['harness_session']}", f"--text={args.text}", "--dry-run",
+                                 "--provider=anthropic", f"--repo={state['project']}",
+                                 *([f"--assigned-paths={args.assigned_paths}"] if args.assigned_paths else []))
+            self._check(reply)
+            if reply.get("completed"):
+                return "The workflow is complete. Start a new task before you edit anything else."
+            state.update(open=True, role=reply["role_id"])
+            self.save(args.session, state)
+            return self.context(args.session, state, reply)
+
+    def last_hook(self, project: str) -> Path:
+        name = hashlib.sha256(os.path.normcase(os.path.realpath(project)).encode()).hexdigest()[:32]
+        return self.root / "last-hooks" / f"{name}.json"
+
+    def note(self, event: dict[str, Any]) -> None:
+        """Show the health check that Claude Code really ran a hook in this project."""
+        try:
+            path = self.last_hook(_project(event))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"event": event["hook_event_name"], "time": time.time()}), encoding="utf-8")
+        except OSError:
+            pass  # A parallel hook is writing the same note.
 
     def check(self, args: argparse.Namespace) -> str:
         """Report whether the harness answers here, the last failure and the last activity."""
@@ -791,6 +828,7 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         if not isinstance(event, dict) or event.get("hook_event_name") != args.event:
             raise HookError(f"The input is not a {args.event} event")
+        adapter.note(event)
         project = _project(event)
         if Path(project).is_dir():
             os.chdir(project)  # The harness finds the project's team from here.
@@ -808,7 +846,8 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
     return reply
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, launcher: list[str] | None = None) -> int:
+    """Run one hook or command. A launcher is the command line that started this module, if not Python itself."""
     parser = argparse.ArgumentParser(prog="python -m pipeline.claude_hook")
     parser.add_argument("--org")
     parser.add_argument("--data-dir", type=Path)
@@ -822,10 +861,15 @@ def main(argv: list[str] | None = None) -> int:
     new_task.add_argument("--task", required=True)
     role = commands.add_parser("role", help="Record the work so far and change role")
     role.add_argument("--role", required=True)
-    for command in (complete, new_task, role):
+    handoff = commands.add_parser("handoff", help="Record the work so far and continue as the next role")
+    handoff.add_argument("--outcome", choices=("passed", "unknown"), required=True)
+    handoff.add_argument("--text", required=True)
+    handoff.add_argument("--assigned-paths")
+    for command in (complete, new_task, role, handoff):
         command.add_argument("--session", required=True)
     commands.add_parser("check", help="Check that the harness answers")
     args = parser.parse_args(argv)
+    args.launcher = launcher
     if args.event in EVENTS:
         return _run_event(args)
     try:
@@ -833,7 +877,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.event != "check":
             _identifier({"session": args.session}, "session")
         print({"complete": adapter.complete, "new-task": adapter.new_task,
-               "role": adapter.role, "check": adapter.check}[args.event](args))
+               "role": adapter.role, "handoff": adapter.handoff, "check": adapter.check}[args.event](args))
     except (HookError, OSError, ValueError) as exc:
         from .redaction import redact_text
 
