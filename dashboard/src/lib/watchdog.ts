@@ -54,11 +54,27 @@ export function scopeWatchdog(snapshot: WatchdogSnapshot, teamId?: string, team?
 
 const severity = { reset_or_compact: 0, warn: 1, ok: 2 };
 
-export function watchdogSessions(rows: WatchdogSession[]) {
+export function watchdogSessions(rows: WatchdogSession[], profiles: WatchdogProfile[] = []) {
   const newestFirst = (a: WatchdogSession, b: WatchdogSession) => b.updated_at.localeCompare(a.updated_at);
+  const byProfile = new Map(profiles
+    .filter(profile => profile.invalid !== true && Number.isSafeInteger(profile.token_warn) &&
+      profile.token_warn > 0 && Number.isSafeInteger(profile.token_limit) &&
+      profile.token_limit > profile.token_warn)
+    .map(profile => [`${profile.workflow_id}\0${profile.role_id}`, profile]));
+  const previous: WatchdogSession[] = [];
+  const current = rows.filter(row => {
+    if (row.completed || row.verdict !== "warn" || !Number.isSafeInteger(row.context_tokens) ||
+        !Number.isSafeInteger(row.token_warn) || row.token_warn <= 0 ||
+        row.reason !== `context tokens reached warning threshold (${row.token_warn})`) return !row.completed;
+    const profile = byProfile.get(`${row.workflow_id}\0${row.role_id}`);
+    if (!profile || profile.token_warn <= row.token_warn ||
+        row.context_tokens! < row.token_warn || row.context_tokens! >= profile.token_warn) return true;
+    previous.push(row);
+    return false;
+  });
   return {
-    current: rows.filter(row => !row.completed)
-      .sort((a, b) => severity[a.verdict] - severity[b.verdict] || newestFirst(a, b)),
+    current: current.sort((a, b) => severity[a.verdict] - severity[b.verdict] || newestFirst(a, b)),
     history: rows.filter(row => row.completed).sort(newestFirst),
+    previous: previous.sort(newestFirst),
   };
 }

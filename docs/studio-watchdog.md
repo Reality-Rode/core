@@ -1,10 +1,16 @@
 # Watchdog in Studio
 
-Open **Studio → Watchdog** on the local desktop. A warning allows work to continue.
-A stop requires the agent to save work, compact or reset its context and acknowledge
-the reset. The panel shows the session, role, workflow, reason, last check time,
-context estimate and next action. It refreshes every 15 seconds while Studio is visible.
-It reads saved session decisions. It cannot tell whether a process is running between checks.
+On the local Studio page, hover over the **Watchdog** shield in the lower-right
+corner to preview the panel. Click, tap, or activate it with Enter or Space to
+keep the panel open. Use its close button, Escape, or click outside to dismiss it.
+The badge counts current warnings and stops in the selected scope. An exclamation
+mark indicates a refresh error.
+
+A warning allows work to continue. A stop requires the agent to save work,
+compact or reset its context and acknowledge the reset. The panel shows the
+session, role, workflow, reason, last check time, context estimate and next
+action. It refreshes every 15 seconds while Studio is visible. It reads saved
+session decisions, with process activity between checks unknown.
 
 ## Adjust a role
 
@@ -16,6 +22,9 @@ model's usable context window, allowing room for instructions and the response.
 Settings apply to the selected organization's workflow and role at the next
 Watchdog update, including open tickets. Teams sharing that workflow and role
 share the settings. **Reset to defaults** restores the workflow configuration.
+After you raise a warning limit, a token-only warning with a recorded context
+below the new limit moves to **Previous warnings** in the shield and drops out
+of its count. The recorded decision remains available there until the next check.
 The fallback is 100,000 tokens for warnings, 150,000 for resets and 5 turns
 between routine monitor checks. The editor accepts whole numbers with
 0 < warning < reset ≤ 1,000,000 and an interval of 5–10 turns. Deterministic
