@@ -1,0 +1,70 @@
+# RealityRode for Claude Code
+
+This plugin runs RealityRode in Claude Code without manual commands. It works from your RealityRode checkout, so keep that folder.
+
+- **Hooks** admit each session, tell Claude its role, stop edits the role does not allow and record the result.
+- **Knowledge server** gives Claude your organization's roles, policies and workflows.
+- **Skills** start a task, hand it to the next role, complete it and check the connection.
+
+The checks guide a cooperative agent. They are not a security sandbox. Review work as you normally would.
+
+## Before you start
+
+You need Claude Code 2.1.295 or later, Git, and Python 3.12 or later with the RealityRode packages installed. The [main guide](../../README.md) covers the packages.
+
+## Install
+
+Put quotes around a path that has spaces. In PowerShell, also put `& ` in front of a command that starts with a quote.
+
+1. In your project's folder, print the commands for this computer. Use the Python program that has the RealityRode packages, and the path to your checkout:
+
+   ```bash
+   <python> <checkout>/integrations/claude-code/realityrode.py setup
+   ```
+
+2. Read the commands, then run them in the same folder. They turn the plugin on for you in this project only. Claude Code saves the plugin's location and settings in your personal settings file.
+3. Start `claude` in the folder and accept the trust question.
+4. Run `/realityrode:check`. It must end with "RealityRode is active".
+
+Repeat this in each project. The settings are shared: every project uses the same Python program, checkout and organization.
+
+If you already set up the RealityRode knowledge server or hooks by hand, remove those entries. Otherwise Claude Code runs both.
+
+## Use
+
+| Skill | Purpose |
+| --- | --- |
+| `/realityrode:start` | Begin an unrelated task, or choose a role |
+| `/realityrode:handoff` | Pass the work to the next role |
+| `/realityrode:complete` | Record the outcome and its evidence |
+| `/realityrode:check` | Test the connection |
+| `/realityrode:workflow` | Preview and run a managed workflow |
+
+You do not need `start` for a normal task. The first message admits the session.
+
+## Fix problems
+
+`/realityrode:check` names each problem and its fix. If Claude Code itself does not load the plugin, run the same check in a terminal in your project's folder:
+
+```bash
+<python> <checkout>/integrations/claude-code/realityrode.py --org=<organization> doctor
+```
+
+- **The folder is not trusted.** Run `claude` there without `-p` and accept the trust question.
+- **Every edit is refused.** A setting is missing or wrong. Run `/plugin configure realityrode@realityrode-local`.
+- **The knowledge server is missing.** The Python program in the settings lacks the RealityRode packages.
+
+## Update
+
+Update the checkout with Git, then start a new Claude Code session. Claude Code reads the plugin from the checkout, so there is nothing to download.
+
+## Remove
+
+Run these in the project's folder:
+
+```bash
+claude plugin uninstall realityrode@realityrode-local --scope local
+claude plugin marketplace remove realityrode-local
+```
+
+The second command removes the plugin's source for every project, so skip it while another project uses the plugin. Your session records stay in the checkout's `data` folder. Your own hooks and servers are not changed.
