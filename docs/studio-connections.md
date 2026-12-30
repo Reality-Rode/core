@@ -51,6 +51,12 @@ Use **Model** in Studio, refinement, Shadowing or the new project wizard. Switch
 
 For Codex and Gemini, **Test model** sends a small sample. The first use of each structured response format also sends a synthetic check before the real input. These requests can consume quota. A successful model test does not guarantee that every response format is supported.
 
+## Claude Code connection (backend only)
+
+The desktop worker can also draft through the operator's installed Claude Code, version 2.1.358 or later. The model picker does not offer it yet. Sign in and out with Claude Code itself. Studio never reads the sign-in token. It reports whether a request uses a Claude subscription or a billed API key, and ignores Anthropic keys set only for the dashboard process.
+
+Each request runs in an empty folder with tools, project instructions, personal hooks and MCP servers off. Studio refuses the reply if Claude Code reports that anything extra was loaded, including hooks from company-managed settings. Models stay unverified until **Test model** passes.
+
 ## Planned connections
 
 The next connectors should reuse the same provider and model selection, account-change checks and local validation. Keep the previous result until its replacement has been reviewed. Selecting a model for drafting never transfers permission to execute a workflow.

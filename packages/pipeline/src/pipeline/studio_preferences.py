@@ -65,7 +65,7 @@ def read_default(repo: Path, org: str) -> dict[str, str] | None:
         return None
     if not choice:
         return None
-    if (choice.keys() != {"provider", "model"} or choice["provider"] not in ("codex-local", "gemini", "claude-code")
+    if (choice.keys() != {"provider", "model"} or choice["provider"] not in ("codex-local", "gemini", "claude-code", "claude-local")
             or not valid_model_id(choice["model"])):
         raise ValueError("REFUSE_PREFERENCES")
     return choice

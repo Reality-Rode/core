@@ -1,16 +1,15 @@
 ## Summary
 
-Work package CC-03 of the Claude Code compatibility plan. Claude Code can now find the RealityRode skill and the generated project instructions.
+Work package CC-10 of the Claude Code compatibility plan, offline parts. Studio's desktop worker can draft through the operator's installed Claude Code. The interface to choose it comes with CC-11.
 
 ## Changes
 
-- `packages/pipeline/src/pipeline/project_onboarding.py` reports when a Claude file hides `AGENTS.md` and can add or remove a managed `@AGENTS.md` import in an existing `CLAUDE.md`. It never creates that file.
-- The same file replaces the `<provider>` placeholder with the provider name for each host. Installed blocks will show an available update.
-- `dashboard/src/components/ProjectInstructions.tsx` shows the state and the matching action.
-- `.claude/skills/realityrode-workflow/` is a copy of the skill for Claude Code. A test keeps both copies the same.
-- `docs/ui-spec.md` describes the new behavior.
+- `packages/pipeline/src/pipeline/studio_providers/claude_cli.py` adds the `claude-local` connection. It runs one request at a time with tools, project instructions, personal hooks and MCP servers off, and refuses the reply if Claude Code reports otherwise.
+- The connection reports who pays, a subscription or an API key. It never reads a sign-in token.
+- Plan, draft, refine and Shadowing accept the connection. The copy and paste path is unchanged.
+- The dashboard server sends `claude-local` requests to the Studio worker.
 
 ## Verification
 
-- `tests/test_project_onboarding.py`, `tests/test_automatic_onboarding.py` and `tests/test_guided_setup.py` passed on Windows. In `dashboard`, the type check and `npm test` passed.
-- Offline runs of the real Claude Code CLI showed the skill and the generated instructions reaching the model, with and without a `CLAUDE.md`.
+- `tests/test_studio_claude_cli.py` uses a scripted program. `tests/claude_code/test_studio_claude_cli.py` runs the real CLI offline with planted settings.
+- Not run: a live draft with a real account. That needs the owner's approval and a spending limit.

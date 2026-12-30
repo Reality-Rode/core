@@ -161,7 +161,7 @@ test("the model catalog is private to scoped local authoring", async () => {
 
 test("all managed choices use the owned worker, including conflicting provider fields", () => {
   for (const command of ["draft", "refine"]) {
-    for (const provider of ["codex-local", "gemini", "claude-code"]) {
+    for (const provider of ["codex-local", "gemini", "claude-code", "claude-local"]) {
       assert.equal(usesStudioWorker(command, { provider }), true);
     }
     assert.equal(usesStudioWorker(command, { provider: "webhook", choice: "stale" }), true);
