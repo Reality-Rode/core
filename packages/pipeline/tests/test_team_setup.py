@@ -177,6 +177,56 @@ def test_team_must_match_workflows_and_preserve_manifest_and_local_teams(checkou
     assert not (checkout / "data" / "teams.yaml").exists()
 
 
+def test_create_empty_local_team_then_add_first_workflow(checkout, tmp_path):
+    studio = _named_org(checkout)
+    manifest_bytes = (studio / "org.yaml").read_bytes()
+    request = {"id": "unassigned", "name": "Unassigned", "role_ids": [], "workflow_ids": []}
+
+    assert create_team(checkout, "studio", request) == {"ok": True, "id": "unassigned", "team": request}
+    team_path = studio / "data" / "teams.yaml"
+    assert yaml.safe_load(team_path.read_text(encoding="utf8")) == {
+        "teams": [{**request, "derive_roles": True}],
+    }
+    assert (studio / "org.yaml").read_bytes() == manifest_bytes
+    assert not (checkout / "data" / "teams.yaml").exists()
+
+    for index, invalid in enumerate((
+        {"role_ids": ["role-review"]},
+        {"workflow_ids": ["audit"]},
+        {"role_ids": None},
+        {"workflow_ids": None},
+    )):
+        with pytest.raises(SetupError):
+            create_team(checkout, "studio", {**request, "id": f"invalid-{index}", **invalid})
+    assert yaml.safe_load(team_path.read_text(encoding="utf8"))["teams"] == [
+        {**request, "derive_roles": True},
+    ]
+
+    out = tmp_path / "out"
+    export_ui(out, org=resolve_org(checkout, "studio"))
+    snapshot = json.loads((out / "workflow.json").read_text(encoding="utf8"))
+    assert {team["id"]: team["workflow_ids"] for team in snapshot["teams"]} == {
+        "old": [], "unassigned": [],
+    }
+
+    result = add_team_workflow(
+        checkout, "studio", {"team_id": "unassigned", "workflow_id": "audit"},
+    )
+    expected = {**request, "role_ids": ["role-review"], "workflow_ids": ["audit"]}
+    assert result == {"ok": True, "team": expected}
+    assert yaml.safe_load(team_path.read_text(encoding="utf8"))["teams"] == [
+        {**expected, "derive_roles": True},
+    ]
+    assert (studio / "org.yaml").read_bytes() == manifest_bytes
+    assert not (checkout / "data" / "teams.yaml").exists()
+
+    export_ui(out, org=resolve_org(checkout, "studio"))
+    snapshot = json.loads((out / "workflow.json").read_text(encoding="utf8"))
+    assert {team["id"]: team["workflow_ids"] for team in snapshot["teams"]} == {
+        "old": [], "unassigned": ["audit"],
+    }
+
+
 def test_workflow_changes_update_team_roles_and_policy_links(checkout, tmp_path):
     studio = _named_org(checkout)
     manifest_path = studio / "org.yaml"

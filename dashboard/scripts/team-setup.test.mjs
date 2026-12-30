@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createOrganization } from "../src/lib/api.ts";
+import { createOrganization, createTeam } from "../src/lib/api.ts";
 import { suggestSetupId, teamSelection, teamWorkflowOptions, validSetupId } from "../src/lib/teamSetup.ts";
 
 const map = {
@@ -29,6 +29,25 @@ test("team setup shows installed workflows with active roles and derives their e
     workflowIds: ["review"], roleIds: ["role-producer"], policyIds: ["policy-review"],
   });
   assert.deepEqual(teamSelection(undefined, []), { workflowIds: [], roleIds: [], policyIds: [] });
+});
+
+test("an empty workflow selection stays empty and creates a team with paired empty memberships", async t => {
+  assert.deepEqual(teamSelection(map, []), { workflowIds: [], roleIds: [], policyIds: [] });
+  globalThis.window = { location: { pathname: "/o/default/workflow" } };
+  globalThis.document = { querySelector: () => ({ getAttribute: () => "test-token" }) };
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+  });
+  let payload;
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    assert.equal(url, "/api/orgs/default/author/create-team");
+    payload = JSON.parse(request.body);
+    return Response.json({ ok: true, id: payload.id, team: payload });
+  });
+  const emptyTeam = { id: "later", name: "Later", role_ids: [], workflow_ids: [] };
+  assert.deepEqual(await createTeam(emptyTeam), { ok: true, id: "later", team: emptyTeam });
+  assert.deepEqual(payload, emptyTeam);
 });
 
 test("name suggestions produce editable slugs and avoid reserved IDs", () => {

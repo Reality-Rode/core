@@ -56,7 +56,6 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
       return setError("Choose an available ID using lowercase letters, numbers and hyphens. Start with a letter or number.");
     }
     if (newOrg && gameStarter && !repo.trim()) return setError("Enter the root of an existing local Git checkout.");
-    if (!newOrg && !selected.workflowIds.length) return setError("Choose at least one workflow.");
     setBusy(true);
     try {
       if (newOrg) {
@@ -145,9 +144,9 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
           </p>}
         </> : <>
           <fieldset className="min-w-0">
-            <legend className="mb-1 font-semibold">Workflows</legend>
+            <legend className="mb-1 font-semibold">Workflows (optional)</legend>
             {workflows.length ? <>
-              <p className="mb-2 text-xs text-secondary">Choose at least one workflow from {organization}.</p>
+              <p className="mb-2 text-xs text-secondary">Choose any workflows from {organization} to add now. You can also create an empty team and add workflows later in Studio.</p>
               <div className="grid gap-2 sm:grid-cols-2">
                 {workflows.map(workflow => <label key={workflow.id} className={choiceClass}>
                   <input type="checkbox" className="rr-focus mt-1 accent-accent" checked={workflowIds.includes(workflow.id)}
@@ -158,7 +157,7 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
                   <span className="min-w-0 break-words font-medium">{displayName(workflow.id)}</span>
                 </label>)}
               </div>
-            </> : <p className="text-sm text-secondary">This organization has no workflows available for team setup.</p>}
+            </> : <p className="text-sm text-secondary">This organization has no workflows available yet. You can create an empty team and add workflows later in Studio.</p>}
           </fieldset>
           {!!selected.workflowIds.length && <div className="grid gap-3 rounded-xl border border-border bg-surface p-3 sm:grid-cols-2">
             <div className="min-w-0">
@@ -180,7 +179,7 @@ export function TeamSetup({ mode, organization, map, initialStarter, onClose, on
         </button>
         {partial ? <a href={`/o/${encodeURIComponent(partial.id)}/settings#project-instructions`}
           className={buttonClass + " bg-accent text-white"}>Open project settings</a>
-          : <button type="submit" className={buttonClass + " bg-accent text-white"} disabled={busy || (!newOrg && !workflows.length)}>
+          : <button type="submit" className={buttonClass + " bg-accent text-white"} disabled={busy}>
             {busy ? (onboardProject ? "Setting up project…" : "Creating…") : submitLabel}
           </button>}
       </footer>
