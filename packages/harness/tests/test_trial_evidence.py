@@ -287,3 +287,31 @@ def test_unacknowledged_store_write_cannot_reuse_stale_value(runner, monkeypatch
     assert not result.passed
     assert result.verification == "unverified"
     assert "acknowledge" in result.reason
+
+
+@pytest.mark.parametrize("prior, retry", [(False, False), (True, False), (False, True)])
+def test_caught_acknowledgement_loss_stays_unknown_until_confirmed_retry(runner, monkeypatch, prior, retry):
+    store = runner.verifier.sor
+    persist = store.record
+    acknowledgments = iter([True, None, True] if prior else [None, True])
+
+    def intermittent(key, value):
+        persist(key, value)
+        return next(acknowledgments)
+
+    monkeypatch.setattr(store, "record", intermittent)
+
+    def worker(task, handle):
+        if prior:
+            handle.record("value", "done")
+        try:
+            handle.record("value", "done")
+        except RuntimeError:
+            if retry:
+                handle.record("value", "done")
+        return {"value": "done"}
+
+    result = runner.run_single(worker, "task", {"value": "done"})
+    assert store.read_state() == {"value": "done"}
+    assert result.passed is retry
+    assert result.verification == ("passed" if retry else "unverified")

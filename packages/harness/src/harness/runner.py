@@ -71,6 +71,8 @@ class EvalRunner:
                 output = fn(task, sor)
             finally:
                 writes = finish()
+            if writes is None:
+                raise RuntimeError("Backing store did not acknowledge the write")
             passed = True
             reason = "completed"
 

@@ -83,10 +83,11 @@ class TrialSystemOfRecord(SystemOfRecord):
 
 def start_trial(
     store: SystemOfRecord, keys: Collection[str],
-) -> tuple[TrialSystemOfRecord, Callable[[], dict[str, Any]]]:
+) -> tuple[TrialSystemOfRecord, Callable[[], dict[str, Any] | None]]:
     """Keep the witness outside the worker handle and reject writes after return."""
     lock = Lock()
     writes: dict[str, Any] = {}
+    uncertain: set[str] = set()
     closed = False
 
     def record(key: str, value: Any) -> bool:
@@ -94,17 +95,22 @@ def start_trial(
             if closed:
                 raise RuntimeError("Trial already closed")
             snapshot = deepcopy(value)
+            # A worker may catch a lost acknowledgement. Only a later acknowledged
+            # write to the same key can resolve whether its final effect is known.
+            if key in keys:
+                uncertain.add(key)
             if store.record(key, deepcopy(snapshot)) is not True:
                 raise RuntimeError("Backing store did not acknowledge the write")
             if key in keys:
+                uncertain.discard(key)
                 writes[key] = snapshot
             return True
 
-    def finish() -> dict[str, Any]:
+    def finish() -> dict[str, Any] | None:
         nonlocal closed
         with lock:
             closed = True
-            return writes
+            return None if uncertain else writes
 
     return TrialSystemOfRecord(lambda: store.read_state(), record), finish
 
