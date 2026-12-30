@@ -32,6 +32,7 @@ import { BulkPolicyMetadataEditor, PolicyMetadataFields } from "@/components/Pol
 import { metadataDraft, metadataFromDraft } from "@/lib/policyMetadata";
 import { FolderAccessPolicy } from "@/components/FolderAccessPolicy";
 import { WatchdogPanel } from "@/components/WatchdogPanel";
+import { Guides } from "@/components/Guides";
 import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "@/lib/studioScope";
 import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
@@ -63,7 +64,7 @@ import {
   type WorkflowCatalogRow,
 } from "@/lib/api";
 
-type StudioTab = "policies" | "roles" | "workflows" | "proposals";
+type StudioTab = "policies" | "roles" | "workflows" | "guides" | "proposals";
 type ArtifactKind = "policy" | "role" | "workflow";
 type AgentJob = "draft" | "resume" | "refine";
 type ReadyDraft = { draft: DraftProposal; editorVersion: number; tab: StudioTab; recovered: boolean };
@@ -355,7 +356,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   }, []);
   const rawTab = searchParams.get("tab") as StudioTab | null;
   const activeTab: StudioTab =
-    rawTab && ["policies", "roles", "workflows", "proposals"].includes(rawTab)
+    rawTab && ["policies", "roles", "workflows", "guides", "proposals"].includes(rawTab)
       ? rawTab
       : "policies";
   const initialTab = useRef(activeTab);
@@ -371,7 +372,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     }, { replace });
   }, [setSearchParams]);
 
-  const { organizationId, organizationName, snapshot } = useTeamScope();
+  const { organizationId, organizationName, snapshot, groups: installedTeams } = useTeamScope();
   const { catalog, catalogError, refreshCatalog } = snapshot;
   const knowledge = catalog?.knowledge ?? emptyKnowledge;
   const catalogWorkflows = catalog?.workflow.workflows ?? emptyWorkflows;
@@ -1054,8 +1055,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
 
   return (
     <Page
-      title="Review changes"
-      lede="Inspect proposed instructions and their test impact before deciding what to do next."
+      title={activeTab === "guides" ? "Guides" : "Review changes"}
+      lede={activeTab === "guides" ? "Write the steps and references agents can open as they work."
+        : "Inspect proposed instructions and their test impact before deciding what to do next."}
     >
       {!authoringEnabled ? (
         <div className="mb-4 flex items-center gap-2 rounded-control border border-border bg-surface-subtle px-4 py-2.5 text-sm text-ink-2">
@@ -1066,7 +1068,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           </span>
         </div>
       ) : null}
-      {authoringEnabled && canStartRun && organization &&
+      {activeTab !== "guides" && authoringEnabled && canStartRun && organization &&
         <WatchdogPanel organization={organization} teamId={teamId} team={map} />}
       <ErrorBanner message={error} title="Authoring error" />
       {needsProviders && <ErrorBanner message={providersError} title="Draft providers unavailable" />}
@@ -1147,7 +1149,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               closeShadow();
             }
             // Only follow a tab change while the initial starter is untouched.
-            if (id !== "proposals" && !busy && !summary && !evalYaml && !attachRolesRaw && draftMarkdown === undefined) {
+            if (id !== "proposals" && id !== "guides" && !busy && !summary && !evalYaml && !attachRolesRaw && draftMarkdown === undefined) {
               const kind = id === "roles" ? "role" : id === "workflows" ? "workflow" : "policy";
               const nextId = kind === "role" ? "role-custom" : kind === "workflow" ? "wf-custom" : "policy-new-rule";
               setEditorKind(kind);
@@ -1161,6 +1163,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             { id: "policies", label: "Policies", count: policies.length },
             { id: "roles", label: "Roles", count: roles.length },
             { id: "workflows", label: "Workflows", count: workflows.length },
+            { id: "guides", label: "Guides" },
             {
               id: "proposals",
               label: "Organization proposals",
@@ -1170,7 +1173,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         />
       </div>
 
-      <OrganizationManager
+      {activeTab !== "guides" && <OrganizationManager
         scope={scopeLabel || organization}
         enabled={authoringEnabled && canManageDocuments}
         busy={busy}
@@ -1181,13 +1184,13 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           }
           setDraftOpen(value => !value);
         }}
-      />
+      />}
 
       {authoringEnabled && canManageDocuments && activeTab === "workflows" && (
         <WorkflowSetup organization={organization} workflows={canStartRun ? workflows : []} scoped={Boolean(teamId)} teamId={teamId} />
       )}
 
-      {draftOpen && authoringEnabled && canManageDocuments ? (
+      {activeTab !== "guides" && draftOpen && authoringEnabled && canManageDocuments ? (
         <section id="manager-draft" className="mb-6 rounded-control border border-accent/40 bg-surface p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -1269,7 +1272,10 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         </section>
       ) : null}
 
-      {activeTab === "proposals" ? (
+      {activeTab === "guides" ? (
+        <Guides organization={organization} teamId={canManageDocuments ? teamId : undefined} scopeLabel={scopeLabel}
+          teams={snapshot.teamsLoaded ? installedTeams : undefined} available={authoringEnabled} />
+      ) : activeTab === "proposals" ? (
         <section className="space-y-4">
           {map && <p className="text-sm text-secondary">Proposals and approvals apply to the whole organization.</p>}
           <div className="flex flex-wrap items-center gap-2">
