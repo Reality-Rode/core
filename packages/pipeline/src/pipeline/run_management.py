@@ -8,7 +8,8 @@ import re
 import sqlite3
 import sys
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 import yaml
@@ -60,13 +61,59 @@ class Impact:
     roles: set[str]
     policies: set[str]
     mandatory: bool = False
+    current_workflows: dict[str, dict] = field(default_factory=dict)
+    organization_id: str = "default"
+    direct_kind: str | None = None
+    direct_ids: set[str] = field(default_factory=set)
 
     def blocks(self, run: dict) -> bool:
-        return not run.get("revoked") and run["status"] in ACTIVE and (
-            self.mandatory or run["workflow_id"] in self.workflows
-            or any(step["role_id"] in self.roles or self.policies.intersection(step.get("required_policy_ids", []))
-                   for step in run["spec"]["steps"])
-        )
+        return self.block_reason(run) is not None
+
+    def _step_dependency(self, steps: list[dict]) -> bool:
+        return any(step["role_id"] in self.roles or self.policies.intersection(step.get("required_policy_ids", []))
+                   for step in steps)
+
+    def block_reason(self, run: dict) -> str | None:
+        if run.get("revoked") or run["status"] not in ACTIVE:
+            return None
+        if self.mandatory:
+            return "This change affects the organization configuration pinned by this run."
+        if run["workflow_id"] in self.workflows:
+            return "This run uses the changed workflow."
+        if self._step_dependency(run["spec"]["steps"]):
+            return "This run's saved steps use an affected role or policy."
+        current = self.current_workflows.get(run["workflow_id"])
+        if current is not None:
+            try:
+                spec = parse_workflow_spec(current, organization_id=self.organization_id)
+            except WorkflowContractError:
+                raise RunRequestError("Could not verify the current workflow dependencies for an active managed run.") from None
+            if self._step_dependency(spec["steps"]):
+                return "The run's current workflow uses an affected role or policy."
+        return None
+
+
+def _direct_blockers(org: OrgPaths, impact: Impact) -> list[dict]:
+    if not impact.direct_ids:
+        return []
+    from .session_management import iter_direct_sessions
+
+    rows = []
+    for row, state in iter_direct_sessions(org):
+        workflow_id, role_id = state.get("workflow_id"), state.get("role_id")
+        hashes = state.get("team_pack_hashes")
+        if (impact.direct_kind == "workflow" and isinstance(workflow_id, str)
+                and workflow_id in impact.direct_ids):
+            reason = "This session uses the changed workflow."
+        elif impact.direct_kind == "role" and (
+            (isinstance(role_id, str) and role_id in impact.direct_ids)
+            or (isinstance(hashes, dict) and impact.direct_ids.intersection(hashes))
+        ):
+            reason = "This session has the changed role in its assignment."
+        else:
+            continue
+        rows.append({**row, "block_reason": reason})
+    return sorted(rows, key=lambda row: (row["updated_at"] or "", row["reference"]), reverse=True)
 
 
 def proposal_impact(org: OrgPaths, meta: dict, artifact: str = "") -> Impact:
@@ -74,18 +121,18 @@ def proposal_impact(org: OrgPaths, meta: dict, artifact: str = "") -> Impact:
     kind, key = meta["kind"], meta["target_id"]
     relpath = meta.get("target_relpath") or authoring.default_target_relpath(kind, key)
     path = authoring._confined_path(org.knowledge_dir, relpath)
-    # Activation changes the roster pinned in every managed catalog digest.
-    if org.manifest and authoring._new_role_manifest_update(org, meta, path):
-        return Impact(set(), set(), set(), mandatory=True)
-
     changed = {key}
+    replaces_target = path.is_file()
     pending = []
     if artifact:
         candidate, _ = authoring._parse_doc(artifact)
         pending.extend(_superseded_targets(candidate.get("supersedes")))
-    if path.is_file():
+    if replaces_target:
         _stat(path)
-        old = _parse_frontmatter(path.read_text(encoding="utf-8")) or {}
+        live = path.read_text(encoding="utf-8")
+        if kind in ("workflow", "role") and live == artifact.replace("\r\n", "\n"):
+            return Impact(set(), set(), set())
+        old = _parse_frontmatter(live) or {}
         if old.get("id"):
             changed.add(old["id"])
         pending.extend(_superseded_targets(old.get("supersedes")))
@@ -101,26 +148,37 @@ def proposal_impact(org: OrgPaths, meta: dict, artifact: str = "") -> Impact:
                 changed.add(target)
                 pending.extend(links.get(target, []))
 
+    direct = {}
+    if kind in ("workflow", "role"):
+        direct = {"direct_kind": kind, "direct_ids": changed if replaces_target else changed - {key}}
+
+    # Activation changes the roster pinned in every managed catalog digest.
+    if org.manifest and authoring._new_role_manifest_update(org, meta, path):
+        return Impact(set(), set(), set(), mandatory=True, **direct)
+
     # IDs are shared across the library. Changes to a supersession link can
     # remove or restore a dependency even when no role was explicitly attached.
     mandatory = set(_BASE_POLICIES)
     if org.manifest:
         mandatory.update(pin.id for pin in org.manifest.shared_policies if pin.mode == "mandatory")
     if changed & mandatory:
-        return Impact(set(), set(), set(), mandatory=True)
-    docs = authoring.discover_active_docs(org.knowledge_dir)
+        return Impact(set(), set(), set(), mandatory=True, **direct)
+    # A workflow edit has no effect on another workflow's role or policy
+    # membership unless it changes a supersession link.
+    if kind == "workflow" and changed == {key}:
+        return Impact(changed, set(), set(), **direct)
+
+    authoring.require_complete_library(org.knowledge_dir)
+    today = date.today().isoformat()
+    excluded = set(org.manifest.excluded_ids) if org.manifest else set()
+    docs = [doc for doc in authoring.discover_active_docs(org.knowledge_dir)
+            if doc["id"] not in excluded and doc["effective_from"] <= today]
     roles = changed.union(meta.get("attach_roles") or [])
     roles.update(doc["id"] for doc in docs if doc["type"] == "role"
                  and changed.intersection(doc["required_ids"]))
-    flows = changed.copy()
-    for doc in docs:
-        if doc["type"] != "workflow":
-            continue
-        spec = parse_workflow_spec(doc["frontmatter"], organization_id=org.org_id)
-        if any(step["role_id"] in roles or changed.intersection(step.get("required_policy_ids", []))
-               for step in spec["steps"]):
-            flows.add(doc["id"])
-    return Impact(flows, roles, changed)
+    workflows = {doc["id"]: doc["frontmatter"] for doc in docs if doc["type"] == "workflow"
+                 and doc["frontmatter"].get("active", True) is not False}
+    return Impact(changed, roles, changed, current_workflows=workflows, organization_id=org.org_id, **direct)
 
 
 def _target(org: OrgPaths, pid: str) -> Impact:
@@ -134,18 +192,22 @@ def _target(org: OrgPaths, pid: str) -> Impact:
 
 
 def check_publication(org: OrgPaths, meta: dict, artifact: str) -> None:
-    """Caller holds the same authoring lock as managed run creation."""
-    path = _store_path(org)
-    if not path.exists():
-        return
+    """Caller holds the authoring and direct session locks for the organization."""
     try:
+        path = _store_path(org)
+        impact = proposal_impact(org, meta, artifact)
+        if _direct_blockers(org, impact):
+            raise RunRequestError("Finish or close the affected sessions in Studio and refresh the proposal.")
+        if not path.exists():
+            return
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            impact = proposal_impact(org, meta, artifact)
             for (encoded,) in db.execute("SELECT state FROM runs WHERE organization_id=?", (org.org_id,)):
                 if impact.blocks(json.loads(encoded)):
                     raise RunRequestError("Finish or cancel the affected managed runs and refresh the proposal.")
-    except sqlite3.Error:
-        raise RunRequestError("Unable to check managed runs. Refresh the proposal.") from None
+    except RunRequestError:
+        raise
+    except (KeyError, TypeError, OSError, ValueError, sqlite3.Error, yaml.YAMLError):
+        raise RunRequestError("Could not verify the proposal dependencies. Refresh and check the organization setup.") from None
 
 
 def _store_path(org: OrgPaths) -> Path:
@@ -220,8 +282,7 @@ def _health(org: OrgPaths, run: dict, saved: str | None, task: str | None, catal
         return "unknown", "Could not verify the current workflow or permissions. Check recovery in chat.", False
 
 
-def _list(org: OrgPaths, payload: dict) -> list[dict]:
-    target = _target(org, payload["proposal_id"]) if "proposal_id" in payload else None
+def _list(org: OrgPaths, payload: dict, target: Impact | None) -> list[dict]:
     path = _store_path(org)
     if not path.exists():
         return []
@@ -236,7 +297,8 @@ def _list(org: OrgPaths, payload: dict) -> list[dict]:
             args.append(resolve_reference(org, payload["run_id"]))
         for key, encoded, saved, task in db.execute(query + " ORDER BY r.rowid DESC", args).fetchall():
             run = json.loads(encoded)
-            if target and not target.blocks(run):
+            block_reason = target.block_reason(run) if target else None
+            if target and block_reason is None:
                 continue
             if (run.get("organization_id") != org.org_id or run.get("run_id") != key
                     or run.get("repository_id") != str(org.target_repo_root)):
@@ -251,6 +313,7 @@ def _list(org: OrgPaths, payload: dict) -> list[dict]:
                 **{k: run[k] for k in ("run_id", "workflow_id", "status", "active_step_id", "version")},
                 "team_id": run.get("team_id"), "revoked": bool(run.get("revoked")),
                 "health": health, "reason": reason,
+                **({"block_reason": block_reason} if block_reason else {}),
                 **({"reference": reference} if reference != key else {}),
                 "can_cancel": run["status"] in ACTIVE, "can_restart": restart,
             })
@@ -294,7 +357,11 @@ def manage_runs(org: OrgPaths, payload: dict) -> dict:
     if payload.get("action") == "list" and payload.keys() in (
         {"action"}, {"action", "run_id"}, {"action", "proposal_id"},
     ):
-        return {"ok": True, "runs": _list(org, payload)}
+        target = _target(org, payload["proposal_id"]) if "proposal_id" in payload else None
+        result = {"ok": True, "runs": _list(org, payload, target)}
+        if target is not None:
+            result["sessions"] = _direct_blockers(org, target)
+        return result
     if payload.get("action") == "cancel" and payload.keys() == {"action", "run_id", "expected_version"}:
         version = payload["expected_version"]
         if type(version) is int and version > 0:

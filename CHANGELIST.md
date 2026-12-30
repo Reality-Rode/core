@@ -1,37 +1,52 @@
 ## Summary
 
-Approving a new Organization Manager workflow now assigns it to the proposing team when Studio allows that team to receive workflows. Owners can see who will have access and recover previously unassigned workflows.
+Studio identifies the runs and sessions that depend on a staged change. Local owners can inspect and cancel a stuck direct session from Run history while preserving its recorded history.
+
+Closes #79
 
 ## Changes
 
-- [`dashboard/src/pages/Studio.tsx:L1795-L1827`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/dashboard/src/pages/Studio.tsx#L1795-L1827) Show current and proposed teams separately and let owners link eligible older workflows.
-- [`dashboard/src/lib/workflowAssignment.ts:L6-L24`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/dashboard/src/lib/workflowAssignment.ts#L6-L24) Calculate the reviewed assignment and restrict manual recovery to the proposing team.
-- [`dashboard/src/lib/api.ts:L558`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/dashboard/src/lib/api.ts#L558) Type the optional assignment flag on manager proposals.
-- [`dashboard/src/lib/displayNames.ts:L63-L88`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/dashboard/src/lib/displayNames.ts#L63-L88) Use safe definition identifiers when a proposal lacks a display name.
-- [`dashboard/scripts/studio-scope.test.mjs:L49-L101`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/dashboard/scripts/studio-scope.test.mjs#L49-L101) Cover the drawer, recovery eligibility, team isolation and label fallbacks.
-- [`packages/pipeline/src/pipeline/organization_manager.py:L331-L424`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/packages/pipeline/src/pipeline/organization_manager.py#L331-L424) Bind new workflow membership to the reviewed proposal and recheck team eligibility at approval.
-- [`packages/pipeline/src/pipeline/authoring.py:L923-L951`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/packages/pipeline/src/pipeline/authoring.py#L923-L951) Roll back team membership and the definition if promotion fails.
-- [`packages/pipeline/src/pipeline/team_setup.py:L330-L368`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/packages/pipeline/src/pipeline/team_setup.py#L330-L368) Share the locked assignment logic with explicit Studio edits.
-- [`packages/pipeline/src/pipeline/session_hook.py:L194-L204`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/packages/pipeline/src/pipeline/session_hook.py#L194-L204) Admit additional Studio workflows only for their mapped teams. Preserve the built-in delivery gates and enforce configured backward rework.
-- [`packages/pipeline/src/pipeline/watchdog_profiles.py:L64-L75`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/packages/pipeline/src/pipeline/watchdog_profiles.py#L64-L75) List additional profiles without opening a directory session.
-- [`packages/pipeline/tests/test_manager_session.py:L241-L320`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/packages/pipeline/tests/test_manager_session.py#L241-L320) Exercise the Studio template from staging through admission, rework and completion.
-- [`packages/pipeline/tests/test_organization_manager.py:L92-L273`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/packages/pipeline/tests/test_organization_manager.py#L92-L273) Verify generic and concrete owners, fresh discovery, denied access, stale approvals and write rollback.
-- [`docs/roadmap.md:L58`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/docs/roadmap.md#L58) Record the regression checks and separate the remaining session recovery issue.
-- [`CHANGELIST.md:L1-L3`](https://github.com/Reality-Rode/core/blob/fix/team-promotion-53b/CHANGELIST.md#L1-L3) Document the scope and verification for this change.
+- [`dashboard/scripts/execution.test.mjs:L130-L140`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/scripts/execution.test.mjs#L130-L140) Cover cancelled sessions in workflow execution views.
+- [`dashboard/scripts/run-management.test.mjs:L72-L260`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/scripts/run-management.test.mjs#L72-L260) Cover authorization, scoped requests, blocker results and session references.
+- [`dashboard/scripts/watchdog.test.mjs:L140-L152`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/scripts/watchdog.test.mjs#L140-L152) Keep cancelled sessions in history and clear them from active alerts.
+- [`dashboard/server/authoringPlugin.ts:L560-L570`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/server/authoringPlugin.ts#L560-L570) Expose session controls through the authenticated owner bridge.
+- [`dashboard/src/components/RunControls.tsx:L44-L54`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/src/components/RunControls.tsx#L44-L54) Load confirmed session and run dependencies for staged proposals.
+- [`dashboard/src/components/SessionControls.tsx:L15-L124`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/src/components/SessionControls.tsx#L15-L124) List scoped open sessions and require confirmation before cancellation.
+- [`dashboard/src/components/WatchdogPanel.tsx:L31-L55`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/src/components/WatchdogPanel.tsx#L31-L55) Display cancelled sessions in Watchdog history.
+- [`dashboard/src/lib/api.ts:L827-L893`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/src/lib/api.ts#L827-L893) Validate and scope proposal checks and session control requests.
+- [`dashboard/src/lib/execution.ts:L127-L177`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/src/lib/execution.ts#L127-L177) Project cancelled sessions as a terminal outcome.
+- [`dashboard/src/lib/runControls.ts:L15-L17`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/src/lib/runControls.ts#L15-L17) Require verified, clear blocker results before promotion.
+- [`dashboard/src/lib/sessionControls.ts:L1-L10`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/src/lib/sessionControls.ts#L1-L10) Filter sessions and resolve the selected reference.
+- [`dashboard/src/lib/watchdog.ts:L58-L81`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/src/lib/watchdog.ts#L58-L81) Treat cancelled sessions as terminal when computing active Watchdog alerts.
+- [`dashboard/src/pages/Studio.tsx:L1758-L1789`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/src/pages/Studio.tsx#L1758-L1789) Explain blockers and link from a proposal to the affected session.
+- [`dashboard/src/pages/Workflow.tsx:L372-L378`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/dashboard/src/pages/Workflow.tsx#L372-L378) Open session controls from Run history and honor a scoped deep link.
+- [`docs/managed-run-recovery.md:L1-L38`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/docs/managed-run-recovery.md#L1-L38) Document proposal blockers and direct session and managed run recovery.
+- [`docs/roadmap.md:L58`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/docs/roadmap.md#L58) Record regression evidence for organization authoring.
+- [`docs/ui-spec.md:L55-L56`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/docs/ui-spec.md#L55-L56) Describe scoped owner session controls in Run history.
+- [`packages/pipeline/src/pipeline/authoring.py:L974-L977`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/packages/pipeline/src/pipeline/authoring.py#L974-L977) Serialize ordinary promotion with direct session mutations.
+- [`packages/pipeline/src/pipeline/dashboard_export.py:L462-L499`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/packages/pipeline/src/pipeline/dashboard_export.py#L462-L499) Export cancellation and preserve session and step history.
+- [`packages/pipeline/src/pipeline/organization_manager.py:L374-L389`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/packages/pipeline/src/pipeline/organization_manager.py#L374-L389) Use the same lock order for owner-approved manager proposals.
+- [`packages/pipeline/src/pipeline/run_management.py:L61-L210`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/packages/pipeline/src/pipeline/run_management.py#L61-L210) Check saved and current dependencies for affected work and report lookup failures separately.
+- [`packages/pipeline/src/pipeline/session_hook.py:L711-L836`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/packages/pipeline/src/pipeline/session_hook.py#L711-L836) Guard direct mutations after cancellation and return only status flags when showing a cancelled session.
+- [`packages/pipeline/src/pipeline/session_management.py:L27-L300`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/packages/pipeline/src/pipeline/session_management.py#L27-L300) Resolve and cancel a current direct session within its authorized organization and team. Retry a read when a concurrent update replaces the record.
+- [`packages/pipeline/src/pipeline/watchdog_profiles.py:L126-L143`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/packages/pipeline/src/pipeline/watchdog_profiles.py#L126-L143) Report cancelled sessions as terminal.
+- [`packages/pipeline/tests/test_assignment_blockers.py:L65-L193`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/packages/pipeline/tests/test_assignment_blockers.py#L65-L193) Reproduce false blockers and verify dependent work, recovery, reload and scope with disposable teams.
+- [`packages/pipeline/tests/test_session_management.py:L42-L261`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/packages/pipeline/tests/test_session_management.py#L42-L261) Verify authorization, scope, stale requests, concurrent replacement, preserved history and the minimal cancelled-session response.
+- [`CHANGELIST.md:L1-L5`](https://github.com/Reality-Rode/core/blob/fix/session-blockers-79/CHANGELIST.md#L1-L5) Record the scope and verification for this change.
 
 ## Why
 
-The proposal recorded the proposing team but published only the definition. Changing the Markdown owner did not grant access. The Game Dev Studio session loader also rejected assigned workflows other than its built-in delivery workflow.
+The proposal check parsed every workflow definition. A future-dated workflow with an unsupported schema caused the dependency lookup to fail for both a staged workflow and a staged role. The reported open-session wording was not reproduced. The corrected check resolves membership for relevant active managed runs and looks for specific active assignments in direct sessions.
 
 ## Subsystem Impact
 
-Studio shows membership before and after approval. The approval path checks the reviewed revision and updates the local team directory under the existing locks. Fixed rosters, already staged proposals and existing workflows keep their assignments. Directory admission checks team membership and step roles. The built-in game delivery workflow retains its seven steps. Stuck sessions and unrelated assignment blockers are tracked separately in [#79](https://github.com/Reality-Rode/core/issues/79).
+Studio distinguishes confirmed blockers from failed lookups and shows the workflow, session or run involved. Existing managed operator authorization and pinned dependencies still apply. The local owner can cancel a direct session with a current revision and explicit confirmation. Its history remains available, and external work that already started may still finish. Linking a live workflow derives team roles from its steps and preserves existing assignments.
 
 ## Verification
 
-- `python -B -m pytest -p no:cacheprovider -q packages/pipeline/tests/test_organization_manager.py packages/pipeline/tests/test_manager_session.py --tb=short` passed 43 tests.
-- `python -B -m pytest -p no:cacheprovider --tb=short -q packages/pipeline/tests/test_manager_session.py packages/pipeline/tests/test_watchdog_profiles.py packages/pipeline/tests/test_studio_handoff.py packages/pipeline/tests/test_team_admission.py` passed 58 tests.
-- In `dashboard`, `npm test` passed 204 tests and `npm run build` passed. A separate browser check using synthetic responses verified assignment after approval and explicit recovery with no file diff.
-- The broader sharded Python run had one unrelated thread timing failure. `python -B -m pytest -p no:cacheprovider -q packages/harness/tests/test_trial_evidence.py -k worker_thread_write_counts` passed both cases on rerun.
-- The existing `node scripts/workflow-smoke.mjs --browser` fixture omitted server imports. With the missing modules supplied temporarily it timed out looking for `policy-smoke` before the proposal checks.
-- `git diff --cached --check` and `python -B scripts/publication_guard.py staged` passed.
+- `python -B -m pytest -p no:cacheprovider -q packages/pipeline/tests/test_assignment_blockers.py packages/pipeline/tests/test_session_management.py packages/pipeline/tests/test_run_management.py --tb=short` passed 28 tests.
+- `python -B -m pytest -p no:cacheprovider -q --tb=line` ran with explicit package test directories or pipeline test-file lists. All 12 pipeline groups and five sibling suites passed, with one skip. Two groups passed on rerun after interim assignment fixture and Watchdog failures.
+- `python -B -m pipeline.ci_gate` passed the policy and injection gates.
+- In `dashboard`, `npm ci --ignore-scripts --no-fund --no-audit --prefer-offline` completed and `npm test` passed 209 tests. `npm run build -- --logLevel warn` passed under Node 24 with the existing Vite configuration warning.
+- An isolated Edge check with synthetic data verified the deep link, declined and confirmed cancellation, and the stale link after reload.
+- `git diff --check` passed.

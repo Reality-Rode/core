@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { Check, CircleAlert, CircleCheck, OctagonAlert, Shield, ShieldAlert, TriangleAlert, X } from "lucide-react";
+import { Check, CircleAlert, CircleCheck, CircleMinus, OctagonAlert, Shield, ShieldAlert, TriangleAlert, X } from "lucide-react";
 import { definitionName, timeLabel } from "@/lib/displayNames";
 import { studioRequest } from "@/lib/studioRequest";
 import {
@@ -28,8 +28,10 @@ function SessionStatus({ row, adjust, previous, alertAction }: {
   previous?: boolean;
   alertAction?: { label: string; run: () => void };
 }) {
-  const { label, icon: Icon, style } = verdicts[row.verdict];
-  const status = previous ? "Previous warning" : row.acknowledged && row.verdict === "ok" ? "Reset acknowledged" : label;
+  const { label, icon: Icon, style } = row.cancelled
+    ? { ...verdicts.ok, label: "Cancelled", icon: CircleMinus } : verdicts[row.verdict];
+  const status = row.cancelled ? label : previous ? "Previous warning"
+    : row.acknowledged && row.verdict === "ok" ? "Reset acknowledged" : label;
   return (
     <li className={`min-w-0 rounded-control border px-3 py-2.5 ${style}`}>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -50,7 +52,7 @@ function SessionStatus({ row, adjust, previous, alertAction }: {
       </p>}
       {row.reason && <p className="mt-2 text-xs leading-5 text-fg"><span className="font-semibold">Reason</span> · {row.reason}</p>}
       {row.action && <p className="mt-0.5 text-xs leading-5 text-fg">
-        <span className="font-semibold">{row.completed || previous ? "Recorded guidance" : "Next action"}</span> · {row.action}
+        <span className="font-semibold">{row.completed || row.cancelled || previous ? "Recorded guidance" : "Next action"}</span> · {row.action}
       </p>}
       {(adjust || alertAction) && <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
         {adjust && <button type="button" className="rr-focus text-xs font-semibold underline underline-offset-2"
@@ -564,7 +566,7 @@ function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanel
           )}
           {history.length > 0 && (
             <details className="rounded-control border border-border px-3 py-2.5">
-              <summary className="rr-focus cursor-pointer text-xs font-semibold">Completed sessions ({history.length})</summary>
+              <summary className="rr-focus cursor-pointer text-xs font-semibold">Closed sessions ({history.length})</summary>
               <ul className="mt-2 space-y-2">{history.map(row => <SessionStatus key={row.session_id} row={row} />)}</ul>
             </details>
           )}

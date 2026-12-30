@@ -1,7 +1,7 @@
 import { RecordType, typeClass } from "@/components/RecordType";
 import {definitionName,displayName,timeLabel} from "@/lib/displayNames";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { activeManagedStep, executions, liveManagedRun, managedMessageTotal, runStatus, type ManagedRun } from "@/lib/execution";
+import { activeManagedStep, executions, liveManagedRun, managedMessageTotal, runStatus, sessionStatus, type ManagedRun } from "@/lib/execution";
 import { workflowPause } from "@/lib/workflowPause";
 import { activityWorkflowIds, scopedActivity } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
@@ -11,6 +11,7 @@ import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { TeamExplorer, explorerView } from "@/components/TeamExplorer";
 import { ActivityWorkflowFilter } from "@/components/ActivityWorkflowFilter";
 import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "@/components/RunControls";
+import { SessionControls } from "@/components/SessionControls";
 import { selectedRunControl, visibleRunControls } from "@/lib/runControls";
 import { ProjectSources } from "@/components/ProjectSources";
 import { StateMark } from "@/components/StateMark";
@@ -231,6 +232,7 @@ export function WorkflowPage() {
           model_hint: payload.model_hint ?? null,
           turn: payload.turn ?? 0,
           completed: Boolean(payload.completed),
+          cancelled: payload.cancelled,
           handoff: payload.handoff ?? "",
           suggested_role: payload.suggested_role ?? null,
           suggestion_confidence: payload.suggestion_confidence ?? null,
@@ -249,6 +251,7 @@ export function WorkflowPage() {
   }, [payload]);
 
   const requestedId = searchParams.get("session");
+  const requestedReference = searchParams.get("open_session");
   const requestedRunId = searchParams.get("run");
   const groupId = searchParams.get("group");
   const workflowId = searchParams.get("flow");
@@ -293,6 +296,7 @@ export function WorkflowPage() {
 
   const handleSelectSession = (sessionId: string) => {
     const next = new URLSearchParams(searchParams);
+    next.delete("open_session");
     next.set("session", sessionId);
     const selected = sessions.find((s) => s.session_id === sessionId);
     next.set("run", selected?.workflow_run_id ?? LEGACY_WORKFLOW_RUN);
@@ -306,6 +310,7 @@ export function WorkflowPage() {
       ? sessions.filter((s) => !s.workflow_run_id)
       : sessions.filter((s) => s.workflow_run_id === workflowRunId);
     const next = new URLSearchParams(searchParams);
+    next.delete("open_session");
     next.set("run", workflowRunId);
     if (selectedSessions[0]) next.set("session", selectedSessions[0].session_id);
     else next.delete("session");
@@ -319,7 +324,7 @@ export function WorkflowPage() {
     if (!activeSession) return counts;
     for (const st of activeSession.steps) {
       if (st.status === "done") counts.done += 1;
-      else if (st.status === "current") counts.current += 1;
+      else if (st.status === "current") counts.current += Number(!activeSession.cancelled);
       else counts.pending += 1;
     }
     return counts;
@@ -337,6 +342,8 @@ export function WorkflowPage() {
   const handoffText = activeSession?.handoff ?? "";
   const handoffIsLong = handoffText.length > 260 || handoffText.split("\n").length > 4;
   const inHistory = explorerView(searchParams) === "runs";
+  const canManageRuns = loaded && (inHistory || !payload?.team_maps) && !preview && (!scopeQuery || teamId) && isAuthoringAvailable();
+  const activeSessionStatus = activeSession && sessionStatus(activeSession);
 
   return (
     <Page
@@ -362,10 +369,13 @@ export function WorkflowPage() {
         <button type="button" disabled={refreshing} onClick={refresh}
           className="rr-focus text-xs font-semibold text-accent-mid hover:underline">{refreshing ? "Refreshing…" : "Refresh"}</button>
       </div>}
-      {loaded && (inHistory || !payload?.team_maps) && !preview && (!scopeQuery || teamId) && isAuthoringAvailable() &&
+      {canManageRuns && <>
         <ManagedRunControls key={JSON.stringify([organizationId, teamId, workflowId])}
           workflowId={workflowId} requestedRunId={requestedRunId} suggestedRunId={activeManagedRun?.run_id}
-          selectRun={handleSelectWorkflowRun} />}
+          selectRun={handleSelectWorkflowRun} />
+        <SessionControls key={JSON.stringify([organizationId, teamId, workflowId, requestedReference])}
+          workflowId={workflowId} requestedReference={requestedReference} />
+      </>}
       {loaded && inHistory && ((requestedRunId && !requestedRunIsValid) || (requestedId && !requestedSession)) &&
         <p role="status" className="mb-4 text-sm text-warn">The requested run or session is unavailable for this selection.</p>}
       {!loaded ? (
@@ -412,14 +422,11 @@ export function WorkflowPage() {
             >
               {groupSessions.map((s,i) => (
                 <option key={s.session_id} value={s.session_id}>
-                  {i+1} · {roleLabel(s.role_id)} · {s.completed ? "completed" : timeLabel(s.updated_at)}
+                  {i+1} · {roleLabel(s.role_id)} · {s.cancelled || s.completed ? sessionStatus(s).label : timeLabel(s.updated_at)}
                 </option>
               ))}
             </select>
-            <StatusBadge
-              status={activeSession.completed ? "done" : "current"}
-              label={activeSession.completed ? "completed" : "in progress"}
-            />
+            {activeSessionStatus && <StateMark state={activeSessionStatus.state} label={activeSessionStatus.label} />}
             <details className="max-w-full break-all text-xs text-secondary"><summary className="cursor-pointer">Session references</summary>
               <p>{activeSession.source} · {activeSession.workflow_id} · {activeSession.workflow_run_id} · {activeSession.session_id}</p>
               <p>{activeSession.steps.map(s=>s.role_id).join(" → ")}</p>
@@ -468,7 +475,8 @@ export function WorkflowPage() {
                     <div className="num text-muted">Step {st.index}</div>
                     <div className="mt-0.5 truncate font-medium text-fg">{roleLabel(st.role_id)}</div>
                     <div className="mt-1.5">
-                      <StatusBadge status={st.status} />
+                      {activeSession.cancelled && (st.status === "current" || st.status === "cancelled")
+                        ? <StateMark state="neutral" label="Cancelled" /> : <StatusBadge status={st.status} />}
                     </div>
                   </div>
                 ))}
@@ -490,7 +498,7 @@ export function WorkflowPage() {
                   <div className="font-medium">{workflowLabel(activeSession.workflow_id)}</div>
                 </div>
                 <div>
-                  <span className="text-xs text-muted">Current role / step</span>
+                  <span className="text-xs text-muted">{activeSession.cancelled ? "Last role / step" : "Current role / step"}</span>
                   <div className="font-medium">
                     {activeSession.completed ? "Complete" : roleLabel(activeSession.role_id)} (step {String(activeSession.step)})
                   </div>

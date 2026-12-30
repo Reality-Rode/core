@@ -245,6 +245,8 @@ def _build_session_steps(
     workflow_steps: list[str],
     step_value: Any,
     completed: bool,
+    *,
+    cancelled: bool = False,
 ) -> list[dict[str, Any]]:
     step_idx: int | None = step_value if isinstance(step_value, int) else None
     out: list[dict[str, Any]] = []
@@ -255,11 +257,11 @@ def _build_session_steps(
             if idx < step_idx:
                 status = "done"
             elif idx == step_idx:
-                status = "current"
+                status = "cancelled" if cancelled else "current"
             else:
                 status = "pending"
         else:
-            status = "current" if idx == 0 else "pending"
+            status = ("cancelled" if cancelled else "current") if idx == 0 else "pending"
         out.append({"index": idx, "role_id": role, "status": status})
     return out
 
@@ -457,7 +459,8 @@ def load_sessions(
             if sid in managed_ids or str(raw.get("workflow_run_id") or "") in managed_ids:
                 continue
             updated_at = str(raw.get("updated_at") or _mtime_iso(path))
-            completed = bool(raw.get("completed", False))
+            cancelled = raw.get("cancelled") is True
+            completed = bool(raw.get("completed", False)) and not cancelled
             step = raw.get("step", 0)
             alignment = raw.get("last_alignment") or score_alignment(
                 list(raw.get("forbidden") or []),
@@ -483,6 +486,7 @@ def load_sessions(
                 "model_hints": raw.get("model_hints") or {},
                 "turn": int(raw.get("turn") or 0),
                 "completed": completed,
+                **({"cancelled": True, "cancelled_at": raw.get("cancelled_at")} if cancelled else {}),
                 "handoff": redact_text(str(raw.get("handoff") or "")),
                 "suggested_role": raw.get("suggested_role"),
                 "suggestion_confidence": raw.get("suggestion_confidence"),
@@ -492,7 +496,7 @@ def load_sessions(
                 "alignment": alignment,
                 "updated_at": updated_at,
                 "source": source_name,
-                "steps": _build_session_steps(sess_steps, step, completed),
+                "steps": _build_session_steps(sess_steps, step, completed, cancelled=cancelled),
                 "turns": _match_session_turns(sid, live_runs),
             }
             prev = by_id.get(sid)

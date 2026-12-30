@@ -18,6 +18,7 @@ export type WatchdogSession = WatchdogProfileKey & Pick<WatchdogLimits, "token_w
   context_tokens: number | null;
   updated_at: string;
   completed: boolean;
+  cancelled?: boolean;
   acknowledged: boolean;
 };
 export type WatchdogSnapshot = { ok: true; profiles: WatchdogProfile[]; sessions: WatchdogSession[] };
@@ -54,6 +55,7 @@ export function scopeWatchdog(snapshot: WatchdogSnapshot, teamId?: string, team?
 }
 
 const severity = { reset_or_compact: 0, warn: 1, ok: 2 };
+const closedSession = (row: WatchdogSession) => row.completed || row.cancelled === true;
 
 export function watchdogSessions(rows: WatchdogSession[], profiles: WatchdogProfile[] = []) {
   const newestFirst = (a: WatchdogSession, b: WatchdogSession) => b.updated_at.localeCompare(a.updated_at);
@@ -64,9 +66,10 @@ export function watchdogSessions(rows: WatchdogSession[], profiles: WatchdogProf
     .map(profile => [`${profile.workflow_id}\0${profile.role_id}`, profile]));
   const previous: WatchdogSession[] = [];
   const current = rows.filter(row => {
-    if (row.completed || row.verdict !== "warn" || !Number.isSafeInteger(row.context_tokens) ||
+    if (closedSession(row)) return false;
+    if (row.verdict !== "warn" || !Number.isSafeInteger(row.context_tokens) ||
         !Number.isSafeInteger(row.token_warn) || row.token_warn <= 0 ||
-        row.reason !== `context tokens reached warning threshold (${row.token_warn})`) return !row.completed;
+        row.reason !== `context tokens reached warning threshold (${row.token_warn})`) return true;
     const profile = byProfile.get(`${row.workflow_id}\0${row.role_id}`);
     if (!profile || profile.token_warn <= row.token_warn ||
         row.context_tokens! < row.token_warn || row.context_tokens! >= profile.token_warn) return true;
@@ -75,7 +78,7 @@ export function watchdogSessions(rows: WatchdogSession[], profiles: WatchdogProf
   });
   return {
     current: current.sort((a, b) => severity[a.verdict] - severity[b.verdict] || newestFirst(a, b)),
-    history: rows.filter(row => row.completed).sort(newestFirst),
+    history: rows.filter(closedSession).sort(newestFirst),
     previous: previous.sort(newestFirst),
   };
 }
@@ -99,7 +102,7 @@ export function dismissWatchdogAlerts(current: readonly WatchdogSession[], dismi
   const next = new Set(dismissed);
   const added: string[] = [];
   for (const row of current) {
-    if (row.completed || row.verdict === "ok") continue;
+    if (closedSession(row) || row.verdict === "ok") continue;
     const key = watchdogAlertKey(row);
     if (next.has(key)) continue;
     next.add(key);

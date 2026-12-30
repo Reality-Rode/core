@@ -27,6 +27,7 @@ import { RecordType, typeClass } from "@/components/RecordType";
 import { definitionName, displayName, proposalDefinitionName } from "@/lib/displayNames";
 import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "@/components/RunControls";
 import { canPromoteProposal, visibleRunControls } from "@/lib/runControls";
+import { visibleSessionControls } from "@/lib/sessionControls";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
 import { BulkPolicyMetadataEditor, PolicyMetadataFields } from "@/components/PolicyMetadataEditor";
 import { metadataDraft, metadataFromDraft } from "@/lib/policyMetadata";
@@ -909,8 +910,14 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const checksProposalRuns = Boolean(authoringEnabled && canManageDocuments && organizationId && stagedProposalId);
   const proposalRuns = useRunControls(checksProposalRuns ? organizationId : undefined, stagedProposalId);
   const visibleBlockers = visibleRunControls(proposalRuns.runs ?? [], teamId);
+  const visibleSessionBlockers = visibleSessionControls(proposalRuns.sessions, teamId);
   const blockersClear = checksProposalRuns && canPromoteProposal(proposalRuns.runs,
-    proposalRuns.checking || proposalRuns.verifying || Boolean(proposalRuns.mutation));
+    proposalRuns.checking || proposalRuns.verifying || Boolean(proposalRuns.mutation), proposalRuns.sessions.length);
+  const openSessionsLink = (reference: string) => {
+    const query = new URLSearchParams({ view: "runs", open_session: reference });
+    if (teamId) query.set("group", teamId);
+    return "/workflow?" + query + "#open-sessions";
+  };
 
   const handlePromote = async () => {
     if (!proposalDetail || busy) return;
@@ -1748,10 +1755,13 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             </section>
 
             {checksProposalRuns && <section className="space-y-3 rounded-control border border-border bg-surface p-4">
-              <RunCheckHeader title="Runs blocking promotion" checking={proposalRuns.checking}
+              <RunCheckHeader title="Runs and sessions blocking promotion" subject="blockers" checking={proposalRuns.checking}
                 disabled={busy || proposalRuns.verifying || Boolean(proposalRuns.mutation)} refresh={proposalRuns.refresh} />
-              <RunCheckStatus controls={proposalRuns} />
-              {blockersClear && <p role="status" className="text-secondary">No managed runs are blocking this proposal.</p>}
+              <RunCheckStatus controls={proposalRuns} subject="blockers" />
+              {proposalRuns.error && <p className="text-secondary">
+                Refresh blockers to verify whether promotion can proceed.
+              </p>}
+              {blockersClear && <p role="status" className="text-secondary">No runs or sessions are blocking this proposal.</p>}
               {visibleBlockers.length > 0 && <p className="text-secondary">
                 Finish or cancel these runs before promoting the change.
               </p>}
@@ -1761,7 +1771,18 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 disabled={busy || proposalRuns.verifying || Boolean(proposalRuns.mutation)}
                 cancelling={proposalRuns.mutation === run.run_id}
                 onCancel={() => void proposalRuns.cancel(run)} />)}
-              {proposalRuns.runs && visibleBlockers.length < proposalRuns.runs.length && <p className="text-secondary">
+              {visibleSessionBlockers.length > 0 && <p className="text-secondary">
+                Finish active sessions in their original chats. Use Run history to inspect and cancel a stuck session, then refresh blockers here.
+              </p>}
+              {visibleSessionBlockers.map(session => <article key={session.reference}
+                className="space-y-1 rounded-control border border-border bg-page p-3">
+                <h4 className="break-all font-mono text-xs font-semibold">{session.session_id}</h4>
+                {session.workflow_id && <p className="text-sm">{definitionName("workflow", session.workflow_id)}</p>}
+                {session.block_reason && <p className="text-xs text-secondary">{session.block_reason}</p>}
+                <Link to={openSessionsLink(session.reference)} className="rr-focus text-xs font-semibold text-accent-mid underline">Inspect session in Run history</Link>
+              </article>)}
+              {((proposalRuns.runs && visibleBlockers.length < proposalRuns.runs.length) ||
+                visibleSessionBlockers.length < proposalRuns.sessions.length) && <p className="text-secondary">
                 <Link to={"/studio?" + new URLSearchParams({ tab: "proposals", proposal: proposalDetail.proposal.id })}
                   className="rr-focus font-semibold text-accent-mid underline">Review blockers in All teams</Link>
               </p>}

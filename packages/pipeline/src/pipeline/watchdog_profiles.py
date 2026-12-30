@@ -123,7 +123,8 @@ def _summary(state: dict, catalog: dict) -> dict | None:
         return None
     role = decision.get("role_id") or state.get("role_id")
     workflow = decision.get("workflow_id") or state.get("workflow_id")
-    completed = bool(state.get("completed"))
+    cancelled = state.get("cancelled") is True
+    completed = bool(state.get("completed")) and not cancelled
     if not all(isinstance(v, str) for v in (role, workflow, state.get("session_id"))):
         return None
     cfg = normalize_config(catalog.get((workflow, role)))
@@ -134,9 +135,12 @@ def _summary(state: dict, catalog: dict) -> dict | None:
         action = "Compaction acknowledged. Re-admit the same assignment to resume."
     if completed:
         action = "Assignment complete."
+    if cancelled:
+        action = "Session closed in Studio."
     return {
         "session_id": redact_text(state["session_id"])[:160], "workflow_id": workflow, "role_id": role,
         "team_id": state.get("team_id"), "completed": completed, "acknowledged": acknowledged,
+        **({"cancelled": True} if cancelled else {}),
         "verdict": verdict, "reason": redact_text(str(reason))[:600], "action": action,
         "updated_at": decision.get("updated_at") or state.get("updated_at") or "",
         "context_tokens": context if type(context) is int and context > 0 else None,

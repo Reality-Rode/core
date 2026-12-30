@@ -221,6 +221,7 @@ export type WorkflowSession = {
   model_hint?: string | null;
   turn: number;
   completed: boolean;
+  cancelled?: boolean;
   handoff: string;
   suggested_role?: string | null;
   suggestion_confidence?: number | null;
@@ -263,6 +264,7 @@ export type WorkflowPayload = {
   model_hint?: string | null;
   turn?: number;
   completed?: boolean;
+  cancelled?: boolean;
   handoff?: string;
   suggested_role?: string | null;
   suggestion_confidence?: number | null;
@@ -822,6 +824,7 @@ export type RunControl = {
   active_step_id: string | null;
   health: "current" | "invalid" | "unknown" | "attention" | "ended";
   reason: string | null;
+  block_reason?: string;
   can_cancel: boolean;
   can_restart: boolean;
   revoked: boolean;
@@ -829,13 +832,65 @@ export type RunControl = {
 
 type RunListFilter = { proposal_id?: string; run_id?: never } | { run_id: string; proposal_id?: never };
 
-export async function listRunControls(organization: string, filter: RunListFilter = {}, signal?: AbortSignal) {
-  const result = await authorFetch<{ ok: true; runs: RunControl[] }>(
+export type SessionControl = {
+  session_id: string;
+  reference: string;
+  revision: string;
+  workflow_id: string | null;
+  role_id: string | null;
+  team_id: string | null;
+  updated_at: string | null;
+  can_cancel: boolean;
+  block_reason?: string;
+};
+
+function sessionControlList(value: unknown): SessionControl[] {
+  const nullableString = (field: unknown) => field === null || typeof field === "string";
+  if (!Array.isArray(value) || value.some(row => !row || typeof row.session_id !== "string" ||
+      typeof row.reference !== "string" || !row.reference || typeof row.revision !== "string" ||
+      !/^[a-f0-9]{64}$/.test(row.revision) || typeof row.can_cancel !== "boolean" || !nullableString(row.team_id) ||
+      !nullableString(row.workflow_id) || !nullableString(row.role_id) || !nullableString(row.updated_at) ||
+      (row.block_reason !== undefined && typeof row.block_reason !== "string")) ||
+      new Set(value.map(row => row.reference)).size !== value.length) {
+    throw new Error("The session check did not return a valid session list.");
+  }
+  return value;
+}
+
+async function lookupRunControls(organization: string, filter: RunListFilter, signal?: AbortSignal) {
+  const result = await authorFetch<{ ok: true; runs: RunControl[]; sessions?: unknown }>(
     `/api/orgs/${encodeURIComponent(organization)}/author/manage-runs`,
     { method: "POST", body: JSON.stringify({ action: "list", ...filter }), signal },
   );
   if (result?.ok !== true || !Array.isArray(result.runs)) throw new Error("The run check did not return a run list.");
-  return result.runs;
+  return result;
+}
+
+export async function listRunControls(organization: string, filter: RunListFilter = {}, signal?: AbortSignal) {
+  return (await lookupRunControls(organization, filter, signal)).runs;
+}
+
+export async function listProposalBlockers(organization: string, proposalId: string, signal?: AbortSignal) {
+  const result = await lookupRunControls(organization, { proposal_id: proposalId }, signal);
+  return { runs: result.runs, sessions: sessionControlList(result.sessions) };
+}
+
+export async function listSessionControls(organization: string, teamId?: string, signal?: AbortSignal) {
+  const result = await authorFetch<{ ok: true; sessions: unknown }>(
+    `/api/orgs/${encodeURIComponent(organization)}/author/manage-sessions`,
+    { method: "POST", body: JSON.stringify({ action: "list_sessions", team_id: teamId }), signal },
+  );
+  if (result?.ok !== true) throw new Error("The session service did not confirm the lookup.");
+  return sessionControlList(result.sessions);
+}
+
+export async function cancelDirectSession(organization: string, session: SessionControl) {
+  const result = await authorFetch<{ ok: true }>(`/api/orgs/${encodeURIComponent(organization)}/author/manage-sessions`, {
+    method: "POST",
+    body: JSON.stringify({ action: "cancel_session", reference: session.reference, expected_revision: session.revision,
+      team_id: session.team_id, confirmed: true }),
+  });
+  if (result?.ok !== true) throw new Error("The session service did not confirm cancellation.");
 }
 
 export async function cancelManagedRun(organization: string, runId: string, expectedVersion: number) {
