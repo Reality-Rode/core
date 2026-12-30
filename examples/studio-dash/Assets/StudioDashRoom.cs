@@ -19,6 +19,9 @@ public sealed class StudioDashRoom : MonoBehaviour
 
     private readonly DashReadinessCue cue = new DashReadinessCue();
     private DashSimulation simulation;
+    private bool rehearsing;
+    private bool invertCue;
+    internal bool VisibleCue => invertCue ? !cue.Visible : cue.Visible;
     private bool paused;
     private bool won;
     private float accumulator;
@@ -37,6 +40,16 @@ public sealed class StudioDashRoom : MonoBehaviour
         roomCamera.backgroundColor = Background;
         roomCamera.cullingMask = 0;
         ResetRoom();
+        rehearsing = StudioDashReplay.StartRehearsal(this);
+    }
+
+    internal void ShowFrame(DashSimulation state, bool frozen, bool broken)
+    {
+        simulation = state;
+        cue.Present(state);
+        paused = frozen;
+        won = state.ReachedGoal;
+        invertCue = broken;
     }
 
     private void ResetRoom()
@@ -50,7 +63,7 @@ public sealed class StudioDashRoom : MonoBehaviour
 
     private void Update()
     {
-        if (simulation == null)
+        if (rehearsing || simulation == null)
             return;
 
         if (Input.GetKeyDown(KeyCode.R))
@@ -113,16 +126,16 @@ public sealed class StudioDashRoom : MonoBehaviour
         Caption(new Rect(96f, 88f, 660f, 28f),
             "Find the opening in the barrier and reach the green marker.", 18, Muted);
 
-        Color cueColor = cue.Visible ? Mint : Amber;
+        Color cueColor = VisibleCue ? Mint : Amber;
         var cueBox = new Rect(805f, 49f, 201f, 51f);
         Fill(cueBox, Floor);
         Outline(cueBox, Edge, 1f);
-        if (cue.Visible)
+        if (VisibleCue)
             Fill(new Rect(822f, 67f, 15f, 15f), cueColor);
         else
             Outline(new Rect(822f, 67f, 15f, 15f), cueColor, 2f);
         Caption(new Rect(849f, 60f, 153f, 30f),
-            cue.Visible ? "DASH READY" : "RECHARGING", 18, cueColor, true);
+            VisibleCue ? "DASH READY" : "RECHARGING", 18, cueColor, true);
 
         Caption(new Rect(94f, 645f, 912f, 31f),
             "WASD / ARROWS  Move      SPACE  Dash      ESC / P  Pause      R  Restart", 18, Ink);
@@ -161,7 +174,7 @@ public sealed class StudioDashRoom : MonoBehaviour
         Fill(Square(player + new Vector2(4f, 5f), diameter), Background);
         Fill(Square(player, diameter), Ink);
         Outline(Square(player, diameter - 10f), Floor, 2f);
-        Fill(Square(player, 12f), cue.Visible ? Mint : Amber);
+        Fill(Square(player, 12f), VisibleCue ? Mint : Amber);
     }
 
     private static void DrawWall(Rect wall)
