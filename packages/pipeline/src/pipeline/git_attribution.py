@@ -1,0 +1,286 @@
+"""Local, path-indexed evidence of writes recorded by scoped implementers."""
+
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+import time
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+from .git_enforcement import broker_relative_path, inspect_broker_path, path_allowed
+
+
+_DATABASE = "git-writer-receipts.sqlite3"
+_RECEIPT_LIMIT = 16
+_TOTAL_RECEIPT_LIMIT = 16_384
+_WRITE_ACTIONS = {"edit-code", "edit_file", "write_file"}
+_HASH = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_REGULAR_INDEX_ENTRY = re.compile(r"100(?:644|755) (?:[0-9a-f]{40}|[0-9a-f]{64}) 0")
+
+
+def _path(value: str, *, allow_directory: bool = False) -> str | None:
+    try:
+        return broker_relative_path(value, allow_directory=allow_directory)
+    except ValueError:
+        return None
+
+
+def start_step(state: dict[str, Any], assigned: list[str] | None = None) -> None:
+    """Pin the assignment to a new Git baseline, independently of later action reports."""
+    state["git_attribution_started_at"] = time.time()
+    state.pop("git_writer", None)
+    state.pop("git_writer_attribution_blocked", None)
+    if (
+        state.get("role_id") != "role-implementer"
+        or not state.get("org_id")
+        or _snapshot_key(state.get("git_baseline")) is None
+    ):
+        return
+    scope = [_path(path, allow_directory=True) for path in assigned or []]
+    if scope and all(scope) and "edit-code" not in (state.get("forbidden") or []):
+        state["git_writer"] = {"paths": scope}
+
+
+def _snapshot_key(snapshot: dict[str, Any] | None) -> tuple[str, str, str] | None:
+    if not isinstance(snapshot, dict):
+        return None
+    root, head, branch = (snapshot.get(field) for field in ("worktree_root", "head_sha", "branch"))
+    if (
+        isinstance(root, str) and root and isinstance(head, str) and _HASH.fullmatch(head)
+        and (branch is None or isinstance(branch, str))
+        and isinstance(snapshot.get("dirty"), dict) and isinstance(snapshot.get("worktree_index"), dict)
+    ):
+        return root, head, branch or ""
+    return None
+
+
+def _file_state(snapshot: dict[str, Any], path: str) -> str | None:
+    return _checked_file_state(snapshot["dirty"].get(path), snapshot["worktree_index"].get(path))
+
+
+def _checked_file_state(digest: object, index: object) -> str | None:
+    if digest is None and index is None:
+        return "[null,null]"
+    if (
+        isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest)
+        and isinstance(index, list)
+        and (
+            index == ["??"]
+            or (
+                len(index) == 2 and isinstance(index[1], str) and _REGULAR_INDEX_ENTRY.fullmatch(index[1])
+                and isinstance(index[0], str) and re.fullmatch(r"[ MA]{2}", index[0])
+            )
+        )
+    ):
+        return json.dumps((digest, index), separators=(",", ":"))
+    return None
+
+
+def _valid_receipt_state(raw: object) -> bool:
+    if not isinstance(raw, str) or len(raw) > 256:
+        return False
+    try:
+        fields = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(fields, list) and len(fields) == 2 and _checked_file_state(*fields) == raw
+
+
+def _regular_path(root: str, path: str) -> bool:
+    try:
+        return inspect_broker_path(Path(root), path)
+    except (OSError, ValueError):
+        return False
+
+
+def explicit_writes(actions: list[str]) -> list[str]:
+    """Return only resources from explicitly named write actions."""
+    resources = []
+    for action in actions:
+        verb, *resource = action.split(maxsplit=1)
+        path = resource[0] if resource else ""
+        verb = verb.lower()
+        if verb in _WRITE_ACTIONS or (verb in {"edit", "write"} and len(path.split()) <= 1):
+            resources.append(path)
+    return resources
+
+
+def _claimed_paths(resources: list[str], root: str, scope: list[str], changed: list[str]) -> set[str]:
+    if not resources:
+        return set()
+    claimed = set()
+    for resource in resources:
+        if not resource:
+            if len(changed) == len(scope) == 1 and changed[0] == scope[0]:
+                claimed.add(changed[0])
+            continue
+        target = Path(resource)
+        if target.is_absolute():
+            try:
+                resource = target.relative_to(root).as_posix()
+            except ValueError:
+                continue
+        if path := _path(resource):
+            claimed.add(path)
+    return claimed
+
+
+def writer_receipts(
+    state: dict[str, Any], current: dict[str, Any] | None, changed: list[str],
+    resources: list[str], *, verified: bool,
+) -> list[tuple[str, str, str, str, str, str, str]]:
+    """Advance the writer's private checkpoint and return newly witnessed path changes."""
+    writer = state.get("git_writer")
+    if not writer:
+        return []
+    before = writer.get("checkpoint", state.get("git_baseline"))
+    initial, latest = _snapshot_key(before), _snapshot_key(current)
+    # A worktree report cannot establish which session created a commit.
+    if initial is None or latest is None or initial != latest:
+        state.pop("git_writer", None)
+        return []
+    if current != before:
+        writer["checkpoint"] = current
+    if not verified or state.get("completed") or state.get("role_id") != "role-implementer":
+        return []
+
+    root, head, branch = latest
+    scope = writer["paths"]
+    if any(_path(path) != path or not path_allowed(path, scope, literal=True) for path in changed):
+        return []
+    claimed = _claimed_paths(resources, root, scope, changed)
+    receipts = []
+    for path in changed:
+        if path not in claimed:
+            continue
+        before_file, after_file = _file_state(before, path), _file_state(current, path)
+        if before_file is None or after_file is None or before_file == after_file:
+            continue
+        if not _regular_path(root, path):
+            continue
+        receipts.append((root, branch, path, head, head, before_file, after_file))
+    return receipts
+
+
+def publish(
+    data: Path, state: dict[str, Any], observed_at: float,
+    receipts: list[tuple[str, str, str, str, str, str, str]], *, session: str,
+) -> bool:
+    """Extend the bounded local history for these paths in one transaction."""
+    if not receipts:
+        return True
+    try:
+        data = data.resolve()
+        with closing(sqlite3.connect(data / _DATABASE)) as db, db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS path_writes (
+                    data_dir TEXT NOT NULL, org TEXT NOT NULL, root TEXT NOT NULL,
+                    branch TEXT NOT NULL, path TEXT NOT NULL, before_head TEXT NOT NULL,
+                    after_head TEXT NOT NULL, before_file TEXT NOT NULL, after_file TEXT NOT NULL,
+                    session TEXT NOT NULL, observed_at REAL NOT NULL,
+                    PRIMARY KEY (data_dir, org, root, path, observed_at)
+                )
+            """)
+            db.execute("CREATE INDEX IF NOT EXISTS path_writes_by_time ON path_writes(observed_at)")
+            write_rows = [
+                {
+                    "data": str(data), "org": state["org_id"], "root": root, "branch": branch,
+                    "path": path, "before_head": before_head, "after_head": after_head,
+                    "before_file": before_file, "after_file": after_file, "session": session,
+                    "observed_at": observed_at, "offset": _RECEIPT_LIMIT - 1,
+                }
+                for root, branch, path, before_head, after_head, before_file, after_file in receipts
+            ]
+            db.executemany("""
+                INSERT INTO path_writes
+                SELECT :data, :org, :root, :branch, :path, :before_head, :after_head,
+                    :before_file, :after_file, :session, :observed_at
+                WHERE :observed_at > coalesce((
+                    SELECT max(observed_at) FROM path_writes
+                    WHERE data_dir = :data AND org = :org AND root = :root AND path = :path
+                ), 0)
+            """, write_rows)
+            db.executemany("""
+                DELETE FROM path_writes
+                WHERE data_dir = :data AND org = :org AND root = :root AND path = :path
+                    AND observed_at < (
+                        SELECT observed_at FROM path_writes
+                        WHERE data_dir = :data AND org = :org AND root = :root AND path = :path
+                        ORDER BY observed_at DESC LIMIT 1 OFFSET :offset
+                    )
+            """, write_rows)
+            db.execute("""
+                DELETE FROM path_writes
+                WHERE (observed_at, rowid) < (
+                    SELECT observed_at, rowid FROM path_writes
+                    ORDER BY observed_at DESC, rowid DESC LIMIT 1 OFFSET ?
+                )
+            """, (_TOTAL_RECEIPT_LIMIT - 1,))
+        return True
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        return False
+
+
+def _matches_history(
+    history: list[tuple[Any, ...]], scope: tuple[str, str, str], before: str, after: str, *,
+    session: str, started: float, now: float,
+) -> bool:
+    previous_time = now
+    for branch, before_head, after_head, before_file, after_file, writer, observed_at in history:
+        if (
+            (branch, before_head, after_head) != scope or after_file != after
+            or before_file == after_file or not _valid_receipt_state(before_file)
+            or not isinstance(writer, str) or not writer or writer == session
+            or type(observed_at) not in (float, int) or not started < observed_at < previous_time
+        ):
+            return False
+        if before_file == before:
+            return True
+        after = before_file
+        previous_time = observed_at
+    return False
+
+
+def attributed_paths(
+    data: Path, state: dict[str, Any], current: dict[str, Any], changed: list[str], *, session: str,
+) -> set[str]:
+    baseline = state.get("git_baseline")
+    initial, latest = _snapshot_key(baseline), _snapshot_key(current)
+    started = state.get("git_attribution_started_at")
+    now = time.time()
+    if (
+        not changed or initial is None or latest is None or initial != latest
+        or type(started) not in (float, int) or not 0 < started < now
+        or not isinstance(state.get("org_id"), str)
+    ):
+        return set()
+    root, head, branch = latest
+    covered = set()
+    try:
+        data = data.resolve()
+        path = data / _DATABASE
+        if not path.is_file():
+            return set()
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            for path in changed:
+                if _path(path) != path:
+                    continue
+                before_file, after_file = _file_state(baseline, path), _file_state(current, path)
+                if before_file is None or after_file is None:
+                    continue
+                history = db.execute("""
+                    SELECT branch, before_head, after_head, before_file, after_file, session, observed_at
+                    FROM path_writes WHERE data_dir = ? AND org = ? AND root = ? AND path = ?
+                    ORDER BY observed_at DESC LIMIT ?
+                """, (str(data), state["org_id"], root, path, _RECEIPT_LIMIT)).fetchall()
+                if _matches_history(
+                    history, (branch, head, head), before_file, after_file,
+                    session=session, started=started, now=now,
+                ) and _regular_path(root, path):
+                    covered.add(path)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error):
+        return set()
+    return covered

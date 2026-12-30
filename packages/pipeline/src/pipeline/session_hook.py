@@ -28,7 +28,7 @@ from .alignment import score_alignment
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
-from . import git_enforcement, manager_session, review_events
+from . import git_attribution, git_enforcement, manager_session, review_events
 from .pr_changelist_hook import run_on_complete
 from .redaction import redact_obj, redact_text
 from .session_management import direct_session_lock, session_file_lock
@@ -395,6 +395,10 @@ def _session_path(data_dir: Path, session_id: str) -> Path:
     return data_dir / "role-sessions" / f"{_safe_session_filename(session_id)}.json"
 
 
+def _git_session_identity(state: dict[str, Any]) -> str:
+    return os.path.normcase(_safe_session_filename(state["session_id"]))
+
+
 def _runs_path(data_dir: Path) -> Path:
     return data_dir / "role-runs.jsonl"
 
@@ -584,8 +588,13 @@ def _check_studio_assignment(state: dict[str, Any], assigned: list[str] | None) 
 
 
 def _check_session_git(
-    state: dict[str, Any], repo: Path, *, studio: bool,
+    state: dict[str, Any], repo: Path, *, studio: bool, data: Path | None = None, reports_write: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    def attributed_paths(current: dict[str, Any], changed: list[str]) -> set[str]:
+        if data is None:
+            return set()
+        return git_attribution.attributed_paths(data, state, current, changed, session=_git_session_identity(state))
+
     git_check, checked = git_enforcement.check_turn_with_snapshot(
         repo,
         state.get("git_baseline"),
@@ -594,8 +603,12 @@ def _check_session_git(
         exclude_runtime=not studio,
         passive=studio,
         docs_only=studio and state.get("docs_only") is True,
+        attributed_paths=(
+            None if studio or reports_write or state.get("completed") or state.get("git_writer_attribution_blocked")
+            else attributed_paths
+        ),
     )
-    current = None
+    current = checked
     if studio:
         if checked is not None:
             failure = {}
@@ -625,9 +638,9 @@ def _check_session_git(
 
 
 def _check_transition_git(
-    state: dict[str, Any], repo: Path, *, studio: bool,
+    state: dict[str, Any], repo: Path, *, studio: bool, data: Path,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    git_check, current = _check_session_git(state, repo, studio=studio)
+    git_check, current = _check_session_git(state, repo, studio=studio, data=data)
     if git_check.get("violations"):
         return {
             "ok": False,
@@ -1531,6 +1544,8 @@ def admit_session(
         return {"ok": False, "error": str(exc)}
 
     existing_studio = project is not None and state is not None
+    new_session = state is None
+    previous_role = state.get("role_id") if state else None
     if state is None:
         state = {
             "session_id": session_id,
@@ -1645,6 +1660,10 @@ def admit_session(
             git_enforcement.snapshot(repo_root, passive=True) if project is not None
             else git_enforcement.snapshot(repo_root)
         )
+        if project is None:
+            git_attribution.start_step(state, parsed_assigned if new_session else None)
+    elif previous_role != role_id:
+        state.pop("git_writer", None)
     if project is not None and not (state.get("git_baseline") or {}).get("head_sha"):
         return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
     _remember_suggestion(state, suggestion)
@@ -1801,6 +1820,7 @@ def switch_session(
     is_cross_role = prev_role is not None and target != prev_role
     if state.get("git_baseline") is None or is_cross_role:
         state["git_baseline"] = git_enforcement.snapshot(repo_root)
+        git_attribution.start_step(state)
     if state.get("admitted_at") is None or is_cross_role:
         state["admitted_at"] = float(time.time())
     _remember_session_pack(state, team, pack)
@@ -1882,7 +1902,7 @@ def handoff_session(
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     current = None
     if check_git or project is not None:
-        git_refusal, current = _check_transition_git(state, repo_root, studio=project is not None)
+        git_refusal, current = _check_transition_git(state, repo_root, studio=project is not None, data=ddir)
         if git_refusal is not None:
             return git_refusal
     if project is not None:
@@ -1922,6 +1942,7 @@ def handoff_session(
         )
         if state.pop("docs_only", None):
             state.pop("assigned_paths", None)
+        state.pop("git_writer", None)
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
         resp = _pack_response(state)
         if project is None:
@@ -1949,7 +1970,7 @@ def handoff_session(
         handoff=sanitized_handoff,
     )
 
-    baseline = current if project is not None else git_enforcement.snapshot(repo_root)
+    baseline = current if current is not None else git_enforcement.snapshot(repo_root)
     state.update(
         {
             "workflow_id": wf_id,
@@ -1973,6 +1994,8 @@ def handoff_session(
         }
     )
     _assign_studio_docs(kdir, state, team, parsed_assigned)
+    if project is None:
+        git_attribution.start_step(state, parsed_assigned)
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _assignment_response(state, kdir, ddir)
@@ -2132,7 +2155,7 @@ def rework_session(
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     if project is not None:
-        git_refusal, baseline = _check_transition_git(state, repo_root, studio=True)
+        git_refusal, baseline = _check_transition_git(state, repo_root, studio=True, data=ddir)
         if git_refusal is not None:
             return git_refusal
     else:
@@ -2168,6 +2191,8 @@ def rework_session(
         state["assigned_paths"] = parsed_assigned
 
     _assign_studio_docs(kdir, state, team, parsed_assigned)
+    if project is None:
+        git_attribution.start_step(state, parsed_assigned)
     _remember_session_pack(state, team, pack)
     if review_request_id is None:
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
@@ -2433,6 +2458,7 @@ def record_session(
 
     bind(state, ddir, session_id)
     mapped_actions, detected_shell = _normalize_actions(actions)
+    write_resources = git_attribution.explicit_writes(mapped_actions)
     any_shell = shell_ran or detected_shell
 
     forbidden = list(state.get("forbidden") or [])
@@ -2442,6 +2468,9 @@ def record_session(
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
     candidate = None
+    repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+    observed_at = time.time()
+    reports_write = project is None and "edit-code" in forbidden and bool(write_resources)
     if no_git_check:
         git_check: dict[str, Any] = {
             "active": False,
@@ -2450,8 +2479,14 @@ def record_session(
             "reasons": [],
         }
     else:
-        repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
-        git_check, candidate = _check_session_git(state, repo_root, studio=project is not None)
+        git_check, candidate = _check_session_git(
+            state, repo_root, studio=project is not None, data=ddir, reports_write=reports_write,
+        )
+    if reports_write and git_check["changed"]:
+        state["git_writer_attribution_blocked"] = True
+        if "edit-code" not in git_check["violations"]:
+            git_check["violations"].append("edit-code")
+        git_check["reasons"].append("Declared edit-code action during a read-only turn")
     if manager and git_check.get("active") and (candidate or {}).get("head_sha") != state["git_baseline"]["head_sha"]:
         git_check["violations"].append("edit-code")
         git_check["reasons"].append("Organization Manager requires HEAD to stay at its baseline")
@@ -2608,8 +2643,21 @@ def record_session(
         row["team_id"] = state["team_id"]
 
     if review_decision is None:
+        receipts = []
+        if project is None:
+            receipts = git_attribution.writer_receipts(
+                state, candidate, git_check["changed"], write_resources,
+                verified=outcome == "passed" and compliant and git_check["active"],
+            )
+            if receipts and git_enforcement.snapshot(repo_root) != candidate:
+                receipts = []
+                state.pop("git_writer", None)
         _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         _append_run(ddir, row)
+        if receipts and not git_attribution.publish(
+            ddir, state, observed_at, receipts, session=_git_session_identity(state),
+        ):
+            row["writer_receipt_unavailable"] = True
         return row
 
     recorded = row
@@ -3066,7 +3114,7 @@ def _organization_management(
     refusal = _reset_refusal(state)
     if refusal is not None:
         return refusal
-    transition, current = _check_transition_git(state, project, studio=True)
+    transition, current = _check_transition_git(state, project, studio=True, data=org.data_dir)
     if transition is not None:
         return transition
     if current["head_sha"] != state["git_baseline"]["head_sha"]:
