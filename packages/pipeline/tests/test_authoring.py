@@ -537,6 +537,18 @@ def test_new_workflow_keeps_selected_team_through_promotion(tmp_path, derived):
     assert not (kdir / "workflows" / "custom-route.md").exists()
 
 
+def test_raw_flow_mapping_checks_roles_without_requiring_visual_source_spans(tmp_path):
+    args = _session_proposal(tmp_path)
+    source = args["artifact_markdown"]
+    metadata = yaml.safe_load(source.split("---")[1])
+    raw = "---\n" + json.dumps(metadata, default=str) + "\n---\nSession brief.\n"
+    assert preview_proposal(**dict(args, artifact_markdown=raw))["workflow"]["legacy"]
+    with pytest.raises(ValueError, match="active role"):
+        stage_proposal(**dict(args, artifact_markdown=raw.replace("role-coordinator", "role-missing")))
+    with pytest.raises(ValueError, match="Duplicate YAML key"):
+        stage_proposal(**dict(args, artifact_markdown=raw.replace('{"id"', '{"steps": [], "id"')))
+
+
 def test_session_proposal_cannot_downgrade_a_managed_workflow(tmp_path):
     args = _session_proposal(tmp_path)
     live = args["knowledge_dir"] / "workflows" / "custom-route.md"

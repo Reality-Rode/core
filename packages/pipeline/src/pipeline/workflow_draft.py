@@ -60,13 +60,15 @@ class _DraftLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
-def _parse_sections(source: str) -> tuple[dict, dict[str, tuple[int, int]]]:
-    """Read frontmatter and index editable top-level entries by source span."""
+def _parse_sections(source: str, *, index_edits: bool = True) -> tuple[dict, dict[str, tuple[int, int]]]:
+    """Read strict YAML. Only visual rewrites need block-style source spans."""
     loader = None
     try:
         loader = _DraftLoader(source)
         node = loader.get_single_node()
-        if not isinstance(node, MappingNode) or node.flow_style or node.tag != "tag:yaml.org,2002:map":
+        if not isinstance(node, MappingNode) or node.tag != "tag:yaml.org,2002:map":
+            raise _DraftYamlError("Use a YAML mapping for workflow frontmatter")
+        if index_edits and node.flow_style:
             raise _DraftYamlError("Use a block-style YAML mapping for workflow frontmatter")
         frontmatter = loader.construct_document(node)
     except _DraftYamlError:
@@ -81,6 +83,8 @@ def _parse_sections(source: str) -> tuple[dict, dict[str, tuple[int, int]]]:
         if loader is not None:
             loader.dispose()
 
+    if not index_edits:
+        return frontmatter, {}
     spans = {}
     for key, value in node.value:
         if key.value not in _EDITABLE:
@@ -263,7 +267,7 @@ def validate_authoring_workflow(knowledge_dir: Path, target_id: str, markdown: s
     match = _FRONTMATTER.match(markdown)
     if not match:
         raise ValueError("Workflow Markdown must begin with YAML frontmatter delimited by '---'")
-    frontmatter, _ = _parse_sections(match["yaml"])
+    frontmatter, _ = _parse_sections(match["yaml"], index_edits=False)
     session = "schema_version" not in frontmatter
     _check_identity(frontmatter, target_id, session=session)
     scope = _scope(knowledge_dir, editing=target_id, team_id=team_id)

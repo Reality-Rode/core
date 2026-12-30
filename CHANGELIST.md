@@ -13,11 +13,11 @@ Studio now asks how a workflow will run before generating its definition. A loca
 - [`dashboard/src/lib/api.ts:L551-L774`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/dashboard/src/lib/api.ts#L551-L774) Carry team and creation intent through workflow review and staging.
 - [`dashboard/scripts/workflowDraft.test.mjs:L4-L131`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/dashboard/scripts/workflowDraft.test.mjs#L4-L131) Cover mode mismatch, invalid inputs and scoped requests.
 - [`packages/pipeline/src/pipeline/authoring.py:L320-L1454`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/packages/pipeline/src/pipeline/authoring.py#L320-L1454) Prevent new workflow ID collisions and preserve creation and team constraints through promotion.
-- [`packages/pipeline/src/pipeline/workflow_draft.py:L1-L407`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/packages/pipeline/src/pipeline/workflow_draft.py#L1-L407) Validate both formats, the active roster and Game Delivery constraints using the same rules for visual and source edits.
-- [`packages/pipeline/tests/test_authoring.py:L441-L548`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/packages/pipeline/tests/test_authoring.py#L441-L548) Exercise raw YAML, duplicate IDs, stale team membership, promotion and downgrade protection.
+- [`packages/pipeline/src/pipeline/workflow_draft.py:L1-L411`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/packages/pipeline/src/pipeline/workflow_draft.py#L1-L411) Validate both formats, the active roster and Game Delivery constraints using the same rules for visual and source edits. Accept flow-style mappings for raw proposals while reserving block-style source spans for visual edits.
+- [`packages/pipeline/tests/test_authoring.py:L441-L560`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/packages/pipeline/tests/test_authoring.py#L441-L560) Exercise raw YAML, duplicate IDs, stale team membership, promotion and downgrade protection.
 - [`packages/pipeline/tests/test_workflow_draft.py:L106-L188`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/packages/pipeline/tests/test_workflow_draft.py#L106-L188) Test session round trips, invalid roles, specialist directory bounds and fixed game step order.
 - [`docs/ui-spec.md:L59-L116`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/docs/ui-spec.md#L59-L116) Explain mode selection, handoffs, team assignment and operator requirements.
-- [`CHANGELIST.md:L1-L35`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/CHANGELIST.md#L1-L35) Record the implementation and verification for this change.
+- [`CHANGELIST.md:L1-L36`](https://github.com/Reality-Rode/core/blob/fix/studio-workflow-inputs-4205/CHANGELIST.md#L1-L36) Record the implementation and verification for this change.
 
 ## Why
 
@@ -30,6 +30,7 @@ Studio generates required fields and checks the reviewed source. The authoring s
 ## Verification
 
 - `python -B -m pytest -q --tb=line packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_workflow_draft.py packages/pipeline/tests/test_workflow_spec.py packages/pipeline/tests/test_team_admission.py` passed 93 tests with the worktree package sources on PYTHONPATH.
+- `python -B -m pytest -q --tb=short packages/pipeline/tests/test_assignment_blockers.py packages/pipeline/tests/test_workflow_provider_api.py packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_workflow_draft.py` passed 84 tests after correcting the five initial CI failures on JSON frontmatter.
 - In `dashboard`, `npm test` passed 218 tests on Node 24 and `npm run build` succeeded.
 - In an isolated Studio browser session, an empty role list and a blank role blocked validation. A two-role session produced unversioned YAML. A managed step with no role or output contract blocked validation.
 - `git diff --cached --check` and `python -B scripts/publication_guard.py staged` passed.
