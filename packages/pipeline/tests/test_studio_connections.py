@@ -85,7 +85,7 @@ class Gemini:
 
 def catalog(service, org="default"):
     reply = service.request(org, "provider/catalog", {})
-    assert reply["ok"] and [row["provider"] for row in reply["providers"]] == [CODEX, GEMINI, "claude-code"], reply
+    assert reply["ok"] and [row["provider"] for row in reply["providers"]] == [CODEX, GEMINI, "claude-code", "claude-local"], reply
     return {row["provider"]: row for row in reply["providers"]}
 
 

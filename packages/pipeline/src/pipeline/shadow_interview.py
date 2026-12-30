@@ -179,7 +179,7 @@ def validate_request(payload: object) -> tuple[str, dict[str, str]]:
     kind, target_id = payload["kind"], payload["target_id"]
     markdown, brief, provider = payload["artifact_markdown"], payload["brief"], payload["provider"]
     if (
-        kind not in {"role", "policy"} or provider not in {"local", "codex-local", "gemini", "claude-code"}
+        kind not in {"role", "policy"} or provider not in {"local", "codex-local", "gemini", "claude-code", "claude-local"}
         or len(target_id) > 128 or not ID_RE.fullmatch(target_id) or _contains_sensitive_text(target_id)
         or len(markdown) > 12_000 or len(brief) > 500
         or (brief != "" and not _safe_line(brief, 500))

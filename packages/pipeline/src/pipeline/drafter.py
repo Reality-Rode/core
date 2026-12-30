@@ -13,6 +13,7 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -38,6 +39,7 @@ from .role_injection_export import _find_knowledge_dir, discover_active_docs
 from .shadow_interview import SCENARIO_INSTRUCTIONS, SCENARIO_SCHEMA, validate_request, validate_scenarios
 from .studio_connections import CODEX, GEMINI, MANAGED, SELECTION, StudioConnections
 from .studio_providers.base import ModelChoice
+from .studio_providers.claude_cli import CLAUDE_CLI
 from .studio_providers.claude_code import CLAUDE, ClaudeTurn, PromptReady, redact_handoff_text
 from .wizard_plan import MAX_DESCRIPTION_LENGTH, PLAN_INSTRUCTIONS, GeneratedWizardPlan
 from .workflow_controller import provider_binding
@@ -586,11 +588,11 @@ class StudioProvider:
 
     def __init__(
         self, repo: Path, *, connection_factory: Callable[[dict], CodexProvider] = CodexProvider,
-        gemini_provider=None,
+        gemini_provider=None, claude_cli=None,
     ):
         self.repo = repo
         self.connection_factory = connection_factory
-        self.generation = StudioConnections(repo, connection_factory, gemini_provider)
+        self.generation = StudioConnections(repo, connection_factory, gemini_provider, claude_cli)
         # Keep legacy and managed workflow bindings independent of picker changes.
         self.models: dict[str, str] = {}
         self.connections: dict[str, CodexProvider] = {}
@@ -647,6 +649,9 @@ class StudioProvider:
         if command == "provider/test" and payload:
             return self.generation.test(org, payload)
         if command == "provider/disconnect" or command.startswith("provider/login/"):
+            if payload.get("provider") == CLAUDE_CLI:
+                # The operator signs in and out with Claude Code itself.
+                raise ValueError("REFUSE_PROVIDER")
             if payload.keys() == {"provider"} and payload["provider"] in MANAGED:
                 if payload["provider"] == GEMINI:
                     return self.generation.gemini_login(org, command, browser)
@@ -909,7 +914,7 @@ class StudioProvider:
                 raise ValueError("REFUSE_GEMINI_SESSION")
             selection = None
             if command in ("project/plan", "draft", "refine", "shadow/scenarios") and (
-                payload.get("provider") in (GEMINI, CLAUDE) or "choice" in payload or "revision" in payload
+                payload.get("provider") in (GEMINI, CLAUDE_CLI, CLAUDE) or "choice" in payload or "revision" in payload
                 or "handoff" in payload or "answer" in payload
             ):
                 selection = self.generation.resolve(org.org_id, {k: v for k, v in payload.items() if k in SELECTION})
@@ -982,6 +987,9 @@ class StudioProvider:
 
 def _serve_studio(repo: Path) -> int:
     service = StudioProvider(repo)
+    # The dashboard stops a stuck worker with this signal. Leave through `finally`,
+    # so a provider program does not outlive it.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
         for line in sys.stdin.buffer:
             try:
