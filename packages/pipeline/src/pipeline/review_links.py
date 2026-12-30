@@ -39,6 +39,20 @@ def check_author(author: dict | None, author_id: str, reviewer_id: str, *, org_i
         raise ValueError("Record the author's turn before starting its review")
 
 
+def _submitted_paths(author: dict) -> list[str]:
+    """Git can ignore large assets, so a ticket's own folders count as well as its changed files."""
+    changed = set((author.get("last_git_check") or {}).get("changed") or [])
+    if changed and author.get("studio_mode") != "ticket":
+        return sorted(changed)
+    folders = set()
+    for raw in author.get("assigned_paths") or []:
+        path = raw.replace("\\", "/").removeprefix("./")
+        path = path[:-2] if path.endswith("/**") else path
+        if path not in ("", ".") and not any(char in path for char in "*?["):
+            folders.add(path)
+    return sorted(changed | folders)
+
+
 def _files(root: Path, paths: list[str]) -> list[Path]:
     found: dict[str, Path] = {}
     for raw in paths:
@@ -76,14 +90,15 @@ def fingerprint(work: dict) -> tuple[str, int]:
     files = _files(root, work["paths"])
     if sum(path.lstat().st_size for path in files) > MAX_BYTES:
         raise ValueError("The submission is larger than 8 GB. Name fewer files with --submission")
-    manifest = []
+    # A deleted file is part of the submission too.
+    manifest = [[path, "missing"] for path in work["paths"] if not os.path.lexists(root / path)]
     for path in files:
         digest = git_enforcement._hash_file(path, passive_root=root)
         if digest.startswith("<"):
             raise ValueError(f"A submitted file could not be read safely: {path.relative_to(root).as_posix()}")
         manifest.append([path.relative_to(root).as_posix(), digest])
     body = json.dumps([work["author_session"], work["author_turn"], manifest], separators=(",", ":"))
-    return hashlib.sha256(body.encode()).hexdigest(), len(manifest)
+    return hashlib.sha256(body.encode()).hexdigest(), len(files)
 
 
 def _view(state: dict, work: dict) -> dict:
@@ -115,8 +130,7 @@ def link(data: Path, author: dict, reviewer: dict, root: Path, *,
         if same:
             raise ValueError("This session already reviewed that turn")
     if paths is None:
-        paths = sorted({*(author.get("assigned_paths") or []),
-                        *((author.get("last_git_check") or {}).get("changed") or [])})
+        paths = _submitted_paths(author)
     work = {
         "author_session": author_id, "author_role": author["role_id"], "author_turn": turn,
         "gate": gate, "work_item_id": work_item or author_id, "paths": paths,

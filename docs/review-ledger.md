@@ -20,7 +20,7 @@ python -B -m pipeline.session_hook admit --session settler-reader --task "Assign
 } | ConvertTo-Json -Depth 5 | python -B -m pipeline.session_hook record --session settler-reader --actions read_file --outcome passed --review-decision-json -
 ```
 
-- **Files.** The fingerprint covers the author's assigned paths and changed files, up to 5,000 files and 8 GB. Name fewer with `--submission`. Folders that contain links are refused. Work held only in memory has no files, so the fingerprint covers just the author's session and turn.
+- **Files.** For a specialist ticket, the fingerprint covers the assigned paths and changed files. Otherwise it covers the changed files, or the assigned folders if Git shows no change. The limits are 5,000 files and 8 GB. Choose different files with `--submission`. Folders that contain links are refused. Work held only in memory has no files, so the fingerprint covers just the author's session and turn.
 - **Changes during review.** An acceptance is refused if the files changed after admission. A return is still recorded, because it describes the version that was read.
 - **Severity.** Use `high`, `medium`, `low` or `unknown`. Unknown ratings appear in triage.
 - **Lost reviewers.** Link a new reviewer session. The abandoned request stays open in triage.

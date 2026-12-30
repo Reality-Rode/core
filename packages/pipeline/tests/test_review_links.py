@@ -5,7 +5,7 @@ import shutil
 import pytest
 import yaml
 
-from pipeline import review_cases, review_events, review_metrics, session_hook
+from pipeline import review_cases, review_events, review_links, review_metrics, session_hook
 from test_studio_handoff import ROOT, git_project
 from test_team_admission import _assign, _document, harness  # noqa: F401
 
@@ -194,3 +194,17 @@ def test_same_defect_keeps_one_identity_and_reaches_the_case_queue(art):
 ])
 def test_gate_for_role(role, gate):
     assert review_events.gate_for_role(role) == gate
+
+
+def test_submission_defaults_and_deleted_files(tmp_path):
+    claims = ["./src/**", "docs/*.md", ".", "Art\\Cast\\"]
+    author = {"assigned_paths": claims, "last_git_check": {"changed": ["src/a.py"]}}
+    assert review_links._submitted_paths(author) == ["src/a.py"]
+    assert review_links._submitted_paths({**author, "studio_mode": "ticket"}) == ["Art/Cast/", "src/", "src/a.py"]
+    assert review_links._submitted_paths({"assigned_paths": claims}) == ["Art/Cast/", "src/"]
+
+    work = {"author_session": "a", "author_turn": 1, "paths": ["a.txt"], "root": str(tmp_path)}
+    deleted, count = review_links.fingerprint(work)
+    assert count == 0
+    (tmp_path / "a.txt").write_text("restored", encoding="utf-8")
+    assert review_links.fingerprint(work)[0] != deleted

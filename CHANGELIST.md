@@ -21,6 +21,7 @@ Legacy session admission and recording, and the review ledger. Managed reviews, 
 
 ## Verification
 
-- The pipeline test suite passes, including 14 new tests.
+- The pipeline test suite passes, including 15 new tests.
 - The new tests use an artist and a reviewer on separate tickets from different workflows with no run ID, which is the case that was being lost.
-- Not yet tried on a live review or on Windows.
+- A full return was also run through the command line in a disposable copy of the default organization.
+- Not yet tried on a live review. The new tests have not run on Windows.
