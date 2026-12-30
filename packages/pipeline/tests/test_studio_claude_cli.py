@@ -1,6 +1,6 @@
 """Draft with a scripted Claude Code. No program, account or network is used here.
 
-`tests/claude_code/test_studio_claude_cli.py` covers the same connection with the real CLI.
+`tests/claude_code/test_studio_drafting_cli.py` covers the same connection with the real CLI.
 """
 
 import json

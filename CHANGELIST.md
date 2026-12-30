@@ -11,5 +11,5 @@ Work package CC-10 of the Claude Code compatibility plan, offline parts. Studio'
 
 ## Verification
 
-- `tests/test_studio_claude_cli.py` uses a scripted program. `tests/claude_code/test_studio_claude_cli.py` runs the real CLI offline with planted settings.
+- `tests/test_studio_claude_cli.py` uses a scripted program. `tests/claude_code/test_studio_drafting_cli.py` runs the real CLI offline with planted settings.
 - Not run: a live draft with a real account. That needs the owner's approval and a spending limit.
