@@ -317,6 +317,24 @@ def _copy_knowledge_without_proposals(src_kdir: Path, dst_kdir: Path) -> None:
         dst_kdir.mkdir(parents=True, exist_ok=True)
 
 
+def _check_new_workflow_id(kdir: Path, target_id: str, target: Path) -> None:
+    """Knowledge IDs share one namespace, including documents outside the active catalog."""
+    from .injector import _parse_frontmatter
+
+    if target != _confined_path(kdir, default_target_relpath("workflow", target_id)):
+        raise ValueError("Create a workflow at its own workflow path")
+    if target.exists():
+        raise ValueError("This workflow ID is already in use. Open the existing workflow or choose a new ID.")
+    for path in kdir.rglob("*.md"):
+        if "proposals" in path.relative_to(kdir).parts:
+            continue
+        if not path.resolve().is_relative_to(kdir):
+            raise ValueError("Knowledge document escapes its root")
+        metadata = _parse_frontmatter(path.read_text(encoding="utf-8"))
+        if isinstance(metadata, dict) and metadata.get("id") == target_id:
+            raise ValueError("This ID is already used by a knowledge document. Choose a new workflow ID.")
+
+
 @reuse_frontmatter()
 def preview_proposal(
     *,
@@ -324,6 +342,8 @@ def preview_proposal(
     target_id: str,
     artifact_markdown: str,
     knowledge_dir: Path,
+    workflow_team_id: str | None = None,
+    create_workflow: bool = False,
     evals_dir: Path | None = None,
     target_relpath: str | None = None,
     attach_roles: list[str] | None = None,
@@ -345,18 +365,23 @@ def preview_proposal(
         raise ValueError("target_relpath cannot target the proposals directory")
 
     norm_artifact = _prepare_artifact(kind, artifact_markdown, live_target)
+    workflow = None
+    if type(create_workflow) is not bool:
+        raise ValueError("create_workflow must be a boolean")
+    if kind == "workflow":
+        from .workflow_draft import validate_authoring_workflow
+
+        if create_workflow:
+            _check_new_workflow_id(kdir, target_id, live_target)
+        workflow = validate_authoring_workflow(kdir, target_id, norm_artifact, team_id=workflow_team_id)
+    elif workflow_team_id is not None or create_workflow:
+        raise ValueError("Workflow creation settings apply only to workflows")
     new_fm, _ = _parse_doc(norm_artifact)
     _guard_reserved_document(live_target, target_id, norm_artifact)
     if str(new_fm.get("id") or "") != target_id:
         raise ValueError(f"Frontmatter id {new_fm.get('id')!r} does not match target_id {target_id!r}")
     if str(new_fm.get("type") or "") != kind:
         raise ValueError(f"Frontmatter type {new_fm.get('type')!r} does not match kind {kind!r}")
-
-    workflow = None
-    if kind == "workflow" and "schema_version" in new_fm:
-        from .workflow_draft import validate_candidate
-
-        workflow = validate_candidate(kdir, new_fm)
 
     clean_eval = _validate_eval_yaml(eval_yaml)
     attach_list = _attach_role_ids(attach_roles)
@@ -554,6 +579,8 @@ def stage_proposal(
     target_id: str,
     artifact_markdown: str,
     knowledge_dir: Path,
+    workflow_team_id: str | None = None,
+    create_workflow: bool = False,
     evals_dir: Path | None = None,
     proposal_id: str | None = None,
     target_relpath: str | None = None,
@@ -618,6 +645,7 @@ def stage_proposal(
 
     preview = preview_proposal(
         kind=kind, target_id=target_id, artifact_markdown=artifact, knowledge_dir=kdir,
+        workflow_team_id=workflow_team_id, create_workflow=create_workflow,
         evals_dir=evals_dir, target_relpath=target_relpath, attach_roles=attach_list, eval_yaml=eval_yaml, org=org,
     )
     policy_scope = None
@@ -658,6 +686,10 @@ def stage_proposal(
         existing_meta = json.loads(meta_path.read_text(encoding="utf-8"))
         if existing_meta.get("status") != "staged":
             raise ValueError("Closed proposals cannot be re-staged")
+        if existing_meta.get("workflow_team_id") != workflow_team_id:
+            raise ValueError("The workflow team changed. Stage a new proposal.")
+        if existing_meta.get("create_workflow", False) != create_workflow:
+            raise ValueError("The workflow creation setting changed. Stage a new proposal.")
 
     rev_history = list(existing_meta.get("revision_history") or [])
     rev_history.append(
@@ -675,6 +707,8 @@ def stage_proposal(
         "kind": preview["kind"],
         "target_id": preview["target_id"],
         "target_relpath": preview["target_relpath"],
+        **({"workflow_team_id": workflow_team_id} if workflow_team_id is not None else {}),
+        **({"create_workflow": True} if create_workflow else {}),
         "attach_roles": preview["attach_roles"],
         "created_at": str(existing_meta.get("created_at") or now),
         "updated_at": now,
@@ -836,6 +870,8 @@ def get_proposal(
     if include_preview and artifact:
         prev = preview_proposal(
             kind=meta["kind"],
+            workflow_team_id=meta.get("workflow_team_id"),
+            create_workflow=meta.get("create_workflow", False),
             target_id=meta["target_id"],
             artifact_markdown=artifact,
             knowledge_dir=knowledge_dir,
@@ -1397,6 +1433,8 @@ def main(argv: list[str] | None = None) -> int:
                 knowledge_dir=kdir,
                 evals_dir=edir,
                 target_relpath=payload.get("target_relpath"),
+                workflow_team_id=payload.get("workflow_team_id"),
+                create_workflow=payload.get("create_workflow", False),
                 attach_roles=payload.get("attach_roles"),
                 eval_yaml=payload.get("eval_yaml"),
                 org=org if kdir == org.knowledge_dir else None,
@@ -1412,6 +1450,8 @@ def main(argv: list[str] | None = None) -> int:
                     evals_dir=edir,
                     proposal_id=payload.get("proposal_id"),
                     target_relpath=payload.get("target_relpath"),
+                    workflow_team_id=payload.get("workflow_team_id"),
+                    create_workflow=payload.get("create_workflow", False),
                     attach_roles=payload.get("attach_roles"),
                     eval_yaml=payload.get("eval_yaml"),
                     author=str(payload.get("author") or "studio"),

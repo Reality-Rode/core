@@ -438,6 +438,114 @@ A synthetic route.
 """
 
 
+def _session_proposal(tmp_path, steps="steps: [role-coordinator]"):
+    kdir, edir = _seed_kdir(tmp_path)
+    source = _managed_route().split("schema_version:")[0] + steps + "\n---\n\nSession brief.\n"
+    return dict(kind="workflow", target_id="custom-route", knowledge_dir=kdir,
+                evals_dir=edir, artifact_markdown=source)
+
+
+@pytest.mark.parametrize("steps, error", [
+    ("", "at least one role"),
+    ("steps: []", "at least one role"),
+    ("steps: ['']", "active role"),
+    ("steps: [role-missing]", "active role"),
+    ("steps: [{role_id: role-coordinator}]", "ordered list"),
+    ("steps: [role-coordinator]\nsteps: []", "Duplicate YAML key"),
+    ("steps: [role-coordinator]\nrework_target: missing", "rework target"),
+    ("steps: [role-coordinator]\nrework_roles: [role-missing]", "rework roles"),
+    ("steps: [role-coordinator]\ncompletion: {}", "managed mode"),
+    ("steps: [role-coordinator]\nschema_version: null", "schema_version 2"),
+])
+def test_raw_session_proposals_fail_before_staging(tmp_path, steps, error):
+    args = _session_proposal(tmp_path, steps)
+    for operation in (preview_proposal, stage_proposal):
+        with pytest.raises(ValueError, match=error):
+            operation(**args)
+    assert not (args["knowledge_dir"] / "proposals").exists()
+
+
+@pytest.mark.parametrize("field", ["owner", "source"])
+def test_blank_workflow_metadata_blocks_staging(tmp_path, field):
+    args = _session_proposal(tmp_path)
+    old = "owner: team" if field == "owner" else "source: studio"
+    args["artifact_markdown"] = args["artifact_markdown"].replace(old, f"{field}: '  '")
+    with pytest.raises(ValueError, match=field):
+        stage_proposal(**args)
+
+
+def test_session_proposal_preserves_source_and_rechecks_roles_on_promotion(tmp_path):
+    args = _session_proposal(tmp_path)
+    kdir = args["knowledge_dir"]
+    live = kdir / "workflows" / "custom-route.md"
+    assert preview_proposal(**args)["workflow"]["legacy"] is True
+    pid = stage_proposal(**args)["proposal"]["id"]
+    role = kdir / "roles" / "role-coordinator.md"
+    original = role.read_bytes()
+    role.unlink()
+    with pytest.raises(ValueError, match="active role"):
+        promote_proposal(kdir, pid, evals_dir=args["evals_dir"])
+    assert not live.exists()
+    role.write_bytes(original)
+    assert promote_proposal(kdir, pid, evals_dir=args["evals_dir"])["ok"]
+    assert live.read_text(encoding="utf-8") == args["artifact_markdown"]
+
+
+def test_new_workflow_reserves_a_unique_knowledge_id_through_promotion(tmp_path):
+    args = dict(_session_proposal(tmp_path), create_workflow=True)
+    kdir = args["knowledge_dir"]
+    for used in ("role-coordinator", "policy-auth", "feature-delivery"):
+        with pytest.raises(ValueError, match="already"):
+            stage_proposal(**dict(args, target_id=used,
+                                  artifact_markdown=args["artifact_markdown"].replace("custom-route", used)))
+    proposal = stage_proposal(**args)["proposal"]
+    assert proposal["create_workflow"] is True
+    with pytest.raises(ValueError, match="creation setting"):
+        stage_proposal(**dict(args, create_workflow=False, proposal_id=proposal["id"]))
+    live = kdir / "workflows" / "custom-route.md"
+    live.write_text("An existing draft needing repair.", encoding="utf-8")
+    with pytest.raises(ValueError, match="already"):
+        promote_proposal(kdir, proposal["id"], evals_dir=args["evals_dir"])
+    assert live.read_text(encoding="utf-8") == "An existing draft needing repair."
+
+
+@pytest.mark.parametrize("derived", [False, True])
+def test_new_workflow_keeps_selected_team_through_promotion(tmp_path, derived):
+    args = _session_proposal(tmp_path)
+    kdir = args["knowledge_dir"]
+    manifest = kdir.parent / "org.yaml"
+    team = {"id": "studio", "name": "Studio", "role_ids": ["role-coordinator"],
+            "workflow_ids": ["feature-delivery"], "derive_roles": derived}
+    org = {"id": "games", "name": "Games", "active_roles": ["role-coordinator"],
+           "teams": [team], "default_workflow": "feature-delivery"}
+    manifest.write_text(yaml.safe_dump(org), encoding="utf-8")
+    with pytest.raises(ValueError, match="installed team"):
+        preview_proposal(**args, workflow_team_id="missing")
+    proposal = stage_proposal(**args, workflow_team_id="studio")["proposal"]
+    assert proposal["workflow_team_id"] == "studio"
+    with pytest.raises(ValueError, match="team changed"):
+        stage_proposal(**args, proposal_id=proposal["id"])
+    team.update(role_ids=[], workflow_ids=[])
+    manifest.write_text(yaml.safe_dump(org), encoding="utf-8")
+    for source in (args["artifact_markdown"], _managed_route()):
+        scoped = dict(args, workflow_team_id="studio", artifact_markdown=source)
+        for operation in (preview_proposal, stage_proposal):
+            with pytest.raises(ValueError, match="active role"):
+                operation(**scoped)
+    with pytest.raises(ValueError, match="active role"):
+        promote_proposal(kdir, proposal["id"], evals_dir=args["evals_dir"])
+    assert not (kdir / "workflows" / "custom-route.md").exists()
+
+
+def test_session_proposal_cannot_downgrade_a_managed_workflow(tmp_path):
+    args = _session_proposal(tmp_path)
+    live = args["knowledge_dir"] / "workflows" / "custom-route.md"
+    live.write_text(_managed_route(), encoding="utf-8")
+    with pytest.raises(ValueError, match="managed workflow cannot be replaced"):
+        stage_proposal(**args)
+    assert live.read_text(encoding="utf-8") == _managed_route()
+
+
 def test_workflow_proposal_rechecks_gates_even_without_visual_editor(tmp_path):
     kdir, edir = _seed_kdir(tmp_path)
     name = "feature-delivery-v2"

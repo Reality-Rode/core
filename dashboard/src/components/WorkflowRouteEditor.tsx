@@ -186,22 +186,22 @@ export function WorkflowRouteEditor({ draft, roles, policies, onChange, disabled
             <fieldset key={step.step_id} disabled={disabled} className="min-w-0 space-y-3">
               <div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-2">
                 <label className="grid min-w-0 gap-1 text-xs font-medium text-secondary">
-                  Role
-                  <select className={fieldClass} disabled={Boolean(requiredCheck)} value={step.role_id} onChange={(event) => update({ role_id: event.target.value })}>
+                  Role (required)
+                  <select required aria-invalid={!roles.includes(step.role_id)} className={fieldClass} disabled={Boolean(requiredCheck)} value={step.role_id} onChange={(event) => update({ role_id: event.target.value })}>
                     <option value="" disabled>Choose a role</option>
                     {step.role_id && !roles.includes(step.role_id) && <option value={step.role_id}>{step.role_id} (unavailable)</option>}
                     {roles.map((role) => <option key={role} value={role}>{displayName(role)}</option>)}
                   </select>
                 </label>
                 <label className="grid min-w-0 gap-1 text-xs font-medium text-secondary">
-                  Attempts
-                  <input type="number" min={1} step={1} className={fieldClass} value={step.attempt_limit || ""}
+                  Attempts (required)
+                  <input required type="number" min={1} step={1} className={fieldClass} value={step.attempt_limit || ""}
                     onChange={(event) => update({ attempt_limit: Number(event.target.value) })} />
                 </label>
               </div>
               <label className="grid min-w-0 gap-1 text-xs font-medium text-secondary">
-                Output contract
-                <input className={`${fieldClass} font-mono`} value={step.output_contract} disabled={Boolean(requiredCheck)}
+                Output contract (required)
+                <input required aria-invalid={!step.output_contract.trim()} className={`${fieldClass} font-mono`} value={step.output_contract} disabled={Boolean(requiredCheck)}
                   onChange={(event) => update({ output_contract: event.target.value })} />
               </label>
               <ListField label="Required policies" values={step.required_policy_ids} choices={policies} onChange={(required_policy_ids) => update({ required_policy_ids })} />

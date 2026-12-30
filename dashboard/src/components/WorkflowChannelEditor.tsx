@@ -71,7 +71,7 @@ export function WorkflowChannelEditor({ draft, onChange, disabled }: Props) {
     {selected && pair ? <fieldset disabled={disabled} className="min-w-0 space-y-3 rounded-lg border border-border bg-page p-3">
       <legend className="px-1 text-xs font-semibold text-[var(--rr-ink)]">{displayName(pair[0])} → {displayName(pair[1])}</legend>
       <fieldset className="space-y-1.5">
-        <legend className="text-xs font-medium text-secondary">Allowed message types</legend>
+        <legend className="text-xs font-medium text-secondary">Allowed message types{current ? " (required)" : ""}</legend>
         <div className="flex flex-wrap gap-x-4 gap-y-2">{kinds.map(kind =>
           <label key={kind} className="inline-flex items-center gap-2 text-xs">
             <input type="checkbox" checked={current?.kinds.includes(kind) ?? false}
@@ -83,8 +83,8 @@ export function WorkflowChannelEditor({ draft, onChange, disabled }: Props) {
         {!current.kinds.length && <p className="text-xs text-warn">Select a message type or remove this grant before checking changes.</p>}
         <div className="grid gap-2 sm:grid-cols-2">
           {(["max_rounds", "max_body_bytes"] as const).map(key => <label key={key} className="grid min-w-0 gap-1 text-xs text-secondary">
-            {key === "max_rounds" ? "Maximum rounds" : "Maximum body bytes"}
-            <input className={field} type="number" min={1} step={1} value={current[key] || ""}
+            {key === "max_rounds" ? "Maximum rounds" : "Maximum body bytes"} (required)
+            <input required className={field} type="number" min={1} step={1} value={current[key] || ""}
               onChange={event => update(edges.map(edge => edge === current ? { ...edge, [key]: Number(event.target.value) } : edge))} />
           </label>)}
         </div>
@@ -111,8 +111,8 @@ export function WorkflowBudgetEditor({ draft, onChange, disabled }: Props) {
     <div className="grid min-w-0 gap-2 sm:grid-cols-3">
       {limits.map(([key, label, help]) => <label key={key}
         className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-page p-3 text-xs font-semibold">
-        {label}<span className="flex-1 font-normal text-secondary">{help}</span>
-        <input className={field} type="number" min={0} step={1} value={budgets[key] ?? ""} disabled={disabled}
+        {label} (required)<span className="flex-1 font-normal text-secondary">{help}</span>
+        <input required className={field} type="number" min={0} step={1} value={budgets[key] ?? ""} disabled={disabled}
           onChange={event => onChange({ ...draft, budgets: { ...budgets, [key]: event.target.value === "" ? undefined : Number(event.target.value) } })} />
       </label>)}
     </div>
