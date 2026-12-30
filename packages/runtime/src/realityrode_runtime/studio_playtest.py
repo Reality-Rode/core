@@ -228,8 +228,10 @@ def _check_control(data: dict, result: dict, inverted: bool) -> list[dict]:
         raise ValueError("Missing timing trials")
     summaries = []
     for trial, row in zip(data["trials"], timing):
-        if type(row) is not dict or row.keys() != {"ms"}:
+        if type(row) is not dict or row.keys() != {"fps", "lane", "ms"}:
             raise ValueError("Invalid timing fields")
+        if type(row["fps"]) is not int or row["fps"] != trial["fps"] or row["lane"] != trial["lane"]:
+            raise ValueError("Timing does not match the replay trial")
         values = row["ms"]
         if type(values) is not list or len(values) != len(trial["frames"]) or any(
             type(ms) not in (int, float) or not 0 < ms < math.inf for ms in values

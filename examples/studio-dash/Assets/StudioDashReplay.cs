@@ -186,7 +186,7 @@ internal static class StudioDashReplay
                 previous = now;
             }
             report.trials[index] = new Trial { fps = fps, lane = lane, frames = frames };
-            report.timing[index++] = new Intervals { ms = intervals };
+            report.timing[index++] = new Intervals { fps = fps, lane = lane, ms = intervals };
         }
 
         // Read back two known states outside the timed windows.
@@ -221,6 +221,8 @@ internal static class StudioDashReplay
     [Serializable]
     private sealed class Intervals
     {
+        public int fps;
+        public string lane;
         public double[] ms;
     }
 

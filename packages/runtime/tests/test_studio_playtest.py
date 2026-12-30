@@ -317,7 +317,8 @@ def _control(inverted):
                 frame["cue"] = not frame["cue"]
     return dict(**replay, inverted=inverted, cpu="local processor", gpu="local graphics",
                 api="Direct3D12", os="Win64", quality="Ultra", width=1100, height=700,
-                timing=[dict(ms=list(range(1, len(t["frames"]) + 1))) for t in replay["trials"]])
+                timing=[dict(fps=t["fps"], lane=t["lane"], ms=list(range(1, len(t["frames"]) + 1)))
+                        for t in replay["trials"]])
 
 
 @pytest.mark.parametrize("inverted", [True, False])
@@ -411,3 +412,19 @@ def test_private_rehearsal_packet(tmp_path, monkeypatch, fault):
         assert hashlib.sha256(raw).hexdigest() == evidence["captures"][path.name]
         assert raw.startswith(b"\x89PNG\r\n\x1a\n")
         assert b"local processor" not in raw and b"tEXt" not in raw
+
+
+@pytest.mark.parametrize("inverted", [True, False])
+def test_refuses_relabelled_timing_for_same_rate_lanes(inverted):
+    data = _control(inverted)
+    timing = data["timing"]
+    timing[0]["ms"] = [33.0] * 60
+    timing[1]["ms"] = [90.0] * 60
+    assert adapter._check_control(data, data, inverted)[0]["p95_ms"] == 33.0
+    timing[0], timing[1] = timing[1], timing[0]
+    with pytest.raises(ValueError, match="Timing does not match"):
+        adapter._check_control(data, data, inverted)
+    timing[0], timing[1] = timing[1], timing[0]
+    timing[0]["fps"] = 60
+    with pytest.raises(ValueError, match="Timing does not match"):
+        adapter._check_control(data, data, inverted)
