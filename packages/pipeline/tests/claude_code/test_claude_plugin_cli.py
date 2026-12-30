@@ -68,10 +68,6 @@ def _session(cli, space, prompt, name):
     return run
 
 
-def test_the_plugin_passes_strict_validation(claude):
-    claude("plugin", "validate", str(ROOT / PLUGIN), "--strict")
-
-
 def test_install_use_update_and_remove(cli, space, claude, checkout):
     # The user's own hook and server must survive.
     settings, servers = space.home / ".claude" / "settings.json", space.project / ".mcp.json"

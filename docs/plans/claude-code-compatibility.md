@@ -250,6 +250,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-06. Installable plugin and health check
 
+**Status.** Built, awaiting merge. The plugin runs from the RealityRode checkout, so updating the checkout updates the plugin. Installing is a printed set of commands that the user runs for one project. Claude Code stores the plugin's settings once per user, so every project shares one interpreter, checkout and organization. It does not pass default setting values to hooks, so all three must be entered. With `-p`, Claude Code 2.1.358 runs plugin hooks in an untrusted folder. The health check therefore treats a hook that really ran as stronger evidence than the saved trust setting.
+
 **Problem.** Copying hook settings by hand is error prone, and hooks can be ignored without an obvious failure (F17).
 
 **Files.** New `integrations/claude-code/` with `.claude-plugin/plugin.json`, `hooks/hooks.json`, `.mcp.json`, `skills/`; new `P/claude_doctor.py`; tests; a validation step in CI.

@@ -10,7 +10,7 @@ The checks guide a cooperative agent. They are not a security sandbox. Review wo
 
 ## Before you start
 
-You need Claude Code 2.1.323 or later, Git, and Python 3.12 or later with the RealityRode packages installed. The [main guide](../../README.md) covers the packages.
+You need Claude Code 2.1.295 or later, Git, and Python 3.12 or later with the RealityRode packages installed. The [main guide](../../README.md) covers the packages.
 
 ## Install
 
