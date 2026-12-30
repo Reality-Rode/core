@@ -85,7 +85,7 @@ function click(button) {
 }
 
 async function mount(t) {
-  // React and the boundary report caught errors to the console; keep test output readable.
+  // React logs caught errors to the console; keep test output readable.
   t.mock.method(console, "error", () => {});
   const container = document.createElement("div");
   const app = createRoot(container);

@@ -104,7 +104,7 @@ export function OverviewPage() {
     {needsRefresh && <p className="mb-4 rounded-lg bg-warn-tint p-3 text-sm text-warn" role="status">Some records are missing or differ from the totals. Refresh before comparing results.</p>}
     <div className="space-y-4">
       <div className="grid gap-4 lg:grid-cols-2">
-        <ErrorBoundary variant="panel" name="Job results"><JobSummary outcomes={m?.job_outcomes}/></ErrorBoundary>
+        <ErrorBoundary variant="panel" name="Job results" resetKey={data}><JobSummary outcomes={m?.job_outcomes}/></ErrorBoundary>
         <section className={card+" rr-overview-run border-l-4 border-l-[var(--rr-edge)] "+typeClass("run")}>
           <RecordType kind="run" compact />
           <h2 className="mt-3 text-lg font-semibold">Did runs pass their recorded checks?</h2>
@@ -154,16 +154,16 @@ export function OverviewPage() {
           </div>
         </div>
       </section>
-      {runs ? <ErrorBoundary variant="panel" name="Cost and retries"><ReviewedEfficiency runs={runs} compact/></ErrorBoundary>
+      {runs ? <ErrorBoundary variant="panel" name="Cost and retries" resetKey={data}><ReviewedEfficiency runs={runs} compact/></ErrorBoundary>
         : <p className={card}>Cost and retry data unavailable. <Link className={link} to="/economics">Check usage records</Link></p>}
-      <ErrorBoundary variant="panel" name="Review returns"><ReviewSummary reviews={m?.reviews}/></ErrorBoundary>
+      <ErrorBoundary variant="panel" name="Review returns" resetKey={data}><ReviewSummary reviews={m?.reviews}/></ErrorBoundary>
       {m?.review_case_coverage && m.review_case_coverage.high_findings > 0 &&
         <section className={card}>
           <h2 className="font-semibold">Regression coverage for high-severity findings</h2>
           <p className="mt-2 text-sm text-secondary">{m.review_case_coverage.high_findings} findings · {m.review_case_coverage.runnable} runnable · {m.review_case_coverage.reduced} reduced examples · {m.review_case_coverage.neither} without a scored case</p>
           <p className="text-sm">Across all severities, {m.review_case_coverage.unscored} examples await human evaluation.</p>
         </section>}
-      <ErrorBoundary variant="panel" name="Check history"><History raw={data.history}/></ErrorBoundary>
+      <ErrorBoundary variant="panel" name="Check history" resetKey={data}><History raw={data.history}/></ErrorBoundary>
       <div className="grid gap-4 md:grid-cols-2">
         <section className={card}><h2 className="font-semibold">Instructions and policies</h2>
           <p className="my-2 text-sm text-secondary">{notes?.n && notes.consulted!=null ? notes.consulted+" of "+notes.n+" documents were supplied at least once during checks or live work." : "Document coverage unavailable."} Inclusion alone cannot show whether instructions were followed.</p>

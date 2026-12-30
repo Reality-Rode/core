@@ -8,8 +8,8 @@ A failing page or panel no longer blanks the dashboard.
 - [`dashboard/src/lib/errorBoundary.ts:L1-L12`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/lib/errorBoundary.ts#L1-L12) recognizes a failed module load in Chromium, Firefox, Safari and Vite wording.
 - [`dashboard/src/components/shell.tsx:L259-L271`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/components/shell.tsx#L259-L271) keeps the header, selectors and navigation usable when a page fails. Navigating clears the error.
 - [`dashboard/src/main.tsx:L12-L15`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/main.tsx#L12-L15) adds a last-resort boundary around the whole app.
-- [`dashboard/src/components/EfficiencySummary.tsx:L7-L11`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/components/EfficiencySummary.tsx#L7-L11) summarizes runs inside the panel, so a bad record fails only that panel.
-- [`dashboard/src/pages/Overview.tsx:L107-L166`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Overview.tsx#L107-L166) isolates the job results, cost, review returns and check history panels.
+- [`dashboard/src/components/EfficiencySummary.tsx:L7-L11`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/components/EfficiencySummary.tsx#L7-L11) summarizes runs inside the panel, so on Overview a bad record fails only that panel.
+- [`dashboard/src/pages/Overview.tsx:L107-L166`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Overview.tsx#L107-L166) isolates the job results, cost, review returns and check history panels. A refresh that returns data clears a failed one.
 - [`dashboard/src/pages/Economics.tsx:L160-L161`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Economics.tsx#L160-L161) isolates the cost summary and token ledger.
 - [`dashboard/src/pages/Evals.tsx:L220-L228`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Evals.tsx#L220-L228) isolates the scenario results.
 - [`dashboard/src/pages/Workflow.tsx:L358-L384`](https://github.com/Reality-Rode/core/blob/feat/dashboard-error-boundary-vd1/dashboard/src/pages/Workflow.tsx#L358-L384) isolates the team map, run controls and session controls.
@@ -32,7 +32,7 @@ Dashboard interface only. No data, server, pipeline or dependency changes. Healt
 Run in `dashboard`:
 
 - `node --experimental-strip-types --test scripts/error-boundary.test.mjs`: 4 passed.
-- `npm test`: 226 passed, 0 failed.
+- `npm test`: 226 passed, 0 failed, before the last change (Overview panels clearing on refresh and a test comment). The focused test above and the build below were rerun after it.
 - `npm run build`: passed.
-- In a browser against a local dev server, with replies replaced from the console: a malformed metrics reply failed only the review returns panel and Try again recovered it; a malformed results reply failed the Overview page while navigation still worked, and opening another page cleared it; stopping the server before opening an unvisited page showed Reload page.
+- Before that last change, in a browser against a local dev server, with replies replaced from the console: a malformed metrics reply failed only the review returns panel and Try again recovered it; a malformed results reply failed the Overview page while navigation still worked, and opening another page cleared it; stopping the server before opening an unvisited page showed Reload page.
 - Not checked: Firefox and Safari in a real browser. Their messages are covered by the unit test only.
