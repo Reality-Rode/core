@@ -3,7 +3,8 @@ import { Check, CircleAlert, CircleCheck, OctagonAlert, Shield, ShieldAlert, Tri
 import { definitionName, timeLabel } from "@/lib/displayNames";
 import { studioRequest } from "@/lib/studioRequest";
 import {
-  parseWatchdogDismissals, parseWatchdogLimits, scopeWatchdog, triageWatchdogAlerts, watchdogAlertKey, watchdogSessions,
+  dismissWatchdogAlerts, parseWatchdogDismissals, parseWatchdogLimits, scopeWatchdog, triageWatchdogAlerts,
+  undoWatchdogDismissals, watchdogAlertKey, watchdogSessions,
   type WatchdogAlertVerdict, type WatchdogDraft, type WatchdogLimits, type WatchdogProfile, type WatchdogSession,
   type WatchdogSnapshot, type WatchdogTeam, type WatchdogUpdate,
 } from "@/lib/watchdog";
@@ -186,6 +187,7 @@ export function WatchdogPanel(props: WatchdogPanelProps) {
 function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanelProps) {
   const title = useId();
   const panelId = useId();
+  const bulkFilterNoteId = useId();
   const filters = useRef<HTMLDivElement>(null);
   const shield = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -200,6 +202,12 @@ function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanel
     catch { return new Set<string>(); }
   });
   const [dismissalStorageError, setDismissalStorageError] = useState(false);
+  const [lastBatch, setLastBatch] = useState<string[]>();
+  const [dismissalScope, setDismissalScope] = useState(teamId);
+  if (dismissalScope !== teamId) {
+    setDismissalScope(teamId);
+    setLastBatch(undefined);
+  }
   const open = mode !== "closed";
 
   useEffect(() => {
@@ -208,7 +216,16 @@ function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanel
       if (event.key !== null && event.key !== dismissalStorageKey) return;
       try {
         if (event.storageArea === window.localStorage) {
-          setDismissedAlerts(parseWatchdogDismissals(window.localStorage.getItem(dismissalStorageKey)));
+          const previous = parseWatchdogDismissals(event.oldValue);
+          const eventDismissals = parseWatchdogDismissals(event.newValue);
+          const latest = parseWatchdogDismissals(window.localStorage.getItem(dismissalStorageKey));
+          setDismissedAlerts(latest);
+          setLastBatch(batch => {
+            if (event.key === null) return undefined;
+            const remaining = batch?.filter(key =>
+              latest.has(key) && !(previous.has(key) && !eventDismissals.has(key)));
+            return remaining?.length ? remaining : undefined;
+          });
         }
       } catch { setDismissalStorageError(true); }
     }
@@ -225,16 +242,16 @@ function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanel
     });
   }
 
-  function changeDismissal(row: WatchdogSession, hide: boolean) {
-    const key = watchdogAlertKey(row);
-    let next = new Set(dismissedAlerts);
+  function readDismissals() {
     // Another tab's storage event may still be queued when the user clicks.
     if (!dismissalStorageError) {
-      try { next = parseWatchdogDismissals(window.localStorage.getItem(dismissalStorageKey)); }
+      try { return parseWatchdogDismissals(window.localStorage.getItem(dismissalStorageKey)); }
       catch { setDismissalStorageError(true); }
     }
-    if (hide) next.add(key);
-    else next.delete(key);
+    return new Set(dismissedAlerts);
+  }
+
+  function writeDismissals(next: Set<string>) {
     setDismissedAlerts(next);
     try {
       window.localStorage.setItem(dismissalStorageKey, JSON.stringify([...next]));
@@ -243,6 +260,37 @@ function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanel
       setDismissalStorageError(true);
     }
     filters.current?.focus();
+  }
+
+  function changeDismissal(row: WatchdogSession, hide: boolean) {
+    const key = watchdogAlertKey(row);
+    const next = readDismissals();
+    if (hide) next.add(key);
+    else next.delete(key);
+    if (!hide) {
+      setLastBatch(batch => {
+        const remaining = batch?.filter(item => item !== key);
+        return remaining?.length ? remaining : undefined;
+      });
+    }
+    writeDismissals(next);
+  }
+
+  function dismissAll(current: WatchdogSession[]) {
+    const { dismissed, added } = dismissWatchdogAlerts(current, readDismissals());
+    if (added.length) {
+      setLastBatch(added);
+      writeDismissals(dismissed);
+    } else {
+      setDismissedAlerts(dismissed);
+      filters.current?.focus({ preventScroll: true });
+    }
+  }
+
+  function undoDismissAll(batch: readonly string[]) {
+    const latest = readDismissals();
+    setLastBatch(undefined);
+    writeDismissals(undoWatchdogDismissals(latest, batch));
   }
 
   const cancelPreviewTimer = useCallback(() => window.clearTimeout(previewTimer.current), []);
@@ -362,6 +410,7 @@ function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanel
   const { alerts, dismissedAlerts: hiddenAlerts, otherSessions, warnings, stops } =
     triageWatchdogAlerts(current, visibleAlerts, dismissedAlerts);
   const count = stops + warnings;
+  const includesFilteredAlerts = count > alerts.filter(row => row.verdict !== "ok").length;
   const stopLabel = `${stops} ${stops === 1 ? "stop" : "stops"} required`;
   const warningLabel = `${warnings} ${warnings === 1 ? "warning" : "warnings"}`;
   const emptyLabel = hiddenAlerts.length ? "No undismissed warnings or stops" : "No active warnings or stops";
@@ -449,6 +498,19 @@ function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanel
               {count === 0 ? emptyLabel : alerts.every(row => row.verdict === "ok")
                 ? "No alerts match the selected severities." : <span className="sr-only">{stopLabel}, {warningLabel}</span>}
             </div>
+            {(count > 0 || lastBatch) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {count > 0 && <button type="button"
+                  className={`${BUTTON} border border-border bg-page text-fg hover:bg-surface-subtle`}
+                  aria-describedby={includesFilteredAlerts ? bulkFilterNoteId : undefined}
+                  onClick={() => dismissAll(current)}>Dismiss all ({count})</button>}
+                {lastBatch && <button type="button" className={`${BUTTON} underline`}
+                  onClick={() => undoDismissAll(lastBatch)}>Undo dismiss all</button>}
+                {includesFilteredAlerts && <span id={bulkFilterNoteId} className="text-xs text-secondary">
+                  Includes alerts hidden by severity filters.
+                </span>}
+              </div>
+            )}
           </>}
 
           {readError && (
