@@ -5,7 +5,7 @@ Claude Code can run each RealityRode role as its own agent.
 ## Changes
 
 - The plugin has one agent for each default role, such as `realityrode:rr-reviewer`, with that role's Claude model. Agents of read-only roles have no editing tools.
-- `python -m pipeline.claude_agents` generates the files. For an organization it previews them, then writes them to the project. It never changes a file that someone else wrote.
+- `realityrode.py agents` generates the files. For an organization it previews them, then writes them to the project. It does not replace a file that it did not generate, and it does not follow links.
 - An agent gets exactly the role in its name. Before, the hook guessed a role from the name. If the role can't be assigned, the agent may not edit.
 
 ## Verification
