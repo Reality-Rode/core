@@ -25,6 +25,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 EDIT_TOOLS = {
     "edit", "write", "edit-code", "edit_file", "write_file", "apply_patch",
     "str_replace", "strreplace", "multiedit", "multi_edit", "patch", "search_replace",
+    "notebookedit",
 }
 CHECK_TOOLS = {
     "check", "checks", "test", "tests", "pytest", "run_tests", "run-tests",

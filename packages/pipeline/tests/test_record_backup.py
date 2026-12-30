@@ -878,3 +878,22 @@ def test_command_line(checkout, store, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["ok"] is False
     write(store / "alpha" / backup / "files" / "org.yaml", "damaged")
     assert main(["verify", *common, "--backup", backup]) == 1
+
+
+@pytest.mark.parametrize("org_id", ["default", "alpha"])
+def test_owner_choices_and_unknown_folders_are_included(checkout, store, tmp_path, monkeypatch, org_id):
+    monkeypatch.setattr(record_backup, "_IN_MEMORY", 1024)
+    data = (checkout if org_id == "default" else checkout / "orgs" / org_id) / "data"
+    board = json.dumps({"pinned": [org_id]}).encode()
+    added = {"project-board/board.json": board, "a-future-folder/nested/choice.bin": b"\0\1",
+             "a-future-folder/preview.png": bytes(range(256)) * 40}
+    for name, raw in added.items():
+        (data / name).parent.mkdir(parents=True, exist_ok=True)
+        (data / name).write_bytes(raw)
+    result = create_backup(resolve_org(checkout, org_id), store)
+    assert result["skipped"] == [] and verify_backup(store, org_id, result["id"]) == []
+    restore_backup(store, org_id, result["id"], tmp_path / "restored")
+    for name, raw in added.items():
+        assert (tmp_path / "restored" / "data" / name).read_bytes() == raw
+    (store / org_id / result["id"] / "files" / "data" / "project-board" / "board.json").write_bytes(b"{}")
+    assert verify_backup(store, org_id, result["id"]) == ["data/project-board/board.json: contents changed"]
