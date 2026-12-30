@@ -42,7 +42,9 @@ def draft_from_sources(sources: list[dict], *, guide_id: str, team_id: str) -> d
         section_id = f"visual-{number}"
         # Associate a local still with the exact file mentioned in the lesson.
         # A single image can support several steps, without copying its pixels.
-        named = {s["section_id"] for s in doc["sections"] if name in s["body"]}
+        filename = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-]|\.\w)")
+        named = {s["section_id"] for s in doc["sections"]
+                 if "image_png" not in s and filename.search(s["body"])}
         linked = [step for step in doc["steps"] if named.intersection(step["section_ids"])]
         doc["sections"].append({
             "section_id": section_id, "title": label, "image_png": normalize_png(source["text"]),

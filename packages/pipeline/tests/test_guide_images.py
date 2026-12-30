@@ -28,6 +28,15 @@ def still():
     return {"name": "gasket-fit.jpg", "kind": "image", "text": base64.b64encode(raw).decode("ascii")}
 
 
+def test_similarly_named_images_are_not_attached_to_the_wrong_step():
+    lesson = {"name": "manual.md", "kind": "markdown",
+              "text": "# Damaged\n1. Inspect broken-gasket-fit.jpg and gasket-fit.jpg.bak.\n"
+                      "# Correct\n1. Compare with stills/gasket-fit.jpg."}
+    doc = draft_from_sources([lesson, still()], guide_id="fit", team_id="review")
+    assert "visual-1" not in doc["steps"][0]["section_ids"]
+    assert "visual-1" in doc["steps"][1]["section_ids"]
+
+
 def test_combined_web_lesson_captions_and_visual(studio, monkeypatch):
     _, request = studio
     url = "https://example.org/lesson/"
