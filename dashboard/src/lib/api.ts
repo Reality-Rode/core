@@ -750,6 +750,18 @@ export function editWorkflowDraft(target_id: string, artifact_markdown: string,
   });
 }
 
+export function roleTagCatalog(organization: string, signal: AbortSignal) {
+  return authorFetch<{ roles: { id: string; tags: string[] }[] }>(`/api/orgs/${organization}/author/preview`, {
+    method: "POST", signal, body: JSON.stringify({ kind: "role", role_tag_action: "catalog" }),
+  });
+}
+
+export function roleTagDraft(organization: string, artifact_markdown: string, signal: AbortSignal, tags?: string[]) {
+  return authorFetch<{ tags: string[]; artifact_markdown: string }>(`/api/orgs/${organization}/author/preview`, {
+    method: "POST", signal, body: JSON.stringify({ kind: "role", role_tag_action: "draft", artifact_markdown, tags }),
+  });
+}
+
 export async function previewAuthorProposal(payload: {
   kind: "policy" | "role" | "workflow";
   target_id: string;

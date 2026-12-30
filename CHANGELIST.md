@@ -1,30 +1,35 @@
 ## Summary
 
-Closes #90. A handoff to a separate reviewer now registers the exact submission before returning instructions. A retry reuses the same request. The dashboard keeps missing evidence visible and counts an exact managed assignment once.
+Closes #45. Owners can find roles by tag and edit labels with a keyboard or touch in Studio. Changes stay in a draft until the owner stages and promotes them.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/session_hook.py:L1948-L1966`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/packages/pipeline/src/pipeline/session_hook.py#L1948-L1966) Lock both sessions, check role and workflow scope and withhold dispatch instructions on failure or closure.
-- [`packages/pipeline/src/pipeline/review_events.py:L152-L240`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/packages/pipeline/src/pipeline/review_events.py#L152-L240) Derive the gate and request ID, validate exact retries and link corrections in the ledger transaction.
-- [`packages/pipeline/src/pipeline/workflow_review_events.py:L132-L191`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/packages/pipeline/src/pipeline/workflow_review_events.py#L132-L191) Keep managed rounds in assignment order. Preserve a verified peer verdict and explicit cancellation when dispatch evidence is incomplete.
-- [`packages/pipeline/src/pipeline/review_metrics.py:L12-L32`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/packages/pipeline/src/pipeline/review_metrics.py#L12-L32) Prefer managed evidence only for a historical duplicate with the same work item and exact scoped revision.
-- [`packages/pipeline/tests/test_review_registration.py:L1-L260`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/packages/pipeline/tests/test_review_registration.py#L1-L260) Exercise both workflows and prove a distinct work item with identical bytes and submission ID retains its own verdict.
-- [`docs/managed-reviews.md:L1-L41`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/docs/managed-reviews.md#L1-L41) Explain the handoff, retries, work-item-aware reconciliation and evidence gaps.
-- [`docs/roadmap.md:L13`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/docs/roadmap.md#L13) Track the remaining supervised reconciliation.
-- [`CHANGELIST.md:L1-L29`](https://github.com/Reality-Rode/core/blob/feat/review-registration-90-g5/CHANGELIST.md#L1-L29) Record this delivery and the checks below.
+- [`dashboard/src/pages/Studio.tsx:L468-L493`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/pages/Studio.tsx#L468-L493) filters role cards by name, ID and published tags. [The proposal editor](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/pages/Studio.tsx#L1810-L1821) keeps the original role path and provides a way to keep a blocked draft.
+- [`dashboard/src/components/RoleTagEditor.tsx:L1-L158`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/components/RoleTagEditor.tsx#L1-L158) adds searchable choices, removable chips, clear and cancel actions, and synchronizes the controls with the current Markdown.
+- [`dashboard/src/lib/roleTags.ts:L1-L32`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/lib/roleTags.ts#L1-L32) matches labels, retains other results when the exact label is already selected, and keeps new role IDs aligned with generated starter text.
+- [`dashboard/src/lib/api.ts:L753-L763`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/src/lib/api.ts#L753-L763) requests the selected organization's tag catalog and draft previews.
+- [`packages/pipeline/src/pipeline/authoring.py:L135-L373`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/src/pipeline/authoring.py#L135-L373) reads active roles and edits display labels using YAML source positions. Shared references retain their values. Preview and staging validate explicit labels. The YAML loader imports its depth limit when needed so isolated Studio runtimes can start.
+- [`packages/pipeline/src/pipeline/injector.py:L254-L267`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/src/pipeline/injector.py#L254-L267) omits Studio labels from runtime role prompts.
+- [`packages/pipeline/tests/test_authoring.py:L769-L1049`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/packages/pipeline/tests/test_authoring.py#L769-L1049) covers role prompts, routing, permissions, organization isolation, promotion, clearing, YAML preservation and active managed runs.
+- [`dashboard/scripts/role-tag.test.mjs:L1-L41`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/scripts/role-tag.test.mjs#L1-L41) tests filtering, duplicates, empty labels and changing a starter ID.
+- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/package.json#L8) includes the role tag tests in the dashboard suite.
+- [`dashboard/scripts/role-tag-smoke.mjs:L220-L410`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/dashboard/scripts/role-tag-smoke.mjs#L220-L410) exercises the editor in a headless browser against two disposable organizations.
+- [`docs/ui-spec.md:L57-L63`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/docs/ui-spec.md#L57-L63) explains how to edit and publish labels.
+- [`docs/roadmap.md:L15`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/docs/roadmap.md#L15) records the verification evidence and [milestone 11](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/docs/roadmap.md#L59) lists the remaining collaborative workflow checks.
+- [`CHANGELIST.md:L1-L34`](https://github.com/Reality-Rode/core/blob/feat/studio-role-tags-45-g5/CHANGELIST.md#L1-L34) records this change and its verification.
 
 ## Why
 
-The legacy workflow could finish a clean review without a request. Capturing the assignment before dispatch keeps an unanswered request visible and gives the reviewer a stable ID for the verdict.
+Role suggestions already use `tags`. Studio reads the distinct labels from that field until the first label edit and then writes `studio_tags`. An explicit empty list keeps a cleared role empty after reload. Routing keywords, allowed knowledge tags, required policies and permissions stay unchanged.
 
 ## Subsystem Impact
 
-The legacy session hook accepts a separate reviewer and exact submission metadata. Ordinary role changes and old manual clients remain supported. The managed controller retains sole authority over its dispatches and decisions. No historical verdicts are added. The 20-request pilot remains separate.
+Studio uses the existing local authoring and proposal flow. Model instructions retain the role body and operational metadata while omitting Studio labels. Promotion waits for dependent work to finish, and the owner can leave the proposal staged. No new dependencies or migrations are required.
 
 ## Verification
 
-- `python -B -m pytest -q packages/pipeline/tests/test_review_registration.py packages/pipeline/tests/test_review_events.py packages/pipeline/tests/test_review_capture.py packages/pipeline/tests/test_review_metrics.py packages/pipeline/tests/test_workflow_review_events.py --tb=short` passed all 33 checks. Five synthetic legacy assignments yielded two decisions, one cancellation, one conflict and one open request. Both dashboard exports showed two decisions out of four eligible requests. Three additional regression cases first reproduced lost peer verdicts and cancellation, then passed after the fix.
-- The focused suite also verifies that a distinct legacy work item with the same submission ID and digest keeps its own return while the exact same-work-item historical mirror is counted only as managed evidence.
-- `python -B -m pytest -q packages/pipeline/tests/test_review_registration.py -k concurrent --tb=short` passed all three gates after correcting a Windows race during first use.
+- From the repository root with local package sources, `python -B -m pytest -q packages/pipeline/tests/test_authoring.py packages/pipeline/tests/test_run_management.py packages/pipeline/tests/test_injector.py` passed 109 tests.
+- In `packages/pipeline` with local package sources, `python -B -m pytest -q --tb=line tests/test_project_runtime.py` passed all 5 tests after correcting an import that failed in isolated Studio runtimes.
+- In `dashboard` with Node 24, `npm ci --no-audit --no-fund`, `npm test` (222 tests) and `npm run build` passed.
+- In `dashboard` with a local Python environment and Chromium, `node scripts/role-tag-smoke.mjs` passed. It checked keyboard and touch input, cancellation, source edits, promotion, search after reload, organization separation and retaining a blocked proposal.
 - `git diff --check` passed.
-- `python -B -m pytest -q packages --tb=line` encountered two modules named test_store during collection. Separate package runs with `python -B -m pytest -q packages/<package>/tests --tb=line` avoid the collision. See the issue handoff for results.

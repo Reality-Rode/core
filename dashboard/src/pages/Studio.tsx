@@ -29,6 +29,8 @@ import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "
 import { canPromoteProposal, visibleRunControls } from "@/lib/runControls";
 import { visibleSessionControls } from "@/lib/sessionControls";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
+import { RoleTagEditor } from "@/components/RoleTagEditor";
+import { retargetTaggedStarter, roleMatches } from "@/lib/roleTags";
 import { BulkPolicyMetadataEditor, PolicyMetadataFields } from "@/components/PolicyMetadataEditor";
 import { metadataDraft, metadataFromDraft } from "@/lib/policyMetadata";
 import { FolderAccessPolicy } from "@/components/FolderAccessPolicy";
@@ -57,6 +59,7 @@ import {
   promoteAuthorProposal,
   refineWithAgent,
   resumeDraft,
+  roleTagCatalog,
   stageAuthorProposal,
   stageSharedPolicyAssignment,
   type AuthoringPreviewResponse,
@@ -409,7 +412,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [packReview, setPackReview] = useState<PackReviewTarget>();
   const [authoringBusy, setBusy] = useState(false);
   const [pendingJob, setPendingJob] = useState<AgentJob | null>(null);
-  const busy = authoringBusy || pendingJob !== null;
+  const [tagPending, setTagPending] = useState(false);
+  const busy = authoringBusy || pendingJob !== null || tagPending;
   const [readyDraft, setReadyDraft] = useState<ReadyDraft | null>(null);
   const [resumeError, setResumeError] = useState<string | null>(null);
 
@@ -417,7 +421,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const initialId = initialKind === "role" ? "role-custom" : initialKind === "workflow" ? "" : "policy-new-rule";
   const [editorKind, setEditorKind] = useState<ArtifactKind>(initialKind);
   const [targetId, setTargetId] = useState(initialId);
-  const [workflowPath, setWorkflowPath] = useState<string>();
+  const [definitionPath, setDefinitionPath] = useState<string>();
   const [newWorkflow, setNewWorkflow] = useState(initialKind === "workflow");
   const [workflowMode, setWorkflowMode] = useState<WorkflowMode>();
   const [workflowIdLocked, setWorkflowIdLocked] = useState(false);
@@ -437,11 +441,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [checkedSource, setCheckedSource] = useState("");
   const canDraftWorkflow = defaults.steps.length > 0;
   const scopedTarget = targetId.trim();
-  const workflowExists = Boolean(workflowPath) || catalogWorkflows.some(({ id }) => id === scopedTarget);
+  const workflowExists = Boolean(definitionPath) || catalogWorkflows.some(({ id }) => id === scopedTarget);
   const newWorkflowTarget = editorKind === "workflow" && (newWorkflow || !workflowExists);
   const createWorkflow = newWorkflowTarget && canManageDocuments ? true : undefined;
   const workflowTeamId = createWorkflow ? teamId : undefined;
-  const workflowSource = JSON.stringify([scopedTarget, workflowPath, artifactMd, evalYaml.trim(), workflowMode, workflowTeamId, createWorkflow]);
+  const workflowSource = JSON.stringify([scopedTarget, definitionPath, artifactMd, evalYaml.trim(), workflowMode, workflowTeamId, createWorkflow]);
   const workflowChecked = preview?.kind === "workflow" && checkedSource === workflowSource;
   const visibleTargets = editorKind === "workflow" ? workflows : editorKind === "role" ? roles : policies;
   const catalogTargets = editorKind === "workflow" ? catalogWorkflows : knowledge.filter((row) => row.type === editorKind);
@@ -461,6 +465,31 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   ));
   const editor = useRef<HTMLElement>(null);
   const authoringEnabled = isAuthoringAvailable();
+  const [roleQuery, setRoleQuery] = useState("");
+  const [roleTagIndex, setRoleTagIndex] = useState<Map<string, string[]>>();
+  const [tagLoadError, setTagLoadError] = useState(false);
+  const showRoleTags = authoringEnabled && canManageDocuments && catalogReady &&
+    (activeTab === "roles" || (editorKind === "role" && (activeTab === "policies" || activeTab === "workflows")));
+  useEffect(() => {
+    if (!showRoleTags) {
+      setRoleTagIndex(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    setTagLoadError(false);
+    roleTagCatalog(organization, controller.signal).then(({ roles }) => {
+      if (!controller.signal.aborted) setRoleTagIndex(new Map(roles.map(role => [role.id, role.tags])));
+    }, () => {
+      if (!controller.signal.aborted) {
+        setTagLoadError(true);
+        setRoleTagIndex(undefined);
+      }
+    });
+    return () => controller.abort();
+  }, [organization, showRoleTags, knowledge]);
+  const tagsForRole = (role: KnowledgeRow) => showRoleTags ? roleTagIndex?.get(role.id) ?? [] : role.tags ?? [];
+  const roleNames = new Map(activeRoles?.map(role => [role.id, role.name]));
+  const matchingRoles = roles.filter(role => roleMatches(roleQuery, role.id, roleNames.get(role.id), tagsForRole(role)));
   const canTransferPacks = authoringEnabled && canManageDocuments && !teamId && Boolean(organization);
   const connections = useAIConnections(organization, authoringEnabled);
   const visualAvailable = authoringEnabled && canManageDocuments && catalogReady && canDraftWorkflow && editorKind === "workflow" &&
@@ -620,7 +649,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       setEditorKind(kind);
       setUndoShadow(null);
       setTargetId(id);
-      setWorkflowPath(kind === "workflow" ? doc.target_relpath : undefined);
+      setDefinitionPath(kind === "policy" ? undefined : doc.target_relpath);
       setNewWorkflow(false);
       setWorkflowMode(undefined);
       setWorkflowIdLocked(kind === "workflow");
@@ -686,7 +715,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     previewRequest.current += 1;
     setEditorKind(draft.kind);
     setUndoShadow(null);
-    setWorkflowPath(undefined);
+    setDefinitionPath(undefined);
     setNewWorkflow(false);
     setWorkflowMode(undefined);
     setWorkflowIdLocked(false);
@@ -722,7 +751,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     const nextId = kind === "policy" ? "policy-custom" : kind === "role" ? "role-custom" : "";
     setEditorKind(kind);
     setUndoShadow(null);
-    setWorkflowPath(undefined);
+    setDefinitionPath(undefined);
     setNewWorkflow(kind === "workflow");
     setWorkflowMode(undefined);
     setWorkflowIdLocked(false);
@@ -757,7 +786,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       const res = await previewAuthorProposal({
         kind: editorKind,
         target_id: targetId.trim(),
-        target_relpath: editorKind === "workflow" ? workflowPath : undefined,
+        target_relpath: definitionPath,
         workflow_team_id: workflowTeamId,
         create_workflow: createWorkflow,
         artifact_markdown: artifactMd,
@@ -824,6 +853,18 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   }, [organization, stopRefinement]);
 
   const linkedProposal = activeTab === "proposals" ? searchParams.get("proposal") : null;
+  const closeProposal = () => {
+    proposalRequest.current += 1;
+    proposalAbort.current?.abort();
+    stopRefinement();
+    setSelectedProposalId(null);
+    setProposalDetail(null);
+    if (linkedProposal) setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      next.delete("proposal");
+      return next;
+    }, { replace: true });
+  };
   useEffect(() => {
     if (authoringEnabled && linkedProposal && /^[a-z0-9][a-z0-9-]*$/.test(linkedProposal)) {
       void handleOpenProposal(linkedProposal);
@@ -893,7 +934,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       const res = await stageAuthorProposal({
         kind: editorKind,
         target_id: targetId.trim(),
-        target_relpath: editorKind === "workflow" ? workflowPath : undefined,
+        target_relpath: definitionPath,
         workflow_team_id: workflowTeamId,
         create_workflow: createWorkflow,
         artifact_markdown: artifactMd,
@@ -1183,7 +1224,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       )}
       {visualOpen && authoringEnabled && editorKind === "workflow" && <WorkflowEditor
         key={workflowSource}
-        id={targetId.trim()} path={workflowPath} markdown={artifactMd} evalYaml={evalYaml}
+        id={targetId.trim()} path={definitionPath} markdown={artifactMd} evalYaml={evalYaml}
         expectedMode={workflowMode}
         workflowTeamId={workflowTeamId}
         createWorkflow={createWorkflow}
@@ -1198,7 +1239,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           if (requestedWorkflow) setTab("workflows", true);
           setArtifactMd(markdown);
           setWorkflowIdLocked(true);
-          setCheckedSource(JSON.stringify([scopedTarget, workflowPath, markdown, evalYaml.trim(), workflowMode, workflowTeamId, createWorkflow]));
+          setCheckedSource(JSON.stringify([scopedTarget, definitionPath, markdown, evalYaml.trim(), workflowMode, workflowTeamId, createWorkflow]));
           setPreview(checked);
           setPreviewError(null);
           setBanner(null);
@@ -1228,7 +1269,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               const kind = id === "roles" ? "role" : id === "workflows" ? "workflow" : "policy";
               const nextId = kind === "role" ? "role-custom" : kind === "workflow" ? "" : "policy-new-rule";
               setEditorKind(kind);
-              setWorkflowPath(undefined);
+              setDefinitionPath(undefined);
               setNewWorkflow(kind === "workflow");
               setWorkflowIdLocked(false);
               setTargetId(nextId);
@@ -1460,6 +1501,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 </button>}
                 <button
                   type="button"
+                  disabled={tagPending}
                   onClick={() =>
                     openEditorForKind(
                       activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy",
@@ -1473,6 +1515,12 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             </div>
 
             {activeTab === "policies" ? <FolderAccessPolicy /> : null}
+            {activeTab === "roles" && roles.length > 0 && <input type="search" aria-label="Search roles"
+              placeholder="Search roles by name, ID or tag" value={roleQuery} onChange={event => setRoleQuery(event.target.value)}
+              className="rr-focus min-h-11 w-full rounded-control border border-border bg-page px-3 text-sm" />}
+            {showRoleTags && tagLoadError && <p role="alert" className="text-xs text-warn">
+              Role tags could not load. Refresh the page to try again.
+            </p>}
 
             {!catalogReady && !catalogError ? <JobStatus>Loading team catalog…</JobStatus>
               : catalogReady && (activeTab === "workflows" ? workflows : activeTab === "roles" ? roles : policies).length === 0 ? (
@@ -1510,20 +1558,26 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               </div>
             ) : (
               <div className="space-y-2">
-                {(activeTab === "policies" ? policies : roles).map((doc) => {
+                {activeTab === "roles" && !matchingRoles.length && <p role="status" className="text-sm text-secondary">
+                  {showRoleTags && !roleTagIndex && !tagLoadError ? "Loading role tags…" : "No roles match your search."}
+                </p>}
+                {(activeTab === "policies" ? policies : matchingRoles).map((doc) => {
                   const policy = activeTab === "policies" ? policyCards.get(doc.id) : undefined;
                   return <div
                     key={doc.id}
                     className="rounded-control border border-border bg-surface p-3 text-xs"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-semibold text-fg">{policy?.name || doc.id}</span>
+                      <div className="min-w-0 break-words">
+                        <span className="font-semibold text-fg">{policy?.name || (activeTab === "roles" && roleNames.get(doc.id)) || doc.id}</span>
+                        {activeTab === "roles" && roleNames.get(doc.id) && <span className="block text-muted">{doc.id}</span>}
+                      </div>
                       <div className="flex items-center gap-2">
                         {canTransferPacks && <ExportPackButton kind={activeTab === "roles" ? "role" : "policy"}
                           id={doc.id} onOpen={setPackReview} />}
                         <button
                           type="button"
-                          disabled={loadingDoc}
+                          disabled={loadingDoc || tagPending}
                           onClick={() => {
                             void openExistingDoc(activeTab === "roles" ? "role" : "policy", doc.id);
                           }}
@@ -1534,7 +1588,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                       </div>
                     </div>
                     <div className="mt-1.5">
-                      <ChipList items={policy?.tags ?? doc.tags ?? []} limit={4} />
+                      <ChipList items={activeTab === "roles" ? tagsForRole(doc) : policy?.tags ?? doc.tags ?? []} limit={4} />
                     </div>
                     {policy?.description && <p className="mt-2 text-secondary">{policy.description}</p>}
                     {activeTab === "policies" && <PolicyAssignments map={organizationMap} id={doc.id} />}
@@ -1650,7 +1704,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   onChange={(e) => {
                     const id = e.target.value;
                     if (editorKind !== "workflow" && draftMarkdown === undefined && !/^[a-z0-9-]*$/.test(id)) setArtifactMd(artifactMd);
-                    setWorkflowPath(undefined);
+                    if (editorKind === "role" && !definitionPath && draftMarkdown && /^[a-z0-9-]*$/.test(id)) {
+                      setArtifactMd(retargetTaggedStarter(draftMarkdown,
+                        starterTemplate("role", targetId, defaults), starterTemplate("role", id, defaults)));
+                    }
+                    setDefinitionPath(undefined);
                     setTargetId(id);
                     setPreview(null);
                     setUndoShadow(null);
@@ -1749,6 +1807,17 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               </details>
             )}
 
+            {editorKind === "role" && showRoleTags && !targetOutsideTeam && <RoleTagEditor
+              key={targetId} organization={organization} markdown={artifactMd} disabled={busy}
+              available={[...roles.flatMap(tagsForRole), ...policies.flatMap(policy => policy.tags ?? [])]}
+              onPending={setTagPending}
+              onChange={next => {
+                editorVersion.current += 1;
+                setArtifactMd(!definitionPath && next === starterTemplate("role", targetId, defaults) ? undefined : next);
+                setUndoShadow(null);
+                setPreview(null);
+                setPreviewError(null);
+              }} />}
             {(editorKind !== "workflow" || !newWorkflow || workflowMode) && <label className="flex flex-col gap-1 text-xs">
               <span className="font-medium text-secondary">Artifact Markdown (YAML frontmatter + body)</span>
               <textarea
@@ -1825,18 +1894,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
 
       <Drawer
         open={selectedProposalId !== null}
-        onClose={() => {
-          proposalRequest.current += 1;
-          proposalAbort.current?.abort();
-          stopRefinement();
-          setSelectedProposalId(null);
-          setProposalDetail(null);
-          if (linkedProposal) setSearchParams(current => {
-            const next = new URLSearchParams(current);
-            next.delete("proposal");
-            return next;
-          }, { replace: true });
-        }}
+        onClose={closeProposal}
         title={proposalHeader?.feedback_scope ? proposalHeader.summary : proposalHeader ? displayName({ kind: "proposal", title: proposalHeader.summary, id: proposalHeader.id }) : "Proposal details"}
         subtitle={proposalHeader ? `${proposalHeader.author || "Author unavailable"} · ${proposalHeader.updated_at}` : undefined}
         headerActions={
@@ -1872,6 +1930,13 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 Refresh blockers to verify whether promotion can proceed.
               </p>}
               {blockersClear && <p role="status" className="text-secondary">No runs or sessions are blocking this proposal.</p>}
+              {proposalDetail.proposal.kind === "role" && Boolean(proposalRuns.runs?.length || proposalRuns.sessions.length) &&
+                <div className="space-y-2 rounded-control bg-warn-tint p-3">
+                  <p>Changing this role now would invalidate active work that depends on its current definition.
+                    Keep the proposal staged and return to Organization proposals when the work finishes.</p>
+                  <button type="button" disabled={busy} className="rr-focus min-h-10 rounded-control border border-border bg-surface px-3 font-medium"
+                    onClick={closeProposal}>Keep draft</button>
+                </div>}
               {visibleBlockers.length > 0 && <p className="text-secondary">
                 Finish or cancel these runs before promoting the change.
               </p>}
