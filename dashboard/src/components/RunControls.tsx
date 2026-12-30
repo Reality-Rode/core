@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, RefreshCw, XCircle } from "lucide-react";
 import { StateMark } from "@/components/StateMark";
-import { cancelManagedRun, listRunControls, type RunControl } from "@/lib/api";
+import { cancelManagedRun, listProposalBlockers, listRunControls, type RunControl, type SessionControl } from "@/lib/api";
 import { runStatus } from "@/lib/execution";
 import { runRecoveryPrompt } from "@/lib/runControls";
 
-type Lookup = { key: string; runs: RunControl[] | null; error: string | null };
+type Lookup = { key: string; runs: RunControl[] | null; sessions: SessionControl[]; error: string | null };
 type Notice = { key: string; type: "success" | "error"; message: string };
 
 function messageFor(error: unknown) {
@@ -41,10 +41,12 @@ export function useRunControls(organization?: string, proposalId?: string) {
       if (clear) setLookup(undefined);
       setVerifyingKey(key);
       try {
-        const runs = await listRunControls(organization, proposalId ? { proposal_id: proposalId } : {}, controller.signal);
-        if (!controller.signal.aborted) setLookup({ key, runs, error: null });
+        const result = proposalId
+          ? await listProposalBlockers(organization, proposalId, controller.signal)
+          : { runs: await listRunControls(organization, {}, controller.signal), sessions: [] };
+        if (!controller.signal.aborted) setLookup({ key, ...result, error: null });
       } catch (error) {
-        if (!controller.signal.aborted) setLookup({ key, runs: null, error: messageFor(error) });
+        if (!controller.signal.aborted) setLookup({ key, runs: null, sessions: [], error: messageFor(error) });
       } finally {
         if (!controller.signal.aborted) {
           active = undefined;
@@ -91,6 +93,7 @@ export function useRunControls(organization?: string, proposalId?: string) {
   const current = lookup?.key === key ? lookup : null;
   return {
     runs: current?.runs ?? null,
+    sessions: current?.sessions ?? [],
     checking: Boolean(organization && !current),
     verifying: verifyingKey === key,
     error: current?.error,
@@ -152,6 +155,7 @@ export function RunControlCard({ run, organization, workflowLabel, teamLabel, di
         </span>}
       </div>
       {run.reason && <p className="break-words text-xs text-secondary">{run.reason}</p>}
+      {run.block_reason && <p className="break-words text-xs text-secondary">{run.block_reason}</p>}
       {run.revoked && run.can_cancel && <p className="text-xs text-secondary">Cancel this revoked run before attempting a fresh start.</p>}
       {(prompt || run.can_cancel) && <div className="flex flex-wrap items-center gap-2">
         {prompt && <button type="button" className={`${actionClass} border-border text-accent-mid hover:bg-accent-tint`}
@@ -173,24 +177,26 @@ export function RunControlCard({ run, organization, workflowLabel, teamLabel, di
   );
 }
 
-export function RunCheckHeader({ title, checking, disabled, refresh }: {
-  title: string; checking: boolean; disabled: boolean; refresh: () => void;
+export function RunCheckHeader({ title, checking, disabled, refresh, subject = "runs" }: {
+  title: string; checking: boolean; disabled: boolean; refresh: () => void; subject?: "runs" | "blockers";
 }) {
   return <div className="flex flex-wrap items-center justify-between gap-2">
     <h3 className="font-semibold">{title}</h3>
     <button type="button" disabled={checking || disabled} onClick={refresh}
       className={`${actionClass} border-border text-accent-mid hover:bg-accent-tint`}>
       <RefreshCw size={14} aria-hidden="true" className={checking ? "motion-safe:animate-spin" : ""} />
-      {checking ? "Checking runs…" : "Refresh runs"}
+      {checking ? `Checking ${subject}…` : `Refresh ${subject}`}
     </button>
   </div>;
 }
 
-export function RunCheckStatus({ controls }: { controls: ReturnType<typeof useRunControls> }) {
+export function RunCheckStatus({ controls, subject = "runs" }: {
+  controls: ReturnType<typeof useRunControls>; subject?: "runs" | "blockers";
+}) {
   return <>
     {controls.notice && <p role={controls.notice.type === "error" ? "alert" : "status"}
       className={`text-sm ${controls.notice.type === "error" ? "text-fail" : "text-pass"}`}>{controls.notice.message}</p>}
-    {controls.error && <p role="alert" className="text-sm text-fail">Could not check runs. {controls.error}</p>}
-    {controls.checking && <p role="status" className="text-sm text-secondary">Checking the latest run state…</p>}
+    {controls.error && <p role="alert" className="text-sm text-fail">Could not check {subject}. {controls.error}</p>}
+    {controls.checking && <p role="status" className="text-sm text-secondary">Checking {subject}…</p>}
   </>;
 }

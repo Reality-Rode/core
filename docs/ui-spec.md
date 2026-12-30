@@ -30,7 +30,7 @@ On the local desktop, open **New organization** from Default. Choose **Start fro
 
 In **Studio → Roles**, look above **Active roles** for [Organization Manager](organization-manager.md). The built-in role stays visible across teams even when the roster is empty. Select **Draft with Agent**, choose what to draft and review the result before staging it. The read-only view has no drafting action. See [AI connections](studio-connections.md) for Codex, Gemini and Claude options. Mock drafting works offline for supported drafts.
 
-Use the [Watchdog shield](studio-watchdog.md) to filter warnings and stops. **Dismiss all** includes alerts hidden by filters in the selected scope. Check the count first. **Undo dismiss all** restores the most recent batch. Dismissing an alert does not resume a stopped run. For a proposal blocked by active work, inspect [Runs blocking promotion](managed-run-recovery.md) before canceling or resuming anything.
+Use the [Watchdog shield](studio-watchdog.md) to filter warnings and stops. **Dismiss all** includes alerts hidden by filters in the selected scope. Check the count first. **Undo dismiss all** restores the most recent batch. Dismissing an alert does not resume a stopped run. For a staged proposal, **Runs and sessions blocking promotion** lists confirmed dependencies. **Refresh blockers** retries the lookup when the check fails. See the [session and managed run recovery instructions](managed-run-recovery.md).
 
 On **Team**, arrows connect each role to the next recipient of work. Select a role for responsibilities, output, shared policies and restrictions. Supporting roles sit outside the handoff sequence. **Workflow map → Handoffs** shows the linear route, rework destinations and step details. **Run history** shows recorded attempts and accepts existing session and run links.
 
@@ -51,6 +51,8 @@ The selection follows the current step. Choose a different step to inspect it wh
 Managed runs show accepted work, pending checks, revisions, attempts and reasons for a pause. **Communication** counts recorded messages by direction and type, separately from current permissions. Zero means the run recorded no such messages. Missing history supplies no counts. A separate list shows recorded traffic without a current grant. The export excludes message content. Legacy sessions record a position and completion flag. Their surrounding steps come from the current definition, so the overlay leaves individual outcomes blank.
 
 Managed runs must match the workflow ID and ordered step IDs and roles. For an active legacy session, the recorded role must match the recorded index in the current workflow. This cannot establish that the original workflow was identical. Missing or incompatible records leave the definition visible without progress. The overlay cannot start, resume or modify a run.
+
+In local **Run history**, **Open sessions** lets the owner review direct sessions for the selected organization, team and workflow. **Cancel session** requires confirmation and a current session record. Cancellation preserves history and appears as a cancelled outcome. **Manage workflow runs** covers managed runs and requires operator authorization for cancellation.
 
 ### Editing a workflow
 

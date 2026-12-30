@@ -16,6 +16,8 @@ import tempfile
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
+from contextlib import ExitStack
+from functools import wraps
 import os
 import sys
 import time
@@ -29,6 +31,7 @@ from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_
 from . import git_enforcement, manager_session, review_events
 from .pr_changelist_hook import run_on_complete
 from .redaction import redact_obj, redact_text
+from .session_management import direct_session_lock, session_file_lock
 from .workflow_controller import (
     STORE_FILENAME,
     WorkflowController,
@@ -121,6 +124,8 @@ class _TeamAdmission:
     route: TeamRoute
     mandatory_policies: tuple[str, ...]
     excluded_ids: frozenset[str]
+    route_root: Path | None = None
+    route_repo: Path | None = None
 
     @property
     def policy_ids(self) -> frozenset[str]:
@@ -476,9 +481,13 @@ def _normalize_actions(raw_actions: list[Any]) -> tuple[list[str], bool]:
 def _resolve_session_data_dir(
     data_dir: Path | None = None,
     worktree: Path | None = None,
+    sessions_dir: Path | None = None,
 ) -> Path:
     if worktree is not None:
         return Path(worktree).resolve() / "data" / "experiments" / "sessions"
+    if sessions_dir is not None:
+        directory = Path(sessions_dir)
+        return directory.parent if directory.name == "role-sessions" else directory
     return data_dir or (find_core_root() / "data")
 
 
@@ -700,6 +709,8 @@ def _role_feedback_instructions(state: dict[str, Any]) -> str:
 
 
 def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
+    if state.get("cancelled") is True:
+        return {"ok": True, "cancelled": True, "completed": False}
     resp = {
         "meter": state.get("meter"),
         "ok": True,
@@ -778,6 +789,48 @@ def _load_state(data_dir: Path, session_id: str) -> dict[str, Any] | None:
     if not p.exists():
         return None
     return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _cancelled_refusal(state: dict | None) -> dict[str, Any] | None:
+    if (state or {}).get("cancelled") is True:
+        return {"ok": False, "cancelled": True, "error": "This session was closed in Studio. Use a new session ID."}
+    return None
+
+
+def _verify_mutation_route(team: _TeamAdmission | None) -> None:
+    if team and team.route_root is not None:
+        if _directory_route(team.route_root, team.route_repo) != team.route:
+            raise ValueError("Directory team changed. Retry with the current team assignment.")
+
+
+def _session_mutation(*, update_dependencies: bool = False, missing_read_only: bool = False):
+    """Guard direct state reads, writes and side effects against owner closure."""
+    def decorate(operation):
+        @wraps(operation)
+        def mutate(session_id, *args, **kwargs):
+            data = _resolve_session_data_dir(kwargs.get("data_dir"), kwargs.get("worktree"), kwargs.get("sessions_dir"))
+            path = _session_path(data, session_id)
+            if not path.exists() and (missing_read_only or kwargs.get("dry_run")) and not update_dependencies:
+                return operation(session_id, *args, **kwargs)
+            with ExitStack() as stack:
+                try:
+                    if update_dependencies or not path.exists():
+                        stack.enter_context(direct_session_lock(data))
+                    stack.enter_context(session_file_lock(data, path.name))
+                    if refusal := _cancelled_refusal(_load_state(data, session_id)):
+                        return refusal
+                    if update_dependencies:
+                        _verify_mutation_route(kwargs.get("team"))
+                except (OSError, ValueError) as exc:
+                    return workflow_refusal(exc)
+                result = operation(session_id, *args, **kwargs)
+            # An automatic completion hook runs after successful completion is saved.
+            if completion := result.pop("_on_session_complete", None):
+                if hook_result := completion():
+                    result["completion_hook"] = hook_result
+            return result
+        return mutate
+    return decorate
 
 
 def _save_state(
@@ -1375,6 +1428,7 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
         resp["role_suggestion_note"] = note
     return resp
 
+@_session_mutation(update_dependencies=True)
 def admit_session(
     session_id: str,
     task: str,
@@ -1619,6 +1673,7 @@ def _remember_suggestion(state: dict[str, Any], suggestion: dict[str, Any]) -> N
     state["suggestion_signals"] = list(suggestion.get("matched_signals") or [])
 
 
+@_session_mutation(update_dependencies=True)
 def switch_session(
     session_id: str,
     role_id: str,
@@ -1639,15 +1694,7 @@ def switch_session(
 
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
-    if worktree is not None:
-        ddir = _resolve_session_data_dir(worktree=worktree)
-    elif sessions_dir is not None:
-        sd = Path(sessions_dir)
-        ddir = sd.parent if sd.name == "role-sessions" else sd
-        if sd.name != "role-sessions" and (sd / "role-sessions").is_dir():
-            ddir = sd
-    else:
-        ddir = data_dir or (core_root / "data")
+    ddir = _resolve_session_data_dir(data_dir, worktree, sessions_dir)
     managed = _managed_refusal(ddir, session_id)
     if managed is not None:
         return managed
@@ -1763,6 +1810,7 @@ def switch_session(
     return resp
 
 
+@_session_mutation(update_dependencies=True)
 def handoff_session(
     session_id: str,
     text: str,
@@ -1876,16 +1924,11 @@ def handoff_session(
             state.pop("assigned_paths", None)
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
         resp = _pack_response(state)
-        hook_result = None if project is not None else _execute_completion_hook(
-            kdir,
-            wf_id,
-            repo=repo or worktree,
-            dry_run=dry_run,
-            base_override=base_override,
-            title_override=title_override,
-        )
-        if hook_result is not None:
-            resp["completion_hook"] = hook_result
+        if project is None:
+            resp["_on_session_complete"] = lambda: _execute_completion_hook(
+                kdir, wf_id, repo=repo or worktree, dry_run=dry_run,
+                base_override=base_override, title_override=title_override,
+            )
         return resp
 
     next_role = steps[next_step]
@@ -1935,6 +1978,7 @@ def handoff_session(
     return _assignment_response(state, kdir, ddir)
 
 
+@_session_mutation(update_dependencies=True)
 def rework_session(
     session_id: str,
     reason: str,
@@ -2227,6 +2271,7 @@ def _reset_refusal(state: dict[str, Any] | None) -> dict[str, Any] | None:
     return None
 
 
+@_session_mutation(missing_read_only=True)
 def watchdog_session(
     session_id: str,
     *,
@@ -2318,6 +2363,7 @@ def _append_run(data_dir: Path, row: dict, *, once: bool = False) -> None:
             log.write(entry)
 
 
+@_session_mutation()
 def record_session(
     session_id: str,
     actions: list[Any],
@@ -2611,6 +2657,7 @@ def show_session(
     return _pack_response(state)
 
 
+@_session_mutation()
 def run_completion_hook_session(
     session_id: str,
     *,
@@ -2971,6 +3018,8 @@ def _organization_management(
     session_path = _session_path(org.data_dir, args.session)
     if session_path.resolve() != session_path.absolute():
         raise ValueError("Organization Manager requires a canonical session path")
+    if refusal := _cancelled_refusal(state):
+        return refusal
     if state is None and args.cmd != "admit":
         raise ValueError("Admit an Organization Manager session before using org-edit")
     if state is not None and not manager_session.is_manager_state(state):
@@ -3242,6 +3291,7 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("REFUSE_MANAGED: use the managed workflow controller from outside assigned directories")
             team = _TeamAdmission(
                 route, tuple(access.shared_policies()), frozenset(org.manifest.excluded_ids if org.manifest else ()),
+                route_root=host_root, route_repo=repo_arg,
             )
             managed_path_override = False
         elif selected != "default":
@@ -3309,9 +3359,22 @@ def main(argv: list[str] | None = None) -> int:
             and route.org_id != "default" and requested_workflow is None
             and (args.cmd == "suggest-role" or args.auto_role) and manager_session.requests_management(args.task)
         )
+        if state and state.get("cancelled") is True:
+            if state.get("team_id") != (team.route.team_id if team else None):
+                raise ValueError("Session team does not match the directory team")
+            out = _pack_response(state) if args.cmd == "show" else _cancelled_refusal(state)
+            print(json.dumps(out))
+            return 0 if out.get("ok") else 1
         if manager_session.is_manager_state(state) or manager_explicit or manager_auto:
             try:
-                out = _organization_management(args, org, team, state, repo_override=repo_arg)
+                if args.cmd in {"show", "suggest-role"}:
+                    out = _organization_management(args, org, team, state, repo_override=repo_arg)
+                else:
+                    name = _session_path(org.data_dir, args.session).name
+                    with direct_session_lock(org.data_dir), session_file_lock(org.data_dir, name):
+                        _verify_mutation_route(team)
+                        state = _load_state(org.data_dir, args.session)
+                        out = _organization_management(args, org, team, state, repo_override=repo_arg)
             except RuntimeError as exc:
                 raise ValueError("REFUSE_REQUEST: organization edit could not be completed") from exc
             print(json.dumps(out))
@@ -3325,7 +3388,11 @@ def main(argv: list[str] | None = None) -> int:
             if state and state.get("workflow_id") not in team.workflow_ids:
                 raise ValueError("Session workflow is unavailable for the directory team")
         if args.cmd == "feedback":
-            out = _feedback_command(args, org, state, _feedback_scope(org, repo_arg, route), route)
+            with session_file_lock(ddir, _session_path(ddir, args.session).name):
+                state = _load_state(ddir, args.session)
+                out = _cancelled_refusal(state) or _feedback_command(
+                    args, org, state, _feedback_scope(org, repo_arg, route), route,
+                )
             print(json.dumps(out))
             return 0 if out.get("ok") else 1
         if args.cmd == "request-folder":
@@ -3347,22 +3414,28 @@ def main(argv: list[str] | None = None) -> int:
             ddir = args.data_dir or org.data_dir
             if _managed_refusal(canonical_data, args.reviewer_session) or _managed_refusal(ddir, args.reviewer_session):
                 raise ValueError("Managed reviewer assignments use the workflow controller")
-            reviewer = _load_state(ddir, args.reviewer_session)
-            if (
-                state is None or state.get("session_id") != args.session
-                or reviewer is None or reviewer.get("session_id") != args.reviewer_session
-            ):
-                raise ValueError("Review request requires admitted author and reviewer sessions")
-            _check_team_session(reviewer, team, org.knowledge_dir, refresh=False)
-            request = review_events.open_request(ddir, state, reviewer, _review_json(args.request_json))
+            names = {_session_path(ddir, session_id).name.casefold() for session_id in (args.session, args.reviewer_session)}
+            with ExitStack() as stack:
+                for name in sorted(names):
+                    stack.enter_context(session_file_lock(ddir, name))
+                state = _load_state(ddir, args.session)
+                reviewer = _load_state(ddir, args.reviewer_session)
+                if (
+                    state is None or state.get("session_id") != args.session
+                    or reviewer is None or reviewer.get("session_id") != args.reviewer_session
+                ):
+                    raise ValueError("Review request requires admitted author and reviewer sessions")
+                _check_team_session(reviewer, team, org.knowledge_dir, refresh=False)
+                request = review_events.open_request(ddir, state, reviewer, _review_json(args.request_json))
             print(json.dumps({k: request[k] for k in ("request_id", "round", "requested_at")}))
             return 0
         if args.cmd == "review-resolve":
-            if state is None or state.get("session_id") != args.session:
-                raise ValueError("Review resolution requires an admitted coordinator session")
-            out = review_events.resolve_request(
-                args.data_dir or org.data_dir, state, _review_json(args.resolution_json),
-            )
+            ddir = args.data_dir or org.data_dir
+            with session_file_lock(ddir, _session_path(ddir, args.session).name):
+                state = _load_state(ddir, args.session)
+                if state is None or state.get("session_id") != args.session:
+                    raise ValueError("Review resolution requires an admitted coordinator session")
+                out = review_events.resolve_request(ddir, state, _review_json(args.resolution_json))
             print(json.dumps(out))
             return 0
         review_decision = None

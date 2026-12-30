@@ -137,6 +137,19 @@ test("Watchdog orders active stops ahead of warnings and keeps completed stops h
   assert.deepEqual(history.map(row => row.session_id), ["history"]);
 });
 
+test("cancelled sessions appear only in Watchdog history and cannot be dismissed as active alerts", () => {
+  const cancelled = session("cancelled", "reset_or_compact", { cancelled: true });
+  const currentWarning = session("current", "warn");
+  const rows = [cancelled, currentWarning];
+  const { current, history, previous } = watchdogSessions(rows);
+  assert.deepEqual(current, [currentWarning]);
+  assert.deepEqual(history, [cancelled]);
+  assert.deepEqual(previous, []);
+  const alerts = triageWatchdogAlerts(current, new Set(["warn", "reset_or_compact"]), new Set());
+  assert.deepEqual([alerts.stops, alerts.warnings], [0, 1]);
+  assert.deepEqual(dismissWatchdogAlerts(rows, new Set()).added, [watchdogAlertKey(currentWarning)]);
+});
+
 test("Watchdog separates warnings made obsolete by a raised token threshold", () => {
   const profile = { ...key, token_warn: 150000, token_limit: 200000, cadence_turns: 5, overridden: true };
   const pureWarning = (id, context_tokens, extra = {}) => session(id, "warn", {

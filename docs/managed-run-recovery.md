@@ -1,11 +1,33 @@
-# Recover a managed workflow
+# Recover a session or managed run
 
-In local Studio, open a staged proposal to see **Runs blocking promotion**.
-The list uses the same rule as approval. A live run blocks a change when its
-workflow is affected or its saved steps reference an affected role or required
-policy. The check uses both current workflow definitions and older run
-snapshots. Switch to **All teams** for unassigned runs. Refresh the list after
-another operator changes a run.
+In local Studio, open a staged proposal and look under **Runs and sessions
+blocking promotion**. Approval uses the same dependency checks. A managed
+run can depend on a changed workflow, role or policy through its saved steps,
+the current workflow or the organization configuration pinned by the run. A
+direct session can depend on an edited workflow or a role in its active
+assignment. Choose **Review blockers in All teams** if the current selection
+hides a blocker. **Could not check blockers** means the lookup failed. Use
+**Refresh blockers** to check again before approving.
+
+Add a live workflow to a team through **Add to team** in its proposal.
+The team derives its roles from its linked workflow steps. To assign a role
+to the team, include it in one of those steps.
+
+## Close a stuck direct session
+
+Finish active sessions in their original chat when possible. For a stuck
+session, choose **Inspect session in Run history** from the blocker or open
+**Teams and workflows → Run history → Open sessions**. The local owner can select the
+session, check its workflow and team, then choose **Cancel session** and
+confirm. Sessions without a team appear under **All teams**. If the session
+changed after it was listed, choose **Refresh sessions** and review it again.
+
+The history shows the session as cancelled. Local session commands will
+refuse to continue it. Work already running outside RealityRode may still
+finish there. Return to the proposal and use **Refresh blockers** to check
+whether you can promote it.
+
+## Continue or restart a managed run
 
 Open **Teams and workflows → Run history → Manage workflow runs** for the
 organization's other runs. The dashboard checks the saved workflow and
@@ -13,8 +35,6 @@ instructions against the current configuration when you open the panel, return
 to the window, or refresh. It also rechecks once a minute while open. An
 unavailable configuration is reported separately from confirmed changes.
 Opening a panel never cancels or revokes a run.
-
-## Continue or start again
 
 1. For a live run, use **Copy recovery prompt** and paste it into the chat
    where you were working. It includes the organization and run ID. The
@@ -48,7 +68,7 @@ review that assignment before adding `--team TEAM_ID` to the restart command.
 An unresolved delivery must be reconciled first. See the
 [operator recovery procedure](plans/workflow-v2.md) for details.
 
-Cancellation requires the local Studio session and an active operator grant
+Managed run cancellation requires the local Studio session and an active operator grant
 in the dashboard process. Chat recovery and restart require the operator
 grant in the CLI environment. Follow the [local rollout instructions](../.agents/skills/realityrode-workflow/SKILL.md#local-rollout-and-authorization).
 Keep credentials out of prompts and command arguments.
