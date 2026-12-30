@@ -16,6 +16,7 @@ from tempfile import NamedTemporaryFile
 
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, find_code_root, validate_slug
+from .records_location import orgs_root, record_root
 
 
 _REPLAY_LIMIT = 256 * 1024
@@ -67,10 +68,10 @@ def _plain_directory(path: Path, *, create: bool = False) -> None:
 
 def _snapshot_path(code_root: Path, org: OrgPaths | None) -> Path:
     org_id = validate_slug(org.org_id) if org is not None else "default"
-    root = code_root if org_id == "default" else code_root / "orgs" / org_id
-    if org is not None and (org.org_root != root or org.data_dir != root / "data"):
+    root = code_root if org_id == "default" else orgs_root(code_root) / org_id
+    if org is not None and (org.org_root != root or org.data_dir != record_root(root) / "data"):
         raise ValueError("Playtest evidence must stay within the selected organization's data directory")
-    return root / _SNAPSHOT_PATH
+    return record_root(root) / _SNAPSHOT_PATH
 
 
 def _read_bytes(path: Path, limit: int) -> bytes:

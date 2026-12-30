@@ -17,6 +17,7 @@ from .redaction import redact_obj, redact_text
 
 from .alignment import score_alignment
 from . import experiment_registry, manager_session
+from .records_location import RecordsLocationError, record_root
 
 DEFAULT_WORKFLOW_STEPS: list[str] = [
     "role-planner",
@@ -123,8 +124,15 @@ def discover_data_dirs(repo_root: Path | None, data_dir: Path | None = None) -> 
             dirs.append(cand)
 
     for root in discover_worktree_roots(repo_root):
-        _add(root / "data")
-        _add(root / "data" / "experiments" / "sessions")
+        try:
+            records = record_root(root)
+        except RecordsLocationError:
+            # The selected checkout must not report an empty history. Skip other worktrees.
+            if repo_root is not None and root == Path(repo_root).resolve():
+                raise
+            continue
+        _add(records / "data")
+        _add(records / "data" / "experiments" / "sessions")
     return dirs
 
 
@@ -726,7 +734,7 @@ def load_experiments_payload(
         try:
             exp_dir = experiment_registry.resolve_experiments_dir(repo_root)
         except Exception:
-            exp_dir = (repo_root / "data" / "experiments") if repo_root else None
+            exp_dir = (record_root(repo_root) / "data" / "experiments") if repo_root else None
 
     if exp_dir is None or not exp_dir.is_dir():
         return {"available": False, "campaign": None, "hypotheses": []}

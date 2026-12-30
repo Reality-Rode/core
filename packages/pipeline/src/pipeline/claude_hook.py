@@ -28,6 +28,7 @@ import time
 from typing import Any
 
 from .org_resolver import find_code_root
+from .records_location import record_root
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PostToolUse", "PostToolUseFailure",
           "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
@@ -58,7 +59,7 @@ class Adapter:
         self.org = args.org
         self.data_dir = args.data_dir
         self.knowledge_dir = args.knowledge_dir
-        self.data = Path(args.data_dir or find_code_root() / "data").absolute()
+        self.data = Path(args.data_dir or record_root(find_code_root()) / "data").absolute()
         self.root = self.data / "claude-sessions"
         self.problem = self.root / "last-problem.txt"
         self.damaged = 0

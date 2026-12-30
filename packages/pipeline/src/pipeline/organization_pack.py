@@ -24,6 +24,7 @@ from .injector import _is_temporally_active, _load_frontmatter, _superseded_targ
 from .operator_store import _plain_directory, _stat
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, validate_slug
+from .records_location import record_root
 from .redaction import redact_text
 from .workflow_draft import _parse_sections
 
@@ -272,7 +273,7 @@ def _protected_match(org: OrgPaths, doc: Definition) -> None:
 
 
 def _local_exclusions(org: OrgPaths, paths: dict[str, str], fingerprint: list) -> set[str]:
-    config = org.org_root / "data" / "pack-exclusions.txt"
+    config = record_root(org.org_root) / "data" / "pack-exclusions.txt"
     local = set()
     if os.path.lexists(config):
         _plain_directory(config.parent)
@@ -819,7 +820,7 @@ def _preview(org: OrgPaths, catalog: Catalog, content: str) -> dict:
 
 
 def _journal_path(org: OrgPaths) -> Path:
-    path = org.org_root / "data" / _JOURNAL
+    path = record_root(org.org_root) / "data" / _JOURNAL
     if os.path.lexists(path.parent):
         _plain_directory(path.parent)
     return path
@@ -835,7 +836,7 @@ def _rollback(org: OrgPaths) -> None:
     _shape(journal, {"writes", "manifest", "teams", "new_roles_directory", "new_workflows_directory"})
     if journal["teams"] is not None:
         entry = _shape(journal["teams"], {"before", "after"})
-        teams_path = org.org_root / "data" / "teams.yaml"
+        teams_path = record_root(org.org_root) / "data" / "teams.yaml"
         before = entry["before"].encode("utf-8") if entry["before"] is not None else None
         if os.path.lexists(teams_path):
             _stat(teams_path)
@@ -902,7 +903,7 @@ def _apply(org: OrgPaths, preview: dict) -> None:
     team_bytes = _updated_team_directory(org, new_items)
     if team_bytes is not None:
         new_items = [item for item in new_items if item["kind"] != "team"]
-        teams_path = org.org_root / "data" / "teams.yaml"
+        teams_path = record_root(org.org_root) / "data" / "teams.yaml"
         original = teams_path.read_bytes().decode("utf-8") if teams_path.exists() else None
         team_update = {"before": original, "after": _digest(team_bytes)}
     writes = []
@@ -954,14 +955,14 @@ def _organization(root: Path, org_id: str) -> OrgPaths:
 
 
 def _lock_path(org: OrgPaths) -> Path:
-    data = org.org_root / "data"
+    data = record_root(org.org_root) / "data"
     return (data if org.manifest else data / "production") / ".authoring.lock"
 
 
 @contextmanager
 def _pack_lock(org: OrgPaths):
     # Match guided_upgrade's lock order, including when recovering a prior import.
-    data = org.org_root / "data"
+    data = record_root(org.org_root) / "data"
     with _team_data_lock(org.code_root, org.org_root, create=True):
         if not org.manifest:
             data = data / "production"

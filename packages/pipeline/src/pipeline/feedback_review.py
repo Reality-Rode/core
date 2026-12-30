@@ -22,6 +22,7 @@ from .org_resolver import OrgPaths, find_code_root
 from .organization_manager import _validate_tree
 from .policy_metadata import validate_metadata
 from .policy_injection import no_affected_runs, verify_policy
+from .records_location import MARKER
 from .redaction import redact_obj
 from .role_feedback import Target, active_attached_policies, locked_org, resolve_target, role_evals, validate_rule
 from .workflow_controller import PACK_BYTES
@@ -166,6 +167,8 @@ def _review_org(kdir: Path, scope: dict) -> OrgPaths:
     if org_id != "default" and (kdir.parent.name != org_id or kdir.parent.parent.name != "orgs"):
         raise ValueError("Proposal belongs to another organization")
     root = kdir.parent if org_id == "default" else kdir.parents[2]
+    if org_id != "default" and (root / MARKER).is_file():
+        root = find_code_root()  # The check below confirms that this checkout uses the folder.
     org = resolve_org(root, org_id)
     if org.knowledge_dir != kdir or (org.manifest and org.manifest.status != "active"):
         raise ValueError("The organization is unavailable")

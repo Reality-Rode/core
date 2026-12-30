@@ -19,6 +19,7 @@ from knowledge.org_schema import OrgManifest, OrgTeam, TeamDirectory, validate_s
 from .operator_store import _stat
 from .org_resolver import find_code_root
 from .org_context import resolve_org
+from .records_location import orgs_root
 
 if TYPE_CHECKING:
     from .wizard_plan import WizardPlan
@@ -62,7 +63,7 @@ def validate_template_tree(template: Path) -> None:
 
 def list_orgs(root: Path) -> list[dict]:
     orgs = [{"id": "default", "name": "Default", "path": str(root), "valid": True}]
-    directory = root / "orgs"
+    directory = orgs_root(root)
     if not directory.is_dir():
         return orgs
     for child in sorted(directory.iterdir(), key=lambda p: p.name.casefold()):
@@ -142,7 +143,7 @@ def _local_storage(directory: Path) -> None:
 def _require_untracked(root: Path, path: Path) -> None:
     # Unpacked installations have no index. In a Git checkout, reject a tracked
     # path even if a sparse checkout or local deletion has left it absent.
-    if not os.path.lexists(root / ".git"):
+    if not os.path.lexists(root / ".git") or not path.is_relative_to(root):
         return
     result = subprocess.run(
         ["git", "-c", "core.fsmonitor=false", "-C", str(root), "ls-files", "-z", "--",
@@ -254,7 +255,7 @@ def create(root: Path, org_id: str, name: str, *, target_repo: str | None = None
         validate_template_tree(template_dir)
         if not (template_dir / "template.yaml").is_file():
             raise ValueError("Starter template is missing")
-    orgs = root / "orgs"
+    orgs = orgs_root(root)
     orgs.mkdir(exist_ok=True)
     _stat(orgs, directory=True)
     control = orgs / ".create"

@@ -17,6 +17,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .records_location import record_root
+
 DUPLICATE_EXIT_CODE = 2
 
 CAMPAIGN_KEYS = (
@@ -105,8 +107,8 @@ def resolve_primary_checkout(repo_path: Path | str | None = None) -> Path:
 
 
 def resolve_experiments_dir(repo_path: Path | str | None = None) -> Path:
-    """Resolve <primary-checkout>/data/experiments from any checkout or linked worktree."""
-    return resolve_primary_checkout(repo_path) / "data" / "experiments"
+    """Resolve the primary checkout's data/experiments from any checkout or linked worktree."""
+    return record_root(resolve_primary_checkout(repo_path)) / "data" / "experiments"
 
 
 def campaign_path(exp_dir: Path) -> Path:

@@ -120,8 +120,10 @@ def refresh(root, force=False, provider="openai"):
         return old
 
 if __name__ == "__main__":
+    from .records_location import record_root
     from .session_hook import find_core_root
-    refresh(find_core_root() / "data")
-    refresh(find_core_root() / "data", provider="openrouter")
-    refresh(find_core_root() / "data", provider="anthropic")
-    refresh(find_core_root() / "data", provider="google")
+    data = record_root(find_core_root()) / "data"
+    refresh(data)
+    refresh(data, provider="openrouter")
+    refresh(data, provider="anthropic")
+    refresh(data, provider="google")

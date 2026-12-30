@@ -7,6 +7,8 @@ import re
 import sys
 import tempfile
 
+from .records_location import record_root
+
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 _UNMETERED_CODEX_RECORD = re.compile(
     rb'^\{"timestamp":"[^"\\]*",(?:"ordinal":[0-9]+,)?"type":"(?:'
@@ -197,7 +199,7 @@ def _child_receipts(receipts):
 def collect(root, *, org_id=None, data_dir=None):
     from .economics import load_prices, price
     from .redaction import redact_text
-    data = Path(data_dir) if data_dir is not None else root/"data"
+    data = Path(data_dir) if data_dir is not None else record_root(root)/"data"
     rates = load_prices(data)
     cache = data/"experiments"/"usage"
     labels = defaultdict(list)
