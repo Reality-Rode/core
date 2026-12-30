@@ -40,3 +40,58 @@ Re-read the issue in GitHub timeline order before editing. The earliest outstand
 ## Try it with two chats
 
 Give both chats the same synthetic issue. One claims it, the other re-reads the timeline and withdraws. Give the second chat a different issue sharing one product file. It should wait or negotiate a narrower scope. Then hand off the original work and verify exactly one writer resumes. Finally close the test PR without merging and check that the roadmap still shows the work as unfinished.
+
+## Replay a snapshot
+
+From the repository root, save the following synthetic example as `timeline.json` outside the checkout. In PowerShell, run `Get-Content -Raw <path-to-timeline.json> | python -B scripts/issue_ownership.py` with the actual file path. On a POSIX shell use `python -B scripts/issue_ownership.py < /path/to/timeline.json`.
+
+```json
+{
+  "complete": true, "coordinator": "lead", "writers": ["left", "right"],
+  "main_commits": [],
+  "issues": [
+    {"id": 1, "priority": "P1", "paths": ["src/", "docs/roadmap.md"]},
+    {"id": 2, "priority": "P0", "paths": ["src/widget.py"]},
+    {"id": 3, "priority": "P2", "paths": ["guide.md"]}
+  ],
+  "events": [
+    {"id": 1, "issue": 1, "action": "CLAIM", "actor": "left", "branch": "feat/a"},
+    {"id": 2, "issue": 1, "action": "CLAIM", "actor": "right", "branch": "feat/b"},
+    {"id": 3, "issue": 1, "action": "CONFIRM", "actor": "lead", "branch": "feat/a"}
+  ]
+}
+```
+
+Read `audit` in event order. The first claim reserves the files, the second loses and only confirmation lets `left` write. Check `issues["1"].writer` before proceeding. A null writer means wait. Issue 2 waits for the overlapping directory, so `next` recommends 3. The script only reads JSON from standard input and prints a report. It cannot fetch, authenticate, post, edit, assign or start work. Refresh the timeline before acting on a result.
+
+### Prepare the input
+
+A trusted coordinator checks the account, authority, branch, scope and order against the source timeline. Assign distinct public writer references even when chats share a login. Keep the coordinator reference separate. Never treat a comment's own claim of authority as evidence. Include all active issues and PRs in scope, with their original claims and later events. Resolve ambiguous order, unverifiable authority or an existing checkout without a matching claim before marking the snapshot complete.
+
+- Give each event a stable positive integer `id` in global timeline order across issues. Preserve it on retries. Identical redeliveries count once. Conflicting copies, unknown issue IDs, invalid JSON, `complete: false` or a nonempty `errors` list yield exit 2 and no recommendation. On a failed API read or missing page, mark the input incomplete and retry from a consistent snapshot. Exit 0 means the report is ready. Inspect rejected events even on success.
+- Give each issue a positive integer ID and its approved, fixed repository-relative paths. Use forward slashes and literal names, including any shared files. The check compares paths case-insensitively and includes descendants. Only exact shared entries for `docs/roadmap.md` and `CHANGELIST.md` may coincide. For each `reconcile_with` pair, agree on merge order, compare the affected rows and refresh the second PR's changelist. Coordinate scope changes separately.
+- Set `priority` to P0, P1, P2 and so on. The smallest number wins, then the lowest issue ID. Optional `needs` lists prerequisite issue IDs that must reach `done`. Use `"blocked": true` for issues unavailable from the outset. For interruptions after claiming use a timeline event.
+
+### Record transitions
+
+Keep the five event fields in the example. Each new claim uses a fresh branch. A pending owner can `WITHDRAW`. A losing withdrawal cannot remove another reservation. Only the coordinator can `CONFIRM`. An owner or coordinator can mark `BLOCKED` or `STALE` after checking the update deadline. Use `RESUME` on the same branch to clear a pause or return from review for rework. To transfer, the owner sends `HANDOFF` with `"to": "right"`, then that successor sends `ACK` on the original branch. Neither writes while awaiting acknowledgement. A paused assignment stays paused after transfer.
+
+During a transfer, `resume_state` tracks interruptions and review updates. A block or PR recorded before acknowledgement still applies afterward.
+
+For `REVIEW`, supply the PR's actual head branch, linked issue numbers, verification result, changed files and state (`open`, `closed` for unmerged, or `merged`). Append another review event as evidence changes. For example, append these events to the first timeline.
+
+```json
+[
+  {"id": 4, "issue": 1, "action": "REVIEW", "actor": "left", "branch": "feat/a",
+   "pr": {"branch": "feat/a", "links": [1], "verification": "unit tests passed",
+          "files": ["src/widget.py", "docs/roadmap.md"], "state": "merged", "commit": "abc"}},
+  {"id": 5, "issue": 1, "action": "RELEASE", "actor": "lead", "branch": "feat/a",
+   "disposition": "complete", "reason": "Delivery and merge checked"}
+]
+```
+
+With an empty `main_commits`, `missing` includes `merge-on-main` and the claim remains in review. Add the synthetic commit `"abc"` to that array and replay to see issue 1 finish and issue 2 become the recommendation. For real evidence use full merge commit IDs only after fetching main and checking `git merge-base --is-ancestor <merge-sha> origin/main` exits 0. Check the quality of the verification and the actual roadmap change manually. The report checks their presence.
+
+Only the owner or coordinator can release with a reason. A complete release needs the matching merged delivery, issue link, verification, roadmap file and confirmed commit. A closed unmerged PR keeps the issue unfinished. After recovering unpublished work, use `"disposition": "abandon"` to free unfinished work for a fresh claim. An open or merged PR prevents abandonment.
+
+Run `python -B -m unittest discover -s scripts -p 'test_issue_ownership.py'` to replay the synthetic checks.
