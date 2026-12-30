@@ -32,6 +32,7 @@ import time
 from typing import Any
 
 from .claude_agents import role_of
+from .claude_usage import context_tokens
 from .org_resolver import find_code_root
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
@@ -67,6 +68,7 @@ _LIMIT_CHANGE = re.compile(r"pipeline\.(claude|session)_hook|realityrode\.py", r
 # Prompts can hold private text, so records get this name instead.
 _LABEL = "Claude Code session"
 _FINISHED_AGENT = "<task-notification>"
+_WATCH_STEP = 10_000
 
 
 class HookError(Exception):
@@ -254,13 +256,19 @@ class Adapter:
         """Admit under a label. The text only chooses the role and notes, and is not saved."""
         reply = self.harness(
             "admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
-            "--provider=anthropic", f"--workflow-run-id={state['parent'] or key}", f"--repo={state['project']}")
+            "--provider=anthropic", f"--workflow-run-id={state['parent'] or key}", f"--repo={state['project']}",
+            f"--claude-session={'/'.join(self.owner(key, state))}")
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
         self._check(reply)
         state.update(open=True, delivered=False, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
+
+    @staticmethod
+    def owner(key: str, state: dict[str, Any]) -> list[str]:
+        """Return Claude Code's own session ID, and the agent ID for a subagent."""
+        return [state["parent"], key.removeprefix(f"{state['parent']}-")] if state["parent"] else [key]
 
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
         reply = self.harness("switch", f"--session={state['harness_session']}", f"--role={role}",
@@ -329,12 +337,55 @@ class Adapter:
 
     # Events
 
+    def usage_data(self) -> Path:
+        """Return the folder that the receiver writes to, which belongs to the organization."""
+        if self.data_dir or self.org in (None, "default"):
+            return self.data
+        from .org_context import resolve_org
+
+        return resolve_org(find_code_root(), self.org).data_dir
+
+    def watch(self, event: dict[str, Any], key: str) -> dict[str, Any]:
+        """Pass the latest context size to the watchdog and report a new warning. Without telemetry this does nothing."""
+        state = self.load(key)
+        if not state:
+            return {}
+        session, agent = [*self.owner(key, state), None][:2]
+        size = context_tokens(self.usage_data(), session, agent, state.get("compacted", 0))
+        # Most calls add little, and each check starts the harness.
+        if size is None or abs(size - state.get("watched", 0)) < _WATCH_STEP:
+            return {}
+        with self.lock(key):
+            state = self.load(key)
+            if not state or abs(size - state.get("watched", 0)) < _WATCH_STEP:
+                return {}  # A parallel call reported it first.
+            reply = self.harness("watchdog", f"--session={state['harness_session']}", f"--repo={state['project']}",
+                                 f"--telemetry-json={json.dumps({'context_tokens': size})}")
+            verdict, warned = reply.get("verdict", "ok"), state.get("warned", "ok")
+            state.update(watched=size, warned=verdict)
+            self.save(key, state)  # Also after a refusal, so that it is not repeated for every tool call.
+            if reply.get("ok") is not True:
+                raise HookError(str(reply.get("error") or "the watchdog refused the update"))
+        if verdict in ("ok", warned):
+            return {}
+        if verdict != "reset_or_compact":
+            advice = "You can continue. Save your progress and avoid reading large files again."
+        elif agent:
+            advice = "Finish now and report what is left."
+        else:
+            advice = "Save your progress, then ask the user to run /compact before more work."
+        notice = f"RealityRode watchdog: {reply['reason']}. The conversation holds {size:,} tokens. {advice}"
+        return {"systemMessage": notice, **_context_reply(event, notice)}
+
     def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _identifier(event, "session_id")
         reply = {}
         with self.lock(key):
             (self.folder(key) / "ended").unlink(missing_ok=True)
             if state := self.load(key):
+                if event.get("source") == "compact":
+                    self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
+                    state.update(watched=0, warned="ok", compacted=time.time())
                 self.save(key, state)  # A resumed session is active again.
                 reply = _context_reply(event, self.context(key, state, self.show(key, state)))
         retry, stopped = self.sweep(key)
@@ -361,10 +412,12 @@ class Adapter:
                 return self.begin(event, key, None, _project(event), _LABEL, _summary(prompt))
             if not state.get("delivered"):
                 return _context_reply(event, self.context(key, state, self.show(key, state)))
-            if state["open"] or state.get("prompted"):
-                return {}
-            state["prompted"] = True
-            self.save(key, state)
+            known = state["open"] or state.get("prompted")
+            if not known:
+                state["prompted"] = True
+                self.save(key, state)
+        if known:
+            return self.watch(event, key)
         return _context_reply(event, (
             "RealityRode already recorded the previous task. The role is unchanged. If this is a new task, first run "
             f"`{self.command('new-task', f'--session {key}', '--task \"<short summary>\"')}`."))
@@ -446,7 +499,7 @@ class Adapter:
                 json.dump(item, stream)
         except FileExistsError:
             pass  # The same event arrived twice.
-        return {}
+        return self.watch(event, key)
 
     def subagent_start(self, event: dict[str, Any]) -> dict[str, Any]:
         key, parent = _actor(event), _identifier(event, "session_id")

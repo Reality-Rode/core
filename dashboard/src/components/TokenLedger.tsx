@@ -3,7 +3,7 @@ import { displayName, timeLabel } from "@/lib/displayNames";
 import { useState } from "react";
 import { PaginationBar } from "@/components/ui";
 
-type Usage = {input:number;cached:number;uncached:number;output:number;reasoning:number;other_output:number;total:number};
+type Usage = {input:number;cached:number;uncached:number;output:number;reasoning:number|null;cache_write?:number;other_output:number;total:number};
 export type TokenLedgerRow = {
   id:string; parent?:string; sessions:string[]; created:string; stage:string;
   tasks?:string[]; workflow_run_ids?:string[]; roles?:string[];
@@ -84,7 +84,7 @@ export function TokenLedger({data,error}: {data?:TokenLedgerData; error:boolean}
     <p className="mt-3 font-semibold">{measuredPriced ? "Estimated model charges $" + measuredCost.toFixed(4) + (missing ? " · measured work only" : "") : measured.length ? "Total cost unavailable. Prices or measurements are incomplete." : "Cost unavailable. No usage was measured."}</p>
     <details className="my-3 text-sm text-secondary">
       <summary className="cursor-pointer font-medium text-accent-mid">Usage units and pricing</summary>
-      <p className="mt-2">Tokens measure text processed by a model. Each record counts once, including those linked to multiple workflows. Current model rates can differ from invoices, subscription charges and historical prices.</p>
+      <p className="mt-2">Tokens measure text processed by a model. Each record counts once, including those linked to multiple workflows. Current model rates can differ from invoices, subscription charges and historical prices. A Claude subscription does not charge this amount for a session.</p>
       <p className="mt-1 text-xs">{Array.isArray(data.pricing) && data.pricing.length ? data.pricing.map(p=><span key={p.provider} className="mr-3"><a href={p.source} target="_blank" rel="noreferrer" className="text-accent underline">{p.provider}</a> updated {new Date(p.fetched_at*1000).toLocaleString()}{Date.now()/1000-p.fetched_at > 172800 ? " · stale" : ""}</span>) : "Published pricing unavailable."}</p>
       <div className="my-3 grid grid-cols-2 gap-4 lg:grid-cols-4">
         {["total","direct","worker","reviewer"].map((stage,i)=>{
@@ -94,7 +94,7 @@ export function TokenLedger({data,error}: {data?:TokenLedgerData; error:boolean}
           </div>;
         })}
       </div>
-      {measured.length>0 && <p>Input {fmt(sum(measured,"input"))} includes {fmt(sum(measured,"cached"))} cached. Output {fmt(sum(measured,"output"))} includes {fmt(sum(measured,"reasoning"))} reasoning. Retries account for {fmt(retry)} tokens already counted.</p>}
+      {measured.length>0 && <p>Input {fmt(sum(measured,"input"))} includes {fmt(sum(measured,"cached"))} read from a cache and {fmt(sum(measured,"cache_write"))} written to one. Output {fmt(sum(measured,"output"))} includes {fmt(sum(measured,"reasoning"))} reasoning. Retries account for {fmt(retry)} tokens already counted.</p>}
     </details>
     <div className="max-h-[32rem] space-y-2 overflow-auto">
       {pageGroups.map(([key,group])=>{
@@ -117,7 +117,7 @@ export function TokenLedger({data,error}: {data?:TokenLedgerData; error:boolean}
                   <td className="p-1 text-left" title={r.id}>{r.sessions.join(", ") || r.id.slice(-8)}<div className="text-muted">{timeLabel(r.created)}</div>{(r.workflow_run_ids?.length ?? 0)>1 ? <div className="text-warn">Also linked to {r.workflow_run_ids?.filter(id=>id!==key).join(", ")}</div> : null}</td>
                   <td className="p-1">{r.roles?.length ? r.roles.join(", ") : "Role unrecorded"} · {r.stage === "direct" ? "Originating agent" : r.stage} {r.attempt ? "#"+r.attempt : ""}</td>
                   <td className="p-1">{unavailable ? "No token receipt" : (r.provider || "unknown provider") + " · " + (r.model || "unknown model") + " · " + (r.tier || "unknown effort")}</td>
-                  {(["uncached","cached","reasoning","other_output","total"] as const).map(k=><td key={k} className="p-1">{usage ? fmt(usage[k]) : "Unavailable"}</td>)}
+                  {(["uncached","cached","reasoning","other_output","total"] as const).map(k=><td key={k} className="p-1">{!usage ? "Unavailable" : usage[k] == null ? "Not reported" : fmt(usage[k])}</td>)}
                   <td className="p-1">{!usage ? "Unavailable" : r.cost != null ? "$"+r.cost.toFixed(4) : "Unpriced"}</td>
                   <td className={!unavailable && r.status==="final" ? "p-1 text-pass" : "p-1 text-warn"}>{unavailable ? "Unavailable" : r.status}</td>
                 </tr>;

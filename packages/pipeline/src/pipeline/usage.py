@@ -7,6 +7,8 @@ import re
 import sys
 import tempfile
 
+from . import claude_usage
+
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 _UNMETERED_CODEX_RECORD = re.compile(
     rb'^\{"timestamp":"[^"\\]*",(?:"ordinal":[0-9]+,)?"type":"(?:'
@@ -93,6 +95,8 @@ def bind(state, data, session):
     route = data/"experiments"/"routing"/(session+".json")
     if re.fullmatch("route-[a-f0-9]{12}", session) and route.is_file():
         state["meter"] = {"source": "routing", "id": session}
+    elif meter := claude_usage.bind(state, data):
+        state["meter"] = meter
     else:
         turn = current()
         state["meter"] = {"source": "codex" if turn else "unavailable", "id": turn}
@@ -204,8 +208,10 @@ def collect(root, *, org_id=None, data_dir=None):
     roles = {}
     missing = []
     session_files = []
+    claude_tasks = []
     named_org = org_id not in (None, "default")
-    for directory in ([data] if named_org else _session_dirs(root, data)):
+    directories = [data] if named_org else _session_dirs(root, data)
+    for directory in directories:
         session_files.extend((directory/"role-sessions").glob("*.json"))
     sessions = {}
     project_pins = {}
@@ -225,7 +231,10 @@ def collect(root, *, org_id=None, data_dir=None):
         meter = state.get("meter") if isinstance(state.get("meter"), dict) else {}
         if meter.get("source") == "routing":
             continue
-        if meter.get("source") == "unavailable":
+        claude = state.get("claude_usage") if isinstance(state.get("claude_usage"), dict) else None
+        if claude:
+            claude_tasks.append(dict(claude, name=name, done=bool(state.get("turn"))))
+        elif meter.get("source") == "unavailable":
             missing.append(name)
         sessions[name] = dict(task=redact_text(str(state["task"]))[:240] if state.get("task") else None,
                               workflow=str(state["workflow_run_id"]) if state.get("workflow_run_id") else None,
@@ -347,6 +356,11 @@ def collect(root, *, org_id=None, data_dir=None):
         row["workflow_run_ids"] = sorted(row["workflow_run_ids"])
         row["roles"] = sorted(row["roles"])
     rows.extend(direct.values())
+    for row in claude_usage.rows(claude_tasks, directories):
+        linked = [sessions[name] for name in row["sessions"]]
+        rows.append(dict(row, tasks=list(dict.fromkeys(s["task"] for s in linked if s["task"])),
+                         workflow_run_ids=sorted({s["workflow"] for s in linked if s["workflow"]}),
+                         roles=sorted({s["role"] for s in linked if s["role"]})))
     # Harness sessions whose token telemetry could not be collected (for example
     # Grok Bot turns outside Codex) are listed explicitly as unavailable instead
     # of being dropped or counted as zero tokens.
@@ -367,8 +381,13 @@ def collect(root, *, org_id=None, data_dir=None):
         u = row.get("usage")
         model, provider = row.get("model") or "", row.get("provider") or ""
         rate = rates.get(provider + "/" + model) or rates.get(model)
-        row["cost"] = price(dict(input_tokens=u["input"], cached_input_tokens=u["cached"],
-                                 output_tokens=u["output"]) if u else None, rate)
+        if "longest_prompt" in row:  # From Claude Code. Fast mode and long prompts have other prices.
+            longest, limit = row.pop("longest_prompt"), (rate or {}).get("max_prompt")
+            if row["tier"] == "fast" or limit and (longest is None or longest > limit):
+                rate = None
+        row["cost"] = price(dict(input_tokens=u["input"], cached_input_tokens=u["cached"], output_tokens=u["output"],
+                                 **{k + "_tokens": u[k] for k in ("cache_write", "cache_write_5m", "cache_write_1h") if k in u})
+                            if u else None, rate)
     for names in labels.values():
         missing.extend(names)
     pricing = []

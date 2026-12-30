@@ -314,6 +314,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-09. Claude token use, cost and watchdog
 
+**Status.** Built, awaiting merge. Telemetry carries each request's agent ID, which matches the hook's, so subagents are exact. Claude Code sends that ID from version 2.1.310. In-process teammates have none and count toward the main session. With a 1-second export interval, a warning reached Claude during an offline task. The receiver is a program that the user starts, and no trial with daily sessions has been done. Claude Code does not report reasoning tokens for each request.
+
 **Problem.** Claude sessions have no usage, so the dashboard shows no cost and the watchdog cannot warn about context size (F12).
 
 **Files.** New `P/claude_usage.py` and tests; `P/usage.py`, `P/economics.py`, `P/pricing.py`, `P/watchdog.py`; binding code in `P/session_hook.py` and `P/claude_hook.py`; dashboard types if a field is added.
