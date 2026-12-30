@@ -7,19 +7,19 @@ This builds on the Projects page in #134 and is stacked on its branch. Merge tha
 ## Changes
 
 - [`packages/pipeline/src/pipeline/needs_you.py:L1-L142`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/packages/pipeline/src/pipeline/needs_you.py#L1-L142) reads Watchdog stops, managed runs and staged proposals, each on its own so one unreadable source does not hide the others.
-- [`packages/pipeline/src/pipeline/project_board.py:L722-L777`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/packages/pipeline/src/pipeline/project_board.py#L722-L777) builds the list, longest wait first, and links each item to its feature after moves and merges.
+- [`packages/pipeline/src/pipeline/project_board.py:L789-L861`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/packages/pipeline/src/pipeline/project_board.py#L789-L861) builds the list, longest wait first, and links each item to its feature after moves and merges.
 - [`packages/pipeline/src/pipeline/run_management.py:L338-L343`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/packages/pipeline/src/pipeline/run_management.py#L338-L343) lists active runs and their health without an operator credential or any change to a run. One listing now shares one controller.
-- [`packages/pipeline/tests/test_needs_you.py:L1-L318`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/packages/pipeline/tests/test_needs_you.py#L1-L318) covers each source appearing and clearing, other organizations, damaged records, privacy and that reading changes nothing.
+- [`packages/pipeline/tests/test_needs_you.py:L1-L355`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/packages/pipeline/tests/test_needs_you.py#L1-L355) covers each source appearing and clearing, other organizations, damaged records, privacy and that reading changes nothing.
 - [`dashboard/server/projectBoardPlugin.ts:L93-L110`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/server/projectBoardPlugin.ts#L93-L110) adds the read-only `/projects/needs` route with the same checks as the board.
-- [`dashboard/src/lib/needsYou.ts:L1-L181`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/lib/needsYou.ts#L1-L181) holds the list rules, wording, links and polling.
-- [`dashboard/src/components/projects/NeedsList.tsx:L1-L68`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/components/projects/NeedsList.tsx#L1-L68) shows the tabs and the list.
-- [`dashboard/src/lib/projectBoard.ts:L58-L72`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/lib/projectBoard.ts#L58-L72) adds the Needs you status. The board and the list now share one poller.
+- [`dashboard/src/lib/needsYou.ts:L1-L183`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/lib/needsYou.ts#L1-L183) holds the list rules, wording, links and polling.
+- [`dashboard/src/components/projects/NeedsList.tsx:L1-L70`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/components/projects/NeedsList.tsx#L1-L70) shows the tabs and the list.
+- [`dashboard/src/lib/projectBoard.ts:L58-L332`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/lib/projectBoard.ts#L58-L332) adds the Needs you status. The board and the list now share one poller.
 - [`dashboard/src/pages/Projects.tsx:L71-L78`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/pages/Projects.tsx#L71-L78) adds the `?view=needs` view.
 - [`dashboard/src/components/shell.tsx:L44-L68`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/components/shell.tsx#L44-L68) shows the count beside Projects in the menu.
-- [`dashboard/src/pages/Studio.tsx:L386-L392`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/pages/Studio.tsx#L386-L392) opens the Watchdog shield from a `?watchdog=open` link, once.
+- [`dashboard/src/pages/Studio.tsx:L390-L395`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/pages/Studio.tsx#L390-L395) opens the Watchdog shield from a `?watchdog=open` link, once.
 - [`dashboard/src/components/WatchdogPanel.tsx:L263-L263`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/src/components/WatchdogPanel.tsx#L263-L263) tells the count straight away when a stop is dismissed.
-- [`dashboard/scripts/needs-you.test.mjs:L1-L187`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/scripts/needs-you.test.mjs#L1-L187) tests the page logic.
-- [`docs/ui-spec.md:L44-L57`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/docs/ui-spec.md#L44-L57) describes the list.
+- [`dashboard/scripts/needs-you.test.mjs:L1-L215`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/dashboard/scripts/needs-you.test.mjs#L1-L215) tests the page logic.
+- [`docs/ui-spec.md:L44-L56`](https://github.com/Reality-Rode/core/blob/feat/needs-you-vd3/docs/ui-spec.md#L44-L56) describes the list.
 
 ## Why
 
@@ -39,6 +39,7 @@ One read-only endpoint, one page view and one small Python module. No hooks, rec
 
 Limits:
 
+- While records are first read, the list shows progress instead of items. Proposals and runs have no such time limit: 1,000 new synthetic proposals took about 11 s.
 - An ordinary chat waiting for an answer cannot be detected yet. The page says so. Quiet chats are not listed.
 - Stops from linked worktrees are not listed, matching the shield.
 - Some older stops have no recorded time. They show "Wait time not recorded" and come last.
@@ -47,9 +48,9 @@ Limits:
 
 ## Verification
 
-- `npm test` in `dashboard`: 271 passed, 0 failed. `npm run build`: passed.
-- Python tests for this list, the project board, run management, the Watchdog, organization isolation and the live catalog: 205 passed.
+- `npm test` in `dashboard`: 281 passed, 0 failed. `npm run build`: passed.
+- Python tests for this list, the project board, run management, the Watchdog, organization isolation and the live catalog: 213 passed.
 - Browser check with a synthetic organization holding two stops, a real paused run and a proposal, in light and dark themes and at 375 px with no sideways scrolling. All four were listed with the right links. Dismissing a stop, cancelling the run and discarding the proposal each removed its item. Session, run history and proposal files were unchanged by browsing.
-- The first request after one server start failed while test suites were loading the computer, and the next check recovered. A restart on a quiet computer answered the first request in 7 s.
+- With opening each file slowed to 1.2 s, the list showed how many records had been read, never an empty list, and then filled in without an error.
 - Independent code and security reviews ran. Their one medium finding and most low ones are fixed. One low one remains: a stop whose session ID looks like a path or secret stays listed after it is dismissed in the shield, until it is acknowledged or closed.
 - Not run: Firefox, Safari, macOS and Linux by hand, and a screen reader.
