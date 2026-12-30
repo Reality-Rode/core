@@ -8,7 +8,7 @@ A backup covers one organization:
 
 | Included | Contents |
 | --- | --- |
-| `data/` | Sessions, the run log, review decisions and SQLite stores |
+| `data/` | Everything in it, such as sessions, the run log, review decisions, owner choices and SQLite stores. Folders added later are included too |
 | `traces/`, `research/` | Recorded traces and research |
 | `org.yaml`, `knowledge/`, `evals/` | The organization's definitions |
 
@@ -38,6 +38,10 @@ The tool checks every copied file against a SHA-256 manifest before the backup a
 - **Lock files.** Empty `.lock` files are left out.
 - **Databases.** If a program stopped while writing a database, the backup names the file and stops. Open it once with the program that uses it, then try again. Reading a database can leave empty `-wal` and `-shm` files beside it.
 - **Empty checkouts.** If `data/` has no records but an earlier backup does, the backup fails. This catches a checkout that was deleted and created again.
+
+### Large folders
+
+Every backup is a full copy. It is not compressed, and it does not share files with earlier backups. Each file is copied and then read again to check it. Large files under `data/`, such as images, video or previews, add their full size to every backup and make it slower. With `--keep 7`, allow space for eight copies, because the new backup is finished before an old one is removed. The result of each backup shows its size in `bytes`.
 
 ## Schedule it
 

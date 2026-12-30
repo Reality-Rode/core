@@ -14,6 +14,7 @@ import { starters } from "@/lib/teamSetup";
 import { explorerView } from "@/lib/studioCatalog";
 import { saveTheme, type Theme } from "@/lib/theme";
 import { TeamLibrary } from "./TeamLibrary";
+import { ErrorBoundary } from "./ErrorBoundary";
 
 const GROUPS = [
   { title: "Start", items: [{ to: "/", label: "Overview", icon: LayoutDashboard, end: true }] },
@@ -255,17 +256,19 @@ export function Shell() {
         </div>
         <Navigation onNavigate={() => setMenuOpen(false)} />
       </dialog>
-      {scopeQuery && (catalog || onWorkflow) && !map
-        ? <div role="status" className="p-6 text-sm">{snapshot.catalogError && !snapshot.payload?.team_maps
-          ? <>{snapshot.catalogError} <button type="button" className="font-semibold text-accent-mid underline" onClick={snapshot.refresh}>Retry</button></>
-          : snapshot.teamsLoaded
-          ? <>This team is unavailable in {organizationName}. <button type="button" className="font-semibold text-accent-mid underline" onClick={() => changeTeam("")}>Show all teams</button></>
-          : "Loading team…"}</div>
-        : map && catalog && (preview || location.pathname !== "/studio")
-          ? <TeamLibrary key={scopeQuery} map={map} />
-          : <Suspense fallback={<div role="status" className="p-6 text-sm">Loading page…</div>}>
-              <Outlet key={onWorkflow ? "workflow" : scopeQuery} />
-            </Suspense>}
+      <ErrorBoundary resetKey={location.key}>
+        {scopeQuery && (catalog || onWorkflow) && !map
+          ? <div role="status" className="p-6 text-sm">{snapshot.catalogError && !snapshot.payload?.team_maps
+            ? <>{snapshot.catalogError} <button type="button" className="font-semibold text-accent-mid underline" onClick={snapshot.refresh}>Retry</button></>
+            : snapshot.teamsLoaded
+            ? <>This team is unavailable in {organizationName}. <button type="button" className="font-semibold text-accent-mid underline" onClick={() => changeTeam("")}>Show all teams</button></>
+            : "Loading team…"}</div>
+          : map && catalog && (preview || location.pathname !== "/studio")
+            ? <TeamLibrary key={scopeQuery} map={map} />
+            : <Suspense fallback={<div role="status" className="p-6 text-sm">Loading page…</div>}>
+                <Outlet key={onWorkflow ? "workflow" : scopeQuery} />
+              </Suspense>}
+      </ErrorBoundary>
     </main>
   </div></TeamScopeContext.Provider>;
 }

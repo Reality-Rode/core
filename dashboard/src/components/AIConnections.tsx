@@ -3,7 +3,7 @@ import { Settings2, X } from "lucide-react";
 import { GeminiSetup } from "./GeminiSetup";
 import { studioRequest, type StudioEndpoint } from "@/lib/studioRequest";
 import {
-  exactSelection, modelLabel, managedKey, managedProviders, providerError, providerNames, sourceLabel, verifiedAuthorizationUrl,
+  billingNote, claudeCodeState, exactSelection, modelLabel, managedKey, managedProviders, providerError, providerNames, sampleCost, sourceLabel, verifiedAuthorizationUrl,
   type ModelCatalog, type ManagedProvider, type ProviderConnection,
 } from "@/lib/modelSelection";
 
@@ -105,7 +105,7 @@ export function useAIConnections(organization: string, enabled: boolean) {
         setSnapshot(state => ({ ...state, busy: false }));
         return;
       }
-      error = connectionError(reason);
+      error = connectionError(reason, provider);
     }
     try {
       signal.throwIfAborted();
@@ -154,14 +154,29 @@ export function useAIConnections(organization: string, enabled: boolean) {
   return { ...state, organization, update };
 }
 
-function connectionError(reason: unknown) {
+function connectionError(reason: unknown, provider?: ManagedProvider) {
   const message = reason instanceof Error ? reason.message : "";
-  return providerError(message) ??
+  return providerError(message, provider) ??
     (message === "The provider returned an unsupported sign-in address." ? message
       : "Studio could not check this connection. Refresh status and try again.");
 }
 
 export type AIConnectionState = ReturnType<typeof useAIConnections>;
+
+function TerminalCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState<boolean | null>(null);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+    } catch { setCopied(false); }
+  };
+  return <div className="flex flex-wrap items-center gap-2">
+    <code className="select-all rounded-control border border-border bg-page px-2 py-1 font-mono text-fg">{command}</code>
+    <button type="button" className={button + " text-fg"} onClick={() => void copy()}>Copy command</button>
+    <span role="status" className="text-secondary">{copied ? "Copied" : copied === false ? "Couldn’t copy. Select the command and copy it." : ""}</span>
+  </div>;
+}
 
 function ProviderCard({ provider, connection, setup }: {
   provider: ManagedProvider;
@@ -170,13 +185,14 @@ function ProviderCard({ provider, connection, setup }: {
 }) {
   const [picked, setPicked] = useState("");
   const manual = provider === "claude-code";
+  const claudeCode = provider === "claude-local" ? claudeCodeState(connection) : undefined;
   const models = connection && (manual ? connection.handoff : connection.signed_in && !connection.login_pending)
     ? connection.models : [];
   const model = models.find(candidate => managedKey(candidate, candidate.revision) === picked);
   const currentDefault = setup.catalog?.default;
   const isDefault = model && currentDefault?.provider === model.provider && currentDefault.model === model.model;
   const pending = connection?.login_pending;
-  const status = !connection ? "Status unavailable" : manual ? "No setup needed" : pending ? "Waiting for sign-in" : !connection.installed ? "Setup required"
+  const status = claudeCode ? (setup.busy && !connection ? "Checking…" : claudeCode.label) : !connection ? "Status unavailable" : manual ? "No setup needed" : pending ? "Waiting for sign-in" : !connection.installed ? "Setup required"
     : connection.signed_in ? "Connected" : "Signed out";
   const unavailable = setup.busy || !connection?.installed || connection.refusal === "REFUSE_GEMINI_SESSION";
   const account = provider === "gemini" ? "Google" : "ChatGPT";
@@ -187,19 +203,26 @@ function ProviderCard({ provider, connection, setup }: {
     </div>
     <p className="text-xs leading-5 text-secondary">
       {manual ? <>Use Claude in your browser or app. Copy the prompt we prepare, send it in Claude and paste the reply back here. Choose the same model in Claude if available. <a className="underline" target="_blank" rel="noopener noreferrer" href="https://claude.ai/">Open Claude</a></>
+        : claudeCode ? <>Studio drafts through Claude Code on this computer and shows the result here. Sign in and out with Claude Code itself. {billingNote(connection)}</>
         : provider === "gemini"
         ? "Use an eligible Google account. Requests use the configured Cloud project’s Gemini quota. Use this tab until access expires or the dashboard restarts."
         : "Uses the local Codex App Server and your ChatGPT account."}
     </p>
-    {!manual && connection && !connection.installed && (provider !== "gemini"
+    {claudeCode?.next && !setup.busy && <div className="space-y-1 text-xs leading-5 text-warn">
+      <p>{claudeCode.next}</p>
+      {claudeCode.command && <TerminalCommand key={claudeCode.command} command={claudeCode.command} />}
+      {claudeCode.install && <a className={button + " text-fg"} target="_blank" rel="noopener noreferrer"
+        href="https://code.claude.com/docs/en/setup">Installation guide</a>}
+    </div>}
+    {!manual && !claudeCode && connection && !connection.installed && (provider !== "gemini"
       ? <p className="text-xs leading-5 text-warn">Ask the desktop owner to install the supported Codex CLI, then refresh status.</p>
       : connection.client_managed || connection.refusal === "REFUSE_GEMINI_CONFIG"
         ? <p className="text-xs leading-5 text-warn">{providerError("REFUSE_GEMINI_CONFIG")}</p>
         : <GeminiSetup setup={setup} />)}
-    {connection?.refusal && connection.installed && !pending && connection.refusal !== "REFUSE_SIGNED_OUT" &&
+    {!claudeCode && connection?.refusal && connection.installed && !pending && connection.refusal !== "REFUSE_SIGNED_OUT" &&
       <p className="text-xs text-warn">{providerError(connection.refusal) ?? "Check this provider’s connection and refresh status."}</p>}
     <div className="flex flex-wrap items-center gap-2">
-      {manual ? null : pending ? <>
+      {manual || claudeCode ? null : pending ? <>
         {setup.urls[provider] && <a className={button} href={setup.urls[provider]} target="_blank" rel="noopener noreferrer">
           Open {provider === "gemini" ? "Google" : "ChatGPT"} sign-in
         </a>}
@@ -219,7 +242,7 @@ function ProviderCard({ provider, connection, setup }: {
     {(manual || connection?.signed_in) && !pending && (models.length ? <div className="space-y-2">
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex min-w-0 flex-col gap-1 text-xs font-medium">
-          {manual ? "Claude" : provider === "gemini" ? "Gemini" : "Codex"} model
+          {manual || claudeCode ? "Claude" : provider === "gemini" ? "Gemini" : "Codex"} model
           <select className="rr-focus max-w-full rounded-control border border-border bg-page p-1.5"
             value={model ? picked : ""} onChange={event => setPicked(event.target.value)} disabled={setup.busy}>
             <option value="" disabled>Choose a model</option>
@@ -233,7 +256,7 @@ function ProviderCard({ provider, connection, setup }: {
         <button className={button} type="button" disabled={setup.busy || !model || isDefault}
           onClick={() => model && void setup.update("provider/default", exactSelection(model), provider)}>Make default</button>
       </div>
-      {!manual && <p className="text-xs text-secondary">Testing sends a small sample request that may use quota.</p>}
+      {!manual && <p className="text-xs text-secondary">Testing sends a small sample request that {claudeCode ? sampleCost(connection) : "may use quota"}.</p>}
     </div> : <p className="text-xs text-secondary">No eligible models are available. Refresh status after checking this account’s access.</p>)}
   </section>;
 }
