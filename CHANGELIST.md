@@ -1,16 +1,16 @@
 ## Summary
 
-Work package CC-02 of the Claude Code compatibility plan. Offline tests now run the real Claude Code CLI and check what reached the model, which hooks fired and which files were written.
+Work package CC-03 of the Claude Code compatibility plan. Claude Code can now find the RealityRode skill and the generated project instructions.
 
 ## Changes
 
-- `packages/pipeline/tests/claude_code/claude_rig.py` imitates the Messages API on localhost and runs the CLI with a dummy key, a temporary home folder and an allowlisted environment. Other hosts are refused and recorded.
-- `packages/pipeline/tests/claude_code/test_claude_cli.py` reproduces findings F2, F3 and F4 and checks the saved hook inputs against the CLI.
-- `packages/pipeline/tests/claude_code/hook_inputs/` holds sanitized hook inputs for unit tests that don't need the CLI.
-- `packages/pipeline/tests/claude_code/cli-version.txt` is the only place the CLI version is pinned.
-- `.github/workflows/ci.yml` runs the pinned version on Linux and Windows, and the latest version without blocking.
+- `packages/pipeline/src/pipeline/project_onboarding.py` reports when a Claude file hides `AGENTS.md` and can add or remove a managed `@AGENTS.md` import in an existing `CLAUDE.md`. It never creates that file.
+- The same file replaces the `<provider>` placeholder with the provider name for each host. Installed blocks will show an available update.
+- `dashboard/src/components/ProjectInstructions.tsx` shows the state and the matching action.
+- `.claude/skills/realityrode-workflow/` is a copy of the skill for Claude Code. A test keeps both copies the same.
+- `docs/ui-spec.md` describes the new behavior.
 
 ## Verification
 
-- On Windows with the pinned CLI, `python -B -m pytest -q tests/claude_code` passed in `packages/pipeline`. Linux runs in CI.
-- Scripted replies cannot show how a real model would answer.
+- `tests/test_project_onboarding.py`, `tests/test_automatic_onboarding.py` and `tests/test_guided_setup.py` passed on Windows. In `dashboard`, the type check and `npm test` passed.
+- Offline runs of the real Claude Code CLI showed the skill and the generated instructions reaching the model, with and without a `CLAUDE.md`.

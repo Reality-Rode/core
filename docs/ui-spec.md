@@ -97,6 +97,8 @@ Compatible chat clients can use the managed block to admit a local session in th
 
 Studio manages only its marked section in the root `AGENTS.md`. Preview again to check for an update or choose **Remove block**. Removal restores the surrounding text and removes a file created by Studio only if it would otherwise be empty. Keep personal instructions outside the markers. Studio refuses duplicate, malformed or manually edited blocks, linked files, and stale previews. Review any conflicts in the project and preview again. Installation leaves staging and commits to the project owner.
 
+Claude Code skips `AGENTS.md` when the checkout has a `CLAUDE.md` that does not import it. The preview says so and offers to add a small managed block containing `@AGENTS.md` to that file. It uses the same preview, version check and removal rules. Studio never creates a `CLAUDE.md`. If `.claude/CLAUDE.md` or `CLAUDE.local.md` hides the instructions, the preview shows the line to add yourself. A `CLAUDE.md` in a folder above the checkout can also hide them, and Studio does not check for that.
+
 New files inherit the project's normal permissions. Studio checks that temporary files are private before copying existing instructions. It refuses the edit if the checkout cannot support private staging or if file permissions cannot be safely preserved. On Windows, use Python 3.13 or later for private staging in shared project folders. On POSIX, extended attributes or a different file owner or group can prevent replacement.
 
 ### Select a team from a working directory
