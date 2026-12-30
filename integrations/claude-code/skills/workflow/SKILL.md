@@ -40,7 +40,7 @@ Studio also requires the current loopback authoring session. Codex sign-in and p
 For a feature request, preview the available workflow before work begins. A plain-language request to use a managed workflow and explicit invocation of this skill both use the same preview command and controller as direct CLI use:
 
 ```bash
-"${user_config.python}" -I -B "${CLAUDE_PLUGIN_ROOT}/realityrode.py" "--checkout=${user_config.checkout}" session workflow preview --task "<task>" --workflow feature-delivery-v2
+"${user_config.python}" -I -B "${CLAUDE_PLUGIN_ROOT}/realityrode.py" "--checkout=${user_config.checkout}" "--org=${user_config.organization}" session workflow preview --task "<task>" --workflow feature-delivery-v2
 ```
 
 Review the returned workflow, selection reason, roles, required policies, exclusive paths, communication edges, and plan-only status. If selection is ambiguous, show the returned candidates and wait for the user to choose. Never infer approval from a preview. The v2 definition is opt-in and does not replace the unversioned legacy workflow.
@@ -50,8 +50,8 @@ Review the returned workflow, selection reason, roles, required policies, exclus
 After the preview is accepted, start the managed run with a unique root session ID:
 
 ```bash
-"${user_config.python}" -I -B "${CLAUDE_PLUGIN_ROOT}/realityrode.py" "--checkout=${user_config.checkout}" session workflow start --run "<root-session-id>" --task "<task>" --workflow feature-delivery-v2
-"${user_config.python}" -I -B "${CLAUDE_PLUGIN_ROOT}/realityrode.py" "--checkout=${user_config.checkout}" session workflow inspect --run "<root-session-id>"
+"${user_config.python}" -I -B "${CLAUDE_PLUGIN_ROOT}/realityrode.py" "--checkout=${user_config.checkout}" "--org=${user_config.organization}" session workflow start --run "<root-session-id>" --task "<task>" --workflow feature-delivery-v2
+"${user_config.python}" -I -B "${CLAUDE_PLUGIN_ROOT}/realityrode.py" "--checkout=${user_config.checkout}" "--org=${user_config.organization}" session workflow inspect --run "<root-session-id>"
 ```
 
 Use the same controller operations for dispatch, assignment, result submission, rejection, messaging, resume, and completion. Pass only fields accepted by the CLI contract. Each attempt uses the assignment returned by the controller; never switch roles or edit paths manually to bypass it. In linear mode, a rejection names the exact submission and returns to its author with a fresh attempt. Questions are allowed only on declared edges and never change stage ownership.

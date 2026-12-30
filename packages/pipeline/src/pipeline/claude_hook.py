@@ -61,9 +61,8 @@ POLICY_MATCHER = f"^(?!({'|'.join(_OTHER_TOOLS)})$)"
 POLICY_ON_FAILURE = "block"
 MIN_VERSION = (2, 1, 295)
 _OWN_COMMAND = "pipeline.claude_hook"
-_LAUNCHER = r"realityrode\.py"  # The plugin's own way to start this module.
-_OWN_CALL = re.compile(rf"(?:& )?[^;&|\n]*(?: -m pipeline\.claude_hook|/{_LAUNCHER}'?) [^;&|\n]*")
-_LIMIT_CHANGE = re.compile(rf"pipeline\.(claude|session)_hook|{_LAUNCHER}")
+# The plugin starts this module through realityrode.py. Windows ignores the case of file names.
+_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|session)_hook|realityrode\.py", re.IGNORECASE)
 # Prompts can hold private text, so records get this name instead.
 _LABEL = "Claude Code session"
 _FINISHED_AGENT = "<task-notification>"
@@ -80,7 +79,6 @@ class Adapter:
         self.knowledge_dir = args.knowledge_dir
         self.data = Path(args.data_dir or find_code_root() / "data").absolute()
         self.root = self.data / "claude-sessions"
-        self.problem = self.root / "last-problem.txt"
         self.launcher = args.launcher
         self.damaged = 0
 
@@ -299,7 +297,7 @@ class Adapter:
         if not state.get("delivered"):
             state["delivered"] = True
             self.save(key, state)
-        self.problem.unlink(missing_ok=True)
+        self.last_problem(state["project"]).unlink(missing_ok=True)
         return frame.replace("{}", fitted, 1)
 
     def show(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
@@ -380,7 +378,8 @@ class Adapter:
         read_only = (not state or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
                      or any(scope.get("cancelled") is True or scope.get("studio_project") and not scope.get("assigned_paths")
                             for scope in scopes)
-                     or bool(limits.get("completed") and not role))  # The last step was handed off.
+                     # The last step was handed off.
+                     or any(scope.get("completed") and not scope.get("role_id") for scope in scopes))
         if not read_only and not assigned:
             return {}
         who = f"The role {role}" if role else "A session that RealityRode has not admitted"
@@ -400,7 +399,7 @@ class Adapter:
             command = str(arguments.get("command") or "")
             # Changing the role or task can lift the limits, so the user decides.
             if self._only_records(command) or (
-                    _only_reads(command) if read_only else not _LIMIT_CHANGE.search(command)):
+                    _only_reads(command) if read_only else not _LIMIT_CHANGE.search(re.sub(r"[\"'`^\\]", "", command))):
                 return {}
             return _decision("ask", f"{who} has limits that this command could go around. Allow it only if it "
                                     "changes nothing the role may not change.")
@@ -413,12 +412,17 @@ class Adapter:
         return command == self.command("check") or (
             command.startswith(complete) and _PLAIN_ARGUMENTS.fullmatch(command.removeprefix(complete)) is not None)
 
+    def _own_call(self, command: str) -> bool:
+        """Leave this adapter's own commands out of the record, but not a command chained to one."""
+        command, own = command.strip().removeprefix("& "), self.command() + " "
+        return command.startswith(own) and not re.search(r"[;&|\n`]|\$\(", command.removeprefix(own))
+
     def tool(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _actor(event)
         folder = self.folder(key)
         arguments = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
         # Without a state file admission failed, which the prompt already reported.
-        if not (folder / "state.json").is_file() or _OWN_CALL.fullmatch(str(arguments.get("command") or "")):
+        if not (folder / "state.json").is_file() or self._own_call(str(arguments.get("command") or "")):
             return {}
         item = {"tool": str(event.get("tool_name") or "unknown"), "failed": event["hook_event_name"] == "PostToolUseFailure"}
         if path := arguments.get("file_path") or arguments.get("notebook_path"):
@@ -461,8 +465,6 @@ class Adapter:
             if state := self.load(key):
                 state["snapshot"] = _snapshot(state["project"])
                 self.save(key, state)
-                if self.problem.is_file() and " Stop: " in self.problem.read_text(encoding="utf-8"):
-                    self.problem.unlink()
         return {}
 
     def session_end(self, event: dict[str, Any]) -> dict[str, Any]:
@@ -563,7 +565,9 @@ class Adapter:
             reply = self.harness("handoff", f"--session={state['harness_session']}", f"--text={args.text}", "--dry-run",
                                  "--provider=anthropic", f"--repo={state['project']}",
                                  *([f"--assigned-paths={args.assigned_paths}"] if args.assigned_paths else []))
-            self._check(reply)
+            if reply.get("ok") is not True:
+                raise HookError(f"{reply.get('error') or 'the harness refused the handoff'}. The work so far is already recorded "
+                                "with its outcome")
             if reply.get("completed"):
                 return "The workflow is complete. Start a new task before you edit anything else."
             state.update(open=True, role=reply["role_id"])
@@ -573,6 +577,25 @@ class Adapter:
     def last_hook(self, project: str) -> Path:
         name = hashlib.sha256(os.path.normcase(os.path.realpath(project)).encode()).hexdigest()[:32]
         return self.root / "last-hooks" / f"{name}.json"
+
+    def last_problem(self, project: str) -> Path:
+        return self.last_hook(project).with_suffix(".txt")
+
+    def current_project(self) -> str:
+        """Find the project from the current folder, which may be inside it."""
+        folder = Path(_project({})).absolute()
+        if not self.last_hook(str(folder)).is_file():
+            folder = next((place for place in (folder, *folder.parents) if (place / ".git").exists()), folder)
+        return str(folder)
+
+    def recovered(self, event: dict[str, Any]) -> None:
+        """Forget the last failure once the same event works again."""
+        try:
+            path = self.last_problem(_project(event))
+            if path.is_file() and f" {event['hook_event_name']}: " in path.read_text(encoding="utf-8"):
+                path.unlink()
+        except OSError:
+            pass  # A parallel hook is using it.
 
     def note(self, event: dict[str, Any]) -> None:
         """Show the health check that Claude Code really ran a hook in this project."""
@@ -588,8 +611,9 @@ class Adapter:
         reply = self.harness("suggest-role", "--task=Check the RealityRode connection", f"--repo={_project({})}")
         if not reply.get("ok"):
             raise HookError(str(reply.get("error") or "the harness refused the request"))
-        if self.problem.is_file():
-            raise HookError(f"The last hook that needed RealityRode failed. {self.problem.read_text(encoding='utf-8')}")
+        problem = self.last_problem(self.current_project())
+        if problem.is_file():
+            raise HookError(f"The last hook that needed RealityRode failed. {problem.read_text(encoding='utf-8')}")
         saved = list(self.root.glob("*/state.json")) if self.root.is_dir() else []
         if not saved:
             return "The harness answers. No Claude Code session has been admitted yet."
@@ -793,7 +817,7 @@ def _context_reply(event: dict[str, Any], text: str) -> dict[str, Any]:
     return {"hookSpecificOutput": {"hookEventName": event["hook_event_name"], "additionalContext": text}}
 
 
-def _failure(adapter: Adapter | None, name: str, problem: Exception) -> dict[str, Any]:
+def _failure(adapter: Adapter | None, name: str, problem: Exception, project: str) -> dict[str, Any]:
     """Tell the user, and Claude where the event allows it, that RealityRode is not working."""
     from .redaction import redact_text
 
@@ -801,8 +825,9 @@ def _failure(adapter: Adapter | None, name: str, problem: Exception) -> dict[str
     check = f" Check it with: {adapter.command('check')}" if adapter else ""
     if adapter:
         try:
-            adapter.root.mkdir(parents=True, exist_ok=True)
-            adapter.problem.write_text(f"{time.strftime('%Y-%m-%d %H:%M')} {name}: {reason}", encoding="utf-8")
+            path = adapter.last_problem(project)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"{time.strftime('%Y-%m-%d %H:%M')} {name}: {reason}", encoding="utf-8")
         except OSError:
             pass  # The reply below still reports it.
     if name == "PreToolUse":
@@ -822,7 +847,7 @@ def _run_event(args: argparse.Namespace) -> int:
 
 
 def _reply(args: argparse.Namespace) -> dict[str, Any]:
-    adapter = None
+    adapter, project = None, _project({})
     try:
         adapter = Adapter(args)
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
@@ -838,8 +863,9 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
             "SubagentStart": adapter.subagent_start, "SubagentStop": adapter.subagent_stop,
             "Stop": adapter.stop, "SessionEnd": adapter.session_end,
         }[args.event](event)
+        adapter.recovered(event)
     except Exception as exc:  # A silent failure would look like a working session.
-        reply = _failure(adapter, args.event, exc)
+        reply = _failure(adapter, args.event, exc, project)
     if adapter and adapter.damaged:
         notice = f"RealityRode set aside {adapter.damaged} damaged session file(s). That work was not recorded."
         reply["systemMessage"] = " ".join(filter(None, (reply.get("systemMessage"), notice)))

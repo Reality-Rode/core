@@ -14,6 +14,8 @@ You need Claude Code 2.1.295 or later, Git, and Python 3.12 or later with the Re
 
 ## Install
 
+Put quotes around a path that has spaces. In PowerShell, also put `& ` in front of a command that starts with a quote.
+
 1. In your project's folder, print the commands for this computer. Use the Python program that has the RealityRode packages, and the path to your checkout:
 
    ```bash

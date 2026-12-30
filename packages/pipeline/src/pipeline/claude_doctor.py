@@ -22,6 +22,7 @@ from .org_resolver import find_code_root
 
 PLUGIN = "realityrode"
 _SECONDS = 30
+_RECENT = 24 * 60 * 60  # An older hook does not show that hooks still run.
 Check = tuple[str, str, str]  # Result, name and detail.
 
 
@@ -79,6 +80,13 @@ def _plugin(claude: str | None, project: str) -> Check:
         return "FAIL", "Plugin", f"Installed but turned off. Run `claude plugin enable {here[0]['id']} --scope {here[0].get('scope')}`."
     active = next(item for item in here if item.get("enabled"))
     return "OK", "Plugin", f"{active.get('version')}, installed for scope {active.get('scope')}"
+
+
+def _ran_recently(adapter: claude_hook.Adapter, project: str) -> bool:
+    try:
+        return time.time() - adapter.last_hook(project).stat().st_mtime < _RECENT
+    except OSError:
+        return False
 
 
 def _trust(project: str, ran: bool) -> Check:
@@ -164,17 +172,23 @@ def _last_hook(adapter: claude_hook.Adapter, project: str, session: str | None) 
         return "FAIL", "Last hook", f"No hook has run in this folder. {fix}"
     except (OSError, ValueError, KeyError, TypeError):
         return "FAIL", "Last hook", "The note about the last hook cannot be read. Send a message in Claude Code and check again."
-    if adapter.problem.is_file():
-        return "FAIL", "Last hook", f"The last hook that needed RealityRode failed. {adapter.problem.read_text(encoding='utf-8')}"
+    if not _ran_recently(adapter, project):
+        return "FAIL", "Last hook", (
+            f"The last hook ran on {when}, which is too long ago to show that hooks still run. Send a message in Claude Code in "
+            "this folder and check again.")
+    problem = adapter.last_problem(project)
+    if problem.is_file():
+        return "FAIL", "Last hook", f"The last hook that needed RealityRode failed. {problem.read_text(encoding='utf-8')}"
     return "OK", "Last hook", f"{event}, {when}"
 
 
 def examine(adapter: claude_hook.Adapter, project: str, session: str | None, launcher: list[str]) -> list[Check]:
     claude = shutil.which("claude")
     return [
+        ("OK", "Project", project),
         _claude_code(claude),
         _plugin(claude, project),
-        _trust(project, adapter.last_hook(project).is_file()),
+        _trust(project, _ran_recently(adapter, project)),
         ("OK", "Interpreter", f"{sys.executable}, Python {sys.version.split()[0]}"),
         _harness(find_code_root()),
         _organization(adapter, project),
@@ -193,12 +207,14 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None) -> in
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     args.launcher = [*launcher, "hook"] if launcher else None
-    project = str((args.project or Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())).absolute())
+    adapter = claude_hook.Adapter(args)
+    state = adapter.load(args.session) if args.session and claude_hook._ID.fullmatch(args.session) else None
+    project = str(args.project.absolute()) if args.project else state["project"] if state else adapter.current_project()
     if not Path(project).is_dir():
         print(f"RealityRode: {project} is not a folder", file=sys.stderr)
         return 1
     os.chdir(project)  # The harness finds the project's team from here.
-    checks = examine(claude_hook.Adapter(args), project, args.session, launcher or [])
+    checks = examine(adapter, project, args.session, launcher or [])
     active = all(result != "FAIL" for result, _, _ in checks)
     if args.json:
         print(json.dumps({"active": active, "checks": [dict(zip(("result", "name", "detail"), check)) for check in checks]}))

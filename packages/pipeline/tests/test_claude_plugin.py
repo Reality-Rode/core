@@ -1,4 +1,5 @@
 """The Claude Code plugin's files, launcher and health check, without the CLI."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -58,6 +59,25 @@ def test_a_wrong_checkout_is_explained_and_never_blocks_a_prompt(tmp_path, event
     assert (reply.get("hookSpecificOutput", {}).get("permissionDecision") == "deny") is (event == "PreToolUse")
 
 
+def test_the_launcher_knows_every_event_and_the_organization(tmp_path):
+    spec = importlib.util.spec_from_file_location("realityrode", PLUGIN / "realityrode.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    assert set(launcher.EVENTS) == set(claude_hook.EVENTS)
+    run = _launch("--org=missing-team", "session", "workflow", "preview", "--task", "x", "--workflow", "feature-delivery-v2")
+    assert run.returncode and "missing-team" in run.stdout + run.stderr
+
+
+@pytest.mark.parametrize("line", ["import a_missing_package", "raise SystemExit(2)"])
+def test_a_hook_that_cannot_start_never_erases_a_prompt(tmp_path, line):
+    fake = tmp_path / "packages" / "pipeline" / "src" / "pipeline"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").touch()
+    (fake / "claude_hook.py").write_text(line)
+    run = _launch("hook", "UserPromptSubmit", checkout=tmp_path)
+    assert run.returncode == 0 and "RealityRode is not active" in json.loads(run.stdout)["systemMessage"]
+
+
 def test_the_launcher_uses_the_checkout_in_its_settings(tmp_path):
     fake = tmp_path / "a checkout" / "packages" / "pipeline" / "src" / "pipeline"
     fake.mkdir(parents=True)
@@ -98,8 +118,8 @@ def doctor(tmp_path, monkeypatch, capsys):
 
     def run(*arguments):
         capsys.readouterr()
-        code = claude_doctor.main([f"--data-dir={tmp_path / 'data'}", f"--knowledge-dir={ROOT / 'knowledge'}",
-                                   f"--project={project}", "--json", *arguments])
+        monkeypatch.chdir(run.folder)
+        code = claude_doctor.main([f"--data-dir={tmp_path / 'data'}", f"--knowledge-dir={ROOT / 'knowledge'}", "--json", *arguments])
         reply = json.loads(capsys.readouterr().out)
         assert (code == 0) is reply["active"]
         return {item["name"]: (item["result"], item["detail"]) for item in reply["checks"]}
@@ -113,7 +133,8 @@ def doctor(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(claude_doctor, "_run", answer)
     monkeypatch.setattr(claude_doctor, "_knowledge", lambda launcher: ("OK", "Knowledge server", "7 tools"))
     write()
-    run.write, run.listed, run.project = write, listed, project
+    run.folder = project
+    run.write, run.listed, run.project, run.args = write, listed, project, args
     return run
 
 
@@ -147,6 +168,22 @@ def test_trust_covers_folders_inside(doctor):
     assert claude_doctor._trust(str(doctor.project.parent), False)[0] == "FAIL"
 
 
+def test_a_check_inside_the_project_finds_it(doctor):
+    (doctor.project / ".git").mkdir()
+    doctor.folder = doctor.project / "src"
+    doctor.folder.mkdir()
+    checks = doctor()
+    assert _failed(checks) == set() and checks["Project"][1] == str(doctor.project)
+
+
+def test_an_old_hook_is_not_proof(doctor):
+    doctor.write(trusted=False)
+    note = claude_hook.Adapter(doctor.args).last_hook(str(doctor.project))
+    os.utime(note, (time.time() - 90000,) * 2)
+    checks = doctor()
+    assert _failed(checks) == {"Folder trust", "Last hook"} and "too long ago" in checks["Last hook"][1]
+
+
 @pytest.mark.parametrize("change,words", [
     ({"enabled": False}, "turned off"), ({"projectPath": os.path.abspath(os.sep)}, "Not installed for this folder"),
     ({"errors": ["broken"]}, "could not load"),
@@ -164,7 +201,10 @@ def test_an_old_claude_code_and_an_unknown_session_fail(doctor, monkeypatch):
 
 
 def test_a_wrong_organization_and_a_failed_hook_are_reported(doctor, tmp_path):
-    (tmp_path / "data" / "claude-sessions" / "last-problem.txt").write_text("PreToolUse: broken")
+    adapter = claude_hook.Adapter(doctor.args)
+    adapter.last_problem(str(tmp_path)).write_text("PreToolUse: in another project")
+    assert _failed(doctor()) == set()
+    adapter.last_problem(str(doctor.project)).write_text("PreToolUse: broken")
     checks = doctor("--org=missing-team")
     assert _failed(checks) == {"Organization", "Last hook"} and "broken" in checks["Last hook"][1]
 

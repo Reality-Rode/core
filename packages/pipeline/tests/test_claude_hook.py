@@ -874,7 +874,35 @@ def test_the_plugins_commands_are_the_adapters_own(host):
     adapter = claude_hook.Adapter(argparse.Namespace(org="default", data_dir=host.data, knowledge_dir=None, launcher=launcher))
     finish = adapter.command("complete", "--session x", "--outcome passed")
     assert finish.count("--org") == 0 and "'--checkout=a b'" in finish and "\\" not in finish
-    assert claude_hook._OWN_CALL.fullmatch(finish) and not claude_hook._OWN_CALL.fullmatch(finish + "; rm a")
+    assert adapter._own_call(finish) and adapter._own_call("& " + finish)
+    assert not any(adapter._own_call(text) for text in (finish + "; rm a", "rm a " + finish, "echo $(rm a) x/realityrode.py b"))
     assert adapter._only_records(finish) and not adapter._only_records(finish + "; rm a")
     host.assign("src/")
-    assert host.policy("Bash", command=adapter.command("role", "--session x", "--role y"))[0] == "ask"
+    change = adapter.command("role", "--session x", "--role y")
+    for command in (change, change.replace("realityrode.py", "RealityRode.PY"), change.replace("realityrode.py", "reality''rode.py")):
+        assert host.policy("Bash", command=command)[0] == "ask"
+
+
+def test_a_completed_workflow_also_stops_the_sessions_agents(host):
+    host.git("init", "-q")
+    host.prompt()
+    host.send("SubagentStart", agent_id="agent-1", agent_type="implementer")
+    call = {"agent_id": "agent-1", "agent_type": "implementer"}
+    assert host.policy("Edit", file_path="a.py", **call)[0] is None
+    while "workflow is complete" not in host.command("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Next")[1].out:
+        pass
+    assert host.policy("Edit", file_path="a.py", **call)[0] == "deny"
+
+
+def test_a_failure_is_forgotten_when_the_same_event_works_again(host, monkeypatch):
+    host.git("init", "-q")
+    host.prompt()
+    def broken(self, event):
+        raise ZeroDivisionError
+    with monkeypatch.context() as patch:
+        patch.setattr(claude_hook.Adapter, "policy", broken)
+        assert host.policy("Edit", file_path="a.py")[0] == "deny"
+    host.send("Stop")
+    assert host.command("check")[0] == 1
+    host.policy("Edit", file_path="a.py")
+    assert host.command("check")[0] == 0

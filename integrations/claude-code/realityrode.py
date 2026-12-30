@@ -11,6 +11,8 @@ import shlex
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStart",
+          "SubagentStop", "Stop", "SessionEnd")
 MODES = ("hook", "session", "knowledge", "doctor", "setup")
 
 
@@ -30,6 +32,11 @@ def explain(event, reason):
     return {"systemMessage": reason}
 
 
+def quoted(part):
+    """Quote for PowerShell on Windows. Both shells read the result the same way unless it holds an apostrophe."""
+    return "'" + part.replace("'", "''") + "'" if os.name == "nt" and shlex.quote(part) != part else shlex.quote(part)
+
+
 def setup():
     """Print the installation commands for this computer. Nothing is changed."""
     checkout = os.path.dirname(os.path.dirname(HERE)).replace(os.sep, "/")
@@ -41,7 +48,7 @@ def setup():
          "--config", "python=" + sys.executable.replace(os.sep, "/"), "--config", "checkout=" + checkout,
          "--config", "organization=default"],
     ):
-        print("  " + " ".join(shlex.quote(part) for part in command))
+        print("  " + " ".join(quoted(part) for part in command))
     print("\nThen start Claude Code there, accept the trust question and run /realityrode:check.")
     return 0
 
@@ -80,14 +87,22 @@ def main(arguments):
     if mode == "session":
         from pipeline import session_hook
 
-        return session_hook.main(arguments)
+        return session_hook.main(arguments if any(item.split("=")[0] == "--org" for item in arguments) else arguments + choice)
     if mode == "doctor":
         from pipeline import claude_doctor
 
         return claude_doctor.main([*choice, *arguments], launcher)
-    from pipeline import claude_hook
+    try:
+        from pipeline import claude_hook
 
-    return claude_hook.main([*choice, *arguments], [*launcher, "hook"])
+        return claude_hook.main([*choice, *arguments], [*launcher, "hook"])
+    except (ImportError, SystemExit) as error:
+        if not arguments or arguments[0] not in EVENTS:
+            raise
+        # Exit code 2 would erase the user's prompt.
+        reason = "the Python program in the plugin settings lacks a RealityRode package ({})".format(error)
+        print(json.dumps(explain(arguments[0], reason if isinstance(error, ImportError) else "its hook could not start")))
+        return 0
 
 
 if __name__ == "__main__":
