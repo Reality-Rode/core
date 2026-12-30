@@ -55,6 +55,8 @@ def test_starter_explicit_preview_install_remove(project, starter):
     assert preview["runtime"]["python_path"] not in preview["block"]
     assert sys.executable not in preview["block"]
     assert "session_hook admit" in preview["block"] and "session_hook record" in preview["block"]
+    assert "REFUSE_MANAGED" in preview["block"] and "do not record" in preview["block"]
+    assert "workflow preview" in preview["block"] and "workflow start" in preview["block"]
     assert "operator approval" in preview["block"] and str(path.parent) not in preview["block"]
     result = issue("install", version=preview["version"])["instructions"]
     assert result["status"] == "current" and path.read_bytes() == preview["block"].encode()

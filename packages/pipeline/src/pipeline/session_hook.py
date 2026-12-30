@@ -135,6 +135,9 @@ class _TeamAdmission:
     def workflow_ids(self) -> tuple[str, ...]:
         return tuple(workflow_id for workflow_id in self.route.workflow_ids if workflow_id not in self.excluded_ids)
 
+    def allows_managed(self, workflow_id: str | None) -> bool:
+        return workflow_id in self.route.managed_workflow_ids and workflow_id not in self.excluded_ids
+
 
 def _build_session_pack(
     knowledge_dir: Path,
@@ -2901,6 +2904,33 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         raise ValueError("REFUSE_REQUEST: invalid managed workflow request arguments") from exc
 
 
+def _directory_managed_command(args: argparse.Namespace, org: Any, team: _TeamAdmission) -> dict[str, Any]:
+    """Bind an operator's explicit launch to the current project's installed team."""
+    from .team_directories import directory_lock
+    from .team_setup import _team_data_lock
+    from .workflow_access import WorkflowAccess
+
+    if args.operation not in {"preview", "start"} or not args.workflow:
+        raise ValueError("REFUSE_MANAGED: only workflow preview and start with an explicit --workflow "
+                         "are available in an assigned directory")
+    if team.route_repo is not None or args.experiment_id is not None or not team.route.directory.is_relative_to(
+        org.target_repo_root
+    ):
+        raise ValueError("REFUSE_MANAGED: use the assigned directory inside the organization's target repository")
+    if args.team is not None and args.team != team.route.team_id:
+        raise ValueError("REFUSE_TEAM: requested team conflicts with the directory assignment")
+    if not team.allows_managed(args.workflow):
+        raise ValueError("REFUSE_TEAM: managed workflow is unavailable for the directory team")
+
+    # Check before creating lock files. The controller rechecks authorization
+    # under the locks and takes its own authoring lock when registering a run.
+    WorkflowAccess(org).require_operator()
+    with (_team_data_lock(org.code_root, org.org_root, create=True), directory_lock(org.code_root)):
+        _verify_mutation_route(team)
+        args.team = team.route.team_id
+        return _managed_command(args, org)
+
+
 def _directory_route(root: Path, repo: Path | None) -> TeamRoute | None:
     from .team_directories import match_team
 
@@ -2918,6 +2948,13 @@ def _directory_route(root: Path, repo: Path | None) -> TeamRoute | None:
 def _team_workflow(
     team: _TeamAdmission, knowledge_dir: Path, explicit: str | None, state: dict[str, Any] | None,
 ) -> str:
+    if team.allows_managed(explicit):
+        raise ValueError(
+            "REFUSE_MANAGED: this team's managed workflow is unavailable through local admission. "
+            "Continue an existing assignment in Studio. For a new run, ask an authorized operator to use "
+            f"workflow preview --workflow {explicit} --task \"<summary>\" in the assigned project. "
+            "Do not record a failed admission."
+        )
     workflow_ids = team.workflow_ids
     if not workflow_ids:
         raise ValueError("Directory team has no available workflows")
@@ -3334,9 +3371,6 @@ def main(argv: list[str] | None = None) -> int:
             args.knowledge_dir, args.data_dir = org.knowledge_dir, org.data_dir
             if hasattr(args, "repo"):
                 args.repo = target
-            if args.cmd == "workflow":
-                # Managed workflow authority is independent of legacy directory bindings.
-                raise ValueError("REFUSE_MANAGED: use the managed workflow controller from outside assigned directories")
             team = _TeamAdmission(
                 route, tuple(access.shared_policies()), frozenset(org.manifest.excluded_ids if org.manifest else ()),
                 route_root=host_root, route_repo=repo_arg,
@@ -3354,7 +3388,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.cmd == "workflow":
             if managed_path_override:
                 raise ValueError("REFUSE_REQUEST: managed commands require canonical organization paths")
-            out = _managed_command(args, org)
+            out = _directory_managed_command(args, org, team) if team else _managed_command(args, org)
             print(json.dumps(out))
             return 0 if out.get("ok", True) else 1
         if (

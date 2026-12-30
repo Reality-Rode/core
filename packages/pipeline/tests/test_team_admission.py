@@ -209,11 +209,84 @@ def test_managed_workflow_keeps_its_authoritative_entry_point(harness, tmp_path,
     teams_path.write_text(yaml.safe_dump(teams), encoding="utf-8")
     _assign(root, "default", "build", project)
     monkeypatch.chdir(project)
-    assert "unavailable" in cli("admit", "--session", "managed", "--task", "build",
-                                "--workflow", workflow, ok=False)["error"]
+    error = cli("admit", "--session", "managed", "--task", "build", "--workflow", workflow, ok=False)["error"]
+    assert "unavailable" in error
+    assert error.startswith("REFUSE_MANAGED") and f"workflow preview --workflow {workflow}" in error
+    assert "Do not record" in error
     assert "REFUSE_MANAGED" in cli("workflow", "preview", "--task", "build", ok=False)["error"]
+    assert "target repository" in cli("workflow", "preview", "--task", "build", "--workflow", workflow,
+                                      ok=False)["error"]
     assert not (root / "data" / "role-sessions").exists()
     monkeypatch.chdir(root)
     assert "REFUSE_ROLLOUT" in cli(
         "workflow", "preview", "--task", "build", "--workflow", workflow, ok=False,
     )["error"]
+
+
+@pytest.fixture
+def managed_project(harness, tmp_path, monkeypatch):
+    from test_workflow_access import _fixture, enable_rollout
+
+    root, cli = harness
+    _fixture(root, monkeypatch)
+    org = root / "orgs" / "studio"
+    shutil.copytree(root / "knowledge", org / "knowledge")
+    _document(org / "knowledge", "local", "workflow", steps=["role-first"])
+    project = tmp_path / "project"
+    (project / "nested").mkdir(parents=True)
+    manifest = {
+        "id": "studio", "name": "Studio", "default_workflow": "local", "active_roles": ["role-first"],
+        "target_repo": {"path": str(project), "default_branch": "main"},
+        "teams": [{"id": name, "name": name, "role_ids": ["role-first"], "workflow_ids": ["local", "managed"]}
+                  for name in ("art", "design")],
+    }
+    (org / "org.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    config = enable_rollout(root, monkeypatch, "studio")
+    settings = json.loads(config.read_text(encoding="utf-8"))
+    settings["organizations"][0]["repository_id"] = str(project.resolve())
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    _assign(root, "studio", "art", project)
+    monkeypatch.chdir(project / "nested")
+    return org, cli, config
+
+
+def test_directory_controller_binds_team_for_preview_and_start(managed_project):
+    org, cli, _ = managed_project
+    args = ("--workflow", "managed", "--task", "Implement the fixture")
+    assert cli("suggest-role", "--task", "build")["workflow_id"] == "local"
+    assert cli("workflow", "preview", *args)["preview"]["team_id"] == "art"
+    assert not (org / "data" / session_hook.STORE_FILENAME).exists()
+    run = cli("workflow", "start", "--run", "team-run", *args)["run"]
+    assert run["repository_id"] == str(Path.cwd().parent)
+    assert (run["organization_id"], run["team_id"], run["workflow_id"]) == ("studio", "art", "managed")
+    assert run["status"] == "ready"
+    assert not (org / "data" / "role-sessions").exists()
+
+
+def test_directory_controller_rejects_scope_and_authorization_changes(managed_project, monkeypatch):
+    org, cli, config = managed_project
+    start = ("workflow", "start", "--run", "team-run", "--task", "Implement the fixture")
+    flow = ("--workflow", "managed")
+    for args in ((), ("--workflow", "local"), ("--workflow", "unknown"), (*flow, "--team", "design"),
+                 (*flow, "--org", "default")):
+        assert not cli(*start, *args, ok=False)["ok"]
+    assert "REFUSE_MANAGED" in cli("workflow", "inspect", "--run", "team-run", *flow, ok=False)["error"]
+    assert "REFUSE_MANAGED" not in cli("suggest-role", "--task", "build", "--workflow", "unknown", ok=False)["error"]
+    with monkeypatch.context() as patch:
+        patch.delenv("RR_WORKFLOW_OPERATOR_TOKEN")
+        assert "REFUSE_OPERATOR" in cli(*start, *flow, ok=False)["error"]
+    with monkeypatch.context() as patch:
+        route = team_directories.match_team(org.parents[1], Path.cwd())
+        routes = iter((route, None))
+        patch.setattr(team_directories, "match_team", lambda *_: next(routes))
+        assert "Directory team changed" in cli(*start, *flow, ok=False)["error"]
+    settings = json.loads(config.read_text(encoding="utf-8"))
+    settings["organizations"][0]["enabled"] = False
+    config.write_text(json.dumps(settings), encoding="utf-8")
+    assert "REFUSE_ROLLOUT" in cli(*start, *flow, ok=False)["error"]
+    manifest = org / "org.yaml"
+    manifest.write_text(manifest.read_text(encoding="utf-8") + "excluded_ids: [managed]\n", encoding="utf-8")
+    assert "REFUSE_TEAM" in cli(*start, *flow, ok=False)["error"]
+    assert "REFUSE_MANAGED" not in cli("suggest-role", "--task", "build", *flow, ok=False)["error"]
+    assert not (org / "data" / session_hook.STORE_FILENAME).exists()
+    assert not (org / "data" / "role-sessions").exists()

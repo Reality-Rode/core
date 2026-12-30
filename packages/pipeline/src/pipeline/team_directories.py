@@ -26,6 +26,7 @@ class TeamRoute:
     role_ids: tuple[str, ...]
     policy_ids: tuple[str, ...]
     directory: Path
+    managed_workflow_ids: tuple[str, ...] = ()
 
 
 def _scope(root: Path) -> list[str]:
@@ -134,17 +135,17 @@ def _team(root: Path, org_id: str, team_id: str, folders: list[Path]) -> TeamRou
     if (not projected or not projected[0]["workflow_ids"] or not projected[0]["role_ids"]
             or projected[0]["workflow_ids"] != matching[0].workflow_ids):
         raise SetupError("The team needs valid workflows and active participants")
-    # Only legacy workflows have a session-hook entry point. Managed workflows
-    # must be started through the separately authorized workflow controller.
+    # Keep controller-only workflows out of session defaults and policy packs.
     managed = {flow["id"] for flow in current["workflows"] if flow["communication"] is not None}
     workflows = tuple(item for item in projected[0]["workflow_ids"] if item not in managed)
+    managed_workflows = tuple(item for item in projected[0]["workflow_ids"] if item in managed)
     if not workflows:
         raise SetupError("Managed workflows require the workflow controller. Choose a team with a session workflow.")
     roles = tuple(projected[0]["role_ids"])
     policies = {policy for role in current["roles"] if role["id"] in roles for policy in role["policies"]}
     policies.update(policy for flow in current["workflows"] if flow["id"] in workflows
                     for step in flow["steps"] for policy in step["policies"])
-    return TeamRoute(org_id, team_id, workflows, roles, tuple(sorted(policies)), folders[0])
+    return TeamRoute(org_id, team_id, workflows, roles, tuple(sorted(policies)), folders[0], managed_workflows)
 
 
 def save_directories(root: Path, org_id: str, request: dict) -> dict:
