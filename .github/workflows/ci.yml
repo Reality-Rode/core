@@ -162,6 +162,52 @@ jobs:
         run: |
           PYTHONPATH=packages/pipeline/src:packages/knowledge/src:packages/harness/src:packages/metrics/src:packages/closedloop/src:packages/runtime/src python -m pipeline.export_ui --out "$RUNNER_TEMP/dashboard-export"
 
+  # Offline: scripted replies from localhost, a dummy key and no account.
+  test-claude-code:
+    name: test-claude-code (${{ matrix.version }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    # A new Claude Code release must not block unrelated work.
+    continue-on-error: ${{ matrix.version == 'latest' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        version: [pinned, latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/pipeline
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install packages
+        run: |
+          pip install -e ".[test]" -e ../knowledge -e ../harness -e ../metrics -e ../closedloop -e ../runtime
+      - name: Install Claude Code
+        env:
+          CHANNEL: ${{ matrix.version }}
+        run: |
+          version=latest
+          if [ "$CHANNEL" = pinned ]; then version=$(tr -d '[:space:]' < tests/claude_code/cli-version.txt); fi
+          npm install --global "@anthropic-ai/claude-code@$version"
+          claude --version
+      - name: Run offline Claude Code tests
+        env:
+          RR_REQUIRE_CLAUDE_CLI: "1"
+          RR_CLAUDE_CLI_ANY_VERSION: ${{ matrix.version == 'latest' && '1' || '0' }}
+        run: pytest -q --tb=short tests/claude_code
+
   test-dashboard:
     runs-on: ubuntu-latest
     defaults:
