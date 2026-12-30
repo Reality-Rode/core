@@ -26,8 +26,8 @@ from typing import Any
 
 import yaml
 from yaml.events import AliasEvent
-from yaml.nodes import MappingNode
-from yaml.tokens import DocumentEndToken, FlowEntryToken, ScalarToken
+from yaml.nodes import MappingNode, ScalarNode
+from yaml.tokens import BlockMappingStartToken, DocumentEndToken, FlowEntryToken, ScalarToken
 
 from .injector import injection_tags, reuse_frontmatter, reuse_snapshot_docs
 from .redaction import redact_obj
@@ -203,13 +203,14 @@ class _RoleTagLoader(yaml.SafeLoader):
 
     def compose_mapping_node(self, anchor):
         node = super().compose_mapping_node(anchor)
-        keys: set[str] = set()
+        keys: set[tuple[str, str]] = set()
         for key, _ in node.value:
-            if key.tag not in {"tag:yaml.org,2002:str", "tag:yaml.org,2002:merge"}:
-                raise ValueError("Role YAML keys must be strings or merge keys")
-            if key.value in keys:
+            if not isinstance(key, ScalarNode):
+                continue
+            identity = (key.tag, key.value)
+            if identity in keys:
                 raise ValueError("Role YAML keys must be unique")
-            keys.add(key.value)
+            keys.add(identity)
         return node
 
 
@@ -244,13 +245,13 @@ def _splice_role_tags(source: str, node: MappingNode, tags: list[str], newline: 
 
     rendered = yaml.safe_dump(tags, default_flow_style=True, allow_unicode=True, width=float("inf")).strip()
     for key, value in node.value:
-        if key.value != "studio_tags":
+        if key.tag != "tag:yaml.org,2002:str" or key.value != "studio_tags":
             continue
         start, end = value.start_mark.index, _content_end(value)
         if start < key.end_mark.index or end <= start or end > node.end_mark.index:
             raise ValueError("Use a direct YAML list for studio_tags before editing its values")
-        if not node.flow_style and value.start_mark.column == 0:
-            # Indentless block lists are valid at column zero, but flow lists need indentation.
+        if not node.flow_style and value.start_mark.column == key.start_mark.column:
+            # A block list can align with its key. The replacement flow list must be indented.
             rendered = "  " + rendered
         if "\n" in source[start:end]:
             # Only token gaps can contain comments. A quoted or block scalar can contain '#'.
@@ -284,9 +285,11 @@ def _splice_role_tags(source: str, node: MappingNode, tags: list[str], newline: 
         trailing = [token for token in yaml.scan(source) if token.end_mark.index <= close][-1]
         separator = " " if isinstance(trailing, FlowEntryToken) else ", "
         return source[:close] + f"{separator}studio_tags: {rendered}" + source[close:]
-    end = next((token.start_mark.index for token in yaml.scan(source)
+    tokens = list(yaml.scan(source))
+    indent = next(token.start_mark.column for token in tokens if isinstance(token, BlockMappingStartToken))
+    end = next((token.start_mark.index for token in tokens
                 if isinstance(token, DocumentEndToken)), len(source))
-    return source[:end] + f"studio_tags: {rendered}{newline}" + source[end:]
+    return source[:end] + " " * indent + f"studio_tags: {rendered}{newline}" + source[end:]
 
 
 def _role_tag_preview(org: OrgPaths, payload: dict[str, Any]) -> dict[str, Any]:

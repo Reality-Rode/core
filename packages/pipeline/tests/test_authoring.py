@@ -974,6 +974,15 @@ def test_role_tag_draft_displays_distinct_legacy_tags_without_changing_routing(r
         assert role_tag_preview("draft", artifact_markdown=edited)["tags"] == labels
 
 
+def test_role_tags_edit_an_indented_mapping_with_typed_nested_keys(role_tag_preview):
+    source = "---\n# Keep this comment\n  type: role\n  metadata: {7: first, true: enabled}\n...\n---\n"
+    edited = role_tag_preview("draft", artifact_markdown=source, tags=["First"])["artifact_markdown"]
+    assert edited == source.replace("...\n", "  studio_tags: [First]\n...\n")
+    block_list = edited.replace("  studio_tags: [First]", "  studio_tags:\n  - First")
+    cleared = role_tag_preview("draft", artifact_markdown=block_list, tags=[])["artifact_markdown"]
+    assert cleared == source.replace("...\n", "  studio_tags:\n    []\n...\n")
+
+
 @pytest.mark.parametrize("yaml_text", [
     "type: role\nstudio_tags: [one]\nstudio_tags: [two]",
     "type: role\ntags: &tags [one]\nstudio_tags: *tags",

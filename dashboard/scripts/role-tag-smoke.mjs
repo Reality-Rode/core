@@ -73,9 +73,12 @@ async function fixture(root) {
     for (const id of ["policy-destructive-ops", "policy-secrets"]) {
       await cp(path.join(root, "shared", "policies", id, "1.0.0.md"), path.join(knowledge, id + ".md"));
     }
-    await writeFile(path.join(knowledge, primaryRole + ".md"),
-      source(primaryRole, "Cross-team operator", ["tags: [" + firstTag + ", " + firstTag.toLowerCase() + "]", "..."])
-        .replace("allowed_tags: [routing-only]", "access: &access {allowed_tags: [routing-only]}\n<<: *access"));
+    const [, metadata, body] = source(primaryRole, "Cross-team operator",
+      ["tags: [" + firstTag + ", " + firstTag.toLowerCase() + "]", "metadata: {1: first}", "..."])
+      .replace("allowed_tags: [routing-only]", "access: &access {allowed_tags: [routing-only]}\n<<: *access")
+      .split("---\n");
+    const fields = metadata.replace(/^(?!\.\.\.$)(?=\S)/gm, "  ");
+    await writeFile(path.join(knowledge, primaryRole + ".md"), "---\n# Synthetic role\n" + fields + "---\n" + body);
     await writeFile(path.join(knowledge, emptyRole + ".md"), source(emptyRole, "Blank slate", []));
     if (org === "alpha") {
       const [, fields, body] = source(donorRole, "Release coordinator", ["studio_tags: [" + existingTag + "]"])
@@ -215,7 +218,7 @@ async function withBrowser(root, test) {
 }
 
 function withoutStudioTags(markdown) {
-  return markdown.replace(/\r\n/g, "\n").replace(/^studio_tags:[^\n]*\n/m, "").trimEnd();
+  return markdown.replace(/\r\n/g, "\n").replace(/^[ \t]*studio_tags:[^\n]*\n/m, "").trimEnd();
 }
 
 async function checkBrowser(root, origin, cdp, evaluate) {
@@ -239,7 +242,7 @@ async function checkBrowser(root, origin, cdp, evaluate) {
   }, selector, value));
   const markdown = () => evaluate(query => document.querySelector(query)?.value, markdownSelector);
   const emptyTags = async () => {
-    await until("empty studio_tags preserved in source", async () => /^studio_tags:\s*\[\s*\]/m.test(await markdown()));
+    await until("empty studio_tags preserved in source", async () => /^[ \t]*studio_tags:\s*\[\s*\]/m.test(await markdown()));
     await visible("No tags");
   };
   const tagButton = (tag) => "Remove tag " + tag;
@@ -346,7 +349,7 @@ async function checkBrowser(root, origin, cdp, evaluate) {
   await key("Escape");
   await click("Clear tags");
   await emptyTags();
-  await input(markdownSelector, (await markdown()).replace(/^studio_tags:\s*\[\s*\]/m, "studio_tags: [" + yamlTag + "]"));
+  await input(markdownSelector, (await markdown()).replace(/^([ \t]*)studio_tags:\s*\[\s*\]/m, "$1studio_tags: [" + yamlTag + "]"));
   await hasTag(yamlTag);
 
   await click("Preview Dry-Run");
