@@ -136,44 +136,54 @@ def _project(run: Record, assignments: dict[str, Record], events: list[Record]) 
     }
     requests = {}
     actor_requests = {}
+    missing_dispatch = set()
     members = defaultdict(set)
-    rounds: dict[str, int] = defaultdict(int)
-    for event in events:
-        if event["type"] == "assigned":
-            assignment_id = event["data"]["assignment_id"]
-            assignment = assignments[assignment_id]
-            gate = assignment["step_id"]
-            if not gates.get(gate):
-                continue
-            parents = assignment["predecessor_submission_ids"]
-            key = (gate, assignment["revision"], tuple(sorted(parents)))
-            members[key].add(assignment_id)
-            if not _live(assignment):
-                continue
-            contract, check_id = gates[gate]
-            if not _live_inputs(assignment, run["submissions"], assignments):
-                continue
-            engine._timestamp(event["timestamp"], "REFUSE_ASSIGNMENT")
-            if key not in requests:
-                rounds[gate] += 1
-                valid = (
-                    bool(parents) and assignment["output_contract"] == contract
-                    and check_id in assignment["required_checks"]
-                )
-                requests[key] = {
-                    "request_id": f"managed:{assignment_id}",
-                    "source": "managed",
-                    "workflow_run_id": run["run_id"], "team_id": run.get("team_id"), "work_item_id": run["run_id"],
-                    "gate": gate, "round": rounds[gate], "requested_at": event["timestamp"],
-                    "status": "open" if valid else "invalid", "decision": None, "findings": [],
-                    "predecessor_submission_ids": parents,
-                }
-            actor_requests[assignment_id] = (requests[key], assignment, check_id)
+    previous = {}
+    issued = {e["data"]["assignment_id"]: e for e in events if e["type"] == "assigned"}
+    # Assignment snapshots and dispatch events commit together. If a receipt
+    # is lost, retain its round without guessing an assignment time or verdict.
+    for assignment in sorted(assignments.values(), key=lambda a: a["run_version"]):
+        gate = assignment["step_id"]
+        if not gates.get(gate) or "submit" not in assignment["allowed_actions"]:
             continue
+        assignment_id = assignment["assignment_id"]
+        parents = assignment["predecessor_submission_ids"]
+        key = (gate, assignment["revision"], tuple(sorted(parents)))
+        members[key].add(assignment_id)
+        if not _live(assignment) or not _live_inputs(assignment, run["submissions"], assignments):
+            continue
+        contract, check_id = gates[gate]
+        event = issued.get(assignment_id)
+        if event:
+            engine._timestamp(event["timestamp"], "REFUSE_ASSIGNMENT")
+        if key not in requests:
+            prior = previous.get(gate, {})
+            valid = (
+                bool(parents) and assignment["output_contract"] == contract
+                and check_id in assignment["required_checks"]
+            )
+            requests[key] = previous[gate] = {
+                "request_id": f"managed:{assignment_id}", "parent_request_id": prior.get("request_id"),
+                "source": "managed", "revision": assignment["revision"],
+                "workflow_run_id": run["run_id"], "team_id": run.get("team_id"), "work_item_id": run["run_id"],
+                "gate": gate, "round": prior.get("round", 0) + 1, "requested_at": event["timestamp"] if event else None,
+                "status": "open" if valid else "invalid", "decision": None, "findings": [],
+                "predecessor_submission_ids": parents, "input_artifact_digests": assignment["input_artifact_digests"],
+            }
+        if not event:
+            # A missing worker receipt cannot authorize its verdict, or
+            # erase another worker's independently verified decision.
+            requests[key]["missing_dispatch"] = True
+            missing_dispatch.add(assignment_id)
+            continue
+        actor_requests[assignment_id] = (requests[key], assignment, check_id)
+    for event in events:
         actor = actor_requests.get(event["actor_assignment_id"])
         if actor is None or event["type"] not in {"step_accepted", "rejected"}:
             continue
         request, assignment, check_id = actor
+        if event["resulting_version"] <= assignment["run_version"]:
+            continue
         if request["status"] != "open":
             if request["status"] == "decided":
                 for field in ("returned_submission_id", "repair_step_id", "retry_refusal"):
@@ -214,10 +224,14 @@ def _project(run: Record, assignments: dict[str, Record], events: list[Record]) 
             candidates = workers - submitted
         else:
             candidates = (workers & joiners) - partial
-        if not workers & decided and candidates and candidates <= actor_requests.keys():
+        if workers & decided & missing_dispatch:
+            request["status"] = "missing"
+        elif not workers & decided and candidates and candidates <= actor_requests.keys():
             request["status"] = "missing"
         elif run["status"] == "cancelled" or revision < run["revision"]:
             request["status"] = "canceled"
+        elif request.get("missing_dispatch"):
+            request["status"] = "missing"
     return list(requests.values())
 
 

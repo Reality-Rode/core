@@ -67,6 +67,8 @@ print(summarize_reviews(rows)["all"]["review"])
 
 ### First 20 code-review requests
 
+Use the [fixed-sample procedure](review-baseline.md) to declare the window, check independent assignment files against exact receipts and reproduce the aggregate counts.
+
 Use one organization and an agreed start time. The coordinator records the next 20 consecutive real code-review assignments privately, including clean approvals and repeat rounds. Keep test, security and experimental gates out of this sample. A retried delivery for the same request counts once. Use the [ledger](review-ledger.md) or [managed review rules](managed-reviews.md) for the relevant source.
 
 1. Match each assignment to its source, request ID, round and exact submission. Keep missing registrations visible in the reconciliation. Record canceled, conflicting, invalid and still-open requests separately. Never replace a difficult case with a later approval.
