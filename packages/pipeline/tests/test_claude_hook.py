@@ -773,6 +773,9 @@ def test_a_read_only_session_is_told_so_in_its_notes(host):
     reply = adapter.show(SESSION, state)
     assert "read-only" not in adapter.context(SESSION, state, reply)
     assert "This session is read-only" in adapter.context(SESSION, state, reply | {"assigned_paths": []})
+    paths = {"assigned_paths": ["docs/"], "forbidden": ["edit-code"]}
+    assert "This session is read-only" in adapter.context(SESSION, state, reply | paths)
+    assert "Edit only these" in adapter.context(SESSION, state, reply | paths | {"docs_only": True})
 
 
 def test_a_studio_step_without_paths_is_read_only(host):

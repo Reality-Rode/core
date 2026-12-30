@@ -287,8 +287,9 @@ class Adapter:
                 f"`{self.command('handoff', session, '--outcome <passed|unknown>', '--assigned-paths \"<paths>\"', '--text \"<notes>\"')}`."
             )
         if "assigned_paths" in reply:
-            notes += (f"\n- Edit only these assigned paths: {json.dumps(reply['assigned_paths'])}" if reply["assigned_paths"]
-                      else "\n- This session is read-only. No project paths are assigned for editing.")
+            editable = reply["assigned_paths"] and ("edit-code" not in reply.get("forbidden", ()) or reply.get("docs_only"))
+            notes += (f"\n- Edit only these assigned paths: {json.dumps(reply['assigned_paths'])}" if editable
+                      else "\n- This session is read-only. Do not edit project files.")
         frame = f"{heading}\n{{}}\n\n## RealityRode session\n{notes}"
         pack = reply["pack_text"]
         file = self.folder(key) / "role-pack.md"
