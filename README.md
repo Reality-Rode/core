@@ -84,6 +84,8 @@ Repeat the setup in each new shell. Pass the same session ID to `record` and use
 
 Replace `/path/to/reality-rode` with the RealityRode checkout and use `.venv/Scripts/python.exe` on Windows. Match the organization in the CLI, export and MCP configuration. For a named organization, replace `default` everywhere and restart the MCP server. The server binds once at startup.
 
+`--host` and `--provider` label new proposals with the application and model provider they came from. Without `--host`, the server recognizes OpenCode by its client name and labels any other host `unknown`. Existing proposals keep their labels.
+
 If the interpreter is shared, point its executable at the shared environment, set the host’s `PYTHONPATH` to the same package sources as the CLI, and leave `--repo` pointing at the intended RealityRode checkout. The game project belongs in the organization manifest.
 
 #### OpenCode (`opencode.json`)
@@ -102,7 +104,7 @@ If the interpreter is shared, point its executable at the shared environment, se
 
 #### Claude Code (CLI or `.mcp.json`)
 ```bash
-claude mcp add realityrode-knowledge -- /path/to/reality-rode/.venv/bin/python -B -m knowledge.mcp_server --org default --repo /path/to/reality-rode
+claude mcp add realityrode-knowledge -- /path/to/reality-rode/.venv/bin/python -B -m knowledge.mcp_server --org default --repo /path/to/reality-rode --host claude-code --provider anthropic
 ```
 Or in `.mcp.json` at your project root:
 ```json
@@ -110,7 +112,7 @@ Or in `.mcp.json` at your project root:
   "mcpServers": {
     "realityrode-knowledge": {
       "command": "/path/to/reality-rode/.venv/bin/python",
-      "args": ["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path/to/reality-rode"]
+      "args": ["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path/to/reality-rode", "--host", "claude-code", "--provider", "anthropic"]
     }
   }
 }
@@ -120,7 +122,7 @@ Or in `.mcp.json` at your project root:
 ```toml
 [mcp_servers.realityrode-knowledge]
 command = "/path/to/reality-rode/.venv/bin/python"
-args = ["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path/to/reality-rode"]
+args = ["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path/to/reality-rode", "--host", "codex", "--provider", "openai"]
 ```
 
 #### Cursor (`.cursor/mcp.json`)
@@ -129,7 +131,7 @@ args = ["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path
   "mcpServers": {
     "realityrode-knowledge": {
       "command": "/path/to/reality-rode/.venv/bin/python",
-      "args": ["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path/to/reality-rode"]
+      "args": ["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", "/path/to/reality-rode", "--host", "cursor"]
     }
   }
 }

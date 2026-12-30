@@ -1,6 +1,14 @@
 # Reconcile the first 20 code reviews
 
-[Issue #89](https://github.com/Reality-Rode/core/issues/89) remains open. Collection is in progress. The [disposable check](../scripts/test_review_pilot.py) exercises the method. No baseline estimate or recurring failure has been established.
+The private reconciliation for [issue #89](https://github.com/Reality-Rode/core/issues/89) covers the original fixed window. The counts remain private pending owner approval. The [disposable check](../scripts/test_review_pilot.py) exercises the method separately.
+
+## What the pilot established
+
+The coordinator matched the original assignment log to exact registrations and linked decisions. The dashboard also included requests outside the window. To reproduce the comparison, first check the entire ledger against the export and history from the same snapshot. Then select the original assignment keys and apply the dashboard calculation to those rows only. Keep later reviews of this report outside the sample.
+
+No finding qualified for [the proposed instruction trial](https://github.com/Reality-Rode/core/issues/95). A work item can come back for different reasons. The recorded evidence did not establish the same failure mechanism on the same criterion and fixture version across independent incidents. Grouping by severity or counting repair rounds would overstate the evidence.
+
+For future reviews, record the [mechanism and fixture version](review-ledger.md#record-a-verdict) when confirmed. Before proposing a trial, verify the original incidents privately and obtain approval for a minimized example. The next experiment would compare one instruction change against the current instructions on the same broken, correct and unseen cases. Check both prevented failures and unnecessary refusals. The baseline alone cannot show that a change helped.
 
 ## Before the first dispatch
 
@@ -56,4 +64,4 @@ Report the cutoff, assigned and matched out of 20, retries, each gap and any rec
 
 For example, the mixed disposable test matches seven registrations. One cancellation leaves coverage of 4/6. First returns are 2/3, confirmed high returns 1/3 and all returns 3/4. One item returns twice and one first return lacks a rating. These figures are synthetic.
 
-Keep collection open until an independent reviewer reconciles the full window. No confirmed recurrence is available for selection yet. Then look for two independent confirmed incidents sharing a mechanism, criterion and fixture version. If none qualify, document why. Otherwise prepare a [private replay](review-cases.md) with broken and corrected controls, then test one instruction change on held-out cases under the same conditions. The baseline cannot establish causality. Keep individual findings, identifiers, receipts and logs private.
+Keep the original window fixed through independent review. Select a [private replay](review-cases.md) only when two independent confirmed incidents share a mechanism, criterion and fixture version. Otherwise record why none qualifies. Keep individual findings, identifiers, receipts and logs private.

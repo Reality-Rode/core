@@ -1,9 +1,14 @@
 """In-process MCP handler tests (mcp 2.4 signatures)."""
-import asyncio
+import json
+import os
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
+from knowledge import mcp_server
 from knowledge.mcp_server import on_list_tools, on_call_tool
 
 
@@ -51,4 +56,93 @@ async def test_propose_and_status(tmp_path):
     assert (tmp_path / f"{pid}.md").exists()
     params = SimpleNamespace(name="status", arguments={})
     result = await on_call_tool(_dummy_ctx(), params)
-    assert "proposals=" in str(result.content[0].text)
+    assert isinstance(json.loads(result.content[0].text)["proposals"], list)
+
+
+def _client(name):
+    return SimpleNamespace(session=SimpleNamespace(client_params=SimpleNamespace(client_info=SimpleNamespace(name=name))))
+
+
+@pytest.mark.parametrize(("host", "provider", "client", "owner", "source"), [
+    ("claude-code", "anthropic", "claude-code", "claude-code", "claude-code/anthropic/m"),
+    ("claude-code", None, "opencode", "claude-code", "claude-code/m"),
+    (None, None, "opencode", "opencode", "opencode/m"),
+    (None, None, "codex-mcp-client", "unknown", "unknown/m"),
+    (None, None, None, "unknown", "unknown/m"),
+])
+@pytest.mark.asyncio
+async def test_proposal_names_its_host(tmp_path, monkeypatch, host, provider, client, owner, source):
+    monkeypatch.setattr(mcp_server, "_HOST", host)
+    monkeypatch.setattr(mcp_server, "_PROVIDER", provider)
+    monkeypatch.setattr(mcp_server, "_proposals_dir", lambda: tmp_path)
+    params = SimpleNamespace(name="propose", arguments={"title": "Lesson", "body": "Text", "model": "m"})
+    reply = json.loads((await on_call_tool(_client(client), params)).content[0].text)
+    meta = yaml.safe_load(Path(reply["path"]).read_text(encoding="utf-8").split("---\n")[1])
+    assert reply["id"] == meta["id"]
+    assert (meta["owner"], meta["source"], meta["tags"]) == (owner, source, ["auto-generated", owner])
+
+
+@pytest.mark.parametrize("value", ["", "two words", "a/b", "x\nowner: y", "a" * 65])
+def test_host_label_rejects_unsafe_text(value):
+    with pytest.raises(ValueError):
+        mcp_server._label(value)
+    assert mcp_server._label(" Claude-Code ") == "claude-code"
+
+
+@pytest.mark.parametrize(("name", "arguments"), [
+    ("retrieve", {"id": "policy-auth"}), ("retrieve", {"id": "missing"}),
+    ("search", {"query": "auth"}), ("search", {"query": "zzzzqq"}),
+    ("metadata", {"id": "policy-auth"}), ("metadata", {"id": "missing"}),
+    ("status", {}), ("guide", {"session": "job", "assignment": "stale", "action": "list"}),
+])
+@pytest.mark.asyncio
+async def test_tool_results_are_json(name, arguments):
+    result = await on_call_tool(_dummy_ctx(), SimpleNamespace(name=name, arguments=arguments))
+    json.loads(result.content[0].text)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.asyncio
+async def test_refresh_reports_json(monkeypatch, fails):
+    def run(*args, **kwargs):
+        if fails:
+            raise OSError("no interpreter")
+        return SimpleNamespace(returncode=0, stdout="exported", stderr="")
+    monkeypatch.setattr(mcp_server.subprocess, "run", run)
+    result = await on_call_tool(_dummy_ctx(), SimpleNamespace(name="refresh", arguments={}))
+    assert json.loads(result.content[0].text)["ok"] is not fails
+
+
+@pytest.mark.parametrize(("flags", "client", "owner"), [
+    (["--host", "claude-code", "--provider", "anthropic"], "claude-code", "claude-code"),
+    ([], "opencode", "opencode"),
+    ([], "another-client", "unknown"),
+])
+@pytest.mark.asyncio
+async def test_server_process_labels_and_describes_tools(tmp_path, flags, client, owner):
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+    from mcp.types import Implementation
+
+    root = Path(__file__).resolve().parents[3]
+    # A disposable checkout keeps the test proposal out of the real knowledge folder.
+    (tmp_path / "packages/pipeline/src/pipeline").mkdir(parents=True)
+    (tmp_path / "pyproject.toml").write_text("")
+    (tmp_path / "knowledge").mkdir()
+    sources = [str(root / "packages" / name / "src") for name in ("knowledge", "pipeline")]
+    server = StdioServerParameters(
+        command=sys.executable, cwd=str(tmp_path),
+        args=["-B", "-m", "knowledge.mcp_server", "--org", "default", "--repo", str(tmp_path), *flags],
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(sources)},
+    )
+    async with stdio_client(server) as (read, write):
+        async with ClientSession(read, write, client_info=Implementation(name=client, version="1")) as session:
+            started = await session.initialize()
+            assert "Search before" in started.instructions and "Propose" in started.instructions
+            hints = {tool.name: tool.annotations.read_only_hint for tool in (await session.list_tools()).tools}
+            assert hints == {"guide": False, "retrieve": True, "search": True, "metadata": True,
+                             "propose": False, "status": True, "refresh": False}
+            reply = await session.call_tool("propose", {"title": "Lesson", "body": "Text"})
+    path = Path(json.loads(reply.content[0].text)["path"])
+    assert path.is_relative_to(tmp_path)
+    assert yaml.safe_load(path.read_text(encoding="utf-8").split("---\n")[1])["owner"] == owner
