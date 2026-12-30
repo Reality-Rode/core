@@ -7,6 +7,8 @@ files are parsed once.
 from __future__ import annotations
 
 import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 import hashlib
@@ -38,6 +40,10 @@ _MAX_FILE_BYTES = 32 * 1024 * 1024
 _MAX_LINE_BYTES = 4 * 1024 * 1024
 _REFRESH_SECONDS = 60
 _CACHE_WRITE_SECONDS = 30
+# A first read can outlast the server's patience, so progress is saved along the way.
+_CHECKPOINT_SECONDS = 10
+# Virus scanners make the first open of a file slow. Waiting for several at once is much faster.
+_READERS = 8
 _GIT_SECONDS = 10
 _GIT_RETRY_SECONDS = 600
 _PARSE_ATTEMPTS = 3
@@ -226,6 +232,27 @@ def _store_facts(path: Path, org_id: str) -> dict:
                 "sent_back": _latest(*(_time(e.get("timestamp")) for e in events if e.get("type") == "rejected")),
             })
     return {"runs": runs, "compatibility": compatibility}
+
+
+def _snapshots(paths: list[str]):
+    """Yield each file's snapshot, or the error from reading it, in the order given."""
+    def read(path: str):
+        try:
+            return _read_snapshot(Path(path)) if path else None
+        except (OSError, ValueError) as exc:
+            return exc
+
+    if len(paths) <= _READERS:
+        yield from map(read, paths)
+        return
+    with ThreadPoolExecutor(_READERS) as pool:
+        ahead: deque = deque()
+        for path in paths:
+            ahead.append(pool.submit(read, path))
+            if len(ahead) > _READERS:  # Only a few files' contents are held at once.
+                yield ahead.popleft().result()
+        while ahead:
+            yield ahead.popleft().result()
 
 
 # Git repositories
@@ -453,6 +480,9 @@ class Board:
         if self.saved_at is not None and time.monotonic() - self.saved_at < _CACHE_WRITE_SECONDS:
             return
         self.saved_at = time.monotonic()
+        self._write_cache()
+
+    def _write_cache(self) -> None:
         try:
             _atomic_write_text(_board_path(self.org.data_dir, "index-cache.json"), json.dumps(
                 {"schema": 1, "org": self.org.org_id, "files": self.files}, separators=(",", ":")))
@@ -465,15 +495,22 @@ class Board:
         if self.files is None:
             self.files = self._load_cache()
         current, complete = {}, True
+        changed = []
         for kind, path, mtime, size in files:
             old = self.files.get(path)
             if old and old[:2] == (mtime, size):
                 current[path] = old
-                continue
-            limit = _MAX_FILE_BYTES if kind == "session" else 16 * _MAX_FILE_BYTES
-            try:
-                snapshot = _read_snapshot(Path(path)) if size <= limit else None
-            except (OSError, ValueError):
+            else:
+                changed.append((kind, path, mtime, size, old))
+        # An empty path stands for a file too large to open.
+        wanted = [path if size <= _MAX_FILE_BYTES * (1 if kind == "session" else 16) else ""
+                  for kind, path, _mtime, size, _old in changed]
+        checkpoint = time.monotonic() + _CHECKPOINT_SECONDS
+        for (kind, path, mtime, size, old), snapshot in zip(changed, _snapshots(wanted), strict=True):
+            if time.monotonic() >= checkpoint:
+                self._checkpoint(current)
+                checkpoint = time.monotonic() + _CHECKPOINT_SECONDS
+            if isinstance(snapshot, Exception):
                 complete = False  # Still being written.
                 if old:
                     current[path] = old
@@ -515,6 +552,14 @@ class Board:
                     managed[path] = old
         self.stores = managed
         return complete
+
+    def _checkpoint(self, current: dict) -> None:
+        """Keep what has been read so far. Files the cache lacks are simply read, so it may be partial."""
+        self.files = {**self.files, **current}
+        self.unsaved = True
+        if self.write_cache and self.org.data_dir.is_dir():
+            self._write_cache()
+            self.saved_at = None  # Save the finished read without waiting.
 
     def _commits(self, shas: list[str]) -> tuple[Path | None, set[str]]:
         """Look commits up in the organization's own repository only.

@@ -23,6 +23,17 @@ function Detail({ title, back, children }: { title: string; back: string; childr
   </div>;
 }
 
+function FirstRead() {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), 3000);
+    return () => clearTimeout(timer);
+  }, []);
+  return <p role="status" className="text-sm text-muted">
+    {slow ? "Reading your records. The first time can take a minute." : "Reading records…"}
+  </p>;
+}
+
 export function ProjectsPage() {
   const { organizationId, scopeQuery } = useTeamScope();
   const [params] = useSearchParams();
@@ -53,7 +64,7 @@ export function ProjectsPage() {
       {missing ? <EmptyState title="Projects needs the local dashboard"
         hint="This copy has no service that reads records. Start the dashboard on your computer to use this page." />
         : error ? <p role="alert" className="text-sm text-secondary">{error} <button type="button" className={linkClass} onClick={() => void reload()}>Retry</button></p>
-        : <p role="status" className="text-sm text-muted">Reading records… The first read can take a while.</p>}
+        : <FirstRead key={organizationId} />}
     </Page>;
   }
 

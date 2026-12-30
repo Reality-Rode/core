@@ -677,6 +677,59 @@ def test_a_managed_run_without_a_text_id_is_skipped(root):
     assert feature["managed_runs"] == 1
 
 
+def _many_sessions(data, count=40):
+    for n in range(count):
+        _session(data, f"s{n:02}", workflow_run_id=f"run-{n % 4}", at=f"2026-01-01T00:00:{n:02}Z")
+
+
+def test_a_stopped_first_read_resumes_from_the_partial_cache(root, monkeypatch):
+    data = root / "data"
+    _many_sessions(data)
+    monkeypatch.setattr(project_board, "_CHECKPOINT_SECONDS", 0)
+    real = project_board._session_facts
+    parsed = []
+
+    def stop_partway(raw, stem, *args):
+        if len(parsed) == 25:
+            raise KeyboardInterrupt  # Stands for the server stopping the process.
+        parsed.append(stem)
+        return real(raw, stem, *args)
+
+    monkeypatch.setattr(project_board, "_session_facts", stop_partway)
+    with pytest.raises(KeyboardInterrupt):
+        project_board.Board(_org(root), write_cache=True).reply({"kind": "index"})
+    first, parsed[:] = set(parsed), []
+    monkeypatch.setattr(project_board, "_session_facts",
+                        lambda raw, stem, *args: parsed.append(stem) or real(raw, stem, *args))
+    index = project_board.Board(_org(root), write_cache=True).reply({"kind": "index"})
+    assert sum(f["sessions"] for f in index["features"]) == 40
+    assert len(first) == 25 and len(parsed) == 15 and not first & set(parsed)
+
+
+def test_reading_ahead_gives_the_same_result_as_reading_one_at_a_time(root, monkeypatch):
+    data = root / "data"
+    _many_sessions(data)
+    (data / "role-sessions" / "s07.json").write_text("{", encoding="utf-8")
+    real = project_board._read_snapshot
+
+    def locked(path):
+        if path.name == "s21.json":
+            raise ValueError("unstable")
+        return real(path)
+
+    monkeypatch.setattr(project_board, "_read_snapshot", locked)
+
+    def read(readers):
+        monkeypatch.setattr(project_board, "_READERS", readers)
+        board = project_board.Board(_org(root))
+        reply = board.reply({"kind": "index"})
+        return reply, list(board.files.items()), board.built
+
+    together, one_at_a_time = read(8), read(1000)
+    assert together == one_at_a_time
+    assert sum(f["sessions"] for f in together[0]["features"]) == 38 and together[2] is None
+
+
 def test_default_reads_linked_worktree_data_once_per_session(root):
     _repository(root)
     linked = root.parent / "code-linked"
