@@ -527,7 +527,7 @@ def test_a_skipped_git_check_says_why(host):
 
 def test_only_the_adapters_own_command_is_left_out(host):
     host.prompt()
-    own = "& C:/x/python.exe -B -m pipeline.claude_hook complete --session a --outcome passed"
+    own = "& " + host.adapter().command("complete", "--session a", "--outcome passed")
     for number, command in enumerate((own, "grep pipeline.claude_hook a.py", own + "; echo changed > a.py")):
         host.fire("PostToolUse", tool_name="Bash", tool_use_id=str(number), tool_input={"command": command})
     assert len(host.adapter().actions(SESSION)) == 2
@@ -886,12 +886,13 @@ def test_the_plugins_commands_are_the_adapters_own(host):
 def test_a_completed_workflow_also_stops_the_sessions_agents(host):
     host.git("init", "-q")
     host.prompt()
-    host.send("SubagentStart", agent_id="agent-1", agent_type="implementer")
-    call = {"agent_id": "agent-1", "agent_type": "implementer"}
-    assert host.policy("Edit", file_path="a.py", **call)[0] is None
+    agent = {"agent_id": "agent-1", "agent_type": "implementer"}
+    host.fire("SubagentStart", **agent)
+    call = {"tool_name": "Edit", "tool_input": {"file_path": "a.py"}, **agent}
+    assert host.fire("PreToolUse", **call) == {}
     while "workflow is complete" not in host.command("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Next")[1].out:
         pass
-    assert host.policy("Edit", file_path="a.py", **call)[0] == "deny"
+    assert host.fire("PreToolUse", **call)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_a_failure_is_forgotten_when_the_same_event_works_again(host, monkeypatch):
@@ -902,7 +903,7 @@ def test_a_failure_is_forgotten_when_the_same_event_works_again(host, monkeypatc
     with monkeypatch.context() as patch:
         patch.setattr(claude_hook.Adapter, "policy", broken)
         assert host.policy("Edit", file_path="a.py")[0] == "deny"
-    host.send("Stop")
+    host.fire("Stop")
     assert host.command("check")[0] == 1
     host.policy("Edit", file_path="a.py")
     assert host.command("check")[0] == 0

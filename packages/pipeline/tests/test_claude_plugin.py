@@ -169,7 +169,7 @@ def test_trust_covers_folders_inside(doctor):
 
 
 def test_a_check_inside_the_project_finds_it(doctor):
-    (doctor.project / ".git").mkdir()
+    subprocess.run(["git", "init", "-q", str(doctor.project)], check=True)
     doctor.folder = doctor.project / "src"
     doctor.folder.mkdir()
     checks = doctor()

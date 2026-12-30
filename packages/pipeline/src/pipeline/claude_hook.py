@@ -585,7 +585,9 @@ class Adapter:
         """Find the project from the current folder, which may be inside it."""
         folder = Path(_project({})).absolute()
         if not self.last_hook(str(folder)).is_file():
-            folder = next((place for place in (folder, *folder.parents) if (place / ".git").exists()), folder)
+            # An empty .git folder is not a repository.
+            folder = next((place for place in (folder, *folder.parents)
+                           if (place / ".git").is_file() or (place / ".git" / "HEAD").is_file()), folder)
         return str(folder)
 
     def recovered(self, event: dict[str, Any]) -> None:
