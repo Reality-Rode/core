@@ -1,16 +1,15 @@
 ## Summary
 
-Work package CC-03 of the Claude Code compatibility plan. Claude Code can now find the RealityRode skill and the generated project instructions.
+Work package CC-04 of the Claude Code compatibility plan. A hook adapter admits Claude Code sessions, gives them their role and records them, with no manual commands. CC-06 will register the hooks for users.
 
 ## Changes
 
-- `packages/pipeline/src/pipeline/project_onboarding.py` reports when a Claude file hides `AGENTS.md` and can add or remove a managed `@AGENTS.md` import in an existing `CLAUDE.md`. It never creates that file.
-- The same file replaces the `<provider>` placeholder with the provider name for each host. Installed blocks will show an available update.
-- `dashboard/src/components/ProjectInstructions.tsx` shows the state and the matching action.
-- `.claude/skills/realityrode-workflow/` is a copy of the skill for Claude Code. A test keeps both copies the same.
-- `docs/ui-spec.md` describes the new behavior.
+- `packages/pipeline/src/pipeline/claude_hook.py` handles session, prompt, tool, subagent and stop events. It admits once per task and adds the role pack to the conversation, again after resume or compaction.
+- Each task gives one record. Hooks always record the outcome as `unknown`. `complete` sets a checked outcome.
+- `new-task`, `role` and `check` are explicit commands. A failed hook shows a notice in the session.
+- The local draft keeps tool names, paths and a redacted task summary of up to 200 characters. It keeps no tool input or output.
 
 ## Verification
 
-- `tests/test_project_onboarding.py`, `tests/test_automatic_onboarding.py` and `tests/test_guided_setup.py` passed on Windows. In `dashboard`, the type check and `npm test` passed.
-- Offline runs of the real Claude Code CLI showed the skill and the generated instructions reaching the model, with and without a `CLAUDE.md`.
+- `tests/test_claude_hook.py` replays saved hook inputs.
+- `tests/claude_code/test_claude_hook_cli.py` runs the real CLI offline: admission, parallel subagents, compaction and a visible failure.
