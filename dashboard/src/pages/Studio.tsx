@@ -984,7 +984,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       } else if (message === "REFUSE_WORKFLOW_ROLES") {
         setDraftError("Add an active role to this organization before drafting a workflow.");
       } else {
-        setDraftError(providerError(message) ?? (message === "REFUSE_RESULT"
+        setDraftError(providerError(message, draftModel.model?.provider) ?? (message === "REFUSE_RESULT"
           ? "The response failed validation. Your prompt is still here."
           : "Studio could not draft with this model. Check the connection and try again."));
       }
@@ -1114,7 +1114,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     } catch (err) {
       if (controller.signal.aborted) return;
       const message = err instanceof Error ? err.message : "";
-      setRefineError(jobError(message, "refinement") ?? providerError(message) ?? (message === "REFUSE_RESULT"
+      setRefineError(jobError(message, "refinement") ?? providerError(message, refineSelection.model?.provider) ?? (message === "REFUSE_RESULT"
         ? "The agent did not return a valid refinement. Check your feedback and try again."
         : "Studio could not refine the proposal. Try again."));
     } finally {
@@ -1330,7 +1330,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             <div className="grid gap-3 md:grid-cols-3">
               <ModelPicker setup={connections} legacy={draftModelsForKind} value={draftModel.value}
                 onChange={value => { setDraftModel(value); setDraftError(null); }}
-                disabled={busy} unavailable={draftModel.unavailable} />
+                disabled={busy} unavailable={draftModel.unavailable} failed={Boolean(draftError)} />
               <label className="flex flex-col gap-1 text-xs">
                 <span className="font-medium text-secondary">Artifact Kind</span>
                 <select
@@ -2162,7 +2162,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   />
                   <ModelPicker setup={connections} legacy={legacyModels} value={refineSelection.value}
                     onChange={value => { setRefineModel(value); setRefineError(null); }}
-                    disabled={busy} unavailable={refineSelection.unavailable} label="Refinement model" />
+                    disabled={busy} unavailable={refineSelection.unavailable} failed={Boolean(refineError)} label="Refinement model" />
                   {refinePayload && !refineSelection.configured?.local && <p className="text-xs text-secondary">
                     {refineSelection.model?.provider === "claude-code" ? "The prompt includes your proposed changes and feedback."
                       : <>Refining sends the staged proposal and your feedback to {refineSelection.model ? sourceLabel(refineSelection.model) : refineSelection.configured?.label}.</>}

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { geminiSetupRequest } from "../src/lib/geminiSetup.ts";
 import {
-  exactSelection, legacyKey, managedKey, resolveModel, selectionPayload, sourceLabel, verifiedAuthorizationUrl,
+  billingNote, claudeCodeState, exactSelection, legacyKey, managedKey, optionLabel, pasteAlternative, providerError, providerNames,
+  resolveModel, selectionPayload, sourceLabel, verifiedAuthorizationUrl,
 } from "../src/lib/modelSelection.ts";
 
 const codex = { provider: "codex-local", model: "shared", choice: "codex-choice", revision: "1", verified: true };
@@ -67,4 +68,56 @@ test("sign-in addresses only open the provider’s existing HTTPS origins", () =
     assert.throws(() => verifiedAuthorizationUrl("gemini", url), /unsupported sign-in address/);
   }
   assert.throws(() => verifiedAuthorizationUrl("codex-local", "https://accounts.google.com/auth"), /unsupported sign-in address/);
+});
+
+const automatic = { provider: "claude-local", model: "sonnet", choice: "auto-choice", revision: "3", verified: false };
+const paste = { provider: "claude-code", model: "sonnet", choice: "paste-choice", revision: "interactive", verified: false };
+const pasteRow = connection(paste, { installed: false, signed_in: false, handoff: true });
+
+test("the two Claude choices are named apart everywhere", () => {
+  assert.equal(providerNames["claude-local"], "Claude Code (automatic)");
+  assert.equal(providerNames["claude-code"], "Claude chat (copy and paste)");
+  assert.notEqual(optionLabel(automatic), optionLabel(paste));
+  assert.notEqual(sourceLabel(automatic), sourceLabel(paste));
+  assert.throws(() => verifiedAuthorizationUrl("claude-local", "https://claude.ai/"), /unsupported sign-in address/);
+});
+
+test("each Claude Code state has one next step, and only ready has none", () => {
+  const state = patch => claudeCodeState(connection(automatic, { signed_in: false, ...patch }));
+  assert.equal(state({ installed: false, refusal: "REFUSE_NOT_INSTALLED" }).label, "Not installed");
+  assert.equal(state({ refusal: "REFUSE_CLI_VERSION" }).command, "claude update");
+  assert.equal(state({ refusal: "REFUSE_SIGNED_OUT" }).command, "claude auth login");
+  assert.equal(state({ refusal: "REFUSE_AUTH_POLICY" }).label, "Account not supported");
+  assert.deepEqual(state({ signed_in: true }), { label: "Ready" });
+  for (const refusal of ["REFUSE_LAUNCH", "REFUSE_TOOL_ISOLATION", "REFUSE_MANAGED_SETTINGS", "REFUSE_UNKNOWN", null]) {
+    assert.equal(state({ refusal }).label, "Not working");
+    assert.ok(state({ refusal }).next);
+  }
+  assert.ok(claudeCodeState(undefined).next);
+  assert.match(billingNote(connection(automatic, { billing: "subscription" })), /subscription/);
+  assert.match(billingNote(connection(automatic, { billing: "api" })), /pay for each request/);
+  assert.equal(billingNote(connection(automatic)), "");
+});
+
+test("Claude Code errors keep other providers’ wording unchanged", () => {
+  assert.notEqual(providerError("REFUSE_SIGNED_OUT", "claude-local"), providerError("REFUSE_SIGNED_OUT"));
+  assert.equal(providerError("REFUSE_SIGNED_OUT", "gemini"), providerError("REFUSE_SIGNED_OUT"));
+});
+
+test("copy and paste is offered for the same model but never chosen for the user", () => {
+  const value = managedKey(automatic, automatic.revision);
+  const signedOut = catalog([connection(automatic, { signed_in: false, models: [] }), pasteRow],
+    { provider: "claude-local", model: "sonnet" });
+  const current = resolveModel(signedOut, offline, value);
+  assert.equal(current.unavailable, true);
+  assert.equal(selectionPayload(current), undefined);
+  assert.equal(pasteAlternative(signedOut, value), paste);
+  assert.equal(pasteAlternative(signedOut, managedKey(codex, codex.revision)), undefined);
+  for (const other of ["", "not json", legacyKey("mock")]) assert.equal(pasteAlternative(signedOut, other), undefined);
+});
+
+test("saved copy and paste choices still open the paste path", () => {
+  const saved = catalog([connection(automatic), pasteRow], { provider: "claude-code", model: "sonnet" });
+  assert.equal(resolveModel(saved, offline, null).model, paste);
+  assert.equal(resolveModel(saved, offline, managedKey(paste, paste.revision)).model, paste);
 });

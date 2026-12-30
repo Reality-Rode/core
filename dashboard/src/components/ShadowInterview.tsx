@@ -162,7 +162,7 @@ export function ShadowInterview({
             setError("The local Studio worker is busy. Try again when the current request finishes.");
             break;
           default:
-            setError(providerError(message) ?? (local
+            setError(providerError(message, selection.model?.provider) ?? (local
               ? "Couldn't prepare scenarios. Check the draft and try again."
               : "Couldn't prepare scenarios. Check the connection or try on this device."));
         }
@@ -264,7 +264,7 @@ export function ShadowInterview({
             </div>
             <div className="mt-3 space-y-2">
               <ModelPicker setup={connections} legacy={offlineScenarios} value={selection.value}
-                onChange={value => { setPicked(value); setError(""); }} disabled={pending} unavailable={selection.unavailable} />
+                onChange={value => { setPicked(value); setError(""); }} disabled={pending} unavailable={selection.unavailable} failed={Boolean(error)} />
               {selection.model && <p className="text-xs">
                 {selection.model.provider === "claude-code" ? "The prompt includes approved draft details and your example."
                   : <>Scenario generation sends approved details from the draft and your example to {sourceLabel(selection.model)}.</>} Your answers stay here.

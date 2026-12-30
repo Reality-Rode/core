@@ -1,4 +1,4 @@
-export const managedProviders = ["codex-local", "gemini", "claude-code"] as const;
+export const managedProviders = ["codex-local", "gemini", "claude-local", "claude-code"] as const;
 export type ManagedProvider = typeof managedProviders[number];
 export type ModelSource = { provider: ManagedProvider; model: string; handoff?: "manual" };
 export type ManagedSelection = ModelSource & { choice: string; revision: string };
@@ -11,6 +11,7 @@ export type ProviderConnection = {
   signed_in: boolean;
   login_pending: boolean;
   refusal: string | null;
+  billing?: "subscription" | "api" | null;
   models: CatalogModel[];
 };
 export type ModelCatalog = { ok: true; providers: ProviderConnection[]; default: ModelSource | null };
@@ -19,10 +20,11 @@ export type LegacyModel = { id: string; label: string; available: boolean; local
 export const providerNames: Record<ManagedProvider, string> = {
   "codex-local": "Codex · ChatGPT",
   gemini: "Gemini · Google",
-  "claude-code": "Claude · Copy and paste",
+  "claude-local": "Claude Code (automatic)",
+  "claude-code": "Claude chat (copy and paste)",
 };
 export function modelLabel(source: ModelSource) {
-  if (source.provider !== "claude-code") return source.model;
+  if (source.provider !== "claude-code" && source.provider !== "claude-local") return source.model;
   return source.model.charAt(0).toUpperCase() + source.model.slice(1);
 }
 
@@ -32,7 +34,51 @@ export function sourceLabel(source: ModelSource) {
       ? "Pasted reply · " + modelLabel(source) + " requested · model unverified"
       : "Claude " + modelLabel(source);
   }
+  if (source.provider === "claude-local") return "Claude " + modelLabel(source) + " · Claude Code";
   return source.model + " · " + providerNames[source.provider];
+}
+
+export function optionLabel(source: ModelSource) {
+  return source.provider === "claude-code" ? "Claude " + modelLabel(source) + " · Copy and paste"
+    : source.provider === "claude-local" ? sourceLabel(source) : source.model;
+}
+
+// Studio never signs in or out of Claude Code. Each state has one next step
+// that the operator takes in Claude Code itself.
+export function claudeCodeState(connection?: ProviderConnection): {
+  label: string; next?: string; command?: string; install?: boolean;
+} {
+  if (!connection) return { label: "Status unavailable", next: "Refresh status to check Claude Code." };
+  if (!connection.installed || connection.refusal === "REFUSE_NOT_INSTALLED") return {
+    label: "Not installed", next: "Install Claude Code on this computer, then refresh status.", install: true,
+  };
+  if (connection.refusal === "REFUSE_CLI_VERSION") return {
+    label: "Update needed", next: "Run this command in a terminal, then refresh status.", command: "claude update",
+  };
+  if (connection.refusal === "REFUSE_SIGNED_OUT") return {
+    label: "Signed out", next: "Run this command in a terminal and sign in, then refresh status.", command: "claude auth login",
+  };
+  if (connection.refusal === "REFUSE_AUTH_POLICY") return {
+    label: "Account not supported", next: "Studio can’t use this sign-in. Run this command in a terminal and choose a Claude account, then refresh status.",
+    command: "claude auth login",
+  };
+  if (connection.refusal || !connection.signed_in) return {
+    label: "Not working", next: providerError(connection.refusal ?? "", "claude-local") ?? "Studio couldn’t check Claude Code. Refresh status to try again.",
+  };
+  return { label: "Ready" };
+}
+
+export function billingNote(connection?: ProviderConnection) {
+  return connection?.billing === "subscription" ? "Uses your Claude subscription."
+    : connection?.billing === "api" ? "Uses the API key set up in Claude Code. You pay for each request." : "";
+}
+
+// Offer the same model in copy and paste. The user decides whether to switch.
+export function pasteAlternative(catalog: ModelCatalog | null, value: string) {
+  let key: unknown;
+  try { key = JSON.parse(value); } catch { return undefined; }
+  if (!Array.isArray(key) || key[0] !== "managed" || key[1] !== "claude-local") return undefined;
+  return availableModels(catalog).find(item => item.provider === "claude-code" && item.model === key[2]);
 }
 
 export function isManagedProvider(provider: string): provider is ManagedProvider {
@@ -83,7 +129,7 @@ export function selectionPayload(resolved: ReturnType<typeof resolveModel>) {
 
 export function verifiedAuthorizationUrl(provider: ManagedProvider, value: string) {
   const message = "The provider returned an unsupported sign-in address.";
-  if (provider === "claude-code") throw new Error(message);
+  if (provider === "claude-code" || provider === "claude-local") throw new Error(message);
   let url: URL;
   try { url = new URL(value); } catch { throw new Error(message); }
   const origins = provider === "gemini" ? ["https://accounts.google.com"] : ["https://auth.openai.com", "https://chatgpt.com"];
@@ -91,7 +137,31 @@ export function verifiedAuthorizationUrl(provider: ManagedProvider, value: strin
   return url.href;
 }
 
-export function providerError(code: string) {
+function claudeCodeError(code: string) {
+  switch (code) {
+    case "REFUSE_NOT_INSTALLED": return "Claude Code isn’t installed on this computer. Open AI settings for the next step.";
+    case "REFUSE_CLI_VERSION": return "Claude Code needs an update. Open AI settings for the next step.";
+    case "REFUSE_SIGNED_OUT":
+    case "REFUSE_AUTH_EXPIRED": return "Claude Code is signed out. Open AI settings for the next step.";
+    case "REFUSE_AUTH_POLICY": return "Studio can’t use this Claude Code sign-in. Open AI settings for the next step.";
+    case "REFUSE_ACCOUNT_CHANGED": return "The Claude Code account changed. Refresh status in AI settings and choose the model again.";
+    case "REFUSE_QUOTA":
+    case "REFUSE_RATE_LIMIT": return "Your Claude account reached its usage limit. Try again later or choose another model.";
+    case "REFUSE_TIMEOUT": return "Claude Code took too long to answer. Try again when ready.";
+    case "REFUSE_LAUNCH": return "Claude Code couldn’t start. Check that it opens in a terminal, then try again.";
+    case "REFUSE_CONNECTION_LOST": return "Claude Code couldn’t finish the request. Check your internet connection and try again.";
+    case "REFUSE_MANAGED_SETTINGS":
+    case "REFUSE_TOOL_ISOLATION": return "Claude Code loaded extra settings or tools, so Studio didn’t use its reply. Your company’s settings may cause this.";
+    case "REFUSE_TURN_INPUT": return "This request is too large for Claude Code. Shorten it and try again.";
+    case "REFUSE_PROTOCOL":
+    case "REFUSE_RESPONSE_SIZE": return "Studio couldn’t read Claude Code’s reply. Try again.";
+    default: return undefined;
+  }
+}
+
+export function providerError(code: string, provider?: string): string | undefined {
+  const specific = provider === "claude-local" ? claudeCodeError(code) : undefined;
+  if (specific) return specific;
   switch (code) {
     case "REFUSE_CLAUDE_CANCEL_PENDING": return "We couldn’t confirm the cancellation. Your draft is still here.";
     case "REFUSE_CLAUDE_CANCELLED": return "Cancelled. Your work is still here.";
