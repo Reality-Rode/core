@@ -1261,7 +1261,7 @@ def studio_workflow(
 
 def _printable(command: str, out: dict[str, Any]) -> dict[str, Any]:
     # Local editor round trips must preserve the owner's source verbatim.
-    if command in ("workflow-draft", "pack"):
+    if command in ("workflow-draft", "pack", "guides"):
         return out
     if command == "get-doc" and out.get("ok") is not False:
         return {
@@ -1322,6 +1322,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("pack")
     sub.add_parser("preview")
     sub.add_parser("stage")
+    sub.add_parser("guides")
 
     p_list = sub.add_parser("list")
     p_list.add_argument("--status", default=None)
@@ -1364,6 +1365,12 @@ def main(argv: list[str] | None = None) -> int:
             if not args.org or args.knowledge_dir is not None or args.evals_dir is not None:
                 raise ValueError("Select an explicit organization without path overrides")
             out = {"ok": True, **handle_pack(org.code_root, org.org_id, _read_stdin_json())}
+        elif args.cmd == "guides":
+            from .studio_guides import studio_guides
+
+            if not args.org or args.knowledge_dir is not None or args.evals_dir is not None:
+                raise ValueError("Select an explicit organization without path overrides")
+            out = {"ok": True, **studio_guides(org, _read_stdin_json())}
         elif args.cmd == "workflow-draft":
             from .workflow_draft import workflow_draft
 
@@ -1427,7 +1434,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             return 2
     except Exception as exc:
-        print(json.dumps(redact_obj({"ok": False, "error": str(exc)})))
+        error = str(exc)
+        if args.cmd == "guides" and not isinstance(exc, ValueError):
+            error = "Guides backend unavailable"
+        print(json.dumps(redact_obj({"ok": False, "error": error})))
         return 1
 
     print(json.dumps(_printable(args.cmd, out)))

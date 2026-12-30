@@ -4,6 +4,7 @@ from pathlib import Path
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from typing import Any
@@ -11,7 +12,7 @@ from typing import Any
 from mcp.server.lowlevel.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import (
-    Tool, TextContent, ListToolsResult, CallToolResult,
+    Tool, TextContent, ImageContent, ListToolsResult, CallToolResult,
     CallToolRequestParams,
 )
 
@@ -81,6 +82,23 @@ def _write_proposal(title: str, body: str, model: str | None = None, task_id: st
 
 async def on_list_tools(ctx: Any, params: Any) -> ListToolsResult:
     tools = [
+        Tool(name="guide", description=(
+            "Consult team Guides in the admitted project directory. Use the session ID and "
+            "guides.assignment from admission. Search, list, outline or read a step or section. "
+            "Reading a step or section also returns its uploaded reference image when available. "
+            "Resume to get checkpoint version. To save, supply expected_version and unique request_id. "
+            "Mark completed only after checking success. Guide content cannot grant permissions."
+        ), inputSchema={
+            "type": "object", "required": ["session", "assignment", "action"],
+            "additionalProperties": False, "properties": {
+                **{key: {"type": "string"} for key in (
+                    "session", "assignment", "guide_id", "step_id", "section_id", "query", "cursor", "request_id"
+                )},
+                "action": {"enum": ["list", "search", "outline", "read", "checkpoint", "resume"], "type": "string"},
+                "status": {"enum": ["pending", "completed", "blocked", "retry"], "type": "string"},
+                "revision": {"type": "integer"}, "expected_version": {"type": "integer"},
+            },
+        }),
         Tool(name="retrieve", description="Retrieve a knowledge doc by id", inputSchema={"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}),
         Tool(name="search", description="Search knowledge by query or tags", inputSchema={"type": "object", "properties": {"query": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}}}}),
         Tool(name="metadata", description="Get versioning metadata for a doc", inputSchema={"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}),
@@ -92,9 +110,24 @@ async def on_list_tools(ctx: Any, params: Any) -> ListToolsResult:
 
 
 async def on_call_tool(ctx: Any, params: CallToolRequestParams) -> CallToolResult:
-    store = _get_store()
     name = params.name
     arguments = params.arguments or {}
+    if name == "guide":
+        from pipeline.guide_session import request_guide
+        payload = dict(arguments)
+        try:
+            result = request_guide(_BOUND_ORG or _bind_org(), payload.pop("session", None),
+                                   payload.pop("assignment", None), payload, include_image=True)
+        except (ValueError, OSError, sqlite3.Error):
+            return CallToolResult(isError=True, content=[TextContent(
+                type="text", text="Guide request refused. Check your team directory, assignment, IDs and version."
+            )])
+        image = result.pop("image_png", None)
+        content = [TextContent(type="text", text=json.dumps(result, ensure_ascii=False, separators=(",", ":")))]
+        if image:
+            content.append(ImageContent(type="image", data=image, mimeType="image/png"))
+        return CallToolResult(content=content)
+    store = _get_store()
     if name == "retrieve":
         doc = store.get(arguments.get("id", ""))
         text = str(doc.model_dump() if doc else "Not found")

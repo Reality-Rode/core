@@ -97,6 +97,7 @@ def build_assignment_pack(
     task: str, max_pack_bytes: int, budget_notes: int = 4,
     restrictions: Sequence[Mapping[str, object]] = (), handoff: str | None = None,
     provider: str | None = None,
+    guide_hints: Callable[[dict], dict | None] | None = None,
 ) -> dict[str, object]:
     """Build a deterministic, digest-sealed snapshot from trusted assignment inputs."""
     if type(max_pack_bytes) is not int or max_pack_bytes < 1:
@@ -116,12 +117,16 @@ def build_assignment_pack(
     if "edit-code" in pack["forbidden"]:
         actions = [action for action in actions if action != "propose_patch"]
     pack["permissions"] = {"allowed_actions": actions, "exclusive_paths": paths, "denied_paths": denied}
+    if guide_hints and (guides := guide_hints(pack)):
+        pack["guides"] = guides
     mandatory = {role_id, *pack["required_ids"]}
     while True:
         payload = _serialized(pack)
         sealed = {**pack, "pack_digest": "sha256:" + hashlib.sha256(payload).hexdigest()}
         if len(_serialized(sealed)) <= max_pack_bytes:
             return sealed
+        if pack.pop("guides", None) is not None:
+            continue
         if pack["injected_ids"][-1] in mandatory:
             _refuse("REFUSE_POLICY", "pack byte budget cannot fit required knowledge: " + ", ".join(sorted(mandatory)))
         pack["injected"].pop()
