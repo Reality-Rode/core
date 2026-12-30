@@ -1,16 +1,16 @@
 ## Summary
 
-Stop Studio's Claude Code connection from sending the content of a file that is only named in the text.
+Stop other Claude Code sessions on the same computer from adding text to a Studio draft.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/studio_providers/claude_cli.py:L54`](https://github.com/Reality-Rode/core/blob/fix/studio-file-mentions/packages/pipeline/src/pipeline/studio_providers/claude_cli.py#L54) turns off Claude Code's attachment handling for every request.
-- [`packages/pipeline/tests/claude_code/test_studio_drafting_cli.py:L64`](https://github.com/Reality-Rode/core/blob/fix/studio-file-mentions/packages/pipeline/tests/claude_code/test_studio_drafting_cli.py#L64) names a file in the text and checks that its content is not in the request.
-- [`docs/studio-connections.md:L41`](https://github.com/Reality-Rode/core/blob/fix/studio-file-mentions/docs/studio-connections.md#L41) says how such text is handled.
+- [`packages/pipeline/src/pipeline/studio_providers/claude_cli.py:L43`](https://github.com/Reality-Rode/core/blob/fix/studio-session-messages/packages/pipeline/src/pipeline/studio_providers/claude_cli.py#L43) refuses messages from other sessions for every request.
+- [`packages/pipeline/tests/claude_code/test_studio_drafting_cli.py:L77`](https://github.com/Reality-Rode/core/blob/fix/studio-session-messages/packages/pipeline/tests/claude_code/test_studio_drafting_cli.py#L77) sends a message during a draft and checks that it does not reach the request.
+- [`docs/studio-connections.md:L41`](https://github.com/Reality-Rode/core/blob/fix/studio-session-messages/docs/studio-connections.md#L41) says so.
 
 ## Why
 
-Claude Code expands `@path` in a prompt into that file's content before the model runs. Turning tools off does not stop this. Text pasted into Studio could therefore send a readable local file to Claude without the form saying so.
+Claude Code sessions of one person can message each other. A message sent while Studio was drafting became part of the prompt, so it could change or spoil the draft. The [isolation study](https://github.com/Reality-Rode/core/pull/151) found this.
 
 ## Subsystem Impact
 
@@ -18,5 +18,5 @@ Studio's **Claude Code (automatic)** connection only.
 
 ## Verification
 
-- The new test fails without the change, with the file's content in the request, and passes with it.
-- The Studio drafting tests against the real CLI pass offline, and 77 related Studio tests pass.
+- The new test fails without the change because the message is in the request, and passes with it.
+- The Studio drafting tests against the real CLI and the related Studio tests pass offline.
