@@ -39,6 +39,32 @@ item and gate at its highest recorded severity. The rolling window uses the requ
 so an old first request never turns a recent repair into a new first review. Canceled requests
 are excluded from coverage. Missing denominators are unavailable. Snapshot counts can overlap.
 
+### Check the first real assignment
+
+Rehearse from the repository root with `python -B -m pytest -q packages/pipeline/tests/test_review_capture.py`. This uses disposable stores and no provider calls. The mixed fixture reconciles eight code-review IDs. One cancellation leaves seven eligible requests. Five have decisions, one remains open and one has conflicting receipts. Two of three decided first rounds returned, one high and one unrated. Both corrections passed, giving two returns in five decided rounds. Separate loss tests remove a synthetic acceptance or return event and expect zero decisions out of one eligible request.
+
+1. Before dispatch, note the checkout, organization, source, gate, work item, round and exact submission in the private assignment log. Follow the [legacy registration](review-ledger.md#open-a-request-at-assignment) or [managed assignment](managed-reviews.md) instructions. Keep the first request in the sample even if evidence goes missing.
+2. Check the request twice, at assignment and after the verdict. From the selected checkout with its Python packages loaded, run the following locally. Replace the organization, source and request ID. For managed reviews, compare the printed predecessors with the assigned inputs. For legacy reviews, match the registration receipt and rehash the reviewed bytes before recording the decision.
+
+```python
+from pathlib import Path
+from pipeline.org_context import resolve_org
+from pipeline.review_metrics import load_reviews, summarize_reviews
+
+org = resolve_org(Path.cwd(), "default")
+expected = ("legacy", "save-review-1")
+rows = load_reviews(org.data_dir, org.org_id)
+matches = [r for r in rows if r["gate"] == "review" and (r["source"], r["request_id"]) == expected]
+if len(matches) != 1:
+    raise SystemExit("Expected one matching code-review assignment. Check registration, filters and store.")
+row = matches[0]
+print(row["round"], row["status"], row["decision"], row.get("predecessor_submission_ids"))
+print(summarize_reviews(rows)["all"]["review"])
+```
+
+3. In Overview, choose **All requests** under **How often does work come back?** Compare **Code review** with `reviews.all.review` in the refreshed `metrics.json` and the latest `history.jsonl` entry. On an otherwise quiet ledger, assignment adds one to `coverage.n`. A linked verdict changes open to decided and adds one to `coverage.count` and `all_rounds.n`. Only round one increments `first.n`. An identical retry changes none of these. With concurrent activity, reconcile all intervening IDs privately.
+4. A zero denominator gives no rate. With no eligible assignments in the independent log, an empty report is expected. With an expected ID absent, check the selected checkout and organization, registration receipt, gate, drill or mock filters and source readability. The 30-day view uses assignment time. An open request needs a linked verdict. Investigate missing, conflicting or invalid evidence before continuing. Never backfill a verdict from a passing turn, or publish IDs, findings or raw receipts.
+
 ### First 20 code-review requests
 
 Use one organization and an agreed start time. The coordinator records the next 20 consecutive real code-review assignments privately, including clean approvals and repeat rounds. Keep test, security and experimental gates out of this sample. A retried delivery for the same request counts once. Use the [ledger](review-ledger.md) or [managed review rules](managed-reviews.md) for the relevant source.
