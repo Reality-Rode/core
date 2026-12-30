@@ -78,6 +78,8 @@ def resolve_org(code_root: Path, org_id: str = "default", *, manifest_loader: Ca
         root = code_root
     else:
         orgs = confined_path(code_root, "orgs")
+        if orgs != code_root / "orgs":
+            raise ValueError("Redirected orgs directory crosses the organization boundary")
         if not orgs.is_dir():
             raise ValueError(f"Unknown organization: {org_id}")
         matches = [p.name for p in orgs.iterdir() if p.name.casefold() == org_id.casefold()]
@@ -104,6 +106,12 @@ def resolve_org(code_root: Path, org_id: str = "default", *, manifest_loader: Ca
         target_path = Path(manifest.target_repo.path).expanduser()
         target = (target_path if target_path.is_absolute() else code_root / target_path).resolve()
     fields = {name + "_dir": confined_path(root, name) for name in ("knowledge", "evals", "data", "traces", "research")}
+    # The default root also contains every named organization. Confinement to
+    # the checkout alone would allow a link to expose a sibling's private tree.
+    if org_id == "default" and any(
+        path == root or path.is_relative_to(root / "orgs") for path in fields.values()
+    ):
+        raise ValueError("Default directory crosses the organization boundary")
     if manifest:
         for path in (manifest.evals.injection_suite, manifest.evals.role_evals, manifest.evals.cases):
             confined_path(root, path)
