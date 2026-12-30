@@ -7,8 +7,11 @@ place, so an interrupted backup is never listed. Digests detect damage, not tamp
 from __future__ import annotations
 
 import argparse
-from contextlib import closing, nullcontext
+from collections.abc import Iterator
+from contextlib import closing, contextmanager, nullcontext
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+import errno
 import hashlib
 import json
 import os
@@ -18,11 +21,12 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
 import time
 
-from .org_resolver import _DEVICES, OrgPaths, find_code_root, validate_slug
+from .org_resolver import _DEVICES, OrgPaths, validate_slug
 from .session_management import session_file_lock
 
 DEFINITIONS = ("org.yaml", "knowledge", "evals")
@@ -33,13 +37,41 @@ _SQLITE = b"SQLite format 3\0"
 _SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
 _ATTEMPTS = 5
 _SQLITE_SECONDS = 120
+_SQLITE_PAGES = 1000
+_SQLITE_RESTARTS = 3
+_LOCK_SECONDS = 60
+_HOLD_SECONDS = 3
+_IN_MEMORY = 16 << 20
 
 
 class BackupError(ValueError):
     """The backup or restore stopped before publishing anything."""
 
 
+class _Changed(BackupError):
+    pass
+
+
+class BackupBusy(BackupError):
+    """Another backup of this organization is running."""
+
+
 # Paths
+
+
+@dataclass(frozen=True)
+class _Source:
+    """One organization's folder and the resolved folders that belong in its backup."""
+
+    root: Path
+    bases: tuple[Path, ...]
+
+    @classmethod
+    def of(cls, root: Path) -> _Source:
+        return cls(root, tuple(_real(root) / name for name in DEFINITIONS + RECORDS))
+
+    def includes(self, target: Path) -> bool:
+        return any(target == base or target.is_relative_to(base) for base in self.bases)
 
 
 def _io(path: Path) -> Path:
@@ -61,29 +93,34 @@ def _is_link(path: Path) -> bool:
     return path.is_symlink() or os.path.isjunction(path)
 
 
-def _included(root: Path, target: Path) -> bool:
-    """Whether a resolved path belongs to this organization's backed-up folders."""
-    return any(target == base or target.is_relative_to(base) for base in (_real(root) / name for name in DEFINITIONS + RECORDS))
-
-
-def _outside_checkouts(folder: Path, org: OrgPaths | None = None) -> None:
-    for path in {folder, _real(folder)}:
+def _checkout(folder: Path) -> Path | None:
+    """Return the Git checkout that contains a path, if any."""
+    for path in (folder, _real(folder)):
         for parent in (path, *path.parents):
             marker = parent / ".git"
             # Linked worktrees use a .git file. An empty .git folder is not a checkout.
             if marker.is_file() or os.path.lexists(marker / "HEAD"):
-                raise BackupError("Choose a backup folder outside every Git checkout")
-    if org is not None:
-        for root in (org.code_root, org.org_root, org.target_repo_root):
-            if _real(folder).is_relative_to(_real(root)):
-                raise BackupError("Choose a backup folder outside the checkout and project")
+                return parent
+    return None
+
+
+def _outside_checkouts(folder: Path, org: OrgPaths) -> None:
+    if _checkout(folder):
+        raise BackupError("Choose a backup folder outside every Git checkout")
+    for root in (org.code_root, org.org_root, org.target_repo_root):
+        if _real(folder).is_relative_to(_real(root)):
+            raise BackupError("Choose a backup folder outside the checkout and project")
+
+
+def _absolute(path: Path, purpose: str) -> Path:
+    if not Path(path).is_absolute():
+        raise BackupError(f"The {purpose} folder must be an absolute path")
+    # Check and write the same spelling. Resolving ".." after a link leads elsewhere.
+    return Path(os.path.abspath(path))
 
 
 def _folder(destination: Path, org_id: str) -> Path:
-    destination = Path(destination)
-    if not destination.is_absolute():
-        raise BackupError("The backup folder must be an absolute path")
-    folder = _io(destination / validate_slug(org_id))
+    folder = _io(_absolute(destination, "backup") / validate_slug(org_id))
     if _is_link(folder):
         raise BackupError("The organization's backup folder must not be a link")
     return folder
@@ -104,10 +141,20 @@ def _backup_folder(destination: Path, org_id: str, backup_id: str) -> Path:
 def _write_json(path: Path, value: dict) -> bytes:
     raw = json.dumps(value, indent=1, sort_keys=True).encode()
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".write-", delete=False) as stream:
-        stream.write(raw)
-        stream.flush()
-        os.fsync(stream.fileno())
-    _rename(Path(stream.name), path, replace=True)
+        temporary = Path(stream.name)
+        try:
+            stream.write(raw)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            stream.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        _rename(temporary, path, replace=True)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     return raw
 
 
@@ -131,12 +178,28 @@ def _digest(path: Path) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
+def _create(path: Path):
+    """Create a private file. Windows uses the folder's permissions."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb")
+
+
+def _reason(exc: BaseException) -> str:
+    """Describe a failure without the full paths that system errors include."""
+    if isinstance(exc, ValueError):
+        return str(exc)
+    if isinstance(exc, sqlite3.Error):
+        return f"SQLite could not read a database ({getattr(exc, 'sqlite_errorname', type(exc).__name__)})"
+    return getattr(exc, "strerror", None) or type(exc).__name__
+
+
 def _signature(entry: os.stat_result) -> tuple:
     return entry.st_dev, entry.st_ino, entry.st_size, entry.st_mtime_ns
 
 
-def _walk(root: Path, name: str, skipped: list[dict]) -> list[Path]:
+def _walk(source: _Source, name: str, skipped: list[dict]) -> list[Path]:
     """List regular files under one top-level name without following links."""
+    root = source.root
     found, pending = [], [root / name]
     while pending:
         path = pending.pop()
@@ -144,18 +207,27 @@ def _walk(root: Path, name: str, skipped: list[dict]) -> list[Path]:
         try:
             entry = path.lstat()
             if _is_link(path):
-                if path == root / name or not _included(root, _real(path)):
+                if path == root / name or not source.includes(_real(path)):
                     raise BackupError(f"{label} is a link that leads outside this organization's records")
                 skipped.append({"path": label, "reason": "link to a folder or file already included"})
             elif stat.S_ISDIR(entry.st_mode):
                 pending.extend(path / child for child in os.listdir(path))
             elif not stat.S_ISREG(entry.st_mode):
                 skipped.append({"path": label, "reason": "not a regular file"})
-            elif not (path.name.endswith(".lock") and entry.st_size == 0):
+            elif path.name.endswith(".lock") and entry.st_size == 0:
+                continue
+            elif entry.st_nlink > 1 and "/.git/objects/" not in f"/{label}":
+                # The other name can belong to another organization. Local Git clones share objects.
+                raise BackupError(f"{label} is a hard link. Replace it with a separate copy")
+            else:
                 found.append(path)
         except FileNotFoundError:
             continue  # Records can be removed while the backup runs.
     return sorted(found)
+
+
+class _Restarted(Exception):
+    pass
 
 
 def _copy_sqlite(source: Path, target: Path, stage: Path) -> None:
@@ -164,114 +236,217 @@ def _copy_sqlite(source: Path, target: Path, stage: Path) -> None:
         plain = "\\\\" + plain[4:]
     deadline = time.monotonic() + _SQLITE_SECONDS
 
-    def progress(*_) -> None:
+    restarts, left = 0, None
+
+    def check(_status: int, remaining: int, _total: int) -> None:
+        nonlocal restarts, left
         if time.monotonic() > deadline:
             raise BackupError("A database stayed busy for too long")
+        restarts += left is not None and remaining >= left
+        left = remaining
+        if pages > 0 and restarts >= _SQLITE_RESTARTS:
+            raise _Restarted
 
     # SQLite cannot open long Windows paths, so build the copy near the top of the stage.
     copy = stage / "copy.sqlite3"
-    with closing(sqlite3.connect(Path(plain).as_uri() + "?mode=ro", uri=True, timeout=15)) as live:
-        with closing(sqlite3.connect(copy)) as saved:
-            live.backup(saved, progress=progress, sleep=0.05)
-            if saved.execute("PRAGMA quick_check").fetchone() != ("ok",):
-                raise BackupError("A database is damaged")
+    _create(copy).close()
+    try:
+        with closing(sqlite3.connect(Path(plain).as_uri() + "?mode=ro", uri=True, timeout=15)) as live:
+            wal = live.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+            with closing(sqlite3.connect(copy)) as saved:
+                # A reader blocks writers unless the store uses WAL, so release the lock between steps.
+                pages = -1 if wal else _SQLITE_PAGES
+                try:
+                    live.backup(saved, pages=pages, progress=check, sleep=0.05)
+                except _Restarted:
+                    # Every outside write starts the copy again. Finish in one pass instead.
+                    pages, left = -1, None
+                    live.backup(saved, pages=pages, progress=check, sleep=0.05)
+                saved.execute("PRAGMA trusted_schema=OFF")
+                saved.set_progress_handler(lambda: time.monotonic() > deadline, 10_000)
+                if saved.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                    raise BackupError("A database is damaged")
+    except sqlite3.OperationalError as exc:
+        if getattr(exc, "sqlite_errorname", "") in ("SQLITE_READONLY_ROLLBACK", "SQLITE_READONLY_RECOVERY"):
+            raise BackupError("A program stopped while writing this database. "
+                              "Open it once with the program that uses it, then back up again") from None
+        raise
     _rename(copy, target)
 
 
-def _copy_file(source: Path, target: Path, root: Path, stage: Path) -> dict | None:
-    """Copy one unchanged version of a file and describe it, or return None if it is gone."""
+def _open(path: Path):
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    return open(os.open(path, flags), "rb")
+
+
+def _read_file(path: Path, source: _Source) -> tuple[os.stat_result, bytes] | None:
+    """Read one unchanged version of a small file, or the start of a larger one."""
     for attempt in range(_ATTEMPTS):
         if attempt:
             time.sleep(0.05 * attempt)
         try:
-            before = source.lstat()
-            with open(os.open(source, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)), "rb") as stream:
-                if not os.path.samestat(before, os.fstat(stream.fileno())):
-                    continue
-                # A folder on the way can turn into a link after it was listed.
-                if not _included(root, _real(source)):
-                    raise BackupError("A link leads outside this organization's records")
-                head = stream.read(len(_SQLITE))
-                database = head == _SQLITE
-                size, digest = len(head), hashlib.sha256(head)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if not database:
-                    with target.open("wb") as copy:
-                        copy.write(head)
-                        while block := stream.read(1 << 20):
-                            copy.write(block)
-                            digest.update(block)
-                            size += len(block)
-            if database:
-                _copy_sqlite(source, target, stage)
-                size, checksum = _digest(target)
-            elif _signature(source.lstat()) != _signature(before) or size != before.st_size:
-                continue
-            else:
-                checksum = digest.hexdigest()
+            before = path.lstat()
+            # Windows refuses to replace an open file, so keep it open only for the read itself.
+            with _open(path) as stream:
+                opened = os.fstat(stream.fileno())
+                raw = stream.read(_IN_MEMORY + 1)
+            after = path.lstat()
         except FileNotFoundError:
-            target.unlink(missing_ok=True)
             return None
         except PermissionError:
             # Windows refuses a read while another process replaces the file.
             if os.name != "nt" or attempt == _ATTEMPTS - 1:
                 raise
             continue
-        return {"path": source.relative_to(root).as_posix(), "size": size, "sha256": checksum,
-                "mtime_ns": before.st_mtime_ns, "kind": "sqlite" if database else "file"}
+        if raw.startswith(_SQLITE):
+            unchanged = os.path.samestat(before, opened) and os.path.samestat(before, after)
+        else:
+            unchanged = _signature(before) == _signature(after) and os.path.samestat(before, opened) and (
+                len(raw) == before.st_size or before.st_size > _IN_MEMORY)
+        if unchanged:
+            # A folder on the way can turn into a link after it was listed.
+            if not source.includes(_real(path)):
+                raise BackupError("A link leads outside this organization's records")
+            return before, raw
     raise BackupError("A record kept changing while it was read")
 
 
+def _store(path: Path, read: tuple[os.stat_result, bytes], target: Path, source: _Source, stage: Path) -> dict:
+    """Write what was read to the backup and describe it."""
+    before, raw = read
+    database = raw.startswith(_SQLITE)
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if database:
+        _copy_sqlite(path, target, stage)
+    elif len(raw) <= _IN_MEMORY:
+        with _create(target) as copy:
+            copy.write(raw)
+    else:
+        with _open(path) as stream, _create(target) as copy:
+            if not os.path.samestat(before, os.fstat(stream.fileno())):
+                raise _Changed("A record was replaced while it was read")
+            shutil.copyfileobj(stream, copy, 1 << 20)
+    if database or len(raw) > _IN_MEMORY:
+        # These were opened by path again, so confirm that it still leads to the same file.
+        after = path.lstat()
+        if not os.path.samestat(before, after) or not source.includes(_real(path)):
+            raise _Changed("A record was replaced while it was read")
+        if not database and _signature(before) != _signature(after):
+            raise _Changed("A large record changed while it was read")
+        size, checksum = _digest(target)
+    else:
+        size, checksum = len(raw), hashlib.sha256(raw).hexdigest()
+    return {"path": path.relative_to(source.root).as_posix(), "size": size, "sha256": checksum,
+            "mtime_ns": before.st_mtime_ns, "kind": "sqlite" if database else "file"}
+
+
+@contextmanager
+def _waiting(lock) -> Iterator[None]:
+    """Wait for a harness lock. Windows gives up after ten seconds, so ask again."""
+    deadline = time.monotonic() + _LOCK_SECONDS
+    while True:
+        try:
+            lock_now = lock()
+            lock_now.__enter__()
+            break
+        except OSError as exc:
+            if exc.errno not in (errno.EDEADLK, errno.EACCES):
+                raise
+            if time.monotonic() > deadline:
+                raise BackupError("Another program kept this record locked") from None
+    try:
+        yield
+    finally:
+        lock_now.__exit__(None, None, None)
+
+
 def _record_lock(root: Path, path: Path):
-    """Use the harness's own lock for files it rewrites in place or appends to."""
+    """Return the harness's own lock for a file it rewrites in place, appends to or replaces."""
+    from .orgs import _CreationLock
+
     for data in (root / "data", root / "data" / "experiments" / "sessions"):
         plain = Path(str(data).removeprefix("\\\\?\\")) if not str(data).startswith("\\\\?\\UNC") else data
         if path == data / "role-runs.jsonl":
-            return session_file_lock(plain, "role-runs-log")
+            return lambda: session_file_lock(plain, "role-runs-log")
         if path.parent == data / "role-sessions":
-            return session_file_lock(plain, path.name)
-    return nullcontext()
+            return lambda: session_file_lock(plain, path.name)
+    if path == root / "data" / "teams.yaml" and (control := path.parent / ".team-setup").is_dir():
+        return lambda: _CreationLock(control / "lock")
+    return nullcontext
 
 
-def _copy_records(root: Path, name: str, files: Path, stage: Path, skipped: list[dict]) -> list[dict]:
+def _belongs_to_database(path: Path) -> bool:
+    if not path.name.endswith(_SQLITE_SIDECARS):
+        return False
+    try:
+        with _open(path.with_name(path.name.rsplit("-", 1)[0])) as stream:
+            return stream.read(len(_SQLITE)) == _SQLITE
+    except FileNotFoundError:
+        return False
+
+
+@contextmanager
+def _naming(path: Path, source: _Source) -> Iterator[None]:
+    try:
+        yield
+    except (BackupError, OSError, sqlite3.Error) as exc:
+        raise BackupError(f"{path.relative_to(source.root).as_posix()}: {_reason(exc)}") from exc
+
+
+def _copy_records(source: _Source, name: str, files: Path, stage: Path, skipped: list[dict]) -> list[dict]:
     copied = []
-    for path in _walk(root, name, skipped):
-        if path.name.endswith(_SQLITE_SIDECARS):
-            owner = path.with_name(path.name.rsplit("-", 1)[0])
-            try:
-                with owner.open("rb") as stream:
-                    if stream.read(len(_SQLITE)) == _SQLITE:
-                        continue  # The database copy already includes these pages.
-            except FileNotFoundError:
-                pass
-        label = path.relative_to(root).as_posix()
-        try:
-            # Hold each lock for one file only. Waiting writers fail after ten seconds on Windows.
-            with _record_lock(root, path):
-                item = _copy_file(path, files / path.relative_to(root), root, stage)
-        except (BackupError, OSError, sqlite3.Error) as exc:
-            reason = str(exc) if isinstance(exc, BackupError) else getattr(exc, "strerror", None) or type(exc).__name__
-            raise BackupError(f"{label}: {reason}") from exc
-        if item:
-            copied.append(item)
+    for path in _walk(source, name, skipped):
+        with _naming(path, source):
+            if _belongs_to_database(path):
+                continue  # The database copy already includes these pages.
+            target = files / path.relative_to(source.root)
+            for attempt in range(_ATTEMPTS):
+                try:
+                    # Hold each lock for one read only. Waiting writers fail after ten seconds on Windows.
+                    with _waiting(_record_lock(source.root, path)):
+                        read = _read_file(path, source)
+                        large = read and len(read[1]) > _IN_MEMORY and not read[1].startswith(_SQLITE)
+                        item = _store(path, read, target, source, stage) if large else None
+                    if read:
+                        copied.append(item or _store(path, read, target, source, stage))
+                    break
+                except (_Changed, FileNotFoundError):
+                    target.unlink(missing_ok=True)
+                    if attempt == _ATTEMPTS - 1:
+                        raise
+                    time.sleep(0.2 * (attempt + 1))
     return copied
 
 
-def _copy_definitions(org: OrgPaths, root: Path, files: Path, stage: Path, skipped: list[dict]) -> list[dict]:
-    """Copy definitions without the authoring lock, then use it to confirm that they still match."""
+def _copy_definitions(org: OrgPaths, source: _Source, files: Path, stage: Path, skipped: list[dict]) -> list[dict]:
+    """Read definitions in short holds of the authoring lock, then confirm that they all still match."""
     from .authoring import _authoring_lock
-
-    def state() -> dict:
-        return {str(path): _signature(path.lstat()) for name in DEFINITIONS for path in _walk(root, name, [])}
 
     for _ in range(_ATTEMPTS):
         links: list[dict] = []
-        before = state()
-        copied = [item for name in DEFINITIONS for item in _copy_records(root, name, files, stage, links)]
-        with _authoring_lock(org):
-            if state() == before:
-                skipped.extend(links)
-                return copied
+        copied, signatures, pending = [], {}, None
+        while pending is None or pending:
+            reads = []
+            with _waiting(lambda: _authoring_lock(org)):
+                started = time.monotonic()
+                if pending is None:
+                    pending = [path for name in DEFINITIONS for path in _walk(source, name, links)]
+                while pending and time.monotonic() - started < _HOLD_SECONDS:
+                    path = pending.pop()
+                    with _naming(path, source):
+                        if read := _read_file(path, source):
+                            signatures[path] = _signature(read[0])
+                            reads.append((path, read))
+            for path, read in reads:
+                with _naming(path, source):
+                    copied.append(_store(path, read, files / path.relative_to(source.root), source, stage))
+            if pending:
+                time.sleep(1.2)  # Windows waits a second between tries for a lock. Let writers in.
+        with _waiting(lambda: _authoring_lock(org)):
+            now = {path: _signature(path.lstat()) for name in DEFINITIONS for path in _walk(source, name, [])}
+        if now == signatures:
+            skipped.extend(links)
+            return copied
         for name in DEFINITIONS:
             if (files / name).is_dir():
                 shutil.rmtree(files / name)
@@ -309,10 +484,14 @@ def _load_manifest(folder: Path, org_id: str) -> dict:
         if (manifest["tool"], manifest["schema"], manifest["org_id"], manifest["id"]) != (
                 _TOOL, 1, org_id, folder.name.removeprefix(".partial-")):
             raise ValueError
-        datetime.fromisoformat(manifest["created_at"])
+        if datetime.fromisoformat(manifest["created_at"]).tzinfo is None or not isinstance(manifest["source"], str):
+            raise ValueError
         for item in manifest["files"]:
-            if type(item["size"]) is not int or type(item["mtime_ns"]) is not int or not isinstance(item["sha256"], str):
+            if (type(item["size"]) is not int or type(item["mtime_ns"]) is not int or not isinstance(item["sha256"], str)
+                    or not isinstance(item["path"], str)):
                 raise ValueError
+        if any(not isinstance(item["path"], str) or not isinstance(item["reason"], str) for item in manifest["skipped"]):
+            raise ValueError
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         raise BackupError("The backup manifest is missing or damaged") from None
     paths = [item["path"] for item in manifest["files"]]
@@ -330,6 +509,8 @@ def _problems(folder: Path, manifest: dict) -> list[str]:
             problems.append(f"{path.relative_to(folder).as_posix()}: unexpected link")
         elif path.is_dir():
             pending.extend(path / child for child in os.listdir(path))
+        elif path != root and not path.is_file():
+            problems.append(f"{path.relative_to(folder).as_posix()}: not a regular file")
         elif path != root:
             present.add(path.relative_to(root).as_posix())
     expected = {item["path"]: item for item in manifest["files"]}
@@ -397,8 +578,13 @@ def list_backups(destination: Path, org_id: str) -> list[dict]:
                 except BackupError:
                     continue
                 found.append({"id": path.name, "created_at": manifest["created_at"], "files": len(manifest["files"]),
+                              "records": _records(manifest["files"]), "source": manifest["source"],
                               "bytes": sum(item["size"] for item in manifest["files"])})
     return sorted(found, key=lambda item: item["id"])
+
+
+def _records(files: list[dict]) -> int:
+    return sum(item["path"].startswith("data/") for item in files)
 
 
 def status(destination: Path, org_id: str) -> dict:
@@ -406,7 +592,10 @@ def status(destination: Path, org_id: str) -> dict:
     state, backups = _state(folder), list_backups(destination, org_id)
     unreadable = [] if not folder.is_dir() else sorted(
         path.name for path in folder.iterdir() if _ID.fullmatch(path.name) and path.name not in {item["id"] for item in backups})
-    return {"org_id": org_id, "last_success": state.get("last_success"), "last_failure": state.get("last_failure"),
+    # A backup can be complete even if the tool stopped before it saved its status.
+    newest = max(backups, key=lambda item: item["created_at"], default=None)
+    success = {"at": newest["created_at"], "id": newest["id"]} if newest else state.get("last_success")
+    return {"org_id": org_id, "last_success": success, "last_failure": state.get("last_failure"),
             "unfinished_since": state.get("started_at"), "backups": len(backups), "unreadable": unreadable}
 
 
@@ -419,85 +608,131 @@ def verify_backup(destination: Path, org_id: str, backup_id: str) -> list[str]:
         return [str(exc)]
 
 
+@contextmanager
+def _exclusive(folder: Path) -> Iterator[None]:
+    """Refuse a second backup at once, so scheduled runs never queue behind a slow one."""
+    path = folder / ".backup.lock"
+    if _is_link(path):
+        raise BackupError("The backup lock must not be a link")
+    handle = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise BackupBusy("Another backup is running") from None
+        yield
+    finally:
+        os.close(handle)
+
+
+def record_failure(destination: Path, org_id: str, exc: BaseException, now: datetime | None = None) -> None:
+    """Show a run that failed before it could start in `status`. Never create a backup folder for it."""
+    try:
+        folder = _folder(destination, org_id)
+        if isinstance(exc, BackupBusy) or not _state(folder):
+            return
+        with _exclusive(folder):
+            state = _state(folder)
+            state["last_failure"] = {"at": _stamp(now or datetime.now(UTC)), "error": _reason(exc)}
+            _write_json(folder / "state.json", state)
+    except (OSError, ValueError):
+        pass  # The command still reports the original failure.
+
+
 def create_backup(org: OrgPaths, destination: Path, *, keep: int | None = None,
                   if_older_than: timedelta | None = None, now: datetime | None = None) -> dict:
     """Back up one organization. The destination must be outside every checkout."""
-    from .orgs import _CreationLock
-
     if keep is not None and keep < 1:
         raise BackupError("Keep at least one backup")
+    destination = _absolute(destination, "backup")
     folder = _folder(destination, org.org_id)
-    _outside_checkouts(Path(destination), org)
-    _outside_checkouts(Path(destination) / org.org_id, org)
+    _outside_checkouts(destination, org)
+    _outside_checkouts(destination / org.org_id, org)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        lock = _CreationLock(folder / ".backup.lock")
-        lock.__enter__()
-    except OSError:
-        raise BackupError("Another backup is running") from None
-    try:
-        now = now or datetime.now(UTC)
+    now = now or datetime.now(UTC)
+    with _exclusive(folder):
         source = hashlib.sha256(str(_real(org.org_root)).encode()).hexdigest()
         state = _state(folder)
-        if state.get("source", source) != source:
+        earlier = list_backups(destination, org.org_id)
+        if state.get("source", source) != source or any(item["source"] != source for item in earlier):
             raise BackupError("This folder holds backups from another checkout. Choose a different one")
+        if started := state.get("started_at"):
+            if not any(item["created_at"] == started for item in earlier):
+                state["last_failure"] = {"at": started, "error": "The backup was interrupted"}
+            state["started_at"] = None
+        _clear_leftovers(folder)  # Before any write, so a full disk can recover.
         if if_older_than is not None:
-            ages = [(now - datetime.fromisoformat(item["created_at"]), item["id"])
-                    for item in list_backups(destination, org.org_id)]
+            ages = [(now - datetime.fromisoformat(item["created_at"]), item["id"]) for item in earlier]
             recent = [item for item in ages if timedelta(0) <= item[0] < if_older_than]
             if recent:
+                if started:
+                    _write_json(folder / "state.json", state)
                 return {"created": False, "id": min(recent)[1], "reason": "A recent backup exists"}
-        if state.get("started_at"):
-            state["last_failure"] = {"at": state["started_at"], "error": "The backup was interrupted"}
+        backup_id = f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
+        stage = folder / f".partial-{backup_id}"
         state |= {"tool": _TOOL, "source": source, "started_at": _stamp(now)}
-        _write_json(folder / "state.json", state)
-        stage = None
         try:
-            _clear_leftovers(folder)
-            backup_id = f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
-            stage = folder / f".partial-{backup_id}"
-            result = _build(org, stage, backup_id, now)
+            _write_json(folder / "state.json", state)
+            result = _build(org, stage, backup_id, now, source)
+            if not result["records"] and any(item["records"] for item in earlier):
+                # A recreated checkout starts empty. Never let that look like a successful backup.
+                raise BackupError("There are no records under data, but earlier backups have some. Check the checkout")
             _publish(stage, folder / backup_id)
         except BaseException as exc:
-            state["last_failure"] = {"at": _stamp(now), "error": str(exc) or type(exc).__name__}
-            state["started_at"] = None
-            _write_json(folder / "state.json", state)
-            if stage is not None and stage.exists():
-                shutil.rmtree(stage, ignore_errors=True)
+            shutil.rmtree(stage, ignore_errors=True)
+            state |= {"last_failure": {"at": _stamp(now), "error": _reason(exc)}, "started_at": None}
+            try:
+                _write_json(folder / "state.json", state)
+            except OSError:
+                pass  # Report the original failure.
             raise
-        state |= {"last_success": {"at": _stamp(now), "id": backup_id}, "started_at": None}
-        _write_json(folder / "state.json", state)
-        removed = []
-        if keep is not None:
+        removed, protected, problem = [], [], None
+        try:
+            state |= {"last_success": {"at": _stamp(now), "id": backup_id}, "started_at": None}
+            _write_json(folder / "state.json", state)
             # The backup just checked always stays, whatever the dates of the others say.
-            older = [item["id"] for item in list_backups(destination, org.org_id) if item["id"] != backup_id]
-            for old in older[:max(0, len(older) - (keep - 1))]:
-                _discard(folder / old)
-                removed.append(old)
-        return {"created": True, "id": backup_id, **result, "removed": removed}
-    finally:
-        lock.__exit__(None, None, None)
+            for item in earlier[:max(0, len(earlier) - (keep - 1))] if keep is not None else []:
+                # A sharp drop can mean lost records, so leave the larger backup for the owner to review.
+                if item["records"] > 2 * result["records"]:
+                    protected.append(item["id"])
+                else:
+                    _discard(folder / item["id"])
+                    removed.append(item["id"])
+        except OSError as exc:
+            problem = _reason(exc)  # The new backup is complete, so this is not a failed backup.
+        return {"created": True, "id": backup_id, **result, "removed": removed, "kept_larger": protected,
+                "cleanup_error": problem}
 
 
-def _build(org: OrgPaths, stage: Path, backup_id: str, now: datetime) -> dict:
-    root, files, skipped = _io(org.org_root), stage / "files", []
+def _build(org: OrgPaths, stage: Path, backup_id: str, now: datetime, source: str) -> dict:
+    origin, files, skipped = _Source.of(_io(org.org_root)), stage / "files", []
     files.mkdir(mode=0o700, parents=True)
-    copied = _copy_definitions(org, root, files, stage, skipped)
+    copied = _copy_definitions(org, origin, files, stage, skipped)
     for name in RECORDS:
-        copied += _copy_records(root, name, files, stage, skipped)
-    _write_manifest(stage, {"tool": _TOOL, "schema": 1, "id": backup_id, "org_id": org.org_id,
+        copied += _copy_records(origin, name, files, stage, skipped)
+    _write_manifest(stage, {"tool": _TOOL, "schema": 1, "id": backup_id, "org_id": org.org_id, "source": source,
                             "created_at": _stamp(now), "files": copied, "skipped": skipped})
     if problems := _problems(stage, _load_manifest(stage, org.org_id)):
         raise BackupError(f"The new backup did not match its manifest: {problems[0]}")
-    return {"files": len(copied), "bytes": sum(item["size"] for item in copied), "skipped": skipped}
+    return {"files": len(copied), "records": _records(copied), "bytes": sum(item["size"] for item in copied), "skipped": skipped}
 
 
 def restore_backup(destination: Path, org_id: str, backup_id: str, target: Path) -> dict:
     """Restore to a new or empty folder. Existing records are never replaced."""
     folder = _backup_folder(destination, org_id, backup_id)
-    target = Path(target)
-    if not target.is_absolute():
-        raise BackupError("The restore folder must be an absolute path")
+    target = _absolute(target, "restore")
+    if checkout := _checkout(target):
+        # An organization can return to the ignored orgs folder. Elsewhere, Git could publish the records.
+        ignored = subprocess.run(["git", "-C", str(checkout), "check-ignore", "-q", "--", str(target)], capture_output=True)
+        if ignored.returncode:
+            raise BackupError("Restore outside Git checkouts, or to a folder that Git ignores")
     if _real(target).is_relative_to(_real(_folder(destination, org_id))):
         raise BackupError("Restore outside the backup folder")
     output = _io(target)
@@ -511,8 +746,9 @@ def restore_backup(destination: Path, org_id: str, backup_id: str, target: Path)
     try:
         for item in manifest["files"]:
             path = stage / item["path"]
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with (folder / "files" / item["path"]).open("rb") as source, path.open("xb") as copy:
+            if os.path.lexists(path):
+                raise BackupError(f"{item['path']}: two names in the backup are the same here")
+            with (folder / "files" / item["path"]).open("rb") as source, _create(path) as copy:
                 shutil.copyfileobj(source, copy)
             if _digest(path) != (item["size"], item["sha256"]):
                 raise BackupError(f"{item['path']}: contents changed during the restore")
@@ -527,6 +763,7 @@ def restore_backup(destination: Path, org_id: str, backup_id: str, target: Path)
 
 
 def main(argv: list[str] | None = None) -> int:
+    import yaml
     from .org_context import resolve_org
 
     parser = argparse.ArgumentParser(description="Back up and restore one organization's private records.")
@@ -536,7 +773,7 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--org", required=True)
         command.add_argument("--destination", type=Path, required=True, help="Absolute folder outside every checkout")
         if name == "backup":
-            command.add_argument("--repo", type=Path, help="Checkout that holds the records")
+            command.add_argument("--repo", type=Path, required=True, help="Checkout that holds the records")
             command.add_argument("--keep", type=int, help="Remove older complete backups beyond this number")
             command.add_argument("--if-older-than-hours", type=float, help="Do nothing if a newer backup exists")
         if name in ("verify", "restore"):
@@ -548,8 +785,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "backup":
             hours = args.if_older_than_hours
-            result = create_backup(resolve_org(args.repo or find_code_root(), args.org), args.destination, keep=args.keep,
+            org = resolve_org(args.repo, args.org)
+            result = create_backup(org, args.destination, keep=args.keep,
                                    if_older_than=None if hours is None else timedelta(hours=hours))
+            result["source"] = str(org.org_root)
         elif args.command == "list":
             result = {"backups": list_backups(args.destination, args.org)}
         elif args.command == "status":
@@ -559,8 +798,10 @@ def main(argv: list[str] | None = None) -> int:
             ok, result = not problems, {"problems": problems}
         else:
             result = restore_backup(args.destination, args.org, args.backup, args.to)
-    except (ValueError, OSError, OverflowError, sqlite3.Error) as exc:
-        ok, result = False, {"error": str(exc)}
+    except (ValueError, OSError, OverflowError, sqlite3.Error, yaml.YAMLError) as exc:
+        if args.command == "backup":
+            record_failure(args.destination, args.org, exc)
+        ok, result = False, {"error": _reason(exc)}
     print(json.dumps({"ok": ok, **result}, indent=2))
     return 0 if ok else 1
 

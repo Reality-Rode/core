@@ -1,6 +1,7 @@
 """Back up and restore synthetic organizations. Never point these tests at real records."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
+import io
 import json
 import os
 from pathlib import Path
@@ -413,16 +414,16 @@ def test_two_checkouts_cannot_share_a_backup_folder(checkout, store, tmp_path):
 
 def test_definitions_changed_during_the_copy_are_copied_again(checkout, store, tmp_path, monkeypatch):
     role = checkout / "knowledge" / "roles" / "role-tester.md"
-    original, calls = record_backup._copy_file, []
+    original, calls = record_backup._store, []
 
-    def copy(source, target, *args):
-        result = original(source, target, *args)
+    def store_file(source, *args):
+        result = original(source, *args)
         if source.name == role.name and not calls:
             calls.append(1)
             role.write_text("promoted while copying")
         return result
 
-    monkeypatch.setattr(record_backup, "_copy_file", copy)
+    monkeypatch.setattr(record_backup, "_store", store_file)
     backup = create_backup(resolve_org(checkout), store)["id"]
     restore_backup(store, "default", backup, tmp_path / "restored")
     assert (tmp_path / "restored/knowledge/roles/role-tester.md").read_text() == "promoted while copying"
@@ -441,6 +442,422 @@ def test_deep_paths_and_lock_named_files(checkout, store, tmp_path):
     copied = record_backup._io(tmp_path / "restored" / deep.relative_to(checkout))
     assert (copied / "project.lock").read_text() == "a real file"
     assert not (copied / "empty.lock").exists()
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+
+
+def test_restore_stays_out_of_git(checkout, store, tmp_path):
+    backup = create_backup(resolve_org(checkout, "alpha"), store)["id"]
+    project = tmp_path / "project"
+    (project / "orgs").mkdir(parents=True)
+    git(project, "init")
+    write(project / ".gitignore", "/orgs/\n")
+    with pytest.raises(BackupError, match="Git"):
+        restore_backup(store, "alpha", backup, project / "restored")
+    assert not (project / "restored").exists()
+    restore_backup(store, "alpha", backup, project / "orgs" / "alpha")
+    assert git(project, "status", "--porcelain", "-uall") == "?? .gitignore\n"
+
+
+def test_an_emptied_checkout_cannot_replace_good_backups(checkout, store):
+    org = resolve_org(checkout)
+    for number in range(20):
+        write(checkout / "data" / "role-sessions" / f"{number}.json", "{}")
+    good = create_backup(org, store, now=START)["id"]
+    shutil.rmtree(checkout / "data")
+    (checkout / "data").mkdir()
+    with pytest.raises(BackupError, match="no records"):
+        create_backup(org, store, keep=1, now=START + timedelta(days=1))
+    # A recreated checkout still has the few files that Git tracks.
+    write(checkout / "data" / "sor.example.json", "{}")
+    for day in range(2, 5):
+        result = create_backup(org, store, keep=1, now=START + timedelta(days=day))
+        assert result["kept_larger"] == [good]
+    assert good in [item["id"] for item in list_backups(store, "default")]
+    assert len(list_backups(store, "default")) == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows removes .. before it follows links")
+def test_parent_steps_after_a_link_cannot_reach_a_checkout(checkout, tmp_path):
+    base = tmp_path / "a"
+    write(base / "repo" / ".git", "gitdir: elsewhere\n")
+    (tmp_path / "b" / "folder").mkdir(parents=True)
+    (base / "link").symlink_to(tmp_path / "b" / "folder", target_is_directory=True)
+    with pytest.raises(BackupError):
+        create_backup(resolve_org(checkout), base / "link" / ".." / "repo" / "backups")
+    assert not (base / "repo" / "backups").exists()
+
+
+def test_hard_links_are_refused_outside_git_objects(checkout, store):
+    objects = checkout / "data" / "experiments" / "clone" / ".git" / "objects"
+    write(objects / "one", "object")
+    os.link(objects / "one", objects / "two")
+    assert create_backup(resolve_org(checkout), store)["created"]
+    os.link(checkout / "orgs/beta/data/role-edits/one.json", checkout / "orgs/alpha/data/borrowed.json")
+    with pytest.raises(BackupError, match="data/borrowed.json"):
+        create_backup(resolve_org(checkout, "alpha"), store)
+
+
+def test_a_large_database_does_not_block_writers(checkout, store, monkeypatch):
+    path = checkout / "data" / "large.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE notes (value BLOB)")
+        db.executemany("INSERT INTO notes VALUES (?)", [(b"x" * 4000,)] * 200)
+    monkeypatch.setattr(record_backup, "_SQLITE_PAGES", 20)
+    original, writes = record_backup.time.monotonic, []
+
+    def between_steps():
+        if (store / "default").exists() and not writes and any((store / "default").glob(".partial-*/copy.sqlite3")):
+            with closing(sqlite3.connect(path, timeout=0)) as db, db:
+                db.execute("INSERT INTO notes VALUES (?)", (b"during",))
+            writes.append(1)
+        return original()
+
+    monkeypatch.setattr(record_backup.time, "monotonic", between_steps)
+    create_backup(resolve_org(checkout), store)
+    assert writes
+
+
+def test_a_busy_or_slow_database_ends_at_the_deadline(checkout, store, monkeypatch):
+    monkeypatch.setattr(record_backup, "_SQLITE_SECONDS", -1)
+    with pytest.raises(BackupError, match="busy"):
+        create_backup(resolve_org(checkout), store)
+
+
+def test_a_database_left_by_a_crashed_writer_is_explained(checkout, store):
+    script = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute("PRAGMA cache_size=1")
+db.execute("BEGIN IMMEDIATE")
+db.executemany("INSERT INTO notes VALUES (?)", [("x" * 3000,)] * 200)
+os._exit(1)
+"""
+    subprocess.run([sys.executable, "-c", script, str(checkout / "data" / "workflow-v2.sqlite3")])
+    assert (checkout / "data" / "workflow-v2.sqlite3-journal").stat().st_size
+    with pytest.raises(BackupError, match="Open it once"):
+        create_backup(resolve_org(checkout), store)
+
+
+@pytest.mark.parametrize("change", ["path", "zone", "skipped", "source"])
+def test_malformed_manifests_are_reported(checkout, store, change):
+    org = resolve_org(checkout)
+    backup = create_backup(org, store)["id"]
+    folder = store / "default" / backup
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    if change == "path":
+        del manifest["files"][0]["path"]
+    elif change == "zone":
+        manifest["created_at"] = "2026-01-01T00:00:00"
+    else:
+        del manifest[change]
+    record_backup._write_manifest(folder, manifest)
+    assert list_backups(store, "default") == [] and status(store, "default")["unreadable"] == [backup]
+    assert verify_backup(store, "default", backup)
+    assert create_backup(org, store, keep=1, if_older_than=timedelta(hours=1))["created"]
+    assert folder.is_dir()
+
+
+def test_a_lost_status_file_does_not_let_another_checkout_in(checkout, store, tmp_path):
+    first = create_backup(resolve_org(checkout), store)["id"]
+    (store / "default" / "state.json").unlink()
+    fill(tmp_path / "second", "default")
+    with pytest.raises(BackupError, match="another checkout"):
+        create_backup(resolve_org(tmp_path / "second"), store, keep=1)
+    assert [item["id"] for item in list_backups(store, "default")] == [first]
+
+
+def test_errors_leave_out_full_paths(checkout, store, tmp_path, monkeypatch):
+    def fail(*_):
+        raise PermissionError(13, "Permission denied", str(tmp_path / "private"))
+
+    monkeypatch.setattr(record_backup, "_publish", fail)
+    with pytest.raises(PermissionError):
+        create_backup(resolve_org(checkout), store)
+    assert status(store, "default")["last_failure"]["error"] == "Permission denied"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows uses the folder's permissions")
+def test_copies_are_private(checkout, store, tmp_path):
+    backup = create_backup(resolve_org(checkout), store)["id"]
+    restore_backup(store, "default", backup, tmp_path / "restored")
+    for path in (*(store / "default" / backup / "files").rglob("*"), *(tmp_path / "restored").rglob("*")):
+        assert path.stat().st_mode & 0o077 == 0, path
+
+
+LIVE_EDITS = """
+import sys, time
+from pathlib import Path
+from pipeline.authoring import _atomic_write_text, _authoring_lock
+from pipeline.org_context import resolve_org
+from pipeline.team_setup import _team_data_lock
+
+root = Path(sys.argv[1])
+org = resolve_org(root)
+end, number = time.monotonic() + float(sys.argv[2]), 0
+with _team_data_lock(root, org.org_root, create=True) as teams:
+    _atomic_write_text(teams, "teams: []")
+print("ready", flush=True)
+while time.monotonic() < end:
+    number += 1
+    with _authoring_lock(org):
+        _atomic_write_text(root / "knowledge" / "roles" / "role-tester.md", "x" * number)
+    with _team_data_lock(root, org.org_root) as teams:
+        _atomic_write_text(teams, "teams: []" + " " * (number % 50))
+    time.sleep(0.02)
+print(number, flush=True)
+"""
+
+
+def test_live_edits_never_fail_because_of_a_backup(checkout, store):
+    """The harness does not retry these writes, so this writer does not either."""
+    writer = subprocess.Popen([sys.executable, "-B", "-c", LIVE_EDITS, str(checkout), "8"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment())
+    assert writer.stdout.readline().strip() == "ready"
+    made = 0
+    while writer.poll() is None:
+        try:
+            create_backup(resolve_org(checkout), store)
+            made += 1
+        except BackupError as exc:
+            assert "Definitions kept changing" in str(exc)
+    output, errors = writer.communicate()
+    assert writer.returncode == 0, errors
+    assert made and int(output) > 5  # Loaded machines manage fewer edits. None may fail.
+
+
+def test_definitions_are_read_under_the_authoring_lock(checkout, store, monkeypatch):
+    from pipeline import authoring
+
+    held, original_lock, original_read = [], authoring._authoring_lock, record_backup._read_file
+
+    @contextmanager
+    def lock(org):
+        with original_lock(org):
+            held.append(1)
+            try:
+                yield
+            finally:
+                held.pop()
+
+    def read(path, source):
+        if "knowledge" in path.parts:
+            assert held
+        return original_read(path, source)
+
+    monkeypatch.setattr(authoring, "_authoring_lock", lock)
+    monkeypatch.setattr(record_backup, "_read_file", read)
+    assert create_backup(resolve_org(checkout), store)["created"]
+
+
+def test_a_file_written_while_it_is_read_is_read_again(checkout, store, tmp_path, monkeypatch):
+    record, original, calls = checkout / "data" / "notes.json", record_backup._open, []
+    record.write_text("half")
+
+    class Torn(io.BytesIO):
+        def fileno(self):
+            return self.stream.fileno()
+
+        def close(self):
+            self.stream.close()
+
+    def opened(path):
+        stream = original(path)
+        if path.name == record.name and not calls:
+            calls.append(1)
+            torn = Torn(stream.read())
+            torn.stream = stream
+            record.write_text("a complete record")
+            return torn
+        return stream
+
+    monkeypatch.setattr(record_backup, "_open", opened)
+    backup = create_backup(resolve_org(checkout), store)["id"]
+    restore_backup(store, "default", backup, tmp_path / "restored")
+    assert calls and (tmp_path / "restored/data/notes.json").read_text() == "a complete record"
+
+
+def test_large_files_that_change_are_copied_again(checkout, store, tmp_path, monkeypatch):
+    monkeypatch.setattr(record_backup, "_IN_MEMORY", 100)
+    log, original, calls = checkout / "data" / "large.log", shutil.copyfileobj, []
+    log.write_bytes(b"x" * 1000)
+
+    def copy(source, target, *args):
+        original(source, target, *args)
+        if not calls:
+            calls.append(1)
+            with log.open("ab") as more:
+                more.write(b"y" * 10)
+
+    monkeypatch.setattr(record_backup.shutil, "copyfileobj", copy)
+    backup = create_backup(resolve_org(checkout), store)["id"]
+    restore_backup(store, "default", backup, tmp_path / "restored")
+    assert (tmp_path / "restored/data/large.log").read_bytes() == b"x" * 1000 + b"y" * 10
+
+
+def test_a_second_backup_is_refused_at_once(checkout, store):
+    create_backup(resolve_org(checkout), store)
+    before = status(store, "default")
+    with record_backup._exclusive(store / "default"):
+        with pytest.raises(BackupError, match="Another backup is running"):
+            create_backup(resolve_org(checkout), store)
+    assert status(store, "default") == before
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Other systems wait for the lock")
+def test_a_long_held_session_lock_is_waited_for(checkout, store, monkeypatch):
+    from pipeline import orgs
+
+    original, calls = orgs._CreationLock.__enter__, []
+
+    def enter(self):
+        if "role-session-locks" in str(self.path) and not calls:
+            calls.append(1)
+            raise OSError(36, "Resource deadlock avoided")
+        return original(self)
+
+    monkeypatch.setattr(orgs._CreationLock, "__enter__", enter)
+    assert create_backup(resolve_org(checkout), store)["created"] and calls
+    calls.clear()
+    monkeypatch.setattr(record_backup, "_LOCK_SECONDS", -1)
+    with pytest.raises(BackupError, match="kept this record locked"):
+        create_backup(resolve_org(checkout), store)
+
+
+def test_a_copy_that_does_not_match_is_never_published(checkout, store, monkeypatch):
+    original = record_backup._write_manifest
+
+    def damaged(folder, manifest):
+        original(folder, manifest)
+        (folder / "files/data/role-runs.jsonl").write_text("damaged")
+
+    monkeypatch.setattr(record_backup, "_write_manifest", damaged)
+    with pytest.raises(BackupError, match="did not match"):
+        create_backup(resolve_org(checkout), store)
+    assert list_backups(store, "default") == []
+
+
+def test_damage_during_a_restore_is_caught(checkout, store, tmp_path, monkeypatch):
+    backup = create_backup(resolve_org(checkout), store)["id"]
+    monkeypatch.setattr(record_backup, "_problems", lambda *_: [])
+    (store / "default" / backup / "files/data/role-runs.jsonl").write_text("damaged")
+    with pytest.raises(BackupError, match="contents changed"):
+        restore_backup(store, "default", backup, tmp_path / "restored")
+    assert not (tmp_path / "restored").exists()
+
+
+def test_restore_keeps_modification_times(checkout, store, tmp_path):
+    record = checkout / "data" / "role-runs.jsonl"
+    os.utime(record, ns=(10**18, 10**18))
+    backup = create_backup(resolve_org(checkout), store)["id"]
+    restore_backup(store, "default", backup, tmp_path / "restored")
+    assert (tmp_path / "restored/data/role-runs.jsonl").stat().st_mtime_ns == 10**18
+
+
+def test_a_damaged_database_stops_the_backup(checkout, store):
+    path = checkout / "data" / "damaged.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE notes (value TEXT)")
+        db.execute("CREATE INDEX by_value ON notes(value)")
+        db.executemany("INSERT INTO notes VALUES (?)", [(f"value {number}",) for number in range(2000)])
+    raw = bytearray(path.read_bytes())
+    raw[8192:12288] = b"\xff" * 4096
+    path.write_bytes(raw)
+    with pytest.raises(BackupError, match="data/damaged.sqlite3"):
+        create_backup(resolve_org(checkout), store)
+
+
+def test_a_constantly_written_database_still_finishes(checkout, store, monkeypatch):
+    path = checkout / "data" / "large.sqlite3"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE notes (value BLOB)")
+        db.executemany("INSERT INTO notes VALUES (?)", [(b"x" * 4000,)] * 200)
+    monkeypatch.setattr(record_backup, "_SQLITE_PAGES", 20)
+    original, writes = record_backup.time.monotonic, []
+
+    def every_step():
+        if any((store / "default").glob(".partial-*/copy.sqlite3")):
+            with closing(sqlite3.connect(path, timeout=0)) as db, db:
+                db.execute("INSERT INTO notes VALUES (?)", (b"during",))
+            writes.append(1)
+        return original()
+
+    monkeypatch.setattr(record_backup.time, "monotonic", every_step)
+    monkeypatch.setattr(record_backup, "_SQLITE_SECONDS", 20)
+    assert create_backup(resolve_org(checkout), store)["created"]
+    assert len(writes) >= record_backup._SQLITE_RESTARTS
+
+
+def test_a_full_disk_recovers(checkout, store, monkeypatch):
+    org = resolve_org(checkout)
+    create_backup(org, store)
+    leftover = store / "default" / ".partial-20260101T000000Z-abcdef"
+    write(leftover / "files" / "data" / "large", "x")
+    original = record_backup._write_json
+
+    def full(path, value):
+        if leftover.exists():
+            raise OSError(28, "No space left on device")
+        return original(path, value)
+
+    monkeypatch.setattr(record_backup, "_write_json", full)
+    assert create_backup(org, store)["created"]
+
+    def always(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(record_backup, "_write_json", always)
+    with pytest.raises(OSError, match="No space"):
+        create_backup(org, store)
+    assert not list((store / "default").glob(".partial-*"))
+
+
+def test_a_cleanup_problem_does_not_fail_a_finished_backup(checkout, store, monkeypatch):
+    org = resolve_org(checkout)
+    create_backup(org, store, now=START)
+
+    def busy(_):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(record_backup, "_discard", busy)
+    result = create_backup(org, store, keep=1, now=START + timedelta(days=1))
+    assert result["created"] and result["cleanup_error"] == "Permission denied"
+    assert status(store, "default")["last_failure"] is None
+
+
+def test_a_backup_finished_just_before_a_crash_counts_as_a_success(checkout, store):
+    org = resolve_org(checkout)
+    backup = create_backup(org, store, now=START)["id"]
+    path = store / "default" / "state.json"
+    state = json.loads(path.read_bytes())
+    path.write_text(json.dumps({"tool": state["tool"], "source": state["source"], "started_at": "2026-01-01T00:00:00Z"}))
+    assert status(store, "default")["last_success"]["id"] == backup
+    assert not create_backup(org, store, if_older_than=timedelta(hours=9), now=START + timedelta(hours=1))["created"]
+    report = status(store, "default")
+    assert report["unfinished_since"] is None and report["last_failure"] is None
+
+
+@pytest.mark.parametrize("problem", ["missing", "yaml"])
+def test_scheduled_runs_that_cannot_start_show_in_status(checkout, store, capsys, problem):
+    command = ["backup", "--org", "alpha", "--destination", str(store), "--repo", str(checkout)]
+    assert main(command) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["source"] == str(checkout / "orgs" / "alpha")
+    if problem == "missing":
+        shutil.rmtree(checkout)
+    else:
+        write(checkout / "orgs" / "alpha" / "org.yaml", "id: [")
+    assert main(command) == 1
+    assert json.loads(capsys.readouterr().out)["ok"] is False
+    assert status(store, "alpha")["last_failure"]
+
+
+def test_the_checkout_must_be_named(store, capsys):
+    with pytest.raises(SystemExit):
+        main(["backup", "--org", "default", "--destination", str(store)])
+    assert "--repo" in capsys.readouterr().err
 
 
 def test_command_line(checkout, store, tmp_path, capsys):
