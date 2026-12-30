@@ -1,6 +1,6 @@
 import { useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { featureStatus, agoWords, projectName, type Board, type BoardFeature, type SaveChange } from "@/lib/projectBoard";
+import { readingWords, featureStatus, agoWords, projectName, type Board, type BoardFeature, type SaveChange } from "@/lib/projectBoard";
 import { FeatureOptions } from "./MoveDialog";
 import { buttonClass, fieldClass, linkClass, projectsLink, RenameForm, roleName, StatusMark } from "./shared";
 import { TokenUse } from "./TokenUse";
@@ -86,7 +86,7 @@ export function FeatureView({ organization, board, feature, held, now, scopeQuer
 }) {
   const version = useRef(board.version);
   if (!held) version.current = board.version;
-  const { items, error, retry } = useWorkItems(organization,
+  const { items, error, reading, retry } = useWorkItems(organization,
     new URLSearchParams({ feature: feature.id }).toString(), version.current);
   const status = featureStatus(feature, now);
   const project = board.projects.find(item => item.id === feature.project_id);
@@ -111,7 +111,7 @@ export function FeatureView({ organization, board, feature, held, now, scopeQuer
       {items ? items.length
         ? <WorkList items={items} board={board} from={feature.id} now={now} scopeQuery={scopeQuery} save={save} />
         : <p className="text-sm text-muted">No sessions or runs are in this feature.</p>
-        : !error && <p role="status" className="text-sm text-muted">Reading records…</p>}
+        : !error && <p role="status" className="text-sm text-muted">{reading ? readingWords(reading) : "Reading records…"}</p>}
     </section>
   </div>;
 }

@@ -11,7 +11,7 @@ const ROUTE = /^\/api\/orgs\/([^/]+)\/projects(?:\/(items|needs))?$/;
 const QUEUE_LIMIT = 32;
 const ORG_ID = /^[a-z0-9][a-z0-9-]*$/;
 
-type Reply = { notFound?: boolean; error?: string; unchanged?: boolean; version?: string };
+type Reply = { notFound?: boolean; error?: string; unchanged?: boolean; version?: string; reading?: object };
 
 export type SaveReply = { ok: boolean; error?: string; revision?: number; feature_id?: string };
 // The authoring plugin saves through the reader that already holds each organization's records.
@@ -113,7 +113,8 @@ export default function projectBoardPlugin(): Plugin {
             return unavailable(data.error,
               "The saved board file can't be read. Restore or remove project-board/board.json.");
           }
-          if (!items) res.setHeader("ETag", `"${data.unchanged ? version : data.version}"`);
+          // A first read still under way has no version to remember yet.
+          if (!items && !data.reading) res.setHeader("ETag", `"${data.unchanged ? version : data.version}"`);
           if (data.unchanged) return send(res, 304);
           return send(res, 200, data);
         } catch {

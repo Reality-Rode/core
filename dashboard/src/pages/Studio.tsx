@@ -37,6 +37,8 @@ import { metadataDraft, metadataFromDraft } from "@/lib/policyMetadata";
 import { FolderAccessPolicy } from "@/components/FolderAccessPolicy";
 import { WatchdogPanel } from "@/components/WatchdogPanel";
 import { Guides } from "@/components/Guides";
+import { BulkProposalBar, BulkProposalDrawer, type BulkAction } from "@/components/BulkProposals";
+import { approveReviewedProposal } from "@/lib/bulkProposals";
 import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "@/lib/studioScope";
 import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
@@ -46,7 +48,6 @@ import { checkedWorkflowMode, workflowModeError, workflowModes, type WorkflowMod
 import { validSetupId } from "@/lib/teamSetup";
 import {
   addTeamWorkflow,
-  approveOwnerProposal,
   editFeedbackMetadata,
   discardAuthorProposal,
   draftWithAgent,
@@ -57,7 +58,6 @@ import {
   listAuthorProposals,
   listDrafterProviders,
   previewAuthorProposal,
-  promoteAuthorProposal,
   refineWithAgent,
   resumeDraft,
   roleTagCatalog,
@@ -85,6 +85,10 @@ const mockProvider: DrafterProvider = {
   available: true,
   is_default: true,
 };
+
+function proposalTitle(proposal: AuthoringProposal) {
+  return proposal.feedback_scope ? proposal.summary : displayName({ kind: "proposal", title: proposal.summary, id: proposal.id });
+}
 
 function jobError(message: string, subject: string): string | undefined {
   switch (message) {
@@ -641,6 +645,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     if (statusFilter === "all") return rows;
     return rows.filter((p) => p.status === statusFilter);
   }, [proposals, statusFilter]);
+  const canSelectProposals = authoringEnabled && canManageDocuments && Boolean(organizationId);
+  const [selectedProposals, setSelectedProposals] = useState<string[]>([]);
+  const [bulkReview, setBulkReview] = useState<{ action: BulkAction; proposals: AuthoringProposal[] } | null>(null);
+  const selectable = canSelectProposals ? filteredProposals.filter(row => row.status === "staged") : [];
+  const selection = selectable.filter(row => selectedProposals.includes(row.id));
 
   const docLoadReqRef = useRef(0);
   const [loadingDoc, setLoadingDoc] = useState(false);
@@ -1039,17 +1048,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     setReviewActionError(null);
     setPromotionError(null);
     try {
-      if (promote && feedbackScope && proposalDetail.feedback_review_revision) {
-        await approveOwnerProposal(organization, "approve-feedback", id, proposalDetail.feedback_review_revision);
-      } else if (promote && managerScope && proposalDetail.manager_review_revision) {
-        await approveOwnerProposal(organization, "approve-manager", id, proposalDetail.manager_review_revision);
-      } else if (promote) {
-        await promoteAuthorProposal({
-          id,
-          confirm_security_weakening: confirmWeakening && !ownerReview,
-          reviewed_policy_revision: proposalDetail.policy_review_revision,
-        });
-      }
+      if (promote) await approveReviewedProposal(organization, proposalDetail, confirmWeakening);
       // An explicit Studio assignment stays bound to the organization even
       // if the user navigates while it is pending.
       let linkError: string | null = null;
@@ -1439,10 +1438,21 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               hint="Stage a new policy, role, or workflow from the tabs above or use Draft with Agent."
             />
           ) : (
+            <>
+            {selectable.length > 0 && <BulkProposalBar total={selectable.length} selected={selection.length} disabled={busy}
+              onAction={action => setBulkReview({ action, proposals: selection })} onClear={() => setSelectedProposals([])} />}
             <div className="overflow-hidden rounded-control border border-border bg-surface">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-border bg-page text-xs text-muted">
                   <tr>
+                    {selectable.length > 0 && <th className="w-12 p-0">
+                      <label className="flex min-h-11 cursor-pointer items-center justify-center">
+                        <input type="checkbox" aria-label="Select all staged proposals" className="rr-focus size-4"
+                          checked={selection.length === selectable.length}
+                          ref={input => { if (input) input.indeterminate = selection.length > 0 && selection.length < selectable.length; }}
+                          onChange={event => setSelectedProposals(event.target.checked ? selectable.map(row => row.id) : [])} />
+                      </label>
+                    </th>}
                     <th className="px-4 py-2.5">Proposed change</th>
                     <th className="px-4 py-2.5">Affected record</th>
                     <th className="px-4 py-2.5">Status</th>
@@ -1456,9 +1466,19 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                       key={p.id}
                       className={`${typeClass("proposal")} cursor-pointer border-l-4 border-l-[var(--rr-edge)] hover:bg-page`}
                     >
+                      {selectable.length > 0 && <td className="p-0">
+                        {p.status === "staged" && <label className="flex min-h-16 cursor-pointer items-center justify-center">
+                          <input type="checkbox" aria-label={`Select ${proposalTitle(p)}`} className="rr-focus size-4"
+                            checked={selectedProposals.includes(p.id)}
+                            onChange={event => {
+                              const checked = event.target.checked;
+                              setSelectedProposals(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id));
+                            }} />
+                        </label>}
+                      </td>}
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2">
-                          <button type="button" onClick={() => handleOpenProposal(p.id)} className="rr-focus min-h-10 min-w-0 break-words rounded-control text-left text-sm font-semibold underline decoration-border underline-offset-4 hover:decoration-current">{p.feedback_scope ? p.summary : displayName({ kind: "proposal", title: p.summary, id: p.id })}</button>
+                          <button type="button" onClick={() => handleOpenProposal(p.id)} className="rr-focus min-h-10 min-w-0 break-words rounded-control text-left text-sm font-semibold underline decoration-border underline-offset-4 hover:decoration-current">{proposalTitle(p)}</button>
                           {p.security_weakening_detected ? (
                             <span className="inline-flex items-center gap-1 rounded border border-warn/40 bg-warn-tint px-1.5 py-0.5 text-[11px] text-warn">
                               <AlertTriangle size={12} />
@@ -1470,7 +1490,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                           : p.manager_scope ? "Organization manager" : "Previewed change"}</span></div>
                       </td>
                       <td className="px-4 py-3"><RecordType kind={p.kind} compact /></td>
-                      <td className="px-4 py-3">
+                      <td className="whitespace-nowrap px-4 py-3">
                         <StatusBadge status={p.status} />
                       </td>
                       <td className="num px-4 py-3 text-xs">
@@ -1482,6 +1502,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </section>
       ) : (
@@ -1907,10 +1928,19 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           }} />
       </Drawer>}
 
+      {bulkReview && <BulkProposalDrawer {...bulkReview} organization={organization} organizationId={organizationId}
+        nameOf={proposalTitle} recordName={proposalRecordName}
+        onChanged={() => void Promise.all([refreshCatalog(), refreshProposals()])}
+        onOpen={id => {
+          setBulkReview(null);
+          void handleOpenProposal(id);
+        }}
+        onClose={() => setBulkReview(null)} />}
+
       <Drawer
         open={selectedProposalId !== null}
         onClose={closeProposal}
-        title={proposalHeader?.feedback_scope ? proposalHeader.summary : proposalHeader ? displayName({ kind: "proposal", title: proposalHeader.summary, id: proposalHeader.id }) : "Proposal details"}
+        title={proposalHeader ? proposalTitle(proposalHeader) : "Proposal details"}
         subtitle={proposalHeader ? `${proposalHeader.author || "Author unavailable"} · ${proposalHeader.updated_at}` : undefined}
         headerActions={
           proposalHeader ? <StatusBadge status={proposalHeader.status} /> : undefined

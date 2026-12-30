@@ -4,7 +4,7 @@ import {
   actionLink, createNeedsPoller, itemTitle, kindWords, MENU_POLL_MS, nothingWaiting, reasonWords, splitUnavailable, tabLabel, uncheckedWords,
   waitingItems, waitWords, withWaiting,
 } from "../src/lib/needsYou.ts";
-import { featureStatus, groupBoard, POLL_MS, sortFeatures } from "../src/lib/projectBoard.ts";
+import { featureStatus, groupBoard, POLL_MS, READING_MS, sortFeatures } from "../src/lib/projectBoard.ts";
 import { watchdogAlertKey } from "../src/lib/watchdog.ts";
 
 const NOW = Date.parse("2026-12-30T12:00:00Z");
@@ -23,7 +23,7 @@ const feature = (id, extra = {}) => ({
 });
 const none = new Set();
 const ids = items => items.map(item => item.id);
-const needs = (extra = {}) => ({ items: [], checked: true, unavailable: [], featuresUnknown: false, error: null, missing: false, ...extra });
+const needs = (extra = {}) => ({ items: [], checked: true, unavailable: [], featuresUnknown: false, error: null, missing: false, reading: null, ...extra });
 
 test("the longest wait leads and unrecorded waits come last", () => {
   const items = [proposal("unknown", { since: null }), run("new", { since: ago(1) }), stop("old", { since: ago(500) }),
@@ -84,6 +84,7 @@ test("each kind links to where the owner acts", () => {
 test("only a complete check says nothing is waiting", () => {
   assert.equal(nothingWaiting(needs()), true);
   for (const partial of [{ checked: false }, { missing: true, checked: false }, { error: "x" }, { unavailable: ["runs"] },
+    { reading: { done: 1, total: 2 } },
     { items: [run("a")] }]) assert.equal(nothingWaiting(needs(partial)), false);
   assert.equal(tabLabel(needs()), "Needs you (0)");
   assert.equal(tabLabel(needs({ checked: false })), "Needs you");
@@ -172,6 +173,33 @@ test("a server without the list is asked once and is not reported as empty", asy
       assert.equal(calls.length, 1);
     });
   }
+});
+
+test("progress is asked again at once and is never an empty list", async t => {
+  const reading = done => () => new Response(JSON.stringify({ reading: { done, total: 9 } }), { headers: { "Content-Type": "application/json" } });
+  const { poller, calls, states, page, tick } = harness(t, [reading(2), reading(5), json("v1", [run("a")]), reading(3),
+    () => new Response("", { status: 404 })]);
+  poller.start();
+  await settle();
+  assert.deepEqual([states.at(-1).reply, states.at(-1).reading], [null, { done: 2, total: 9 }]);
+  // Showing the tab again does not fall back to the menu's long interval.
+  page.visible = false;
+  poller.visibilityChanged();
+  page.visible = true;
+  poller.visibilityChanged();
+  await tick(READING_MS);
+  assert.deepEqual([states.at(-1).reply, states.at(-1).reading], [null, { done: 5, total: 9 }]);
+  await tick(READING_MS);
+  assert.deepEqual([ids(states.at(-1).reply.items), states.at(-1).reading], [["a"], null]);
+  assert.equal(calls[2].headers["If-None-Match"], undefined);
+  await tick(MENU_POLL_MS - 1);
+  assert.equal(calls.length, 3, "back to the ordinary interval");
+  // A restarted service reads again: the list stays, and its later 404 is not a static copy.
+  await tick(1);
+  assert.deepEqual([ids(states.at(-1).reply.items), states.at(-1).reading], [["a"], { done: 3, total: 9 }]);
+  await tick(READING_MS);
+  assert.deepEqual([states.at(-1).missing, states.at(-1).reading], [false, null]);
+  assert.match(states.at(-1).error, /404/);
 });
 
 test("a failed or invalid reply keeps the last list and says so", async t => {

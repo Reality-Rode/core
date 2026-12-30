@@ -5,6 +5,7 @@ import { isAuthoringAvailable } from "@/lib/api";
 import {
   actionLink, FEATURES_UNKNOWN, itemTitle, kindWords, nothingWaiting, reasonWords, tabLabel, uncheckedWords, waitWords, type NeedsItem, type NeedsYou,
 } from "@/lib/needsYou";
+import { readingWords } from "@/lib/projectBoard";
 import { cn } from "@/lib/cn";
 import { buttonClass, linkClass, projectsLink } from "./shared";
 
@@ -41,7 +42,7 @@ function NeedsRow({ item, showFeature, now, scopeQuery }: { item: NeedsItem; sho
 }
 
 export function NeedsList({ needs, now, scopeQuery }: { needs: NeedsYou; now: number; scopeQuery: string }) {
-  const { items, checked, unavailable, featuresUnknown, error, missing, reload } = needs;
+  const { items, checked, unavailable, featuresUnknown, error, missing, reading, reload } = needs;
   const retry = <button type="button" className={linkClass} onClick={() => void reload()}>Retry</button>;
   if (missing) {
     return <EmptyState title="This copy can't check what is waiting for you"
@@ -49,9 +50,10 @@ export function NeedsList({ needs, now, scopeQuery }: { needs: NeedsYou; now: nu
   }
   if (!checked) {
     return error ? <p role="alert" className="text-sm text-secondary">Could not check what is waiting for you. {error} {retry}</p>
-      : <p role="status" className="text-sm text-muted">Reading records… The first read can take a while.</p>;
+      : <p role="status" className="text-sm text-muted">{reading ? readingWords(reading) : "Reading records… The first read can take a while."}</p>;
   }
   return <div className="flex flex-col gap-4">
+    {reading && <p role="status" className="text-sm text-muted">{readingWords(reading)}</p>}
     {error && <p role="status" className="text-sm text-secondary">Could not refresh. {items.length
       ? "Showing the last records read." : "Something new may be waiting for you."} {error} {retry}</p>}
     {unavailable.length > 0 && <p role="status" className="text-sm text-secondary">{uncheckedWords(unavailable)} {retry}</p>}

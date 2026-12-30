@@ -24,6 +24,11 @@ export type WorkItem = {
 };
 export const ACTIVE_MS = 15 * 60_000;
 export const POLL_MS = 5000;
+// A first read answers with its progress and is asked again at once.
+export const READING_MS = 250;
+export type Reading = { done: number; total: number };
+export const readingWords = ({ done, total }: Reading) =>
+  `Reading your records: ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}. This is only slow the first time.`;
 export const CLOCK_MS = 30_000;
 export const FEATURE_LIMIT = 12;
 export const MAX_MOVE = 500;
@@ -205,11 +210,13 @@ export type BoardState = {
   missing: boolean;
   // Features the latest successful poll lacks but the one before it had.
   held: BoardFeature[];
+  // Set while the service is still reading records for the first time.
+  reading: Reading | null;
 };
 const NOTHING_HELD: BoardFeature[] = [];
-export const emptyBoardState: BoardState = { board: null, error: null, missing: false, held: NOTHING_HELD };
+export const emptyBoardState: BoardState = { board: null, error: null, missing: false, held: NOTHING_HELD, reading: null };
 
-type PollState = { error: string | null; missing: boolean };
+type PollState = { error: string | null; missing: boolean; reading: Reading | null };
 type Request = (input: string, init: RequestInit) => Promise<Response>;
 
 // Reads one address again and again while the page is visible. "accept" turns a reply into
@@ -240,7 +247,8 @@ export function createPoller<State extends PollState>({
     state = next;
     onChange(state);
   };
-  const succeeded = (reply: unknown) => emit({ ...accept(reply, state), error: null, missing: false });
+  const succeeded = (reply: unknown) => emit({ ...accept(reply, state), error: null, missing: false, reading: null });
+  const pause = () => state.reading ? READING_MS : interval;
 
   async function load(conditional: boolean) {
     try {
@@ -253,8 +261,11 @@ export function createPoller<State extends PollState>({
       const json = response.headers.get("Content-Type")?.includes("json") ?? false;
       if (response.ok && json) {
         const reply = await response.json();
-        succeeded(reply);
+        // Progress is not a result, so whatever is on screen stays.
+        if (reply?.reading) emit({ ...state, error: null, missing: false, reading: reply.reading });
+        else succeeded(reply);
         received = true;
+        if (reply.reading) return;
         etag = response.headers.get("ETag") ?? `"${reply.version}"`;
         return;
       }
@@ -262,9 +273,9 @@ export function createPoller<State extends PollState>({
       if (!received && (response.ok || response.status === 404)) return emit({ ...state, error: null, missing: true });
       // The service explains some failures itself, such as a saved board it cannot read.
       const reason = json ? (await response.json().catch(() => null))?.error : null;
-      emit({ ...state, error: typeof reason === "string" ? reason : `The records could not be read (HTTP ${response.status}).`, missing: false });
+      emit({ ...state, error: typeof reason === "string" ? reason : `The records could not be read (HTTP ${response.status}).`, missing: false, reading: null });
     } catch {
-      if (!controller.signal.aborted) emit({ ...state, error: "The records could not be read.", missing: false });
+      if (!controller.signal.aborted) emit({ ...state, error: "The records could not be read.", missing: false, reading: null });
     }
   }
 
@@ -286,16 +297,16 @@ export function createPoller<State extends PollState>({
       } while (again && !stopped);
     })().finally(() => {
       running = null;
-      if (!stopped && !state.missing && isVisible()) timer = setTimeout(() => void refresh(), interval);
+      if (!stopped && !state.missing && isVisible()) timer = setTimeout(() => void refresh(), pause());
     });
     return running;
   }
 
-  // Asks now, or once the interval since the last request has passed.
+  // Asks now, or once the pause since the last request has passed.
   function resume() {
     if (stopped || running || state.missing || !isVisible()) return;
     clearTimeout(timer);
-    const wait = Math.min(interval, interval - (Date.now() - startedAt));
+    const wait = Math.min(pause(), pause() - (Date.now() - startedAt));
     if (wait > 0) timer = setTimeout(() => void refresh(), wait);
     else void refresh();
   }

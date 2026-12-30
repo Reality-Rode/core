@@ -9,7 +9,7 @@ import { useBoardActions } from "@/components/projects/useBoardActions";
 import { EmptyState, Page } from "@/components/shell";
 import { isAuthoringAvailable } from "@/lib/api";
 import { withWaiting } from "@/lib/needsYou";
-import { projectName, useClock, useProjectBoard, type BoardFilter, type SaveChange } from "@/lib/projectBoard";
+import { projectName, readingWords, useClock, useProjectBoard, type BoardFilter, type Reading, type SaveChange } from "@/lib/projectBoard";
 import { useTeamScope } from "@/lib/teamScope";
 
 const SCOPE = "All teams in this organization";
@@ -25,21 +25,21 @@ function Detail({ title, back, children }: { title: string; back: string; childr
   </div>;
 }
 
-function FirstRead() {
+function FirstRead({ reading }: { reading: Reading | null }) {
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setSlow(true), 3000);
     return () => clearTimeout(timer);
   }, []);
   return <p role="status" className="text-sm text-muted">
-    {slow ? "Reading your records. The first time can take a minute." : "Reading records…"}
+    {reading ? readingWords(reading) : slow ? "Reading your records. The first time can take a minute." : "Reading records…"}
   </p>;
 }
 
 export function ProjectsPage() {
   const { organizationId, scopeQuery, needs } = useTeamScope();
   const [params] = useSearchParams();
-  const { board: records, error, missing, held, reload: reloadBoard } = useProjectBoard(organizationId);
+  const { board: records, error, missing, held, reading, reload: reloadBoard } = useProjectBoard(organizationId);
   const { items: waiting, missing: needsMissing, reload: reloadNeeds } = needs;
   const board = useMemo(() => records && { ...records, features: withWaiting(records.features, waiting) }, [records, waiting]);
   // A move or merge also changes which feature a waiting item belongs to.
@@ -82,7 +82,7 @@ export function ProjectsPage() {
       {missing ? <EmptyState title="Projects needs the local dashboard"
         hint="This copy has no service that reads records. Start the dashboard on your computer to use this page." />
         : error ? <p role="alert" className="text-sm text-secondary">{error} <button type="button" className={linkClass} onClick={() => void reload()}>Retry</button></p>
-        : <FirstRead key={organizationId} />}
+        : <FirstRead key={organizationId} reading={reading} />}
     </Page>;
   }
 

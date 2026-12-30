@@ -9,7 +9,7 @@ from pipeline.org_context import resolve_org
 from pipeline.run_management import STORE_FILENAME, manage_runs
 from pipeline.workflow_access import WorkflowAccess
 from pipeline.workflow_controller import provider_binding
-from test_project_board import _by_name, _org, _save, _session, root  # noqa: F401
+from test_project_board import _by_name, _many_sessions, _org, _save, _session, _slow_reads, root  # noqa: F401
 from test_workflow_access import _fixture
 
 KNOWLEDGE = Path(__file__).resolve().parents[3] / "knowledge"
@@ -316,3 +316,40 @@ def test_many_runs_share_one_controller_per_listing(managed, monkeypatch):
     for expected in (1, 2):
         assert [row["health"] for row in manage_runs(org, {"action": "list"})["runs"]] == ["current", "current"]
         assert len(built) == expected
+
+
+def test_a_first_read_over_budget_reports_progress_then_the_same_list(root, monkeypatch):
+    _many_sessions(root / "data")
+    _stop(root / "data", "stopped", workflow_run_id="a")
+    _propose(root / "knowledge", "prop-a")
+    whole = _needs(root)
+    assert len(whole["items"]) == 2
+    monkeypatch.setattr(project_board, "_BUDGET_SECONDS", 0)
+    _slow_reads(monkeypatch, lambda name: 0.02)
+    boards, replies = {}, []
+    while not replies or "reading" in replies[-1]:
+        replies.append(project_board._request(root, boards, {"kind": "needs", "org": "default"}))
+        assert len(replies) < 100
+    *progress, listed = replies
+    assert progress and all(set(reply) == {"reading"} for reply in progress)
+    assert listed == whole
+
+
+def test_a_session_still_to_be_read_again_makes_stops_unchecked(root, monkeypatch):
+    path = _session(root / "data", "busy")
+    board = project_board.Board(_org(root))
+    assert board.reply({"kind": "needs"})["unavailable"] == []
+    _stop(root / "data", "busy")
+    real = project_board._read_snapshot
+
+    def locked(target):
+        if target == path:
+            raise OSError("in use")
+        return real(target)
+
+    with monkeypatch.context() as busy:
+        busy.setattr(project_board, "_read_snapshot", locked)
+        reply = board.reply({"kind": "needs"})
+        assert (reply["items"], reply["unavailable"]) == ([], ["stops"])
+    reply = board.reply({"kind": "needs"})
+    assert (len(reply["items"]), reply["unavailable"]) == (1, [])
