@@ -46,7 +46,7 @@ def effective_config(data: Path, workflow: str, role: str, base: dict | None) ->
 
 def _catalog(org: OrgPaths) -> dict:
     from .role_injection_export import discover_active_docs
-    from .session_hook import load_workflow_config
+    from .session_hook import STUDIO_TEMPLATE, STUDIO_WORKFLOW_ID, load_workflow_config
 
     docs = discover_active_docs(org.knowledge_dir)
     roles = {doc["id"] for doc in docs if doc["type"] == "role"}
@@ -61,7 +61,16 @@ def _catalog(org: OrgPaths) -> dict:
         workflow = doc["id"]
         if org.manifest and workflow in org.manifest.excluded_ids:
             continue
-        cfg = load_workflow_config(org.knowledge_dir, workflow)
+        if (org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE
+                and workflow != STUDIO_WORKFLOW_ID):
+            # The owner catalog has no directory admission. Read profile data
+            # without authorizing a session for the additional workflow.
+            if (fm.get("organization_id", org.org_id) != org.org_id or fm.get("active", True) is not True
+                    or fm.get("preview_only") or not all(isinstance(step, str) for step in doc["steps"])):
+                continue
+            cfg = {"steps": doc["steps"], "watchdog": fm.get("watchdog")}
+        else:
+            cfg = load_workflow_config(org.knowledge_dir, workflow)
         tickets = fm.get("ticket_roles") or {}
         members = set(cfg["steps"])
         if isinstance(tickets, dict):

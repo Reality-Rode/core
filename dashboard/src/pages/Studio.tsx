@@ -24,7 +24,7 @@ import { ShadowInterview } from "@/components/ShadowInterview";
 import { applyPreferences, type Preference } from "@/lib/shadowing";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
 import { RecordType, typeClass } from "@/components/RecordType";
-import { definitionName, displayName } from "@/lib/displayNames";
+import { definitionName, displayName, proposalDefinitionName } from "@/lib/displayNames";
 import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "@/components/RunControls";
 import { canPromoteProposal, visibleRunControls } from "@/lib/runControls";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
@@ -37,6 +37,7 @@ import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/Wo
 import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "@/lib/studioScope";
 import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
+import { workflowAssignment } from "@/lib/workflowAssignment";
 import {
   addTeamWorkflow,
   approveOwnerProposal,
@@ -379,6 +380,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const organizationMap = catalog?.workflow.team_maps?.current;
   const activeRoles = organizationMap?.roles;
   const policyCards = new Map(organizationMap?.policies.map(policy => [policy.id, policy]));
+  const proposalRecordName = (kind: ArtifactKind, id: string) => proposalDefinitionName(kind, id,
+    kind === "role" ? activeRoles?.find(role => role.id === id)?.name :
+      kind === "policy" ? policyCards.get(id)?.name : undefined);
   const groups = catalog?.workflow.teams;
   const assignableTeams = catalog?.workflow.workflow_assignment_team_ids ?? [];
   const availableToAssign = useMemo(() => activeRoles && groups ? unassignedRoles(activeRoles, groups) : [], [activeRoles, groups]);
@@ -895,7 +899,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   };
 
   const workflowProposal = proposalDetail?.proposal.kind === "workflow" ? proposalDetail.proposal : null;
-  const linked = (groups ?? []).filter(team => workflowProposal && team.workflow_ids.includes(workflowProposal.target_id));
+  const assignment = workflowProposal && workflowAssignment(workflowProposal, groups, assignableTeams,
+    organizationId, authoringEnabled && canManageDocuments);
+  const linked = assignment?.current ?? [];
   const choices = (groups ?? []).filter(team => assignableTeams.includes(team.id) && !linked.includes(team));
   const destination = choices.find(team => team.id === (teamChoice ?? searchParams.get("group")));
 
@@ -910,7 +916,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     if (!proposalDetail || busy) return;
     const { kind, target_id, status, id } = proposalDetail.proposal;
     const promote = status === "staged";
-    const team = kind === "workflow" && !managerScope ? destination : undefined;
+    const team = kind === "workflow" ? (managerScope ? assignment?.manualTeam : destination) : undefined;
     if (promote && (!blockersClear || (ownerReview && !ownerCanApprove))) return;
     if (!promote && (status !== "promoted" || !team)) return;
     const request = proposalRequest.current;
@@ -931,8 +937,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           reviewed_policy_revision: proposalDetail.policy_review_revision,
         });
       }
-      // Assignment is separately retryable. Stay bound to the organization
-      // approved above even if the user navigates during promotion.
+      // An explicit Studio assignment stays bound to the organization even
+      // if the user navigates while it is pending.
       let linkError: string | null = null;
       if (team) {
         try {
@@ -1737,7 +1743,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             <section className={`rounded-xl border border-border border-l-4 border-l-[var(--rr-edge)] bg-surface p-4 ${typeClass("proposal")}`}>
               <div className="flex flex-wrap items-center justify-between gap-3"><RecordType kind="proposal" /><StatusBadge status={proposalDetail.proposal.status} /></div>
               <p className="mt-3 text-sm leading-6">This is a {proposalDetail.proposal.status === "staged" ? "staged proposal" : proposalDetail.proposal.status === "promoted" ? "promoted change" : "proposal record"}. A preview describes test results; staging records a proposal; promotion applies a change. Release approval is a separate decision and is not shown as granted here.</p>
-              <div className="mt-3 flex flex-wrap items-center gap-2"><span className="text-xs text-muted">Affected record</span><RecordType kind={proposalDetail.proposal.kind} compact /><span className="text-sm">{displayName({ kind: proposalDetail.proposal.kind, id: proposalDetail.proposal.target_id })}</span></div>
+              <div className="mt-3 flex flex-wrap items-center gap-2"><span className="text-xs text-muted">Affected record</span><RecordType kind={proposalDetail.proposal.kind} compact /><span className="break-all text-sm">{proposalRecordName(proposalDetail.proposal.kind, proposalDetail.proposal.target_id)}</span></div>
               <details className="mt-3 rounded-lg border border-border p-3"><summary className="cursor-pointer text-xs font-semibold">Technical identifiers and source</summary><dl className="mt-2 grid gap-1 text-xs"><dt className="text-muted">Proposal reference</dt><dd className="num break-all">{proposalDetail.proposal.id}</dd><dt className="mt-1 text-muted">Affected record reference</dt><dd className="num break-all">{proposalDetail.proposal.target_id}</dd><dt className="mt-1 text-muted">Source path</dt><dd className="num break-all">{proposalDetail.proposal.target_relpath}</dd></dl></details>
             </section>
 
@@ -1764,12 +1770,12 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             {feedbackScope && (
               <section className="space-y-3 rounded-control border border-border bg-page p-3">
                 <h3 className="font-semibold">Role feedback from chat</h3>
-                <p>Submitted for {displayName({ kind: "role", id: feedbackScope.role_id })}.</p>
+                <p>Submitted for {proposalRecordName("role", feedbackScope.role_id)}.</p>
                 {feedbackScope.workflows.length > 0 && <p className="text-secondary">Affected workflows{" · "}
-                  {feedbackScope.workflows.map(id => displayName({ kind: "workflow", id })).join(", ")}</p>}
+                  {feedbackScope.workflows.map(id => proposalRecordName("workflow", id)).join(", ")}</p>}
                 {proposalDetail.proposal.status === "staged" && proposalDetail.shared_policy && canManageDocuments && (
                   <div className="space-y-2 rounded-control border border-border bg-surface p-3">
-                    <p><strong>{proposalDetail.shared_policy.title || proposalDetail.shared_policy.id}</strong> already covers this rule.
+                    <p><strong>{proposalDefinitionName("policy", proposalDetail.shared_policy.id, proposalDetail.shared_policy.title)}</strong> already covers this rule.
                       Stage a change to share that policy with the requested role.</p>
                     <button type="button" disabled={busy || metadataDirty || !proposalDetail.feedback_review_revision}
                       className="rr-focus rounded-control border border-border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
@@ -1786,12 +1792,38 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   </div>}
               </section>
             )}
-            {managerScope && <p className="rounded-control border border-border bg-page p-3">
-              Organization manager proposal for {groups?.find(team => team.id === managerScope.team_id)?.name || managerScope.team_id}.
-            </p>}
+            {managerScope && <dl className="rounded-control border border-border bg-page p-3">
+              <dt className="text-sm font-semibold">Proposing team</dt>
+              <dd className="mt-1 text-xs text-secondary">{assignment?.proposingTeamName ??
+                (groups?.find(team => team.id === managerScope.team_id)?.name || managerScope.team_id)}</dd>
+            </dl>}
             {proposalDetail.proposal.kind === "policy" && proposalDetail.proposal.attach_roles.length > 0 &&
               <p className="text-sm"><strong>Attach to</strong>{" · "}{proposalDetail.proposal.attach_roles.map(id =>
-                displayName({ kind: "role", id })).join(", ")}</p>}
+                proposalRecordName("role", id)).join(", ")}</p>}
+
+            {managerScope && workflowProposal && assignment && (
+              <section className="space-y-2 rounded-control border border-border bg-page p-3">
+                <h3 className="text-sm font-semibold">Workflow teams</h3>
+                <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
+                  <dt className="font-medium">Current teams</dt>
+                  <dd className="text-secondary">{linked.map(team => team.name).join(", ") ||
+                    (groups ? "Unassigned" : "Team assignments unavailable")}</dd>
+                  {workflowProposal.status === "staged" && <>
+                    <dt className="font-medium">After approval</dt>
+                    <dd className="text-secondary">{assignment.afterApproval.join(", ") ||
+                      (groups ? "Unassigned" : "Team assignments unavailable")}</dd>
+                  </>}
+                </dl>
+                {assignment.manualTeam && <>
+                  <p className="text-xs text-secondary">Add this live workflow to {assignment.manualTeam.name}.</p>
+                  <button type="button" disabled={busy} onClick={handlePromote}
+                    className="rr-focus rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50">
+                    Add to team
+                  </button>
+                </>}
+                {teamError && <p role="alert" className="text-xs text-fail">{teamError}</p>}
+              </section>
+            )}
 
             {workflowProposal && !managerScope && workflowProposal.status !== "discarded" && (
               <section className="space-y-2 rounded-control border border-border bg-page p-3">
@@ -1860,7 +1892,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   <div className="mt-2">
                     <span className="text-muted">Affected roles:</span>
                     <div className="mt-1">
-                      <ChipList items={drySummary.affected_roles} limit={6} />
+                      <ChipList items={drySummary.affected_roles.map(id => proposalRecordName("role", id))} limit={6} />
                     </div>
                   </div>
                 ) : null}

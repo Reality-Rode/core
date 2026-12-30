@@ -920,8 +920,11 @@ def _new_role_manifest_update(org: OrgPaths, meta: dict, target: Path) -> tuple[
     return None
 
 
+_PromotionWrite = tuple[Path, bytes | Callable[[Path], None]]
+
+
 def _apply_promotion(
-    writes: list[tuple[Path, bytes]],
+    writes: list[_PromotionWrite],
     manifest_update: tuple[Path, bytes, bytes] | None,
     *,
     verify: Callable[[], None] | None = None,
@@ -934,7 +937,12 @@ def _apply_promotion(
         for index, (path, content) in enumerate(writes):
             if verify is not None and index == len(writes) - 1:
                 verify()
-            _atomic_write_bytes(path, content)
+            # A team assignment must project the just-written workflow. Keep
+            # its file in the same rollback set as the artifact and receipt.
+            if callable(content):
+                content(path)
+            else:
+                _atomic_write_bytes(path, content)
             written += 1
         # Commit the role activation last, after all of its files are ready.
         if manifest_update:
@@ -980,6 +988,7 @@ def _promote_proposal(
     *,
     reviewed_manager_revision: str | None = None,
     reviewed_policy_revision: str | None = None,
+    team_assignment: tuple[Path, Callable[[Path], None]] | None = None,
 ) -> dict[str, Any]:
     _require_host_authoring()
     kdir = Path(knowledge_dir).resolve()
@@ -1069,10 +1078,12 @@ def _promote_proposal(
     meta_text = json.dumps(meta, indent=2) + "\n"
     changes = _plan_attach_roles(kdir, meta["target_id"], _attach_role_ids(meta.get("attach_roles")))
     content = policy_write_bytes(live_target, artifact) if meta["kind"] == "policy" else artifact.encode("utf-8")
-    writes = [(live_target, content)]
+    writes: list[_PromotionWrite] = [(live_target, content)]
     writes.extend((_confined_path(kdir, path), text.encode("utf-8")) for path, (_, text) in changes.items())
     if eval_target:
         writes.append((eval_target, str(bundle["eval_yaml"]).encode("utf-8")))
+    if team_assignment:
+        writes.append(team_assignment)
     writes.append((meta_path, meta_text.encode("utf-8")))
     verify = None
     run_guard = nullcontext()

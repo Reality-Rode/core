@@ -10,9 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from pipeline import dashboard_export, manager_session, orgs, session_hook, team_directories, workflow_access
+from pipeline import authoring, dashboard_export, manager_session, orgs, session_hook, team_directories, workflow_access
 from pipeline.export_ui import export_ui
 from pipeline.org_context import resolve_org
+from pipeline.organization_manager import approve_manager_proposal
+from pipeline.watchdog_profiles import panel
 
 
 @pytest.fixture
@@ -236,3 +238,83 @@ def test_dashboard_exports_manager_and_catalogs_additional_workflows(studio, cap
         "game-delivery": session_hook.STUDIO_STEPS, "playtest-checklist": ["role-qa-tester"],
     }
     assert workflow["sessions"][0]["workflow_id"] == manager_session.WORKFLOW_ID
+
+
+def test_owner_approved_workflow_runs_only_for_the_mapped_studio_team(studio, capsys, monkeypatch):
+    root, project, assigned = studio
+    org = resolve_org(root, "game")
+    workflow_id = "playtest-checklist"
+    invoke(capsys, "admit", "--session", "manager", "--task", "Create a playtest workflow for our studio",
+           "--auto-role")
+    payload = json.dumps({
+        "kind": "workflow", "target_id": workflow_id,
+        "artifact_markdown": (
+            "---\nid: playtest-checklist\ntype: workflow\nsource: studio\nowner: team\n"
+            "confidence: 0.9\neffective_from: 2026-01-01\n"
+            "steps: [role-producer, role-qa-tester, role-ui-effects-artist]\n"
+            "rework_roles: [role-ui-effects-artist]\nrework_target: role-qa-tester\n---\n\nCheck the build.\n"
+        ),
+    })
+    preview = invoke(capsys, "org-edit", "preview", "--session", "manager", "--request-json", payload)
+    assert preview["diffs"]
+    staged = invoke(capsys, "org-edit", "stage", "--session", "manager", "--request-json", payload)
+    proposal = staged["proposal"]
+    assert proposal["team_id"] == "game-dev-studio" and proposal["owner_review_required"]
+
+    def admit(session, *options, expected=0):
+        return invoke(capsys, "admit", "--session", session, "--task", "Check the playtest build",
+                      "--workflow", workflow_id, *options, expected=expected)
+
+    assert "unavailable for the directory team" in admit("draft", expected=1)["error"]
+    detail = authoring.get_proposal(org.knowledge_dir, proposal["id"], org=org, include_preview=True)
+    assert approve_manager_proposal(org, {"id": proposal["id"], "revision": detail["manager_review_revision"]})["ok"]
+    profiles = {(row["workflow_id"], row["role_id"]) for row in panel(org)["profiles"]}
+    assert {("game-delivery", "role-producer"), (workflow_id, "role-ui-effects-artist")} <= profiles
+
+    monkeypatch.chdir(project)
+    assert "assigned to the directory team" in admit("unmapped", "--org", "game", expected=1)["error"]
+    monkeypatch.chdir(assigned)
+    suggestion = invoke(capsys, "suggest-role", "--task", "role-qa-tester", "--workflow", workflow_id)
+    assert suggestion["suggested_role"] == "role-qa-tester"
+    auto = admit("auto-playtest", "--auto-role", "--provider", "codex")
+    assert auto["workflow_id"] == workflow_id and (workflow_id, auto["role_id"]) in profiles
+    result = admit("playtest")
+    assert (result["org_id"], result["team_id"], result["workflow_id"], result["role_id"]) == (
+        "game", "game-dev-studio", workflow_id, "role-producer",
+    )
+    assert {"policy-secrets", "policy-destructive-ops"} <= set(result["required_ids"])
+    assert "requires an explicit passing" in invoke(
+        capsys, "handoff", "--session", "playtest", "--text", "Check the build", expected=1,
+    )["error"]
+    assert invoke(capsys, "watchdog", "--session", "playtest")["ok"]
+
+    def record():
+        row = invoke(capsys, "record", "--session", "playtest", "--actions", "read_file", "--outcome", "passed")
+        assert row["passed"] and row["git_check"]["active"]
+
+    def handoff():
+        return invoke(capsys, "handoff", "--session", "playtest", "--text", "Check the build")
+
+    record()
+    assert handoff()["role_id"] == "role-qa-tester"
+    assert "only allowed" in invoke(capsys, "rework", "--session", "playtest", "--reason", "Retry", expected=1)["error"]
+    record()
+    assert handoff()["role_id"] == "role-ui-effects-artist"
+    denied = invoke(capsys, "rework", "--session", "playtest", "--reason", "Override",
+                    "--target-role", "role-producer", expected=1)
+    assert "configured earlier step" in denied["error"]
+    rework = invoke(capsys, "rework", "--session", "playtest", "--reason", "Recheck the candidate")
+    assert rework["role_id"] == "role-qa-tester"
+    record()
+    assert handoff()["role_id"] == "role-ui-effects-artist"
+    record()
+    assert handoff()["completed"]
+    completion = invoke(capsys, "completion-hook", "--session", "playtest")
+    assert completion["workflow_id"] == workflow_id
+    assert completion["completion_hook"]["status"] == "skipped"
+
+    path = org.knowledge_dir / "workflows" / f"{workflow_id}.md"
+    artifact = path.read_text(encoding="utf-8")
+    path.rename(path.with_name("original-playtest-checklist.md"))
+    path.write_text(artifact.replace("id: playtest-checklist", "id: different-workflow", 1), encoding="utf-8")
+    assert "does not match the assigned workflow" in admit("mismatched", expected=1)["error"]

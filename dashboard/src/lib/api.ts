@@ -555,7 +555,7 @@ export type AuthoringProposal = {
   security_weakening_detected: boolean;
   dry_run_summary?: AuthoringDryRunSummary;
   revision_history?: AuthoringRevision[];
-  manager_scope?: { organization_id: string; team_id: string; session_id: string };
+  manager_scope?: { organization_id: string; team_id: string; session_id: string; assign_workflow?: boolean };
   feedback_scope?: {
     organization_id: string;
     team_id: string | null;
