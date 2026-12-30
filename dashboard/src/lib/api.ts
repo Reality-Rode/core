@@ -548,6 +548,8 @@ export type AuthoringProposal = {
   kind: "policy" | "role" | "workflow";
   target_id: string;
   target_relpath: string;
+  workflow_team_id?: string;
+  create_workflow?: boolean;
   attach_roles: string[];
   created_at: string;
   updated_at: string;
@@ -601,6 +603,7 @@ export type AuthoringPreviewResponse = {
   security_weakening_detected: boolean;
   diffs: Record<string, string>;
   dry_run_summary: AuthoringDryRunSummary;
+  workflow?: { legacy: boolean };
 };
 
 export type DrafterProvider = {
@@ -741,7 +744,7 @@ export async function getAuthorProposal(id: string, preview = true, signal?: Abo
 }
 
 export function editWorkflowDraft(target_id: string, artifact_markdown: string,
-  draft?: import("./workflowDraft").WorkflowDraft, signal?: AbortSignal) {
+  draft?: import("./workflowDraft").WorkflowDraft | import("./workflowDraft").SessionWorkflowDraft, signal?: AbortSignal) {
   return authorFetch<import("./workflowDraft").WorkflowDraftResult>("/api/author/workflow-draft", {
     method: "POST", signal, body: JSON.stringify({ target_id, artifact_markdown, draft }),
   });
@@ -751,6 +754,8 @@ export async function previewAuthorProposal(payload: {
   kind: "policy" | "role" | "workflow";
   target_id: string;
   target_relpath?: string;
+  workflow_team_id?: string;
+  create_workflow?: boolean;
   artifact_markdown: string;
   attach_roles?: string[];
   eval_yaml?: string | null;
@@ -765,6 +770,8 @@ export async function stageAuthorProposal(payload: {
   kind: "policy" | "role" | "workflow";
   target_id: string;
   target_relpath?: string;
+  workflow_team_id?: string;
+  create_workflow?: boolean;
   artifact_markdown: string;
   proposal_id?: string;
   attach_roles?: string[];

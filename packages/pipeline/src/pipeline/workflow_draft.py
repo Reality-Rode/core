@@ -1,4 +1,4 @@
-"""Read and update the editable sections of a managed workflow draft."""
+"""Read, edit and validate local session and managed workflow drafts."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import yaml
 from pydantic import ValidationError
 from yaml.nodes import MappingNode, Node, SequenceNode
 
-from knowledge.org_schema import load_manifest
+from knowledge.org_schema import load_manifest, validate_slug
 from knowledge.schema import validate_frontmatter
 
 from .role_injection_export import discover_active_docs
@@ -60,13 +60,15 @@ class _DraftLoader(yaml.SafeLoader):
         return super().construct_mapping(node, deep=deep)
 
 
-def _parse_sections(source: str) -> tuple[dict, dict[str, tuple[int, int]]]:
-    """Read frontmatter and index editable top-level entries by source span."""
+def _parse_sections(source: str, *, index_edits: bool = True) -> tuple[dict, dict[str, tuple[int, int]]]:
+    """Read strict YAML. Only visual rewrites need block-style source spans."""
     loader = None
     try:
         loader = _DraftLoader(source)
         node = loader.get_single_node()
-        if not isinstance(node, MappingNode) or node.flow_style or node.tag != "tag:yaml.org,2002:map":
+        if not isinstance(node, MappingNode) or node.tag != "tag:yaml.org,2002:map":
+            raise _DraftYamlError("Use a YAML mapping for workflow frontmatter")
+        if index_edits and node.flow_style:
             raise _DraftYamlError("Use a block-style YAML mapping for workflow frontmatter")
         frontmatter = loader.construct_document(node)
     except _DraftYamlError:
@@ -81,6 +83,8 @@ def _parse_sections(source: str) -> tuple[dict, dict[str, tuple[int, int]]]:
         if loader is not None:
             loader.dispose()
 
+    if not index_edits:
+        return frontmatter, {}
     spans = {}
     for key, value in node.value:
         if key.value not in _EDITABLE:
@@ -104,7 +108,8 @@ def _content_end(node: Node) -> int:
     return node.end_mark.index
 
 
-def _scope(knowledge_dir: Path, *, editing: str | None = None) -> tuple[str, set[str], set[str]]:
+def _scope(knowledge_dir: Path, *, editing: str | None = None,
+           team_id: str | None = None) -> tuple[str, set[str], set[str]]:
     root = Path(knowledge_dir).resolve()
     manifest_path = root.parent / "org.yaml"
     if manifest_path.is_symlink():
@@ -126,26 +131,40 @@ def _scope(knowledge_dir: Path, *, editing: str | None = None) -> tuple[str, set
     if editing:
         # A fixed team would lose this workflow from its map if the picker
         # offered a participant outside its roster. Derived teams follow steps.
-        from .team_maps import local_team_directory
+        from .team_maps import build_team_map, export_teams, installed_teams
 
-        teams = {team.id: team for team in manifest.teams} if manifest else {}
-        directory = local_team_directory(root.parent)
-        if directory:
-            for team in directory.teams:
-                teams.setdefault(team.id, team)
+        installed, _ = installed_teams(root.parent, manifest)
+        teams = {team.id: team for team in installed or []}
+        if team_id is not None:
+            if not isinstance(team_id, str) or team_id not in teams:
+                raise ValueError("Select an installed team for this workflow")
+            selected = teams[team_id]
+            if selected.derive_roles:
+                current = build_team_map(root, active_role_ids=roles,
+                                         organization_id=manifest.id if manifest else "default",
+                                         excluded_ids=manifest.excluded_ids if manifest else ())
+                roster = export_teams([selected], current)
+                roles.intersection_update(roster[0]["role_ids"] if roster else [])
+            else:
+                roles.intersection_update(selected.role_ids)
         for team in teams.values():
             if not team.derive_roles and editing in team.workflow_ids:
                 roles.intersection_update(team.role_ids)
     return manifest.id if manifest else "default", roles, policies
 
 
-def _check_identity(frontmatter: dict, target_id: str) -> None:
-    if not isinstance(target_id, str) or not _ID.fullmatch(target_id):
-        raise ValueError("target_id must be a lowercase workflow slug")
+def _check_identity(frontmatter: dict, target_id: str, *, session: bool = False) -> None:
+    if not isinstance(target_id, str) or len(target_id) > 128 or not _ID.fullmatch(target_id):
+        raise ValueError("target_id must be a lowercase workflow slug of up to 128 characters")
     if frontmatter.get("id") != target_id or frontmatter.get("workflow_id", target_id) != target_id:
         raise ValueError("Frontmatter id and workflow_id must match target_id")
     if frontmatter.get("type") != "workflow":
         raise ValueError("Frontmatter type must be workflow")
+    validate_slug(target_id)
+    if session:
+        if "schema_version" in frontmatter or any(key in frontmatter for key in ("communication", "budgets", "completion")):
+            raise ValueError("Session workflows use role IDs only. Use managed mode for communication, budgets or completion.")
+        return
     if type(frontmatter.get("schema_version")) is not int or frontmatter["schema_version"] != 2:
         raise ValueError("Workflow drafts require schema_version 2")
 
@@ -158,10 +177,14 @@ def _check_organization(frontmatter: dict, organization_id: str) -> None:
 def _validate_candidate(frontmatter: dict, scope: tuple[str, set[str], set[str]]) -> WorkflowSpec:
     organization_id, roles, policies = scope
     _check_organization(frontmatter, organization_id)
+    for field in ("owner", "source"):
+        if not isinstance(frontmatter.get(field), str) or not frontmatter[field].strip():
+            raise ValueError(f"Enter a non-empty workflow {field}")
     try:
         spec = parse_workflow_spec(frontmatter, organization_id=organization_id)
         validate_workflow_spec(spec, active_role_ids=roles, known_policy_ids=policies)
-        validate_execution_constraints(spec)
+        if not spec["legacy"]:
+            validate_execution_constraints(spec)
     except WorkflowContractError as exc:
         message = str(exc)
         # These parser errors append untrusted values to the message.
@@ -184,6 +207,73 @@ def _validate_candidate(frontmatter: dict, scope: tuple[str, set[str], set[str]]
         }
         raise ValueError(f"Fix workflow frontmatter fields: {', '.join(sorted(fields))}") from None
     return spec
+
+
+def _session_steps(frontmatter: dict) -> list[str]:
+    steps = frontmatter.get("steps", [])
+    if not isinstance(steps, list) or any(not isinstance(role, str) for role in steps):
+        raise ValueError("Session steps must be an ordered list of role IDs. Use managed mode for structured steps.")
+    return steps
+
+
+def _fixed_game_order(knowledge_dir: Path, target_id: str) -> list[str] | None:
+    from .session_hook import STUDIO_STEPS, STUDIO_WORKFLOW_ID, _studio_manifest
+
+    if target_id == STUDIO_WORKFLOW_ID and _studio_manifest(knowledge_dir):
+        return STUDIO_STEPS
+    return None
+
+
+def _validate_session(knowledge_dir: Path, frontmatter: dict, scope: tuple[str, set[str], set[str]]) -> WorkflowSpec:
+    steps = _session_steps(frontmatter)
+    if not steps:
+        raise ValueError("Add at least one role to the session workflow")
+    for index, role in enumerate(steps, start=1):
+        if role not in scope[1]:
+            raise ValueError(f"Choose an active role available to this team for session step {index}")
+    if frontmatter.get("rework_target") is not None and frontmatter["rework_target"] not in steps:
+        raise ValueError("Choose a rework target from the session steps")
+    sources = frontmatter.get("rework_roles")
+    if sources is not None and (not isinstance(sources, list) or any(role not in steps for role in sources)):
+        raise ValueError("Choose rework roles from the session steps")
+    fixed_order = _fixed_game_order(knowledge_dir, frontmatter["id"])
+    if fixed_order:
+        if steps != fixed_order:
+            raise ValueError("Game Delivery requires its seven steps in order. Create a new session workflow for a custom route.")
+        if "ticket_roles" in frontmatter:
+            _validate_ticket_roles(frontmatter["ticket_roles"], scope[1])
+    return _validate_candidate(frontmatter, scope)
+
+
+def _validate_ticket_roles(tickets: object, roles: set[str]) -> None:
+    """Check optional specialist grants with the admission path parser."""
+    from .git_enforcement import broker_relative_path
+
+    if not isinstance(tickets, dict):
+        raise ValueError("Use a mapping of active specialist roles to directory lists for ticket_roles")
+    for role, roots in tickets.items():
+        if role not in roles:
+            raise ValueError("Choose an active team role for each specialist ticket")
+        if not isinstance(roots, list) or not roots:
+            raise ValueError("Provide at least one directory for each specialist ticket")
+        for root in roots:
+            if not broker_relative_path(root, allow_directory=True).endswith("/"):
+                raise ValueError("Specialist ticket directories must end with a slash")
+
+
+def validate_authoring_workflow(knowledge_dir: Path, target_id: str, markdown: str,
+                                *, team_id: str | None = None) -> WorkflowSpec:
+    """Apply the editor's format and roster checks to raw proposals and promotion too."""
+    match = _FRONTMATTER.match(markdown)
+    if not match:
+        raise ValueError("Workflow Markdown must begin with YAML frontmatter delimited by '---'")
+    frontmatter, _ = _parse_sections(match["yaml"], index_edits=False)
+    session = "schema_version" not in frontmatter
+    _check_identity(frontmatter, target_id, session=session)
+    scope = _scope(knowledge_dir, editing=target_id, team_id=team_id)
+    if session:
+        return _validate_session(knowledge_dir, frontmatter, scope)
+    return _validate_candidate(frontmatter, scope)
 
 
 def validate_candidate(knowledge_dir: Path, frontmatter: dict) -> WorkflowSpec:
@@ -278,21 +368,23 @@ def workflow_draft(knowledge_dir: Path, payload: dict) -> dict:
     source = match["yaml"]
     frontmatter, spans = _parse_sections(source)
     target_id = payload.get("target_id")
-    _check_identity(frontmatter, target_id)
+    session = "schema_version" not in frontmatter
+    _check_identity(frontmatter, target_id, session=session)
     scope = _scope(knowledge_dir, editing=target_id)
     organization_id, roles, policies = scope
     _check_organization(frontmatter, organization_id)
-    draft = _read_editable(frontmatter)
+    draft = {"steps": _session_steps(frontmatter)} if session else _read_editable(frontmatter)
 
     if "draft" in payload:
         edited = payload["draft"]
-        if not isinstance(edited, dict) or set(edited) != set(_EDITABLE):
-            raise ValueError("Provide JSON-compatible draft steps, communication and budgets")
-        edited = _read_editable(edited)
+        if not isinstance(edited, dict) or edited.keys() != draft.keys():
+            raise ValueError("Provide only session steps" if session else
+                             "Provide JSON-compatible draft steps, communication and budgets")
+        edited = {"steps": _session_steps(edited)} if session else _read_editable(edited)
 
         newline = "\r\n" if "\r\n" in markdown[:match.start("yaml")] else "\n"
         updates = []
-        for key in _EDITABLE:
+        for key in draft:
             if json.dumps(edited[key], sort_keys=True) == json.dumps(draft[key], sort_keys=True):
                 continue
             start, end = spans.get(key, (len(source), len(source)))
@@ -302,12 +394,18 @@ def workflow_draft(knowledge_dir: Path, payload: dict) -> dict:
         for start, end, rendered in reversed(sorted(updates, key=lambda edit: edit[0])):
             source = source[:start] + rendered + source[end:]
         candidate, _ = _parse_sections(source)
-        _check_identity(candidate, target_id)
-        _validate_candidate(candidate, scope)
-        if _read_editable(candidate) != edited:
+        _check_identity(candidate, target_id, session=session)
+        if session:
+            _validate_session(knowledge_dir, candidate, scope)
+            serialized = {"steps": _session_steps(candidate)}
+        else:
+            _validate_candidate(candidate, scope)
+            serialized = _read_editable(candidate)
+        if serialized != edited:
             raise ValueError("The workflow draft could not be serialized without changing its values")
         markdown = markdown[:match.start("yaml")] + source + markdown[match.end("yaml"):]
         draft = edited
 
-    return {"ok": True, "artifact_markdown": markdown, "draft": draft,
+    mode = {"mode": "session", "fixed_order": bool(_fixed_game_order(knowledge_dir, target_id))} if session else {}
+    return {"ok": True, **mode, "artifact_markdown": markdown, "draft": draft,
             "roles": sorted(roles), "policies": sorted(policies)}

@@ -39,6 +39,8 @@ import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "@/lib/s
 import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
 import { workflowAssignment } from "@/lib/workflowAssignment";
+import { checkedWorkflowMode, workflowModeError, workflowModes, type WorkflowMode } from "@/lib/workflowDraft";
+import { validSetupId } from "@/lib/teamSetup";
 import {
   addTeamWorkflow,
   approveOwnerProposal,
@@ -100,7 +102,7 @@ function JobStatus({ children }: { children: string }) {
   );
 }
 
-function starterTemplate(kind: ArtifactKind, id: string, defaults: ReturnType<typeof studioDraftDefaults>): string {
+function starterTemplate(kind: ArtifactKind, id: string, defaults: ReturnType<typeof studioDraftDefaults>, mode?: WorkflowMode): string {
   const today = new Date().toISOString().slice(0, 10);
   if (kind === "role") {
     return [
@@ -123,31 +125,34 @@ function starterTemplate(kind: ArtifactKind, id: string, defaults: ReturnType<ty
     ].join("\n");
   }
   if (kind === "workflow") {
+    if (!mode) return "";
     return [
       "---",
-      `id: ${id}`,
+      `id: ${JSON.stringify(id.trim())}`,
       "type: workflow",
       "source: studio",
       "owner: team",
       "confidence: 0.9",
       `effective_from: ${today}`,
       "tags: [workflow]",
-      "schema_version: 2",
-      defaults.steps.length ? "steps:" : "steps: []",
-      ...defaults.steps.flatMap(({ step, role, contract }) => [
-        `- step_id: ${step}`,
-        `  role_id: ${role}`,
-        `  required_policy_ids: ${JSON.stringify(defaults.workflowPolicyIds)}`,
-        "  exclusive_paths: []",
-        `  output_contract: ${JSON.stringify(contract)}`,
-        "  required_checks: [artifact-nonempty]",
-        "  attempt_limit: 3",
+      ...(mode === "session" ? ["steps: []"] : [
+        "schema_version: 2",
+        defaults.steps.length ? "steps:" : "steps: []",
+        ...defaults.steps.flatMap(({ step, role, contract }) => [
+          `- step_id: ${step}`,
+          `  role_id: ${role}`,
+          `  required_policy_ids: ${JSON.stringify(defaults.workflowPolicyIds)}`,
+          "  exclusive_paths: []",
+          `  output_contract: ${JSON.stringify(contract)}`,
+          "  required_checks: [artifact-nonempty]",
+          "  attempt_limit: 3",
+        ]),
+        workflowSettings.communication,
+        workflowSettings.budgets,
+        "completion:",
+        "  hook_id: none",
+        "  require_all_steps_accepted: true",
       ]),
-      workflowSettings.communication,
-      workflowSettings.budgets,
-      "completion:",
-      "  hook_id: none",
-      "  require_all_steps_accepted: true",
       "---",
       "",
       `Workflow definition for ${id}.`,
@@ -409,38 +414,59 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [resumeError, setResumeError] = useState<string | null>(null);
 
   const initialKind = activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy";
-  const initialId = initialKind === "role" ? "role-custom" : initialKind === "workflow" ? "wf-custom" : "policy-new-rule";
+  const initialId = initialKind === "role" ? "role-custom" : initialKind === "workflow" ? "" : "policy-new-rule";
   const [editorKind, setEditorKind] = useState<ArtifactKind>(initialKind);
   const [targetId, setTargetId] = useState(initialId);
   const [workflowPath, setWorkflowPath] = useState<string>();
+  const [newWorkflow, setNewWorkflow] = useState(initialKind === "workflow");
+  const [workflowMode, setWorkflowMode] = useState<WorkflowMode>();
+  const [workflowIdLocked, setWorkflowIdLocked] = useState(false);
   const [attachRolesRaw, setAttachRolesRaw] = useState("");
   const [summary, setSummary] = useState("");
   const [draftMarkdown, setArtifactMd] = useState<string>();
-  const artifactMd = draftMarkdown ?? starterTemplate(editorKind, targetId, defaults);
+  const artifactMd = draftMarkdown ?? starterTemplate(editorKind, targetId, defaults, workflowMode);
   const [shadow, setShadow] = useState<{kind: "role" | "policy"; id: string; markdown: string} | null>(null);
   const [undoShadow, setUndoShadow] = useState<{before: string; after: string} | null>(null);
   const [evalYaml, setEvalYaml] = useState("");
   const chatPolicy = editorKind === "policy" && targetId.trim().startsWith("policy-feedback-");
   const [preview, setPreview] = useState<AuthoringPreviewResponse | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const previewRequest = useRef(0);
 
   const [visualOpen, setVisualOpen] = useState(false);
   const [checkedSource, setCheckedSource] = useState("");
-  const workflowSource = JSON.stringify([targetId.trim(), workflowPath, artifactMd, evalYaml.trim()]);
-  const workflowChecked = preview?.kind === "workflow" && checkedSource === workflowSource;
   const canDraftWorkflow = defaults.steps.length > 0;
   const scopedTarget = targetId.trim();
+  const workflowExists = Boolean(workflowPath) || catalogWorkflows.some(({ id }) => id === scopedTarget);
+  const newWorkflowTarget = editorKind === "workflow" && (newWorkflow || !workflowExists);
+  const createWorkflow = newWorkflowTarget && canManageDocuments ? true : undefined;
+  const workflowTeamId = createWorkflow ? teamId : undefined;
+  const workflowSource = JSON.stringify([scopedTarget, workflowPath, artifactMd, evalYaml.trim(), workflowMode, workflowTeamId, createWorkflow]);
+  const workflowChecked = preview?.kind === "workflow" && checkedSource === workflowSource;
   const visibleTargets = editorKind === "workflow" ? workflows : editorKind === "role" ? roles : policies;
   const catalogTargets = editorKind === "workflow" ? catalogWorkflows : knowledge.filter((row) => row.type === editorKind);
   const targetOutsideTeam = Boolean(map && catalogTargets.some(({ id }) => id === scopedTarget) &&
     !visibleTargets.some(({ id }) => id === scopedTarget));
-  const canSubmit = catalogReady && !targetOutsideTeam && (editorKind !== "workflow" || canDraftWorkflow);
+  const workflowIdFormatValid = /^[a-z0-9][a-z0-9-]*$/.test(scopedTarget);
+  const workflowIdReserved = newWorkflowTarget && workflowIdFormatValid && !validSetupId(scopedTarget);
+  const workflowIdValid = workflowIdFormatValid && !workflowIdReserved && scopedTarget.length <= 128;
+  const workflowIdHelp = workflowIdLocked ? "Target ID is fixed to keep the workflow source and proposal aligned."
+    : scopedTarget.length > 128 ? "Shorten the ID to 128 characters or fewer."
+      : workflowIdReserved ? "That ID is a reserved Windows device name. Choose a different ID."
+        : "Start with a lowercase letter or number. Use lowercase letters, numbers and hyphens, up to 128 characters.";
+  const newWorkflowIdTaken = newWorkflowTarget && (workflowExists || knowledge.some(({ id }) => id === scopedTarget));
+  const workflowReady = workflowIdValid && !newWorkflowIdTaken && (!newWorkflow || Boolean(workflowMode));
+  const canSubmit = catalogReady && !targetOutsideTeam && (editorKind !== "workflow" || (
+    canManageDocuments && canDraftWorkflow && workflowReady && Boolean(artifactMd.trim()) && (workflowMode !== "session" || draftMarkdown !== undefined)
+  ));
   const editor = useRef<HTMLElement>(null);
   const authoringEnabled = isAuthoringAvailable();
   const canTransferPacks = authoringEnabled && canManageDocuments && !teamId && Boolean(organization);
   const connections = useAIConnections(organization, authoringEnabled);
-  const visualAvailable = authoringEnabled && canSubmit && editorKind === "workflow" &&
-    /^schema_version:[ \t]+2[ \t]*(?:#.*)?\r?$/m.test(artifactMd.split(/\r?\n---/)[0]);
+  const visualAvailable = authoringEnabled && canManageDocuments && catalogReady && canDraftWorkflow && editorKind === "workflow" &&
+    !targetOutsideTeam && workflowReady && Boolean(artifactMd.trim());
+  const managedSource = /^schema_version:[ \t]+2[ \t]*(?:#.*)?\r?$/m.test(artifactMd.split(/\r?\n---/)[0]);
+  const checkedMode = workflowChecked ? checkedWorkflowMode(preview?.workflow) : undefined;
   const [draftOpen, setDraftOpen] = useState(false);
   const [draftModels, setDraftModels] = useState<Partial<Record<ArtifactKind, string>>>({});
   const [draftKind, setDraftKind] = useState<ArtifactKind>("policy");
@@ -582,6 +608,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
 
   const openExistingDoc = useCallback(async (kind: ArtifactKind, id: string, visual = false) => {
     editorVersion.current += 1;
+    previewRequest.current += 1;
     const reqId = ++docLoadReqRef.current;
     setLoadingDoc(true);
     setBusy(true);
@@ -594,6 +621,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       setUndoShadow(null);
       setTargetId(id);
       setWorkflowPath(kind === "workflow" ? doc.target_relpath : undefined);
+      setNewWorkflow(false);
+      setWorkflowMode(undefined);
+      setWorkflowIdLocked(kind === "workflow");
       setArtifactMd(doc.markdown);
       setEvalYaml(doc.eval_yaml || "");
       setAttachRolesRaw("");
@@ -653,9 +683,13 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
 
   const applyAgentDraft = useCallback(({ draft, recovered }: ReadyDraft) => {
     editorVersion.current += 1;
+    previewRequest.current += 1;
     setEditorKind(draft.kind);
     setUndoShadow(null);
     setWorkflowPath(undefined);
+    setNewWorkflow(false);
+    setWorkflowMode(undefined);
+    setWorkflowIdLocked(false);
     setTargetId(draft.target_id);
     setArtifactMd(draft.artifact_markdown);
     setEvalYaml(draft.eval_yaml || "");
@@ -681,24 +715,32 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
 
   const openEditorForKind = (kind: ArtifactKind) => {
     editorVersion.current += 1;
+    previewRequest.current += 1;
     docLoadReqRef.current += 1;
     setLoadingDoc(false);
     setBusy(false);
-    const nextId = kind === "policy" ? "policy-custom" : kind === "role" ? "role-custom" : "wf-custom";
+    const nextId = kind === "policy" ? "policy-custom" : kind === "role" ? "role-custom" : "";
     setEditorKind(kind);
     setUndoShadow(null);
     setWorkflowPath(undefined);
+    setNewWorkflow(kind === "workflow");
+    setWorkflowMode(undefined);
+    setWorkflowIdLocked(false);
     setTargetId(nextId);
     setArtifactMd(undefined);
     setAttachRolesRaw("");
     setEvalYaml("");
-    setSummary(`Author ${kind} ${nextId}`);
+    setSummary(kind === "workflow" ? "" : `Author ${kind} ${nextId}`);
     setPreview(null);
+    setPreviewError(null);
     setBanner(null);
   };
 
   const handlePreview = async () => {
-    if (!canSubmit) return;
+    if (!canSubmit || busy) return;
+    const request = ++previewRequest.current;
+    const version = editorVersion.current;
+    const current = () => mounted.current && previewRequest.current === request;
     setBusy(true);
     setError(null);
     setPreview(null);
@@ -716,16 +758,25 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         kind: editorKind,
         target_id: targetId.trim(),
         target_relpath: editorKind === "workflow" ? workflowPath : undefined,
+        workflow_team_id: workflowTeamId,
+        create_workflow: createWorkflow,
         artifact_markdown: artifactMd,
         attach_roles,
         eval_yaml: chatPolicy ? null : evalYaml.trim() || null,
       });
-      if (editorKind === "workflow") setCheckedSource(workflowSource);
+      if (!current() || editorVersion.current !== version) return;
+      if (editorKind === "workflow") {
+        const mismatch = workflowModeError(workflowMode, res.workflow);
+        if (mismatch) throw new Error(mismatch);
+        setCheckedSource(workflowSource);
+      }
       setPreview(res);
     } catch (err) {
-      setPreviewError("The change preview could not be generated. The draft is still available for review; no change was staged.");
+      if (!current() || editorVersion.current !== version) return;
+      setPreviewError(editorKind === "workflow" && err instanceof Error ? err.message :
+        "The change preview could not be generated. The draft is still available for review; no change was staged.");
     } finally {
-      setBusy(false);
+      if (current()) setBusy(false);
     }
   };
 
@@ -843,6 +894,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         kind: editorKind,
         target_id: targetId.trim(),
         target_relpath: editorKind === "workflow" ? workflowPath : undefined,
+        workflow_team_id: workflowTeamId,
+        create_workflow: createWorkflow,
         artifact_markdown: artifactMd,
         attach_roles,
         eval_yaml: chatPolicy ? null : evalYaml.trim() || null,
@@ -1036,6 +1089,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     try {
       await stageAuthorProposal({
         proposal_id: proposalDetail.proposal.id,
+        workflow_team_id: proposalDetail.proposal.workflow_team_id,
+        create_workflow: proposalDetail.proposal.create_workflow,
         kind: refined.kind,
         target_id: refined.target_id,
         artifact_markdown: refined.artifact_markdown,
@@ -1127,7 +1182,12 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         <ErrorBanner message="Choose a workflow from this team to edit." title="Workflow outside this team" />
       )}
       {visualOpen && authoringEnabled && editorKind === "workflow" && <WorkflowEditor
+        key={workflowSource}
         id={targetId.trim()} path={workflowPath} markdown={artifactMd} evalYaml={evalYaml}
+        expectedMode={workflowMode}
+        workflowTeamId={workflowTeamId}
+        createWorkflow={createWorkflow}
+        allowedRoles={workflowTeamId && map ? scopedDefinitions(roles, activeRoles).map(role => role.id) : undefined}
         onClose={() => {
           setVisualOpen(false);
           if (requestedWorkflow) setTab("workflows", true);
@@ -1137,7 +1197,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           setVisualOpen(false);
           if (requestedWorkflow) setTab("workflows", true);
           setArtifactMd(markdown);
-          setCheckedSource(JSON.stringify([targetId.trim(), workflowPath, markdown, evalYaml.trim()]));
+          setWorkflowIdLocked(true);
+          setCheckedSource(JSON.stringify([scopedTarget, workflowPath, markdown, evalYaml.trim(), workflowMode, workflowTeamId, createWorkflow]));
           setPreview(checked);
           setPreviewError(null);
           setBanner(null);
@@ -1162,11 +1223,14 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               closeShadow();
             }
             // Only follow a tab change while the initial starter is untouched.
-            if (id !== "proposals" && id !== "guides" && !busy && !summary && !evalYaml && !attachRolesRaw && draftMarkdown === undefined) {
+            if (id !== "proposals" && id !== "guides" && !busy && !summary && !evalYaml && !attachRolesRaw &&
+                (editorKind !== "workflow" || (!workflowMode && !targetId)) && draftMarkdown === undefined) {
               const kind = id === "roles" ? "role" : id === "workflows" ? "workflow" : "policy";
-              const nextId = kind === "role" ? "role-custom" : kind === "workflow" ? "wf-custom" : "policy-new-rule";
+              const nextId = kind === "role" ? "role-custom" : kind === "workflow" ? "" : "policy-new-rule";
               setEditorKind(kind);
               setWorkflowPath(undefined);
+              setNewWorkflow(kind === "workflow");
+              setWorkflowIdLocked(false);
               setTargetId(nextId);
               setPreview(null);
             }
@@ -1498,7 +1562,10 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             )}
           </section>
 
-          <section ref={editor} onChangeCapture={() => { editorVersion.current += 1; }}
+          <section ref={editor} onChangeCapture={() => {
+            editorVersion.current += 1;
+            if (editorKind === "workflow") setPreviewError(null);
+          }}
             className="min-w-0 scroll-mt-20 space-y-4 rounded-control border border-border bg-surface p-4 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -1527,6 +1594,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
 
             {targetOutsideTeam ? (
               <p role="alert" className="text-sm text-warn">This ID belongs to an existing definition outside the selected team. Choose an unused ID or switch to the organization view.</p>
+            ) : newWorkflowIdTaken ? (
+              <p role="alert" className="text-sm text-warn">That ID is already in use. Choose a new ID or open the existing definition from its list.</p>
             ) : catalogReady && editorKind === "workflow" && !canDraftWorkflow ? (
               <p role="status" className="text-sm text-secondary">A workflow needs at least one active role. {map ? "Switch to the organization view to create and promote a role." : "Create and promote a role from the Roles tab first."}</p>
             ) : null}
@@ -1570,13 +1639,17 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
 
             <div className="grid gap-3 md:grid-cols-2">
               <label className="flex flex-col gap-1 text-xs">
-                <span className="font-medium text-secondary">Target ID</span>
+                <span className="font-medium text-secondary">Target ID{editorKind === "workflow" ? " (required)" : ""}</span>
                 <input
                   type="text"
                   value={targetId}
+                  disabled={busy || (editorKind === "workflow" && workflowIdLocked)}
+                  required={editorKind === "workflow"}
+                  aria-describedby={editorKind === "workflow" ? "studio-workflow-id-help" : undefined}
+                  aria-invalid={editorKind === "workflow" && ((Boolean(scopedTarget) && !workflowIdValid) || newWorkflowIdTaken || targetOutsideTeam)}
                   onChange={(e) => {
                     const id = e.target.value;
-                    if (draftMarkdown === undefined && !/^[a-z0-9-]*$/.test(id)) setArtifactMd(artifactMd);
+                    if (editorKind !== "workflow" && draftMarkdown === undefined && !/^[a-z0-9-]*$/.test(id)) setArtifactMd(artifactMd);
                     setWorkflowPath(undefined);
                     setTargetId(id);
                     setPreview(null);
@@ -1584,18 +1657,46 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   }}
                   className="rounded-control border border-border bg-page px-2.5 py-1.5 font-mono text-sm"
                 />
+                {editorKind === "workflow" && <span id="studio-workflow-id-help" className={scopedTarget && !workflowIdValid ? "text-warn" : "text-secondary"}>
+                  {workflowIdHelp}
+                </span>}
               </label>
               <label className="flex flex-col gap-1 text-xs">
                 <span className="font-medium text-secondary">Summary</span>
                 <input
                   type="text"
                   value={summary}
+                  disabled={busy}
                   onChange={(e) => setSummary(e.target.value)}
                   placeholder="Short description of this change"
                   className="rounded-control border border-border bg-page px-2.5 py-1.5 text-sm"
                 />
               </label>
             </div>
+
+            {editorKind === "workflow" && newWorkflow && <fieldset disabled={busy || draftMarkdown !== undefined} className="rounded-lg border border-border p-3">
+              <legend className="px-1 text-xs font-semibold">Execution mode (required)</legend>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {(["session", "managed"] as const).map(mode => <label key={mode}
+                  className={`flex cursor-pointer items-start gap-2 rounded-control border p-2.5 ${workflowMode === mode ? "border-accent bg-accent-tint" : "border-border bg-page"}`}>
+                  <input type="radio" name="workflow-mode" value={mode} required checked={workflowMode === mode} className="mt-0.5"
+                    onChange={() => {
+                      setWorkflowMode(mode);
+                      setPreview(null);
+                      setPreviewError(null);
+                    }} />
+                  <span>
+                    <span className="block text-xs font-semibold">{workflowModes[mode].label}</span>
+                    <span className="mt-1 block text-xs text-secondary">{workflowModes[mode].description}</span>
+                  </span>
+                </label>)}
+              </div>
+              {draftMarkdown !== undefined && <p className="mt-2 text-xs text-secondary">Execution mode is fixed after you edit the draft.</p>}
+            </fieldset>}
+
+            {editorKind === "workflow" && !newWorkflow && (checkedMode || managedSource) && <p className="text-xs text-secondary">
+              <strong>{workflowModes[checkedMode ?? "managed"].label}.</strong> {workflowModes[checkedMode ?? "managed"].description}
+            </p>}
 
             {editorKind === "policy" ? (
               <RoleMultiSelect
@@ -1619,7 +1720,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 <h3 className="font-semibold">{workflowChecked ? "Workflow checked" : "Visual editor"}</h3>
                 <p className="mt-1 text-xs text-secondary">{workflowChecked
                   ? "Review the results below. Stage Proposal saves a draft for approval."
-                  : "Edit handoffs, message permissions and retries. Check your changes before staging."}</p>
+                  : workflowMode === "session" || !managedSource ? "Set the session role order. Check your changes before staging."
+                    : "Edit handoffs, message permissions and retries. Check your changes before staging."}</p>
               </div>
               <button type="button" disabled={busy} onClick={() => setVisualOpen(true)}
                 className="rr-focus inline-flex items-center gap-2 rounded-control border border-border bg-surface px-3 py-2 text-xs font-semibold text-accent-mid">
@@ -1627,7 +1729,10 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               </button>
             </div>}
 
-            {visualAvailable && (
+            {editorKind === "workflow" && newWorkflow && workflowMode === "session" && draftMarkdown === undefined && workflowReady &&
+              <p className="text-xs text-secondary">Use Edit visually to add roles and check their order before staging.</p>}
+
+            {visualAvailable && managedSource && (
               <details className="space-y-3">
                 <summary className="cursor-pointer text-xs font-semibold">Advanced workflow settings</summary>
               <WorkflowFields
@@ -1636,25 +1741,29 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 onChange={(next) => {
                   editorVersion.current += 1;
                   setArtifactMd(next);
+                  setWorkflowIdLocked(true);
                   setPreview(null);
+                  setPreviewError(null);
                 }}
               />
               </details>
             )}
 
-            <label className="flex flex-col gap-1 text-xs">
+            {(editorKind !== "workflow" || !newWorkflow || workflowMode) && <label className="flex flex-col gap-1 text-xs">
               <span className="font-medium text-secondary">Artifact Markdown (YAML frontmatter + body)</span>
               <textarea
                 rows={12}
                 value={artifactMd}
+                disabled={busy || (editorKind === "workflow" && newWorkflow && !workflowReady)}
                 onChange={(e) => {
                   setArtifactMd(e.target.value);
+                  if (editorKind === "workflow" && workflowReady && !targetOutsideTeam) setWorkflowIdLocked(true);
                   setUndoShadow(null);
                   setPreview(null);
                 }}
                 className="rounded-control border border-border bg-page p-2.5 font-mono text-xs"
               />
-            </label>
+            </label>}
 
             {chatPolicy ? (
               <p className="text-xs text-secondary">Existing evaluation coverage stays in place for this chat policy.</p>
@@ -1664,6 +1773,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               <textarea
                 rows={4}
                 value={evalYaml}
+                disabled={busy}
                 onChange={(e) => { setEvalYaml(e.target.value); setPreview(null); }}
                 placeholder="cases: ..."
                 className="rounded-control border border-border bg-page p-2.5 font-mono text-xs"

@@ -56,7 +56,14 @@ In local **Run history**, **Open sessions** lets the owner review direct session
 
 ### Editing a workflow
 
-On the local dashboard, choose **Edit workflow** on an installed managed workflow in **Work in progress**, or use **Review changes → Workflows → Edit visually**. The editor acts on the workflow definition across the organization. It never modifies an existing run. Static views and template examples have no visual editing action. Legacy workflows keep their Markdown editor.
+In **Studio → Workflows → New workflow**, enter a unique **Target ID** and select an execution mode. The ID does not determine the mode. For example, a name ending in `-local` can still refer to a managed workflow.
+
+- Choose **Local session** for a chat or CLI in an assigned project folder. Select **Edit visually → Add role**, choose an active role for each step and arrange the handoffs in order. Roles can repeat. Checks and communication are manual. Studio generates the role list and document metadata.
+- Choose **Managed workflow** for controller-enforced steps, checks, message permissions and retry limits. Starting a run requires an authorized operator and an enabled rollout. Each handoff needs a role, an output contract and a positive attempt limit. Studio supplies the step IDs, empty lists where allowed, retry defaults and a completion rule.
+
+To change a definition, open it in Studio and choose **Edit visually**. Changes apply across the organization and leave existing runs alone. Keep Game Delivery’s seven steps in order. Use a separate ID for custom routes or to create a local equivalent of a managed workflow. After promotion, assign the workflow to the intended team in **Team directories** before starting a session in that team’s folder.
+
+Managed workflows have three additional controls.
 
 - **Handoffs** selects a step by ID. Choose an active role, set its output, attempts and paths, or change its policies and checks. You can add, reorder and remove steps in custom workflows. Remove a step’s incoming and outgoing message permissions before deleting it. Managed Feature Delivery keeps its fixed order. The visual editor locks its review roles, contracts and trusted checks.
 - **Communication** uses sender rows and recipient columns. Select a cell to inspect it. Choose a message type to grant that direction and set its limits. The reverse direction stays unchanged.
@@ -98,7 +105,7 @@ Check the returned organization, team, workflow, role and required policies. Kee
 
 Game Delivery can assign individual specialist tickets without changing its seven review and delivery steps. The specialist must be active, belong to the directory team and have a list of approved directory roots under `ticket_roles` in the organization's `game-delivery` workflow. Each root ends in `/`. Use a fresh session, `--workflow game-delivery --auto-role` and exactly one role ID in the task. Supply only the producer-approved files or directories under those roots via `--assigned-paths`. Omitting paths makes the ticket read-only. Use a separate ticket for a different assignment.
 
-The visual editor creates managed workflows. If local admission returns `REFUSE_MANAGED`, continue an existing assignment through Studio. A failed admission creates no local session to record. For a new run, an authorized operator with an enabled rollout can preview the team's managed workflow from its assigned folder inside the organization's target repository. Use the project's configured interpreter and supply the exact workflow ID.
+If local admission returns `REFUSE_MANAGED`, check the execution mode in Studio. Continue existing managed assignments through Studio. A failed admission creates no local session to record. For a new run, an authorized operator with an enabled rollout can preview the team's managed workflow from its assigned folder inside the organization's target repository. Use the project's configured interpreter and supply the exact workflow ID.
 
 ```shell
 python -B -m pipeline.session_hook workflow preview --workflow example-v2 --task "Review the design"
@@ -106,7 +113,7 @@ python -B -m pipeline.session_hook workflow preview --workflow example-v2 --task
 
 Review the steps, policies and permissions. If approved, run `workflow start` with the same arguments and a fresh `--run <id>`. The controller pins the directory's organization and team. Other managed operations remain in Studio or the operator CLI outside assigned folders. Keep operator credentials out of worker environments.
 
-An empty organization has no installed safety policies. Before admitting chats, add the reviewed versions of `policy-secrets` and `policy-destructive-ops` from `shared/policies/<id>/1.0.0.md` to the organization's knowledge directory. Admission checks those documents against the required versions. Engineering and Game Dev Studio already include them. For a custom session workflow use the Studio source editor and a role list such as `steps: [role-designer, role-reviewer]` with your own active IDs, omitting managed-only fields including `schema_version`. Keep managed workflows separate.
+An empty organization has no installed safety policies. Before admitting chats, add the reviewed versions of `policy-secrets` and `policy-destructive-ops` from `shared/policies/<id>/1.0.0.md` to the organization's knowledge directory. Admission checks those documents against the required versions. Engineering and Game Dev Studio already include them. The local session editor writes a role list such as `steps: [role-designer, role-reviewer]` and omits managed fields including `schema_version`. Source edits go through the same checks before staging and promotion.
 
 ### File-based team configuration
 

@@ -103,6 +103,89 @@ def _payload(markdown=ARTIFACT, **kwargs):
     return {"target_id": "managed-draft", "artifact_markdown": markdown, **kwargs}
 
 
+SESSION = """---
+id: settlement-local
+type: workflow
+source: studio  # Keep these comments
+owner: team
+confidence: 0.9
+effective_from: 2025-01-01
+steps: [role-worker]
+# Keep this metadata
+description: Local planning
+---
+
+Preserve the brief.
+"""
+
+
+def test_session_editor_round_trip_and_mode_are_independent_of_name(scoped_knowledge):
+    markdown = SESSION.replace("\n", "\r\n")
+    request = {"target_id": "settlement-local", "artifact_markdown": markdown}
+    opened = workflow_draft(scoped_knowledge, request)
+    assert opened["mode"] == "session" and opened["draft"] == {"steps": ["role-worker"]}
+    assert opened["fixed_order"] is False
+    assert workflow_draft(scoped_knowledge, dict(request, draft=opened["draft"])) == opened
+    repeated = {"steps": ["role-worker", "role-worker"]}
+    updated = workflow_draft(scoped_knowledge, dict(request, draft=repeated))["artifact_markdown"]
+    assert updated == markdown.replace("steps: [role-worker]", "steps:\r\n- role-worker\r\n- role-worker")
+    managed = dict(request, artifact_markdown=ARTIFACT.replace("managed-draft", "settlement-local"))
+    assert workflow_draft(scoped_knowledge, managed)["draft"]["steps"][0]["role_id"] == "role-worker"
+    with pytest.raises(ValueError, match="require schema_version 2"):
+        validate_candidate(scoped_knowledge, _frontmatter(SESSION))
+
+
+@pytest.mark.parametrize("draft", [
+    {"steps": []}, {"steps": [""]}, {"steps": ["role-disabled"]}, {"steps": ["role-unknown"]},
+    {"steps": [{"role_id": "role-worker"}]}, {"steps": ["role-worker"], "budgets": {}},
+])
+def test_session_editor_requires_active_ordered_roles(scoped_knowledge, draft):
+    request = {"target_id": "settlement-local", "artifact_markdown": SESSION.replace("[role-worker]", "[]")}
+    assert workflow_draft(scoped_knowledge, request)["draft"] == {"steps": []}
+    with pytest.raises(ValueError):
+        workflow_draft(scoped_knowledge, dict(request, draft=draft))
+
+
+@pytest.mark.parametrize("field", ["schema_version: null", "schema_version: 1", "communication: {}",
+                                   "budgets: {}", "completion: {}", "organization_id: different"])
+def test_session_draft_rejects_mixed_modes_and_wrong_org(scoped_knowledge, field):
+    with pytest.raises(ValueError):
+        workflow_draft(scoped_knowledge, {"target_id": "settlement-local",
+                                          "artifact_markdown": SESSION.replace("steps:", field + "\nsteps:")})
+
+
+def test_game_delivery_checks_fixed_order_and_optional_specialist_grants(scoped_knowledge):
+    from pipeline.session_hook import STUDIO_STEPS
+
+    manifest = scoped_knowledge.parent / "org.yaml"
+    manifest.write_text(yaml.safe_dump({
+        "id": "studio-test", "name": "Games", "default_workflow": "game-delivery",
+        "template": {"id": "game-dev-studio", "version": "1", "git_sha": "a" * 40},
+        "active_roles": [*STUDIO_STEPS, "role-worker", "role-disabled"],
+        "teams": [{"id": "games", "name": "Games", "workflow_ids": ["game-delivery"],
+                   "role_ids": [*STUDIO_STEPS, "role-worker"]}],
+    }), encoding="utf-8")
+    for role in STUDIO_STEPS:
+        (scoped_knowledge / f"{role}.md").write_text(
+            f"---\nid: {role}\ntype: role\neffective_from: 2025-01-01\n---\n", encoding="utf-8")
+
+    def apply(steps, **fields):
+        source = dict(_frontmatter(SESSION), id="game-delivery", steps=steps, **fields)
+        return workflow_draft(scoped_knowledge, {
+            "target_id": "game-delivery", "artifact_markdown": "---\n" + yaml.safe_dump(source) + "---\n",
+            "draft": {"steps": steps},
+        })
+
+    assert apply(STUDIO_STEPS)["fixed_order"] is True
+    assert apply(STUDIO_STEPS, ticket_roles={"role-worker": ["Art/Models/"]})["ok"]
+    with pytest.raises(ValueError, match="seven steps"):
+        apply(STUDIO_STEPS[::-1])
+    for tickets in ([], {"role-worker": []}, {"role-disabled": ["Art/"]},
+                    {"role-worker": ["Art/model.blend"]}, {"role-worker": ["../Art/"]}):
+        with pytest.raises(ValueError):
+            apply(STUDIO_STEPS, ticket_roles=tickets)
+
+
 def _frontmatter(markdown):
     return yaml.safe_load(markdown.split("---", 2)[1])
 
