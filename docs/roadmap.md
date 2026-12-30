@@ -2,7 +2,7 @@
 
 **Can we trust the evidence from supervised runs?** First verify who changed what and test isolation across projects. Then measure how often real reviews send work back. These results will tell us which instructions to improve and whether a specialized team earns its extra review time.
 
-This is the **Core** queue. The [open issues](https://github.com/Reality-Rode/core/issues) and [open pull requests](https://github.com/Reality-Rode/core/pulls) show live ownership. Before starting, [claim one issue](issue-ownership.md). The numbers 1–14 below identify long-term milestones. The table here sets the order for the next assignments.
+This is the **Core** queue. The [open issues](https://github.com/Reality-Rode/core/issues) and [open pull requests](https://github.com/Reality-Rode/core/pulls) show live ownership. Before starting, [claim one issue](issue-ownership.md). The [read-only check](issue-ownership.md#replay-a-snapshot) covers races, transfers and merge evidence in synthetic timelines ([#91](https://github.com/Reality-Rode/core/issues/91)). Coordinators still verify live comments and merge ancestry. The numbers 1–14 below identify long-term milestones. The table here sets the order for the next assignments.
 
 ## Next assignments
 
