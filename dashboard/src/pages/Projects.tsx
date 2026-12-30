@@ -7,7 +7,7 @@ import { UnsortedView } from "@/components/projects/UnsortedView";
 import { useBoardActions } from "@/components/projects/useBoardActions";
 import { EmptyState, Page } from "@/components/shell";
 import { isAuthoringAvailable } from "@/lib/api";
-import { projectName, useClock, useProjectBoard, type BoardFilter, type SaveChange } from "@/lib/projectBoard";
+import { projectName, readingWords, useClock, useProjectBoard, type BoardFilter, type Reading, type SaveChange } from "@/lib/projectBoard";
 import { useTeamScope } from "@/lib/teamScope";
 
 const SCOPE = "All teams in this organization";
@@ -23,21 +23,21 @@ function Detail({ title, back, children }: { title: string; back: string; childr
   </div>;
 }
 
-function FirstRead() {
+function FirstRead({ reading }: { reading: Reading | null }) {
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setSlow(true), 3000);
     return () => clearTimeout(timer);
   }, []);
   return <p role="status" className="text-sm text-muted">
-    {slow ? "Reading your records. The first time can take a minute." : "Reading records…"}
+    {reading ? readingWords(reading) : slow ? "Reading your records. The first time can take a minute." : "Reading records…"}
   </p>;
 }
 
 export function ProjectsPage() {
   const { organizationId, scopeQuery } = useTeamScope();
   const [params] = useSearchParams();
-  const { board, error, missing, held, reload } = useProjectBoard(organizationId);
+  const { board, error, missing, held, reading, reload } = useProjectBoard(organizationId);
   const now = useClock();
   const actions = useBoardActions(organizationId, board, reload);
   // Where a feature's work was last moved, in case the move emptied it.
@@ -64,7 +64,7 @@ export function ProjectsPage() {
       {missing ? <EmptyState title="Projects needs the local dashboard"
         hint="This copy has no service that reads records. Start the dashboard on your computer to use this page." />
         : error ? <p role="alert" className="text-sm text-secondary">{error} <button type="button" className={linkClass} onClick={() => void reload()}>Retry</button></p>
-        : <FirstRead key={organizationId} />}
+        : <FirstRead key={organizationId} reading={reading} />}
     </Page>;
   }
 

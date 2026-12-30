@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   createBoardPoller, createBoardSaver, durationWords, featureStatus, groupBoard, labelProjects, POLL_MS,
-  savingStore, sortFeatures, tokenUse,
+  READING_MS, readingWords, savingStore, sortFeatures, tokenUse,
 } from "../src/lib/projectBoard.ts";
 
 const NOW = Date.parse("2026-12-30T12:00:00Z");
@@ -121,6 +121,31 @@ test("polling sends the last version and a 304 changes nothing", async t => {
   await tick();
   assert.equal(calls.length, 3);
   assert.equal(states.length, 1);
+});
+
+test("a first read is asked again at once and never shown as a board", async t => {
+  const reading = done => () => json({ reading: { done, total: 1353 } });
+  const { poller, calls, states, page, tick } = harness(t, [
+    reading(430), reading(900), () => json(boardBody("v1"), '"v1"'),
+  ]);
+  poller.start();
+  await settle();
+  assert.deepEqual([states.at(-1).board, states.at(-1).reading], [null, { done: 430, total: 1353 }]);
+  assert.equal(readingWords(states.at(-1).reading),
+    "Reading your records: 430 of 1,353. This is only slow the first time.");
+  page.visible = false;
+  poller.visibilityChanged();
+  await tick(60_000);
+  assert.equal(calls.length, 1);
+  page.visible = true;
+  poller.visibilityChanged();
+  await settle();
+  assert.equal(states.at(-1).board, null);
+  await tick(READING_MS);
+  assert.deepEqual([states.at(-1).board.version, states.at(-1).reading], ["v1", null]);
+  assert.equal(calls[2].headers["If-None-Match"], undefined);
+  await tick(READING_MS);
+  assert.equal(calls.length, 3, "back to the ordinary interval");
 });
 
 test("a hidden tab asks nothing and asks again when shown", async t => {

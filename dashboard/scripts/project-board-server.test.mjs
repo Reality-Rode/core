@@ -108,6 +108,15 @@ test("the index carries an ETag, answers 304 and shares one read between simulta
   assert.equal("RR_WORKFLOW_OPERATOR_TOKEN" in app.spawns[0].options.env, false);
 });
 
+test("progress on a first read is passed on without a version", async t => {
+  const reading = { reading: { done: 4, total: 9 } };
+  const app = setup(t, () => ok(reading));
+  for (const url of ["/api/orgs/default/projects", "/api/orgs/default/projects/items?feature=f-1"]) {
+    const reply = await app.request(url, { "if-none-match": '"v1"' });
+    assert.deepEqual([reply.status, reply.json, reply.headers.ETag], [200, reading, undefined]);
+  }
+});
+
 test("items are selected by feature or unsorted project", async t => {
   const app = setup(t, () => ok({ version: "v1", items: [] }));
   assert.equal((await app.request("/api/orgs/studio/projects/items?feature=f-1")).status, 200);

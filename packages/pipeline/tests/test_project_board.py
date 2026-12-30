@@ -50,6 +50,12 @@ def _run(data, sid, turn, outcome, at, *, org="default", **extra):
                               "timestamp": at, **extra}) + "\n")
 
 
+@pytest.fixture(autouse=True)
+def patient_reads(monkeypatch):
+    """A busy machine must not turn an ordinary test read into a progress reply."""
+    monkeypatch.setattr(project_board, "_BUDGET_SECONDS", 600)
+
+
 @pytest.fixture
 def root(tmp_path):
     code = tmp_path / "code"
@@ -728,6 +734,56 @@ def test_reading_ahead_gives_the_same_result_as_reading_one_at_a_time(root, monk
     together, one_at_a_time = read(8), read(1000)
     assert together == one_at_a_time
     assert sum(f["sessions"] for f in together[0]["features"]) == 38 and together[2] is None
+
+
+def _slow_reads(monkeypatch, delay):
+    """Make each file slow to open and count how often it is opened."""
+    real = project_board._read_snapshot
+    opened = []
+
+    def slow(path):
+        if path.parent.name == "role-sessions":
+            opened.append(path.name)
+            time.sleep(delay(path.name))
+        return real(path)
+
+    monkeypatch.setattr(project_board, "_read_snapshot", slow)
+    return opened
+
+
+def _until_board(root, boards):
+    replies = []
+    while not replies or "reading" in replies[-1]:
+        replies.append(project_board._request(root, boards, {"kind": "index", "org": "default"}))
+        assert len(replies) < 100
+    return replies
+
+
+@pytest.mark.parametrize("delay", [lambda name: 0.02, lambda name: 0.3 if name == "s03.json" else 0])
+def test_a_first_read_over_budget_reports_progress_then_the_whole_board(root, monkeypatch, delay):
+    _many_sessions(root / "data")
+    whole = _index(root)
+    monkeypatch.setattr(project_board, "_BUDGET_SECONDS", 0)
+    opened = _slow_reads(monkeypatch, delay)
+    boards = {}
+    *progress, board = _until_board(root, boards)
+    done = [reply["reading"]["done"] for reply in progress]
+    assert progress and done == sorted(set(done)) and done[0] >= project_board._READERS
+    assert all(set(reply) == {"reading"} and reply["reading"]["total"] == 40 for reply in progress)
+    assert board == whole
+    assert sorted(opened) == [f"s{n:02}.json" for n in range(40)]
+    # Once there is a board, a later change is read to the end.
+    for n in range(40):
+        _session(root / "data", f"s{n:02}", workflow_run_id="again")
+    assert "features" in project_board._request(root, boards, {"kind": "index", "org": "default"})
+
+
+def test_a_save_reads_to_the_end_whatever_the_budget(root, monkeypatch):
+    _many_sessions(root / "data")
+    fid = _index(root)["features"][0]["id"]
+    monkeypatch.setattr(project_board, "_BUDGET_SECONDS", 0)
+    request = {"action": "rename", "revision": 0, "feature_id": fid, "name": "Castle"}
+    assert project_board._request(root, {}, {"kind": "save", "org": "default", "request": request})["ok"]
 
 
 def test_default_reads_linked_worktree_data_once_per_session(root):

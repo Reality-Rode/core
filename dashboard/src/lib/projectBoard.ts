@@ -22,6 +22,11 @@ export type WorkItem = {
 };
 export const ACTIVE_MS = 15 * 60_000;
 export const POLL_MS = 5000;
+// A first read answers with its progress and is asked again at once.
+export const READING_MS = 250;
+export type Reading = { done: number; total: number };
+export const readingWords = ({ done, total }: Reading) =>
+  `Reading your records: ${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}. This is only slow the first time.`;
 export const CLOCK_MS = 30_000;
 export const FEATURE_LIMIT = 12;
 export const MAX_MOVE = 500;
@@ -196,9 +201,11 @@ export type BoardState = {
   missing: boolean;
   // Features the latest successful poll lacks but the one before it had.
   held: BoardFeature[];
+  // Set while the service is still reading records for the first time.
+  reading: Reading | null;
 };
 const NOTHING_HELD: BoardFeature[] = [];
-export const emptyBoardState: BoardState = { board: null, error: null, missing: false, held: NOTHING_HELD };
+export const emptyBoardState: BoardState = { board: null, error: null, missing: false, held: NOTHING_HELD, reading: null };
 
 export function createBoardPoller({ url, isVisible, onChange, request = (input, init) => fetch(input, init) }: {
   url: string;
@@ -218,7 +225,7 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
   const emit = (next: BoardState) => {
     if (stopped) return;
     if (next.board === state.board && next.error === state.error && next.missing === state.missing
-      && next.held === state.held) return;
+      && next.held === state.held && next.reading === state.reading) return;
     state = next;
     onChange(state);
   };
@@ -227,7 +234,7 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
     const present = new Set(board?.features.map(feature => feature.id));
     const lost = seen && seen !== board ? seen.features.filter(feature => !present.has(feature.id)) : [];
     seen = board;
-    emit({ board, error: null, missing: false, held: lost.length ? lost : NOTHING_HELD });
+    emit({ board, error: null, missing: false, held: lost.length ? lost : NOTHING_HELD, reading: null });
   }
 
   async function load(conditional: boolean) {
@@ -240,7 +247,9 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
       if (response.status === 304) return succeeded(state.board);
       const json = response.headers.get("Content-Type")?.includes("json") ?? false;
       if (response.ok && json) {
-        const board = await response.json() as Board;
+        const board = await response.json() as Board & { reading?: Reading };
+        // Progress is not a board, so whatever is on screen stays.
+        if (board?.reading) return emit({ ...state, error: null, missing: false, reading: board.reading });
         if (!Array.isArray(board?.projects) || !Array.isArray(board.features)) throw new Error("Invalid board");
         etag = response.headers.get("ETag") ?? `"${board.version}"`;
         const unchanged = state.board?.version === board.version && state.board.revision === board.revision;
@@ -250,9 +259,9 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
       if (!state.board && (response.ok || response.status === 404)) return emit({ ...state, error: null, missing: true });
       // The service explains some failures itself, such as a saved board it cannot read.
       const reason = json ? (await response.json().catch(() => null))?.error : null;
-      emit({ ...state, error: typeof reason === "string" ? reason : `The records could not be read (HTTP ${response.status}).`, missing: false });
+      emit({ ...state, error: typeof reason === "string" ? reason : `The records could not be read (HTTP ${response.status}).`, missing: false, reading: null });
     } catch {
-      if (!controller.signal.aborted) emit({ ...state, error: "The records could not be read.", missing: false });
+      if (!controller.signal.aborted) emit({ ...state, error: "The records could not be read.", missing: false, reading: null });
     }
   }
 
@@ -273,7 +282,7 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
       } while (again && !stopped);
     })().finally(() => {
       running = null;
-      if (!stopped && !state.missing && isVisible()) timer = setTimeout(() => void refresh(), POLL_MS);
+      if (!stopped && !state.missing && isVisible()) timer = setTimeout(() => void refresh(), state.reading ? READING_MS : POLL_MS);
     });
     return running;
   }

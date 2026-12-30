@@ -44,6 +44,8 @@ _CACHE_WRITE_SECONDS = 30
 _CHECKPOINT_SECONDS = 10
 # Virus scanners make the first open of a file slow. Waiting for several at once is much faster.
 _READERS = 8
+# A first read stops after this long and reports progress, so no request can outlast the server's timeout.
+_BUDGET_SECONDS = 5
 _GIT_SECONDS = 10
 _GIT_RETRY_SECONDS = 600
 _PARSE_ATTEMPTS = 3
@@ -80,6 +82,14 @@ class BoardError(ValueError):
 
 class BoardUnreadable(BoardError):
     pass
+
+
+class StillReading(Exception):
+    """A first read used up its time. The next request continues it."""
+
+    def __init__(self, done: int, total: int):
+        super().__init__(done, total)
+        self.done, self.total = done, total
 
 
 def _id(prefix: str, value: str) -> str:
@@ -234,8 +244,11 @@ def _store_facts(path: Path, org_id: str) -> dict:
     return {"runs": runs, "compatibility": compatibility}
 
 
-def _snapshots(paths: list[str]):
-    """Yield each file's snapshot, or the error from reading it, in the order given."""
+def _snapshots(paths: list[str], stop=lambda started: False):
+    """Yield each file's snapshot, or the error from reading it, in the order given.
+
+    No more reads start once stop says so, but those already started are still yielded.
+    """
     def read(path: str):
         try:
             return _read_snapshot(Path(path)) if path else None
@@ -247,7 +260,9 @@ def _snapshots(paths: list[str]):
         return
     with ThreadPoolExecutor(_READERS) as pool:
         ahead: deque = deque()
-        for path in paths:
+        for started, path in enumerate(paths):
+            if stop(started):
+                break
             ahead.append(pool.submit(read, path))
             if len(ahead) > _READERS:  # Only a few files' contents are held at once.
                 yield ahead.popleft().result()
@@ -411,6 +426,9 @@ class Board:
         self.git_retry_at = 0.0
         self.unparsed: dict[str, tuple[int, int, int]] = {}
         self.built: tuple[tuple, float, dict] | None = None
+        self.has_board = False
+        self.tried: set[str] = set()  # Files already read by an unfinished first read.
+        self.checkpoint_at: float | None = None
         self.unsaved = False
         self.saved_at: float | None = None
 
@@ -490,7 +508,7 @@ class Board:
         except (OSError, ValueError):
             pass  # The cache only saves time.
 
-    def refresh(self, files: list, stores: list) -> bool:
+    def refresh(self, files: list, stores: list, deadline: float | None = None) -> bool:
         """Read what changed. False means something should be read again on the next poll."""
         if self.files is None:
             self.files = self._load_cache()
@@ -502,14 +520,25 @@ class Board:
                 current[path] = old
             else:
                 changed.append((kind, path, mtime, size, old))
+        # Files this first read has not reached come first, so that each request gets further.
+        changed.sort(key=lambda entry: entry[1] in self.tried)
+        unread = sum(entry[1] not in self.tried for entry in changed)
+
+        def out_of_time(started: int) -> bool:
+            # A few files are always read, so even very slow ones end in a board.
+            return deadline is not None and _READERS <= started < unread and time.monotonic() >= deadline
+
         # An empty path stands for a file too large to open.
         wanted = [path if size <= _MAX_FILE_BYTES * (1 if kind == "session" else 16) else ""
                   for kind, path, _mtime, size, _old in changed]
-        checkpoint = time.monotonic() + _CHECKPOINT_SECONDS
-        for (kind, path, mtime, size, old), snapshot in zip(changed, _snapshots(wanted), strict=True):
-            if time.monotonic() >= checkpoint:
+        if self.checkpoint_at is None:
+            self.checkpoint_at = time.monotonic() + _CHECKPOINT_SECONDS
+        read = 0
+        for snapshot in _snapshots(wanted, out_of_time):
+            kind, path, mtime, size, old = changed[read]
+            read += 1
+            if time.monotonic() >= self.checkpoint_at:
                 self._checkpoint(current)
-                checkpoint = time.monotonic() + _CHECKPOINT_SECONDS
             if isinstance(snapshot, Exception):
                 complete = False  # Still being written.
                 if old:
@@ -536,6 +565,12 @@ class Board:
                             continue
             current[path] = (mtime, size, facts)
             self.unsaved = True
+        if read < len(changed):
+            self.tried.update(entry[1] for entry in changed[:read])
+            self.files = {**self.files, **current}
+            self.unsaved = True
+            raise StillReading(len(files) - (unread - read), len(files))
+        self.tried, self.checkpoint_at = set(), None
         self.unsaved = self.unsaved or current.keys() != self.files.keys()
         self.files = current
         managed = {}
@@ -555,6 +590,7 @@ class Board:
 
     def _checkpoint(self, current: dict) -> None:
         """Keep what has been read so far. Files the cache lacks are simply read, so it may be partial."""
+        self.checkpoint_at = time.monotonic() + _CHECKPOINT_SECONDS
         self.files = {**self.files, **current}
         self.unsaved = True
         if self.write_cache and self.org.data_dir.is_dir():
@@ -640,31 +676,39 @@ class Board:
                 })
         return records
 
-    def index(self, board: dict) -> dict:
-        """Return {reply, records} for the current files and choices."""
+    def index(self, board: dict, budget: float | None = None) -> dict:
+        """Return {reply, records} for the current files and choices.
+
+        With a budget, a read that has not yet produced a board may raise StillReading instead.
+        """
+        deadline = None if budget is None or self.has_board else time.monotonic() + budget
         files, stores = self.scan()
         signature = (tuple(sorted(files)), tuple(sorted(stores)), json.dumps(board, sort_keys=True))
         if self.built and self.built[0] == signature and time.monotonic() - self.built[1] < _REFRESH_SECONDS:
             self._save_cache()
             return self.built[2]
         try:
-            complete, result = self._build(files, stores, board)
+            complete, result = self._build(files, stores, board, deadline)
+        except StillReading:
+            raise
         except Exception:
             # A cache that passed validation could still break the build. Start again from the records.
             self.files, self.stores, self.saved_at, self.unsaved = {}, {}, None, True
-            complete, result = self._build(files, stores, board)
+            self.tried = set()
+            complete, result = self._build(files, stores, board, deadline)
+        self.has_board = True
         self.built = (signature, time.monotonic(), result) if complete else None
         self._save_cache()
         return result
 
-    def _build(self, files: list, stores: list, board: dict) -> tuple[bool, dict]:
-        complete = self.refresh(files, stores)
+    def _build(self, files: list, stores: list, board: dict, deadline: float | None) -> tuple[bool, dict]:
+        complete = self.refresh(files, stores, deadline)
         records = self._records()
         self._projects_for(records)
         return complete, _assemble(records, board)
 
     def reply(self, request: dict) -> dict:
-        result = self.index(_load_board(self.org.data_dir))
+        result = self.index(_load_board(self.org.data_dir), _BUDGET_SECONDS)
         version = result["reply"]["version"]
         if request["kind"] == "index":
             return {"unchanged": True} if request.get("version") == version else result["reply"]
@@ -939,6 +983,8 @@ def _request(root: Path, boards: dict[str, Board], request: object) -> dict:
             return {"ok": False, "error": _SAVE_FAILED}
     try:
         return board.reply(request)
+    except StillReading as progress:
+        return {"reading": {"done": progress.done, "total": progress.total}}
     except BoardUnreadable:
         return {"error": "board_unreadable"}
 
