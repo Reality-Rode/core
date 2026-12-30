@@ -178,9 +178,15 @@ def _digest(path: Path) -> tuple[int, str]:
     return size, digest.hexdigest()
 
 
+def _private(folder: Path) -> None:
+    """Create a folder and its missing parents for this user only. `mkdir` applies its mode to the last one."""
+    for path in reversed([path for path in (folder, *folder.parents) if not path.is_dir()]):
+        path.mkdir(mode=0o700, exist_ok=True)
+
+
 def _create(path: Path):
     """Create a private file. Windows uses the folder's permissions."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _private(path.parent)
     return open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600), "wb")
 
 
@@ -315,7 +321,7 @@ def _store(path: Path, read: tuple[os.stat_result, bytes], target: Path, source:
     """Write what was read to the backup and describe it."""
     before, raw = read
     database = raw.startswith(_SQLITE)
-    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _private(target.parent)
     if database:
         _copy_sqlite(path, target, stage)
     elif len(raw) <= _IN_MEMORY:
@@ -655,7 +661,7 @@ def create_backup(org: OrgPaths, destination: Path, *, keep: int | None = None,
     folder = _folder(destination, org.org_id)
     _outside_checkouts(destination, org)
     _outside_checkouts(destination / org.org_id, org)
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _private(folder)
     now = now or datetime.now(UTC)
     with _exclusive(folder):
         source = hashlib.sha256(str(_real(org.org_root)).encode()).hexdigest()
@@ -664,7 +670,7 @@ def create_backup(org: OrgPaths, destination: Path, *, keep: int | None = None,
         if state.get("source", source) != source or any(item["source"] != source for item in earlier):
             raise BackupError("This folder holds backups from another checkout. Choose a different one")
         if started := state.get("started_at"):
-            if not any(item["created_at"] == started for item in earlier):
+            if not any(item["id"] == state.get("started_id") for item in earlier):
                 state["last_failure"] = {"at": started, "error": "The backup was interrupted"}
             state["started_at"] = None
         _clear_leftovers(folder)  # Before any write, so a full disk can recover.
@@ -677,7 +683,7 @@ def create_backup(org: OrgPaths, destination: Path, *, keep: int | None = None,
                 return {"created": False, "id": min(recent)[1], "reason": "A recent backup exists"}
         backup_id = f"{now.astimezone(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
         stage = folder / f".partial-{backup_id}"
-        state |= {"tool": _TOOL, "source": source, "started_at": _stamp(now)}
+        state |= {"tool": _TOOL, "source": source, "started_at": _stamp(now), "started_id": backup_id}
         try:
             _write_json(folder / "state.json", state)
             result = _build(org, stage, backup_id, now, source)
@@ -713,7 +719,7 @@ def create_backup(org: OrgPaths, destination: Path, *, keep: int | None = None,
 
 def _build(org: OrgPaths, stage: Path, backup_id: str, now: datetime, source: str) -> dict:
     origin, files, skipped = _Source.of(_io(org.org_root)), stage / "files", []
-    files.mkdir(mode=0o700, parents=True)
+    _private(files)
     copied = _copy_definitions(org, origin, files, stage, skipped)
     for name in RECORDS:
         copied += _copy_records(origin, name, files, stage, skipped)

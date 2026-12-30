@@ -209,14 +209,16 @@ def test_failed_backup_is_reported_and_never_listed(checkout, store, monkeypatch
 
 
 def test_killed_backup_is_reported_and_cleaned_up(checkout, store):
-    first = create_backup(resolve_org(checkout), store)["id"]
+    # Both start in the same second.
+    first = create_backup(resolve_org(checkout), store, now=START)["id"]
     script = textwrap.dedent("""
         import os, sys
+        from datetime import UTC, datetime
         from pathlib import Path
         from pipeline import record_backup
         from pipeline.org_context import resolve_org
         record_backup._publish = lambda *_: os._exit(9)
-        record_backup.create_backup(resolve_org(Path(sys.argv[1])), Path(sys.argv[2]))
+        record_backup.create_backup(resolve_org(Path(sys.argv[1])), Path(sys.argv[2]), now=datetime(2026, 1, 1, tzinfo=UTC))
     """)
     done = subprocess.run([sys.executable, "-B", "-c", script, str(checkout), str(store)], env=environment())
     assert done.returncode == 9
@@ -583,7 +585,7 @@ def test_errors_leave_out_full_paths(checkout, store, tmp_path, monkeypatch):
 def test_copies_are_private(checkout, store, tmp_path):
     backup = create_backup(resolve_org(checkout), store)["id"]
     restore_backup(store, "default", backup, tmp_path / "restored")
-    for path in (*(store / "default" / backup / "files").rglob("*"), *(tmp_path / "restored").rglob("*")):
+    for path in (store, *store.rglob("*"), *(tmp_path / "restored").rglob("*")):
         assert path.stat().st_mode & 0o077 == 0, path
 
 
@@ -832,7 +834,8 @@ def test_a_backup_finished_just_before_a_crash_counts_as_a_success(checkout, sto
     backup = create_backup(org, store, now=START)["id"]
     path = store / "default" / "state.json"
     state = json.loads(path.read_bytes())
-    path.write_text(json.dumps({"tool": state["tool"], "source": state["source"], "started_at": "2026-01-01T00:00:00Z"}))
+    crashed = {"started_at": "2026-01-01T00:00:00Z", "started_id": backup}
+    path.write_text(json.dumps({"tool": state["tool"], "source": state["source"], **crashed}))
     assert status(store, "default")["last_success"]["id"] == backup
     assert not create_backup(org, store, if_older_than=timedelta(hours=9), now=START + timedelta(hours=1))["created"]
     report = status(store, "default")
