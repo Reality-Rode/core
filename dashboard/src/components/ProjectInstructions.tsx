@@ -3,12 +3,20 @@ import { Link } from "react-router-dom";
 import { ArrowRight, FileText } from "@/components/icons";
 import { studioRequest } from "@/components/CodexSetup";
 
+type ClaudeFile = {
+  status: "none" | "imported" | "absent" | "current" | "outdated" | "manual" | "refused";
+  version?: string;
+  block?: string;
+  file?: string;
+  line?: string;
+};
 type Instructions = {
   target: string;
   version: string;
   status: "absent" | "current" | "outdated";
   block: string;
   exists: boolean;
+  claude?: ClaudeFile;
   runtime?: {
     dedicated?: boolean;
     python: string;
@@ -17,7 +25,8 @@ type Instructions = {
     check_command?: string;
   };
 };
-type Action = "preview" | "setup" | "install" | "update" | "remove";
+type ClaudeAction = "install-claude" | "update-claude" | "remove-claude";
+type Action = "preview" | "setup" | "install" | "update" | "remove" | ClaudeAction;
 
 const statusLabel: Record<Instructions["status"], string> = {
   absent: "Ready to install",
@@ -37,6 +46,8 @@ export function ProjectInstructions({ organization, onSetup }: { organization: s
   async function request(action: Action) {
     if (busy || (action !== "preview" && (!instructions || !reviewed))) return;
     if ((action === "install" || action === "update") && !consent) return;
+    const claudeAction = action.endsWith("-claude");
+    if (action === "remove-claude" && !window.confirm("Remove the RealityRode import from this repository’s CLAUDE.md?")) return;
     if (action === "remove" && !window.confirm("Remove the RealityRode instructions block from this repository’s AGENTS.md?")) return;
     setReviewed(false);
     setConsent(false);
@@ -46,12 +57,14 @@ export function ProjectInstructions({ organization, onSetup }: { organization: s
     try {
       const result = await studioRequest<{ instructions: Instructions }>(organization, "project/instructions", {
         action,
-        ...(action !== "preview" && { version: instructions?.version }),
+        ...(action !== "preview" && { version: claudeAction ? instructions?.claude?.version : instructions?.version }),
       });
       setInstructions(result.instructions);
-      setReviewed(action === "preview" || action === "setup");
+      setReviewed(action === "preview" || action === "setup" || (action === "install" && result.instructions.claude?.status === "absent"));
       setMessage(action === "install" ? "Instructions installed." : action === "update" ? "Instructions updated."
         : action === "remove" ? "RealityRode instructions removed."
+        : action === "remove-claude" ? "Import removed from CLAUDE.md."
+        : claudeAction ? "Claude Code will now read AGENTS.md in this checkout."
         : action === "setup" ? "Project Python and root team mapping are ready. Review the instructions below." : "");
       if (action === "setup") onSetup();
     } catch (err) {
@@ -89,7 +102,7 @@ export function ProjectInstructions({ organization, onSetup }: { organization: s
         {" "}<code className="break-all">orgs/{organization}/org.yaml</code> to the full path of the checkout root, then preview again.</p>
     </div> : error && <p role="alert" className="mt-3 text-sm text-fail">
       {error.startsWith("REFUSE_STALE") ? "The project instructions or setup changed. Preview again to review the latest version." :
-        error.startsWith("REFUSE_INSTRUCTIONS") ? "This AGENTS.md could not be safely managed. Review the file in the connected checkout before trying again." :
+        error.startsWith("REFUSE_INSTRUCTIONS") ? "This instructions file could not be safely managed. Review the file in the connected checkout before trying again." :
         error.startsWith("REFUSE_RUNTIME_CONFLICT") ? "The existing Python environment failed verification. Ask the operator to inspect it and move it aside before retrying. Studio left the files untouched." :
         error.startsWith("REFUSE_RUNTIME") ? "Project Python setup did not finish. Check profile permissions and the Studio installation, then preview again to retry." :
         error.startsWith("REFUSE_ROUTE") ? "The checkout root could not be mapped to an eligible team. Review Team directories and preview instructions again to retry." :
@@ -157,6 +170,7 @@ export function ProjectInstructions({ organization, onSetup }: { organization: s
           </button>}
           {instructions.status !== "absent" && <button type="button" className={button} onClick={() => void request("remove")}>Remove block</button>}
         </div>
+        <ClaudeImport state={instructions.claude} installed={instructions.status !== "absent"} request={action => void request(action)} />
       </fieldset>}
     </div>}
     {busy && busy !== "preview" && <p role="status" className="mt-3 text-sm text-secondary">
@@ -165,5 +179,32 @@ export function ProjectInstructions({ organization, onSetup }: { organization: s
     {message && <p role="status" className="mt-3 text-sm font-medium text-pass">{message}</p>}
     <Link className="rr-focus mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-accent-mid hover:underline"
       to="/studio?tab=workflows#workflow-documents">Manage workflow document access <ArrowRight /></Link>
+  </section>;
+}
+
+function ClaudeImport({ state, installed, request }: {
+  state?: ClaudeFile; installed: boolean; request: (action: ClaudeAction) => void;
+}) {
+  if (!state || state.status === "none" || state.status === "imported") return null;
+  const managed = state.status === "current" || state.status === "outdated";
+  return <section aria-labelledby="claude-import-heading" className="space-y-2 rounded-control border border-border bg-surface p-3">
+    <h4 id="claude-import-heading" className="text-sm font-semibold">Claude Code and CLAUDE.md</h4>
+    <p className="text-sm leading-6 text-secondary">
+      {state.status === "current" ? <>This checkout’s <code>CLAUDE.md</code> imports <code>AGENTS.md</code>, so Claude Code reads these instructions.</>
+        : state.status === "outdated" ? <>The RealityRode import in <code>CLAUDE.md</code> has an update.</>
+        : state.status === "refused" ? <>Studio could not safely manage <code>CLAUDE.md</code>. Check it for an edited RealityRode block or a linked file, then preview again.</>
+        : state.status === "manual" ? <>Claude Code skips <code>AGENTS.md</code> because this checkout has <code>{state.file}</code>. Add <code>{state.line}</code> on its own line in that file.</>
+        : <>Claude Code skips <code>AGENTS.md</code> because this checkout has a <code>CLAUDE.md</code> that doesn’t import it. {installed
+          ? "Studio can add the block below. The rest of the file stays the same."
+          : "Install the instructions first, then add the import."}</>}
+    </p>
+    {state.block && state.status !== "current" && <pre tabIndex={0} className="rr-focus overflow-auto whitespace-pre-wrap break-words rounded-control border border-border bg-page p-3 text-xs leading-5">{state.block}</pre>}
+    <div className="flex flex-wrap gap-2">
+      {installed && (state.status === "absent" || state.status === "outdated") && <button type="button" className={button}
+        onClick={() => request(state.status === "absent" ? "install-claude" : "update-claude")}>
+        {state.status === "absent" ? "Add import to CLAUDE.md" : "Update import"}
+      </button>}
+      {managed && <button type="button" className={button} onClick={() => request("remove-claude")}>Remove import</button>}
+    </div>
   </section>;
 }

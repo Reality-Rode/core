@@ -179,3 +179,105 @@ def test_unsafe_staging_never_receives_existing_content(project, monkeypatch):
     assert checked == [0]
     assert path.read_bytes() == b"Personal notes"
     assert not list(path.parent.glob(".rr-instructions-*"))
+
+
+def test_block_maps_each_host_to_its_provider(project):
+    setup, issue, _ = project
+    setup()
+    block = issue()["instructions"]["block"]
+    assert "<provider>" not in block
+    assert "- Codex: `openai`" in block and "- Claude Code: `anthropic`" in block
+
+
+@pytest.mark.parametrize("original", [
+    b"# Mine", b"\xef\xbb\xbf# Mine\r\n\r\n", "\u500b\u4eba\n".encode(), b"# Mine\r", b"`@AGENTS.md`\n",
+])
+def test_claude_import_is_offered_and_removal_restores_every_byte(project, original):
+    setup, issue, path = project
+    setup()
+    claude = path.with_name("CLAUDE.md")
+    claude.write_bytes(original)
+    before = issue()["instructions"]
+    assert before["claude"]["status"] == "absent" and "@AGENTS.md" in before["claude"]["block"]
+    assert "Mine" not in str(before)
+    # Nothing to import until AGENTS.md exists.
+    assert issue("install-claude", version=before["claude"]["version"])["error"] == "REFUSE_STALE"
+    installed = issue("install", version=before["version"])["instructions"]
+    assert claude.read_bytes() == original
+    done = issue("install-claude", version=installed["claude"]["version"])["instructions"]
+    assert done["claude"]["status"] == "current" and done["status"] == "current"
+    assert claude.read_bytes().startswith(original) and claude.read_bytes().count(b"RealityRode:begin") == 1
+    assert issue("install-claude", version=done["claude"]["version"])["error"] == "REFUSE_STALE"
+    agents = path.read_bytes()
+    removed = issue("remove-claude", version=done["claude"]["version"])["instructions"]
+    assert removed["claude"]["status"] == "absent"
+    assert claude.read_bytes() == original and path.read_bytes() == agents
+
+
+def test_claude_file_is_never_created(project):
+    setup, issue, path = project
+    setup()
+    result = issue("install", version=issue()["instructions"]["version"])["instructions"]
+    assert result["claude"] == {"status": "none"}
+    assert issue("install-claude", version=result["version"])["error"] == "REFUSE_STALE"
+    assert not path.with_name("CLAUDE.md").exists()
+
+
+@pytest.mark.parametrize(("name", "content", "expected"), [
+    ("CLAUDE.md", "", {"status": "none"}),
+    ("CLAUDE.md", "See @AGENTS.md.", {"status": "imported"}),
+    ("CLAUDE.md", "- @./AGENTS.md", {"status": "imported"}),
+    ("CLAUDE.md", "```\n@AGENTS.md\n```", "absent"),
+    ("CLAUDE.md", "<!-- @AGENTS.md -->\ntext", "absent"),
+    ("CLAUDE.md", "mail me@AGENTS.md", "absent"),
+    ("CLAUDE.md", "@AGENTS.md.bak and @docs/AGENTS.md", "absent"),
+    (".claude/CLAUDE.md", "text", {"status": "manual", "file": ".claude/CLAUDE.md", "line": "@../AGENTS.md"}),
+    (".claude/CLAUDE.md", "@../AGENTS.md", {"status": "imported"}),
+    ("CLAUDE.local.md", "text", {"status": "manual", "file": "CLAUDE.local.md", "line": "@AGENTS.md"}),
+])
+def test_claude_state_matches_what_claude_code_loads(project, name, content, expected):
+    setup, issue, path = project
+    setup()
+    file = path.parent / name
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(content, encoding="utf-8")
+    state = issue()["instructions"]["claude"]
+    assert (state["status"] if isinstance(expected, str) else state) == expected
+    assert file.read_text(encoding="utf-8") == content
+
+
+def test_edited_or_linked_claude_block_is_refused(project, tmp_path):
+    setup, issue, path = project
+    setup()
+    claude = path.with_name("CLAUDE.md")
+    claude.write_bytes(b"# Mine\n")
+    result = issue("install", version=issue()["instructions"]["version"])["instructions"]
+    result = issue("install-claude", version=result["claude"]["version"])["instructions"]
+    edited = claude.read_bytes().replace(b"@AGENTS.md", b"@OTHER.md")
+    claude.write_bytes(edited)
+    # The AGENTS.md preview still works while the other file needs attention.
+    state = issue()["instructions"]
+    assert state["status"] == "current" and state["claude"] == {"status": "refused"}
+    for action in ("update-claude", "remove-claude"):
+        assert issue(action, version=result["claude"]["version"])["error"] == "REFUSE_INSTRUCTIONS"
+    assert claude.read_bytes() == edited
+    claude.write_bytes(b"# Mine\n")
+    os.link(claude, tmp_path / "other")
+    assert issue()["instructions"]["claude"] == {"status": "refused"}
+
+
+def test_claude_import_refuses_a_stale_preview(project):
+    setup, issue, path = project
+    setup()
+    claude = path.with_name("CLAUDE.md")
+    claude.write_bytes(b"# Mine\n")
+    result = issue("install", version=issue()["instructions"]["version"])["instructions"]
+    claude.write_bytes(b"# Changed\n")
+    assert issue("install-claude", version=result["claude"]["version"])["error"] == "REFUSE_STALE"
+    assert issue("install-claude", version=result["version"])["error"] == "REFUSE_STALE"
+    assert claude.read_bytes() == b"# Changed\n"
+
+
+def test_claude_code_skill_matches_its_source():
+    folder = "skills/realityrode-workflow/SKILL.md"
+    assert (ROOT / ".claude" / folder).read_bytes() == (ROOT / ".agents" / folder).read_bytes()

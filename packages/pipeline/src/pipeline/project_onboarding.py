@@ -1,4 +1,4 @@
-"""Local Studio onboarding and preview-bound AGENTS.md edits."""
+"""Local Studio onboarding and preview-bound AGENTS.md and CLAUDE.md edits."""
 from __future__ import annotations
 
 from hashlib import sha256
@@ -27,7 +27,11 @@ _BODY = """## RealityRode project workflow
 {setup}
 From the assigned project directory, check `{hook} --help`.
 If Python cannot find pipeline, ask the owner to check Project instructions in Studio. Do not search other checkouts.
-For local sessions, run `{hook} admit --session <unique-id> --task "<short non-sensitive summary>" --auto-role --provider <provider>`.
+For local sessions, run `{hook} admit --session <unique-id> --task "<short non-sensitive summary>" --auto-role --provider <name>`.
+Use the provider name for the application you are running in:
+- Codex: `openai`
+- Claude Code: `anthropic`
+- Another host: the provider of the model in use, such as `xai`
 Check the returned organization, team, workflow, role, required policies and forbidden actions before working.
 If admission fails, do not record that attempt. For a missing or unexpected team, check Team directories in Studio with the owner.
 
@@ -42,6 +46,11 @@ Report checks, results and blockers through the assigned workflow. For admitted 
 `{hook} record --session <same-id> --actions <comma-separated-actions> --outcome <passed|failed|unknown>`.
 Include `--shell-ran` if you ran shell commands. Keep credentials and private configuration outside the repository.
 """
+# Claude Code skips AGENTS.md when a CLAUDE.md does not import it.
+_CLAUDE_BODY = "@AGENTS.md\n"
+_CLAUDE_ACTIONS = {"install-claude": "install", "update-claude": "update", "remove-claude": "remove"}
+# Claude Code ignores imports inside fenced code, code spans and HTML comments.
+_NOT_IMPORTS = re.compile(r"^ {0,3}(```|~~~).*?(?:^ {0,3}\1|\Z)|<!--.*?-->|`[^`\n]*`", re.MULTILINE | re.DOTALL)
 _START = "<!-- RealityRode:begin"
 _END = "<!-- RealityRode:end -->"
 _SECTION = re.compile(
@@ -94,7 +103,7 @@ def _read(path: Path) -> bytes | None:
     return data
 
 
-def _preview(org: OrgPaths, data: bytes | None, python: Path | None) -> tuple[dict, bytes, bytes | None]:
+def _preview(org: OrgPaths, data: bytes | None, expected: str, name: str = "AGENTS.md") -> tuple[dict, bytes, bytes | None]:
     # Preserve BOM, line endings, missing final newline and all text outside the block.
     raw = data or b""
     bom = raw[:3] if raw.startswith(b"\xef\xbb\xbf") else b""
@@ -105,7 +114,6 @@ def _preview(org: OrgPaths, data: bytes | None, python: Path | None) -> tuple[di
     match = _SECTION.search(text)
     if text.count(_START) != int(bool(match)) or text.count(_END) != int(bool(match)):
         raise ValueError("REFUSE_INSTRUCTIONS")
-    expected = _body(org, python)
     if match:
         version, origin, checksum, body = match.groups()
         body = body.replace("\r\n", "\n")
@@ -126,20 +134,69 @@ def _preview(org: OrgPaths, data: bytes | None, python: Path | None) -> tuple[di
         before = before.removesuffix("\r\n") if before.endswith("\r\n") else before.removesuffix("\n")
     removed = bom + (before + after).encode()
     target = str(org.target_repo_root)
-    scope = f"{org.org_id}\0{target}\0{data is None}\0{block}\0".encode()
+    scope = f"{org.org_id}\0{target}\0{name}\0{data is None}\0{block}\0".encode()
     return {
         "target": target, "version": sha256(scope + raw).hexdigest(), "status": status,
         "exists": data is not None, "block": block,
     }, updated, None if origin == "new" and not removed else removed
 
 
-def _target(org: OrgPaths) -> Path:
+def _imports_agents(data: bytes, reference: str) -> bool:
+    text = _NOT_IMPORTS.sub(" ", data.decode("utf-8-sig"))
+    return re.search(rf"(?:^|\s)@{reference}(?![\w/\\-])(?!\.\w)", text) is not None
+
+
+def _claude_edit(org: OrgPaths) -> tuple[Path, bytes | None, dict, bytes, bytes | None]:
+    path = _target(org, "CLAUDE.md")
+    data = _read(path)
+    return path, data, *_preview(org, data, _CLAUDE_BODY, "CLAUDE.md")
+
+
+def _claude_state(org: OrgPaths) -> dict:
+    """Report whether Claude Code can reach AGENTS.md. Never returns the user's own text.
+
+    `none`: nothing hides it. `imported`: the user's file already imports it.
+    `absent`, `current`, `outdated`: the managed block in CLAUDE.md. `manual`: another
+    Claude file hides it, and Studio does not edit that file. `refused`: unsafe to manage.
+    """
+    path = _target(org, "CLAUDE.md")
+    managed = None
+    try:
+        agents = path.with_name("AGENTS.md")
+        if path.exists() and agents.exists() and path.samefile(agents):
+            return {"status": "imported"}
+        _, data, preview, _, _ = _claude_edit(org)
+        if data and data.strip():
+            managed = {key: preview[key] for key in ("status", "version", "block")}
+            if preview["status"] != "absent":
+                return managed
+            if _imports_agents(data, r"(?:\./)?AGENTS\.md"):
+                return {"status": "imported"}
+    except (OSError, ValueError):
+        return {"status": "refused"}
+    hiding = None
+    for name, line, reference in ((".claude/CLAUDE.md", "@../AGENTS.md", r"\.\./AGENTS\.md"),
+                                  ("CLAUDE.local.md", "@AGENTS.md", r"(?:\./)?AGENTS\.md")):
+        other = path.parent / name
+        try:
+            text = _read(other)
+            if not text or not text.strip():
+                continue
+            if _imports_agents(text, reference):
+                return {"status": "imported"}
+        except (OSError, ValueError):
+            pass
+        hiding = hiding or {"status": "manual", "file": name, "line": line}
+    return managed or hiding or {"status": "none"}
+
+
+def _target(org: OrgPaths, name: str = "AGENTS.md") -> Path:
     try:
         current = _canonical_org(org)
         target = validate_git_checkout_root(current.target_repo_root, local_only=True)
         if target.is_relative_to(current.code_root) or current.code_root.is_relative_to(target):
             raise ValueError
-        return target / "AGENTS.md"
+        return target / name
     except (OSError, ValueError):
         raise ValueError("REFUSE_TARGET") from None
 
@@ -159,7 +216,7 @@ def _response(org: OrgPaths, preview: dict, python: Path | None) -> dict:
         "check_command": (_hook(org) if python else "python -P -B -m pipeline.session_hook") + " --help",
         "team_id": route.team_id if route and route.org_id == org.org_id else None,
     }
-    return {"instructions": {**preview, "runtime": runtime}}
+    return {"instructions": {**preview, "runtime": runtime, "claude": _claude_state(org)}}
 
 
 def _replace_existing(path: Path, temporary: Path) -> None:
@@ -200,14 +257,14 @@ def _write(org: OrgPaths, path: Path, previous: bytes | None, content: bytes | N
     if content is not None and len(content) > _LIMIT:
         raise ValueError("REFUSE_INSTRUCTIONS")
     if content is None:
-        if _target(org) != path or _read(path) != previous:
+        if _target(org, path.name) != path or _read(path) != previous:
             raise ValueError("REFUSE_STALE")
         path.unlink()
         return
     if previous is None:
         # A new file contains only the public instructions. Create it with the
         # project's normal permissions, without replacing a concurrent edit.
-        if _target(org) != path:
+        if _target(org, path.name) != path:
             raise ValueError("REFUSE_STALE")
         with path.open("xb") as stream:
             stream.write(content)
@@ -222,7 +279,7 @@ def _write(org: OrgPaths, path: Path, previous: bytes | None, content: bytes | N
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
-        if _target(org) != path or _read(path) != previous:
+        if _target(org, path.name) != path or _read(path) != previous:
             raise ValueError("REFUSE_STALE")
         _replace_existing(path, temporary)
 
@@ -246,6 +303,23 @@ def _setup(org: OrgPaths) -> Path:
     except (ValueError, OSError, yaml.YAMLError):
         raise ValueError("REFUSE_ROUTE") from None
     return python
+
+
+def _apply_claude(org: OrgPaths, action: str, version: str) -> None:
+    """Edit only the managed import in an existing CLAUDE.md."""
+    if _claude_state(org)["status"] == "refused":
+        raise ValueError("REFUSE_INSTRUCTIONS")
+    path, original, preview, updated, removed = _claude_edit(org)
+    if original is None or version != preview["version"] or (action == "install") != (preview["status"] == "absent"):
+        raise ValueError("REFUSE_STALE")
+    # An import needs a file to point at.
+    if action != "remove" and _read(path.with_name("AGENTS.md")) is None:
+        raise ValueError("REFUSE_STALE")
+    result = removed if action == "remove" else updated
+    if result != original:
+        with directory_lock(org.code_root):
+            _check_route(org)
+            _write(org, path, original, result)
 
 
 def onboard_project(root: Path, org_id: str) -> dict:
@@ -276,7 +350,7 @@ def onboard_project(root: Path, org_id: str) -> dict:
 
 def studio_instructions(org: OrgPaths, payload: dict) -> dict:
     action = payload.get("action")
-    if action not in ("preview", "setup", "install", "update", "remove") or set(payload) != (
+    if action not in ("preview", "setup", "install", "update", "remove", *_CLAUDE_ACTIONS) or set(payload) != (
         {"action"} if action == "preview" else {"action", "version"}
     ):
         raise ValueError("REFUSE_REQUEST")
@@ -284,18 +358,21 @@ def studio_instructions(org: OrgPaths, payload: dict) -> dict:
     try:
         if action == "preview":
             python = project_runtime.runtime_python(org)
-            return _response(org, _preview(org, _read(path), python)[0], python)
+            return _response(org, _preview(org, _read(path), _body(org, python))[0], python)
         with _team_data_lock(org.code_root, org.org_root, create=True):
             original = _read(path)
             python = project_runtime.runtime_python(org)
-            preview, updated, removed = _preview(org, original, python)
+            if action in _CLAUDE_ACTIONS:
+                _apply_claude(org, _CLAUDE_ACTIONS[action], payload["version"])
+                return _response(org, _preview(org, original, _body(org, python))[0], python)
+            preview, updated, removed = _preview(org, original, _body(org, python))
             if payload["version"] != preview["version"]:
                 raise ValueError("REFUSE_STALE")
             if action == "setup":
                 python = _setup(org)
                 if _target(org) != path or _read(path) != original:
                     raise ValueError("REFUSE_STALE")
-                return _response(org, _preview(org, original, python)[0], python)
+                return _response(org, _preview(org, original, _body(org, python))[0], python)
             if (action == "install") != (preview["status"] == "absent"):
                 raise ValueError("REFUSE_STALE")
             result = removed if action == "remove" else updated
@@ -303,7 +380,7 @@ def studio_instructions(org: OrgPaths, payload: dict) -> dict:
                 with directory_lock(org.code_root):
                     _check_route(org)
                     _write(org, path, original, result)
-            return _response(org, _preview(org, result, python)[0], python)
+            return _response(org, _preview(org, result, _body(org, python))[0], python)
     except (OSError, ValueError) as exc:
         if str(exc) in ("REFUSE_STALE", "REFUSE_TARGET", "REFUSE_ROUTE", "REFUSE_RUNTIME", "REFUSE_RUNTIME_CONFLICT"):
             raise
