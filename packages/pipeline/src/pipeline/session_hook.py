@@ -1507,6 +1507,7 @@ def admit_session(
     team: _TeamAdmission | None = None,
     feedback_scope: dict[str, str | None] | None = None,
     label: str | None = None,
+    claude_session: str | None = None,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes."""
     core_root = find_core_root()
@@ -1706,6 +1707,10 @@ def admit_session(
             "updated_at": _utc_now(),
         }
     )
+    if claude_session and "claude_usage" not in state:
+        # Requests from here on belong to this task. Claude Code can run several tasks in one session.
+        owner, _, agent = claude_session.partition("/")
+        state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"]}
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
@@ -2415,6 +2420,8 @@ def watchdog_session(
     changed = False
     if ack_reset:
         fresh = acknowledge_reset(state)
+        if state.get("claude_usage"):
+            state["claude_usage"]["compacted"] = time.time()
         if fresh.get("intervention"):
             fresh["intervention"]["updated_at"] = _utc_now()
         changed = True
@@ -3349,6 +3356,7 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--label", default=None, help="Save this instead of the task text")
+    p_admit.add_argument("--claude-session", default=None, help="The Claude Code session, or session/agent, to measure")
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
@@ -3703,6 +3711,7 @@ def main(argv: list[str] | None = None) -> int:
             team=team,
             feedback_scope=feedback_scope,
             label=args.label,
+            claude_session=args.claude_session,
         )
     elif args.cmd == "suggest-role":
         out = suggest_role(args.task, knowledge_dir=args.knowledge_dir, workflow_id=args.workflow, team=team)
