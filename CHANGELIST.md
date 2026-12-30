@@ -5,8 +5,8 @@ Stop Studio's Claude Code connection from sending the content of a file that is 
 ## Changes
 
 - [`packages/pipeline/src/pipeline/studio_providers/claude_cli.py:L54`](https://github.com/Reality-Rode/core/blob/fix/studio-file-mentions/packages/pipeline/src/pipeline/studio_providers/claude_cli.py#L54) turns off Claude Code's attachment handling for every request.
-- [`packages/pipeline/tests/claude_code/test_studio_drafting_cli.py:L31`](https://github.com/Reality-Rode/core/blob/fix/studio-file-mentions/packages/pipeline/tests/claude_code/test_studio_drafting_cli.py#L31) names a file in the text and checks that its content is not in the request.
-- [`docs/studio-connections.md:L42`](https://github.com/Reality-Rode/core/blob/fix/studio-file-mentions/docs/studio-connections.md#L42) says how such text is handled.
+- [`packages/pipeline/tests/claude_code/test_studio_drafting_cli.py:L64`](https://github.com/Reality-Rode/core/blob/fix/studio-file-mentions/packages/pipeline/tests/claude_code/test_studio_drafting_cli.py#L64) names a file in the text and checks that its content is not in the request.
+- [`docs/studio-connections.md:L41`](https://github.com/Reality-Rode/core/blob/fix/studio-file-mentions/docs/studio-connections.md#L41) says how such text is handled.
 
 ## Why
 
