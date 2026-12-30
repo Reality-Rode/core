@@ -135,3 +135,34 @@ def test_webhook_rejects_http_302_redirect() -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("org_id", ["default", "existing-studio", "new-studio"])
+@pytest.mark.parametrize("kind", ["role", "policy", "workflow"])
+def test_studio_manager_is_builtin(tmp_path, monkeypatch, org_id, kind):
+    from types import SimpleNamespace
+
+    from pipeline import drafter, manager_session
+
+    provider = drafter.StudioProvider(tmp_path)
+    captured = []
+    org = SimpleNamespace(org_id=org_id, knowledge_dir=tmp_path, manifest=None)
+    monkeypatch.setattr(provider, "_require_model", lambda org_id: None)
+    monkeypatch.setattr(drafter, "_build_read_only_context", lambda path: {})
+    monkeypatch.setattr(drafter.workflow_proposal, "available_ids", lambda path: {})
+    monkeypatch.setattr(drafter.workflow_proposal, "suggestion_schema", lambda: {})
+
+    def capture(scope, selection, **turn):
+        captured.append((scope, turn))
+        return {"result": {}, "usage": {}}
+
+    monkeypatch.setattr(provider, "_turn", capture)
+    provider._draft(org, "draft", {"kind": kind, "prompt": "Review releases"}, None)
+    (scope, turn), = captured
+    assert scope == org_id
+    assert manager_session.ROLE_ID in turn["role_pack"]
+    assert "Review releases" in json.loads(turn["task_input"])["prompt"]
+    assert "Review releases" not in turn["role_pack"]
+    assert callable(turn["validate_result"])
+    if kind == "workflow":
+        assert drafter.workflow_proposal.INSTRUCTIONS in turn["role_pack"]

@@ -1,3 +1,4 @@
+import { OrganizationManager } from "../components/OrganizationManager";
 import { PolicyAssignments } from "@/components/PolicyAssignments";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -1167,32 +1168,31 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             },
           ]}
         />
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setDraftKind(
-              activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy",
-            );
-            setDraftOpen((v) => !v);
-          }}
-          className="inline-flex items-center gap-1.5 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
-        >
-          <Sparkles size={14} />
-          Draft with Agent
-        </button>
       </div>
+
+      <OrganizationManager
+        scope={scopeLabel || organization}
+        enabled={authoringEnabled && canManageDocuments}
+        busy={busy}
+        open={draftOpen}
+        onToggle={() => {
+          if (!draftOpen && !draftPrompt && !draftTargetId) {
+            setDraftKind(activeTab === "roles" ? "role" : activeTab === "workflows" ? "workflow" : "policy");
+          }
+          setDraftOpen(value => !value);
+        }}
+      />
 
       {authoringEnabled && canManageDocuments && activeTab === "workflows" && (
         <WorkflowSetup organization={organization} workflows={canStartRun ? workflows : []} scoped={Boolean(teamId)} teamId={teamId} />
       )}
 
-      {draftOpen ? (
-        <section className="mb-6 rounded-control border border-accent/40 bg-surface p-4 shadow-sm">
+      {draftOpen && authoringEnabled && canManageDocuments ? (
+        <section id="manager-draft" className="mb-6 rounded-control border border-accent/40 bg-surface p-4 shadow-sm">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="flex items-center gap-2 text-sm font-semibold">
               <Sparkles size={15} className="text-accent-mid" />
-              Draft with Agent
+              Organization Manager · Draft with Agent
             </h2>
             <button
               type="button"
