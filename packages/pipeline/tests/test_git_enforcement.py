@@ -162,6 +162,24 @@ def test_path_allowed_windows_and_posix_patterns() -> None:
     assert not path_allowed("packages/runtime/src/runtime/app.py", patterns)
 
 
+@pytest.mark.parametrize("folder", ["src/game", "src/game/", "src/game/**", "src\\game", "./src/game"])
+def test_an_assigned_folder_covers_its_contents_however_it_is_written(folder: str) -> None:
+    assert path_allowed("src/game/a.py", [folder], literal=True)
+    assert path_allowed("src/game/levels/one.py", [folder], literal=True)
+    for outside in ("src/game2/a.py", "src/game-tools/a.py", "src/game.py", "src/a.py", "other/src/game/a.py", "src"):
+        assert not path_allowed(outside, [folder], literal=True), outside
+
+
+def test_an_assigned_file_covers_only_that_file() -> None:
+    assert path_allowed("src/a.py", ["src/a.py"])
+    for outside in ("src/a.pyi", "src/a.py.bak", "src/b.py", "src/a", "src"):
+        assert not path_allowed(outside, ["src/a.py"]), outside
+    # A pattern still matches only what it spells out.
+    assert not path_allowed("docs/guide.md/x.py", ["docs/*.md"])
+    assert not path_allowed("src/a/x.py", ["src/?"])
+    assert not path_allowed("src/a.py", ["", ".", " "])
+
+
 def test_check_turn_runtime_exclusion_and_violations(tmp_path: Path) -> None:
     repo = _init_git_repo(tmp_path)
     base = snapshot(repo)

@@ -125,3 +125,47 @@ def test_new_directory_document_claim_can_be_narrowed(routed_studio):
     assert record(cli)["passed"]
     (project / "docs" / "other.md").write_text("Other", encoding="utf-8")
     assert not record(cli)["passed"]
+
+
+@pytest.mark.parametrize("exists", [True, False])
+def test_a_documentation_folder_needs_no_final_slash(routed_studio, exists):
+    cli, project, _ = routed_studio
+    folder = project / "docs" / "design"
+    if exists:
+        folder.mkdir()
+    out = cli("admit", "--session", "brief", "--task", "Prepare a brief", "--assigned-paths", "docs/design")
+    assert out["docs_only"] and out["assigned_paths"] == ["docs/design"]
+    folder.mkdir(exist_ok=True)
+    (folder / "rules.md").write_text("A brief", encoding="utf-8")
+    assert record(cli)["passed"]
+    (project / "docs" / "design2").mkdir()
+    (project / "docs" / "design2" / "rules.md").write_text("Other", encoding="utf-8")
+    assert not record(cli)["passed"]
+
+
+@pytest.mark.parametrize("claim", ["docs/roles", "docs/.hidden", "docs/LICENSE", "docs/new.py", "src", "docs/../src"])
+def test_a_claim_without_a_final_slash_keeps_the_documentation_limits(routed_studio, claim):
+    cli, project, _ = routed_studio
+    (project / "docs" / "LICENSE").write_text("Terms", encoding="utf-8")
+    if ".." in claim:
+        assert not cli("admit", "--session", "brief", "--task", "Prepare a brief", "--assigned-paths", claim, ok=False)["ok"]
+        return
+    out = cli("admit", "--session", "brief", "--task", "Prepare a brief", "--assigned-paths", claim)
+    assert "docs_only" not in out and "This step is read-only" in out["pack_text"]
+
+
+def test_an_existing_documentation_folder_may_have_a_dot_in_its_name(routed_studio):
+    cli, project, _ = routed_studio
+    (project / "docs" / "v1.2").mkdir()
+    out = cli("admit", "--session", "brief", "--task", "Prepare a brief", "--assigned-paths", "docs/v1.2")
+    assert out["docs_only"] and "read-only" not in out["pack_text"]
+    (project / "docs" / "v1.2" / "rules.md").write_text("A brief", encoding="utf-8")
+    assert record(cli)["passed"]
+
+
+def test_an_assigned_document_does_not_cover_a_folder_with_its_name(routed_studio):
+    cli, project, _ = routed_studio
+    assert cli("admit", "--session", "brief", "--task", "Prepare a brief", "--assigned-paths", "docs/a.md")["docs_only"]
+    (project / "docs" / "a.md").mkdir()
+    (project / "docs" / "a.md" / "b.md").write_text("Other", encoding="utf-8")
+    assert not record(cli)["passed"]
