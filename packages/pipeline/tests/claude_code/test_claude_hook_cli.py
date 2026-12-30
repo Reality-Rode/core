@@ -85,6 +85,8 @@ def test_parallel_subagents_have_separate_records_under_one_parent(cli, space, t
     children = {name: item for name, item in _sessions(data).items() if name != parent}
     assert len(children) == 2 and all(name.startswith(parent) for name in children)
     records = _runs(data)
+    problem = data / "claude-sessions" / "last-problem.txt"
+    assert not problem.exists(), problem.read_text(encoding="utf-8")
     assert {record["id"] for record in records} == {f"run-{name}-1" for name in children}
     assert {record["workflow_run_id"] for record in records} == {parent}
     for name in children:

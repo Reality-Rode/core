@@ -1,16 +1,19 @@
 """The Claude Code hook adapter, driven with the saved hook inputs. No CLI is needed."""
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
-from pipeline import claude_hook, session_hook
+from pipeline import claude_hook, session_hook, team_directories
 
 ROOT = Path(__file__).resolve().parents[3]
 SAMPLES = Path(__file__).with_name("claude_code") / "hook_inputs"
@@ -59,6 +62,9 @@ class Host:
         self.capsys.readouterr()
         code = claude_hook.main([*self.options(), *args])
         return code, self.capsys.readouterr()
+
+    def adapter(self):
+        return claude_hook.Adapter(argparse.Namespace(org=None, data_dir=self.data, knowledge_dir=self.knowledge))
 
     def runs(self):
         path = self.data / "role-runs.jsonl"
@@ -335,3 +341,198 @@ def test_check_reports_whether_the_harness_answers(host):
     assert code == 1 and "UserPromptSubmit" in output.err
     host.prompt(session_id="second")
     assert host.command("check")[0] == 0
+
+
+def test_a_prompt_is_not_saved(host):
+    host.prompt("Implement the login form for jane@example.invalid, the word is hunter2")
+    host.fire("SubagentStart")
+    host.command("complete", "--session", SESSION, "--outcome", "unknown")
+    host.fire("SubagentStop")
+    assert host.session()["role_id"] == "role-implementer"
+    saved = "".join(path.read_text(encoding="utf-8") for path in host.data.rglob("*") if path.suffix in (".json", ".jsonl"))
+    assert "hunter2" not in saved and "jane" not in saved and "login" not in saved
+    assert {run["name"] for run in host.runs()} == {"Claude Code session", "Claude Code agent: general-purpose"}
+
+
+def test_an_empty_prompt_does_not_choose_a_role(host):
+    assert host.prompt("  ") == {}
+    assert not (host.data / "role-sessions").exists()
+    host.prompt()
+    assert host.session()["role_id"] == "role-implementer"
+
+
+def test_a_general_agent_takes_the_role_of_its_parent(host):
+    host.prompt()
+    host.fire("SubagentStart", agent_type="general-purpose")
+    assert host.session(CHILD)["role_id"] == "role-implementer"
+
+
+@pytest.mark.parametrize("stage", ["admitted", "damaged"])
+def test_lost_state_keeps_the_admitted_role(host, monkeypatch, stage):
+    if stage == "admitted":
+        with monkeypatch.context() as change:
+            change.setattr(claude_hook.Adapter, "save", lambda *_: (_ for _ in ()).throw(PermissionError("in use")))
+            assert "not active" in host.prompt()["systemMessage"]
+    else:
+        host.prompt()
+        host.adapter().folder(SESSION).joinpath("state.json").write_text("")
+    reply = host.prompt("Review the diff")
+    assert host.session()["role_id"] == "role-implementer" and "RealityRode is active" in context(reply)
+    assert ("damaged" in reply.get("systemMessage", "")) is (stage == "damaged")
+    assert host.prompt("Continue") == {}
+
+
+def test_saving_waits_for_a_reader(host, monkeypatch):
+    real, calls = os.replace, []
+
+    def busy(source, target):
+        calls.append(source)
+        if len(calls) < 4:
+            raise PermissionError(13, "in use")
+        return real(source, target)
+
+    monkeypatch.setattr(claude_hook.os, "replace", busy)
+    host.adapter().save("a", {"harness_session": "a"})
+    monkeypatch.setattr(claude_hook, "FILE_WAIT_SECONDS", 0)
+    calls.clear()
+    with pytest.raises(PermissionError):
+        host.adapter().save("a", {"harness_session": "a"})
+    assert [path.name for path in host.adapter().folder("a").iterdir()] == ["state.json"]
+
+
+def test_a_session_resumed_during_a_sweep_is_left_alone(host, monkeypatch):
+    host.prompt()
+    host.edit()
+    host.fire("SessionEnd")
+    real = claude_hook.Adapter.lock
+
+    def lock(self, key):
+        if key == SESSION:
+            (self.folder(key) / "ended").unlink(missing_ok=True)
+        return real(self, key)
+
+    monkeypatch.setattr(claude_hook.Adapter, "lock", lock)
+    host.fire("SessionStart", session_id="another-session")
+    assert host.runs() == []
+
+
+def test_an_interrupted_record_is_not_repeated(host, monkeypatch):
+    host.prompt()
+    host.edit()
+    host.fire("SessionEnd")
+    with monkeypatch.context() as change:
+        change.setattr(claude_hook.Adapter, "_clear", lambda *_: (_ for _ in ()).throw(PermissionError("in use")))
+        assert "try again" in host.fire("SessionStart", session_id="another-session")["systemMessage"]
+    assert len(host.runs()) == 1
+    assert host.fire("SessionStart", session_id="another-session") == {}
+    assert len(host.runs()) == 1
+    # Work after the interruption still gets a record.
+    host.edit("later")
+    host.fire("SessionStart", session_id="another-session")
+    assert len(host.runs()) == 2
+
+
+def test_drafts_that_cannot_be_recorded_do_not_block_others(host):
+    for number in range(4):
+        host.prompt(session_id=f"s{number}")
+        host.fire("SessionEnd", session_id=f"s{number}")
+    for number in range(3):
+        (host.data / "role-sessions" / f"s{number}.json").unlink()
+    messages = [host.fire("SessionStart", session_id="another-session").get("systemMessage", "") for _ in range(4)]
+    assert [run["id"] for run in host.runs()] == ["run-s3-1"]
+    assert "try again" in messages[0] and "gave up recording 3" in messages[2] and messages[3] == ""
+
+
+def test_a_draft_from_another_teams_project_is_recorded(host, monkeypatch):
+    other = host.project.parent / "other"
+    other.mkdir()
+    host.prompt()
+    host.fire("SessionEnd")
+
+    def match(root, path):
+        folder = Path(path).resolve()
+        return SimpleNamespace(org_id="default", team_id=folder.name, directory=folder, role_ids=()) if folder in (
+            host.project.resolve(), other.resolve()) else None
+
+    seen = []
+    real = claude_hook.Adapter.harness
+
+    def harness(self, *command):
+        seen.append((Path.cwd().resolve(), session_hook._directory_route(ROOT, Path(command[-1].split("=", 1)[1]))
+                     if command[-1].startswith("--repo=") else None))
+        with monkeypatch.context() as change:
+            change.setattr(team_directories, "match_team", lambda *_: None)
+            return real(self, *command)
+
+    monkeypatch.setattr(team_directories, "match_team", match)
+    monkeypatch.setattr(claude_hook.Adapter, "harness", harness)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(other))
+    assert host.fire("SessionStart", session_id="another-session") == {}
+    assert len(host.runs()) == 1 and seen[0][0] == host.project.resolve()
+    assert Path.cwd().resolve() == other.resolve()
+
+
+def test_a_deleted_project_is_still_recorded(host):
+    host.prompt()
+    host.fire("SessionEnd")
+    other = host.project.parent / "other"
+    other.mkdir()
+    os.chdir(other)
+    shutil.rmtree(host.project)
+    host.monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(other))
+    host.fire("SessionStart", session_id="another-session")
+    assert len(host.runs()) == 1
+
+
+def test_a_shell_write_in_a_subfolder_project_is_checked(host):
+    host.git("init", "-q")
+    app = host.project / "app"
+    app.mkdir()
+    (app / "keep").write_text("x")
+    host.git("add", ".")
+    host.git("commit", "-q", "-m", "start")
+    host.monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(app))
+    host.prompt("Review the login diff")
+    (app / "a.py").write_text("written through the shell")
+    host.fire("Stop")
+    host.fire("SessionEnd")
+    host.fire("SessionStart", session_id="another-session")
+    [run] = host.runs()
+    assert run["git_check"]["active"] and not run["compliant"]
+
+
+def test_a_skipped_git_check_says_why(host):
+    host.git("init", "-q")
+    host.git("commit", "-q", "--allow-empty", "-m", "start")
+    host.prompt()
+    host.fire("SessionEnd")
+    host.fire("SessionStart", session_id="another-session")
+    assert "Git check skipped: the session ended before" in host.runs()[0]["reason"]
+
+
+def test_only_the_adapters_own_command_is_left_out(host):
+    host.prompt()
+    own = "& C:/x/python.exe -B -m pipeline.claude_hook complete --session a --outcome passed"
+    for number, command in enumerate((own, "grep pipeline.claude_hook a.py", own + "; echo changed > a.py")):
+        host.fire("PostToolUse", tool_name="Bash", tool_use_id=str(number), tool_input={"command": command})
+    assert len(host.adapter().actions(SESSION)) == 2
+
+
+def test_an_optional_heading_inside_a_required_note_stays():
+    pack = ("Role: role-a\n\n## Injected Notes\n### role-a\nSee below.\n### note-c\nMUST-KEEP " + "r" * 300
+            + "\n\n### note-c\n" + "c" * 900 + "\n\n## Not in Scope (Omitted)\n- z")
+    reply = {"role_id": "role-a", "required_ids": [], "injected_ids": ["role-a", "note-c"], "omitted_ids": ["z"],
+             "handoff": None, "pack_text": pack}
+    with pytest.raises(claude_hook.HookError):
+        claude_hook.fit_pack(reply, 700, Path("p.md"))
+
+
+def test_parallel_records_from_separate_processes_are_all_kept(tmp_path):
+    code = ("import sys, time; from pathlib import Path; from pipeline.session_hook import _append_run\n"
+            "time.sleep(max(0, float(sys.argv[2]) - time.time()))\n"
+            "for i in range(40): _append_run(Path(sys.argv[1]), {'id': f'{sys.argv[3]}-{i}', 'x': 'y' * 2000})")
+    start = str(time.time() + 6)
+    workers = [subprocess.Popen([sys.executable, "-B", "-c", code, str(tmp_path), start, str(number)]) for number in range(6)]
+    assert [worker.wait(60) for worker in workers] == [0] * 6
+    lines = (tmp_path / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len({json.loads(line)["id"] for line in lines}) == 240

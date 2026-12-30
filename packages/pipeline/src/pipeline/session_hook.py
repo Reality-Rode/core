@@ -1473,7 +1473,9 @@ def admit_session(
     managed_path_override: bool = False,
     team: _TeamAdmission | None = None,
     feedback_scope: dict[str, str | None] | None = None,
+    label: str | None = None,
 ) -> dict[str, Any]:
+    """Admit a session. A label is saved in place of the task, which then only chooses the role and notes."""
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
@@ -1565,7 +1567,7 @@ def admit_session(
             "workflow_id": effective_wf,
             "step": 0,
             "role_id": steps[0],
-            "task": task,
+            "task": label or task,
             "handoff": None,
             "turn": 0,
             "completed": False,
@@ -1609,7 +1611,7 @@ def admit_session(
     if state.get("completed") and not (
         use_auto_role
     ):
-        state["task"] = task
+        state["task"] = label or task
         state["updated_at"] = _utc_now()
         _remember_suggestion(state, suggestion)
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
@@ -1654,7 +1656,7 @@ def admit_session(
             "workflow_id": state.get("workflow_id", workflow_id),
             "step": step,
             "role_id": role_id,
-            "task": task,
+            "task": label or task,
             "model_hint": pack.get("model_hint"),
             "model_hint_source": pack.get("model_hint_source"),
             "provider": active_provider,
@@ -2421,6 +2423,12 @@ def watchdog_session(
 
 
 def _append_run(data_dir: Path, row: dict, *, once: bool = False) -> None:
+    # Sessions can finish at the same moment, and Windows then loses one of the lines.
+    with session_file_lock(data_dir, "role-runs-log"):
+        _write_run(data_dir, row, once=once)
+
+
+def _write_run(data_dir: Path, row: dict, *, once: bool) -> None:
     path = _runs_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     prefix = ""
@@ -2460,6 +2468,8 @@ def record_session(
     experiment_id: str | None = None,
     review_decision: dict | None = None,
     team: _TeamAdmission | None = None,
+    git_check_note: str | None = None,
+    expected_turn: int | None = None,
 ) -> dict[str, Any]:
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
     managed = _managed_refusal(ddir, session_id)
@@ -2467,6 +2477,12 @@ def record_session(
         return managed
 
     state = _load_state(ddir, session_id)
+    if expected_turn is not None:
+        # Lets a caller retry after an interruption without recording twice.
+        if state is None:
+            return {"ok": False, "error": "missing session"}
+        if int(state.get("turn", 0)) != expected_turn:
+            return {"ok": True, "unexpected_turn": int(state.get("turn", 0))}
     if refusal := _studio_resume_refusal(state):
         return refusal
     if review_decision is not None and (
@@ -2529,7 +2545,7 @@ def record_session(
             "active": False,
             "changed": [],
             "violations": [],
-            "reasons": [],
+            "reasons": [git_check_note] if git_check_note else [],
         }
     else:
         git_check, candidate = _check_session_git(
@@ -3282,6 +3298,7 @@ def _record_command(
         no_git_check=args.no_git_check, experiment_id=args.experiment_id,
         tokens=args.tokens, telemetry=args.telemetry_json, knowledge_dir=args.knowledge_dir,
         review_decision=review_decision, team=team,
+        git_check_note=args.git_check_note, expected_turn=args.expected_turn,
     )
 
 
@@ -3297,6 +3314,7 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--session", required=True)
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--task", required=True)
+    p_admit.add_argument("--label", default=None, help="Save this instead of the task text")
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
@@ -3375,6 +3393,8 @@ def main(argv: list[str] | None = None) -> int:
     p_record.add_argument("--pack-unavailable", action="store_true")
     p_record.add_argument("--assigned-paths", default=None)
     p_record.add_argument("--no-git-check", action="store_true")
+    p_record.add_argument("--git-check-note", default=None, help="Why --no-git-check was used")
+    p_record.add_argument("--expected-turn", type=int, default=None, help="Record only if this many turns exist")
     p_record.add_argument("--tokens", type=int, default=None)
     p_record.add_argument("--telemetry-json", default=None)
     p_record.add_argument("--repo", type=Path, default=None)
@@ -3648,6 +3668,7 @@ def main(argv: list[str] | None = None) -> int:
             managed_path_override=managed_path_override,
             team=team,
             feedback_scope=feedback_scope,
+            label=args.label,
         )
     elif args.cmd == "suggest-role":
         out = suggest_role(args.task, knowledge_dir=args.knowledge_dir, workflow_id=args.workflow, team=team)
