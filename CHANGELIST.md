@@ -1,31 +1,28 @@
 ## Summary
 
-Closes #96. Require independent, authenticated evidence for supervised jobs. The synthetic dashboard export reports one verified job, one failed, four pending and one missing out of seven expected attempts.
+Refs #93. Rehearse Studio Dash on Win64 with a working cue and a deliberately inverted cue. Keep the comparison closed until representative hardware, human play, independent holdout validation, remaining controls and an approved study freeze are in place.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/outcomes.py:L25-L353`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/pipeline/src/pipeline/outcomes.py#L25-L353) Authenticates intake, observations and owner decisions. Keeps trusted in-memory portability fixtures separate from receipt ingestion.
-- [`packages/pipeline/src/pipeline/export_ui.py:L86-L587`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/pipeline/src/pipeline/export_ui.py#L86-L587) Accepts trusted writer keys through the Python API or an opt-in standard input stream.
-- [`packages/harness/src/harness/verifier.py:L18-L115`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/harness/src/harness/verifier.py#L18-L115) Keeps the write log outside the worker handle, keeps lost acknowledgments unknown until a confirmed retry and rejects late writes.
-- [`packages/harness/src/harness/runner.py:L64-L143`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/harness/src/harness/runner.py#L64-L143) Preserves the run ID and effect verdict alongside the overall evaluation result.
-- [`packages/harness/tests/test_trial_evidence.py:L239-L317`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/harness/tests/test_trial_evidence.py#L239-L317) Tests spoofed writes, stale values, closed handles and independent JSONL verdicts.
-- [`packages/pipeline/tests/test_outcomes.py:L14-L305`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/packages/pipeline/tests/test_outcomes.py#L14-L305) Checks writer separation, exact binding, duplicate receipts, legacy jobs and dashboard totals.
-- [`docs/outcome-integrity.md:L1-L64`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/docs/outcome-integrity.md#L1-L64) Documents the supervised procedure, trust boundary and disposable example.
-- [`docs/roadmap.md:L49`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/docs/roadmap.md#L49) Records milestone 1 evidence and the remaining isolation check.
-- [`CHANGELIST.md:L1-L3`](https://github.com/Reality-Rode/core/blob/fix/independent-outcomes-96-h6/CHANGELIST.md#L1-L3) Summarizes this delivery and links the issue.
+- [`examples/studio-dash/Assets/StudioDashReplay.cs:L2-L226`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/examples/studio-dash/Assets/StudioDashReplay.cs#L2-L226) uses the same input script in the headless proof and the timed graphical run. It records frame intervals and captures two cue states outside the timed windows.
+- [`examples/studio-dash/Assets/StudioDashRoom.cs:L22-L177`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/examples/studio-dash/Assets/StudioDashRoom.cs#L22-L177) draws the scripted room state and limits intentional cue inversion to the rehearsal.
+- [`packages/runtime/src/realityrode_runtime/studio_playtest.py:L36-L322`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/packages/runtime/src/realityrode_runtime/studio_playtest.py#L36-L322) checks both live controls, preserves the private timing and hardware record, and randomizes the sides of the four-image packet.
+- [`packages/runtime/tests/test_studio_playtest.py:L310-L430`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/packages/runtime/tests/test_studio_playtest.py#L310-L430) covers stale runs, missing frames, incorrect cues, swapped timing rows, incomplete timing, tampered players and unsuitable captures.
+- [`docs/plans/game-dev-studio.md:L150-L174`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/docs/plans/game-dev-studio.md#L150-L174) explains the supervised run, masked review and outstanding prerequisites.
+- [`docs/roadmap.md:L53-L95`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/docs/roadmap.md#L53-L95) records milestone 5 evidence and the work remaining before the comparison.
+- [`CHANGELIST.md:L1-L28`](https://github.com/Reality-Rode/core/blob/test/unity-readiness-93-h6/CHANGELIST.md#L1-L28) records this PR and its verification.
 
 ## Why
 
-A worker's claim or an unsigned observation could previously look like independent confirmation. A stale value could also survive a dropped write. Each observation now requires a distinct assigned writer and matches the expected turn, input digest, operation and revision.
+The headless replay verifies game logic. Its simulated rates cannot show frame pacing or whether a reviewer can spot a broken visual cue.
 
 ## Subsystem Impact
 
-The harness checks an acknowledged write and readback. Pipeline reporting keeps policy, declaration, independent effect and approval separate. Legacy intake remains visible. Without trusted keys the exporter awards no authenticated credit. Operators must protect writer identities, keys, the recorder and the history against deletion or rollback.
+The supervised runtime can now launch two graphical controls after a successful headless run. The default player, replay schema and dashboard evidence stay unchanged. Hardware, timing, images and the answer key stay in private operator storage.
 
 ## Verification
 
-The first revision broke the in-memory portability checks by requiring writer keys for trusted synthetic fixtures. The corrected revision authenticates stored receipts before reconciliation. A caught store error now leaves the effect unknown until a confirmed retry. With checkout package sources on the Python path, the following checks passed against synthetic jobs and temporary stores.
-
-- `python -B -m pytest -q --import-mode=importlib packages/harness/tests/test_trial_evidence.py packages/pipeline/tests/test_outcomes.py --tb=line --disable-warnings` passed 66 tests.
-- `python -B -m pytest -q --import-mode=importlib packages/harness/tests packages/pipeline/tests/test_outcomes.py packages/pipeline/tests/test_dashboard_sources.py packages/pipeline/tests/test_export_ui.py packages/pipeline/tests/test_portability_checks.py packages/pipeline/tests/test_portability_export.py packages/pipeline/tests/test_independent_trials.py --tb=line --disable-warnings` passed 180 tests. Only the two independently labeled jobs entered the silent-failure sample. One declared success failed its effect check.
-- `git diff --check` passed.
+- With local package sources, `python -B -m pytest -q packages/runtime/tests packages/pipeline/tests/test_studio_playtest_export.py --tb=short` passed 99 tests.
+- From clean revisions `4a45e8b`, `be06ee6` and `d4879a4`, `python -B -c "import sys; from pathlib import Path; from realityrode_runtime.studio_playtest import run_unity; r=run_unity(Path.cwd(),sys.argv[1],Path(sys.argv[2]),Path(sys.argv[3]),rehearse=True); print(r['revision'], len(r['report']['trials']))" (git rev-parse HEAD) $editor $run` passed with Unity 6000.4.11f1 and a new private output path each time. Each pass covered gap and wall at 30 and 60 fps across 360 frames. The verifier rejected the inverted cue, a stale report, a missing gap frame and an incorrect wall position.
+- After review, `d4879a4` bound timing to lane and rate and rejected swapped rows in both live reports. Four masked captures matched across builds. An independent AI reviewer identified both controls and corrected one transcription on reinspection. The repeat showed variable pacing under load. Human play and representative performance remain unverified.
+- `git diff --check origin/main` passed.

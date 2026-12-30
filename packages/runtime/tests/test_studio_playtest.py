@@ -305,3 +305,126 @@ def test_build_digest_is_sorted_and_sensitive_to_file_names_and_bytes(tmp_path):
     (second / "a").write_text("a", encoding="utf-8")
     (second / "a").rename(second / "c")
     assert adapter._tree_digest(second) != original
+
+
+def _control(inverted):
+    replay = _replay("1" * 32, "2" * 40)
+    replay.pop("schema")
+    replay["trials"].sort(key=lambda t: (t["fps"], t["lane"]))
+    if inverted:
+        for trial in replay["trials"]:
+            for frame in trial["frames"]:
+                frame["cue"] = not frame["cue"]
+    return dict(**replay, inverted=inverted, cpu="local processor", gpu="local graphics",
+                api="Direct3D12", os="Win64", quality="Ultra", width=1100, height=700,
+                timing=[dict(fps=t["fps"], lane=t["lane"], ms=list(range(1, len(t["frames"]) + 1)))
+                        for t in replay["trials"]])
+
+
+@pytest.mark.parametrize("inverted", [True, False])
+def test_rendered_control_requires_every_frame_and_expected_fault(inverted):
+    data = _control(inverted)
+    result = dict(run_id=data["run_id"], revision=data["revision"])
+    rows = adapter._check_control(data, result, inverted)
+    assert sum(row["frames"] for row in rows) == 360
+    assert rows[0] == dict(lane="gap", target_fps=30, frames=60, p50_ms=30, p95_ms=57, worst_ms=60)
+    assert rows[2]["p95_ms"] == 114
+    with pytest.raises(ValueError, match="order"):
+        adapter._check_control({**data, "trials": data["trials"][::-1]}, result, inverted)
+    with pytest.raises(ValueError, match="another run"):
+        adapter._check_control(data, {**result, "run_id": "3" * 32}, inverted)
+    with pytest.raises(ValueError, match="another run"):
+        adapter._check_control(data, {**result, "revision": "4" * 40}, inverted)
+    with pytest.raises(ValueError, match="control"):
+        adapter._check_control(data, result, not inverted)
+    frames = data["trials"][-1]["frames"]
+    frames[-1]["cue"] = not frames[-1]["cue"]
+    with pytest.raises(ValueError, match="cue"):
+        adapter._check_control(data, result, inverted)
+    frames.pop()
+    with pytest.raises(ValueError, match="Incomplete"):
+        adapter._check_control(data, result, inverted)
+
+
+@pytest.mark.parametrize("bad", [False, 0, -1, float("nan"), float("inf"), "16.7", None])
+def test_timing_and_hardware_cannot_be_inferred_from_technical_pass(bad):
+    data = _control(False)
+    with pytest.raises(ValueError, match="graphics"):
+        adapter._check_control({**data, "gpu": "Null"}, data, False)
+    with pytest.raises(ValueError, match="timing"):
+        adapter._check_control({**data, "timing": data["timing"][:-1]}, data, False)
+    values = data["timing"][-1]["ms"]
+    values[-1] = bad
+    with pytest.raises(ValueError, match="interval"):
+        adapter._check_control(data, data, False)
+    values.pop()
+    with pytest.raises(ValueError, match="interval"):
+        adapter._check_control(data, data, False)
+
+
+@pytest.mark.parametrize("fault", ["none", "repeated", "short", "uniform", "changed", "missed", "tampered"])
+def test_private_rehearsal_packet(tmp_path, monkeypatch, fault):
+    player = tmp_path / "player"
+    player.mkdir()
+    (player / "StudioDash.exe").touch()
+    result = dict(run_id="1" * 32, revision="2" * 40, build_sha256=adapter._tree_digest(player))
+    monkeypatch.setattr(adapter.secrets, "choice", lambda labels: labels[1])
+
+    def render(argv, cwd, env, deadline, label):
+        assert "-nographics" not in argv and "-batchmode" not in argv
+        broken = "-rrInvertCue" in argv
+        folder = cwd / ("right" if broken else "left")
+        data = _control(broken)
+        if broken and fault == "changed":
+            data["quality"] = "Low"
+        if broken and fault == "tampered":
+            (player / "StudioDash.exe").write_bytes(b"stale")
+        (folder / "rendered.json").write_text(json.dumps(data), encoding="utf-8")
+        for frame in (2, 90):
+            size = 1 if fault == "short" else 3 * 1100 * 700
+            pixel = frame + int(broken and fault != "repeated")
+            rgb = bytearray([pixel]) * size
+            if fault != "uniform":
+                rgb[-1] = 255
+            (folder / f"rendered.json.{frame}").write_bytes(rgb)
+
+    monkeypatch.setattr(adapter, "_run", render)
+    if fault == "missed":
+        monkeypatch.setattr(adapter, "verify_replay", lambda *args: None)
+    if fault != "none":
+        errors = dict(repeated="Repeated", short="Incomplete", uniform="Uniform", changed="environments",
+                      missed="passed replay", tampered="Player changed")
+        with pytest.raises(ValueError, match=errors[fault]):
+            adapter._rehearse(tmp_path, result, {}, 500)
+        assert not (tmp_path / "rehearsal.json").exists()
+        assert not (tmp_path / "blind").exists()
+        return
+
+    adapter._rehearse(tmp_path, result, {}, 500)
+    evidence = json.loads((tmp_path / "rehearsal.json").read_bytes())
+    assert evidence["build_sha256"] == result["build_sha256"]
+    assert evidence["inverted_side"] == "right"
+    assert all(evidence[k] is None for k in ("visual_review", "player_observations", "representative_hardware"))
+    packet = tmp_path / "blind"
+    assert {p.name for p in packet.iterdir()} == {"left-2.png", "left-90.png", "right-2.png", "right-90.png"}
+    for path in packet.iterdir():
+        raw = path.read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == evidence["captures"][path.name]
+        assert raw.startswith(b"\x89PNG\r\n\x1a\n")
+        assert b"local processor" not in raw and b"tEXt" not in raw
+
+
+@pytest.mark.parametrize("inverted", [True, False])
+def test_refuses_relabelled_timing_for_same_rate_lanes(inverted):
+    data = _control(inverted)
+    timing = data["timing"]
+    timing[0]["ms"] = [33.0] * 60
+    timing[1]["ms"] = [90.0] * 60
+    assert adapter._check_control(data, data, inverted)[0]["p95_ms"] == 33.0
+    timing[0], timing[1] = timing[1], timing[0]
+    with pytest.raises(ValueError, match="Timing does not match"):
+        adapter._check_control(data, data, inverted)
+    timing[0], timing[1] = timing[1], timing[0]
+    timing[0]["fps"] = 60
+    with pytest.raises(ValueError, match="Timing does not match"):
+        adapter._check_control(data, data, inverted)
