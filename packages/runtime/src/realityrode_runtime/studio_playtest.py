@@ -8,11 +8,14 @@ import math
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import shutil
 import stat
+import struct
 import subprocess
 import time
 import uuid
+import zlib
 
 
 EDITOR_VERSION = "6000.4.11f1"
@@ -30,6 +33,10 @@ _FRAME_FIELDS = {"frame", "held", "paused", "started", "x", "ready", "cue"}
 
 def verify_replay(report: object, run_id: str, revision: str) -> None:
     """Check freshness, completeness, and every frame against the trial contract."""
+    _verify_trials(report, run_id, revision, inverted=False)
+
+
+def _verify_trials(report: object, run_id: str, revision: str, *, inverted: bool) -> None:
     if not _identifier(run_id, 32) or not _identifier(revision, 40):
         raise ValueError("Invalid expected run ID or commit revision")
     if type(report) is not dict or report.keys() != {"schema", "run_id", "revision", "trials"}:
@@ -54,11 +61,11 @@ def verify_replay(report: object, run_id: str, revision: str) -> None:
         if type(frames) is not list or len(frames) != 2 * fps:
             raise ValueError(f"Incomplete {fps} fps {lane} trial")
         for index, frame in enumerate(frames):
-            _verify_frame(frame, index, fps, lane)
+            _verify_frame(frame, index, fps, lane, inverted)
 
 
 def run_unity(
-    repo: Path, revision: str, editor: Path, output: Path, *, timeout: float = 600,
+    repo: Path, revision: str, editor: Path, output: Path, *, timeout: float = 600, rehearse: bool = False,
 ) -> dict:
     """Run an operator-trusted committed project in a fresh private directory."""
     if not _identifier(revision, 40):
@@ -169,10 +176,123 @@ def run_unity(
     with (output / "result.json").open("x", encoding="utf-8") as stream:
         json.dump(result, stream, indent=2, allow_nan=False)
         stream.write("\n")
+    if rehearse:
+        _rehearse(output, result, env, deadline)
     return result
 
 
-def _verify_frame(frame: object, index: int, fps: int, lane: str) -> None:
+_HARDWARE = {"cpu", "gpu", "api", "os", "quality", "width", "height"}
+_WIDTH, _HEIGHT = 1100, 700
+
+
+def _read_private(path: Path, limit: int) -> bytes:
+    _plain_path(path, directory=False)
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("Rehearsal file exceeds the size limit")
+    return data
+
+
+def _check_control(data: dict, result: dict, inverted: bool) -> list[dict]:
+    fields = _HARDWARE | {"run_id", "revision", "inverted", "trials", "timing"}
+    if type(data) is not dict or data.keys() != fields or data["inverted"] is not inverted:
+        raise ValueError("Unexpected rehearsal fields or control")
+    if any(type(data[k]) is not str or not data[k].strip() or data[k].lower() in {"null", "n/a"}
+           for k in _HARDWARE - {"width", "height"}) or (
+        data["width"], data["height"]
+    ) != (_WIDTH, _HEIGHT):
+        raise ValueError("Missing graphics or unexpected rehearsal environment")
+
+    report = dict(schema=1, run_id=data["run_id"], revision=data["revision"], trials=data["trials"])
+    # Check all frames against the specified fault before testing the normal gate.
+    _verify_trials(report, result["run_id"], result["revision"], inverted=inverted)
+    if inverted:
+        try:
+            verify_replay(report, result["run_id"], result["revision"])
+        except ValueError:
+            pass
+        else:
+            raise ValueError("Broken cue passed replay verification")
+
+    timing = data["timing"]
+    if type(timing) is not list or len(timing) != len(data["trials"]):
+        raise ValueError("Missing timing trials")
+    summaries = []
+    for trial, row in zip(data["trials"], timing):
+        if type(row) is not dict or row.keys() != {"ms"}:
+            raise ValueError("Invalid timing fields")
+        values = row["ms"]
+        if type(values) is not list or len(values) != len(trial["frames"]) or any(
+            type(ms) not in (int, float) or not 0 < ms < math.inf for ms in values
+        ):
+            raise ValueError("Missing or invalid frame interval")
+        ordered = sorted(values)
+        summaries.append(dict(lane=trial["lane"], target_fps=trial["fps"], frames=len(values),
+                              p50_ms=ordered[len(values) // 2 - 1], p95_ms=ordered[len(values) * 95 // 100 - 1],
+                              worst_ms=ordered[-1]))
+    return summaries
+
+
+def _png(rgb: bytes) -> bytes:
+    """Encode only the fixed-size bottom-up RGB buffer, without identifying metadata."""
+    stride = 3 * _WIDTH
+    if len(rgb) != stride * _HEIGHT:
+        raise ValueError("Incomplete rehearsal capture")
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+    rows = b"".join(b"\0" + rgb[i:i + stride] for i in range(len(rgb) - stride, -1, -stride))
+    header = struct.pack(">IIBBBBB", _WIDTH, _HEIGHT, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
+def _rehearse(output: Path, result: dict, env: dict, deadline: float) -> None:
+    player = output / "player/StudioDash.exe"
+    controls = {}
+    captures = {}
+    hardware = None
+    broken_side = secrets.choice(("left", "right"))
+    for side in ("left", "right"):
+        inverted = side == broken_side
+        folder = output / side
+        folder.mkdir()
+        path = folder / "rendered.json"
+        _run([str(player), "-screen-fullscreen", "0", "-screen-width", str(_WIDTH),
+              "-screen-height", str(_HEIGHT), "-rrRehearse", str(path),
+              "-logFile", str(folder / "player.log")] + (["-rrInvertCue"] if inverted else []),
+             output, env, deadline, "Unity rehearsal")
+        if _tree_digest(player.parent) != result["build_sha256"]:
+            raise ValueError("Player changed during rehearsal")
+        raw = _read_private(path, _REPORT_LIMIT)
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_fields)
+        summary = _check_control(data, result, inverted)
+        current = {k: data[k] for k in _HARDWARE}
+        if hardware is not None and current != hardware:
+            raise ValueError("Rehearsal environments differ")
+        hardware = current
+        controls[side] = dict(report_sha256=hashlib.sha256(raw).hexdigest(), intervals=summary)
+        for frame in (2, 90):
+            rgb = _read_private(folder / f"rendered.json.{frame}", 3 * _WIDTH * _HEIGHT)
+            captures[f"{side}-{frame}.png"] = _png(rgb)
+
+    if len(set(captures.values())) != len(captures):
+        raise ValueError("Repeated rehearsal captures")
+    packet = output / "blind"
+    packet.mkdir()
+    for name, png in captures.items():
+        with (packet / name).open("xb") as stream:
+            stream.write(png)
+    readiness = {k: v for k, v in result.items() if k != "report"}
+    readiness.update(hardware=hardware, controls=controls, inverted_side=broken_side,
+                     captures={k: hashlib.sha256(v).hexdigest() for k, v in captures.items()},
+                     representative_hardware=None, player_observations=None, visual_review=None)
+    with (output / "rehearsal.json").open("x", encoding="utf-8") as stream:
+        json.dump(readiness, stream, indent=2, allow_nan=False)
+
+
+def _verify_frame(frame: object, index: int, fps: int, lane: str, inverted: bool) -> None:
     label = f"{fps} fps {lane} frame {index}"
     if type(frame) is not dict or frame.keys() != _FRAME_FIELDS:
         raise ValueError(f"Invalid fields at {label}")
@@ -186,7 +306,7 @@ def _verify_frame(frame: object, index: int, fps: int, lane: str) -> None:
         "paused": fps // 2 <= index < fps,
         "started": index in (0, ready_at + 3),
         "ready": ready,
-        "cue": ready,
+        "cue": ready != inverted,
     }
     for key, value in expected.items():
         if frame[key] is not value:

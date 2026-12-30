@@ -112,6 +112,11 @@ internal static class StudioDashReplay
         if (argument < 0)
             return false;
 
+        if (argument + 1 >= args.Length || !Path.IsPathRooted(args[argument + 1]))
+        {
+            Application.Quit(1);
+            return true;
+        }
         Application.runInBackground = true;
         QualitySettings.vSyncCount = 0;
         room.StartCoroutine(Supervise(Rehearse(room, args[argument + 1],
@@ -190,7 +195,7 @@ internal static class StudioDashReplay
         for (int i = 0; i <= 90; i++)
         {
             Step(sample, 60, i);
-            if (i != 11 && i != 90)
+            if (i != 2 && i != 90)
                 continue;
             room.ShowFrame(sample, false, broken);
             yield return end;
