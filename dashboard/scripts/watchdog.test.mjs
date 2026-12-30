@@ -7,8 +7,8 @@ import test from "node:test";
 import authoringPlugin from "../server/authoringPlugin.ts";
 import { liveOrganizationRegistries } from "../server/liveDataPlugin.ts";
 import {
-  parseWatchdogDismissals, parseWatchdogLimits, scopeWatchdog, triageWatchdogAlerts,
-  watchdogAlertKey, watchdogSessions,
+  dismissWatchdogAlerts, parseWatchdogDismissals, parseWatchdogLimits, scopeWatchdog,
+  triageWatchdogAlerts, undoWatchdogDismissals, watchdogAlertKey, watchdogSessions,
 } from "../src/lib/watchdog.ts";
 
 const draft = { token_warn: "100000", token_limit: "150000", cadence_turns: "5" };
@@ -66,6 +66,41 @@ test("dismissals survive refresh, stay restorable under filters and apply only t
     const fresh = { ...warning, ...change };
     assert.deepEqual(triageWatchdogAlerts([fresh], visible, dismissed).alerts, [fresh]);
   }
+});
+
+test("Dismiss all includes filtered alerts and leaves other teams, history and acknowledgements alone", () => {
+  const warning = session("warning", "warn", { team_id: "studio" });
+  const stop = session("stop", "reset_or_compact", { team_id: "studio" });
+  const ack = session("ack", "ok", { team_id: "studio", acknowledged: true });
+  const outside = session("outside", "warn", { team_id: "other" });
+  const completed = session("old", "reset_or_compact", { team_id: "studio", completed: true });
+  const scoped = scopeWatchdog({ ok: true, profiles: [], sessions: [warning, stop, ack, outside, completed] }, "studio");
+  const { current, history } = watchdogSessions(scoped.sessions);
+  const stopsOnly = new Set(["reset_or_compact"]);
+  assert.deepEqual(triageWatchdogAlerts(current, stopsOnly, new Set()).alerts, [stop, ack]);
+  const batch = dismissWatchdogAlerts(current, new Set());
+  assert.deepEqual(batch.dismissed, new Set([warning, stop].map(watchdogAlertKey)));
+  const result = triageWatchdogAlerts(current, stopsOnly, batch.dismissed);
+  assert.deepEqual([result.stops, result.warnings], [0, 0]);
+  assert.deepEqual(result.alerts, [ack]);
+  assert.deepEqual(history, [completed]);
+  assert.deepEqual(dismissWatchdogAlerts(current, batch.dismissed).added, []);
+  const fresh = { ...stop, updated_at: "2026-12-29T13:00:00Z" };
+  assert.deepEqual(triageWatchdogAlerts([fresh], stopsOnly, batch.dismissed).alerts, [fresh]);
+});
+
+test("Undo restores only the last batch and preserves earlier and later dismissals", () => {
+  const first = session("first", "warn");
+  const second = session("second", "reset_or_compact");
+  const before = new Set([watchdogAlertKey(first)]);
+  const batch = dismissWatchdogAlerts([first, second], before);
+  assert.deepEqual(batch.added, [watchdogAlertKey(second)]);
+  assert.equal(before.size, 1);
+  const later = watchdogAlertKey(session("later", "warn"));
+  const latest = new Set([...batch.dismissed, later]);
+  assert.deepEqual(undoWatchdogDismissals(latest, batch.added), new Set([...before, later]));
+  assert.equal(latest.size, 3);
+  assert.deepEqual(dismissWatchdogAlerts([], before), { dismissed: before, added: [] });
 });
 
 test("missing or malformed browser data cannot suppress Watchdog alerts", () => {
