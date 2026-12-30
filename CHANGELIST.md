@@ -8,7 +8,7 @@ Back up one organization's live records and definitions to a folder outside ever
 - [`packages/pipeline/src/pipeline/record_backup.py:L492-L643`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/packages/pipeline/src/pipeline/record_backup.py#L492-L643) writes and checks the SHA-256 manifest, and lists complete backups only.
 - [`packages/pipeline/src/pipeline/record_backup.py:L644-L764`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/packages/pipeline/src/pipeline/record_backup.py#L644-L764) creates a backup, records failures and interruptions, skips a run when a recent backup exists, and applies retention.
 - [`packages/pipeline/src/pipeline/record_backup.py:L765-L850`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/packages/pipeline/src/pipeline/record_backup.py#L765-L850) restores to a new or empty folder and adds the `backup`, `list`, `status`, `verify` and `restore` commands.
-- [`packages/pipeline/tests/test_record_backup.py:L1-L1021`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/packages/pipeline/tests/test_record_backup.py#L1-L1021) covers the cases below with synthetic organizations.
+- [`packages/pipeline/tests/test_record_backup.py:L1-L1024`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/packages/pipeline/tests/test_record_backup.py#L1-L1024) covers the cases below with synthetic organizations.
 - [`docs/record-backups.md:L1-L73`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/docs/record-backups.md#L1-L73) explains backups, scheduling and restore.
 - [`docs/roadmap.md:L18`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/docs/roadmap.md#L18) adds the issue and what remains.
 
