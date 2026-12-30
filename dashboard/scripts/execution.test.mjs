@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeManagedStep, executions, selectedExecution } from "../src/lib/execution.ts";
+import { activeManagedStep, executions, selectedExecution, sessionStatus } from "../src/lib/execution.ts";
 
 const flow = {
   id: "make",
@@ -125,6 +125,17 @@ test("legacy position maps repeated roles by index and never indicates step acce
   // The legacy exporter reconstructs the surrounding steps from the latest definition.
   const [rebuilt] = executions(flow, [session()], []);
   assert.deepEqual(Object.keys(rebuilt.steps), ["build"]);
+});
+
+test("cancelled direct sessions retain history without projecting an active or successful step", () => {
+  const ended = session("cancelled", { cancelled: true, completed: false, turns: [{ turn: 1 }] });
+  const [execution] = executions(flow, [ended], []);
+  assert.equal(execution.session, ended);
+  assert.equal(execution.current, undefined);
+  assert.deepEqual(Object.keys(execution.steps), []);
+  assert.deepEqual(sessionStatus(ended), { state: "neutral", label: "Cancelled" });
+  assert.deepEqual([execution.state, execution.label], ["neutral", "Cancelled"]);
+  assert.equal(selectedExecution([execution], execution.key), execution);
 });
 
 test("managed attempt history uses exact step and role and retains trace order", () => {

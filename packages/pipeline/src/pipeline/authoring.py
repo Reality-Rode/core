@@ -971,7 +971,9 @@ def promote_proposal(
     reviewed_policy_revision: str | None = None,
 ) -> dict[str, Any]:
     """Atomically promote a staged proposal into live knowledge/ and evals/."""
-    with _authoring_lock(org):
+    from .session_management import direct_session_lock
+
+    with (direct_session_lock(org.data_dir) if org else nullcontext()), _authoring_lock(org):
         return _promote_proposal(
             knowledge_dir, proposal_id, evals_dir, confirm_security_weakening, author, org,
             reviewed_policy_revision=reviewed_policy_revision,

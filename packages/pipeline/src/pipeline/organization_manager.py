@@ -373,6 +373,8 @@ def _public_meta(meta: dict) -> dict:
 
 def approve_manager_proposal(org: OrgPaths, payload: dict) -> dict:
     """Apply the exact reviewed proposal from the authenticated local Studio route."""
+    from .session_management import direct_session_lock
+
     authoring._require_host_authoring()
     if not isinstance(payload, dict) or payload.keys() != {"id", "revision"}:
         raise ValueError("Approve a reviewed proposal revision")
@@ -381,7 +383,8 @@ def approve_manager_proposal(org: OrgPaths, payload: dict) -> dict:
     if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{64}", revision):
         raise ValueError("Approve a reviewed proposal revision")
     org = _scope_org(org)
-    with (_team_data_lock(org.code_root, org.org_root, create=True) as teams_path,
+    with (direct_session_lock(org.data_dir),
+          _team_data_lock(org.code_root, org.org_root, create=True) as teams_path,
           directory_lock(org.code_root), authoring._authoring_lock(org)):
         org = _scope_org(org)
         meta = _proposal_meta(org.knowledge_dir, proposal_id)

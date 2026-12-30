@@ -127,16 +127,20 @@ function sessionExecution(flow: TeamFlow, session: WorkflowSession): Execution {
   // position and completion flag are evidence. Never infer other steps from the catalog.
   const positioned = session.steps.filter(step => step.status === "current");
   const currentStep = positioned.length === 1 ? positioned[0] : undefined;
-  const current = !session.completed && currentStep && currentStep.index === session.step
+  const current = !session.cancelled && !session.completed && currentStep && currentStep.index === session.step
     && currentStep.role_id === session.role_id ? flow.steps[currentStep.index]?.id : undefined;
   const steps: Execution["steps"] = Object.create(null);
   if (current) steps[current] = { state: "active", label: "Current", attempts: [] };
-  const status: ExecutionStatus = session.completed
-    ? { state: "pass", label: "Complete" }
-    : current ? { state: "active", label: "In progress" }
-      : { state: "unknown", label: "Position unavailable" };
+  const status = session.cancelled || session.completed || current ? sessionStatus(session)
+    : { state: "unknown" as const, label: "Position unavailable" };
   return { ...status, key: "session:" + session.session_id, id: session.session_id,
     source: "session", current, steps, session };
+}
+
+export function sessionStatus(session: Pick<WorkflowSession, "cancelled" | "completed">): ExecutionStatus {
+  if (session.cancelled) return { state: "neutral", label: "Cancelled" };
+  if (session.completed) return { state: "pass", label: "Complete" };
+  return { state: "active", label: "In progress" };
 }
 
 function hasId(id: unknown): id is string {
@@ -169,7 +173,7 @@ export function executions(flow: TeamFlow, sessions: WorkflowSession[], runs: Ma
           return step?.index === index && step.role_id === role;
         })) continue;
     const execution = sessionExecution(flow, session);
-    if (!session.completed && !execution.current) continue;
+    if (!session.cancelled && !session.completed && !execution.current) continue;
     projected.set(execution.key, execution);
   }
 

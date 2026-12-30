@@ -20,6 +20,7 @@ const STUDIO_OWNER_ACTIONS = new Map([
   ["approve-manager", "from pipeline.authoring import studio_approve_manager; raise SystemExit(studio_approve_manager())"],
   ["approve-feedback", "from pipeline.feedback_review import studio_approve_feedback; raise SystemExit(studio_approve_feedback())"],
   ["policy-metadata", "from pipeline.policy_metadata import studio_edit_metadata; raise SystemExit(studio_edit_metadata())"],
+  ["manage-sessions", "from pipeline.session_management import studio_manage_sessions; raise SystemExit(studio_manage_sessions())"],
 ]);
 const MANAGED_RUN_BRIDGE = "from pipeline.run_management import studio_manage_runs; raise SystemExit(studio_manage_runs())";
 const STUDIO_GET = new Set(["provider/status", "provider/catalog", "workflow/run"]);
@@ -556,14 +557,15 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
           if (contentType !== "application/json") {
             return sendJson(res, 415, { ok: false, error: "Expected application/json" });
           }
-          const result = await readBody(req, command === "policy-metadata" ? 128 * 1024 : 32 * 1024);
+          const managesSessions = command === "manage-sessions";
+          const result = await readBody(req, managesSessions ? 1024 : command === "policy-metadata" ? 128 * 1024 : 32 * 1024);
           if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
           try {
             const payload: unknown = JSON.parse(result.body);
             if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
               return sendJson(res, 400, { ok: false, error: "Expected a JSON object" });
             }
-            if (command !== "policy-metadata") {
+            if (command !== "policy-metadata" && !managesSessions) {
               const { id, revision } = payload as { id?: unknown; revision?: unknown };
               const pattern = command === "approve-feedback" ? /^feedback-[a-f0-9]{32}$/ : /^manager-[a-f0-9]{32}$/;
               if (Object.keys(payload).length !== 2 || typeof id !== "string" || !pattern.test(id) ||

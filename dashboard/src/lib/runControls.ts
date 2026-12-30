@@ -12,8 +12,8 @@ export function selectedRunControl(
     runs.find(run => run.can_cancel) ?? runs[0];
 }
 
-export function canPromoteProposal(runs: RunControl[] | null, checking: boolean) {
-  return !checking && runs !== null && runs.length === 0;
+export function canPromoteProposal(runs: RunControl[] | null, checking: boolean, sessionBlockers = 0) {
+  return !checking && runs !== null && runs.length === 0 && sessionBlockers === 0;
 }
 
 // Keep copied commands safe to paste into PowerShell or a POSIX shell and
