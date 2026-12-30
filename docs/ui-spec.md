@@ -172,6 +172,8 @@ A failure while drawing one part of the dashboard leaves the rest usable. A fail
 
 Knowledge and Studio authoring create staged proposals. Studio supports artifact Markdown, optional sidecar eval YAML, dry-run impact, diff inspection, refinement and explicit promotion or discard. Proposal promotion updates the selected organization artifacts through the local authoring service. Release approval is a separate action.
 
+To act on several proposals, open **Studio → Organization proposals** on the local desktop and select staged rows, or use the checkbox in the header to select all of them. **Review and approve** checks each proposal and shows its warnings, test results and diff before anything is published. It holds back a proposal that removes a safeguard, is still used by an open run or session, has a review error or replaces the same document as another selected proposal. Approvals run one at a time, oldest first. If an earlier approval edits the same file, Studio loads the next proposal again and publishes it only when it adds nothing to the diff already shown. A failure is reported beside its proposal and the others continue. **Stop** finishes the current proposal and leaves the rest staged. **Discard** lists the selected proposals for confirmation and changes nothing live. Refining and choosing a team for a workflow remain in the single proposal view.
+
 In Studio, use **Start shadowing** on a role or policy draft to teach by example. [Shadowing](plans/shadowing.md) shows one judgment call at a time. Skip, go back or finish early. Edit or remove examples before adding them to the draft. Undo restores the previous text until the next edit or staging. Workflow design stays separate.
 
 ## Proposed director review
