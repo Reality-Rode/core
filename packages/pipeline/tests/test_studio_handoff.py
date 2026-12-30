@@ -342,3 +342,35 @@ def test_studio_rejects_project_escaping_assignment(studio, escape):
     cli("handoff", "--text", "Assign outside", "--assigned-paths", escape, ok=False)
     cli("record", "--actions", "Read ticket", "--assigned-paths", escape, ok=False)
     assert cli("show")["role_id"] == STAGES[0]
+
+
+def test_workflow_steps_without_paths_are_told_they_are_read_only(studio):
+    cli, project, _ = studio
+    plain, warning = "This step is read-only", "This role normally edits files"
+    admitted = cli("admit", "--task", "Dash brief", "--assigned-paths", "")
+    assert admitted["assigned_paths"] == [] and plain in admitted["pack_text"] and warning not in admitted["pack_text"]
+    assert plain in cli("show")["pack_text"]
+    for step in range(1, 5):
+        record_pass(cli)
+        reply = cli("handoff", "--text", "Next")
+        editor = "edit-code" not in reply["forbidden"]
+        assert editor is (step in (2, 3))
+        assert reply["assigned_paths"] == [] and plain in reply["pack_text"], step
+        assert "--assigned-paths" in reply["pack_text"] and (warning in reply["pack_text"]) is editor
+        if editor:  # The way out that the warning describes works.
+            ticket = cli("admit", "--task", f"Assign {reply['role_id']} to build the dash", "--auto-role",
+                         "--assigned-paths", "src/game", session=f"ticket-{step}")
+            assert (ticket["role_id"], ticket["assigned_paths"]) == (reply["role_id"], ["src/game"])
+            assert "read-only" not in ticket["pack_text"]
+    reworked = cli("rework", "--reason", "Fix the dash")
+    assert plain in reworked["pack_text"] and warning not in reworked["pack_text"]
+    record_pass(cli)
+    cli("handoff", "--text", "Next")
+    record_pass(cli)
+    assigned = cli("handoff", "--text", "Build", "--assigned-paths", "src/game")
+    assert assigned["assigned_paths"] == ["src/game"] and "read-only" not in assigned["pack_text"]
+    (project / "src" / "game").mkdir(parents=True)
+    (project / "src" / "game" / "dash.py").write_text("speed = 1", encoding="utf-8")
+    record_pass(cli)
+    # The next step never inherits write access.
+    assert warning in cli("handoff", "--text", "Next")["pack_text"]

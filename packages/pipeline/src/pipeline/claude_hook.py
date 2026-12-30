@@ -287,7 +287,9 @@ class Adapter:
                 f"`{self.command('handoff', session, '--outcome <passed|unknown>', '--assigned-paths \"<paths>\"', '--text \"<notes>\"')}`."
             )
         if "assigned_paths" in reply:
-            notes += f"\n- Edit only these assigned paths: {json.dumps(reply['assigned_paths'])}"
+            editable = reply["assigned_paths"] and ("edit-code" not in reply.get("forbidden", ()) or reply.get("docs_only"))
+            notes += (f"\n- Edit only these assigned paths: {json.dumps(reply['assigned_paths'])}" if editable
+                      else "\n- This session is read-only. Do not edit project files.")
         frame = f"{heading}\n{{}}\n\n## RealityRode session\n{notes}"
         pack = reply["pack_text"]
         file = self.folder(key) / "role-pack.md"
@@ -393,8 +395,7 @@ class Adapter:
             if outside is None:
                 return {}
             return _decision("deny", f"{who} may edit only {json.dumps(outside.get('assigned_paths') or [])}. Work inside "
-                                     "these paths, or ask the user to assign this one. A folder must be assigned with a "
-                                     "\"/\" at the end.")
+                                     "these paths, or ask the user to assign this one.")
         if tool in _SHELL_TOOLS:
             command = str(arguments.get("command") or "")
             # Changing the role or task can lift the limits, so the user decides.
