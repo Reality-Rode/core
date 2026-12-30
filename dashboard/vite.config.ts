@@ -7,11 +7,26 @@ import notesPlugin from "./server/notesPlugin";
 import liveDataPlugin from "./server/liveDataPlugin";
 import authoringPlugin from "./server/authoringPlugin";
 
+const themeScript = "assets/theme.js";
+
 export default defineConfig({
   // Never copy local exports into a distributable build.
   build: { copyPublicDir: false },
   plugins: [
     react(), tailwindcss(), notesPlugin(), liveDataPlugin(), authoringPlugin(),
+    {
+      name: "dashboard-theme-startup",
+      transformIndexHtml() {
+        return [{ tag: "script", attrs: { src: "/" + themeScript }, injectTo: "head-prepend" }];
+      },
+      generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: themeScript,
+          source: readFileSync(path.join(__dirname, themeScript)),
+        });
+      },
+    },
     {
       name: "public-brand-assets",
       apply: "build",

@@ -123,7 +123,14 @@ export function CorrelationPage() {
                       name="Recorded pass"
                       domain={[0, 1]}
                     />
-                    <Tooltip cursor={{ strokeDasharray: "3 3" }} />
+                    <Tooltip
+                      cursor={{ strokeDasharray: "3 3" }}
+                      itemStyle={{ color: "var(--rr-chart-tooltip-ink, #000)" }}
+                      contentStyle={{
+                        backgroundColor: "var(--rr-chart-tooltip-surface, #fff)",
+                        borderColor: "var(--rr-chart-tooltip-border, #ccc)",
+                      }}
+                    />
                     <Legend />
                     <Scatter
                       name="Recorded pass"

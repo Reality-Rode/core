@@ -45,6 +45,10 @@ const matrixLabel = (role: string) =>
 const buttonStyle = "rr-focus min-h-10 rounded-control border border-border px-3 py-1.5 text-sm font-medium hover:bg-page";
 const controlStyle = "rr-focus min-h-10 max-w-full rounded-control border border-border bg-surface px-2 py-1 text-sm";
 const panelStyle = "min-w-0 rounded-control border border-border bg-surface p-4";
+const tooltipStyle = {
+  backgroundColor: "var(--rr-chart-tooltip-surface, #fff)",
+  borderColor: "var(--rr-chart-tooltip-border, #ccc)",
+};
 
 type Props = {
   report: InjectionBenchmarkReport | null;
@@ -219,7 +223,7 @@ export function InjectionBenchmark({
                 <BarChart data={tierData}>
                   <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
                   <XAxis dataKey="tier" tick={false} />
-                  <YAxis domain={[0, 100]} unit="%" /><Tooltip /><Legend />
+                  <YAxis domain={[0, 100]} unit="%" /><Tooltip contentStyle={tooltipStyle} /><Legend />
                   <Bar dataKey="development" name="Development" fill="var(--rr-type-azure-ink)" />
                   <Bar dataKey="reserved" name="Reserved" fill="var(--rr-type-violet-ink)" />
                   <Bar dataKey="all" name="All" fill="var(--rr-type-graphite-ink)" />
@@ -241,7 +245,8 @@ export function InjectionBenchmark({
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={history}>
                     <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-                    <XAxis dataKey="run" tick={false} /><YAxis domain={[0, 100]} unit="%" /><Tooltip /><Legend />
+                    <XAxis dataKey="run" tick={false} /><YAxis domain={[0, 100]} unit="%" />
+                    <Tooltip contentStyle={tooltipStyle} /><Legend />
                     {historySeries.map(([key, name, dash, stroke]) =>
                       <Line key={key} dataKey={key} name={name} stroke={stroke} strokeDasharray={dash} strokeWidth={2} dot={{ r: 2 }} />)}
                   </LineChart>
@@ -384,7 +389,8 @@ function Curve({ title, description, data, series }: {
         <ResponsiveContainer width="100%" height="100%">
           <LineChart data={data}>
             <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
-            <XAxis dataKey="threshold" /><YAxis domain={[0, 100]} unit="%" /><Tooltip /><Legend />
+            <XAxis dataKey="threshold" /><YAxis domain={[0, 100]} unit="%" />
+            <Tooltip contentStyle={tooltipStyle} /><Legend />
             {series.map(([key, name], index) => <Line key={key} name={name} dataKey={key} strokeWidth={2}
               stroke={index ? "var(--rr-type-graphite-ink)" : "var(--rr-type-azure-ink)"}
               strokeDasharray={index ? "5 4" : undefined} dot={index ? false : { r: 2 }} />)}

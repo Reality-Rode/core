@@ -2,7 +2,7 @@ import type { JobOutcomes } from "@/lib/api";
 import { RecordType, typeClass } from "./RecordType";
 
 export function JobSummary({outcomes: o}: {outcomes?: JobOutcomes | null}) {
-  return <section className={"rounded-xl border border-border bg-surface p-5 border-l-4 border-l-[var(--rr-edge)] "+typeClass("job")}>
+  return <section className={"rr-overview-job rounded-xl border border-border bg-surface p-5 border-l-4 border-l-[var(--rr-edge)] "+typeClass("job")}>
     <RecordType kind="job" compact />
     <h2 className="mt-3 text-lg font-semibold">Did the work achieve its goal?</h2>
     {!o || !o.expected ? <>
@@ -15,8 +15,17 @@ export function JobSummary({outcomes: o}: {outcomes?: JobOutcomes | null}) {
       <p className="my-2 text-2xl font-semibold tabular-nums">{o.verified} of {o.expected} jobs verified</p>
       <p className="text-sm text-secondary">Verification requires both a policy pass and an independently confirmed result. The owner decides separately whether to approve it.</p>
       <dl className="my-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {([["Verified",o.verified], ["Failed",o.failed], ["Pending",o.pending], ["Missing run",o.missing]] as const)
-          .map(([label,value])=><div key={label} className="rounded-lg bg-page p-2.5"><dt className="text-sm text-secondary">{label}</dt><dd className="text-lg font-semibold">{value}</dd></div>)}
+        {([
+          ["verified", "Verified", o.verified],
+          ["failed", "Failed", o.failed],
+          ["pending", "Pending", o.pending],
+          ["missing", "Missing run", o.missing],
+        ] as const).map(([outcome, label, value]) => (
+          <div key={outcome} className="rounded-lg bg-page p-2.5">
+            <dt className="text-sm text-secondary">{label}</dt>
+            <dd className="text-lg font-semibold" data-outcome={outcome}>{value}</dd>
+          </div>
+        ))}
       </dl>
       <p className="text-sm">{o.labeled} of {o.expected} jobs have an independent observation.</p>
       {o.jobs.length ? <details className="mt-3 text-sm"><summary className="cursor-pointer font-medium text-accent-mid">Inspect job evidence ({o.jobs.length})</summary>

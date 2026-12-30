@@ -3,7 +3,7 @@ import { Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode }
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity, AlertTriangle, BookOpenText, Building2, ChartScatter, ClipboardList, FilePenLine, FlaskConical,
-  GitBranch, LayoutDashboard, Search, Settings, UserRound, Wallet, X,
+  GitBranch, LayoutDashboard, Moon, Search, Settings, Sun, UserRound, Wallet, X,
 } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import { checkDashboardUpdate, isAuthoringAvailable, updateDashboard } from "@/lib/api";
@@ -12,6 +12,7 @@ import { useWorkflowSnapshot } from "@/lib/useWorkflowSnapshot";
 import { teamSelectionFromQuery, type TeamGroup } from "@/lib/teamMap";
 import { starters } from "@/lib/teamSetup";
 import { explorerView } from "@/lib/studioCatalog";
+import { saveTheme, type Theme } from "@/lib/theme";
 import { TeamLibrary } from "./TeamLibrary";
 
 const GROUPS = [
@@ -100,6 +101,27 @@ function DashboardUpdate() {
   </div>;
 }
 
+function ThemeToggle({ besideSearch }: { besideSearch: boolean }) {
+  const [theme, setTheme] = useState<Theme>(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
+  const dark = theme === "dark";
+
+  function toggleTheme() {
+    const next = dark ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    setTheme(next);
+    saveTheme(next);
+  }
+
+  return <button type="button" aria-label="Dark theme" aria-pressed={dark}
+    title={dark ? "Switch to light theme" : "Switch to dark theme"} onClick={toggleTheme}
+    className={cn(
+      "rr-theme-toggle rr-focus ml-auto inline-flex size-11 shrink-0 items-center justify-center rounded-control border border-border bg-surface text-secondary hover:text-fg",
+      besideSearch && "sm:ml-0",
+    )}>
+    {dark ? <Sun size={19} /> : <Moon size={19} />}
+  </button>;
+}
+
 export function Shell() {
   const [orgs, setOrgs] = useState<{ id: string; name: string }[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -112,6 +134,7 @@ export function Shell() {
   const query = new URLSearchParams(location.search);
   const onWorkflow = location.pathname === "/workflow";
   const onActivity = location.pathname === "/traces";
+  const showHeaderSearch = location.pathname !== "/evals";
   const onTrace = location.pathname.startsWith("/traces/");
   const starterPreview = query.has("example") || query.has("team");
   const needsHistory = onActivity || onTrace || (onWorkflow && !starterPreview);
@@ -181,7 +204,11 @@ export function Shell() {
   return <TeamScopeContext.Provider value={scope}><div className="flex min-h-screen bg-page text-fg">
     <aside className="hidden w-[15.5rem] shrink-0 border-r border-border bg-sidebar md:sticky md:top-0 md:flex md:h-screen md:flex-col md:overflow-y-auto">
       <div className="flex h-[5.25rem] shrink-0 items-center border-b border-border px-5">
-        <img src="/reality-rode-logo.png" alt="RealityRode" className="h-12 max-w-full object-contain object-left" />
+        <img src="/reality-rode-logo.png" alt="RealityRode" className="rr-brand-logo-light h-12 max-w-full object-contain object-left" />
+        <div className="rr-brand-logo-dark hidden items-center gap-2.5">
+          <span aria-hidden="true" className="rr-brand-mark size-9 shrink-0" />
+          <span className="text-xl font-semibold tracking-tight">RealityRode</span>
+        </div>
       </div>
       <Navigation />
       <div className="mt-auto border-t border-border px-5 py-3 text-[.6875rem] text-muted">Local workspace</div>
@@ -212,7 +239,8 @@ export function Shell() {
               </optgroup>}
             </select>
           </label>
-          {location.pathname !== "/evals" && <SearchInput orgId={orgId} />}
+          {showHeaderSearch && <SearchInput orgId={orgId} />}
+          <ThemeToggle besideSearch={showHeaderSearch} />
         </div>
         {authoring && <DashboardUpdate />}
         {error && <div role="status" className="mx-auto max-w-screen-2xl pb-2 text-xs text-muted">{error}</div>}

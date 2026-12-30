@@ -80,6 +80,158 @@
   --shadow-float: 0 8px 28px rgb(20 20 20 / 0.06);
 }
 
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  accent-color: var(--color-accent);
+
+  --color-page: #080808;
+  --color-surface: #181818;
+  --color-sidebar: #101010;
+  --color-border: #a0a0a0;
+  --color-border-strong: #bababa;
+  --color-fg: #ffffff;
+  --color-secondary: #ececec;
+  --color-muted: #d7d7d7;
+
+  --color-accent: #ffdf52;
+  --color-accent-mid: #ffdf52;
+  --color-accent-tint: #2f2814;
+  --color-accent-fg: #0d0d0d;
+  --color-pass: #a0f6c1;
+  --color-pass-tint: #122a1d;
+  --color-warn: #ffd49d;
+  --color-warn-tint: #312414;
+  --color-fail: #ffa8a8;
+  --color-fail-tint: #311a1a;
+
+  --color-span-model: #adcaff;
+  --color-span-tool: var(--color-pass);
+  --color-span-knowledge: #eacbff;
+  --color-span-handoff: var(--color-warn);
+  --color-span-agent: var(--color-fg);
+
+  --rr-type-blue-ink: #adcaff;
+  --rr-type-blue-edge: #80a6eb;
+  --rr-type-blue-tint: #172438;
+  --rr-type-violet-ink: #eacbff;
+  --rr-type-violet-edge: #c19be9;
+  --rr-type-violet-tint: #281c36;
+  --rr-type-plum-ink: #f3bfed;
+  --rr-type-plum-edge: #d39acc;
+  --rr-type-plum-tint: #2f1b2d;
+  --rr-type-azure-ink: #a8e7ff;
+  --rr-type-azure-edge: #7dc7e6;
+  --rr-type-azure-tint: #132b35;
+  --rr-type-indigo-ink: #c6caff;
+  --rr-type-indigo-edge: #9da4eb;
+  --rr-type-indigo-tint: #20223a;
+  --rr-type-graphite-ink: var(--color-secondary);
+  --rr-type-graphite-edge: var(--color-border);
+  --rr-type-graphite-tint: var(--color-surface);
+
+  --rr-state-pass-ink: var(--color-pass);
+  --rr-state-pass-tint: var(--color-pass-tint);
+  --rr-state-fail-ink: var(--color-fail);
+  --rr-state-fail-tint: var(--color-fail-tint);
+  --rr-state-attention-ink: var(--color-warn);
+  --rr-state-attention-tint: var(--color-warn-tint);
+  --rr-state-active-ink: var(--color-accent);
+  --rr-state-active-tint: var(--color-accent-tint);
+  --rr-state-wait-ink: var(--color-muted);
+  --rr-state-wait-tint: var(--color-surface);
+  --rr-state-unknown-ink: var(--color-muted);
+  --rr-state-unknown-tint: var(--color-surface);
+  --rr-state-neutral-ink: var(--color-muted);
+  --rr-state-neutral-tint: var(--color-surface);
+
+  --rr-chart-tooltip-surface: var(--color-surface);
+  --rr-chart-tooltip-border: var(--color-border-strong);
+  --rr-chart-tooltip-ink: var(--color-fg);
+  --rr-track: #777777;
+  --shadow-float: 0 8px 28px rgb(0 0 0 / 0.6);
+}
+
+:root:where([data-theme="dark"]) {
+  ::selection {
+    background: var(--color-accent);
+    color: var(--color-accent-fg);
+  }
+
+  :is(input, textarea)::placeholder {
+    color: var(--color-muted);
+  }
+
+  .rr-focus:focus-visible {
+    outline-color: var(--color-accent);
+    box-shadow: 0 0 0 2px var(--color-page);
+  }
+
+  .rr-nav-link:hover {
+    background: var(--color-surface);
+    color: var(--color-fg);
+  }
+
+  .rr-nav-link[aria-current="page"] {
+    border-inline-start-color: var(--color-accent);
+    background: var(--color-accent);
+    color: var(--color-accent-fg);
+  }
+
+  .rr-nav-link[aria-current="page"]:not(:focus-visible) {
+    box-shadow: inset 0 0 0 1px var(--color-border-strong);
+  }
+
+  .rr-brand-logo-light { display: none; }
+  .rr-brand-logo-dark { display: flex; }
+  .rr-brand-mark {
+    background: var(--color-accent);
+    mask: url("/reality-rode-mark.png") center / contain no-repeat;
+  }
+
+  /* Existing solid accent and status controls use a white foreground in light mode. */
+  .text-white:is(.bg-accent, .bg-accent-mid, .bg-pass, .bg-warn, .bg-fail, .bg-\[var\(--rr-state-active-ink\)\], .bg-\[var\(--rr-ink\)\]),
+  .hover\:bg-accent.hover\:text-white:hover,
+  .aria-pressed\:bg-accent.aria-pressed\:text-white[aria-pressed="true"] {
+    color: var(--color-accent-fg);
+  }
+
+  .rr-overview-job { --rr-overview-ink: #f5e1b3; }
+  .rr-overview-run { --rr-overview-ink: #eacbff; }
+  :is(.rr-overview-job, .rr-overview-run),
+  :is(.rr-overview-job, .rr-overview-run) > .rr-record-type {
+    --rr-ink: var(--rr-overview-ink);
+    --rr-edge: var(--rr-overview-ink);
+    --rr-tint: var(--color-surface);
+  }
+
+  .rr-overview-job [data-outcome="verified"],
+  .rr-progress-passed { color: var(--color-pass); }
+  .rr-overview-job [data-outcome="failed"] { color: var(--color-fail); }
+  .rr-overview-job [data-outcome="pending"] { color: var(--color-warn); }
+  .rr-progress-track {
+    background: var(--rr-track);
+    outline: 1px solid var(--color-border-strong);
+  }
+
+  .recharts-cartesian-axis :is(.recharts-cartesian-axis-line, .recharts-cartesian-axis-tick-line),
+  .recharts-tooltip-cursor {
+    stroke: var(--color-border);
+  }
+
+  .recharts-cartesian-axis-tick-value {
+    fill: var(--color-muted);
+  }
+
+  .recharts-cartesian-grid line {
+    opacity: 1;
+    stroke: var(--rr-track);
+  }
+
+  .recharts-rectangle.recharts-tooltip-cursor {
+    fill: var(--color-accent-tint);
+  }
+}
+
 @layer base {
   html {
     background: var(--color-page);
@@ -145,17 +297,6 @@
     box-shadow: 0 0 0 2px #fff;
   }
 
-  @media (forced-colors: active) {
-    .rr-focus:focus-visible { outline-color: CanvasText; }
-    .rr-record-type, .rr-state-mark { color: CanvasText; }
-    .rr-record-type-icon, .rr-state-mark { border-color: CanvasText; background: Canvas; }
-    .rr-nav-link[aria-current="page"] {
-      color: LinkText;
-      border-inline-start-color: Highlight;
-      background: Canvas;
-    }
-  }
-
   .num {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
@@ -206,6 +347,25 @@
     .sidebar[data-collapsed="true"] {
       width: 4rem;
     }
+  }
+}
+
+@media (forced-colors: active) {
+  :root .rr-focus:focus-visible { outline-color: CanvasText; }
+  .rr-record-type, .rr-state-mark { color: CanvasText; }
+  .rr-record-type-icon, .rr-state-mark { border-color: CanvasText; background: Canvas; }
+  :root .rr-nav-link[aria-current="page"] {
+    color: LinkText;
+    border-inline-start-color: Highlight;
+    background: Canvas;
+  }
+  :root .rr-brand-mark {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  .rr-progress-track > div {
+    forced-color-adjust: none;
+    background: Highlight;
   }
 }
 

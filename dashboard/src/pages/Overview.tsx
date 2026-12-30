@@ -104,13 +104,13 @@ export function OverviewPage() {
     <div className="space-y-4">
       <div className="grid gap-4 lg:grid-cols-2">
         <JobSummary outcomes={m?.job_outcomes}/>
-        <section className={card+" border-l-4 border-l-[var(--rr-edge)] "+typeClass("run")}>
+        <section className={card+" rr-overview-run border-l-4 border-l-[var(--rr-edge)] "+typeClass("run")}>
           <RecordType kind="run" compact />
           <h2 className="mt-3 text-lg font-semibold">Did runs pass their recorded checks?</h2>
           <p className="my-2 text-2xl font-semibold tabular-nums">{m ? count(live) : "Metrics unavailable"}</p>
           {live && live.n>0 && Number.isFinite(live.value) && <div className="mb-2 flex items-center gap-3">
-            <div className="h-2 flex-1 overflow-hidden rounded-full bg-page"><div className="h-full bg-pass" style={{width:pct(live.value)}}/></div>
-            <span className="text-sm tabular-nums">{pct(live.value)} passed</span>
+            <div className="rr-progress-track h-2 flex-1 overflow-hidden rounded-full bg-page"><div className="h-full bg-pass" style={{width:pct(live.value)}}/></div>
+            <span className="rr-progress-passed text-sm tabular-nums">{pct(live.value)} passed</span>
           </div>}
           <p className="text-sm text-secondary">A pass means the run followed its rules and no failure was reported. The outcome may still be unknown. One job can involve several runs.</p>
           {current && <Link className={link+" mt-4 inline-block text-sm"} to="/evals?tab=matrix&source=live_run">Inspect recorded runs</Link>}
