@@ -6,11 +6,12 @@ RealityRode organizes agent work around versioned knowledge, roles, policies and
 
 ## Start here
 
-- **[Current roadmap](docs/roadmap.md)** sets the order of work. RealityRode Engineering remains the default organization. [Game Dev Studio](docs/plans/game-dev-studio.md) is the first proposed specialist pilot.
+- **[Current roadmap](docs/roadmap.md)** lists the next assignments and their acceptance checks. [Claim an issue](docs/issue-ownership.md) before starting work in a separate chat.
+- **[Organization Manager](docs/organization-manager.md)** is built into Studio for existing and new organizations. Use it to draft a role, policy or workflow for review.
 - **[Architecture today](docs/architecture.md)** explains the session hook, knowledge server, evaluation harness and dashboard. The [runtime proposal](docs/plans/organization-runtime.md) describes future authorization and independent verification.
 - **[Local folder access](docs/folder-access.md)** explains how engineers ask the user for task-specific access when a folder is blocked. The policy applies to every organization and team.
 - **[Organizations](docs/plans/multi-organization-architecture.md)** covers the existing software template, project selection and separate data directories.
-- **[Benchmark guide](docs/injection-benchmark.md)** explains the existing checks. The [startup comparison](docs/plans/startup-benchmark-plan.md) and [playable studio trials](docs/plans/studio-benchmarks.md) are proposed experiments.
+- **[Benchmark guide](docs/injection-benchmark.md)** explains the existing checks. Offline [startup checks](docs/plans/startup-benchmark-plan.md) and a [Game Dev Studio pilot](docs/plans/game-dev-studio.md) are available. Real model trials and the [blind comparison](docs/plans/studio-benchmarks.md) remain open.
 - **[Review and share policies](docs/policy-review.md)** covers chat suggestions, owner approval, bulk metadata changes and role assignments.
 
 ## What you can run today

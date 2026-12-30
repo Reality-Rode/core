@@ -1,27 +1,27 @@
 ## Summary
 
-Select the warning and stop counts in Watchdog to hide or show either severity. Dismiss individual alerts that are no longer useful and restore them from **Dismissed alerts**.
-
-Closes #72
-Closes #73
+Start with edit attribution and cross-organization isolation, then measure real review outcomes before tuning instructions. The roadmap separates completed implementation from outstanding trials and flags work already under review.
 
 ## Changes
 
-- [`dashboard/src/components/WatchdogPanel.tsx:L176-L487`](https://github.com/Reality-Rode/core/blob/feat/watchdog-alert-triage/dashboard/src/components/WatchdogPanel.tsx#L176-L487) adds keyboard-accessible filters, **Show all**, dismissal and restoration. The shield counts undismissed alerts even when a filter hides them.
-- [`dashboard/src/lib/watchdog.ts:L82-L123`](https://github.com/Reality-Rode/core/blob/feat/watchdog-alert-triage/dashboard/src/lib/watchdog.ts#L82-L123) matches dismissals to a specific check and separates dismissed rows before applying severity filters.
-- [`dashboard/scripts/watchdog.test.mjs:L32-L76`](https://github.com/Reality-Rode/core/blob/feat/watchdog-alert-triage/dashboard/scripts/watchdog.test.mjs#L32-L76) covers filter combinations, stable counts, reset acknowledgements, malformed storage, restoration and new checks.
-- [`CHANGELIST.md:L1-L26`](https://github.com/Reality-Rode/core/blob/feat/watchdog-alert-triage/CHANGELIST.md#L1-L26) records the scope and verification for this pull request.
+- [README.md:L9](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/README.md#L9) Point contributors to the ranked assignments and built-in manager.
+- [docs/roadmap.md:L7](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/roadmap.md#L7) Separate shipped features, open reviews and the next decisions while retaining the 14 milestone numbers.
+- [docs/issue-ownership.md:L1](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/issue-ownership.md#L1) Define issue claims, overlap checks, handoffs, releases and roadmap updates for concurrent contributors.
+- [docs/architecture.md:L18](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/architecture.md#L18) Describe the current Studio pilot, proposal boundary and review evidence.
+- [docs/ui-spec.md:L29](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/ui-spec.md#L29) Explain empty teams, Organization Manager, connections and Watchdog controls.
+- [docs/metrics.md:L42](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/docs/metrics.md#L42) Define the first 20 code-review requests and show how to reconcile returns.
+- [CHANGELIST.md:L1](https://github.com/Reality-Rode/core/blob/docs/roadmap-30d/CHANGELIST.md#L1) Summarize the documentation changes and checks for this PR.
 
 ## Why
 
-A long list of older stops can bury recent warnings. Users can decide which alerts are stale without choosing a time cutoff. A new alert timestamp or change in severity makes the alert eligible to appear again.
+The roadmap still described the visual editor as queued and missed recent Studio and operator features. Multiple chats sharing one account also need a way to tell which contributor owns an issue.
 
 ## Subsystem Impact
 
-Only the Studio dashboard changes. Dismissals are stored in this browser per organization. If storage is blocked, the panel explains that changes last only for the page. Dismissing a stop leaves recovery requirements, recorded decisions and history intact.
+Core documentation only. The proposed ownership convention uses issue comments, coordinator confirmation and existing PR review. No claim automation, runtime policies, organization data or templates change.
 
 ## Verification
 
-- From `dashboard` with Node 24, `node --experimental-strip-types --test scripts/watchdog.test.mjs` passed all 11 tests.
-- `npm test` passed all 184 dashboard tests. `npm run build` passed with an existing Vite configuration compatibility warning.
-- `git diff --check` passed. An isolated Chromium check with simulated alerts verified two-tab synchronization, high-contrast selection, keyboard filtering, Show all, dismiss, reload, restore, organization isolation, a newer check and blocked storage. No mutation requests were sent.
+- `git diff --cached --check` passed. Checked 124 relative links and anchors, all 14 milestone identifiers and 30 cited merge commits against `gh pr list --state merged --limit 120 --json number,mergeCommit` and `git rev-list origin/main`.
+- With workspace package sources and `packages/pipeline/tests` on `PYTHONPATH`, `python -B -m pytest -q --import-mode=importlib packages/pipeline/tests/test_review_metrics.py packages/pipeline/tests/test_review_events.py packages/pipeline/tests/test_outcomes.py packages/harness/tests/test_trial_evidence.py packages/pipeline/tests/test_git_enforcement.py packages/pipeline/tests/test_folder_access.py` passed 94 tests. Two existing datetime deprecation warnings remain.
+- Confirmed the worked example against `review_metrics._gate` with and without a cancellation. Walked through simultaneous claims, overlapping files, handoff and closure without merge using synthetic examples. No live issues were modified.

@@ -1,48 +1,69 @@
 # RealityRode roadmap
 
-**This is the current order of work.** RealityRode should let an owner teach an organization how to work, limit its authority and verify the result. We will test that promise on our own projects first.
+**Can we trust the evidence from supervised runs?** First verify who changed what and test isolation across projects. Then measure how often real reviews send work back. These results will tell us which instructions to improve and whether a specialized team earns its extra review time.
 
-Keep **RealityRode Engineering** (`default`) as the permanent software team and comparison point. Make **[Game Dev Studio](./plans/game-dev-studio.md)** the first specialized organization. Both teams start from the same scene and brief. The director should receive a playable build, evidence of what changed and a short list of decisions that still require judgment.
+This is the **Core** queue. The [open issues](https://github.com/Reality-Rode/core/issues) and [open pull requests](https://github.com/Reality-Rode/core/pulls) show live ownership. Before starting, [claim one issue](issue-ownership.md). The numbers 1–14 below identify long-term milestones. The table here sets the order for the next assignments.
 
-For managed team runs, see [how to select a team and authorize project references](managed-project-reads.md).
+## Next assignments
+
+| Order | Work | When to start | What closes the issue |
+| --- | --- | --- | --- |
+| 1 · P0 | Verify edit attribution across roles (milestone 1) | Ready to scope. Start with [Git enforcement](../packages/pipeline/src/pipeline/git_enforcement.py) and [its tests](../packages/pipeline/tests/test_git_enforcement.py). | Reproduce a fast-forward during a read-only review in a disposable checkout. Check an implementer handoff, a concurrent authorized change, a reviewer’s own unauthorized edit and an overwrite. Attribute only proven changes, surface ambiguous evidence and still flag forbidden writes. Report results for all four cases. |
+| 2 · P0 | Test organization isolation and revocation (2, 9) | Can run beside 1 with separate fixtures. Start from [project reads](managed-project-reads.md) and [folder approvals](folder-access.md). | Two synthetic organizations use identical relative paths with different contents. Demonstrate that neither sees the other’s inputs or traces and that revoking a grant before dispatch or retry prevents the read. Record the negative results as regression tests. |
+| 3 · P1 | Establish a [20-request review baseline](metrics.md#first-20-code-review-requests) (1) | Prepare the assignment log now. Resolve attribution and isolation gaps before interpreting live results. | Reconcile 20 consecutive code-review requests with receipts. Report missing decisions, returns, severity and repeat work. Choose one recurring failure for private replay, or document why none qualifies. |
+| 4 · P1 | Finish [searchable role tags, issue #45](https://github.com/Reality-Rode/core/issues/45) (11) | Independent UI work. Check for active Studio edits first. | Add, remove and clear tags by keyboard and touch. Reopen a promoted role and verify search, organization isolation and unchanged permissions, routing and allowed knowledge tags. |
+| 5 · P1 | Test [startup behavior](plans/startup-benchmark-plan.md#smallest-useful-loop) (3) | After 1 and 2. Freeze the baseline and reserve unseen prompts before tuning. | Run 16 screening trials, then 72 confirmation trials for one finalist. Compare tool calls, final files, handoffs and costs. Keep the current renderer on a safety failure or regression. |
+| 6 · P1 | Compare [Engineering and Game Dev Studio](plans/studio-benchmarks.md#proposed-decision-rule) (4–6) | Prepare blind review and live controls in parallel. Freeze one startup configuration for both teams. | Run six tickets × two organizations × three attempts. Report all 36 outcomes, technical passes, player observations, blind acceptance, cost and director time. Apply the decision rule below. |
+
+**In review on 2026-12-30 UTC.** [bulk Watchdog dismissal #76](https://github.com/Reality-Rode/core/pull/76) covers [issue #75](https://github.com/Reality-Rode/core/issues/75). [Guides #77](https://github.com/Reality-Rode/core/pull/77) covers importing reference material and surfacing relevant steps. Check those PRs before taking related work.
+
+## Recently delivered
+
+Verified on Core `main` through [#74](https://github.com/Reality-Rode/core/pull/74) on 2026-12-30 UTC. A merge establishes what the repository contains. A pilot needs its own results.
+
+- [x] **Studio setup and ownership.** [Guided team setup #56](https://github.com/Reality-Rode/core/pull/56), [policy revision and sharing #68](https://github.com/Reality-Rode/core/pull/68), [teams without workflows #69](https://github.com/Reality-Rode/core/pull/69) and [Organization Manager #70](https://github.com/Reality-Rode/core/pull/70) are available. The built-in manager works across Studio organizations without occupying a delivery step. Role tag editing remains separate.
+- [x] **Operator controls.** [Folder requests #63](https://github.com/Reality-Rode/core/pull/63), [Watchdog recovery #64](https://github.com/Reality-Rode/core/pull/64) and [proposal blockers and managed run recovery #66](https://github.com/Reality-Rode/core/pull/66) are in place. The [floating shield #71](https://github.com/Reality-Rode/core/pull/71) and [filtering and individual dismissal #74](https://github.com/Reality-Rode/core/pull/74) cover the original alert controls.
+- [x] **Review evidence.** [Decision receipts #50](https://github.com/Reality-Rode/core/pull/50), [pass-back reporting #51](https://github.com/Reality-Rode/core/pull/51), [managed reviews #52](https://github.com/Reality-Rode/core/pull/52), [replay cases #53](https://github.com/Reality-Rode/core/pull/53) and [paired trials #54](https://github.com/Reality-Rode/core/pull/54) support the baseline above.
+- [x] **Connections and portability.** Studio supports [provider switching #59](https://github.com/Reality-Rode/core/pull/59) and [manual Claude replies #61](https://github.com/Reality-Rode/core/pull/61). Owners can transfer [teams and workflows #60](https://github.com/Reality-Rode/core/pull/60) and [organizations #62](https://github.com/Reality-Rode/core/pull/62). Marketplace qualification remains open.
+- [x] **Dashboard and onboarding.** [Project instructions #47](https://github.com/Reality-Rode/core/pull/47), [project environments #48](https://github.com/Reality-Rode/core/pull/48), [navigation #49](https://github.com/Reality-Rode/core/pull/49), [proposal loading #55](https://github.com/Reality-Rode/core/pull/55), [telemetry #57](https://github.com/Reality-Rode/core/pull/57), [publication safeguards #58](https://github.com/Reality-Rode/core/pull/58) and [dashboard updates #67](https://github.com/Reality-Rode/core/pull/67) have shipped to main.
+
+## How to verify the next assignments
+
+- **Attribution and isolation.** Start with the [outcome checks](metrics.md#reproduce-the-integrity-checks), [folder access tests](../packages/pipeline/tests/test_folder_access.py) and [trace isolation tests](../packages/runtime/tests/test_trace_isolation.py). Record which negative controls already pass before adding missing cases. Run each case against both the original and changed revision.
+- **Review baseline.** Keep the private assignment log separate from the report under test. An unregistered assignment must still appear in the reconciliation.
+- **Role tags.** Follow the acceptance steps in [#45](https://github.com/Reality-Rode/core/issues/45) in two organizations. Check cancellation, promotion and reload, including removing the final tag.
+- **Trials.** Freeze cases, model settings and budgets before starting. Record exclusions and failed attempts. Keep the startup study separate from the studio comparison.
+
+## After the first trials
+
+1. **Reliability and provider coverage.** Verify live draft, cancellation and recovery with each [supported connection](studio-connections.md) on approved synthetic inputs. Evaluate xAI and OpenCode for Studio drafting after defining equivalent permission, model selection and failure checks.
+2. **Owner controls.** Verify deduplication after an interrupted delivery before external publication. Test Shadowing on unseen decisions, rollback of approved changes and consent for creative examples. Keep collaborative execution gated on messaging and review checks.
+3. **Expansion.** Rehearse pack transfer with a second owner and validate a non-code project before commercial distribution. Restricted deployments need a separate security and privacy review.
 
 ## Order of operations
 
-These are priorities for delivery. The [architecture](./architecture.md) describes what exists today. Protect data and credentials from the first trial onward. A later deployment milestone never grants permission to use sensitive data early.
+Keep milestone numbers stable so existing plans and issues still point to the same work. For new assignments use the [ranked queue](#next-assignments). Protect data and credentials from the first trial onward.
 
-| Priority | Work | Evidence needed to advance |
+| Milestone | Implemented | Evidence still needed |
 | --- | --- | --- |
-| 1 | [Outcome verification and benchmark integrity](./plans/organization-runtime.md#evidence-before-automation) | A stale build, a no-op claiming success and a job that never started are distinguishable. Unknown outcomes stay visible. |
-| 2 | [Organizational isolation and runtime permissions](./plans/organization-runtime.md#confidentiality-across-organizations) | Two projects with identical paths cannot read each other’s assets, logs or credentials. Revocations take effect before execution. |
-| 3 | [Startup efficiency and behavioral adherence](./plans/startup-benchmark-plan.md) | Replay paired cases through real admission, check actions and workflow state, then optimize tokens among safe variants. |
-| 4 | [Game Dev Studio organization](./plans/game-dev-studio.md) | Supervised seven-stage CLI handoff and routing coverage are implemented. |
-| 5 | [Unity integration and automated playtesting](./plans/game-dev-studio.md#unity-first-common-evidence-format) | A clean committed checkout builds a Win64 candidate with Unity 6000.4.11f1. Four scripted gap and wall trials at 30 and 60 fps produced 360 revision-bound frames. Visual quality, representative performance and blind acceptance remain unverified. |
-| 6 | [Visual and multimodal evaluation](./plans/studio-benchmarks.md) | Run the frozen 36-attempt comparison after reviewer holdouts and live controls are ready. Report technical results, player observations, blind acceptance, cost and review time. |
-| 7 | [Durable workflows, delegation and recovery](./plans/organization-runtime.md#a-job-from-request-to-verified-result) | The [operator recovery guide](./plans/workflow-v2.md#recover-an-interrupted-run) covers interrupted dispatch, exact rework and uncertain delivery. Four offline tests exercise restart behavior. Verify receiver deduplication before enabling external publication. |
-| 8 | [Creative decision memory](./plans/game-dev-studio.md#creative-decision-memory) | An operator can [save and withdraw a reviewed pair](./plans/game-dev-studio.md#save-a-reviewed-example). Test project isolation and withdrawal with synthetic examples. Validate owner consent and retrieval quality before any automated use. |
-| 9 | [Human approvals and progressive autonomy](./plans/action-approvals.md) | Supervised playtest and art review queues have independent modes, limits and approvals. Verify that revised artifacts and revoked requests stay blocked. External actions remain disabled. |
-| 10 | [Business knowledge onboarding with Shadowing](./plans/shadowing.md) | Turn owner decisions into reviewed role and policy examples in Studio. Next, compare decisions on unseen cases and support replay and rollback of approved revisions. |
-| 11 | [Workflow visualization and organization authoring](./ui-spec.md#organization-and-workflow-maps) | P11A and P11B group roles and workflows into teams and distinguish handoffs from message permissions. Engineering shows selective messaging. Game Dev Studio previews all seven roles communicating. P11C [overlays recorded progress](./ui-spec.md#following-a-run), retries, pauses and directional message counts on the maps. P11D [edits managed workflows visually](./ui-spec.md#editing-a-workflow) and validates proposals with the same definition checks used to start a run. Require studio-specific review checks and live messaging support before enabling the collaborative example for execution. |
-| 12 | [Cross-industry organization validation](./plans/portability.md) | P12A runs six synthetic controls. P12B can rehearse a single project and compare two owner-authorized snapshots with separate replay evidence. Still needed are results from another team’s original scene and a separately owned non-code test project. |
-| 13 | [Restricted local deployments and healthcare readiness](./plans/organization-runtime.md#confidentiality-across-organizations) | Demonstrate isolation and offline recovery with synthetic records. Complete a separate privacy, security and operational review before clinical use. |
-| 14 | Commercial organization marketplace | Provide versioned packs with provenance, repeatable benchmark evidence, reviewed updates and no private customer data. Verify demand beyond our team. |
+| 1 · [Outcome integrity](metrics.md#reproduce-the-integrity-checks) | Supervised checks distinguish a fresh write, false success, stale build and missing run. | Independent evidence writers, trustworthy attribution and visible unknown outcomes. |
+| 2 · [Organization isolation](plans/organization-runtime.md#confidentiality-across-organizations) | [Supervised inputs](plans/workflow-v2.md#supervised-project-inputs) are scoped to organization, repository and assignment. | Cross-project and revocation tests, separate worker identities, credential mediation and network isolation before unattended use. |
+| 3 · [Startup efficiency](plans/startup-benchmark-plan.md) | Offline replay checks admission, mandatory text and scripted transitions. | Compare actual behavior, cold starts and resumed handoffs separately. |
+| 4 · [Game Dev Studio](plans/game-dev-studio.md) | Supervised seven-role CLI pilot complete. | Keep the handoff and routing checks passing as roles change. |
+| 5 · [Unity playtesting](plans/game-dev-studio.md#unity-first-common-evidence-format) | Win64 build and scripted replay. | Representative performance, visual quality and independent acceptance. |
+| 6 · [Visual evaluation](plans/studio-benchmarks.md) | Freeze, receipt, blind review and scoring tools. | Reviewer holdouts, live controls and the 36-attempt comparison. |
+| 7 · [Recovery](managed-run-recovery.md) | Cancellation, recovery and [restart checks](plans/workflow-v2.md#recover-an-interrupted-run). | Prove the receiver handles repeat delivery once. |
+| 8 · [Creative memory](plans/game-dev-studio.md#save-a-reviewed-example) | Owners can save and withdraw reviewed examples. | Check isolation, withdrawal, consent and retrieval quality before automated use. |
+| 9 · [Approvals](plans/action-approvals.md) | Independent supervised playtest and art review queues. | Reject revised artifacts and revoked requests. Keep external actions disabled. |
+| 10 · [Shadowing](plans/shadowing.md) | Studio interviews feed reviewed role and policy examples. | Compare unseen decisions and test replay and rollback. |
+| 11 · [Organization authoring](ui-spec.md#organization-and-workflow-maps) | Team maps, [run overlays](ui-spec.md#following-a-run), [visual editing](ui-spec.md#editing-a-workflow) and [Organization Manager](organization-manager.md). | Complete role tags, studio-specific review checks and live messaging for the collaborative example. |
+| 12 · [Portability](plans/portability.md) | Six synthetic controls and single or paired project rehearsals. | Results from another team’s original scene and an independently owned non-code project. |
+| 13 · [Restricted deployments](plans/organization-runtime.md#confidentiality-across-organizations) | Requirements documented. | Demonstrate isolation and offline recovery with synthetic records. Complete a separate privacy, security and operational review before clinical use. |
+| 14 · Marketplace | [Organization packs](organization-packs.md) support local transfer. | Verify provenance, repeatable results, reviewed updates, privacy and external demand. |
 
 ## First release decision
 
-**Priority 1 progress.** The [supervised outcome checks](./metrics.md#reproduce-the-integrity-checks) exercise a fresh write, a false success, a stale build and a missing run. Overview separates recorded passes from independently labeled jobs. Intake, observations and owner decisions still rely on trusted local writers.
-
-**Priority 2 progress.** [Supervised input delivery](./plans/workflow-v2.md#supervised-project-inputs) isolates operator-staged text by organization, repository and assignment. Managed delivery checks for revocation after claiming queued work, including retries. Local trace callbacks are scoped to one sink. Continue testing with synthetic data. Separate worker identities, protected evidence writers, credential mediation and enforced network isolation remain prerequisites for unattended use.
-
-**Priority 3 progress.** The [offline startup screen](./plans/startup-benchmark-plan.md#reproduce-the-offline-screen) now checks real admission, mandatory rule text and scripted workflow transitions. Compare reference token counts separately for cold starts and resumed handoffs. Keep the current renderer until fresh model trials verify behavior.
-
-Start with a supervised pilot. Use manual approvals and bounded rework until automated recovery and delegation have passed their own checks. The [studio comparison](./plans/studio-benchmarks.md#proposed-decision-rule) uses **6 tickets × 2 organizations × 3 attempts = 36 attempts**. Keep the simpler team unless specialization earns its coordination cost. A passing studio experiment does not certify a second industry.
-
-## Where earlier work fits
-
-- **Foundations (1–3).** Extend the [organization resolver and template model](./plans/multi-organization-architecture.md). Keep the existing watchdog. Apply budget limits, scoped secrets, project restrictions and checks on unexpected instructions together with [path-aware documentation edits](./plans/path-aware-edits.md).
-- **Pilot (4–6).** Test one organization template before selling packs. Bring scenario replay and comparison into the research workflow. Keep the engine adapter replaceable.
-- **Owner controls (7–11).** Evaluate the [scoped generalist](./plans/generalist-role.md) separately from specialist routing. Start mobile support with approvals and exceptions. Build structured Studio forms, reviewed provider setup and visual workflow editing around the same rules.
-- **Expansion (12–14).** Use new domains to expose assumptions about Git, builds and creative approval. Require evidence for each deployment and pack.
+Keep RealityRode Engineering (`default`) as the baseline. Give both organizations the same scene, brief and budget. Require complete evidence and at least as many technical passes. Adopt the specialist team only if it delivers more accepted changes without increasing director time, or the same positive number with at least 20% less director time against a positive time baseline. Keep Engineering on a tie. Report failures and missing evidence alongside successes.
 
 ## Delivered foundations
 
@@ -58,7 +79,7 @@ Start with a supervised pilot. Use manual approvals and bounded rework until aut
 
 ## Documentation directory
 
-The queue links to the active plans. Use the [experiment loop](./experiment-loop.md) for controlled injection experiments and [reviewed routing](./reviewed-routing.md) for bounded artifacts with a trusted checker.
+Use the [organization model](plans/multi-organization-architecture.md), [path-aware edits](plans/path-aware-edits.md) and [scoped generalist plan](plans/generalist-role.md) when assigning work across teams. Use the [experiment loop](./experiment-loop.md) for controlled injection experiments and [reviewed routing](./reviewed-routing.md) for bounded artifacts with a trusted checker.
 
 ### Reference & Historical Docs (`docs/`)
 - [`docs/product-roadmap.md`](./product-roadmap.md) — Historical Waves 0–5 and original decisions.
@@ -71,8 +92,8 @@ The queue links to the active plans. Use the [experiment loop](./experiment-loop
 
 ## Game Dev Studio progress
 
-Priority 4 has an isolated game-dev-studio organization template, target-repository binding, seven-role handoffs, scope/Git checked turn recording and bounded QA/reviewer rework to the producer. The default organization remains available. The latest CLI pilot blocked all seven premature handoffs, advanced on seven explicit passing records, covered 23 routing cases and reported 117/117 evals. Priority 5 now has a supervised Unity 6000.4.11f1 Win64 build and replay. Four scripted trials covered gap and wall lanes at 30 and 60 fps for 360 frames bound to the exact revision. This does not establish blind acceptance, visual quality or representative performance. Priority 6 has a local freeze, receipt, blind-review and scoring workflow. Its eight default Evals controls cover offline validator behavior only. The 36-attempt pilot, reviewer holdouts, live controls, player observations and director decisions remain pending.
+Milestone 4 has an isolated game-dev-studio organization template, target-repository binding, seven-role handoffs, scope/Git checked turn recording and bounded QA/reviewer rework to the producer. The default organization remains available. The latest CLI pilot blocked all seven premature handoffs, advanced on seven explicit passing records, covered 23 routing cases and reported 117/117 evals. Milestone 5 has a supervised Unity 6000.4.11f1 Win64 build and replay. Four scripted trials covered gap and wall lanes at 30 and 60 fps for 360 frames bound to the exact revision. This does not establish blind acceptance, visual quality or representative performance. Milestone 6 has a local freeze, receipt, blind-review and scoring workflow. Its eight default Evals controls cover offline validator behavior only. The 36-attempt pilot, reviewer holdouts, live controls, player observations and director decisions remain pending.
 
 ## Managed workflow adoption
 
-The existing unversioned `feature-delivery` workflow remains the legacy default. Managed version 2 delivery is opt-in through the sibling `feature-delivery-v2` definition; users preview the selected workflow before starting a run. Skill invocation, plain-language requests that select the managed workflow, and direct CLI calls use the same controller preview and run gates. The skill documents controller operations without copying role or policy definitions. Formal managed rejections follow the exact submission's author and create a fresh attempt; manual role switching does not route managed work. Keep the template and repository definitions in parity. This adoption step precedes the separately queued visual workflow builder.
+The existing unversioned `feature-delivery` workflow remains the legacy default. Managed version 2 delivery is opt-in through the sibling `feature-delivery-v2` definition; users preview the selected workflow before starting a run. Skill invocation, plain-language requests that select the managed workflow, and direct CLI calls use the same controller preview and run gates. The skill documents controller operations without copying role or policy definitions. Formal managed rejections follow the exact submission's author and create a fresh attempt; manual role switching does not route managed work. Keep the template and repository definitions in parity. The [visual builder](ui-spec.md#editing-a-workflow) edits definitions. Running one still requires local rollout and authorization.
