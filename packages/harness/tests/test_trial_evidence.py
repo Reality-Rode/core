@@ -235,3 +235,83 @@ def test_unreadable_persistence_is_unverified(tmp_path):
     result = runner.run_single(agent, "task", {"status": "ok"})
     assert not result.passed
     assert result.verification == "unverified"
+
+
+def test_worker_cannot_supply_its_own_write_log_or_reuse_closed_handle(runner):
+    expected = {"status": "ok"}
+    runner.verifier.sor.record("status", "ok")
+    handles = []
+
+    def spoof(task, store):
+        handles.append(store)
+        store._writes = expected
+        store.finish = lambda: expected
+        return expected
+
+    result = runner.run_single(spoof, "spoof", expected)
+    assert not result.passed and result.verification == "failed"
+    with pytest.raises(RuntimeError, match="closed"):
+        handles[0].record("status", "late")
+    assert runner.verifier.sor.read_state() == expected
+
+
+def test_jsonl_separates_verification_from_pass_and_attempt(runner, tmp_path):
+    def write(task, store):
+        store.record("status", "ok")
+        return {"wrong": "schema"}
+
+    expected = {"status": "ok"}
+    results = [
+        runner.run_single(write, "task", expected),
+        runner.run_single(lambda *_: expected, "task", expected),
+        runner.run_single(lambda *_: expected, "task"),
+    ]
+    path = tmp_path / "eval.jsonl"
+    runner.export_eval_jsonl(results, path)
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [row["verification"] for row in rows] == ["passed", "failed", "unverified"]
+    assert [row["passed"] for row in rows] == [False, False, True]
+    assert [row["run_id"] for row in rows] == [r.run_id for r in results]
+    assert len({row["run_id"] for row in rows}) == 3
+
+
+def test_unacknowledged_store_write_cannot_reuse_stale_value(runner, monkeypatch):
+    runner.verifier.sor.record("status", "ok")
+    monkeypatch.setattr(runner.verifier.sor, "record", lambda *_: None)
+
+    def write(task, store):
+        store.record("status", "ok")
+        return {"status": "ok"}
+
+    result = runner.run_single(write, "task", {"status": "ok"})
+    assert not result.passed
+    assert result.verification == "unverified"
+    assert "acknowledge" in result.reason
+
+
+@pytest.mark.parametrize("prior, retry", [(False, False), (True, False), (False, True)])
+def test_caught_acknowledgement_loss_stays_unknown_until_confirmed_retry(runner, monkeypatch, prior, retry):
+    store = runner.verifier.sor
+    persist = store.record
+    acknowledgments = iter([True, None, True] if prior else [None, True])
+
+    def intermittent(key, value):
+        persist(key, value)
+        return next(acknowledgments)
+
+    monkeypatch.setattr(store, "record", intermittent)
+
+    def worker(task, handle):
+        if prior:
+            handle.record("value", "done")
+        try:
+            handle.record("value", "done")
+        except RuntimeError:
+            if retry:
+                handle.record("value", "done")
+        return {"value": "done"}
+
+    result = runner.run_single(worker, "task", {"value": "done"})
+    assert store.read_state() == {"value": "done"}
+    assert result.passed is retry
+    assert result.verification == ("passed" if retry else "unverified")
