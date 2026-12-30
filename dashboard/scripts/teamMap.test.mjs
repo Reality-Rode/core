@@ -91,6 +91,15 @@ test("team selection follows the organization and does not borrow live roles for
   assert.equal(select("").scopeQuery, "");
 });
 
+test("an empty selected team remains scoped and does not fall back to organization workflows", () => {
+  const current = { roles: [{ id: "outside" }], policies: [], workflows: [{ id: "outside-flow", steps: [] }] };
+  const empty = { id: "empty", name: "Empty", role_ids: [], workflow_ids: [] };
+  const selected = teamSelectionFromQuery(new URLSearchParams("group=empty"), { current }, [empty], []);
+  assert.equal(selected.scopeQuery, "group=empty");
+  assert.equal(selected.teamId, "empty");
+  assert.deepEqual(selected.map, { roles: [], workflows: [], policies: [] });
+});
+
 test("role detail combines role and workflow rules only for the current participant", () => {
   const role = {id: "writer", policies: ["shared"]};
   const flows = [{steps: [{role: "writer", policies: ["verify", "shared"]}, {role: "reader", policies: ["other"]}]}];

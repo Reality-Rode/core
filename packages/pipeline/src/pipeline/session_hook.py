@@ -734,7 +734,15 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         resp["watchdog_checkpoint"] = note
     if state.get("last_git_check") is not None:
         resp["last_git_check"] = state["last_git_check"]
-    resp["pack_text"] += _role_feedback_instructions(state)
+    feedback_instructions = _role_feedback_instructions(state)
+    if feedback_instructions:
+        pack_text = resp["pack_text"]
+        boundary = pack_text.rfind("\n\n## Handoff from Previous Step\n")
+        if boundary < 0:
+            boundary = pack_text.rfind("\n\n## Not in Scope (Omitted)\n")
+        if boundary < 0:
+            boundary = len(pack_text)
+        resp["pack_text"] = pack_text[:boundary] + feedback_instructions + pack_text[boundary:]
     return resp
 
 

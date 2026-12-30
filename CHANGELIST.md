@@ -51,6 +51,8 @@ Existing policy IDs and approval records stay in place. This change leaves exist
 - [`packages/pipeline/tests/test_role_feedback.py:L1-L140`](https://github.com/Reality-Rode/core/blob/fix/feedback-policy-lifecycle-c81f/packages/pipeline/tests/test_role_feedback.py#L1-L140) Test role selection, input validation and feedback request handling.
 - [`packages/pipeline/tests/test_session_feedback.py:L1-L170`](https://github.com/Reality-Rode/core/blob/fix/feedback-policy-lifecycle-c81f/packages/pipeline/tests/test_session_feedback.py#L1-L170) Verify feedback admission, scope and session behavior.
 
+- [`packages/pipeline/src/pipeline/startup_cost.py:L19-L29`](https://github.com/Reality-Rode/core/blob/fix/feedback-policy-lifecycle-c81f/packages/pipeline/src/pipeline/startup_cost.py#L19-L29) Accept policy metadata in any field order while preserving the omitted-notes appendix for startup measurement.
+
 ## Why
 
 Chat rules were hard to find, and adding a heading to the instruction could break duplicate detection. The reserved ID check also blocked revisions to approved rules. Keeping display metadata separate from instructions and optional selection lets owners improve catalog entries without changing the guidance agents receive.
@@ -71,3 +73,5 @@ Chat rules were hard to find, and adding a heading to the instruction could brea
 - After integrating #66, `python -B -m pytest -p no:cacheprovider -q tests/test_run_management.py tests/test_run_restart.py tests/test_feedback_review.py tests/test_organization_manager.py tests/test_workflow_controller.py tests/test_manager_session.py tests/test_authoring.py tests/test_organization_pack.py --tb=short` in `packages/pipeline` passed all 127 tests. In `dashboard`, `npm test` passed all 173 tests and `npm run build` succeeded.
 - A local integration check in an isolated copy confirmed that an affected paused run blocked approval. Once the run ended, metadata changes passed approval without changing role prompts, rule bodies, previous approvals or evaluation files.
 - After integrating the dashboard changes from #67, `npm test` passed all 176 dashboard tests and `npm run build` succeeded.
+
+- After integrating current main, both startup receipt and session feedback suites passed (25 tests).

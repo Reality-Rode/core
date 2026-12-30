@@ -27,8 +27,9 @@ def test_project_real_workflow_receipt_preserves_every_audit_field(tmp_path):
     for note_id in response["injected_ids"]:
         heading = f"### {note_id}\n"
         note = expected.split(heading, 1)[1]
-        assert note.startswith(f"---\nid: {note_id}\n")
-        matching_header, _, _ = note.partition("\n---\n\n")
+        matching_header, delimiter, _ = note.partition("\n---\n\n")
+        assert delimiter and matching_header.startswith("---\n")
+        assert f"id: {note_id}" in matching_header.splitlines()
         expected = expected.replace(heading + matching_header + "\n---\n\n", heading, 1)
 
     assert VARIANTS == ("current", "no_front_matter", "no_appendix")

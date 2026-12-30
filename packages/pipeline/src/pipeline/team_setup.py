@@ -150,8 +150,8 @@ def _separate_new_project(root: Path, target_repo: str) -> Path:
 
 
 def _ids(value: object) -> list[str]:
-    if not isinstance(value, list) or not value:
-        raise SetupError("Select at least one workflow and its roles")
+    if not isinstance(value, list):
+        raise SetupError("Workflow and role IDs must be lists")
     ids = [_slug(item) for item in value]
     if len(ids) != len(set(ids)):
         raise SetupError("Selected IDs must be unique")
