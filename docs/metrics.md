@@ -39,6 +39,15 @@ item and gate at its highest recorded severity. The rolling window uses the requ
 so an old first request never turns a recent repair into a new first review. Canceled requests
 are excluded from coverage. Missing denominators are unavailable. Snapshot counts can overlap.
 
+### First 20 code-review requests
+
+Use one organization and an agreed start time. The coordinator records the next 20 consecutive real code-review assignments privately, including clean approvals and repeat rounds. Keep test, security and experimental gates out of this sample. A retried delivery for the same request counts once. Use the [ledger](review-ledger.md) or [managed review rules](managed-reviews.md) for the relevant source.
+
+1. Match each assignment to its source, request ID, round and exact submission. Keep missing registrations visible in the reconciliation. Record canceled, conflicting, invalid and still-open requests separately. Never replace a difficult case with a later approval.
+2. Report matched assignments out of 20 alongside registered-request coverage, decided first rounds, first returns, high-impact returns, all-round returns and items returned more than once. Show counts and denominators. The dashboard uses a rolling 30-day window, so reconcile the fixed sample separately if the window includes other work or loses early requests.
+3. Check the counts against the [aggregation code](../packages/pipeline/src/pipeline/review_metrics.py). For example, six decided first rounds with two returns and two accepted repairs give 2/6 first-round returns and 2/8 across all rounds. A canceled ninth request changes neither rate.
+4. Resolve discrepancies before comparing teams. Select a confirmed recurring finding for a [private replay](review-cases.md), or record why none qualifies. Share only approved aggregates. This baseline alone cannot establish that changing an instruction caused an improvement.
+
 ## Cost and efficiency
 
 - Count closed reviewed runs with status `COMPLETED`, `BLOCKED`, `INVALIDATED` or `ERROR`. Exclude baseline runs. Count a batch once. Direct session usage has its own ledger.
