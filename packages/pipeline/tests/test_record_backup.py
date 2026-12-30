@@ -979,3 +979,43 @@ def test_a_large_definition_that_changes_during_the_copy_is_copied_again(checkou
     backup = create_backup(resolve_org(checkout), store)["id"]
     restore_backup(store, "default", backup, tmp_path / "restored")
     assert (tmp_path / "restored" / "knowledge" / "large.bin").read_bytes() == b"newer" * 100
+
+
+def test_a_file_that_turns_into_a_folder_can_still_be_restored(checkout, store, tmp_path, monkeypatch):
+    record, original = checkout / "data" / "role-edits" / "one.json", record_backup._empty_folders
+
+    def swapped(source):
+        record.unlink()
+        (record / "inner").mkdir(parents=True)
+        return original(source)
+
+    monkeypatch.setattr(record_backup, "_empty_folders", swapped)
+    backup = create_backup(resolve_org(checkout), store)["id"]
+    restore_backup(store, "default", backup, tmp_path / "restored")
+    assert (tmp_path / "restored" / "data" / "role-edits" / "one.json").is_file()
+
+
+def test_a_large_definition_deleted_during_the_copy_is_left_out(checkout, store, monkeypatch):
+    monkeypatch.setattr(record_backup, "_IN_MEMORY", 64)
+    large, original = checkout / "knowledge" / "large.bin", record_backup.shutil.copyfileobj
+    large.write_bytes(b"old" * 100)
+
+    def copy(source, target, *size):
+        original(source, target, *size)
+        source.close()
+        large.write_bytes(b"newer" * 100)
+
+    store_file = record_backup._store
+
+    def store_then_delete(path, *rest):
+        try:
+            return store_file(path, *rest)
+        finally:
+            if path.name == "large.bin":
+                large.unlink()
+
+    monkeypatch.setattr(record_backup.shutil, "copyfileobj", copy)
+    monkeypatch.setattr(record_backup, "_store", store_then_delete)
+    backup = create_backup(resolve_org(checkout), store)["id"]
+    assert verify_backup(store, "default", backup) == []
+    assert not (store / "default" / backup / "files" / "knowledge" / "large.bin").exists()

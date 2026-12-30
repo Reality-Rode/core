@@ -470,6 +470,7 @@ def _copy_definitions(org: OrgPaths, source: _Source, files: Path, stage: Path, 
                         copied.append(_store(path, read, files / path.relative_to(source.root), source, stage))
                 except _Changed:
                     signatures.pop(path)  # Start again below.
+                    (files / path.relative_to(source.root)).unlink(missing_ok=True)
             if pending:
                 time.sleep(1.2)  # Windows waits a second between tries for a lock. Let writers in.
         with _waiting(lambda: _authoring_lock(org)):
@@ -490,7 +491,8 @@ def _copy_definitions(org: OrgPaths, source: _Source, files: Path, stage: Path, 
 
 def _write_manifest(folder: Path, manifest: dict) -> None:
     raw = _write_json(folder / "manifest.json", manifest)
-    (folder / "manifest.sha256").write_text(hashlib.sha256(raw).hexdigest() + "\n", encoding="ascii")
+    with _create(folder / "manifest.sha256") as stream:
+        stream.write(hashlib.sha256(raw).hexdigest().encode() + b"\n")
 
 
 def _safe_path(text) -> bool:
@@ -748,9 +750,13 @@ def _build(org: OrgPaths, stage: Path, backup_id: str, now: datetime, source: st
     copied = _copy_definitions(org, origin, files, stage, skipped)
     for name in RECORDS:
         copied += _copy_records(origin, name, files, stage, skipped)
+    # A file can turn into a folder during the backup. The copied file wins.
+    taken = {item["path"] for item in copied}
+    folders = [name for name in _empty_folders(origin)
+               if name not in taken and taken.isdisjoint(parent.as_posix() for parent in PurePosixPath(name).parents)]
     _write_manifest(stage, {"tool": _TOOL, "schema": 1, "id": backup_id, "org_id": org.org_id, "source": source,
                             "created_at": _stamp(now), "files": copied, "skipped": skipped,
-                            "folders": _empty_folders(origin)})
+                            "folders": folders})
     if problems := _problems(stage, _load_manifest(stage, org.org_id)):
         raise BackupError(f"The new backup did not match its manifest: {problems[0]}")
     return {"files": len(copied), "records": _records(copied), "bytes": sum(item["size"] for item in copied), "skipped": skipped}
