@@ -1,15 +1,16 @@
 ## Summary
 
-Work package CC-01 of the [Claude Code compatibility plan](docs/plans/claude-code-compatibility.md). A Claude session now gets a Claude model suggestion instead of another provider's model.
+Work package CC-02 of the Claude Code compatibility plan. Offline tests now run the real Claude Code CLI and check what reached the model, which hooks fired and which files were written.
 
 ## Changes
 
-- `packages/pipeline/src/pipeline/injector.py` treats `claude`, `claude-code` and `anthropic` as one provider. A requested provider without a hint now gets none.
-- `packages/pipeline/src/pipeline/session_hook.py` returns `model_hint_source`, which is `exact`, `fallback` or `none`.
-- `knowledge/roles/` and both starter templates suggest a Claude model for every role. The templates also list the xAI and OpenAI models already used by the matching roles.
-- `packages/pipeline/tests/` covers the names, the hint source and every shipped role.
-- `docs/plans/claude-code-compatibility.md` adds the plan.
+- `packages/pipeline/tests/claude_code/claude_rig.py` imitates the Messages API on localhost and runs the CLI with a dummy key, a temporary home folder and an allowlisted environment. Other hosts are refused and recorded.
+- `packages/pipeline/tests/claude_code/test_claude_cli.py` reproduces findings F2, F3 and F4 and checks the saved hook inputs against the CLI.
+- `packages/pipeline/tests/claude_code/hook_inputs/` holds sanitized hook inputs for unit tests that don't need the CLI.
+- `packages/pipeline/tests/claude_code/cli-version.txt` is the only place the CLI version is pinned.
+- `.github/workflows/ci.yml` runs the pinned version on Linux and Windows, and the latest version without blocking.
 
 ## Verification
 
-- The pipeline suite was run on Windows. One test expected the old hint list and was updated. `test_distinct_live_clients_for_both_starters` failed during the parallel run and passed when run alone.
+- On Windows with the pinned CLI, `python -B -m pytest -q tests/claude_code` passed in `packages/pipeline`. Linux runs in CI.
+- Scripted replies cannot show how a real model would answer.

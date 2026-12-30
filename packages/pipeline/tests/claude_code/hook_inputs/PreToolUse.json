@@ -1,0 +1,21 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "C:\\Users\\example\\home\\.claude\\projects\\example-project-folder\\00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "C:\\Users\\example\\project folder",
+  "prompt_id": "00000000-0000-4000-8000-000000000002",
+  "permission_mode": "acceptEdits",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "example-model",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "C:\\Users\\example\\project folder\\main.txt",
+    "content": "x"
+  },
+  "tool_use_id": "main-write"
+}

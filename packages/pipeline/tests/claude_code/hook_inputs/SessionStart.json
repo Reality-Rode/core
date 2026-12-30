@@ -1,0 +1,7 @@
+{
+  "session_id": "00000000-0000-4000-8000-000000000001",
+  "transcript_path": "C:\\Users\\example\\home\\.claude\\projects\\example-project-folder\\00000000-0000-4000-8000-000000000001.jsonl",
+  "cwd": "C:\\Users\\example\\project folder",
+  "hook_event_name": "SessionStart",
+  "source": "startup"
+}
