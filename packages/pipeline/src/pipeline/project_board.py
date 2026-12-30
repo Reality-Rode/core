@@ -7,6 +7,8 @@ files are parsed once.
 from __future__ import annotations
 
 import argparse
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 import hashlib
@@ -39,6 +41,10 @@ _MAX_FILE_BYTES = 32 * 1024 * 1024
 _MAX_LINE_BYTES = 4 * 1024 * 1024
 _REFRESH_SECONDS = 60
 _CACHE_WRITE_SECONDS = 30
+# A first read can outlast the server's patience, so progress is saved along the way.
+_CHECKPOINT_SECONDS = 10
+# Virus scanners make the first open of a file slow. Waiting for several at once is much faster.
+_READERS = 8
 _GIT_SECONDS = 10
 _GIT_RETRY_SECONDS = 600
 _PARSE_ATTEMPTS = 3
@@ -232,6 +238,8 @@ def _store_facts(path: Path, org_id: str) -> dict:
     with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
         for run_id, state in db.execute("SELECT run_id, state FROM runs WHERE organization_id = ?", (org_id,)):
+            if not isinstance(run_id, str):
+                continue
             run = json.loads(state)
             compatibility.add(run_id)
             for (snapshot,) in db.execute("SELECT snapshot FROM assignments WHERE run_id = ?", (run_id,)):
@@ -250,6 +258,27 @@ def _store_facts(path: Path, org_id: str) -> dict:
                 "sent_back": _latest(*(_time(e.get("timestamp")) for e in events if e.get("type") == "rejected")),
             })
     return {"runs": runs, "compatibility": compatibility}
+
+
+def _snapshots(paths: list[str]):
+    """Yield each file's snapshot, or the error from reading it, in the order given."""
+    def read(path: str):
+        try:
+            return _read_snapshot(Path(path)) if path else None
+        except (OSError, ValueError) as exc:
+            return exc
+
+    if len(paths) <= _READERS:
+        yield from map(read, paths)
+        return
+    with ThreadPoolExecutor(_READERS) as pool:
+        ahead: deque = deque()
+        for path in paths:
+            ahead.append(pool.submit(read, path))
+            if len(ahead) > _READERS:  # Only a few files' contents are held at once.
+                yield ahead.popleft().result()
+        while ahead:
+            yield ahead.popleft().result()
 
 
 # Git repositories
@@ -375,6 +404,19 @@ def _merge_root(merged: dict, feature: str | None) -> str | None:
     return feature
 
 
+def _merge_roots(merged: dict) -> dict:
+    """Each merged feature's final target, following every link only once."""
+    roots: dict[str, str] = {}
+    for start in merged:
+        chain: dict[str, None] = {}
+        feature = start
+        while feature in merged and feature not in roots and feature not in chain:
+            chain[feature] = None
+            feature = merged[feature]
+        roots.update(dict.fromkeys(chain, roots.get(feature, feature)))
+    return roots
+
+
 def _feature_of_run(run: str) -> str:
     return _id("f-", "run:" + run)
 
@@ -457,7 +499,8 @@ class Board:
                 if type(mtime) is not int or type(size) is not int or not valid:
                     return {}
                 if facts and not path.endswith(".jsonl"):
-                    facts["stop"] = _stop_facts(facts["stop"])  # The cache file is not trusted to be clean.
+                    facts["title"] = _text(facts["title"], 90)  # The cache file is not trusted to be clean.
+                    facts["stop"] = _stop_facts(facts["stop"])
                 files[path] = (mtime, size, facts)
             return files
         except Exception:
@@ -469,6 +512,9 @@ class Board:
         if self.saved_at is not None and time.monotonic() - self.saved_at < _CACHE_WRITE_SECONDS:
             return
         self.saved_at = time.monotonic()
+        self._write_cache()
+
+    def _write_cache(self) -> None:
         try:
             _atomic_write_text(_board_path(self.org.data_dir, "index-cache.json"), json.dumps(
                 {"schema": 2, "org": self.org.org_id, "files": self.files}, separators=(",", ":")))
@@ -481,15 +527,22 @@ class Board:
         if self.files is None:
             self.files = self._load_cache()
         current, complete = {}, True
+        changed = []
         for kind, path, mtime, size in files:
             old = self.files.get(path)
             if old and old[:2] == (mtime, size):
                 current[path] = old
-                continue
-            limit = _MAX_FILE_BYTES if kind == "session" else 16 * _MAX_FILE_BYTES
-            try:
-                snapshot = _read_snapshot(Path(path)) if size <= limit else None
-            except (OSError, ValueError):
+            else:
+                changed.append((kind, path, mtime, size, old))
+        # An empty path stands for a file too large to open.
+        wanted = [path if size <= _MAX_FILE_BYTES * (1 if kind == "session" else 16) else ""
+                  for kind, path, _mtime, size, _old in changed]
+        checkpoint = time.monotonic() + _CHECKPOINT_SECONDS
+        for (kind, path, mtime, size, old), snapshot in zip(changed, _snapshots(wanted), strict=True):
+            if time.monotonic() >= checkpoint:
+                self._checkpoint(current)
+                checkpoint = time.monotonic() + _CHECKPOINT_SECONDS
+            if isinstance(snapshot, Exception):
                 complete = False  # Still being written.
                 if old:
                     current[path] = old
@@ -534,6 +587,14 @@ class Board:
                     managed[path] = old
         self.stores = managed
         return complete
+
+    def _checkpoint(self, current: dict) -> None:
+        """Keep what has been read so far. Files the cache lacks are simply read, so it may be partial."""
+        self.files = {**self.files, **current}
+        self.unsaved = True
+        if self.write_cache and self.org.data_dir.is_dir():
+            self._write_cache()
+            self.saved_at = None  # Save the finished read without waiting.
 
     def _commits(self, shas: list[str]) -> tuple[Path | None, set[str]]:
         """Look commits up in the organization's own repository only.
@@ -772,11 +833,16 @@ def _assemble(records: list[dict], board: dict) -> dict:
             "id": pid, "name": name or default, "named": bool(name), "unsorted": 0, "unsorted_last_activity": None,
         })
 
+    roots = _merge_roots(board["merged"])
+    sources: dict[str, list[str]] = {}
+    for source in sorted(board["merged"]):
+        sources.setdefault(roots[source], []).append(source)
+
     for record in records:
         key, run = record["key"], record["run"]
         record["moved"] = key in board["moves"]
         own = board["moves"][key] if record["moved"] else _feature_of_run(run) if run else None
-        record["feature"] = _merge_root(board["merged"], own)
+        record["feature"] = roots.get(own, own)
         if own is None:
             row = project(record)
             row["unsorted"] += 1
@@ -809,7 +875,7 @@ def _assemble(records: list[dict], board: dict) -> dict:
             "merged": [
                 {"id": source, "name": _shown_name(board["names"].get(source))
                  or _default_name(direct.get(source, []))}
-                for source in sorted(board["merged"]) if _merge_root(board["merged"], source) == fid
+                for source in sources.get(fid, ())
             ],
         })
     features.sort(key=lambda row: (row["last_activity"] or "", row["id"]), reverse=True)

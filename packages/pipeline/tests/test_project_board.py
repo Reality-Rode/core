@@ -1,8 +1,10 @@
+from contextlib import closing
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -635,6 +637,97 @@ def test_a_file_that_stays_broken_stops_being_read(root, monkeypatch):
     monkeypatch.setattr(project_board, "_read_snapshot", lambda path: pytest.fail("read again"))
     board.built = None
     board.reply({"kind": "index"})
+
+
+def test_cached_titles_are_cleaned_when_loaded(root):
+    _session(root / "data", "a", workflow_run_id="a")
+    project_board.Board(_org(root), write_cache=True).reply({"kind": "index"})
+    cache = root / "data" / "project-board" / "index-cache.json"
+    saved = json.loads(cache.read_text(encoding="utf-8"))
+    for entry in saved["files"].values():
+        entry[2]["title"] = "See /home/someone/x " + "y" * 200
+    cache.write_text(json.dumps(saved), encoding="utf-8")
+    name = _index(root)["features"][0]["name"]
+    assert name.startswith("See [path] y") and len(name) == 90
+
+
+def test_a_long_merge_chain_is_resolved_quickly(root):
+    _session(root / "data", "a", workflow_run_id="a")
+    start = _index(root)["features"][0]["id"]
+    chain = [start, *(f"f-{n:020x}" for n in range(3000))]
+    board = {"schema": 1, "revision": 0, "names": {}, "projects": {}, "moves": {}, "done": {},
+             "merged": dict(zip(chain, chain[1:]))}
+    path = root / "data" / "project-board" / "board.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(board), encoding="utf-8")
+    began = time.perf_counter()
+    feature, = _index(root)["features"]
+    assert time.perf_counter() - began < 2
+    assert feature["id"] == chain[-1] and len(feature["merged"]) == 3000
+
+
+def test_a_managed_run_without_a_text_id_is_skipped(root):
+    with closing(sqlite3.connect(root / "data" / project_board.STORE_FILENAME)) as db, db:
+        db.execute("CREATE TABLE runs (run_id, organization_id, state)")
+        db.execute("CREATE TABLE assignments (run_id, snapshot)")
+        db.execute("CREATE TABLE events (run_id, record)")
+        for run_id in (b"\x00\xff", "good"):
+            db.execute("INSERT INTO runs VALUES (?, 'default', ?)", (run_id, '{"workflow_id":"managed"}'))
+    feature, = _index(root)["features"]
+    assert feature["managed_runs"] == 1
+
+
+def _many_sessions(data, count=40):
+    for n in range(count):
+        _session(data, f"s{n:02}", workflow_run_id=f"run-{n % 4}", at=f"2026-01-01T00:00:{n:02}Z")
+
+
+def test_a_stopped_first_read_resumes_from_the_partial_cache(root, monkeypatch):
+    data = root / "data"
+    _many_sessions(data)
+    monkeypatch.setattr(project_board, "_CHECKPOINT_SECONDS", 0)
+    real = project_board._session_facts
+    parsed = []
+
+    def stop_partway(raw, stem, *args):
+        if len(parsed) == 25:
+            raise KeyboardInterrupt  # Stands for the server stopping the process.
+        parsed.append(stem)
+        return real(raw, stem, *args)
+
+    monkeypatch.setattr(project_board, "_session_facts", stop_partway)
+    with pytest.raises(KeyboardInterrupt):
+        project_board.Board(_org(root), write_cache=True).reply({"kind": "index"})
+    first, parsed[:] = set(parsed), []
+    monkeypatch.setattr(project_board, "_session_facts",
+                        lambda raw, stem, *args: parsed.append(stem) or real(raw, stem, *args))
+    index = project_board.Board(_org(root), write_cache=True).reply({"kind": "index"})
+    assert sum(f["sessions"] for f in index["features"]) == 40
+    assert len(first) == 25 and len(parsed) == 15 and not first & set(parsed)
+
+
+def test_reading_ahead_gives_the_same_result_as_reading_one_at_a_time(root, monkeypatch):
+    data = root / "data"
+    _many_sessions(data)
+    (data / "role-sessions" / "s07.json").write_text("{", encoding="utf-8")
+    real = project_board._read_snapshot
+
+    def locked(path):
+        if path.name == "s21.json":
+            raise ValueError("unstable")
+        return real(path)
+
+    monkeypatch.setattr(project_board, "_read_snapshot", locked)
+
+    def read(readers):
+        monkeypatch.setattr(project_board, "_READERS", readers)
+        board = project_board.Board(_org(root))
+        reply = board.reply({"kind": "index"})
+        return reply, list(board.files.items()), board.built
+
+    together, one_at_a_time = read(8), read(1000)
+    assert together == one_at_a_time
+    assert sum(f["sessions"] for f in together[0]["features"]) == 38 and together[2] is None
 
 
 def test_default_reads_linked_worktree_data_once_per_session(root):
