@@ -533,8 +533,9 @@ def is_runtime(path: str) -> bool:
 def path_allowed(path: str, patterns: Iterable[str], *, literal: bool = False) -> bool:
     """Return True if path matches any allowed path pattern.
 
-    Normalizes backslashes to forward slashes. Patterns ending in '/' or '/**'
-    match the directory prefix; other patterns use fnmatchcase.
+    Normalizes backslashes to forward slashes. A plain path covers itself and,
+    if it is a folder, everything inside it, with or without a final '/' or '/**'.
+    Patterns containing '*', '?' or '[' use fnmatchcase.
     """
     p = path if literal else _norm_path(path)
     if not p:
@@ -552,6 +553,8 @@ def path_allowed(path: str, patterns: Iterable[str], *, literal: bool = False) -
             if not prefix or p == prefix or p.startswith(prefix + "/"):
                 return True
         elif fnmatch.fnmatchcase(p, pat):
+            return True
+        elif not any(char in pat for char in "*?[") and p.startswith(pat + "/"):
             return True
     return False
 
@@ -594,7 +597,7 @@ def _document_changes_outside_scope(
     repo: Path, root: Path, paths: list[str], assigned_paths: Iterable[str], baseline: dict[str, Any],
     current: dict[str, Any],
 ) -> list[str]:
-    from .edit_scope import is_document
+    from .edit_scope import is_document, names_document
 
     if not paths:
         return []
@@ -618,7 +621,10 @@ def _document_changes_outside_scope(
             return paths
         if not metadata.startswith("100644 blob "):
             non_document_modes.add(path)
-    directories = tuple(path for path in assigned if path.startswith("docs/") and path.endswith("/"))
+    directories = tuple(
+        path.rstrip("/") + "/" for path in assigned
+        if (path == "docs" or path.startswith("docs/")) and (path.endswith("/") or not names_document(path))
+    )
     return [
         path for path in paths
         # Git uses '/' separators. A backslash in its evidence names a literal
