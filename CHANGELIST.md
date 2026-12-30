@@ -1,26 +1,29 @@
 ## Summary
 
-The local dashboard checks for updates when a page loads. **Update Dashboard** appears when the official `origin/main` has newer dashboard files and the local `main` branch can fast-forward. The confirmation explains that updating affects the entire RealityRode checkout and reloads the page.
+A team can start with just a name and ID. Leave every workflow unchecked to start empty, or select workflows to include their roles and policies immediately.
+
+Closes #65
 
 ## Changes
 
-- [`dashboard/src/components/shell.tsx:L64-L102`](https://github.com/Reality-Rode/core/blob/b3277a8f76aa8c34cc73d24b8706065d6348536a/dashboard/src/components/shell.tsx#L64-L102) Check on page navigation, confirm the update, and reload after success.
-- [`dashboard/src/lib/api.ts:L650-L657`](https://github.com/Reality-Rode/core/blob/b3277a8f76aa8c34cc73d24b8706065d6348536a/dashboard/src/lib/api.ts#L650-L657) Use the existing authenticated client for version checks and update requests.
-- [`dashboard/server/authoringPlugin.ts:L456-L463`](https://github.com/Reality-Rode/core/blob/b3277a8f76aa8c34cc73d24b8706065d6348536a/dashboard/server/authoringPlugin.ts#L456-L463) Handle checks and updates behind the local authoring access controls.
-- [`dashboard/server/dashboardUpdate.ts:L1-L61`](https://github.com/Reality-Rode/core/blob/b3277a8f76aa8c34cc73d24b8706065d6348536a/dashboard/server/dashboardUpdate.ts#L1-L61) Check the official remote for dashboard changes and allow only a fast-forward of a clean `main` checkout.
-- [`dashboard/scripts/dashboard-update.test.mjs:L1-L67`](https://github.com/Reality-Rode/core/blob/b3277a8f76aa8c34cc73d24b8706065d6348536a/dashboard/scripts/dashboard-update.test.mjs#L1-L67) Exercise updates, unrelated changes, local edits, divergent branches, and unavailable remotes in temporary repositories.
-- [`dashboard/scripts/onboarding-server.test.mjs:L37-L49`](https://github.com/Reality-Rode/core/blob/b3277a8f76aa8c34cc73d24b8706065d6348536a/dashboard/scripts/onboarding-server.test.mjs#L37-L49) Verify that unauthenticated, cross-origin, and nonlocal requests are refused.
-- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/b3277a8f76aa8c34cc73d24b8706065d6348536a/dashboard/package.json#L8) Run the update tests with the dashboard suite.
-- [`dashboard/README.md:L17-L21`](https://github.com/Reality-Rode/core/blob/b3277a8f76aa8c34cc73d24b8706065d6348536a/dashboard/README.md#L17-L21) Explain when the button appears and what to do if dependencies change.
+- [`dashboard/src/components/TeamSetup.tsx:L51-L183`](https://github.com/Reality-Rode/core/blob/331ef5e3a932d1da19043ee20f31f18ed43d74a5/dashboard/src/components/TeamSetup.tsx#L51-L183) Mark workflows optional and allow submission even when the organization has none available.
+- [`packages/pipeline/src/pipeline/team_setup.py:L152-L158`](https://github.com/Reality-Rode/core/blob/331ef5e3a932d1da19043ee20f31f18ed43d74a5/packages/pipeline/src/pipeline/team_setup.py#L152-L158) Accept empty lists while preserving ID validation and the existing check that roles match workflow participants.
+- [`dashboard/src/components/TeamExplorer.tsx:L285-L293`](https://github.com/Reality-Rode/core/blob/331ef5e3a932d1da19043ee20f31f18ed43d74a5/dashboard/src/components/TeamExplorer.tsx#L285-L293) Show when a team has no workflows and offer Studio setup links only when that team can receive a workflow.
+- [`dashboard/scripts/team-setup.test.mjs:L34-L51`](https://github.com/Reality-Rode/core/blob/331ef5e3a932d1da19043ee20f31f18ed43d74a5/dashboard/scripts/team-setup.test.mjs#L34-L51) Verify the creation request carries empty lists for both workflows and roles.
+- [`dashboard/scripts/teamMap.test.mjs:L93-L100`](https://github.com/Reality-Rode/core/blob/331ef5e3a932d1da19043ee20f31f18ed43d74a5/dashboard/scripts/teamMap.test.mjs#L93-L100) Verify that selecting an empty team keeps other teams’ workflows and roles out of view.
+- [`packages/pipeline/tests/test_team_setup.py:L180-L228`](https://github.com/Reality-Rode/core/blob/331ef5e3a932d1da19043ee20f31f18ed43d74a5/packages/pipeline/tests/test_team_setup.py#L180-L228) Check saved membership, exports, invalid requests, organization isolation and adding a first workflow later.
 
 ## Why
 
-Users can see when an update is available without checking Git themselves. The check runs in the background and stays quiet when the remote is unavailable.
+The dashboard and server required a workflow before a team could exist. This prevented creating teams in a new organization and forced users to select an unrelated workflow when they wanted to design their own.
 
 ## Subsystem Impact
 
-The dashboard shell and local authoring server handle updates. Local edits block the update. Feature branches, static previews, and read-only viewers skip the check.
+Dashboard team setup and the pipeline’s team creation validation now support empty teams using the existing storage format. Studio can add the first workflow later and derive its roles. Existing team definitions, organization defaults and access controls are unchanged.
 
 ## Verification
 
-From `dashboard` with Node 24, `npm test` passed all 172 tests and `npm run build` completed successfully. A Chromium check with mocked API responses verified that the button fits at 375 pixels, cancellation sends no update, and a successful retry reloads the page and hides the button.
+- `python -B -m pytest -q packages/pipeline/tests/test_team_setup.py packages/pipeline/tests/test_live_catalog.py packages/pipeline/tests/test_team_maps.py --tb=short` passed all 39 tests.
+- In `dashboard/`, `node --experimental-strip-types --test scripts/team-setup.test.mjs scripts/teamMap.test.mjs` passed all 18 focused tests.
+- In `dashboard/`, `npm test` passed all 174 tests and `npm run build` completed with Node 24. The Windows build used the optional Rolldown binding pinned in the lockfile.
+- `git diff --check` passed.
