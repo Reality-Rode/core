@@ -13,13 +13,14 @@ Automated tests run on Windows and Linux. It has not been tested on a Mac.
 
 ## 2. Install RealityRode once
 
-Choose a folder to keep. The plugin runs from it, and your records are saved in it.
+Choose a folder to keep. The plugin runs from it, and your records are saved in it. The `git checkout` line selects the [latest release](https://github.com/Reality-Rode/core/releases/latest).
 
 **Windows (PowerShell)**
 
 ```powershell
 git clone https://github.com/Reality-Rode/core.git "$HOME\reality-rode"
 cd "$HOME\reality-rode"
+git checkout --quiet (git tag --list 'v*' --sort=-v:refname | Where-Object { $_ -notmatch '-' } | Select-Object -First 1)
 python -m venv .venv
 .venv\Scripts\pip.exe install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
 ```
@@ -29,6 +30,7 @@ python -m venv .venv
 ```bash
 git clone https://github.com/Reality-Rode/core.git "$HOME/reality-rode"
 cd "$HOME/reality-rode"
+git checkout --quiet "$(git tag --list 'v*' --sort=-v:refname | grep -v -e - | head -n 1)"
 python3 -m venv .venv
 .venv/bin/pip install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
 ```
@@ -78,11 +80,25 @@ The [plugin guide](../integrations/claude-code/README.md) explains every command
 
 ## Update
 
-```bash
-git pull
+Run these in the RealityRode folder to move to the latest release.
+
+**Windows (PowerShell)**
+
+```powershell
+git fetch --tags
+git checkout --quiet (git tag --list 'v*' --sort=-v:refname | Where-Object { $_ -notmatch '-' } | Select-Object -First 1)
 ```
 
-Run this in the RealityRode folder, repeat the `pip install` command from section 2 and start a new Claude Code session.
+**macOS and Linux**
+
+```bash
+git fetch --tags
+git checkout --quiet "$(git tag --list 'v*' --sort=-v:refname | grep -v -e - | head -n 1)"
+```
+
+Then repeat the `pip install` command from section 2 and start a new Claude Code session.
+
+**If you installed from `main`**, your copy may be newer than the latest release, and these commands would move it back. Run `git branch --show-current`. If it prints `main`, keep using `git pull` until the next release, then switch.
 
 ## Remove
 

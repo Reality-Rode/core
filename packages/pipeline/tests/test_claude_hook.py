@@ -975,3 +975,9 @@ def test_a_failure_is_forgotten_when_the_same_event_works_again(host, monkeypatc
     assert host.command("check")[0] == 1
     host.policy("Edit", file_path="a.py")
     assert host.command("check")[0] == 0
+
+
+def test_a_request_for_two_reviews_tells_the_user_about_the_second(host):
+    text = context(host.prompt("Code review and security review of PR 12"))
+    assert host.session()["role_id"] == "role-security-reviewer"
+    assert "Tell the user" in text and "Start another session for role-reviewer" in text

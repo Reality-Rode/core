@@ -149,7 +149,7 @@ def test_passive_and_assigned_path_enforcement_remain_strict(clones: tuple[Path,
     assert assigned["violations"] == ["assigned-paths"]
     for result in (passive, assigned):
         assert "external" not in result
-        assert "ambiguous" not in result
+        assert result["ambiguous"] == [APP] and "declared" not in result
 
 
 def _admit(
@@ -350,5 +350,7 @@ def test_read_only_session_rejects_unproven_edits(tmp_path: Path, evidence: str)
     reader = _record("reader", data, repo, reader_action, outcome="passed")
     assert reader["passed"] is False
     assert reader["git_check"]["changed"] == [APP]
-    assert reader["git_check"]["ambiguous"] == [APP]
+    known = evidence == "reader-claims-write"
+    assert reader["git_check"]["declared" if known else "ambiguous"] == [APP]
+    assert ("ambiguous" if known else "declared") not in reader["git_check"]
     assert reader["git_check"]["violations"] == ["edit-code"]
