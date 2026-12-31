@@ -82,5 +82,8 @@ test("names notes, facts and procedures from their title or ID", () => {
   assert.equal(documentName({ id: "proposal-review-api-limits-20261230", type: "procedure" }), "Review API limits");
   assert.equal(documentName({ id: "policy-asset-provenance", type: "policy" }), "Asset Provenance");
   assert.equal(documentName({ id: "note-" + "a1".repeat(16), type: "procedure" }), "Procedure · Name unavailable");
+  assert.equal(documentName({ id: "note-model", type: "fact", title: "GPT-5" }), "GPT-5");
+  assert.equal(documentName({ id: "role-sfx", type: "role", title: "Sound Effects Lead" }), "Sound Effects Lead");
+  assert.equal(documentName({ id: "role-sfx", type: "role", title: "role-sfx" }), "Sfx");
   assert.equal(documentName({ id: "20261230", type: "fact" }), "Fact · Name unavailable");
 });
