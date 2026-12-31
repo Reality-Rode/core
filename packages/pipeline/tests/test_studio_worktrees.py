@@ -279,12 +279,18 @@ def test_an_organization_that_shares_the_repository_without_a_team(routed_tree, 
     assert reply["org_id"] == "bee" and reply["studio_worktree"] == str(third.resolve())
 
 
-def test_a_missing_folder_is_named(routed_tree, tmp_path):
+def test_a_missing_folder_is_named(routed_tree, tmp_path, monkeypatch):
     cli, project, one = routed_tree
     cli("admit", "--session", "first", "--task", "Assign role-reviewer to review it", "--auto-role", "--repo", str(one))
     git(project, "worktree", "remove", "--force", str(one))
     refused = cli("record", "--session", "first", "--actions", "read_file a", "--outcome", "passed", "--repo", str(one), ok=False)
     assert "folder does not exist" in refused["error"] and str(one) in refused["error"]
+    # Outside the project nothing ties the folder to its team, so the default organization must not take the session.
+    monkeypatch.chdir(tmp_path)
+    record = ("record", "--session", "first", "--actions", "read_file a", "--outcome", "passed")
+    for command in (record, ("admit", "--session", "new", "--task", "Dash brief")):
+        for folder in (one, one / "src", tmp_path / "two" / "deleted"):
+            assert "folder does not exist" in cli(*command, "--repo", str(folder), ok=False)["error"]
 
 
 def test_guides_work_from_a_worktree(routed_tree, harness, monkeypatch):  # noqa: F811

@@ -1,26 +1,37 @@
 ## Summary
 
-The OpenCode plugin now stops edits that the session's role does not allow. Closes [#186](https://github.com/Reality-Rode/core/issues/186). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
+Fixes two faults that came to light after [#198](https://github.com/Reality-Rode/core/pull/198). A session whose project folder was deleted is recorded again, and setting up a project's Python no longer needs Git on PATH.
 
 ## Changes
 
-- [`integrations/opencode/realityrode.js:L128`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/integrations/opencode/realityrode.js#L128) asks the hook adapter before each call that could change files, and stops the call if the answer is no or if there is no answer.
-- [`packages/pipeline/src/pipeline/opencode_hook.py:L90`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/packages/pipeline/src/pipeline/opencode_hook.py#L90) reads the files that an OpenCode edit or patch names.
-- [`packages/pipeline/src/pipeline/codex_hook.py:L34`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/packages/pipeline/src/pipeline/codex_hook.py#L34) now holds the `allow <code>` reply in a class that both adapters use. Codex behaves as before.
-- [`docs/opencode.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/docs/opencode.md#L1) explains the limits and the permission reply. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/docs/provider-parity.md#L1) is updated.
+- `team_directories.py` treats a deleted folder as having no team, unless it was in an assigned folder. Until now the lookup failed, and the record was refused.
+- `session_hook.py` goes on without a `--repo` folder only for a saved session that has no team. A new session, or one with a team, is refused with "The folder does not exist".
+- `claude_hook.py` waits a day before it records a finished session whose folder is missing, because the folder can come back and its files can then be checked. After that, the record says that the project folder no longer exists. Codex and OpenCode use the same code.
+- `knowledge/store.py` loads GitPython only to read a document's history. GitPython fails to load where Git is not on PATH.
+- `ci.yml` also runs `test_claude_hook.py` in the Claude Code jobs, which include Windows.
 
 ## Why
 
-A reviewer's edit went through in OpenCode and was only reported when the session was recorded.
+- **Deleted folder:** after three refused attempts Reality Rode gives up on a session, and it removes the kept draft after 30 days. #198 caused this for deleted folders inside a Git checkout. On installations with assigned team folders it already happened before #198, for any deleted folder.
+- **Git on PATH:** since #198, `session_hook` loads the knowledge package when it starts. The check of a new project's Python runs without PATH, so on Windows it failed and the project was not ready.
+
+GitHub's checks missed both. The pipeline tests run only on Linux, where Python finds Git in `/usr/bin` even without PATH. The deleted-folder test ran outside any Git checkout and with no saved team folders, so it never reached the failing code.
 
 ## Subsystem Impact
 
-- Reading roles can no longer edit in OpenCode. Other commands need the user's `allow <code>` reply, as in Codex.
-- If RealityRode fails, calls that could change files are stopped. Codex lets them run in that case.
-- Each edit and shell command waits for one run of the Python program.
+Session records and new project setup.
+
+- A deleted folder inside an assigned project is still refused, because its team can't be checked.
+- A finished session whose folder was deleted is now recorded after a day, not at the next session start. `complete` still records it at once.
+- A session that was already given up is not retried by itself. While its draft exists, `complete --session <id> --outcome unknown` records it.
 
 ## Verification
 
-- OpenCode 1.19.6 with scripted replies: a reviewer's write, edit and shell write were stopped, `git status` and the knowledge search ran, and an allowed command ran after the user's reply.
-- Unit tests: patches, assigned paths, permissions and a session that was not admitted.
-- Not tested: a real model, an account or a Mac.
+On Linux with Python 3.13:
+
+- Both faults were reproduced before the fix, and the new tests cover them on Linux.
+- Recovering a given-up session was tested on made-up records.
+- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 4,005 passed and 62 skipped.
+- An independent review found that the first version of this fix let new sessions start in the default organization when their worktree was missing, and that it skipped the Git check of a folder that was only moved for a while. Both are fixed and tested.
+
+**Not run:** nothing was tried on a Windows PC.

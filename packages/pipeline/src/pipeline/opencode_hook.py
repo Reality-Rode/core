@@ -11,7 +11,7 @@ import re
 import sys
 from typing import Any
 
-from . import claude_hook, codex_hook
+from . import claude_hook, claude_usage, codex_hook
 
 # OpenCode needs no space after the colon. The check before an edit also counts lines that start with spaces.
 _PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to):[^\S\n]*(\S.*?)\s*$", re.MULTILINE)
@@ -30,6 +30,8 @@ class Adapter(codex_hook.AskInChat):
 
     def prepare(self, event: dict[str, Any]) -> dict[str, Any]:
         self.provider = str(event.get("provider") or self.provider)
+        if event.get("usage"):
+            self._save_usage(event)
         prompt = str(event.get("prompt") or "")
         # `opencode run` puts a message with spaces in quotes.
         if len(prompt) > 1 and prompt[0] == prompt[-1] == '"' and '"' not in prompt[1:-1]:
@@ -40,6 +42,16 @@ class Adapter(codex_hook.AskInChat):
         self.provider = state.setdefault("provider", self.provider)
         return super().admit(key, state, label, text)
 
+    def _save_usage(self, event: dict[str, Any]) -> None:
+        """A problem with the counts must not stop the event itself. The plugin sends them again until they are saved."""
+        try:
+            session = claude_hook._identifier(event, "session_id")
+            with self.lock(f"{session}-usage"):
+                claude_usage.save_replies(self.usage_data(), session, event.get("agent_id"), event["usage"])
+            self.extra["usage_saved"] = True
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"RealityRode could not save token counts: {type(exc).__name__}", file=sys.stderr)
+
     def command(self, *arguments: str) -> str:
         command = super().command(*arguments)
         # OpenCode uses PowerShell on Windows unless the user chose another shell. PowerShell needs this before a quoted program.
@@ -49,25 +61,24 @@ class Adapter(codex_hook.AskInChat):
         command = command.replace("'\"'\"'", "''")  # The apostrophe in a path such as O'Brien.
         return f"& {command}" if command.startswith("'") else command
 
-    # Codex's harness sessions also have no Claude Code session to name.
-    run_id = codex_hook.Adapter.run_id
-
     def _admitted(self, key: str) -> dict[str, Any]:
         state = super()._admitted(key)
         self.provider = state.get("provider", self.provider)
         return state
-
-    def measured(self, key: str, state: dict[str, Any]) -> list[str]:
-        return []
-
-    def context_size(self, event: dict[str, Any], key: str, state: dict[str, Any]) -> int | None:
-        return None
 
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
         """Save the text too. The plugin adds the file to each request, so a new role replaces the old one."""
         self.written = super().context(key, state, reply)
         (self.folder(key) / "context.md").write_text(self.written, encoding="utf-8", newline="\n")
         return self.written
+
+    def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
+        # An agent's conversation is compacted on its own.
+        return super().session_start({**event, "session_id": claude_hook._actor(event)})
+
+    def tool(self, event: dict[str, Any]) -> dict[str, Any]:
+        """A call that only reads is not recorded, but the conversation may have grown."""
+        return self.watch(event, claude_hook._actor(event)) if event.get("reading") else super().tool(event)
 
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
         key = claude_hook._identifier(event, "session_id")

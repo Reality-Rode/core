@@ -244,7 +244,8 @@ def match_team(root: Path, directory: Path) -> TeamRoute | None:
             return None
         # Do not let an alias or a replaced assigned folder silently redirect a chat.
         lexical = directory.absolute()
-        here = directory.resolve(strict=True)
+        # A deleted folder has no team unless it was in an assigned one, which is refused below.
+        here = directory.resolve(strict=os.path.lexists(directory))
         assigned = next((entry for entry in (lexical, *lexical.parents) if entry in routes), None)
         canonical = next((entry for entry in (here, *here.parents) if entry in routes), None)
         if assigned != canonical:
@@ -278,7 +279,7 @@ def match_worktree_team(root: Path, directory: Path, org_id: str | None = None) 
     """
     try:
         path = _registry_path(root)
-        if studio_worktrees.checkout_root(directory) is None or not _prepare(path):
+        if not directory.exists() or studio_worktrees.checkout_root(directory) is None or not _prepare(path):
             return None
         routes = _routes(store._load(path, _scope(root)))
         here, found = directory.resolve(strict=True), []

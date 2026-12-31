@@ -1,14 +1,16 @@
-"""Token use of Claude Code sessions, from its telemetry or a `claude -p` result.
+"""Token use of Claude Code sessions, from its telemetry or a `claude -p` result, and of OpenCode sessions.
 
 Claude Code can send one event per model request to a local receiver. Only the counts, model,
 session, agent and time are kept. Everything else in the telemetry, such as the account's email
-address, is dropped before anything is saved. Transcripts are never read.
+address, is dropped before anything is saved. Transcripts are never read. RealityRode's OpenCode
+plugin passes the counts of each reply, which are kept in the same form in another folder.
 """
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
 from datetime import datetime, timezone
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -16,6 +18,7 @@ import sys
 from typing import Any, Iterable
 
 SOURCE = "claude-code"
+OPENCODE = "opencode"
 PORT = 4319
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}")
@@ -25,8 +28,13 @@ _TAIL = 256 * 1024
 _CONVERSATION = ("repl_main_thread", "sdk")
 
 
-def folder(data: Path) -> Path:
-    return Path(data) / "claude-usage"
+def source(session: str) -> str:
+    """Return the application of a session. OpenCode's IDs start with `ses_`, and Claude Code's are UUIDs."""
+    return OPENCODE if session.startswith("ses_") else SOURCE
+
+
+def folder(data: Path, application: str = SOURCE) -> Path:
+    return Path(data) / ("opencode-usage" if application == OPENCODE else "claude-usage")
 
 
 def meter_id(session: str, agent: str | None) -> str:
@@ -101,13 +109,45 @@ def save_events(data: Path, body: Any) -> tuple[int, int]:
                 lines[session].append(json.dumps(request, separators=(",", ":")) + "\n")
     folder(data).mkdir(parents=True, exist_ok=True)
     for session, saved in lines.items():
-        with (folder(data) / f"{session}.jsonl").open("ab+") as file:
-            if file.tell():
-                file.seek(-1, 2)
-                if file.read(1) != b"\n":
-                    file.write(b"\n")  # A crash cut off the last line. Keep this one apart.
-            file.write("".join(saved).encode())
+        _append(folder(data) / f"{session}.jsonl", saved)
     return sum(map(len, lines.values())), refused
+
+
+def _append(path: Path, lines: list[str]) -> None:
+    with path.open("ab+") as file:
+        if file.tell():
+            file.seek(-1, 2)
+            if file.read(1) != b"\n":
+                file.write(b"\n")  # A crash cut off the last line. Keep this one apart.
+        file.write("".join(lines).encode())
+
+
+def save_replies(data: Path, session: str, agent: str | None, replies: Iterable[dict[str, Any]]) -> None:
+    """Save OpenCode's counts for finished replies. One without counts stays unknown and is left out.
+
+    The caller holds a lock, because the session and its agents share a file.
+    """
+    lines = []
+    for reply in replies:
+        try:
+            tokens, cache = reply["tokens"], reply["tokens"]["cache"]
+            # OpenCode reports cached tokens beside the input, and reasoning beside the output.
+            thought = _count(tokens["reasoning"])
+            counts = _usage(tokens["input"], cache["read"], cache["write"], 0, 0, _count(tokens["output"]) + thought)
+            # Its model names have no fixed form, as in `@cf/meta/llama`.
+            model = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(reply["model"]))[:120]
+            if not model or not counts["input"] + counts["output"]:
+                continue
+            lines.append(json.dumps({
+                "at": reply["at"] / 1000, "sequence": int(hashlib.sha256(reply["id"].encode()).hexdigest()[:12], 16),
+                "agent": agent, "conversation": not reply.get("summary"), "model": model,
+                "provider": str(reply["provider"])[:40], "fast": False, **counts, "reasoning": thought,
+            }, separators=(",", ":")) + "\n")
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    if lines:
+        folder(data, OPENCODE).mkdir(parents=True, exist_ok=True)
+        _append(folder(data, OPENCODE) / f"{session}.jsonl", lines)
 
 
 def save_result(data: Path, result: Any) -> str:
@@ -139,7 +179,7 @@ def requests(data: Path, session: str, *, tail: int = 0) -> list[dict[str, Any]]
     With `tail`, read only that many bytes from the end.
     """
     try:
-        with (folder(data) / f"{session}.jsonl").open("rb") as file:
+        with (folder(data, source(session)) / f"{session}.jsonl").open("rb") as file:
             if tail:
                 file.seek(max(0, file.seek(0, 2) - tail))
             lines = file.read().splitlines()
@@ -165,18 +205,19 @@ def context_tokens(data: Path, session: str, agent: str | None, after: float = 0
 
 
 def bind(state: dict[str, Any], data: Path) -> dict[str, Any] | None:
-    """Return the meter for a session that Claude Code's hook admitted."""
+    """Return the meter for a session that the hook of Claude Code or OpenCode admitted."""
     owner = state.get("claude_usage")
     if not owner:
         return None
     measured = any(item["agent"] == owner["agent"] and item["at"] >= owner["since"] for item in requests(data, owner["session"]))
-    measured = measured or (folder(data) / f"{owner['session']}.result.json").is_file()
-    return {"source": SOURCE, "id": meter_id(owner["session"], owner["agent"])} if measured else {"source": "unavailable", "id": None}
+    application = source(owner["session"])
+    measured = measured or (folder(data, application) / f"{owner['session']}.result.json").is_file()
+    return {"source": application, "id": meter_id(owner["session"], owner["agent"])} if measured else {"source": "unavailable", "id": None}
 
 
 def _result(data: Path, session: str) -> dict[str, Any] | None:
     try:
-        saved = json.loads((folder(data) / f"{session}.result.json").read_text(encoding="utf-8"))
+        saved = json.loads((folder(data, source(session)) / f"{session}.result.json").read_text(encoding="utf-8"))
         return saved if saved["models"] and saved["at"] else None
     except (OSError, KeyError, TypeError, ValueError):
         return None
@@ -198,14 +239,15 @@ def _row(ident: str, items: list[dict[str, Any]], names: list[str], at: float, s
     total = {name: sum(item[name] for item in items)
              for name in ("input", "cached", "cache_write", "cache_write_5m", "cache_write_1h", "output")}
     first = items[0]
+    # Claude Code does not report reasoning tokens for each request, so they stay unknown.
+    thought = sum(item["reasoning"] for item in items) if all("reasoning" in item for item in items) else None
     return {
-        "id": f"{SOURCE}:{ident}:{first['provider']}:{first['model']}" + (":fast" if first["fast"] else ""), "stage": "direct", "sessions": names,
+        "id": f"{source(ident)}:{ident}:{first['provider']}:{first['model']}" + (":fast" if first["fast"] else ""), "stage": "direct", "sessions": names,
         "model": first["model"], "provider": first["provider"], "tier": "fast" if first["fast"] else None,
         "created": datetime.fromtimestamp(at, timezone.utc).isoformat(), "calls": calls, "status": status,
         # Some models cost more for a long prompt. A result does not say how long each one was.
         "longest_prompt": max(item["input"] for item in items) if calls else None,
-        # Claude Code does not report reasoning tokens for each request, so they stay unknown.
-        "usage": {**total, "uncached": total["input"] - total["cached"], "reasoning": None, "other_output": total["output"],
+        "usage": {**total, "uncached": total["input"] - total["cached"], "reasoning": thought, "other_output": total["output"] - (thought or 0),
                   "total": total["input"] + total["output"]},
     }
 
