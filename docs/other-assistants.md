@@ -2,7 +2,7 @@
 
 Some assistants have no RealityRode plugin. You can still give them a role's instructions, limit what they may change and keep a record. One command admits the job and writes a task file that is ready to send.
 
-It sends nothing and calls no model. It was tested offline with made-up projects. A real Grok Bot received one task file as a message, but it was cut off and no result came back. Send the short message described below instead.
+It sends nothing and calls no model. It was tested offline with made-up projects. A real Grok Bot also returned four complete code reviews from the short message described below. A coding job has not been tried. An earlier task file sent as the message itself was cut off, and no result came back.
 
 ## What to expect
 
@@ -58,7 +58,7 @@ Send the `message`, not the text of the task file. **Long messages can arrive cu
 
 Grok Bot can't see your folders unless you allow it to run commands on your computer. Without that, name a repository that it can open in the task. It then returns the result in its last message, with a patch for a coding job.
 
-**The simplest setup is a folder that is already on your computer.** Make the worktree and write the task file there, and allow Grok Bot to run commands. The task file then names that folder and the result file. Keep the Grok Bot app open and look there for questions it asks. One user got complete results this way. We have not repeated it.
+**The simplest setup is a folder that is already on your computer.** Make the worktree and write the task file there, and allow Grok Bot to run commands. The task file then names that folder and the result file. Keep the Grok Bot app open and look there for questions it asks. The four code reviews mentioned above were done this way.
 
 ## 4. Check and record the result
 
