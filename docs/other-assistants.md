@@ -2,7 +2,7 @@
 
 Some assistants have no RealityRode plugin. You can still give them a role's instructions, limit what they may change and keep a record. One command admits the job and writes a task file that is ready to send.
 
-It sends nothing and calls no model. It was tested offline with made-up projects. **No task file has been sent to a real Grok Bot yet.**
+It sends nothing and calls no model. It was tested offline with made-up projects. One task file has also been sent to a real Grok Bot, which accepted it. **We have not seen a result from it yet.**
 
 ## What to expect
 
@@ -53,6 +53,8 @@ Read the `role_id`, `model_hint` and `warnings` in the reply. The model is only 
 Attach the file if you can. If you can only send a short message, tell the assistant where to read the file. A [Grok Bot link](https://docs.grok.com/grok-bot/deep-links) holds at most 1,000 characters, which is too short for a task file.
 
 Grok Bot can't see your folders unless you allow it to run commands on your computer. Without that, name a repository that it can open in the task. It then returns the result in its last message, with a patch for a coding job.
+
+If you want a result file on your computer, keep the Grok Bot app open there. One user reported that Grok Bot accepted jobs while the app was closed, but returned nothing until it was opened. We have not checked this. Their jobs then took between about 1 and 5 minutes.
 
 ## 4. Check and record the result
 

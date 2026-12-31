@@ -22,4 +22,4 @@ This adds `python -m pipeline.task_file`. It sends nothing and calls no model. A
 
 - 21 new tests pass on Linux: a review, a coding job with an edit outside its folder, each warning, refused requests, existing files, standard input and organizations that check another folder.
 - A code review reported two problems. One was real and is fixed: a named organization checks edits only in its own repository. The other did not hold.
-- Not tested: a real Grok Bot.
+- A real Grok Bot accepted one task file. No result has been seen yet, so its reviews are untested.
