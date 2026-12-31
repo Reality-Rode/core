@@ -38,7 +38,7 @@ Select **Refresh status** after each step. Sign in and out with Claude Code itse
 
 Before you send, the form says what will be shared. It also says whether the request uses your Claude subscription or an API key that is billed for each request.
 
-Each request runs in an empty folder with tools, project instructions, personal settings, hooks and MCP servers off. A file named in your text with `@` stays plain text and is not read. Studio refuses the reply if Claude Code reports that anything extra was loaded, including hooks from company-managed settings. Models stay unverified until **Test model** passes. While a workflow is being drafted, the organization's role and policy IDs are visible in this computer's process list. Your prompt and account details are not.
+Each request runs in an empty folder with tools, project instructions, personal settings, hooks and MCP servers off. A file named in your text with `@` stays plain text and is not read. Other Claude Code sessions cannot add text to the request. Studio refuses the reply if Claude Code reports that anything extra was loaded, including hooks from company-managed settings. Models stay unverified until **Test model** passes. While a workflow is being drafted, the organization's role and policy IDs are visible in this computer's process list. Your prompt and account details are not.
 
 ## Use Claude chat
 
