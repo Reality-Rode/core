@@ -39,6 +39,8 @@ _ASK_SECONDS = 10  # Every catalog request waits for these short questions.
 _MAX_OUTPUT = 8 * 1024 * 1024
 _MAX_COMMAND = 30_000  # Windows allows 32,767 characters.
 _NO_SETTINGS = ("--setting-sources", "")
+# Other Claude Code sessions on this computer can otherwise add text to a request.
+_NO_MESSAGES = ("--settings", '{"crossSessionInbound":"refuse"}')
 _BILLING = {"claude.ai": "subscription", "api_key": "api", "api_key_helper": "api"}
 # What the program needs to start and find the operator's own sign-in. Anthropic keys,
 # tokens and endpoints from the dashboard's environment are left out on purpose.
@@ -205,7 +207,7 @@ class ClaudeCli:
             command = [
                 str(executable), "-p", "--output-format", "stream-json", "--verbose", "--include-hook-events",
                 "--json-schema", json.dumps(output_schema, separators=(",", ":")), "--model", model,
-                *_NO_SETTINGS, "--tools", "", "--strict-mcp-config", "--safe-mode", "--no-session-persistence",
+                *_NO_SETTINGS, *_NO_MESSAGES, "--tools", "", "--strict-mcp-config", "--safe-mode", "--no-session-persistence",
                 "--max-turns", str(MAX_TURNS), "--system-prompt-file", str(instructions),
             ]
             if len(subprocess.list2cmdline(command)) > _MAX_COMMAND:

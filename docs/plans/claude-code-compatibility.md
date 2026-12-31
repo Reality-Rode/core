@@ -274,6 +274,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-07. Role subagents
 
+**Status.** Built, awaiting merge. The files hold no role instructions, because `SubagentStart` sends the current ones. An agent whose role can't be assigned may not edit. An implementer agent that a read-only role starts can still edit inside the parent's assigned paths, because a coordinator needs that.
+
 **Problem.** Claude Code can run separate agents with their own model and tools, but RealityRode roles are not available as agents.
 
 **Files.** New `P/claude_agents.py` and tests; generated `integrations/claude-code/agents/*.md`; the child handling in `P/claude_hook.py`.
