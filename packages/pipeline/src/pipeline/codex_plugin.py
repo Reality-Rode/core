@@ -114,6 +114,16 @@ def _plugin(codex: str | None, project: str) -> claude_doctor.Check:
     return "OK", "Plugin", str(mine.get("version"))
 
 
+def _edit_check(adapter: codex_hook.Adapter, session: str | None) -> claude_doctor.Check:
+    """An installed copy from before the edit check, or an untrusted hook, leaves the other hooks working."""
+    if not session:
+        return "NOTE", "Edit check", "Not checked. Ask Codex to use $realityrode:check."
+    if (adapter.folder(session) / codex_hook.EDIT_CHECK).is_file():
+        return "OK", "Edit check", "It has run in this session."
+    return "FAIL", "Edit check", ("It has not run in this session, so edits are not stopped. Repeat steps 2 to 4 of the RealityRode "
+                                  "guide for Codex, trust the hooks in /hooks and start a new session.")
+
+
 def doctor(argv: list[str], launcher: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="realityrode.py doctor", description="Check RealityRode in Codex")
     parser.add_argument("--org")
@@ -148,4 +158,5 @@ def doctor(argv: list[str], launcher: list[str]) -> int:
         claude_doctor._organization(adapter, project),
         claude_doctor._knowledge(launcher),
         last,
+        _edit_check(adapter, args.session if state else None),
     ], args.json)

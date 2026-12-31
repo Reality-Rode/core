@@ -227,6 +227,16 @@ def test_a_reviewers_edits_are_stopped_until_the_user_allows_one(codex, checkout
     assert [path.name for path in codex.project.glob("*.txt")] == ["shell.txt"]
 
 
+def test_the_check_notices_a_plugin_without_the_edit_check(codex, checkout, installed):
+    [hooks] = codex.home.rglob("hooks/hooks.json")  # Codex's own copy, as an update of RealityRode leaves it.
+    old = json.loads(hooks.read_text(encoding="utf-8"))
+    del old["hooks"]["PreToolUse"]
+    hooks.write_text(json.dumps(old), encoding="utf-8")
+    run = codex.run("Review the login form", _calls(patch("patch", "*** Add File: patch.txt", "+x")))
+    active, checks = _doctor(codex, checkout, "--session", run.session)
+    assert (codex.project / "patch.txt").exists() and not active and checks["Edit check"][0] == "FAIL"
+
+
 def test_an_agent_cannot_edit_for_a_session_with_limits(codex, installed):
     first = codex.run("Implement the login form", _done)
     path = installed / "role-sessions" / f"{first.session}.json"

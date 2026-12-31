@@ -19,6 +19,7 @@ from . import claude_hook
 # Codex cuts the middle out of context above about 2,500 tokens, so the registered hooks raise that limit.
 # It counts four bytes as a token.
 CONTEXT_TOKENS = 6_000
+EDIT_CHECK = "edit-check"
 _THREAD = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _SESSION = re.compile(rf"--session=({_THREAD})(?:-({_THREAD}))?(?:-task-\d+)?")
 _PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.MULTILINE)
@@ -99,6 +100,9 @@ class Adapter(claude_hook.Adapter):
             context, "The user gave that permission until the task or role changes. Make the same call again."))))}
 
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
+        folder = self.folder(claude_hook._actor(event))
+        if folder.is_dir():
+            (folder / EDIT_CHECK).touch()  # Shows the doctor that this session's calls are checked.
         command = str((event.get("tool_input") or {}).get("command") or "")
         if event.get("tool_name") == "Bash":
             if self._is_doctor(command):
