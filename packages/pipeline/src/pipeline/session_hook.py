@@ -4230,6 +4230,11 @@ def main(argv: list[str] | None = None) -> int:
             label=args.label,
             claude_session=args.claude_session,
         )
+        if args.claude_session and out.get("ok"):
+            from .claude_receiver import start_if_approved
+
+            start_if_approved(selected, args.data_dir or canonical_data,
+                              args.data_dir if args.data_dir and Path(args.data_dir) != Path(canonical_data) else None)
         if (repo_arg is None and out.get("ok") and out.get("studio_mode") and not out.get("studio_worktree")
                 and (here := studio_worktrees.find(org.target_repo_root, Path.cwd()))):
             out["worktree_note"] = (
