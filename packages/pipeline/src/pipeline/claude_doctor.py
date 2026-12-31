@@ -26,6 +26,7 @@ PLUGIN = "realityrode"
 _SECONDS = 30
 _RECENT = 24 * 60 * 60  # An older hook does not show that hooks still run.
 Check = tuple[str, str, str]  # Result, name and detail.
+_NOT_INSTALLED = "Not installed for this folder. Follow the RealityRode guide for Claude Code."
 
 
 def _run(command: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
@@ -74,7 +75,7 @@ def _plugin(claude: str | None, project: str) -> Check:
     # A plugin installed for another project is listed too.
     here = [item for item in mine if not item.get("projectPath") or _same(item["projectPath"], project)]
     if not here:
-        return "FAIL", "Plugin", "Not installed for this folder. Follow the RealityRode guide for Claude Code."
+        return "FAIL", "Plugin", _NOT_INSTALLED
     for item in here:
         if item.get("errors"):
             return "FAIL", "Plugin", "Installed, but Claude Code could not load it. Open /plugin to see the error."
@@ -121,6 +122,31 @@ def _organization(adapter: claude_hook.Adapter, project: str) -> Check:
     return "OK", "Organization", str(reply.get("org_id") or adapter.org or "default")
 
 
+def _records(adapter: claude_hook.Adapter) -> tuple[str, Path]:
+    """Return the organization and its data folder."""
+    from .org_context import resolve_org
+    from .org_resolver import select_org
+
+    org = select_org(adapter.org)
+    return org, adapter.data if adapter.data_dir else resolve_org(find_code_root(), org).data_dir
+
+
+def _admitted_by_hand(adapter: claude_hook.Adapter, session: str | None) -> bool:
+    """True if someone ran `admit --claude-session` for this session, so that it needs no plugin."""
+    if not session or not claude_hook._ID.fullmatch(session) or adapter.load(session):
+        return False
+    try:
+        for path in (_records(adapter)[1] / "role-sessions").glob("*.json"):
+            try:
+                if (json.loads(path.read_text(encoding="utf-8")).get("claude_usage") or {}).get("session") == session:
+                    return True
+            except (OSError, ValueError, AttributeError):
+                continue  # A damaged record says nothing about this session.
+    except (OSError, ValueError):
+        pass  # Other checks report a missing organization.
+    return False
+
+
 def _telemetry() -> tuple[Path, dict[str, str]]:
     """Return the personal settings file and the variables that a new session would get."""
     path = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
@@ -135,13 +161,9 @@ def _telemetry() -> tuple[Path, dict[str, str]]:
 def _token_use(adapter: claude_hook.Adapter, session: str | None) -> Check:
     """Say whether token use is measured, and name every missing part."""
     from .claude_receiver import folder_id, serving
-    from .org_context import resolve_org
-    from .org_resolver import select_org
-
     name = "Token use"
     try:
-        org = select_org(adapter.org)
-        data = adapter.data if adapter.data_dir else resolve_org(find_code_root(), org).data_dir
+        org, data = _records(adapter)
     except (OSError, ValueError) as exc:
         return "WARN", name, f"Not checked, because the organization's records were not found: {exc}"
     try:
@@ -255,17 +277,24 @@ def _last_hook(adapter: claude_hook.Adapter, project: str, session: str | None) 
 
 def examine(adapter: claude_hook.Adapter, project: str, session: str | None, launcher: list[str]) -> list[Check]:
     claude = shutil.which("claude")
+    plugin, trust = _plugin(claude, project), _trust(project, _ran_recently(adapter, project))
+    running = session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    by_hand = (plugin[0] == "NOTE" or plugin[2] == _NOT_INSTALLED) and _admitted_by_hand(adapter, running)
+    if by_hand:
+        plugin = "NOTE", "Plugin", "Not needed, because this session was admitted by hand."
+        trust = ("NOTE", *trust[1:]) if trust[0] == "FAIL" else trust
     return [
         ("OK", "Project", project),
         _claude_code(claude),
-        _plugin(claude, project),
-        _trust(project, _ran_recently(adapter, project)),
+        plugin,
+        trust,
         ("OK", "Interpreter", f"{sys.executable}, Python {sys.version.split()[0]}"),
         _harness(find_code_root()),
         _organization(adapter, project),
         _knowledge(launcher),
-        _last_hook(adapter, project, session),
-        _token_use(adapter, session),
+        _token_use(adapter, running if by_hand else session),
+        ("NOTE", "Admission", "By hand. RealityRode has a record for this session, but no hook checks its edits.") if by_hand
+        else _last_hook(adapter, project, session),
     ]
 
 
