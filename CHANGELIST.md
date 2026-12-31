@@ -4,9 +4,9 @@ Clear requests for a change in Claude Code, such as "Rename this function" or "U
 
 ## Changes
 
-- [`claude_hook.py`](https://github.com/Reality-Rode/core/blob/fix/claude-first-role/packages/pipeline/src/pipeline/claude_hook.py): when the chosen role may not edit, the session starts as the implementer if a sentence in the first message or new task asks for a change. "Write tests" and "Review this and fix any bug" count.
-- Questions, plans, reviews, test runs and unclear messages keep their read-only roles. So does any message that rules edits out, such as "don't change anything".
-- A message that names a role, a session with assigned paths and an organization without an implementer keep the role they had.
+- [`claude_hook.py`](https://github.com/Reality-Rode/core/blob/fix/claude-first-role/packages/pipeline/src/pipeline/claude_hook.py): when the chosen role may not edit, the session starts as the implementer if the first message or new task opens by asking for an edit.
+- Any word that suggests a limit, a question, a review or a plan keeps the read-only role, even if the user did want an edit. The user can then change the role with one approval, as before.
+- A session with assigned paths and an organization without an implementer keep the role they had.
 
 ## Why
 
@@ -20,5 +20,5 @@ Claude Code sessions only. Role suggestions for other providers are unchanged.
 
 ## Verification
 
-- An independent review found that the first version also gave edit rights to messages such as "Explain this, don't edit anything". The rule now needs a clear request, and the review's examples are tests.
-- With the owner's approval, ten small tasks ran in real Claude Code sessions with the first version. All ten were recorded once, and eight did what was asked. The final version was tested offline.
+- An independent review of two earlier versions found messages that gained edit rights although they ruled edits out. The rule is now a short list of opening verbs with many exceptions, and the review's examples are tests.
+- With the owner's approval, ten small tasks ran in real Claude Code sessions with the first version. All ten were recorded once, and eight did what was asked. The final version was tested offline only.
