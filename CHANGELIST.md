@@ -1,24 +1,29 @@
 ## Summary
 
-Managed workflows now ask one small list which programs may run a live step. Codex is the only entry. Its behavior does not change.
+A managed workflow step can run in the Claude Code program installed on your computer, with your own sign-in. It is off until the operator turns it on.
+
+This includes step 1 ([pull request 155](https://github.com/Reality-Rode/core/pull/155)), which must merge first.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/managed_providers.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/managed_providers.py) is new. It holds each program's exact terms (transport, sign-in, program and arguments), checks a request against them and opens the connection.
-- [`workflow_engine.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_engine.py), [`workflow_controller.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_controller.py), [`workflow_references.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_references.py), [`workflow_review_events.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_review_events.py), [`workflow_guides.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_guides.py), [`role_injection_export.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/role_injection_export.py) and [`session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/session_hook.py) use that list instead of their own Codex checks.
-- Role instructions for a step use the model hint of the step's own provider. For Codex and offline runs that is still OpenAI.
-- [`workflow_guard.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_guard.py) protects the new file from patches made by workflow steps, like the other control files.
+- [`claude_provider.py`](https://github.com/Reality-Rode/core/blob/feat/claude-managed-provider/packages/pipeline/src/pipeline/claude_provider.py) is new. Each step opens a fresh session in an empty folder with everything optional off. It asks the session for its version, account, instructions, servers and settings, and sends text only if nothing extra is loaded. It accepts version 2.1.358 only.
+- [`managed_providers.py`](https://github.com/Reality-Rode/core/blob/feat/claude-managed-provider/packages/pipeline/src/pipeline/managed_providers.py) lists Claude with its exact terms.
+- [`workflow_access.py`](https://github.com/Reality-Rode/core/blob/feat/claude-managed-provider/packages/pipeline/src/pipeline/workflow_access.py) refuses Claude at every delivery unless the operator's private access file names it. [`workflow_controller.py`](https://github.com/Reality-Rode/core/blob/feat/claude-managed-provider/packages/pipeline/src/pipeline/workflow_controller.py) refuses it where no operator check exists.
+- [`session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/claude-managed-provider/packages/pipeline/src/pipeline/session_hook.py) accepts `--provider claude-local`.
+- [`workflow_guard.py`](https://github.com/Reality-Rode/core/blob/feat/claude-managed-provider/packages/pipeline/src/pipeline/workflow_guard.py) protects the new files from patches made by workflow steps.
+- [`Workflow.tsx`](https://github.com/Reality-Rode/core/blob/feat/claude-managed-provider/dashboard/src/pages/Workflow.tsx) names the new method in run history.
+- [`managed-claude.md`](https://github.com/Reality-Rode/core/blob/feat/claude-managed-provider/docs/managed-claude.md) explains how to turn it on, what each refusal means and the limits.
 
 ## Why
 
-Step 1 of CC-14 in the [Claude Code plan](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/docs/plans/claude-code-compatibility.md). The Codex checks were repeated in six places. A second provider would have needed changes in each.
+CC-14 in the [Claude Code plan](https://github.com/Reality-Rode/core/blob/feat/claude-managed-provider/docs/plans/claude-code-compatibility.md), using the option the owner chose after the isolation study (pull request 151).
 
 ## Subsystem Impact
 
-Managed workflow dispatch. Stored runs keep the same format. No new provider can run.
+Managed workflows. Codex and offline runs behave as before. The engine still applies patches, and the host still makes its own checks. Claude cannot write files or pass its own review.
 
 ## Verification
 
-- The existing tests pass unchanged. Full pipeline suite on Windows: 2,588 passed, 3 skipped.
-- New tests keep the exact format of stored Codex runs, refuse every changed term and refuse a mix of terms from different programs.
-- An independent review compared 43,209 combinations of terms with the previous code. Results and errors were identical.
+- 25 tests run the real program offline against a stand-in for the model service. A whole workflow completes with a rejection and a restart before every step. Others cover a retry, a cancelled run, a false claim of success, another tool call, a changed account and loaded instructions.
+- An independent review found six defects, three of them serious. All are fixed. Tests cover the proven ones, except cleanup after a forced stop, where the instructions file is now deleted before the text is sent.
+- Not tested: a real account, macOS, and company-managed settings on Windows.
