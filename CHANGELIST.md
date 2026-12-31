@@ -4,9 +4,9 @@ In a Studio organization, a request to make something can now start as the speci
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/session_hook.py:L1331-L1341`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1331-L1341) chooses a specialist from the workflow's `ticket_roles` if it fits clearly better than every step and one of its `routing_keywords` matches. Work for several specialists starts with the first step, the producer.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1348`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1348) accepts only requests to make something. Programming, plans, tests, reviews, security work and requests that rule out edits keep a workflow role.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1934`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1934) keeps the earlier choice for a session that can't become the ticket: without `--auto-role`, with paths outside the specialist's folders, or already in progress.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1333-L1343`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1333-L1343) chooses a specialist from the workflow's `ticket_roles` if it fits clearly better than every step and one of its `routing_keywords` matches. Work for several specialists starts with the first step, the producer.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1350`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1350) accepts only requests to make something. Programming, questions, plans, tests, reviews, security work and requests that rule out edits keep a workflow role.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1936`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1936) keeps the earlier choice for a session that can't become the ticket: without `--auto-role`, with paths outside the specialist's folders, or already in progress.
 - `routing_exclusions` in a role now works: those phrases never choose a role from outside the workflow's steps.
 - [`packages/pipeline/src/pipeline/export_ui.py:L78`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/export_ui.py#L78) finds the team of the organization's project, so that [`packages/pipeline/src/pipeline/injection_benchmark.py:L407`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/injection_benchmark.py#L407) checks the roles that real sessions get.
 - [`packages/pipeline/tests/test_role_outside_workflow.py:L1`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/tests/test_role_outside_workflow.py#L1) covers these cases, and [`docs/ui-spec.md:L188`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/docs/ui-spec.md#L188) describes the rule.
@@ -26,7 +26,7 @@ Role choice in Studio organizations with a directory team, for every provider. O
 
 On Linux with Python 3.13:
 
-- `pytest` in `packages/pipeline`: 3,861 passed, 33 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
+- `pytest` in `packages/pipeline`: 3,880 passed, 38 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
 - `python -m pipeline.ci_gate`: passed.
 - With one organization's own roles and checks, 24 of 29 passed before the change and all 29 pass now.
-- An independent review found questions and code requests that became tickets, a changed role for sessions with other paths, and a slower export. These are fixed and tested.
+- An independent review found questions and code requests that became tickets, a changed role for sessions with other paths, a slower export and a slow pattern on long text. These are fixed and tested.
