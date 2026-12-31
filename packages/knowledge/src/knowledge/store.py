@@ -4,7 +4,6 @@ from datetime import date
 from pathlib import Path
 from typing import Optional
 
-import git
 import yaml
 
 from .schema import KnowledgeDoc, validate_frontmatter
@@ -71,6 +70,8 @@ class KnowledgeStore:
     def get_version_history(self, doc_id: str) -> list[dict]:
         """Thin per-doc git log (only that file's history)."""
         try:
+            import git  # This import fails where Git is not on PATH. Only the history needs it.
+
             repo = git.Repo(self.knowledge_dir, search_parent_directories=True)
             # Find the file containing this doc id
             target_file = None

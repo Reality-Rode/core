@@ -4033,6 +4033,7 @@ def main(argv: list[str] | None = None) -> int:
                 repo_path = repo_arg.resolve()
                 if (copy is None and repo_path not in {host_root.resolve(), target}
                         and not repo_path.is_relative_to(route.directory)):
+                    _check_folder_exists(repo_arg)
                     raise ValueError("--repo conflicts with the directory assignment")
             args.knowledge_dir, args.data_dir = org.knowledge_dir, org.data_dir
             if hasattr(args, "repo"):

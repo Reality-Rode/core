@@ -527,6 +527,50 @@ def test_a_deleted_project_is_still_recorded(host):
     assert len(host.runs()) == 1
 
 
+@pytest.mark.parametrize("teams", (False, True))
+def test_a_deleted_project_inside_a_checkout_is_still_recorded(host, monkeypatch, teams):
+    """Whether the installation has team folders must not matter to a folder that had no team."""
+    assigned = host.project.parent / "assigned"
+    assigned.mkdir()
+    monkeypatch.setattr(team_directories, "_prepare", lambda *_, **__: True)
+    monkeypatch.setattr(team_directories.store, "_load", lambda *_: {"example": {"team": [str(assigned)]}} if teams else {})
+    (host.project.parent / ".git").mkdir()
+    host.prompt()
+    host.fire("SessionEnd")
+    os.chdir(host.project.parent)
+    shutil.rmtree(host.project)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(host.project.parent))
+    assert "systemMessage" not in host.fire("SessionStart", session_id="another-session")
+    assert len(host.runs()) == 1
+
+
+def test_a_task_that_was_given_up_can_still_be_completed(host, monkeypatch):
+    host.prompt()
+    host.edit()
+    host.fire("SessionEnd")
+    os.chdir(host.project.parent)
+    shutil.rmtree(host.project)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(host.project.parent))
+    with monkeypatch.context() as broken:
+        broken.setattr(session_hook, "_directory_route", lambda *_: (_ for _ in ()).throw(ValueError("refused")))
+        for _ in range(claude_hook.SWEEP_ATTEMPTS):
+            reply = host.fire("SessionStart", session_id="another-session")
+    assert "gave up recording 1" in reply["systemMessage"]
+    assert "systemMessage" not in host.fire("SessionStart", session_id="another-session") and host.runs() == []
+    assert host.command("complete", "--session", SESSION, "--outcome", "unknown")[0] == 0
+    [run] = host.runs()
+    assert run["outcome"] == "unknown"
+
+
+def test_the_harness_loads_where_git_is_not_on_the_path(tmp_path):
+    environment = {name: os.environ[name] for name in ("SystemRoot",) if name in os.environ}
+    script = "import sys; sys.path[:0] = sys.argv[1:]; import pipeline.session_hook, pipeline.team_directories"
+    packages = [str(ROOT / "packages" / name / "src") for name in ("pipeline", "knowledge", "harness", "metrics", "closedloop", "runtime")]
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", script, *packages], cwd=tmp_path, text=True, capture_output=True,
+                            env={**environment, "PATH": str(tmp_path)}, timeout=60)
+    assert result.returncode == 0, result.stderr
+
+
 def test_a_shell_write_in_a_subfolder_project_is_checked(host):
     host.git("init", "-q")
     app = host.project / "app"
