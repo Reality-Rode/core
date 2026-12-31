@@ -1,29 +1,49 @@
 ## Summary
 
-Grok Build, xAI's coding command, can now use RealityRode. Each session gets a role and its rules, has its edits checked and is recorded. Refs [#162](https://github.com/Reality-Rode/core/issues/162).
+Benjamin can approve and reject Studio proposals from a phone on the home network, for every organization. It is off until they turn it on in **Data and settings**. The phone uses a small HTTPS page of its own and signs in with a one-time code. The dashboard itself stays on `127.0.0.1`.
+
+This stays a draft until 0.2.0 (#190) is out.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/grok_hook.py:L27`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/grok_hook.py#L27) reuses the Claude Code hook adapter and holds what differs in Grok Build.
-- [`packages/pipeline/src/pipeline/grok_plugin.py:L26`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/grok_plugin.py#L26) writes the plugin for this computer and adds the health check. The launcher and two skills are in `integrations/grok`.
-- [`packages/pipeline/src/pipeline/claude_hook.py:L433`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/claude_hook.py#L433) splits two steps out of the session start, so that Grok Build can use them. A session with assigned paths now also asks before it changes its limits through the OpenCode adapter, which was missing from that check.
-- [`packages/pipeline/src/pipeline/redaction.py:L19`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/redaction.py#L19) removes xAI keys from saved text.
-- [`packages/pipeline/src/pipeline/records_move.py:L146`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/records_move.py#L146) moves Grok Build sessions with the other records.
-- [`.github/workflows/ci.yml:L288`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/.github/workflows/ci.yml#L288) runs the tests with the real program on Linux and Windows.
-- [`docs/grok-build.md:L1`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/docs/grok-build.md#L1) is the guide. [`docs/provider-parity.md`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/docs/provider-parity.md) lists what works and what is missing.
+- [`docs/phone-approvals.md:L1`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/docs/phone-approvals.md#L1) is the guide: how to connect a phone, what it can do, how it is protected and the limits.
+- [`dashboard/server/phoneAccess.ts:L304`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L304) answers the phone: three fixed files and six requests. It checks the caller's address, `Host`, `Origin` and sign-in, then asks the existing authoring routes.
+- [`dashboard/server/phoneAccess.ts:L140`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L140) decides on the server what a phone may not approve, with the same rules as bulk approval.
+- [`dashboard/server/phoneAccess.ts:L279`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L279) exchanges the code (8 digits, one use, five minutes, five tries) for a 30-day sign-in. Only a hash is stored.
+- [`dashboard/server/phoneAccess.ts:L375`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L375) opens the page on one address of the computer. On another network it closes, and it comes back with the address. Only the owner can move it.
+- [`dashboard/server/phoneCertificate.ts:L21`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneCertificate.ts#L21) makes the self-signed certificate without a new dependency.
+- [`dashboard/server/phone/phone.js:L6`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phone/phone.js#L6) is the page. It shows proposals as plain text only, with invisible characters as codes.
+- [`dashboard/server/authoringPlugin.ts:L401`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/authoringPlugin.ts#L401) connects it to the dashboard. A dashboard that is open to the network never starts it.
+- [`dashboard/src/components/PhoneAccess.tsx:L7`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/src/components/PhoneAccess.tsx#L7) is the settings section: turn on or off, connect and disconnect phones.
+- [`dashboard/src/lib/proposalReview.ts:L12`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/src/lib/proposalReview.ts#L12) is moved from `bulkProposals.ts` so that the server can use it without browser code. It now also holds back proposals with hidden text.
+- [`packages/pipeline/src/pipeline/authoring.py:L1146`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1146) gives every staged proposal a review revision. Promotion refuses if the draft, its checks or the live definition changed since.
+- [`packages/pipeline/src/pipeline/authoring.py:L1605`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1605) says when redaction hid part of a proposal. Studio shows the warning too.
+- [`packages/pipeline/src/pipeline/authoring.py:L443`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L443) keeps a removed and an added line apart in a diff when the file has no final line break.
+- [`packages/pipeline/src/pipeline/authoring.py:L1432`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1432) refuses to discard a proposal that changed after it was read, when the caller says which version it read.
+- [`dashboard/scripts/phone-access.test.mjs:L28`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/scripts/phone-access.test.mjs#L28) runs the real HTTPS server against a scripted authoring service.
 
 ## Why
 
-RealityRode worked with Claude Code, Codex and OpenCode, but not with Grok Build.
+The phone view was read-only, showed one organization and had no sign-in. Approvals change live roles, so opening the full dashboard to the network was not an option. Plain HTTP would let others on the Wi-Fi copy the sign-in.
 
 ## Subsystem Impact
 
-- Grok Build drops text that a hook adds to a message. The role's rules therefore arrive with the first tool result, and edits are stopped until then. An answer without any tool call does not have the rules.
-- Grok Build also loads RealityRode's Claude Code plugin, which can't start there and stops every tool call. The new plugin replaces it. The guide says how to turn it off without the new plugin.
-- Nothing changes for people who do not install the plugin.
+Dashboard and proposal authoring.
+
+- Approving on the phone publishes exactly the version that was read. Changes that remove a safeguard, contain hidden text or are still in use need Studio on the computer.
+- In Studio, a proposal whose text is partly redacted now shows a warning, and bulk approval holds it back. Before, a proposal could hide instructions behind an unfinished key block.
+- The certificate is self-signed, so the phone warns on the first visit. The guide explains the remaining risk.
+- The computer's firewall must allow Node on TCP port 5175. This change does not touch firewall rules.
 
 ## Verification
 
-- Grok Build 1.0.122 with scripted replies on Linux: admission, late role rules, a reviewer that cannot edit, agents, completion, a role change, a failing check, the size warning, a compaction and the knowledge server.
-- Unit tests cover the adapter. The Claude Code, Codex and OpenCode adapter tests still pass.
-- Not tested: a real model, an account, the full-screen terminal, the desktop app or a Mac. Token use and role agents are not built yet.
+On Linux with Node 22 and Python 3.13, level with `main` at 61b3c42 unless noted:
+
+- `npm test` in `dashboard`: 369 passed. `npm run build`: passed.
+- `pytest` in `packages/pipeline`: the 260 tests for authoring, run management and export passed. The full suite ran before the last updates from `main`: 3,851 passed, 38 skipped, 8 failed. The same 8 fail in this environment without the change.
+- `python -m pipeline.ci_gate`: passed on an earlier version.
+- In Chrome at iPhone size, on an earlier version, against the real dashboard and authoring service with two organizations: connect, approve, reject, both kinds of refusal, disconnect and turn off.
+- An independent security review found a way to hide text from the phone, a missing team notice, and decisions that outlived a disconnect. These are fixed and covered by tests or the browser run. It found no way past the sign-in. A second review confirmed the fixes and found nothing blocking. Later reviews led to smaller fixes: one address instead of every network, a disconnect or turn-off that holds when the settings can't be saved and across two dashboards of one checkout, a limit on connections from one device, and tests for the address and host checks.
+- The 21 phone tests also passed on a Windows PC, on the version before the last update from `main`.
+
+Not tested: a real phone, Safari, and the Windows firewall.
