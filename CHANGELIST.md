@@ -4,9 +4,9 @@ One command writes a ready-to-send task file for an assistant that has no Realit
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/task_file.py:L115`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/src/pipeline/task_file.py#L115) admits the job, writes the file and returns warnings, including one for a file longer than `--limit`. It also returns a short message to send, which says where to read the file.
-- [`packages/pipeline/src/pipeline/task_file.py:L67`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/src/pipeline/task_file.py#L67) puts the task, commit, allowed folders and result path before the role instructions. The last line shows whether the file was cut off.
-- [`packages/pipeline/src/pipeline/task_file.py:L51`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/src/pipeline/task_file.py#L51) refuses a folder whose edits the organization would not check.
+- [`packages/pipeline/src/pipeline/task_file.py:L118`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/src/pipeline/task_file.py#L118) admits the job, writes the file and returns warnings, including one for a file longer than `--limit`. It also returns a short message to send, which says where to read the file.
+- [`packages/pipeline/src/pipeline/task_file.py:L68`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/src/pipeline/task_file.py#L68) puts the task, commit, allowed folders and result path before the role instructions. The last line has a code that the assistant copies into its result, which shows that it read the whole file.
+- [`packages/pipeline/src/pipeline/task_file.py:L52`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/src/pipeline/task_file.py#L52) refuses a folder whose edits the organization would not check.
 - [`packages/pipeline/tests/test_task_file.py`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/tests/test_task_file.py) covers the command with made-up projects.
 - [`docs/other-assistants.md`](https://github.com/Reality-Rode/core/blob/feat/task-file/docs/other-assistants.md) explains how to prepare, send, check and record a job. The README links to it.
 
@@ -22,4 +22,4 @@ This adds `python -m pipeline.task_file`. It sends nothing and calls no model. A
 
 - 21 new tests pass on Linux: a review, a coding job with an edit outside its folder, each warning, refused requests, existing files, standard input and organizations that check another folder.
 - A code review reported two problems. One was real and is fixed: a named organization checks edits only in its own repository. The other did not hold.
-- A real Grok Bot accepted one task file sent as a message, but returned no result. It reportedly arrived cut off. The short message is not tested with a real Grok Bot.
+- A real Grok Bot accepted one task file sent as a message, but returned no result. It arrived cut off. One user reported complete results with a short message that names a file. We have not repeated that with this command's message.

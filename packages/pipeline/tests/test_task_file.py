@@ -2,6 +2,7 @@
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 from types import SimpleNamespace
 
@@ -51,11 +52,13 @@ def test_review_file_has_role_commit_and_result(job):
     text = job.file.read_text(encoding="utf-8")
     assert (reply["role_id"], reply["model_hint"], reply["commit"]) == ("role-reviewer", "xai/grok-4.7#high", commit)
     assert reply["characters"] == len(text) and reply["warnings"] == []
-    assert text.startswith("# Task\n\nReview the total function\n") and text.endswith("End of task file\n")
+    assert text.startswith("# Task\n\nReview the total function\n") and text.endswith(f"\n{reply['last_line']}\n")
     assert "Forbidden actions: edit-code" in text and "### policy-test-integrity" in text
     assert "This job is read-only" in text and str(job.folder / "result.md") in text
     assert f"from commit `{commit}` to commit `{commit}`" in text
     message = reply["message"]
+    assert re.fullmatch("End of task file [0-9a-f]{8}", reply["last_line"]) and text.count(reply["last_line"]) == 1
+    assert reply["last_line"] not in message  # Copying it proves that the whole file was read.
     assert len(message) < 1000 and str(job.file) in message and str(job.folder / "result.md") in message
     assert b"\r" not in job.file.read_bytes()
     assert job.record("read_file")["git_check"]["violations"] == []
@@ -172,4 +175,4 @@ def test_sections_that_only_offer_commands_are_left_out(tmp_path):
          "pack_text": f"Role: role-reviewer{feedback}{methods}\n\n## Not in Scope (Omitted)\n- none"},
         task="Review", project=tmp_path, commit="abc", base=None, result=tmp_path / "result.md")
     assert "feedback --session" not in text and "recipes" not in text
-    assert "Role: role-reviewer\n\n## Not in Scope (Omitted)\n- none\n\nEnd of task file\n" in text
+    assert "Role: role-reviewer\n\n## Not in Scope (Omitted)\n- none\n\nEnd of task file " in text

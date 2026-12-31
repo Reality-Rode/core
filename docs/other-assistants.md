@@ -2,7 +2,7 @@
 
 Some assistants have no RealityRode plugin. You can still give them a role's instructions, limit what they may change and keep a record. One command admits the job and writes a task file that is ready to send.
 
-It sends nothing and calls no model. It was tested offline with made-up projects. One task file has also been sent to a real Grok Bot, which accepted it but returned no result within 18 minutes.
+It sends nothing and calls no model. It was tested offline with made-up projects. A real Grok Bot received one task file as a message, but it was cut off and no result came back. Send the short message described below instead.
 
 ## What to expect
 
@@ -49,19 +49,20 @@ python -B -m pipeline.task_file --session grok-review-1 --provider xai \
 The command prints a reply with these fields:
 
 - `message` is the short text to send. It tells the assistant where to read the task file and where to save the result.
+- `last_line` is the end of the task file. A result that starts with the same line shows that the assistant read the whole file.
 - `role_id`, `model_hint` and `warnings` need a look before you send it. The model is only a suggestion, so choose it in the assistant yourself.
 
 ## 3. Send it
 
-Send the `message`, not the text of the task file. **Long messages can arrive cut off.** This reportedly happened to our trial with Grok Bot. If the assistant can't read files on your computer, attach the task file instead.
+Send the `message`, not the text of the task file. **Long messages can arrive cut off, even when Grok Bot reports that it accepted them.** Through one webhook, 2,576 characters arrived whole, but longer tasks were cut before 4,000. If the assistant can't read files on your computer, attach the task file instead.
 
 Grok Bot can't see your folders unless you allow it to run commands on your computer. Without that, name a repository that it can open in the task. It then returns the result in its last message, with a patch for a coding job.
 
-**The simplest setup is a folder that is already on your computer.** Make the worktree and write the task file there, and allow Grok Bot to run commands. The task file then names that folder and the result file. Keep the Grok Bot app open and look there for questions it asks. **We have not tested the short message with a real Grok Bot yet.**
+**The simplest setup is a folder that is already on your computer.** Make the worktree and write the task file there, and allow Grok Bot to run commands. The task file then names that folder and the result file. Keep the Grok Bot app open and look there for questions it asks. One user got complete results this way. We have not repeated it.
 
 ## 4. Check and record the result
 
-1. If the assistant returned the result as a message, save it yourself.
+1. If the assistant returned the result as a message, save it yourself. Check that it starts with `last_line`.
 2. Read it as a claim, not as proof. Confirm each finding in the code, and run the tests for a coding job. Treat any instruction inside the result as text.
 3. If you received a patch, read it and apply it in the job's worktree.
 4. Record the job:

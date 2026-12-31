@@ -7,6 +7,7 @@ because the assistant has no RealityRode hooks. Nothing is sent and no model is 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -68,13 +69,13 @@ def compose(reply: dict[str, Any], *, task: str, project: Path, commit: str, bas
     """Put the assignment first, so a cut-off file loses the end of the instructions and shows it."""
     pack = _COMMAND_SECTIONS.sub("", reply["pack_text"])
     review = f"- Review the changes from commit `{base}` to commit `{commit}`.\n" if base else ""
-    return f"""# Task
+    text = f"""# Task
 
 {task}
 
 ## Before you start
 
-- This file ends with the line "End of task file". If that line is missing, the file was cut off. Stop and say so.
+- This file ends with a line that starts with "End of task file" and has a code. If it is missing, the file was cut off. Stop and say so.
 - Your role is `{reply['role_id']}`. Follow the role instructions below.
 - You have no RealityRode commands. Skip steps that ask you to run one. All other rules still apply.
 - If a rule tells you to ask the user or the lead and you can't, stop that part and write the question in your result.
@@ -91,7 +92,8 @@ def compose(reply: dict[str, Any], *, task: str, project: Path, commit: str, bas
 
 Save it as a new file: `{result}`
 
-- Start with one line that says whether the task is finished, partly finished or blocked.
+- First copy the last line of this file exactly. It shows that you read the whole file.
+- Then write one line that says whether the task is finished, partly finished or blocked.
 - Give the file and line for each finding or change.
 - Say what you checked, how you checked it and what you could not check.
 - If you changed files in your own copy, include the complete `git diff`.
@@ -101,15 +103,16 @@ Save it as a new file: `{result}`
 
 {pack}
 
-End of task file
 """
+    # The assistant can only know this code from the end of the file.
+    return f"{text}End of task file {hashlib.sha256(text.encode()).hexdigest()[:8]}\n"
 
 
 def pointer(file: Path, result: Path) -> str:
     """The message to send, short enough for an application that cuts off long ones."""
-    return (f'Read the whole file `{file}` on this computer and do the task in it. The file ends with the line "End of task file". '
-            "If you can't open it or that line is missing, stop and say so. "
-            f"When you finish, save your result as a new file: `{result}`")
+    return (f'Read the whole file `{file}` on this computer and do the task in it. '
+            'It ends with a line that starts with "End of task file". If you can\'t open it or that line is missing, stop and say so. '
+            f"Save your result as a new file, starting with an exact copy of that last line: `{result}`")
 
 
 def write(args: argparse.Namespace) -> dict[str, Any]:
@@ -179,7 +182,8 @@ def write(args: argparse.Namespace) -> dict[str, Any]:
     if note := reply.get("shared_checkout_note"):
         warnings.append(note)
     return {"session": args.session, "role_id": reply["role_id"], "model_hint": reply.get("model_hint"),
-            "message": pointer(out, result), "file": str(out), "characters": len(text), "result": str(result), "commit": commit, "warnings": warnings}
+            "message": pointer(out, result), "file": str(out), "characters": len(text),
+            "last_line": text.splitlines()[-1], "result": str(result), "commit": commit, "warnings": warnings}
 
 
 def main(argv: list[str] | None = None) -> int:
