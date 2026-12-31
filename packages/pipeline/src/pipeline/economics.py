@@ -61,7 +61,8 @@ def load_prices(root, shared=None):
             for provider in ("openai", "openrouter", "anthropic", "google"):
                 listed = public.get(provider + "/" + key) if "/" not in key else None
                 if isinstance(listed, dict) and isinstance(rate, dict):
-                    public[provider + "/" + key] = listed | rate  # Keeps, for example, published cache write prices.
+                    # Published cache write prices fill a gap. The published prompt limit is not the organization's.
+                    public[provider + "/" + key] = {k: v for k, v in listed.items() if k.startswith("cache_write")} | rate
         return {**public, **value}
     except (OSError, ValueError):
         return public

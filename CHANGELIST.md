@@ -4,7 +4,7 @@ Named organizations now get cost estimates. Their token use was counted, but the
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/economics.py:L27`](https://github.com/Reality-Rode/core/blob/fix/org-price-lists/packages/pipeline/src/pipeline/economics.py#L27) reads each provider's published prices from the organization's own folder or the default organization's. The newest price of each model wins. An organization's own price now also applies to Claude and Gemini models when it is saved without the provider's name. Published prices fill in what it leaves out, such as cache writes.
+- [`packages/pipeline/src/pipeline/economics.py:L27`](https://github.com/Reality-Rode/core/blob/fix/org-price-lists/packages/pipeline/src/pipeline/economics.py#L27) reads each provider's published prices from the organization's own folder or the default organization's. The newest price of each model wins. An organization's own price now also applies to Claude and Gemini models when it is saved without the provider's name. Published cache write prices fill in if it has none.
 - [`packages/pipeline/src/pipeline/usage.py:L206`](https://github.com/Reality-Rode/core/blob/fix/org-price-lists/packages/pipeline/src/pipeline/usage.py#L206) uses those prices for the token ledger, and names their source and date on the page.
 - [`packages/pipeline/src/pipeline/export_ui.py:L128`](https://github.com/Reality-Rode/core/blob/fix/org-price-lists/packages/pipeline/src/pipeline/export_ui.py#L128) does the same for routed runs.
 - [`docs/reviewed-routing.md`](https://github.com/Reality-Rode/core/blob/fix/org-price-lists/docs/reviewed-routing.md) says which prices are shared.

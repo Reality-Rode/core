@@ -54,7 +54,7 @@ These are API-equivalent estimates, not subscription charges. Cached published
 rates remain available offline. Historical runs use the latest available rates.
 Every organization uses these published prices. Prices in `data/routing-prices.json`
 apply only to the organization whose `data` folder holds the file. If a price there has
-no provider in its name, published prices fill in what it leaves out.
+no provider in its name and no cache write prices, the published ones are used for those.
 OpenRouter catalog pricing is also refreshed daily for exact model IDs with
 published cache-read prices. These are OpenRouter prices, not necessarily the
 direct provider's rates. Pricing matches the recorded provider and model.
