@@ -2,7 +2,7 @@
 
 Settings can look right while Claude Code ignores them, for example in a folder that the
 user has not trusted. So this passes only if a hook really ran for the project or session.
-It reads Claude Code's settings and changes nothing.
+WARN means that RealityRode works but an optional part, such as token use, does not. It reads Claude Code's settings and changes nothing.
 """
 from __future__ import annotations
 
@@ -16,8 +16,9 @@ import subprocess
 import sys
 import time
 from typing import Any
+from urllib.parse import urlsplit
 
-from . import claude_hook
+from . import claude_hook, claude_usage
 from .org_resolver import find_code_root
 from .records_location import RecordsLocationError
 
@@ -25,6 +26,7 @@ PLUGIN = "realityrode"
 _SECONDS = 30
 _RECENT = 24 * 60 * 60  # An older hook does not show that hooks still run.
 Check = tuple[str, str, str]  # Result, name and detail.
+_NOT_INSTALLED = "Not installed for this folder. Follow the RealityRode guide for Claude Code."
 
 
 def _run(command: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
@@ -73,7 +75,7 @@ def _plugin(claude: str | None, project: str) -> Check:
     # A plugin installed for another project is listed too.
     here = [item for item in mine if not item.get("projectPath") or _same(item["projectPath"], project)]
     if not here:
-        return "FAIL", "Plugin", "Not installed for this folder. Follow the RealityRode guide for Claude Code."
+        return "FAIL", "Plugin", _NOT_INSTALLED
     for item in here:
         if item.get("errors"):
             return "FAIL", "Plugin", "Installed, but Claude Code could not load it. Open /plugin to see the error."
@@ -118,6 +120,96 @@ def _organization(adapter: claude_hook.Adapter, project: str) -> Check:
     except (claude_hook.HookError, OSError, ValueError) as exc:
         return "FAIL", "Organization", f"The harness did not answer: {exc}. Check the organization that the plugin uses."
     return "OK", "Organization", str(reply.get("org_id") or adapter.org or "default")
+
+
+def _records(adapter: claude_hook.Adapter) -> tuple[str, Path]:
+    """Return the organization and its data folder."""
+    from .org_context import resolve_org
+    from .org_resolver import select_org
+
+    org = select_org(adapter.org)
+    return org, adapter.data if adapter.data_dir else resolve_org(find_code_root(), org).data_dir
+
+
+def _admitted_by_hand(adapter: claude_hook.Adapter, session: str | None) -> bool:
+    """True if someone ran `admit --claude-session` for this session, so that it needs no plugin."""
+    if not session or not claude_hook._ID.fullmatch(session) or adapter.load(session):
+        return False
+    try:
+        for path in (_records(adapter)[1] / "role-sessions").glob("*.json"):
+            try:
+                if (json.loads(path.read_text(encoding="utf-8")).get("claude_usage") or {}).get("session") == session:
+                    return True
+            except (OSError, ValueError, AttributeError):
+                continue  # A damaged record says nothing about this session.
+    except (OSError, ValueError):
+        pass  # Other checks report a missing organization.
+    return False
+
+
+def _telemetry() -> tuple[Path, dict[str, str]]:
+    """Return the personal settings file and the variables that a new session would get."""
+    path = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "settings.json"
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8-sig")).get("env") or {}
+    except FileNotFoundError:
+        saved = {}
+    # Claude Code hides some of these from the commands it runs, so the file counts more.
+    return path, {name: str(value) for name, value in {**os.environ, **saved}.items() if name in claude_usage.settings()}
+
+
+def _token_use(adapter: claude_hook.Adapter, session: str | None) -> Check:
+    """Say whether token use is measured, and name every missing part."""
+    from .claude_receiver import folder_id, serving
+    name = "Token use"
+    try:
+        org, data = _records(adapter)
+    except (OSError, ValueError) as exc:
+        return "WARN", name, f"Not checked, because the organization's records were not found: {exc}"
+    try:
+        path, found = _telemetry()
+    except (OSError, ValueError, AttributeError, TypeError):
+        return "WARN", name, "Your personal Claude Code settings cannot be read. Correct settings.json, then check again."
+    port, problems = claude_usage.PORT, []
+    if endpoint := found.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"):
+        try:
+            address = urlsplit(endpoint)
+            port = address.port or 80
+            ours = address.scheme == "http" and address.hostname in ("127.0.0.1", "localhost") and address.path == "/v1/logs"
+        except ValueError:
+            ours = False
+        if not ours:
+            return "WARN", name, (
+                "Not measured, because Claude Code's telemetry is set to go somewhere else. Change it only if you own that setting.")
+    # The other settings only keep content and metrics out of the reports.
+    needed = ("CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+    wanted = claude_usage.settings(port)
+    if endpoint:
+        wanted["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] = endpoint  # It may say localhost.
+    command, option = f"python -m pipeline.claude_usage --org {org}", "" if port == claude_usage.PORT else f" --port {port}"
+    if missing := [key for key in needed if found.get(key) != wanted[key]]:
+        problems.append(f"{path} lacks the right value for {', '.join(missing)}. Print the settings with "
+                        f"`{command} settings{option}`, add them, then start a new Claude Code session.")
+    start = f"`{command} receive{option}`"
+    receiver = serving(port)
+    if receiver is None:
+        problems.append(f"The receiver is not running. Start it with {start} and leave it running.")
+    elif not receiver:
+        problems.append(f"Port {port} is used by another program or an older receiver. If it is the receiver, stop it and run {start}.")
+    elif receiver != folder_id(data):
+        problems.append(f"The receiver saves to another organization, so sessions of {org} are not measured. One receiver "
+                        f"serves one organization. To change it, stop it and run {start}.")
+    if problems:
+        return "WARN", name, f"Not fully set up. {' '.join(problems)} See docs/claude-usage.md."
+    if session and claude_hook._ID.fullmatch(session):
+        state = adapter.load(session)
+        owner = adapter.owner(session, state)[0] if state else session
+        if not claude_usage.requests(data, owner):
+            return "WARN", name, (
+                "Set up, but nothing is saved for this session yet. Send a message and check again. If this stays, start a "
+                "new Claude Code session.")
+        return "OK", name, "Measured for this session"
+    return "OK", name, "Set up. Run the check in a session to confirm that its use is saved."
 
 
 def _knowledge(launcher: list[str]) -> Check:
@@ -185,16 +277,24 @@ def _last_hook(adapter: claude_hook.Adapter, project: str, session: str | None) 
 
 def examine(adapter: claude_hook.Adapter, project: str, session: str | None, launcher: list[str]) -> list[Check]:
     claude = shutil.which("claude")
+    plugin, trust = _plugin(claude, project), _trust(project, _ran_recently(adapter, project))
+    running = session or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    by_hand = (plugin[0] == "NOTE" or plugin[2] == _NOT_INSTALLED) and _admitted_by_hand(adapter, running)
+    if by_hand:
+        plugin = "NOTE", "Plugin", "Not needed, because this session was admitted by hand."
+        trust = ("NOTE", *trust[1:]) if trust[0] == "FAIL" else trust
     return [
         ("OK", "Project", project),
         _claude_code(claude),
-        _plugin(claude, project),
-        _trust(project, _ran_recently(adapter, project)),
+        plugin,
+        trust,
         ("OK", "Interpreter", f"{sys.executable}, Python {sys.version.split()[0]}"),
         _harness(find_code_root()),
         _organization(adapter, project),
         _knowledge(launcher),
-        _last_hook(adapter, project, session),
+        _token_use(adapter, running if by_hand else session),
+        ("NOTE", "Admission", "By hand. RealityRode has a record for this session, but no hook checks its edits.") if by_hand
+        else _last_hook(adapter, project, session),
     ]
 
 
