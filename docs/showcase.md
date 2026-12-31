@@ -1,8 +1,8 @@
-# Images and video on the Projects page
+# Images, video and samples on the Projects page
 
-The Projects page shows images and video beside the work that made them. They arrive in two ways:
+The Projects page shows images, video and runnable HTML samples beside the work that made them. They arrive in two ways:
 
-- **Shared.** An agent, or you, runs one command to show a file, with a caption.
+- **Shared.** An agent, or you, runs one command to show a file, with a caption. This is the only way to add a sample.
 - **Picked up.** While the Projects page is open, the dashboard looks at the files that recorded turns changed and saves a copy of the newest images and videos.
 
 Everything stays on this computer. Previews are not part of exports, organization packs or the read-only phone view.
@@ -20,9 +20,37 @@ python -B -m pipeline.showcase list --repo <dashboard-checkout> --session <sessi
 
 Share a file again after you change it. The page keeps the earlier version, so both can be compared. Sharing the same content again only updates the caption.
 
-## What is accepted
+## Share a sample that runs
 
-- PNG, JPEG, WebP and GIF images, and MP4, MOV and WebM video. The contents decide the type, not only the name. SVG and HTML are refused because they can contain scripts.
+A sample is an HTML page that people can try on the Projects page, such as a small game or a prototype. Put the page in its own folder, together with the scripts, styles, pictures and other files it needs. Then share the HTML file:
+
+```sh
+python -B -m pipeline.showcase add --repo <dashboard-checkout> --session <session-id> --file samples/menu/index.html --caption "Try the new menu"
+```
+
+Everything in that folder and the folders below it is saved with the page, as one version. Earlier versions can still be run, one at a time. Nothing is left out silently. If one file can't be accepted, the whole share is refused and `error` names the reason.
+
+A sample runs only after someone clicks **Run**. It has no internet access and can't see the dashboard, your records or other files. Include libraries and fonts as files in the folder, and refer to them with relative paths. Write names exactly as the files are named, including capital letters. If the page refers to files on the internet, it is saved anyway and `note` says so.
+
+A share is refused if:
+
+| Reason | Why |
+| --- | --- |
+| The HTML file is directly in the project folder | The whole project would be saved with it |
+| The folder has a link, junction, hard link or special file | It could bring in files from somewhere else |
+| A name starts with a dot, such as `.env` or `.git` | These files are often private. `.DS_Store`, `Thumbs.db` and `desktop.ini` are left out instead |
+| A name or a file's contents look like passwords or keys | Anything in a sample can be read by its scripts. This check finds common cases only, so look through the folder yourself |
+| A file is not of a type that web pages use | It is probably there by mistake. Pages, styles, scripts, data, text, images, fonts, sound, video, 3D models, shaders and WebAssembly are accepted |
+| There are more than 500 files or more than 20 MB | Samples are meant to be small |
+
+### Known limits
+
+- A sample that gets stuck, for example in an endless loop, can freeze the whole page in Safari and in older browsers. Close the tab if that happens.
+- Firefox and older Chromium-based browsers don't block WebRTC, a way for pages to contact other computers directly. A sample written to do harm could use it there to send out its own files. It still can't read anything else. Run only samples whose source you trust.
+
+## Which images and video are accepted
+
+- PNG, JPEG, WebP and GIF images, and MP4, MOV and WebM video. The contents decide the type, not only the name. An SVG file can't be shared by itself because it can contain scripts. It can be part of a sample.
 - Files inside the project folder that the session's record names. Links, hard links, paths with `..`, network paths, Git's own folder, the harness's records and other organizations' files are refused. So is a project folder that is a home folder, a folder above it or a whole drive.
 - Images up to 50 million pixels.
 - Sessions of experiments and managed runs can't share files, and nothing is picked up from them.
@@ -31,7 +59,7 @@ Captions are cleaned of file paths and secrets. A file whose name contains somet
 
 ## What is picked up
 
-Pickup reads new lines in the run log. The first time, it reads the last 200 lines. From each turn it takes at most 12 files, the most recently changed first. It skips:
+Only images and video are picked up. SVG and HTML files are never picked up, because they can contain scripts. Pickup reads new lines in the run log. The first time, it reads the last 200 lines. From each turn it takes at most 12 files, the most recently changed first. It skips:
 
 - folders named `textures`, `materials`, `sprites`, `node_modules`, `dist`, `build` or `library`, and folders whose name starts with a dot
 - folders you excluded on the page. An excluded folder applies to every project of the organization that has a folder with that path
@@ -49,6 +77,7 @@ Copies are kept in `data/previews` of the organization's records folder. Your ow
 | --- | --- |
 | Total for one organization | 500 MB, including thumbnails |
 | One image, one video | 20 MB, 100 MB. Larger files are listed without a copy |
+| One sample | 20 MB and 500 files. Larger ones are refused |
 | Versions of one file | 10 |
 | Files listed | 2,000 |
 
@@ -58,4 +87,4 @@ Backups leave the copies out unless you add `--include-previews`. See [Back up a
 
 ## Thumbnails need Pillow
 
-Pillow is installed with the pipeline package. In an environment set up before this feature, install the package again or run `python -m pip install "pillow>=12.2"`. Do this before you open the Projects page for the first time. Without Pillow, files are still checked and saved, but cards show an icon until you open the image, and features have no cover. Files saved that way get a thumbnail only when they are shared again. Videos never have one, and neither do JPEG images with more than 100 progressive scans.
+Pillow is installed with the pipeline package. In an environment set up before this feature, install the package again or run `python -m pip install "pillow>=12.2"`. Do this before you open the Projects page for the first time. Without Pillow, files are still checked and saved, but cards show an icon until you open the image, and features have no cover. Files saved that way get a thumbnail only when they are shared again. Videos and samples never have one, and neither do JPEG images with more than 100 progressive scans.

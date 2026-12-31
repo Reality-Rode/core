@@ -4,6 +4,9 @@ Copies live in <data>/previews with an index beside them. pickup.json there reme
 each run log was read. Both ways in use one function to
 accept a file (_accept) and one to save it (_put). Files are read and decoded before the lock
 is taken, and every write to the folder happens under it. Records are only read.
+
+A sample is an HTML file with the files in its folder, saved as one file. Only share takes one
+(_accept_sample). Nothing here runs it.
 """
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import shutil
 import stat
@@ -39,6 +42,7 @@ from .project_board import (
     _store_facts, _text, _time, empty_previews, media_names, parse_previews, serve,
 )
 from .record_backup import _io, _is_link, _waiting
+from .redaction import _PROVIDER_KEY_RE
 from .session_hook import _safe_session_filename
 from .session_management import _read_snapshot, _session_lock
 from .workflow_controller import STORE_FILENAME
@@ -48,6 +52,9 @@ MAX_ITEMS = 2000
 MAX_BYTES = 500 * 1024 * 1024
 MAX_FILE_BYTES = {"image": 20 * 1024 * 1024, "video": 100 * 1024 * 1024}
 MAX_PIXELS = 50_000_000
+MAX_SAMPLE_FILES = 500
+MAX_SAMPLE_BYTES = 20 * 1024 * 1024
+MAX_SAMPLE_HEADER = 256 * 1024
 # Each scan of a progressive JPEG goes over the whole image, so a small file could take minutes to decode.
 MAX_SCANS = 100
 THUMB_SIDE = 480
@@ -66,6 +73,29 @@ _REMEMBERED = 5000
 
 _KINDS = {"png": "image", "jpg": "image", "jpeg": "image", "webp": "image", "gif": "image",
           "mp4": "video", "m4v": "video", "mov": "video", "webm": "video"}
+# Only a deliberate share takes these, so they stay out of _KINDS, which pickup uses.
+_PAGES = {"html", "htm"}
+_SAMPLE_CODE = _PAGES | {"css", "js", "mjs", "json", "map", "txt", "md", "svg", "csv", "xml",
+                         "frag", "vert", "glsl", "wgsl", "obj", "mtl"}
+_SAMPLE_TYPES = _SAMPLE_CODE | {
+    "png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "woff", "woff2", "ttf", "otf", "wasm", "glb", "gltf", "bin",
+    "hdr", "ktx2", "mp3", "ogg", "wav", "m4a", "mp4", "webm"}
+_SAMPLE_IGNORED = {".ds_store", "thumbs.db", "desktop.ini"}
+_SECRET_NAME = re.compile(r"(?<![a-z])(?:credentials?|secrets?|passwords|id[-_ ]?(?:rsa|dsa|ecdsa|ed25519)"
+                          r"|(?:service[-_ .]?account|private[-_ .]?key|api[-_ .]?key)s?)(?![a-z])")
+# Crypto libraries contain the first line alone. A real key goes on, in code perhaps after quotes and escapes.
+_PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
+    r"(?:[\\nr\s\"'`+,]{0,40}(?:Proc-Type|DEK-Info|Version|Comment):[^\r\n\\]{0,200}){0,4}"
+    r"[\\nr\s\"'`+,]{0,40}[A-Za-z0-9+/=]{40}")
+_ONLINE_CHARS = 1024 * 1024
+# What a page would load from the internet: tags, imports, import maps and styles.
+_ONLINE = re.compile(
+    r"""<(?:script|img|source|video|audio|track|image|link(?=[^>]{0,2000}\brel\s*=[^>]{0,100}(?:stylesheet|preload|icon)))\b"""
+    r"""[^>]{0,2000}?\s(?:src|srcset|href|poster)\s*=\s*["']?\s*(?:https?:)?//"""
+    r"""|<script\b[^>]{0,500}\bimportmap\b[^>]{0,500}>[^<]{0,20000}?:\s*["']https?://"""
+    r"""|\b(?:import|from)\s{0,99}\(?\s{0,99}["']https?://"""
+    r"""|(?:@import\s{1,99}|\burl\(\s{0,99})["']?(?:https?:)?//""", re.IGNORECASE)
 # Other files share this container, such as HEIC images and M4A sound.
 _MP4_BRANDS = {b"isom", *(b"iso%d" % n for n in range(2, 10)), b"mp41", b"mp42", b"avc1", b"M4V ", b"M4VH", b"M4VP",
                b"MSNV", b"dash", b"msdh", b"f4v ", b"3gp4", b"3gp5", b"3gp6"}
@@ -76,6 +106,10 @@ _OWN_FILE = re.compile(rf"[0-9a-f]{{64}}\.(?:{'|'.join(MEDIA_EXTENSIONS)}|thumb\
 _NOISE = {"texture", "textures", "material", "materials", "sprite", "sprites", "node_modules", "dist", "build", "library"}
 _UNREADABLE = "The saved previews can't be read. Restore or remove the previews folder in the records folder."
 _OUTSIDE = "The file must be inside the session's project folder."
+_OWN_FOLDER = ("A sample needs its own folder, because everything in its folder is shared with it. "
+               "Move the HTML file and the files it needs into a new folder inside the project.")
+_IS_ONLINE = ("Samples have no internet access, but this one refers to files on the internet. "
+              "Put those files in the sample's folder, refer to them there and share it again.")
 _NO_PILLOW = "Pillow is not installed, so there is no thumbnail. Install it with: python -m pip install pillow"
 _REASONS = {"too_large": "The file is too large to keep a copy. It is only listed.",
             "no_space": "There is no space left for a copy. Unpin or remove something on the Projects page.",
@@ -98,6 +132,7 @@ class _Media:
     width: int | None
     height: int | None
     files: dict[str, bytes]  # What to save. Empty if the file is too large to keep.
+    note: str | None = None
 
 
 # Accepting a file
@@ -286,16 +321,13 @@ def _picture(ext: str, payload: bytes, decode: bool = True) -> tuple[int | None,
             return width, height, None  # For example a truncated image, which browsers show in part.
 
 
-def _accept(org: OrgPaths, root: Path, given: str, look: Callable = _picture) -> _Media:
-    """Read an image or video that is inside the project, or refuse it.
+def _read_plain(org: OrgPaths, root: Path, below: Path, limit: int,
+                check: Callable[[bytes], None] = lambda head: None) -> tuple[Path, os.stat_result, bytes, bool]:
+    """Read a file that is inside the project, or refuse it. Returns where it is, its details, content and whether
+    it is over the limit. Then only its size, start and end are returned as content.
 
     Everything is checked on, and read from, one open file, so swapping the path changes nothing.
     """
-    below = _relative(root, given)
-    kind = _KINDS.get(below.suffix[1:].lower())
-    if not kind:
-        raise BoardError("Only PNG, JPEG, WebP, GIF, MP4, MOV and WebM files can be shown.")
-    limit = MAX_FILE_BYTES[kind]
     try:
         for part in (*reversed(below.parents), below):
             # Found before opening anything, as opening a link could contact another computer.
@@ -311,8 +343,7 @@ def _accept(org: OrgPaths, root: Path, given: str, look: Callable = _picture) ->
                 if before.st_nlink != 1:
                     raise BoardError("The file has a second name elsewhere (a hard link). Share a separate copy.")
                 payload = source.read(_HEAD)
-                if (ext := _identify(payload)) is None or MEDIA_EXTENSIONS[ext] != kind:
-                    raise BoardError("The file's contents don't match its extension.")
+                check(payload)
                 large = before.st_size > limit
                 if large:  # Hashing all of it would be slow, so its size, start and end stand for it.
                     source.seek(max(0, before.st_size - _HEAD))
@@ -322,17 +353,38 @@ def _accept(org: OrgPaths, root: Path, given: str, look: Callable = _picture) ->
                 after = os.fstat(source.fileno())
             if (before.st_size, before.st_mtime_ns) == (after.st_size, after.st_mtime_ns) and (
                     large or len(payload) == before.st_size):
-                break
+                return path, before, payload, large
             time.sleep(0.1)
-        else:
-            raise _Busy("The file kept changing while it was read. Try again when it is finished.")
+        raise _Busy("The file kept changing while it was read. Try again when it is finished.")
     except (FileNotFoundError, NotADirectoryError):
         raise BoardError("The file doesn't exist.") from None
     except OSError:
         raise _Busy("The file can't be read.") from None
-    name = path.relative_to(root).as_posix()
+
+
+def _plain_name(name: str) -> str:
     if len(name) > 1024 or _private(name) or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in name):
         raise BoardError("The file's name contains something private or unusual. Rename it first.")
+    return name
+
+
+def _accept(org: OrgPaths, root: Path, given: str, look: Callable = _picture) -> _Media:
+    """Read an image or video that is inside the project, or refuse it."""
+    below = _relative(root, given)
+    kind = _KINDS.get(below.suffix[1:].lower())
+    if not kind:
+        raise BoardError("Only PNG, JPEG, WebP, GIF, MP4, MOV, WebM and HTML files can be shared.")
+
+    ext = None
+
+    def check(head: bytes) -> None:
+        nonlocal ext
+        ext = _identify(head)
+        if MEDIA_EXTENSIONS.get(ext) != kind:
+            raise BoardError("The file's contents don't match its extension.")
+
+    path, before, payload, large = _read_plain(org, root, below, MAX_FILE_BYTES[kind], check)
+    name = _plain_name(path.relative_to(root).as_posix())
     sha, width, height, files = hashlib.sha256(payload).hexdigest(), None, None, {}
     if not large:
         files[f"{sha}.{ext}"] = payload
@@ -341,6 +393,116 @@ def _accept(org: OrgPaths, root: Path, given: str, look: Callable = _picture) ->
             if thumb:
                 files[f"{sha}.thumb.webp"] = thumb
     return _Media(_item_id(root, name), name, kind, sha, ext, before.st_size, before.st_mtime_ns, width, height, files)
+
+
+def _sample_name(name: str, file: bool = True) -> str:
+    """The name of a file or folder inside a sample, or a refusal."""
+    _plain_name(name)
+    if "\\" in name:  # Possible outside Windows.
+        raise BoardError("A file's name contains a backslash. Rename it first.")
+    if any(part.startswith(".") for part in name.split("/")):
+        raise BoardError(f"{name}: names that start with a dot can't be in a sample, as they are often private. "
+                         "Move it out of the folder.")
+    if file:
+        kind = PurePosixPath(name).suffix[1:].lower()
+        words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", name).lower()
+        if (kind in _SAMPLE_CODE or kind not in _SAMPLE_TYPES) and _SECRET_NAME.search(words):
+            raise BoardError(f"{name}: this looks like a file with passwords or keys. Move it out of the folder, "
+                             "or rename it if it has none.")
+        if kind not in _SAMPLE_TYPES:
+            raise BoardError(f"{name}: this type of file can't be in a sample. Move it out of the folder.")
+    return name
+
+
+def _sample_files(folder: Path) -> list[str]:
+    """The names of everything in a sample's folder. Nothing is opened."""
+    found, pending = [], [""]
+    while pending:
+        inside = pending.pop()
+        for child in os.listdir(_io(folder / inside)):
+            name = f"{inside}/{child}" if inside else child
+            path = _io(folder / name)
+            info = path.lstat()
+            if _is_link(path):
+                raise BoardError(f"{_sample_name(name, False)}: links can't be shared. Use the file or folder itself.")
+            if stat.S_ISDIR(info.st_mode):
+                pending.append(_sample_name(name, False))
+            elif child.lower() in _SAMPLE_IGNORED:
+                continue
+            elif not stat.S_ISREG(info.st_mode):
+                raise BoardError(f"{_sample_name(name, False)}: this is not a regular file.")
+            else:
+                found.append(_sample_name(name))
+                if len(found) > MAX_SAMPLE_FILES:
+                    raise BoardError(f"A sample can have at most {MAX_SAMPLE_FILES} files, "
+                                     "counting everything in its folder.")
+    return found
+
+
+def _sample_text(payload: bytes) -> str:
+    """Text to search. Any bytes are accepted, and nothing is lost."""
+    return payload.decode("utf-16" if payload[:2] in (b"\xff\xfe", b"\xfe\xff") else "latin-1", "replace")
+
+
+def _has_secret(text: str) -> bool:
+    if _PRIVATE_KEY.search(text):
+        return True
+    for match in _PROVIDER_KEY_RE.finditer(text):
+        key = match[0]
+        # Style names such as sk-folding-cube-container start like a key, and so can any part of encoded data.
+        if not key.startswith("sk-") or len(key) <= 256 and sum(c.isdigit() for c in key) >= 3:
+            return True
+    return False
+
+
+def _accept_sample(org: OrgPaths, root: Path, given: str) -> _Media:
+    """Read an HTML file and everything in its folder, or refuse all of it.
+
+    The one file that is saved starts with a line that names the format and a line of JSON that lists the files.
+    Their contents follow in that order.
+    """
+    page, info, _payload, _large = _read_plain(org, root, _relative(root, given), MAX_SAMPLE_BYTES)
+    title, folder = _plain_name(page.relative_to(root).as_posix()), page.parent
+    if folder == root:
+        raise BoardError(_OWN_FOLDER)
+    files: dict[str, bytes] = {}
+    used, online = 0, False
+    try:
+        listed = _sample_files(folder)
+    except OSError:
+        raise _Busy("The sample's folder can't be read, or changed while it was read. Try again.") from None
+    for name in listed:
+        try:
+            path, _info, payload, large = _read_plain(
+                org, root, folder.relative_to(root) / name, MAX_SAMPLE_BYTES - used)
+        except BoardError as exc:
+            raise type(exc)(f"{name}: {exc}") from None
+        if not path.is_relative_to(folder):
+            raise BoardError(f"{name}: this file is outside the sample's folder.")
+        if large:
+            raise BoardError(f"A sample can have at most {MAX_SAMPLE_BYTES // 1024 ** 2} MB, "
+                             "counting everything in its folder.")
+        name = _sample_name(path.relative_to(folder).as_posix())  # What was opened decides, not what was listed.
+        if name in files:
+            raise _Busy("The sample's folder changed while it was read. Try again.")
+        text = _sample_text(payload)
+        if _has_secret(text):
+            raise BoardError(f"{name}: this file seems to contain a private key or an access key. Remove it first.")
+        if PurePosixPath(name).suffix[1:].lower() in _PAGES | {"css", "js", "mjs"}:
+            # Only for a note, so the start of a very large file is enough.
+            online = online or bool(_ONLINE.search(text[:_ONLINE_CHARS]))
+        files[name], used = payload, used + len(payload)
+    if page.name not in files:
+        raise _Busy("The sample's folder changed while it was read. Try again.")
+    names = sorted(files)
+    header = json.dumps({"entry": page.name, "files": [[name, len(files[name])] for name in names]},
+                        separators=(",", ":")).encode() + b"\n"
+    if len(header) > MAX_SAMPLE_HEADER:
+        raise BoardError("The names of the sample's files are too long. Use shorter names.")
+    content = b"".join((b"RRSAMPLE1\n", header, *(files[name] for name in names)))
+    sha = hashlib.sha256(content).hexdigest()
+    return _Media(_item_id(root, title), title, "sample", sha, "sample", len(content), info.st_mtime_ns, None, None,
+                  {f"{sha}.sample": content}, _IS_ONLINE if online else None)
 
 
 def _item_id(root: Path, name: str) -> str:
@@ -565,7 +727,8 @@ def share(org: OrgPaths, session: str, file: str, caption: str = "") -> dict:
         raise BoardError("No session with that ID was found in this organization.")
     if _hidden(state, compared):
         raise BoardError("Sessions of experiments and managed runs can't share files.")
-    media = _accept(org, _project_root(org, state), file)
+    accept = _accept_sample if PurePosixPath(file).suffix[1:].lower() in _PAGES else _accept
+    media = accept(org, _project_root(org, state), file)
     with _locked(org) as index:
         item, _added = _put(org, index, media, session=state["session_id"], run=_raw(state.get("workflow_run_id")),
                             at=_time(time.time()), shared=True, title=_text(caption, 300) or None)
@@ -573,7 +736,8 @@ def share(org: OrgPaths, session: str, file: str, caption: str = "") -> dict:
     reply = {"ok": True, "id": item["id"], "name": item["name"], "title": item["title"], "kind": item["kind"],
              "version": len(item["versions"]), "stored": version["stored"], "thumbnail": version["thumb"]}
     no_pillow = media.kind == "image" and version["stored"] and not version["thumb"] and not _pillow()
-    if notes := [note for note in (_REASONS.get(version["reason"]), no_pillow and _NO_PILLOW, _checkout_note(org)) if note]:
+    if notes := [note for note in (media.note, _REASONS.get(version["reason"]), no_pillow and _NO_PILLOW,
+                                 _checkout_note(org)) if note]:
         reply["note"] = " ".join(notes)
     return reply
 
@@ -918,7 +1082,7 @@ def _resolve(repo: Path | None, requested: str | None) -> OrgPaths:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.showcase",
-                                     description="Show images and video on the dashboard's Projects page.")
+                                     description="Show images, video and HTML samples on the dashboard's Projects page.")
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("add", "list", "serve"):
         command = commands.add_parser(name)
@@ -927,7 +1091,8 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--org")
             command.add_argument("--session", required=name == "add")
         if name == "add":
-            command.add_argument("--file", required=True, help="Path inside the session's project, absolute or relative to it")
+            command.add_argument("--file", required=True, help="Path inside the session's project, absolute or relative to it. "
+                                      "An HTML file is shared with everything in its folder")
             command.add_argument("--caption", default="", help="One plain sentence about what it shows")
     args = parser.parse_args(argv)
     if args.command == "serve":
