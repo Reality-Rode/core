@@ -85,7 +85,7 @@ export const excludedWords = (excluded: boolean) => excluded
 export const mediaCount = (count: number) => count === 1 ? "1 image, video or sample" : `${count} images, videos and samples`;
 
 export const SAMPLE_WORDS = "Sample, runs when you choose Run";
-export const SAMPLE_RULE = "Samples have no internet access and cannot see the dashboard.";
+export const SAMPLE_RULE = "A sample can't see the dashboard or your records, and can't load files from the internet. Run only samples you trust.";
 export type SampleRun = { run: string; url: string; sha: string };
 // What one dashboard tab tells the others.
 export type SampleMessage = { type: "run" } | { type: "removed"; id: string };

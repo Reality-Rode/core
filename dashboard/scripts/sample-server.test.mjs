@@ -137,7 +137,7 @@ const every = {
 };
 function checkHeaders(reply, label) {
   for (const [name, value] of Object.entries(every)) assert.equal(reply.headers[name], value, `${label}: ${name}`);
-  for (const feature of ["camera", "microphone", "geolocation", "display-capture", "usb", "serial", "hid", "clipboard-read", "clipboard-write", "payment", "fullscreen"]) {
+  for (const feature of ["camera", "microphone", "geolocation", "display-capture", "usb", "serial", "hid", "clipboard-read", "clipboard-write", "payment", "fullscreen", "picture-in-picture"]) {
     assert.ok(reply.headers["permissions-policy"].split(", ").includes(`${feature}=()`), `${label}: ${feature}`);
   }
   assert.match(reply.headers["content-security-policy"], /^sandbox( allow-scripts)?; default-src /, label);
@@ -383,16 +383,21 @@ test("damaged or lying containers are refused and leave the running sample alone
   const header = value => container(files, { header: typeof value === "string" ? value : JSON.stringify(value) });
   const list = entries => header({ entry: "index.html", files: entries });
   const good = container(files);
+  const longest = JSON.stringify({ entry: "index.html", files: [["index.html", 1]] }).padEnd(256 * 1024);
   const broken = {
     "one byte": "R", "other format": container(files, { magic: "RRSAMPLE2\n" }), "cut short": good.subarray(0, -1), "header only": good.subarray(0, 30),
     "extra bytes": container(files, { tail: "x" }), "no line end": Buffer.from("RRSAMPLE1\n{}"), "not JSON": header("{"), "null": header("null"), "a list": header("[]"),
     "not text": Buffer.concat([Buffer.from("RRSAMPLE1\n"), Buffer.from([0xff]), Buffer.from("\n")]),
-    "long header": container({ "index.html": "x" }, { header: JSON.stringify({ entry: "index.html", files: [["index.html", 1]] }) + " ".repeat(256 * 1024) }),
+    "long header": container({ "index.html": "x" }, { header: longest + " " }),
     "extra field": header({ entry: "index.html", files: [["index.html", 5], ["z.js", 1]], more: 1 }), "no entry": header({ files: [["index.html", 6]] }),
     "entry not listed": header({ entry: "other.html", files: [["index.html", 5], ["z.js", 1]] }), "files not a list": header({ entry: "index.html", files: {} }),
     "size too large": list([["index.html", 5], ["z.js", 2]]), "size too small": list([["index.html", 5], ["z.js", 0]]),
     "negative size": list([["index.html", 7], ["z.js", -1]]), "size as text": list([["index.html", "6"]]), "fraction": list([["index.html", 5.5], ["z.js", 0.5]]),
-    "huge size": list([["index.html", 2 ** 60]]), "same name twice": list([["index.html", 5], ["index.html", 1]]), "short pair": list([["index.html"]]), "null pair": list([null]),
+    "huge size": list([["index.html", 2 ** 60]]), "same name twice": list([["index.html", 5], ["index.html", 1]]), "short pair": list([["index.html"]]), "null pair": list([null]), "long pair": list([["index.html", 6, 0]]),
+    "size too big to count": header('{"entry":"index.html","files":[["index.html",1e999]]}'), "no size": list([["index.html", null], ["z.js", 6]]),
+    "name not text": list([["index.html", 5], [7, 1]]), "entry not text": header({ entry: ["index.html"], files: [["index.html", 6]] }), "no files": list([]),
+    "header lost": good.subarray(10), "zeros": Buffer.alloc(good.length), "cut in the header": Buffer.concat([good.subarray(0, 40), good.subarray(60)]),
+    "one changed letter": Buffer.from(String(good).replace('"entry"', '"entri"')), "noise": Buffer.from(Array.from({ length: 5000 }, (_, index) => (index * 7919) % 256)),
     "too many files": list([["index.html", 6], ...Array.from({ length: 500 }, (_, index) => [`f${index}`, 0])]),
     ...Object.fromEntries(["", "/a", "a/", "a//b", "../a", "a/../b", ".", "./a", ".env", "a/.git", "a\\b", "a\nb", "a\u0000", "a\u2028", "\ud800"]
       .map(name => ["name " + JSON.stringify(name), list([["index.html", 5], [name, 1]])])),
@@ -402,7 +407,11 @@ test("damaged or lying containers are refused and leave the running sample alone
     const reply = await app.run("v-damaged", DAMAGED);
     assert.deepEqual([reply.status, reply.error], [400, "The saved sample is damaged. Ask the agent to share it again."], label);
   }
+  fs.writeFileSync(file, "");
+  assert.equal((await app.run("v-damaged", DAMAGED)).error, "This sample is no longer saved.", "empty");
   assert.equal((await running.get()).status, 200);
+  fs.writeFileSync(file, container({ "index.html": "x" }, { header: longest }));
+  assert.equal((await app.run("v-damaged", DAMAGED)).status, 200, "the longest header allowed");
   fs.writeFileSync(file, good);
   assert.equal(String((await (await app.run("v-damaged", DAMAGED)).file("z.js")).body), "1");
   assert.deepEqual(app.printed, []);

@@ -65,7 +65,7 @@ test("a sample says that it waits for Run, and where it can't run", () => {
   const sample = preview("demo", { source: "shared", name: "demo/index.html", kind: "sample", title: "Menu" });
   assert.equal(cardLabel(sample, NOW), "Open sample: Menu, runs when you choose Run, 1 hour ago");
   assert.doesNotMatch(cardLabel(preview("logo"), NOW), /Run/);
-  assert.match(SAMPLE_RULE, /no internet access and cannot see the dashboard/);
+  assert.equal(SAMPLE_RULE, "A sample can't see the dashboard or your records, and can't load files from the internet. Run only samples you trust.");
   assert.equal(sampleNote(version(1), true), null);
   assert.equal(sampleNote(version(1), false), "Open the dashboard on your computer to run this.");
   for (const available of [true, false]) {

@@ -37,7 +37,7 @@ function contentType(name: string): string {
 const TURNED_OFF = [
   "accelerometer", "bluetooth", "browsing-topics", "camera", "clipboard-read", "clipboard-write", "display-capture", "fullscreen",
   "geolocation", "gyroscope", "hid", "identity-credentials-get", "idle-detection", "local-fonts", "local-network-access",
-  "magnetometer", "microphone", "midi", "otp-credentials", "payment", "publickey-credentials-create", "publickey-credentials-get",
+  "magnetometer", "microphone", "midi", "otp-credentials", "payment", "picture-in-picture", "publickey-credentials-create", "publickey-credentials-get",
   "screen-wake-lock", "serial", "storage-access", "usb", "web-share", "window-management", "xr-spatial-tracking",
 ];
 // Sent with every reply. Connection-Allowlist is what stops WebRTC, which a CSP does not cover.
