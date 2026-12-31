@@ -21,6 +21,7 @@ Claude Code can send a short report for each model request to a program on the s
    ```
 
 3. Start a new Claude Code session in a project that uses the RealityRode hooks.
+4. Send a message, then run `/realityrode:check`. Its `Token use` line names any missing setting, a receiver that is not running or one that serves another organization. It cannot see settings that your administrator manages. A receiver started before this check existed must be restarted once.
 
 One receiver saves every session on the computer to one organization. Sessions of other organizations then show as unavailable. For another organization, put `--org <organization-id>` before `receive`. Use `--port` with both commands if port 4319 is taken. If your administrator sends Claude Code telemetry elsewhere, these settings may have no effect.
 

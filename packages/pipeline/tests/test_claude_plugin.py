@@ -4,13 +4,15 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
 
-from pipeline import claude_doctor, claude_hook
+from pipeline import claude_doctor, claude_hook, claude_receiver, claude_usage
 
 ROOT = Path(__file__).resolve().parents[3]
 PLUGIN = ROOT / "integrations" / "claude-code"
@@ -94,6 +96,12 @@ def test_setup_only_prints_commands(tmp_path):
     assert list(tmp_path.iterdir()) == []
 
 
+def _free_port():
+    with socket.socket() as found:
+        found.bind(("127.0.0.1", 0))
+        return found.getsockname()[1]
+
+
 @pytest.fixture
 def doctor(tmp_path, monkeypatch, capsys):
     """Run the check with a stand-in for the Claude Code program."""
@@ -127,6 +135,9 @@ def doctor(tmp_path, monkeypatch, capsys):
     args = type("Args", (), {"org": None, "data_dir": tmp_path / "data", "knowledge_dir": None, "launcher": None})
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
     monkeypatch.delenv("AI_AGENT", raising=False)
+    for name in claude_usage.settings():
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(claude_usage, "PORT", _free_port())  # The developer may run a real receiver.
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
     monkeypatch.chdir(project)
     monkeypatch.setattr(claude_doctor.shutil, "which", lambda name: "claude")
@@ -135,6 +146,7 @@ def doctor(tmp_path, monkeypatch, capsys):
     write()
     run.folder = project
     run.write, run.listed, run.project, run.args = write, listed, project, args
+    run.settings = home / "settings.json"
     return run
 
 
@@ -225,3 +237,66 @@ def test_a_missing_records_folder_is_a_failed_check(tmp_path, monkeypatch, capsy
     assert claude_doctor.main(["--json"]) == 1
     [check] = json.loads(capsys.readouterr().out)["checks"]
     assert check["result"] == "FAIL" and "records folder is missing" in check["detail"]
+
+
+@pytest.fixture
+def receive():
+    """Start receivers and stop them afterwards."""
+    started = []
+
+    def start(data):
+        server = claude_receiver.Receiver(data, 0)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        started.append((server, thread))
+        return server.server_port
+
+    yield start
+    for server, thread in started:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def _measure(doctor, port, **changes):
+    doctor.settings.write_text(json.dumps({"env": {**claude_usage.settings(port), **changes}}))
+
+
+def test_missing_token_setup_is_named_but_is_not_a_failure(doctor, tmp_path):
+    checks = doctor()
+    result, detail = checks["Token use"]
+    assert _failed(checks) == set() and result == "WARN"
+    assert "OTEL_LOGS_EXPORTER" in detail and "receiver is not running" in detail
+    assert not doctor.settings.exists() and not claude_usage.folder(tmp_path / "data").exists()
+    doctor.settings.write_text("{broken")
+    assert "cannot be read" in doctor()["Token use"][1]
+
+
+def test_token_setup_passes_once_this_session_is_saved(doctor, receive, tmp_path):
+    _measure(doctor, receive(tmp_path / "data"))
+    assert doctor()["Token use"][0] == "OK"
+    result, detail = doctor("--session", "one")["Token use"]
+    assert result == "WARN" and "nothing is saved for this session" in detail
+    folder = claude_usage.folder(tmp_path / "data")
+    folder.mkdir()
+    (folder / "one.jsonl").write_text(json.dumps({"at": 1, "sequence": 1}) + "\n")
+    assert doctor("--session", "one")["Token use"] == ("OK", "Measured for this session")
+
+
+def test_a_receiver_that_does_not_fit_is_named(doctor, receive, tmp_path):
+    port = receive(tmp_path / "another organization")
+    _measure(doctor, port)
+    detail = doctor()["Token use"][1]
+    assert "another organization" in detail and f"receive --port {port}" in detail and "lacks" not in detail
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        silent.listen()
+        threading.Thread(target=lambda: silent.accept()[0].close()).start()
+        _measure(doctor, silent.getsockname()[1])
+        assert "another program or an older receiver" in doctor()["Token use"][1]
+
+
+@pytest.mark.parametrize("endpoint", ["https://telemetry.example.com/v1/logs", "http://127.0.0.1:port/v1/logs"])
+def test_telemetry_that_goes_elsewhere_is_left_alone(doctor, endpoint):
+    _measure(doctor, 1, OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=endpoint)
+    result, detail = doctor()["Token use"]
+    assert result == "WARN" and "somewhere else" in detail and "Start it" not in detail

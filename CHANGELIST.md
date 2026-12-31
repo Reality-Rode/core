@@ -1,17 +1,15 @@
 ## Summary
 
-Agents can offer a local draft about a possible Reality Rode defect, and the customer can edit or dismiss it in the dashboard. The feature is off by default and cannot send anything.
+`/realityrode:check` now says whether token use is measured and names each missing part with its fix. It changes nothing.
 
 ## Changes
 
-- `propose_bug_report` appears on the knowledge server only when `RR_BUG_REPORT_DRAFTS=1`. It posts once to the dashboard on `127.0.0.1` and never reports a draft without confirmation.
-- The dashboard keeps drafts in memory, groups similar observations from one task, remembers dismissals and discards unanswered drafts after 24 hours.
-- Text that looks private is refused when an agent proposes it and again when the customer edits it.
-- A notice opens the review, with edit, cancel and dismiss. There is no send route, signing key or enrollment.
-- `docs/bug-report-drafts.md` explains setup and limits.
+- A new `Token use` line checks the telemetry settings in the personal Claude Code settings, the receiver, the organization it saves to and whether the current session was saved.
+- A new `WARN` result means that RealityRode works but an optional part does not. It never makes the check fail.
+- The receiver answers one local request with an ID of its data folder. The ID does not contain the path. Web pages are refused.
+- The check skill reports `WARN` lines and does not repair anything unless the user asks.
 
 ## Verification
 
-- Dashboard tests cover default off, access, grouping, dismissal, expiry, edits and private text. One runs the whole flow with connections, processes and file writes blocked.
-- Python tests cover the off state, local-only delivery, redirects and unconfirmed replies.
-- A browser run used the real agent tool with the real dashboard: propose, review, blocked edit, cancel, save, dismiss and repeat.
+- Tests cover missing and broken settings, a stopped receiver, another organization's receiver, an unknown program on the port, telemetry that goes elsewhere and a measured session.
+- A receiver started before this change must be restarted once.
