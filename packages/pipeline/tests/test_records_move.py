@@ -12,12 +12,12 @@ import tempfile
 import pytest
 
 from knowledge import mcp_server
-from pipeline import (dashboard_export, git_attribution, organization_manager, project_onboarding, record_backup,
-                      records_move, session_hook, team_setup)
+from pipeline import (claude_receiver, dashboard_export, git_attribution, organization_manager, project_board,
+                      project_onboarding, record_backup, records_move, session_hook, team_setup)
 from pipeline.authoring import _authoring_lock
 from pipeline.org_context import resolve_org
 from pipeline.orgs import _CreationLock, list_orgs
-from pipeline.records_location import MARKER, POINTER
+from pipeline.records_location import MARKER, POINTER, RecordsLocationError
 from pipeline.records_move import MoveError, main, move, preview, remove_original, status, use
 from pipeline.run_management import STORE_FILENAME
 from pipeline.session_management import direct_session_lock, session_file_lock
@@ -251,6 +251,54 @@ def test_a_move_waits_for_team_setup(checkout, home):
     go(checkout, home)
     with pytest.raises(ValueError, match="records moved"), _CreationLock(control / "lock"):
         pass
+
+
+def test_a_move_waits_for_a_projects_page_save(checkout, home):
+    lock = checkout / "data" / "project-board" / ".lock"
+    lock.parent.mkdir()
+    code = preview(checkout, home, now=LATER)["confirm"]
+    with _CreationLock(lock), pytest.raises(ValueError):
+        move(checkout, home, code, now=LATER)
+    assert not (checkout / POINTER).exists() and not home.exists()
+
+
+def test_the_projects_page_does_not_mix_organizations_after_a_move(checkout, home):
+    go(checkout, home)
+    assert project_board.Board(resolve_org(checkout)).data_dirs() == [home / "default" / "data"]
+    assert project_board.Board(resolve_org(checkout, "alpha")).data_dirs() == [home / "orgs" / "alpha" / "data"]
+
+
+def test_a_running_usage_receiver_follows_the_records(checkout, home):
+    data = resolve_org(checkout).data_dir
+    with claude_receiver.Receiver(data, 0, lambda: resolve_org(checkout).data_dir) as server, \
+            claude_receiver.Receiver(data, 0) as fixed:
+        assert server.folder() == fixed.folder() == data
+        go(checkout, home)
+        assert server.folder() == home / "default" / "data"
+        with pytest.raises(RecordsLocationError, match="Start the receiver again"):
+            fixed.folder()
+
+
+def test_a_late_write_to_the_original_is_reported(checkout, home, monkeypatch):
+    confirm = records_move._confirm_switch
+
+    def late(*args):
+        confirm(*args)
+        write(checkout / "data" / "role-runs.jsonl", "a program without a lock wrote this")
+
+    monkeypatch.setattr(records_move, "_confirm_switch", late)
+    assert go(checkout, home)["changed_in_original"] == ["data/role-runs.jsonl"]
+    assert status(checkout)["changed_in_original"] == ["data/role-runs.jsonl"]
+    with pytest.raises(MoveError, match="1 original files changed"):
+        remove_original(checkout)
+
+
+def test_copies_are_on_disk_before_the_switch(checkout, home, monkeypatch):
+    synced, sync = [], os.fsync
+    monkeypatch.setattr(records_move.os, "fsync", lambda handle: (synced.append((checkout / POINTER).exists()), sync(handle)))
+    go(checkout, home)
+    # Every regular file is synced before the setting exists. SQLite syncs its own copies.
+    assert synced.count(False) >= sum(path.is_file() for path in home.rglob("*") if path.suffix != ".sqlite3")
 
 
 def test_a_running_knowledge_server_follows_the_records(checkout, home, monkeypatch):

@@ -368,6 +368,21 @@ def test_specialist_ticket_requires_explicit_role_and_bounded_paths(artist_proje
     assert not row["passed"] and "assigned-paths" in row["git_check"]["violations"]
 
 
+@pytest.mark.parametrize("claim", ["Art/World", "Art/World/Town"])
+@pytest.mark.parametrize("exists", [True, False])
+def test_specialist_folder_needs_no_final_slash(artist_project, claim, exists):
+    cli, _, project = artist_project
+    if exists:
+        (project / claim).mkdir(parents=True)
+    args = ("admit", "--task", "Assign role-environment", "--auto-role", "--assigned-paths")
+    assert cli(*args, claim, "--session", "art")["assigned_paths"] == [claim]
+    (project / claim).mkdir(parents=True, exist_ok=True)
+    (project / claim / "model.txt").write_text("candidate", encoding="utf-8")
+    assert cli("record", "--session", "art", "--actions", "edit_file", "--shell-ran", "--outcome", "passed")["passed"]
+    for number, other in enumerate(("Art", "Art/World2", "Art/Cast")):
+        assert not cli(*args, other, "--session", f"other-{number}", ok=False)["ok"]
+
+
 def test_specialist_needs_active_team_membership_and_valid_roots(artist_project):
     cli, org, _ = artist_project
     manifest = org / "org.yaml"

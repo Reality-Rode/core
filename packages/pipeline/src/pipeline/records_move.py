@@ -199,6 +199,8 @@ def _copy_file(path: Path, entry: os.stat_result, target: Path, stage: Path) -> 
                 while block := stream.read(1 << 20):
                     digest.update(block)
                     copy.write(block)
+                copy.flush()
+                os.fsync(copy.fileno())  # A power cut after the switch must not leave empty copies.
     if database:
         _copy_sqlite(path, target, stage)
     elif _digest(target)[1] != digest.hexdigest():
@@ -223,6 +225,18 @@ def _copy(root: Path, stage: Path) -> dict[str, list[int]]:
         except (OSError, sqlite3.Error) as exc:
             raise MoveError(f"{label}: {_reason(exc)}") from exc
     return copied
+
+
+def _sync_folders(*folders: Path) -> None:
+    """Linux needs this for new names to survive a power cut. Windows records them itself."""
+    if os.name == "nt":
+        return
+    for folder in folders:
+        handle = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(handle)
+        finally:
+            os.close(handle)
 
 
 def _convert_attribution(root: Path, stage: Path, home: Path) -> dict:
@@ -274,22 +288,36 @@ def move(repo: Path, home: Path, confirm: str, *, now: datetime | None = None) -
                 if (control := org.data_dir / ".team-setup").is_dir():
                     locks.enter_context(_waiting(lambda path=control / "lock": _CreationLock(path)))
                 locks.enter_context(_waiting(lambda org=org: _authoring_lock(org)))
+                if (board := org.data_dir / "project-board").is_dir():
+                    locks.enter_context(_waiting(lambda path=board / ".lock": _CreationLock(path)))
             orgs, _ = _check(root, home, now)
             if confirm != _move_token(root, home, orgs) or _inventory(root) != copied:
                 raise MoveError("Records changed during the copy. Stop the dashboard and agents, then try again")
             if os.path.lexists(home):
                 home.rmdir()  # Fails if anything was added meanwhile.
+            _sync_folders(*(Path(folder) for folder, _, _ in os.walk(stage)))
             _publish(stage, _io(home))
             published = True
+            _sync_folders(home.parent)
             _write_json(pointer, {"tool": TOOL, "schema": 1, "id": home_id, "home": str(home)})
+            _sync_folders(root)
             _confirm_switch(root, home, orgs)
     except BaseException:
         # Once the setting exists, other programs can write to the new folder, so never delete it.
         if not os.path.lexists(pointer) and not isinstance(sys.exception(), _NotSwitched):
             _remove_tree(_io(home) if published else stage)
         raise
+    try:
+        late = _changed(copied, _inventory(root))
+    except (OSError, MoveError):
+        late = None  # The records already moved. `status` tries again.
     return {"moved": True, "from": str(root), "to": str(home), "organizations": plan["organizations"], "files": len(copied),
-            **converted, "original_kept": True}
+            **converted, "original_kept": True, "changed_in_original": late}
+
+
+def _changed(before: dict, after: dict) -> list[str]:
+    """List originals that a program still wrote to. The records folder does not have those changes."""
+    return sorted(label for label, item in after.items() if before.get(label) != item)
 
 
 def _confirm_switch(root: Path, home: Path, before: list[OrgPaths]) -> None:
@@ -364,7 +392,7 @@ def remove_original(repo: Path, confirm: str | None = None) -> dict:
     """Delete the checkout's old copy after a move. Refuse if anything in it changed since."""
     root = _root(repo)
     home, listed, present = _original(root)
-    changed = sorted(label for label, item in present.items() if listed.get(label) != item)
+    changed = _changed(listed, present)
     if changed:
         raise MoveError(f"{len(changed)} original files changed after the move, so nothing was removed. First: {changed[0]}")
     absent, kept = _absent(home, present)
@@ -397,10 +425,11 @@ def status(repo: Path) -> dict:
     if home is None:
         return {"records": str(root), "outside": False}
     try:
-        kept = bool(_original(root)[2])
+        _, listed, present = _original(root)
     except MoveError:
-        kept = False
-    return {"records": str(record_root(root)), "home": str(home), "outside": True, "original_kept": kept}
+        listed = present = {}
+    return {"records": str(record_root(root)), "home": str(home), "outside": True,
+            "original_kept": bool(present), "changed_in_original": _changed(listed, present)}
 
 
 def main(argv: list[str] | None = None) -> int:

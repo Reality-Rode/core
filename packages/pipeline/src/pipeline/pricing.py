@@ -47,7 +47,11 @@ def anthropic_rates(page):
         amounts = re.findall(r"\$([0-9]+(?:\.[0-9]+)?)\s*/\s*MTok", text)
         if name and len(amounts) == 5:
             slug = "claude-" + name.group(1).lower() + "-" + name.group(2).replace(".", "-")
-            rates[slug] = dict(input=float(amounts[0]), output=float(amounts[1]), cached=float(amounts[4]))
+            rates[slug] = dict(input=float(amounts[0]), output=float(amounts[1]), cached=float(amounts[4]),
+                               cache_write_5m=float(amounts[2]), cache_write_1h=float(amounts[3]))
+            # Longer prompts have higher prices, which are not collected.
+            if limit := re.search(r"for prompts up to ([0-9,]+) tokens", text):
+                rates[slug]["max_prompt"] = int(limit.group(1).replace(",", ""))
     return rates
 
 

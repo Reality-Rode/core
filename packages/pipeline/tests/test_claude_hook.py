@@ -771,6 +771,27 @@ def test_a_documentation_assignment_allows_only_documents(host, path, decision):
     assert host.policy("Write", file_path=path)[0] == decision
 
 
+def test_a_folder_assigned_without_a_final_slash_can_be_edited(host):
+    host.git("init", "-q")
+    host.assign("src/game,notes.md")
+    for path in ("src/game/a.py", "src/game/levels/one.py", "notes.md"):
+        assert host.policy("Write", file_path=path)[0] is None, path
+    for path in ("src/game2/a.py", "src/a.py", "notes.md.bak"):
+        assert host.policy("Write", file_path=path)[0] == "deny", path
+
+
+def test_a_read_only_session_is_told_so_in_its_notes(host):
+    host.prompt()
+    adapter = host.adapter()
+    state = adapter.load(SESSION)
+    reply = adapter.show(SESSION, state)
+    assert "read-only" not in adapter.context(SESSION, state, reply)
+    assert "This session is read-only" in adapter.context(SESSION, state, reply | {"assigned_paths": []})
+    paths = {"assigned_paths": ["docs/"], "forbidden": ["edit-code"]}
+    assert "This session is read-only" in adapter.context(SESSION, state, reply | paths)
+    assert "Edit only these" in adapter.context(SESSION, state, reply | paths | {"docs_only": True})
+
+
 def test_a_studio_step_without_paths_is_read_only(host):
     host.prompt()
     saved = host.data / "role-sessions" / f"{SESSION}.json"

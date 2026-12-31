@@ -563,3 +563,46 @@ test("named catalogs validate scope, discard stale responses and recover from er
   assert.equal(await revision(retry), "recovered");
   assert.equal(app.exports("studio").length, 0);
 });
+
+test("project board writes are not telemetry, but records beside them still are", async t => {
+  const app = setup(t);
+  void app.request("/data/metrics.json");
+  const [initial] = app.exports("default");
+  writeFiles(initial, "default");
+  initial.finish();
+  const studio = app.request("/data/orgs/studio/metrics.json");
+  app.lists()[0].finish(null, JSON.stringify(currentOrgs));
+  await nextTurn();
+  const [named] = app.exports("studio");
+  writeFiles(named, "studio");
+  named.finish();
+  assert.equal(await revision(studio), "studio");
+  for (const file of ["project-board", "project-board\\board.json", "project-board/index-cache.json",
+    "project-board\\.board.json.1.tmp"]) {
+    app.event("data", file, "rename");
+    app.event("data", file);
+    app.event("orgs", `studio\\data\\${file}`, "rename");
+    app.event("orgs", `studio/data/${file}`);
+  }
+  // Windows reports the parent folders when the board folder is created inside them.
+  app.event("orgs", "studio\\data");
+  app.event("orgs", "studio");
+  app.tick(1000);
+  assert.equal(app.exports("default").length, 1);
+  assert.equal(app.exports("studio").length, 1);
+  assert.equal(app.lists().length, 1);
+  assert.equal(await revision(app.request("/data/orgs/studio/metrics.json")), "studio");
+  assert.equal(await revision(app.request("/data/orgs/default/metrics.json")), "default");
+
+  app.event("data", "role-sessions\\a.json");
+  app.event("orgs", "studio\\data\\role-sessions\\a.json");
+  app.tick(400);
+  assert.equal(app.exports("default").length, 2);
+  assert.equal(app.exports("studio").length, 2);
+  // A replaced data folder still discards what was read from the old one.
+  app.event("orgs", "studio\\data", "rename");
+  const replaced = app.request("/data/orgs/studio/metrics.json");
+  assert.equal(app.lists().length, 2);
+  app.lists()[1].finish(null, JSON.stringify(currentOrgs.slice(0, 1)));
+  assert.equal((await replaced).status, 404);
+});
