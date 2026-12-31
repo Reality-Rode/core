@@ -4,6 +4,7 @@ import { ErrorBanner } from "@/components/shell";
 import { studioRequest, StudioRequestError, type WorkflowCandidate } from "@/components/CodexSetup";
 import { WorkflowDocuments } from "@/components/WorkflowDocuments";
 import type { WorkflowCatalogRow } from "@/lib/api";
+import type { SectionEdits } from "@/lib/studioDrafts";
 
 const controlClass = "rounded-control border border-border bg-page px-2.5 py-1.5 text-xs";
 
@@ -35,6 +36,16 @@ export function locateWorkflowSection(markdown: string, section: Section) {
   return { source, start: offset + start, end: offset + start + source.length };
 }
 
+const sectionText = (source: string) => source.replaceAll("\r\n", "\n");
+
+/** Section text that still applies to this Markdown. The rest was applied or replaced by a later edit. */
+export function pendingSections(markdown: string, edits: SectionEdits): SectionEdits {
+  return Object.fromEntries(Object.entries(edits).filter(([section, edit]) => {
+    const range = locateWorkflowSection(markdown, section as Section);
+    return range && sectionText(range.source) === edit.source;
+  }));
+}
+
 const sectionDetails = {
   communication: {
     title: "Communication channels",
@@ -49,15 +60,18 @@ const sectionDetails = {
 function SectionEditor({
   section,
   source,
+  value,
   disabled,
+  onChange,
   onApply,
 }: {
   section: Section;
   source: string;
+  value: string;
   disabled: boolean;
+  onChange: (value: string) => void;
   onApply: (source: string) => void;
 }) {
-  const [value, setValue] = useState(source);
   const detail = sectionDetails[section];
   const validSection =
     value.startsWith(`${section}:`) &&
@@ -72,18 +86,14 @@ function SectionEditor({
           rows={section === "communication" ? 6 : 4}
           value={value}
           disabled={disabled}
-          onChange={(event) => setValue(event.target.value)}
+          onChange={(event) => onChange(event.target.value)}
           className="rounded-control border border-border bg-page p-2 font-mono text-xs"
         />
       </label>
       <button
         type="button"
         disabled={disabled || value === source || !validSection}
-        onClick={() => {
-          const next = value.trimEnd();
-          setValue(next);
-          onApply(next);
-        }}
+        onClick={() => onApply(value.trimEnd())}
         className={`${controlClass} font-medium hover:bg-surface disabled:opacity-50`}
       >
         Apply to Markdown
@@ -95,11 +105,16 @@ function SectionEditor({
 
 export function WorkflowFields({
   markdown,
+  edits,
   disabled,
+  onEdit,
   onChange,
 }: {
   markdown: string;
+  // Text typed here but not yet applied to the Markdown, by section.
+  edits: SectionEdits;
   disabled: boolean;
+  onEdit: (edits: SectionEdits) => void;
   onChange: (markdown: string) => void;
 }) {
   const sections = (Object.keys(sectionDetails) as Section[]).flatMap((section) => {
@@ -107,6 +122,10 @@ export function WorkflowFields({
     return range ? [{ section, ...range }] : [];
   });
   if (!sections.length) return null;
+  const edit = (section: Section, source: string, text: string) => {
+    const { [section]: _, ...rest } = edits;
+    onEdit(text === source ? rest : { ...rest, [section]: { source, text } });
+  };
 
   return (
     <div className="space-y-3 rounded-control border border-border bg-surface-subtle p-3">
@@ -114,8 +133,10 @@ export function WorkflowFields({
         <SectionEditor
           key={`${section}:${source}`}
           section={section}
-          source={source.replaceAll("\r\n", "\n")}
+          source={sectionText(source)}
+          value={edits[section]?.text ?? sectionText(source)}
           disabled={disabled}
+          onChange={(value) => edit(section, sectionText(source), value)}
           onApply={(next) => {
             const replacement = source.includes("\r\n") ? next.replaceAll("\n", "\r\n") : next;
             onChange(markdown.slice(0, start) + replacement + markdown.slice(end));
