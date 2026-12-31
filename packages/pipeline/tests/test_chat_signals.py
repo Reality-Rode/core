@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from pipeline import chat_signals, claude_hook, codex_hook, project_board, session_hook, showcase
+from pipeline import chat_signals, claude_hook, codex_hook, opencode_hook, project_board, session_hook, showcase
 from pipeline.org_context import resolve_org
 from test_claude_hook import AGENT, ROOT, SESSION, Host, context
 from test_project_board import _git, _repository
@@ -535,24 +535,28 @@ def test_the_note_names_the_commands_for_the_main_chat_only(chat):
     assert len(note) + len(added[2]) - 1 < 450
 
 
-def test_codex_sees_and_saves_nothing_new(chat, monkeypatch, capsys):
+@pytest.mark.parametrize("module", [codex_hook, opencode_hook])
+def test_other_applications_see_and_save_nothing_new(chat, monkeypatch, capsys, module):
     event = {"session_id": SESSION, "cwd": str(chat.project), "session_title": "Title", "prompt": "Implement the login form",
              "tool_name": "Bash", "tool_use_id": "1", "tool_input": {"command": "ls"}}
     monkeypatch.setattr(codex_hook.Adapter, "harness", claude_hook.Adapter.harness)
     monkeypatch.delenv("CLAUDE_PROJECT_DIR")
     monkeypatch.setattr(codex_hook.Adapter, "_measure", lambda *_: {})
-    for name in ("UserPromptSubmit", "PostToolUse", "Stop"):
+    folder, seen = chat.data / module.Adapter.drafts / SESSION, ""
+    for name in ("UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"):
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps({**event, "hook_event_name": name}).encode())))
         capsys.readouterr()
-        assert codex_hook.main([*chat.options(), name]) == 0
-        output = capsys.readouterr().out
-        assert "share --session" not in output and "waiting --session" not in output and "--name" not in output
-    assert (chat.data / "codex-sessions" / SESSION / "state.json").exists()
+        assert module.main([*chat.options(), name]) == 0
+        seen += capsys.readouterr().out
+        if (folder / "context.md").exists():  # OpenCode's plugin reads the context from this file.
+            seen += (folder / "context.md").read_text(encoding="utf-8")
+        assert {path.name for path in folder.glob("*")} <= {"state.json", "actions", "role-pack.md", "context.md", "ended"}
+    assert f"complete --session {SESSION}" in seen
+    assert not any(text in seen for text in ("share --session", "waiting --session", "--name"))
     assert not {"waiting", "chat-names"} & {path.name for path in chat.data.iterdir()}
-    assert {path.name for path in (chat.data / "codex-sessions" / SESSION).iterdir()} <= {"state.json", "actions", "role-pack.md"}
     for command in (["waiting"], ["share", "--file", "a"], ["complete", "--outcome", "passed", "--name", "a"]):
         with pytest.raises(SystemExit):
-            codex_hook.main([*chat.options(), *command, "--session", SESSION])
+            module.main([*chat.options(), *command, "--session", SESSION])
 
 
 def test_a_failure_here_never_reaches_the_chat(chat, monkeypatch):
