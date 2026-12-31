@@ -14,7 +14,7 @@ check at the end of a task stays the final evidence.
 
 Tool events run on every call, so the harness is imported only when it is needed.
 
-`codex_hook` reuses this adapter for Codex and overrides what differs there.
+`codex_hook` and `grok_hook` reuse this adapter and override what differs there.
 """
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ POLICY_MATCHER = f"^(?!({'|'.join(_OTHER_TOOLS)})$)"
 POLICY_ON_FAILURE = "block"
 MIN_VERSION = (2, 1, 295)
 # The plugin starts this module through realityrode.py. Windows ignores the case of file names.
-_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|session)_hook|realityrode\.py", re.IGNORECASE)
+_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|grok|session)_hook|realityrode\.py", re.IGNORECASE)
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
 
@@ -586,6 +586,10 @@ class Adapter:
                 self.save(key, state)
         return {}
 
+    def compacted(self, event: dict[str, Any]) -> dict[str, Any]:
+        """Claude Code and Codex start the session again instead, with `compact` as its source."""
+        return {}
+
     def session_end(self, event: dict[str, Any]) -> dict[str, Any]:
         """Leave a mark. Claude Code allows too little time here to record."""
         folder = self.folder(_identifier(event, "session_id"))
@@ -986,7 +990,7 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
             "SessionStart": adapter.session_start, "UserPromptSubmit": adapter.prompt,
             "PreToolUse": adapter.policy, "PostToolUse": adapter.tool, "PostToolUseFailure": adapter.tool,
             "SubagentStart": adapter.subagent_start, "SubagentStop": adapter.subagent_stop,
-            "Stop": adapter.stop, "SessionEnd": adapter.session_end,
+            "PostCompact": adapter.compacted, "Stop": adapter.stop, "SessionEnd": adapter.session_end,
         }[args.event](event)
         adapter.recovered(event)
     except Exception as exc:  # A silent failure would look like a working session.

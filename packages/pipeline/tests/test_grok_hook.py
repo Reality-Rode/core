@@ -1,0 +1,173 @@
+"""What the Grok Build hook adapter does differently from Claude Code's. No CLI is needed."""
+import io
+import json
+from pathlib import Path
+import sys
+
+from pipeline import claude_hook, grok_hook, grok_plugin
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+SESSION = "01a2ccd9-4302-7d51-8fc0-e50c92f2a39b"
+AGENT = "01a2ccd9-43fe-7213-ad51-6615a468b8c4"
+NESTED = "01a2ccd9-4400-7213-ad51-6615a468b8c5"
+IMPLEMENT = "Implement the login form"
+ACTIVE = "RealityRode is active. Session: "
+
+
+@pytest.fixture
+def fire(tmp_path, monkeypatch, capsys):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))  # Grok Build sets this too.
+    monkeypatch.setenv("AI_AGENT", "claude-code_1-0-0_agent")  # Left over from Claude Code.
+    monkeypatch.delenv("GROK_SHELL", raising=False)
+    monkeypatch.chdir(project)
+    options = [f"--data-dir={tmp_path / 'data'}", f"--knowledge-dir={ROOT / 'knowledge'}"]
+
+    def send(name, **changes):
+        event = {"session_id": SESSION, "cwd": str(project), "hook_event_name": name, "tool_use_id": "call_1", **changes}
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode())))
+        capsys.readouterr()
+        assert grok_hook.main([*options, name]) == 0
+        return json.loads(capsys.readouterr().out)
+    send.project, send.data, send.options = project, tmp_path / "data", options
+    return send
+
+
+def _tool(fire, name, tool, **changes):
+    arguments = changes.pop("tool_input", {})
+    return fire(name, tool_name=tool, tool_input=arguments, **changes).get("hookSpecificOutput", {})
+
+
+def _decision(fire, tool, **changes):
+    return _tool(fire, "PreToolUse", tool, **changes).get("permissionDecision")
+
+
+def _start(fire, prompt=IMPLEMENT):
+    """Admit a session and let a first result bring the role pack."""
+    assert "hookSpecificOutput" not in fire("UserPromptSubmit", prompt=prompt)
+    return _tool(fire, "PostToolUse", "list_dir")["additionalContext"]
+
+
+def _assign(fire, *paths, key=SESSION):
+    path = fire.data / "role-sessions" / f"{key}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "assigned_paths": paths}), encoding="utf-8")
+
+
+def test_the_role_pack_waits_for_the_first_result(fire):
+    fire("SessionStart", source="new")
+    assert "hookSpecificOutput" not in fire("UserPromptSubmit", prompt=IMPLEMENT)
+    for tool, arguments in (("write", {"file_path": "a.py"}), ("run_terminal_command", {"command": "make"}), ("other", {})):
+        reply = _tool(fire, "PreToolUse", tool, tool_input=arguments)
+        assert reply["permissionDecision"] == "deny" and len(reply["permissionDecisionReason"]) < 256
+    assert _decision(fire, "list_dir") is None
+    assert _decision(fire, "run_terminal_command", tool_input={"command": "ls"}) is None
+    assert ACTIVE + SESSION in _tool(fire, "PostToolUse", "list_dir")["additionalContext"]
+    assert _tool(fire, "PostToolUse", "list_dir") == {}
+    assert _decision(fire, "write", tool_input={"file_path": "a.py"}) is None
+
+
+def test_a_reopened_session_gets_no_second_copy_unless_the_first_never_arrived(fire):
+    fire("UserPromptSubmit", prompt=IMPLEMENT)
+    fire("SessionStart", source="load")
+    assert _tool(fire, "PostToolUse", "list_dir")["additionalContext"].count(ACTIVE) == 1
+    fire("SessionStart", source="load")
+    assert _tool(fire, "PostToolUse", "list_dir") == {}
+
+
+def test_a_slow_session_start_does_not_drop_the_role_pack(fire):
+    """Grok Build can send the first prompt before the hook for the new session has finished."""
+    fire("UserPromptSubmit", prompt=IMPLEMENT)
+    fire("SessionStart", source="new")
+    assert ACTIVE in _tool(fire, "PostToolUse", "list_dir")["additionalContext"]
+
+
+def test_a_compaction_sends_the_role_pack_once_more(fire):
+    _start(fire)
+    assert "hookSpecificOutput" not in fire("PostCompact", trigger="auto")
+    assert _tool(fire, "PostToolUse", "list_dir")["additionalContext"].count(ACTIVE) == 1
+    fire("PostCompact", trigger="auto")
+    fire("PostCompact", trigger="manual")
+    assert _tool(fire, "PostToolUse", "list_dir")["additionalContext"].count(ACTIVE) == 1
+
+
+def test_a_failed_admission_leaves_the_session_read_only(fire):
+    reply = _tool(fire, "PreToolUse", "write", tool_input={"file_path": "a.py"})
+    assert reply["permissionDecision"] == "deny" and "not admitted" in reply["permissionDecisionReason"]
+    assert _decision(fire, "write", session_id=AGENT, agent_type="explore", tool_input={"file_path": "a.py"}) == "deny"
+
+
+@pytest.mark.parametrize("tool, name", [
+    ("write", "file_path"), ("search_replace", "file_path"), ("StrReplace", "path"), ("Write", "path"), ("Delete", "path"),
+    ("EditNotebook", "target_notebook")])
+def test_every_edit_tool_stays_in_the_assigned_paths(fire, tool, name):
+    _start(fire)
+    _assign(fire, "src/")
+    inside, outside = fire.project / "src" / "a.py", fire.project / "b.py"
+    for path in (str(inside), "src/a.py", inside.as_uri()):
+        assert _decision(fire, tool, tool_input={name: path}) is None, path
+    for path in (str(outside), "b.py", outside.as_uri(), "src/../b.py", "~/src/a.py"):
+        assert _decision(fire, tool, tool_input={name: path}) == "deny", path
+    assert _decision(fire, tool) == "deny"  # It names no file.
+    assert _decision(fire, tool, cwd=str(fire.project / "src"), tool_input={name: "a.py"}) is None
+
+
+def test_a_reading_role_asks_unless_nobody_can_answer(fire, tmp_path):
+    _start(fire, "Review the diff")
+    log = tmp_path / "updates.jsonl"
+    call = {"tool_input": {"command": "make test"}, "transcript_path": str(log)}
+    assert _decision(fire, "run_terminal_command", **call) == _decision(fire, "monitor", **call) == "ask"
+    (tmp_path / "summary.json").write_text('{"session_kind": "headless"}')
+    reply = _tool(fire, "PreToolUse", "run_terminal_command", **call)
+    assert reply["permissionDecision"] == "deny" and len(reply["permissionDecisionReason"]) < 256
+    for name in ("realityrode-knowledge__retrieve", "plugin_realityrode_realityrode-knowledge__search"):
+        assert _decision(fire, name) is None
+    assert _decision(fire, "github__create_issue", **call) == "deny"
+
+
+def test_an_agent_is_linked_to_the_session_that_owns_it(fire):
+    _start(fire)
+    _assign(fire, "src/")
+    started = fire("SubagentStart", agent_id=AGENT, agent_type="general-purpose")
+    assert f"{ACTIVE}{SESSION}-{AGENT}" in started["hookSpecificOutput"]["additionalContext"]
+    # An agent's later events carry only its own ID.
+    own = {"session_id": AGENT, "agent_type": "general-purpose"}
+    assert fire("UserPromptSubmit", prompt="Review the diff", **own) == {}
+    assert _decision(fire, "write", tool_input={"file_path": "src/a.py"}, **own) is None
+    assert _decision(fire, "write", tool_input={"file_path": "b.py"}, **own) == "deny"
+    # An agent of an agent still works inside the paths of the first session.
+    fire("SubagentStart", session_id=AGENT, agent_id=NESTED, agent_type="general-purpose")
+    nested = {"session_id": NESTED, "agent_type": "general-purpose"}
+    assert _decision(fire, "write", tool_input={"file_path": "b.py"}, **nested) == "deny"
+    _tool(fire, "PostToolUse", "write", tool_input={"file_path": "src/a.py"}, **own)
+    fire("SubagentStop", session_id=AGENT, agent_id=AGENT, agent_type="general-purpose")
+    fire("SessionEnd", **own)
+    [record] = [json.loads(line) for line in (fire.data / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert record["id"] == f"run-{SESSION}-{AGENT}-1"
+    assert not (fire.data / "grok-sessions" / SESSION / "ended").exists()
+
+
+def test_the_size_comes_from_the_end_of_the_log(tmp_path):
+    def entry(at, size, **other):
+        return json.dumps({"timestamp": at, "params": {"_meta": {"totalTokens": size}, **other}})
+
+    log = tmp_path / "updates.jsonl"
+    total = json.dumps({"timestamp": 30, "params": {"update": {"usage": {"totalTokens": 999_999}}, "_meta": {}}})
+    log.write_text("\n".join([entry(10, 5_000), entry(20, 120_000), total, entry(40, 7)[:-9]]))
+    assert grok_hook._last_size(log, 0) == 120_000
+    assert grok_hook._last_size(log, 25) is None  # From before a compaction.
+
+
+def test_setup_keeps_a_folder_it_did_not_create(tmp_path):
+    folder = tmp_path / "plugin"
+    grok_plugin.build(folder, ["python", "a file.py"])
+    hooks = json.loads((folder / "hooks" / "hooks.json").read_text())["hooks"]
+    assert set(hooks) == set(grok_hook.Adapter.events)
+    assert [name for name, [group] in hooks.items() if group["hooks"][0].get("failClosed")] == ["PreToolUse"]
+    grok_plugin.build(folder, ["python", "a file.py"])
+    (folder / "generated-by-realityrode").unlink()
+    with pytest.raises(claude_hook.HookError, match="was not created"):
+        grok_plugin.build(folder, ["python"])
