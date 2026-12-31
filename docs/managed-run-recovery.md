@@ -1,31 +1,50 @@
 # Recover a session or managed run
 
-In local Studio, open a staged proposal and look under **Runs and sessions
+In local Studio, open a staged proposal and look under **Managed runs
 blocking promotion**. Approval uses the same dependency checks. A managed
-run can depend on a changed workflow, role or policy through its saved steps,
-the current workflow or the organization configuration pinned by the run. A
-direct session can depend on an edited workflow or a role in its active
-assignment. Choose **Review blockers in All teams** if the current selection
-hides a blocker. **Could not check blockers** means the lookup failed. Use
+run stops for good if its rules change, so it blocks the approval. It can
+depend on a changed workflow, role or policy through its saved steps, the
+current workflow or the organization configuration pinned by the run. Choose
+**Review blockers in All teams** if the current selection hides a blocker. **Could not check blockers** means the lookup failed. Use
 **Refresh blockers** to check again before approving.
 
 Add a live workflow to a team through **Add to team** in its proposal.
 The team derives its roles from its linked workflow steps. To assign a role
 to the team, include it in one of those steps.
 
+## Change a role or workflow while sessions are open
+
+Direct sessions never block an approval. Studio shows how many of them use the
+definition.
+
+- An open session keeps the role, policies, edit limits and step order it
+  started with. Admitting the same task again does not change them.
+- New sessions and new tasks use the new version. A handoff or rework starts a
+  new step, so it loads the current version of the next role.
+- A new task in the same open session uses the new version, but everything that
+  was forbidden before stays forbidden. The Git check still covers the earlier
+  edits. A handoff or a new session lifts this.
+- Each session record names the versions it used under `pack_versions`.
+- Permissions that the owner removes still end at once: a workflow, role or
+  folder taken away from the team, and `docs_editors` or `ticket_roles` entries.
+  Excluding a policy does not end a session that already has it. The session
+  keeps the policy until its next step.
+- To apply a change to open work at once, close its session and start a new one.
+
+Sessions started before this version did not save the step order. They continue
+from their current role in the changed workflow.
+
 ## Close a stuck direct session
 
 Finish active sessions in their original chat when possible. For a stuck
-session, choose **Inspect session in Run history** from the blocker or open
-**Teams and workflows → Run history → Open sessions**. The local owner can select the
+session, open **Teams and workflows → Run history → Open sessions**. The local owner can select the
 session, check its workflow and team, then choose **Cancel session** and
 confirm. Sessions without a team appear under **All teams**. If the session
 changed after it was listed, choose **Refresh sessions** and review it again.
 
 The history shows the session as cancelled. Local session commands will
 refuse to continue it. Work already running outside RealityRode may still
-finish there. Return to the proposal and use **Refresh blockers** to check
-whether you can promote it.
+finish there.
 
 ## Continue or restart a managed run
 

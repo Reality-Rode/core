@@ -95,27 +95,15 @@ class Impact:
         return None
 
 
-def _direct_blockers(org: OrgPaths, impact: Impact) -> list[dict]:
+def _open_sessions(org: OrgPaths, impact: Impact) -> int:
+    """Count open direct sessions that keep the current version. Only managed runs block a change."""
     if not impact.direct_ids:
-        return []
+        return 0
     from .session_management import iter_direct_sessions
 
-    rows = []
-    for row, state in iter_direct_sessions(org):
-        workflow_id, role_id = state.get("workflow_id"), state.get("role_id")
-        hashes = state.get("team_pack_hashes")
-        if (impact.direct_kind == "workflow" and isinstance(workflow_id, str)
-                and workflow_id in impact.direct_ids):
-            reason = "This session uses the changed workflow."
-        elif impact.direct_kind == "role" and (
-            (isinstance(role_id, str) and role_id in impact.direct_ids)
-            or (isinstance(hashes, dict) and impact.direct_ids.intersection(hashes))
-        ):
-            reason = "This session has the changed role in its assignment."
-        else:
-            continue
-        rows.append({**row, "block_reason": reason})
-    return sorted(rows, key=lambda row: (row["updated_at"] or "", row["reference"]), reverse=True)
+    field = "workflow_id" if impact.direct_kind == "workflow" else "role_id"
+    return sum(isinstance(state.get(field), str) and state[field] in impact.direct_ids
+               for _, state in iter_direct_sessions(org))
 
 
 def proposal_impact(org: OrgPaths, meta: dict, artifact: str = "") -> Impact:
@@ -198,8 +186,6 @@ def check_publication(org: OrgPaths, meta: dict, artifact: str) -> None:
     try:
         path = _store_path(org)
         impact = proposal_impact(org, meta, artifact)
-        if _direct_blockers(org, impact):
-            raise RunRequestError("Finish or close the affected sessions in Studio and refresh the proposal.")
         if not path.exists():
             return
         with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
@@ -382,7 +368,8 @@ def manage_runs(org: OrgPaths, payload: dict) -> dict:
         target = _target(org, payload["proposal_id"]) if "proposal_id" in payload else None
         result = {"ok": True, "runs": _list(org, payload, target)}
         if target is not None:
-            result["sessions"] = _direct_blockers(org, target)
+            # No session blocks a proposal. Clients still expect the list.
+            result.update(sessions=[], open_sessions=_open_sessions(org, target))
         return result
     if payload.get("action") == "cancel" and payload.keys() == {"action", "run_id", "expected_version"}:
         version = payload["expected_version"]
