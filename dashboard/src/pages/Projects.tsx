@@ -1,12 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Board } from "@/components/projects/Board";
 import { FeatureView } from "@/components/projects/FeatureView";
+import { NeedsList, ProjectsTabs } from "@/components/projects/NeedsList";
 import { linkClass, projectsLink } from "@/components/projects/shared";
 import { UnsortedView } from "@/components/projects/UnsortedView";
 import { useBoardActions } from "@/components/projects/useBoardActions";
 import { EmptyState, Page } from "@/components/shell";
 import { isAuthoringAvailable } from "@/lib/api";
+import { withWaiting } from "@/lib/needsYou";
 import { projectName, readingWords, useClock, useProjectBoard, type BoardFilter, type Reading, type SaveChange } from "@/lib/projectBoard";
 import { useTeamScope } from "@/lib/teamScope";
 
@@ -35,9 +37,16 @@ function FirstRead({ reading }: { reading: Reading | null }) {
 }
 
 export function ProjectsPage() {
-  const { organizationId, scopeQuery } = useTeamScope();
+  const { organizationId, scopeQuery, needs } = useTeamScope();
   const [params] = useSearchParams();
-  const { board, error, missing, held, reading, reload } = useProjectBoard(organizationId);
+  const { board: records, error, missing, held, reading, reload: reloadBoard } = useProjectBoard(organizationId);
+  const { items: waiting, missing: needsMissing, reload: reloadNeeds } = needs;
+  const board = useMemo(() => records && { ...records, features: withWaiting(records.features, waiting) }, [records, waiting]);
+  // A move or merge also changes which feature a waiting item belongs to.
+  const reload = useCallback(() => {
+    if (!needsMissing) void reloadNeeds();
+    return reloadBoard();
+  }, [needsMissing, reloadNeeds, reloadBoard]);
   const now = useClock();
   const actions = useBoardActions(organizationId, board, reload);
   // Where a feature's work was last moved, in case the move emptied it.
@@ -59,8 +68,17 @@ export function ProjectsPage() {
     Could not refresh. Showing the last records read. {error} <button type="button" className={linkClass} onClick={() => void reload()}>Retry</button>
   </p>;
 
+  if (params.get("view") === "needs") {
+    return <Page title="Projects" lede={SCOPE}>
+      <ProjectsTabs view="needs" needs={needs} scopeQuery={scopeQuery} />
+      <NeedsList needs={needs} now={now} scopeQuery={scopeQuery} />
+    </Page>;
+  }
+
+  const tabs = <ProjectsTabs view="projects" needs={needs} scopeQuery={scopeQuery} />;
   if (!board) {
     return <Page title="Projects" lede={SCOPE}>
+      {tabs}
       {missing ? <EmptyState title="Projects needs the local dashboard"
         hint="This copy has no service that reads records. Start the dashboard on your computer to use this page." />
         : error ? <p role="alert" className="text-sm text-secondary">{error} <button type="button" className={linkClass} onClick={() => void reload()}>Retry</button></p>
@@ -72,7 +90,7 @@ export function ProjectsPage() {
     const listed = board.features.find(item => item.id === featureId);
     const mergedInto = board.features.find(item => item.merged.some(entry => entry.id === featureId));
     // One read without the feature is not enough to drop what the person is doing.
-    const kept = listed || mergedInto ? undefined : held.find(item => item.id === featureId);
+    const kept = listed || mergedInto ? undefined : withWaiting(held, waiting).find(item => item.id === featureId);
     const feature = listed ?? kept;
     const destination = board.features.find(item => item.id === movedTo.current.get(featureId));
     return <Detail key={featureId} title={feature?.name ?? "Feature unavailable"} back={back}>
@@ -94,6 +112,7 @@ export function ProjectsPage() {
   }
 
   return <Page title="Projects" lede={SCOPE}>
+    {tabs}
     {notice}
     <Board board={board} now={now} scopeQuery={scopeQuery} filter={filter} onFilter={setFilter} save={save}
       expanded={expanded} onExpand={project => setExpanded(current => new Set(current).add(project))} />

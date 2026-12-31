@@ -7,7 +7,7 @@ import {
 
 // The first read parses every record once, which can take a while.
 const TIMEOUT_MS = 120_000;
-const ROUTE = /^\/api\/orgs\/([^/]+)\/projects(\/items)?$/;
+const ROUTE = /^\/api\/orgs\/([^/]+)\/projects(?:\/(items|needs))?$/;
 const QUEUE_LIMIT = 32;
 const ORG_ID = /^[a-z0-9][a-z0-9-]*$/;
 
@@ -90,7 +90,8 @@ export default function projectBoardPlugin(): Plugin {
         }
         if (!allowed) return send(res, 403);
 
-        const [, org, items] = route;
+        const [, org, part] = route;
+        const items = part === "items";
         const params = new URLSearchParams(query.join("?"));
         const feature = params.get("feature");
         const unsorted = params.get("unsorted");
@@ -106,7 +107,7 @@ export default function projectBoardPlugin(): Plugin {
           const version = req.headers["if-none-match"]?.replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
           const data = await read(items
             ? { kind: "items", org, ...(feature ? { feature } : { unsorted }) }
-            : { kind: "index", org, ...(version ? { version } : {}) });
+            : { kind: part ?? "index", org, ...(version ? { version } : {}) });
           if (data.notFound) return send(res, 404);
           if (data.error) {
             return unavailable(data.error,

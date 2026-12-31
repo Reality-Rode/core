@@ -4,7 +4,7 @@ import { definitionName, timeLabel } from "@/lib/displayNames";
 import { studioRequest } from "@/lib/studioRequest";
 import {
   dismissWatchdogAlerts, parseWatchdogDismissals, parseWatchdogLimits, scopeWatchdog, triageWatchdogAlerts,
-  undoWatchdogDismissals, watchdogAlertKey, watchdogSessions,
+  undoWatchdogDismissals, WATCHDOG_DISMISSALS_CHANGED, watchdogAlertKey, watchdogDismissalStorageKey, watchdogSessions,
   type WatchdogAlertVerdict, type WatchdogDraft, type WatchdogLimits, type WatchdogProfile, type WatchdogSession,
   type WatchdogSnapshot, type WatchdogTeam, type WatchdogUpdate,
 } from "@/lib/watchdog";
@@ -180,13 +180,16 @@ type WatchdogPanelProps = {
   organization: string;
   teamId?: string;
   team?: WatchdogTeam;
+  // Opens the panel once, then calls onOpened so the caller can drop the request.
+  startOpen?: boolean;
+  onOpened?: () => void;
 };
 
 export function WatchdogPanel(props: WatchdogPanelProps) {
   return <OrganizationWatchdogPanel key={props.organization} {...props} />;
 }
 
-function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanelProps) {
+function OrganizationWatchdogPanel({ organization, teamId, team, startOpen, onOpened }: WatchdogPanelProps) {
   const title = useId();
   const panelId = useId();
   const bulkFilterNoteId = useId();
@@ -198,7 +201,7 @@ function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanel
   const previewTimer = useRef<number | undefined>(undefined);
   const [mode, setMode] = useState<"closed" | "preview" | "pinned">("closed");
   const [visibleAlerts, setVisibleAlerts] = useState(ALL_ALERTS);
-  const dismissalStorageKey = `rr.watchdog.dismissed.v1.${organization}`;
+  const dismissalStorageKey = watchdogDismissalStorageKey(organization);
   const [dismissedAlerts, setDismissedAlerts] = useState(() => {
     try { return parseWatchdogDismissals(window.localStorage.getItem(dismissalStorageKey)); }
     catch { return new Set<string>(); }
@@ -257,6 +260,7 @@ function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanel
     setDismissedAlerts(next);
     try {
       window.localStorage.setItem(dismissalStorageKey, JSON.stringify([...next]));
+      window.dispatchEvent(new Event(WATCHDOG_DISMISSALS_CHANGED));
       setDismissalStorageError(false);
     } catch {
       setDismissalStorageError(true);
@@ -303,6 +307,12 @@ function OrganizationWatchdogPanel({ organization, teamId, team }: WatchdogPanel
   }, [cancelPreviewTimer]);
 
   useEffect(() => cancelPreviewTimer, [cancelPreviewTimer]);
+
+  useEffect(() => {
+    if (!startOpen) return;
+    setMode("pinned");
+    onOpened?.();
+  }, [startOpen, onOpened]);
 
   useEffect(() => {
     if (mode === "pinned" && !popup.current?.contains(document.activeElement)) {

@@ -9,7 +9,7 @@ export const primaryClass = "rr-focus inline-flex min-h-11 items-center justify-
 export const fieldClass = "rr-focus min-h-11 w-full min-w-0 rounded-control border border-border bg-page px-3 py-2 text-sm text-fg";
 export const linkClass = "rr-focus font-semibold text-accent-mid hover:underline";
 
-const marks: Record<StatusKey, string> = { attention: "attention", active: "active", quiet: "wait", done: "pass" };
+const marks: Record<StatusKey, string> = { needs: "attention", attention: "attention", active: "active", quiet: "wait", done: "pass" };
 
 export function StatusMark({ status }: { status: FeatureStatus }) {
   return <StateMark state={marks[status.key]} label={status.label} />;
@@ -18,7 +18,7 @@ export function StatusMark({ status }: { status: FeatureStatus }) {
 export const roleName = (role: string | null) => role ? definitionName("role", role) : "Not recorded";
 
 // Keeps the team query on links so other pages keep the selected team.
-export function projectsLink(scopeQuery: string, view?: { feature: string } | { unsorted: string }) {
+export function projectsLink(scopeQuery: string, view?: { feature: string } | { unsorted: string } | { view: "needs" }) {
   const params = new URLSearchParams(scopeQuery);
   if (view) for (const [key, value] of Object.entries(view)) params.set(key, value);
   return "/projects" + (params.size ? `?${params}` : "");
