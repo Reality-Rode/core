@@ -30,6 +30,11 @@ import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "
 import { canPromoteProposal, visibleRunControls } from "@/lib/runControls";
 import { visibleSessionControls } from "@/lib/sessionControls";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
+import { OpenDocumentDrafts, OtherDrafts } from "@/components/StudioDrafts";
+import {
+  draftDocument, listStudioDrafts, moveStudioDraft, newDraftId, removeStudioDraft, sameFields, saveStudioDraft, useStudioDrafts,
+  type DraftFields, type PublishedDocument, type StudioDraft, type VisualDraft,
+} from "@/lib/studioDrafts";
 import { RoleTagEditor } from "@/components/RoleTagEditor";
 import { retargetTaggedStarter, roleMatches } from "@/lib/roleTags";
 import { BulkPolicyMetadataEditor, PolicyMetadataFields } from "@/components/PolicyMetadataEditor";
@@ -76,6 +81,8 @@ type StudioTab = "policies" | "roles" | "workflows" | "guides" | "proposals";
 type ArtifactKind = "policy" | "role" | "workflow";
 type AgentJob = "draft" | "resume" | "refine";
 type ReadyDraft = { draft: DraftProposal; editorVersion: number; tab: StudioTab; recovered: boolean };
+// One visit to one document. `clean` is the editor as opened, before any edit.
+type EditSession = { id: string; documentId: string | null; published: PublishedDocument | null; clean: DraftFields };
 const emptyKnowledge: KnowledgeRow[] = [];
 const emptyWorkflows: WorkflowCatalogRow[] = [];
 const mockProvider: DrafterProvider = {
@@ -85,6 +92,14 @@ const mockProvider: DrafterProvider = {
   available: true,
   is_default: true,
 };
+
+function newDocumentFields(kind: ArtifactKind, targetId: string, summary = ""): DraftFields {
+  return { targetId, newWorkflow: kind === "workflow", workflowIdLocked: false, attachRoles: "", summary, evalYaml: "", sections: {} };
+}
+
+function startSession(clean: DraftFields, documentId: string | null = null, published: PublishedDocument | null = null): EditSession {
+  return { id: newDraftId(), documentId, published, clean };
+}
 
 function proposalTitle(proposal: AuthoringProposal) {
   return proposal.feedback_scope ? proposal.summary : displayName({ kind: "proposal", title: proposal.summary, id: proposal.id });
@@ -444,6 +459,15 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [shadow, setShadow] = useState<{kind: "role" | "policy"; id: string; markdown: string} | null>(null);
   const [undoShadow, setUndoShadow] = useState<{before: string; after: string} | null>(null);
   const [evalYaml, setEvalYaml] = useState("");
+  const [workflowSections, setWorkflowSections] = useState<Record<string, string>>({});
+  const [visualEdits, setVisualEdits] = useState<VisualDraft>();
+  const [session, setSession] = useState(() => startSession(newDocumentFields(initialKind, initialId)));
+  const fields = useMemo<DraftFields>(() => ({
+    targetId, definitionPath, newWorkflow, workflowMode, workflowIdLocked, attachRoles: attachRolesRaw, summary,
+    markdown: draftMarkdown, evalYaml, sections: workflowSections, visual: visualEdits,
+  }), [targetId, definitionPath, newWorkflow, workflowMode, workflowIdLocked, attachRolesRaw, summary,
+    draftMarkdown, evalYaml, workflowSections, visualEdits]);
+  const edited = !sameFields(fields, session.clean);
   const chatPolicy = editorKind === "policy" && targetId.trim().startsWith("policy-feedback-");
   const [preview, setPreview] = useState<AuthoringPreviewResponse | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -477,6 +501,26 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   ));
   const editor = useRef<HTMLElement>(null);
   const authoringEnabled = isAuthoringAvailable();
+  const savedDrafts = useStudioDrafts(organizationId, authoringEnabled, session.id);
+  const [draftStored, setDraftStored] = useState(true);
+  useEffect(() => {
+    if (!authoringEnabled) return;
+    const draft = { id: session.id, organization: organizationId, kind: editorKind, documentId: session.documentId };
+    if (edited) setDraftStored(saveStudioDraft({ ...draft, published: session.published, fields, savedAt: Date.now() }));
+    else removeStudioDraft(draft);
+  }, [authoringEnabled, organizationId, editorKind, session, fields, edited]);
+  const documentOf = (draft: StudioDraft) => draftDocument(draft, (kind, id) =>
+    (kind === "workflow" ? catalogWorkflows : knowledge.filter(row => row.type === kind)).some(row => row.id === id));
+  const isOpenDocument = (draft: StudioDraft) => session.published !== null && draft.kind === editorKind &&
+    session.documentId !== null && documentOf(draft) === session.documentId;
+  const draftChoice = useRef<HTMLElement>(null);
+  const nextFocus = useRef<typeof editor>(null);
+  // Runs after every render, because the target appears only once the document and catalog are ready.
+  useEffect(() => {
+    if (!nextFocus.current?.current) return;
+    nextFocus.current.current.focus();
+    nextFocus.current = null;
+  });
   const [roleQuery, setRoleQuery] = useState("");
   const [roleTagIndex, setRoleTagIndex] = useState<Map<string, string[]>>();
   const [tagLoadError, setTagLoadError] = useState(false);
@@ -676,8 +720,18 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       setEvalYaml(doc.eval_yaml || "");
       setAttachRolesRaw("");
       setSummary(`Edit ${kind} ${id}`);
+      setWorkflowSections({});
+      setVisualEdits(undefined);
+      const published = { markdown: doc.markdown, evalYaml: doc.eval_yaml || "" };
+      setSession(startSession({
+        ...newDocumentFields(kind, id, `Edit ${kind} ${id}`), ...published, newWorkflow: false,
+        definitionPath: kind === "policy" ? undefined : doc.target_relpath, workflowIdLocked: kind === "workflow",
+      }, id, published));
       setPreviewError(null);
-      setVisualOpen(visual);
+      // Offer kept edits before the visual editor covers the page.
+      const kept = listStudioDrafts(organizationId).some(draft => draft.kind === kind && (draft.documentId ?? draft.fields.targetId.trim()) === id);
+      setVisualOpen(visual && !kept);
+      nextFocus.current = kept ? draftChoice : null;
       setPreview(null);
     } catch (err) {
       if (reqId !== docLoadReqRef.current) return;
@@ -688,7 +742,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         setBusy(false);
       }
     }
-  }, []);
+  }, [organizationId]);
 
   const requestedWorkflow = activeTab === "workflows" ? searchParams.get("edit") : null;
   const requestedWorkflowVisible = !map || workflows.some(({ id }) => id === requestedWorkflow);
@@ -743,6 +797,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     setEvalYaml(draft.eval_yaml || "");
     setAttachRolesRaw((draft.attach_roles || []).filter((id) => !map || roles.some((role) => role.id === id)).join(", "));
     setSummary(draft.summary || `Drafted ${draft.target_id}`);
+    setWorkflowSections({});
+    setVisualEdits(undefined);
+    setSession(startSession(newDocumentFields(draft.kind, draft.kind === "workflow" ? "" : `${draft.kind}-custom`)));
     setPreview(null);
     setPreviewError(null);
     setDraftOpen(false);
@@ -778,10 +835,61 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     setArtifactMd(undefined);
     setAttachRolesRaw("");
     setEvalYaml("");
-    setSummary(kind === "workflow" ? "" : `Author ${kind} ${nextId}`);
+    const nextSummary = kind === "workflow" ? "" : `Author ${kind} ${nextId}`;
+    setSummary(nextSummary);
+    setWorkflowSections({});
+    setVisualEdits(undefined);
+    setSession(startSession(newDocumentFields(kind, nextId, nextSummary)));
+    nextFocus.current = null;
     setPreview(null);
     setPreviewError(null);
     setBanner(null);
+  };
+
+  const loadFields = (kind: ArtifactKind, next: DraftFields) => {
+    editorVersion.current += 1;
+    previewRequest.current += 1;
+    setEditorKind(kind);
+    setTargetId(next.targetId);
+    setDefinitionPath(next.definitionPath);
+    setNewWorkflow(next.newWorkflow);
+    setWorkflowMode(next.workflowMode);
+    setWorkflowIdLocked(next.workflowIdLocked);
+    setAttachRolesRaw(next.attachRoles);
+    setSummary(next.summary);
+    setArtifactMd(next.markdown);
+    setEvalYaml(next.evalYaml);
+    setWorkflowSections(next.sections);
+    setVisualEdits(next.visual);
+    setVisualOpen(Boolean(next.visual));
+    setUndoShadow(null);
+    setPreview(null);
+    setPreviewError(null);
+    setBanner(null);
+    nextFocus.current = editor;
+  };
+
+  const restoreDraft = (draft: StudioDraft) => {
+    const open = isOpenDocument(draft);
+    const next = startSession(open ? session.clean : newDocumentFields(draft.kind, ""),
+      open ? session.documentId : draft.documentId, open ? session.published : draft.published);
+    moveStudioDraft(draft, { ...draft, id: next.id, documentId: next.documentId, published: next.published, savedAt: Date.now() });
+    setSession(next);
+    loadFields(draft.kind, {
+      ...draft.fields,
+      definitionPath: draft.fields.definitionPath && open ? session.clean.definitionPath : draft.fields.definitionPath,
+    });
+    setTab(draft.kind === "policy" ? "policies" : draft.kind === "role" ? "roles" : "workflows");
+  };
+
+  const confirmDiscard = () => window.confirm("Discard these unsaved edits? This cannot be undone.");
+  const discardEdits = () => {
+    if (confirmDiscard()) loadFields(editorKind, session.clean);
+  };
+  const discardDraft = (draft: StudioDraft) => {
+    if (!confirmDiscard()) return;
+    removeStudioDraft(draft);
+    nextFocus.current = editor;
   };
 
   const handlePreview = async () => {
@@ -961,6 +1069,9 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         eval_yaml: chatPolicy ? null : evalYaml.trim() || null,
         summary: summary.trim() || `Stage ${editorKind} ${targetId.trim()}`,
       });
+      removeStudioDraft({ id: session.id, organization: organizationId, kind: editorKind, documentId: session.documentId });
+      // Settings typed but not applied to the Markdown were not staged, so they stay unsaved edits.
+      setSession(current => current === session ? { ...session, id: newDraftId(), clean: { ...fields, sections: {} } } : current);
       setBanner(`Staged proposal ${res.proposal.id}`);
       setUndoShadow(null);
       setTab("proposals");
@@ -1243,8 +1354,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         workflowTeamId={workflowTeamId}
         createWorkflow={createWorkflow}
         allowedRoles={workflowTeamId && map ? scopedDefinitions(roles, activeRoles).map(role => role.id) : undefined}
+        initialEdits={visualEdits}
+        onEdits={setVisualEdits}
         onClose={() => {
           setVisualOpen(false);
+          setVisualEdits(undefined);
           if (requestedWorkflow) setTab("workflows", true);
         }}
         onApply={(markdown, checked) => {
@@ -1252,6 +1366,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           setVisualOpen(false);
           if (requestedWorkflow) setTab("workflows", true);
           setArtifactMd(markdown);
+          setVisualEdits(undefined);
+          setWorkflowSections({});
           setWorkflowIdLocked(true);
           setCheckedSource(JSON.stringify([scopedTarget, definitionPath, markdown, evalYaml.trim(), workflowMode, workflowTeamId, createWorkflow]));
           setPreview(checked);
@@ -1278,7 +1394,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               closeShadow();
             }
             // Only follow a tab change while the initial starter is untouched.
-            if (id !== "proposals" && id !== "guides" && !busy && !summary && !evalYaml && !attachRolesRaw &&
+            if (id !== "proposals" && id !== "guides" && !busy && !edited && !summary && !evalYaml && !attachRolesRaw &&
                 (editorKind !== "workflow" || (!workflowMode && !targetId)) && draftMarkdown === undefined) {
               const kind = id === "roles" ? "role" : id === "workflows" ? "workflow" : "policy";
               const nextId = kind === "role" ? "role-custom" : kind === "workflow" ? "" : "policy-new-rule";
@@ -1287,6 +1403,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               setNewWorkflow(kind === "workflow");
               setWorkflowIdLocked(false);
               setTargetId(nextId);
+              setSession(startSession(newDocumentFields(kind, nextId)));
               setPreview(null);
             }
             setTab(id);
@@ -1506,6 +1623,13 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           )}
         </section>
       ) : (
+        <>
+        {catalogReady && <OtherDrafts drafts={savedDrafts.filter(draft => !isOpenDocument(draft))} documentOf={documentOf}
+          disabled={busy} onRestore={restoreDraft} onDiscard={discardDraft}
+          onOpen={(draft, id) => {
+            setTab(draft.kind === "policy" ? "policies" : draft.kind === "role" ? "roles" : "workflows");
+            void openExistingDoc(draft.kind, id);
+          }} />}
         <div className="grid gap-6 lg:grid-cols-12">
           <section className="space-y-3 lg:col-span-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1652,7 +1776,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             )}
           </section>
 
-          <section ref={editor} onChangeCapture={() => {
+          <section ref={editor} tabIndex={-1} aria-label="Proposal editor" onChangeCapture={() => {
             editorVersion.current += 1;
             if (editorKind === "workflow") setPreviewError(null);
           }}
@@ -1681,6 +1805,19 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 </button>
               </div>
             </div>
+
+            {edited && authoringEnabled && <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              {draftStored
+                ? <p className="text-secondary">Unsaved edits are kept in this browser until you stage or discard them.
+                  {Object.keys(workflowSections).length > 0 && " Some advanced workflow settings are not applied to the Markdown yet."}</p>
+                : <p role="alert" className="font-semibold text-warn">This browser cannot save your edits. Stage or copy them before you reload, close this tab or switch organization.</p>}
+              <button type="button" disabled={busy} onClick={discardEdits}
+                className="rr-focus min-h-10 font-semibold text-accent-mid hover:underline disabled:opacity-50">Discard edits</button>
+            </div>}
+            {session.published && catalogReady && <OpenDocumentDrafts ref={draftChoice} drafts={savedDrafts.filter(isOpenDocument)}
+              published={session.published} disabled={busy} onRestore={restoreDraft} onDiscard={discardDraft}
+              markdownOf={draft => draft.fields.markdown ??
+                starterTemplate(draft.kind, draft.fields.targetId, defaults, draft.fields.workflowMode)} />}
 
             {targetOutsideTeam ? (
               <p role="alert" className="text-sm text-warn">This ID belongs to an existing definition outside the selected team. Choose an unused ID or switch to the organization view.</p>
@@ -1831,6 +1968,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 <summary className="cursor-pointer text-xs font-semibold">Advanced workflow settings</summary>
               <WorkflowFields
                 markdown={artifactMd}
+                edits={workflowSections}
+                onEdit={setWorkflowSections}
                 disabled={busy}
                 onChange={(next) => {
                   editorVersion.current += 1;
@@ -1910,6 +2049,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             ) : previewError ? <p role="alert" className="rounded-xl border border-fail/30 bg-fail-tint p-3 text-sm text-fail">{previewError}</p> : <p role="status" className="rounded-xl border border-dashed border-border bg-surface p-3 text-sm text-secondary">No preview results yet. Generate a preview to inspect test changes; this does not stage or promote the proposal.</p>}
           </section>
         </div>
+        </>
       )}
 
       {bulkMetadata && <Drawer open onClose={() => setBulkMetadata(false)} title="Bulk edit policy metadata">

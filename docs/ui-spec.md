@@ -130,6 +130,14 @@ Review the changes and full diff. **Use in proposal** returns the checked draft 
 
 The visual editor handles version 2 workflows with block-style frontmatter. Changed sections are rewritten as YAML and can lose inline comments and formatting. The editor preserves surrounding metadata, unchanged sections and the Markdown body. Use the source editor for worker assignments or advanced YAML such as anchors. Resolve duplicate keys and unsupported values before visual editing.
 
+### Unsaved edits in Studio
+
+Studio keeps policy, role and workflow edits in this browser as you type, for 30 days after the last change. This covers the Markdown, eval YAML, summary, target ID, attached roles, advanced workflow settings and edits inside the visual editor. Each organization, document and editing visit has its own copy, so two tabs never overwrite each other.
+
+**Unsaved edits** lists what you left behind in the current organization. Choose **Review** to open the published document beside your edits, then **Restore** or **Discard**. If the published document changed after you started, Studio shows both versions first. New documents can be restored from the list. Staging clears the kept copy.
+
+If the browser refuses to save, Studio says so and asks before the page reloads or closes. The read-only view stores nothing. Kept edits are ordinary browser data: other people who use the same browser profile can read them, and they do not follow you to another device. Organization Manager prompts and Guides are not included.
+
 ### Set up project instructions
 
 When creating an organization from Engineering or Game Dev Studio, enter the full root path of an existing local Git checkout. Studio creates a dedicated RealityRode Python environment in your OS user profile, maps the checkout root to the starter team and installs a managed block in the checkout's `AGENTS.md`. Studio shows these changes before you submit. Starting from scratch or creating an Engineering organization without a checkout skips project setup.

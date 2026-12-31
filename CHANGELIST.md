@@ -1,43 +1,31 @@
 ## Summary
 
-Let the owner keep live records in a folder outside every checkout, so that removing a worktree cannot delete them. Refs [#128](https://github.com/Reality-Rode/core/issues/128). This is off by default. Nothing moves until the owner previews and confirms a move for one checkout.
+Keep unsaved Studio edits when the owner opens another document, changes team or organization, leaves Studio, reloads or updates the dashboard. Closes [#129](https://github.com/Reality-Rode/core/issues/129).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/records_location.py:L46-L101`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_location.py#L46-L101) finds the records folder through an ignored settings file in the checkout. It stops with an error if that file or the folder is damaged, or if the folder is missing or incomplete.
-- [`packages/pipeline/src/pipeline/records_move.py:L118-L199`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L118-L199) refuses to move while sessions or managed runs are active, and previews a move.
-- [`packages/pipeline/src/pipeline/records_move.py:L202-L378`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L202-L378) copies and checks every organization, then switches the checkout as the last step. The original stays. `use` connects another checkout to the same records.
-- [`packages/pipeline/src/pipeline/records_move.py:L405-L497`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L405-L497) removes the original only after a separate confirmation. It refuses if an original file changed, or if a moved file is gone or looks damaged.
-- [`packages/pipeline/src/pipeline/records_move.py:L500-L514`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L500-L514) reports where the records are, late writes to the original, and moved records that are no longer in use.
-- [`packages/pipeline/src/pipeline/orgs.py:L122`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/orgs.py#L122), [`packages/pipeline/src/pipeline/session_hook.py:L903`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/session_hook.py#L903), [`packages/pipeline/src/pipeline/review_events.py:L71`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/review_events.py#L71), [`packages/pipeline/src/pipeline/review_cases.py:L60`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/review_cases.py#L60), [`packages/pipeline/src/pipeline/outcomes.py:L95`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/outcomes.py#L95) and [`packages/pipeline/src/pipeline/authoring.py:L855`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/authoring.py#L855) stop programs that started before a move from writing to the original.
-- [`packages/pipeline/src/pipeline/claude_receiver.py:L75`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/claude_receiver.py#L75) makes a running token use receiver look up the folder for each request.
-- [`packages/pipeline/src/pipeline/organization_pack.py:L837`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/organization_pack.py#L837) leaves an interrupted import to the checkout that started it, because checkouts can share records.
-- [`packages/pipeline/src/pipeline/record_backup.py:L128`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L128) refuses a backup folder inside the records folder.
-- [`dashboard/server/liveDataPlugin.ts:L430`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/liveDataPlugin.ts#L430) makes a running dashboard follow the setting.
-- [`packages/pipeline/src/pipeline/showcase.py:L186`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/showcase.py#L186), [`dashboard/server/showcasePlugin.ts:L192`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/showcasePlugin.ts#L192) and [`packages/pipeline/src/pipeline/records_move.py:L301`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L301) make saved images and video follow the records: pins and older versions move, the dashboard reads them at the new location, and a records folder's own files can't be shared.
-- [`packages/pipeline/src/pipeline/record_backup.py:L391`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L391) ends the wait for a held lock at its time limit on every system. On Linux and macOS, a move, backup or preview could wait without end.
-- [`packages/pipeline/tests/test_records_move.py:L1-L755`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_move.py#L1-L755) and [`packages/pipeline/tests/test_records_location.py:L1-L130`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_location.py#L1-L130) cover the cases below with synthetic records.
-- [`docs/records-location.md:L1-L70`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/docs/records-location.md#L1-L70) explains the move, keeping the setting, going back and recovery.
+- [`dashboard/src/lib/studioDrafts.ts:L85-L177`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/lib/studioDrafts.ts#L85-L177) stores each draft in this browser as the owner types, separately for each organization, document type, document and editing visit. Drafts expire 30 days after the last change. If the browser refuses to save, the draft stays in the page and the browser asks before the page unloads.
+- [`dashboard/src/components/StudioDrafts.tsx:L1-L95`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/StudioDrafts.tsx#L1-L95) lists unsaved edits and offers **Restore** or **Discard**. If the published document changed, it shows both versions before the choice.
+- [`dashboard/src/pages/Studio.tsx:L504-L512`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/pages/Studio.tsx#L504-L512) saves edits, and [`dashboard/src/pages/Studio.tsx:L872-L894`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/pages/Studio.tsx#L872-L894) restores or discards them. Nothing is restored silently. [`dashboard/src/pages/Studio.tsx:L1071-L1075`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/pages/Studio.tsx#L1071-L1075) clears the draft once it is staged.
+- [`dashboard/src/components/WorkflowEditor.tsx:L61`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/WorkflowEditor.tsx#L61) and [`dashboard/src/components/WorkflowSetup.tsx:L114`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/WorkflowSetup.tsx#L114) also keep edits still open in the visual editor and workflow settings that were typed but not applied.
+- [`dashboard/src/components/shell.tsx:L92-L94`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/shell.tsx#L92-L94) makes the **Update Dashboard** question say whether Studio edits are kept.
+- [`dashboard/scripts/studio-drafts-smoke.mjs:L1-L272`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-drafts-smoke.mjs#L1-L272) is a browser test in two disposable organizations. It shares its setup with the role tag test through [`dashboard/scripts/studio-smoke-host.mjs:L1-L201`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-smoke-host.mjs#L1-L201), which now also runs on Linux.
+- [`dashboard/scripts/studio-drafts.test.mjs:L1-L117`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-drafts.test.mjs#L1-L117) tests the storage rules.
+- [`docs/ui-spec.md:L133`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/docs/ui-spec.md#L133) describes the behavior and its limits.
 
 ## Why
 
-Git ignores live records, and `git worktree remove` deletes them without a warning. [Backups](https://github.com/Reality-Rode/core/pull/131) make that recoverable. This prevents it.
+The editor kept drafts only in memory, so opening another document or leaving the page dropped them without a warning.
 
 ## Subsystem Impact
 
-Every part that reads or writes live records now asks one function for the folder: the harness, Claude Code hooks, Studio, dashboard, knowledge server and backups. Without the settings file they use the same folders as before.
+Dashboard only. No server, pipeline or stored record changes. Drafts are ordinary browser data, readable by anyone who uses the same browser profile. The read-only view stores nothing. Guides and Organization Manager prompts are not included.
 
 ## Verification
 
-On Windows with Python 3.13.11, with synthetic records only:
+- The new browser test failed on `main` at `4866f1e`, where the edits were gone, and passes with this change. It covers opening another document, leaving Studio, reloading, switching team and organization, **Update Dashboard** (with the update service replaced), restore, discard, staging, a changed published document, blocked storage, the read-only view, and policy, role, workflow, eval and summary edits.
+- It restores a draft by keyboard, and takes the version comparison through light and dark themes. Screenshots of both were checked by eye.
+- The existing role tag browser test passed.
+- All 312 dashboard tests, the type check and the build passed.
 
-- Full Python test suite: 3,162 passed, 12 skipped, 3 failed. One failure was a memory error on a busy computer, and that test file passed when run alone. Two tests that start Claude Code failed because the run's temporary folder was inside Claude Code's own temporary folder. They fail there on `main` too, and passed from an ordinary folder.
-- That run left out `test_showcase.py`, because Pillow was not installed. GitHub's checks run it.
-- After the last updates from `main`, the 388 tests for the move, the records location and the Claude Code hooks passed.
-- The full suite ran before the fix for waiting on locks. After that fix, the 179 tests for moves, backups, organizations and session locks passed. GitHub's checks run the full suite on the final code.
-- The move tests cover a failure at every step, sessions that write during the copy, writers that were waiting during the switch, saved previews, a missing or damaged folder, damaged copies, a lost setting, a second checkout, another drive, and a changed or missing original.
-- All 306 dashboard tests and the type check passed.
-
-An independent review, repeated after each round of fixes, found three blocking problems and several smaller ones. All are fixed, and the last review found nothing blocking.
-
-Not run: a move of a real organization's records.
+The browser tests ran in headless Chrome on Linux and are not part of GitHub's checks. Not run: Edge or Windows, and an agent-generated draft in the browser.
