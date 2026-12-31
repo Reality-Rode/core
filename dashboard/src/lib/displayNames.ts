@@ -30,7 +30,7 @@ let savedNames: ReadonlyMap<string, string> = new Map();
 export function setSavedNames(definitions: Iterable<{ id: string; name?: string }>) {
   const next = new Map<string, string>();
   for (const { id, name } of definitions) {
-    if (name && !unsafeTitle(name, id)) next.set(id.trim().toLowerCase(), name.trim());
+    if (name && !opaqueTitle(name, id)) next.set(id.trim().toLowerCase(), name.trim());
   }
   savedNames = next;
 }
@@ -43,15 +43,18 @@ const knownName = (id?: string | null): string | undefined => {
   return savedName(key) ?? (Object.hasOwn(approved, key) ? approved[key] : undefined);
 };
 
-const unsafeTitle = (value: string, id?: string | null): boolean => {
+const opaqueTitle = (value: string, id?: string | null): boolean => {
   const v = value.trim();
   if (!v || (id && v.toLowerCase() === id.trim().toLowerCase())) return true;
   return /^(?:[a-f\d]{24,}|[0-9a-f]{8}-[0-9a-f-]{27,}|(?:run|trace|eval|ref|job)[-_][a-z\d]{8,})$/i.test(v)
-    || /^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,}$/i.test(v)
     || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)
     || /^[a-z]:[\\/]/i.test(v)
     || /^\/(?:[^\s]+\/)+[^\s]*$/.test(v);
 };
+
+// Titles from records can be slugs. A definition's own title was chosen by a person, so "Co-Producer" is fine there.
+const unsafeTitle = (value: string, id?: string | null): boolean =>
+  opaqueTitle(value, id) || /^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,}$/i.test(value.trim());
 
 export function timeLabel(timestamp?: string | null): string {
   if (!timestamp) return "Time unavailable";

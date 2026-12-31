@@ -51,6 +51,7 @@ test("prefers titles saved in the organization's definitions", () => {
   setSavedNames([
     { id: "role-level-designer", name: "World Builder" }, { id: "role-reviewer", name: "Art Reviewer" },
     { id: "policy-scale", name: "policy-scale" }, { id: "role-untitled" },
+    { id: "role-assistant-lead", name: "Co-Producer" },
   ]);
   try {
     assert.equal(definitionName("role", "role-level-designer"), "World Builder");
@@ -58,6 +59,7 @@ test("prefers titles saved in the organization's definitions", () => {
     assert.equal(displayName({ kind: "run", role: "role-level-designer" }), "World Builder");
     assert.equal(definitionName("policy", "policy-scale"), "Scale");
     assert.equal(definitionName("role", "role-untitled"), "Untitled");
+    assert.equal(definitionName("role", "role-assistant-lead"), "Co-Producer");
   } finally { setSavedNames([]); }
   assert.equal(definitionName("role", "role-reviewer"), "Code reviewer");
 });
