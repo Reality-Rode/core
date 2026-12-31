@@ -1,6 +1,7 @@
 ---
 id: role-game-designer
 type: role
+title: Game Designer
 source: internal
 owner: system
 confidence: 0.9

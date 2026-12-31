@@ -438,8 +438,10 @@ def _detect_security_weakening(
 
 
 def _unified_diff(relpath: str, old_text: str, new_text: str) -> str:
+    # A last line without a line break must not run into the next one.
     return "".join(
-        difflib.unified_diff(
+        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+        for line in difflib.unified_diff(
             old_text.splitlines(keepends=True),
             new_text.splitlines(keepends=True),
             fromfile=f"a/{relpath}",
@@ -526,6 +528,16 @@ def _prepare_artifact(kind: str, artifact: str, target: Path) -> str:
     close = re.search(r"\n---\s*(?:\n|$)", normalized[4:])
     offset = 4 + close.start()
     return normalized[:offset] + "\ninjection_tags: " + json.dumps(sorted(tags), ensure_ascii=False) + normalized[offset:]
+
+
+def missing_title(kind: str, frontmatter: dict[str, Any], target: Path) -> str | None:
+    """Explain what a new role or policy needs. Existing untitled definitions stay editable."""
+    title = frontmatter.get("title")
+    if kind not in ("role", "policy") or target.is_file():
+        return None
+    if isinstance(title, str) and title.strip() and title.strip() != frontmatter.get("id"):
+        return None
+    return f"Add a title to this {kind}'s frontmatter so people can recognize it, such as 'title: Level Designer'."
 
 
 def _guard_reserved_document(target: Path, target_id: str, artifact: str) -> None:
@@ -632,6 +644,7 @@ def preview_proposal(
         _studio_tags(new_fm["studio_tags"])
         _role_tag_frontmatter(_role_tag_sections(norm_artifact)["yaml"])
 
+    title_warning = missing_title(kind, new_fm, live_target)
     clean_eval = _validate_eval_yaml(eval_yaml)
     attach_list = _attach_role_ids(attach_roles)
     if attach_list and kind != "policy":
@@ -639,6 +652,8 @@ def preview_proposal(
 
     old_text = live_target.read_text(encoding="utf-8") if live_target.is_file() else ""
     weakened, warnings = _detect_security_weakening(old_text if old_text else None, new_fm)
+    if title_warning:
+        warnings.append(title_warning)
     required_roles = set()
     if kind == "policy":
         from .policy_promotion import mandatory_ids, policy_role_bases
@@ -899,6 +914,8 @@ def stage_proposal(
         workflow_team_id=workflow_team_id, create_workflow=create_workflow,
         evals_dir=evals_dir, target_relpath=target_relpath, attach_roles=attach_list, eval_yaml=eval_yaml, org=org,
     )
+    if kind != "workflow" and (message := missing_title(kind, _parse_doc(artifact)[0], target)):
+        raise ValueError(message)
     policy_scope = None
     reviewed = review_policy or manager_scope is not None or (chat_policy and feedback_scope is None)
     if reviewed:
@@ -1140,11 +1157,19 @@ def get_proposal(
         result["diffs"] = prev["diffs"]
         if review_channel:
             result[f"{review_channel}_review_revision"] = _manager_revision(meta, artifact, prev["diffs"])
+        elif meta.get("status") == "staged":
+            result["review_revision"] = _manager_revision({**meta, "eval_yaml": eval_yaml}, artifact, prev["diffs"])
         result["dry_run_summary"] = prev["dry_run_summary"]
         result["warnings"] = prev["warnings"]
         result["security_weakening_detected"] = prev["security_weakening_detected"]
         if "workflow" in prev:
             result["workflow"] = prev["workflow"]
+        if org is not None and org.manifest is not None:
+            try:
+                target = _confined_path(org.knowledge_dir, meta["target_relpath"])
+                result["activates_role"] = _new_role_manifest_update(org, meta, target) is not None
+            except (KeyError, OSError, ValueError, yaml.YAMLError):
+                pass  # Promotion reports it.
     return result
 
 
@@ -1261,14 +1286,18 @@ def promote_proposal(
     author: str = "studio",
     org: OrgPaths | None = None,
     reviewed_policy_revision: str | None = None,
+    reviewed_revision: str | None = None,
 ) -> dict[str, Any]:
-    """Atomically promote a staged proposal into live knowledge/ and evals/."""
+    """Atomically promote a staged proposal into live knowledge/ and evals/.
+
+    With reviewed_revision, refuse a proposal that is no longer exactly what was reviewed.
+    """
     from .session_management import direct_session_lock
 
     with (direct_session_lock(org.data_dir) if org else nullcontext()), _authoring_lock(org):
         return _promote_proposal(
             knowledge_dir, proposal_id, evals_dir, confirm_security_weakening, author, org,
-            reviewed_policy_revision=reviewed_policy_revision,
+            reviewed_policy_revision=reviewed_policy_revision, reviewed_revision=reviewed_revision,
         )
 
 
@@ -1282,6 +1311,7 @@ def _promote_proposal(
     *,
     reviewed_manager_revision: str | None = None,
     reviewed_policy_revision: str | None = None,
+    reviewed_revision: str | None = None,
     team_assignment: tuple[Path, Callable[[Path], None]] | None = None,
 ) -> dict[str, Any]:
     _require_host_authoring()
@@ -1319,6 +1349,8 @@ def _promote_proposal(
             raise ValueError("Owner-reviewed proposals must preserve security safeguards")
     if meta.get("status") != "staged":
         raise ValueError(f"Cannot promote closed proposal {proposal_id!r}")
+    if reviewed_revision is not None and (reviewed or reviewed_revision != bundle.get("review_revision")):
+        raise ValueError("The proposal or the live definition changed. Review it again.")
 
     if bundle.get("security_weakening_detected") and not confirm_security_weakening:
         return {
@@ -1418,6 +1450,7 @@ def discard_proposal(
     *,
     reason: str = "",
     author: str = "studio",
+    reviewed_updated_at: str | None = None,
 ) -> dict[str, Any]:
     """Mark a proposal bundle as discarded without touching live knowledge."""
     kdir = Path(knowledge_dir).resolve()
@@ -1435,6 +1468,8 @@ def discard_proposal(
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     if meta.get("status") != "staged":
         raise ValueError("The proposal is no longer staged")
+    if reviewed_updated_at is not None and meta.get("updated_at") != reviewed_updated_at:
+        raise ValueError("The proposal changed after it was reviewed")
     now = _utc_now()
     meta["status"] = "discarded"
     meta["updated_at"] = now
@@ -1576,7 +1611,19 @@ def _printable(command: str, out: dict[str, Any]) -> dict[str, Any]:
             "markdown": out.get("markdown", ""),
             "eval_yaml": out.get("eval_yaml", ""),
         }
-    return redact_obj(out)
+    shown = redact_obj(out)
+    if command == "get" and "diffs" in out:
+        reviewed = ("diffs", "eval_yaml", "warnings")
+        if (any(shown.get(key) != out.get(key) for key in reviewed)
+                or shown["proposal"].get("summary") != out["proposal"].get("summary")):
+            # The owner must know that this is not all of what would be published.
+            shown["hidden_text"] = True
+            shown["warnings"] = [
+                *(shown.get("warnings") or []),
+                "Part of this proposal looks like a secret and is hidden here. "
+                f"Read knowledge/proposals/{out['proposal'].get('id')} on your computer before approving.",
+            ]
+    return shown
 
 
 def _panel_read(root: Path, request: dict[str, Any]) -> dict[str, Any]:
@@ -1743,13 +1790,20 @@ def main(argv: list[str] | None = None) -> int:
                 author=str(payload.get("author") or "studio"),
                 org=org,
                 reviewed_policy_revision=args.revision or payload.get("reviewed_policy_revision"),
+                reviewed_revision=payload.get("reviewed_revision"),
             )
         elif args.cmd == "discard":
             payload = _read_stdin_json() if not args.id else {}
             pid = args.id or str(payload["id"])
             reason = args.reason or str(payload.get("reason") or "")
             with _authoring_lock(org):
-                out = discard_proposal(kdir, pid, reason=reason, author=str(payload.get("author") or "studio"))
+                out = discard_proposal(
+                    kdir,
+                    pid,
+                    reason=reason,
+                    author=str(payload.get("author") or "studio"),
+                    reviewed_updated_at=payload.get("reviewed_updated_at"),
+                )
         else:
             return 2
     except Exception as exc:

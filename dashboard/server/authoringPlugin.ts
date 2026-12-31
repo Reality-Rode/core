@@ -2,12 +2,15 @@ import { jsonWorker } from "./panelWorker.ts";
 import { dashboardUpdater } from "./dashboardUpdate.ts";
 import { GENERATION, studioJobs, usesStudioWorker, type StudioReply } from "./studioJobs.ts";
 import { liveOrganizationRegistries, recordsDir } from "./liveDataPlugin.ts";
+import { phoneAccess } from "./phoneAccess.ts";
 import { projectBoardSavers, sampleRunners, showcaseSavers } from "./projectBoardPlugin.ts";
 import type { Plugin } from "vite";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -354,7 +357,7 @@ export function studioWorker(repoRoot: string) {
   return { stop, request };
 }
 
-export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
+export default function authoringPlugin(repoRoot = resolveRepoRoot(), userFolder = os.homedir()): Plugin {
   const bootToken = crypto.randomBytes(32).toString("hex");
   let resolvedHostAllowsAuthoring = true;
 
@@ -394,6 +397,46 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
       const overflow = reader();
       server.httpServer?.once("close", () => { documents.close(); previews.close(); overflow.close(); });
       const jobs = studioJobs();
+      const ownAddress = () => {
+        const { address, port, family } = server.httpServer!.address() as AddressInfo;
+        return `http://${family === "IPv6" ? `[${address}]` : address}:${port}`;
+      };
+      // The phone page has no access to this server. It asks through the same checked routes as the dashboard.
+      const phones = phoneAccess({
+        // Kept per checkout and outside it, so another checkout's dashboard never opens a port on its own.
+        file: path.join(userFolder, ".reality-rode", "phone-access", draftScope(repoRoot).split(" ")[0] + ".json"),
+        pages: path.join(repoRoot, "dashboard", "server", "phone"),
+        port: Number(process.env.RR_PHONE_PORT) || undefined,
+        backend: {
+          organizations: async () => {
+            const orgs = await liveOrganizationRegistries.get(server)?.();
+            if (!orgs) throw new Error("The list of organizations is unavailable. Try again.");
+            return orgs;
+          },
+          data: pathname => fetch(ownAddress() + pathname, { redirect: "error" }),
+          build: folder => new Promise((resolve, reject) => {
+            const vite = path.join(repoRoot, "dashboard", "node_modules", "vite", "bin", "vite.js");
+            const env: NodeJS.ProcessEnv = { ...process.env };
+            // This process runs in development mode, and the operator grant is not for a build.
+            delete env.NODE_ENV;
+            delete env.RR_WORKFLOW_OPERATOR_TOKEN;
+            execFile(process.execPath, [vite, "build", "--outDir", folder, "--emptyOutDir", "--logLevel", "error"], {
+              cwd: path.join(repoRoot, "dashboard"), env, windowsHide: true, timeout: 120_000,
+            }, error => error ? reject(error) : resolve());
+          }),
+          author: async (org, target, body) => {
+            const reply = await fetch(`${ownAddress()}/api/orgs/${org}/author/${target}`, {
+              method: body ? "POST" : "GET", redirect: "error", body: body && JSON.stringify(body),
+              headers: { Authorization: `Bearer ${bootToken}`, "Content-Type": "application/json" },
+            });
+            const payload = await reply.json() as { ok?: boolean; error?: string };
+            if (!reply.ok || payload.ok === false) throw new Error(payload.error || "The dashboard could not do this. Try again.");
+            return payload;
+          },
+        },
+      });
+      if (authoringEnabled()) server.httpServer?.once("listening", () => void phones.start());
+      server.httpServer?.once("close", () => void phones.stop());
       server.httpServer?.once("close", studio.stop);
       server.middlewares.use(async (req, res, next) => {
         let rawUrl = req.url || "";
@@ -532,6 +575,20 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
             }
             if (!registered) return sendJson(res, 404, { ok: false, error: "Organization not found" });
           } catch { return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" }); }
+        }
+        if (command === "phone-access") {
+          if (!scoped || (method !== "GET" && method !== "POST")) {
+            return sendJson(res, 404, { ok: false, error: "Not found" });
+          }
+          if (method === "GET") return sendJson(res, 200, phones.status());
+          const result = await readBody(req, 1024);
+          if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
+          try {
+            const reply = await phones.change(JSON.parse(result.body) ?? {});
+            return sendJson(res, reply.ok ? 200 : 400, reply);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: "Could not save this change. Try again." });
+          }
         }
         if (command === "dashboard-update") {
           if (!scoped || (method !== "GET" && method !== "POST")) {

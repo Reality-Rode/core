@@ -25,10 +25,9 @@ import { ShadowInterview } from "@/components/ShadowInterview";
 import { applyPreferences, type Preference } from "@/lib/shadowing";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
 import { RecordType, typeClass } from "@/components/RecordType";
-import { definitionName, displayName, proposalDefinitionName } from "@/lib/displayNames";
+import { definitionName, displayName, nameFromId, proposalDefinitionName } from "@/lib/displayNames";
 import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "@/components/RunControls";
 import { canPromoteProposal, visibleRunControls } from "@/lib/runControls";
-import { visibleSessionControls } from "@/lib/sessionControls";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
 import { OpenDocumentDrafts, OtherDrafts } from "@/components/StudioDrafts";
 import {
@@ -60,6 +59,7 @@ import {
   getAuthorProposal,
   hasPendingDraft,
   isAuthoringAvailable,
+  isPhoneView,
   listAuthorProposals,
   listDrafterProviders,
   previewAuthorProposal,
@@ -132,6 +132,7 @@ function starterTemplate(kind: ArtifactKind, id: string, defaults: ReturnType<ty
       "---",
       `id: ${id}`,
       "type: role",
+      `title: ${JSON.stringify(nameFromId("role", id) ?? "")}`,
       "source: studio",
       "owner: team",
       "confidence: 0.9",
@@ -186,6 +187,7 @@ function starterTemplate(kind: ArtifactKind, id: string, defaults: ReturnType<ty
     "---",
     `id: ${id}`,
     "type: policy",
+    `title: ${JSON.stringify(nameFromId("policy", id) ?? "")}`,
     "source: studio",
     "owner: security-team",
     "confidence: 0.95",
@@ -1153,14 +1155,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const checksProposalRuns = Boolean(authoringEnabled && canManageDocuments && organizationId && stagedProposalId);
   const proposalRuns = useRunControls(checksProposalRuns ? organizationId : undefined, stagedProposalId);
   const visibleBlockers = visibleRunControls(proposalRuns.runs ?? [], teamId);
-  const visibleSessionBlockers = visibleSessionControls(proposalRuns.sessions, teamId);
   const blockersClear = checksProposalRuns && canPromoteProposal(proposalRuns.runs,
     proposalRuns.checking || proposalRuns.verifying || Boolean(proposalRuns.mutation), proposalRuns.sessions.length);
-  const openSessionsLink = (reference: string) => {
-    const query = new URLSearchParams({ view: "runs", open_session: reference });
-    if (teamId) query.set("group", teamId);
-    return "/workflow?" + query + "#open-sessions";
-  };
 
   const handlePromote = async () => {
     if (!proposalDetail || busy) return;
@@ -1312,10 +1308,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       {!authoringEnabled ? (
         <div className="mb-4 flex items-center gap-2 rounded-control border border-border bg-surface-subtle px-4 py-2.5 text-sm text-ink-2">
           <AlertTriangle size={16} className="shrink-0 text-warn" />
-          <span>
+          {isPhoneView() ? <span>Studio is read-only on your phone. To decide on staged changes, <a href="/" className="font-semibold underline">open Approve proposals</a>.</span>
+          : <span>
             Read-only preview mode — authoring actions (Edit, Preview, Stage, Draft with Agent) require the local Vite
             dev server on <code className="font-mono text-xs">localhost</code>.
-          </span>
+          </span>}
         </div>
       ) : null}
       {activeTab !== "guides" && authoringEnabled && canStartRun && organization &&
@@ -1957,7 +1954,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   setAttachRolesRaw(next.join(", "));
                 }}
                 availableRoles={scopedDefinitions(roles, activeRoles).map((r) => ({
-                  id: r.id, title: activeRoles?.find(role => role.id === r.id)?.name || displayName({ kind: "role", id: r.id }),
+                  id: r.id, title: definitionName("role", r.id),
                 }))}
                 scoped={Boolean(map)}
               />
@@ -2125,16 +2122,19 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             </section>
 
             {checksProposalRuns && <section className="space-y-3 rounded-control border border-border bg-surface p-4">
-              <RunCheckHeader title="Runs and sessions blocking promotion" subject="blockers" checking={proposalRuns.checking}
+              <RunCheckHeader title="Managed runs blocking promotion" subject="blockers" checking={proposalRuns.checking}
                 disabled={busy || proposalRuns.verifying || Boolean(proposalRuns.mutation)} refresh={proposalRuns.refresh} />
               <RunCheckStatus controls={proposalRuns} subject="blockers" />
               {proposalRuns.error && <p className="text-secondary">
                 Refresh blockers to verify whether promotion can proceed.
               </p>}
-              {blockersClear && <p role="status" className="text-secondary">No runs or sessions are blocking this proposal.</p>}
-              {proposalDetail.proposal.kind === "role" && Boolean(proposalRuns.runs?.length || proposalRuns.sessions.length) &&
+              {blockersClear && <p role="status" className="text-secondary">No managed runs are blocking this proposal.</p>}
+              {proposalRuns.openSessions > 0 && <p className="text-secondary">
+                {proposalRuns.openSessions === 1 ? "1 open session keeps" : `${proposalRuns.openSessions} open sessions keep`} the current version. New work uses the change.
+              </p>}
+              {proposalDetail.proposal.kind === "role" && Boolean(proposalRuns.runs?.length) &&
                 <div className="space-y-2 rounded-control bg-warn-tint p-3">
-                  <p>Changing this role now would invalidate active work that depends on its current definition.
+                  <p>Changing this role now would stop managed runs that depend on its current definition.
                     Keep the proposal staged and return to Organization proposals when the work finishes.</p>
                   <button type="button" disabled={busy} className="rr-focus min-h-10 rounded-control border border-border bg-surface px-3 font-medium"
                     onClick={closeProposal}>Keep draft</button>
@@ -2148,18 +2148,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 disabled={busy || proposalRuns.verifying || Boolean(proposalRuns.mutation)}
                 cancelling={proposalRuns.mutation === run.run_id}
                 onCancel={() => void proposalRuns.cancel(run)} />)}
-              {visibleSessionBlockers.length > 0 && <p className="text-secondary">
-                Finish active sessions in their original chats. Use Run history to inspect and cancel a stuck session, then refresh blockers here.
-              </p>}
-              {visibleSessionBlockers.map(session => <article key={session.reference}
-                className="space-y-1 rounded-control border border-border bg-page p-3">
-                <h4 className="break-all font-mono text-xs font-semibold">{session.session_id}</h4>
-                {session.workflow_id && <p className="text-sm">{definitionName("workflow", session.workflow_id)}</p>}
-                {session.block_reason && <p className="text-xs text-secondary">{session.block_reason}</p>}
-                <Link to={openSessionsLink(session.reference)} className="rr-focus text-xs font-semibold text-accent-mid underline">Inspect session in Run history</Link>
-              </article>)}
-              {((proposalRuns.runs && visibleBlockers.length < proposalRuns.runs.length) ||
-                visibleSessionBlockers.length < proposalRuns.sessions.length) && <p className="text-secondary">
+              {proposalRuns.runs && visibleBlockers.length < proposalRuns.runs.length && <p className="text-secondary">
                 <Link to={"/studio?" + new URLSearchParams({ tab: "proposals", proposal: proposalDetail.proposal.id })}
                   className="rr-focus font-semibold text-accent-mid underline">Review blockers in All teams</Link>
               </p>}

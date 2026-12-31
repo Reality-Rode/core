@@ -1128,10 +1128,10 @@ def _answer(root: Path, pickups: dict[str, Pickup], request: object) -> dict:
 
 def _resolve(repo: Path | None, requested: str | None) -> OrgPaths:
     """The organization that session_hook uses for the same --org, --repo and current folder."""
-    from .session_hook import STUDIO_TEMPLATE, _directory_route
+    from .session_hook import STUDIO_TEMPLATE, _session_route
 
     host = root = find_code_root()
-    route = _directory_route(host, repo)
+    route = _session_route(host, repo, requested or os.environ.get("RR_ORG"))
     if route is not None:
         if any(value is not None and value != route.org_id for value in (requested, os.environ.get("RR_ORG"))):
             raise ValueError("Requested organization conflicts with the directory assignment")

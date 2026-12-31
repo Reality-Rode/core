@@ -23,15 +23,38 @@ const approved: Record<string, string> = {
   "policy-token-runaway-guard": "Token runaway guard",
 };
 
-const unsafeTitle = (value: string, id?: string | null): boolean => {
+// Titles from the selected organization's own definitions. The shell sets them when
+// its catalog loads. Changing organization reloads the page.
+let savedNames: ReadonlyMap<string, string> = new Map();
+
+export function setSavedNames(definitions: Iterable<{ id: string; name?: string }>) {
+  const next = new Map<string, string>();
+  for (const { id, name } of definitions) {
+    if (name && !opaqueTitle(name, id)) next.set(id.trim().toLowerCase(), name.trim());
+  }
+  savedNames = next;
+}
+
+export const savedName = (id: string): string | undefined => savedNames.get(id.trim().toLowerCase());
+
+const knownName = (id?: string | null): string | undefined => {
+  const key = id?.trim().toLowerCase();
+  if (!key) return undefined;
+  return savedName(key) ?? (Object.hasOwn(approved, key) ? approved[key] : undefined);
+};
+
+const opaqueTitle = (value: string, id?: string | null): boolean => {
   const v = value.trim();
   if (!v || (id && v.toLowerCase() === id.trim().toLowerCase())) return true;
   return /^(?:[a-f\d]{24,}|[0-9a-f]{8}-[0-9a-f-]{27,}|(?:run|trace|eval|ref|job)[-_][a-z\d]{8,})$/i.test(v)
-    || /^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,}$/i.test(v)
     || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)
     || /^[a-z]:[\\/]/i.test(v)
     || /^\/(?:[^\s]+\/)+[^\s]*$/.test(v);
 };
+
+// Titles from records can be slugs. A definition's own title was chosen by a person, so "Co-Producer" is fine there.
+const unsafeTitle = (value: string, id?: string | null): boolean =>
+  opaqueTitle(value, id) || /^[a-z][a-z0-9]*(?:-[a-z0-9]+){1,}$/i.test(value.trim());
 
 export function timeLabel(timestamp?: string | null): string {
   if (!timestamp) return "Time unavailable";
@@ -46,10 +69,7 @@ function titleCase(value: string): string {
 
 export function displayName({ title, id, kind, role, timestamp, attempt, ordinal }: DisplayNameInput): string {
   if (title && !unsafeTitle(title, id)) return title.trim();
-  const roleKey = role?.trim().toLowerCase();
-  const idKey = id?.trim().toLowerCase();
-  const known = (roleKey && Object.hasOwn(approved, roleKey) ? approved[roleKey] : undefined)
-    || (idKey && Object.hasOwn(approved, idKey) ? approved[idKey] : undefined);
+  const known = knownName(role) || knownName(id);
   if (known) {
     const details = [timestamp ? timeLabel(timestamp) : "", Number.isInteger(attempt) && attempt! > 0 ? `Attempt ${attempt}` : ""].filter(Boolean);
     return details.length ? `${known} · ${details.join(" · ")}` : known;
@@ -65,24 +85,35 @@ function safeDefinitionId(key: string, name: string): boolean {
     !/^(?:(?:id|run|trace|eval|ref|job)[-_.][a-f0-9]{8,}|[a-f0-9]{24,}|[a-f0-9]{8}-[a-f0-9-]{27,})$|(?:^|[-_.])(?:sk|gh[pousr]|github[-_]pat|akia)[-_.]?[a-z0-9_-]{16,}$/i.test(name);
 }
 
-// Definitions in workflow snapshots use public IDs. Keep their fallback separate
-// from generic titles and IDs coming from traces, tasks and references.
-export function definitionName(kind: "workflow" | "role", id?: string | null): string {
-  const key = id?.trim().toLowerCase() ?? "";
-  if (Object.hasOwn(approved, key)) return approved[key];
-  const name = kind === "role" ? key.replace(/^role[-_]/, "") : key;
-  if (!safeDefinitionId(key, name)) return displayName({ kind });
+export type DefinitionKind = "workflow" | "role" | "policy";
+
+export function definitionKind(id?: string | null): DefinitionKind {
+  return id?.startsWith("policy-") ? "policy" : "role";
+}
+
+// Roles, policies and workflows have public IDs, so an untitled one can use its ID as
+// a name. Keep this separate from run, task and reference IDs, which stay hidden.
+export function nameFromId(kind: DefinitionKind, id: string): string | undefined {
+  const key = id.trim().toLowerCase();
+  const name = kind === "workflow" ? key : key.replace(kind === "role" ? /^role[-_]/ : /^policy[-_]/, "");
+  // Rules suggested in chat have a random ID that says nothing about them.
+  if (!safeDefinitionId(key, name) || /^feedback-[a-f0-9]{32}$/.test(name)) return undefined;
   return name.split(/[-_.]+/).map(word => {
-    if (["api", "qa", "ui", "pr"].includes(word)) return word.toUpperCase();
+    if (["api", "qa", "ui", "ux", "pr"].includes(word)) return word.toUpperCase();
     return titleCase(word);
-  }).join(" ");
+  }).join(" ").trim();
+}
+
+export function definitionName(kind: DefinitionKind, id?: string | null): string {
+  return knownName(id) || nameFromId(kind, id ?? "") || displayName({ kind });
 }
 
 // A proposal can reference new definitions without a catalog title yet.
 export function proposalDefinitionName(kind: "workflow" | "role" | "policy", id: string, title?: string): string {
   if (title && !unsafeTitle(title, id)) return title.trim();
+  const known = knownName(id);
+  if (known) return known;
   const key = id.trim().toLowerCase();
-  if (Object.hasOwn(approved, key)) return approved[key];
   const name = key.replace(/^(?:role|policy|workflow)[-_]/, "");
   return safeDefinitionId(key, name) ? id.trim() : displayName({ kind });
 }

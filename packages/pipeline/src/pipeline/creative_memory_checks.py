@@ -226,7 +226,7 @@ def _status() -> int:
     if packages.name == "packages" and source.parent.name == "pipeline":
         paths.append(str(packages / "knowledge" / "src"))
     with TemporaryDirectory(prefix="creative-memory-control-") as directory:
-        # Knowledge imports GitPython even though these probes use only YAML.
+        # These probes use only YAML. GitPython must not find or run Git if anything imports it.
         env = {
             "TMPDIR": directory,
             "TEMP": directory,

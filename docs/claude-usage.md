@@ -4,6 +4,22 @@ RealityRode can show how many tokens a Claude Code session used, estimate its pr
 
 This part is optional and new. Try it for a few sessions before you rely on it.
 
+## Set it up with questions
+
+`/realityrode:repair` lists what is missing and asks before each change. Without the plugin, run the same command in a terminal. For another organization, replace `default`.
+
+```bash
+python integrations/claude-code/realityrode.py --org=default repair
+```
+
+It can make three changes, and you can agree to each one separately:
+
+- **settings** adds only the missing lines to your personal Claude Code settings and keeps a copy of the old file. It leaves telemetry alone that already goes somewhere else.
+- **receiver** starts the receiver in the background.
+- **autostart** lets the receiver start by itself when a session of this organization begins and no receiver is running.
+
+If the command cannot ask, it changes nothing. `--stop` stops the receiver and turns autostart off. The steps below do the same by hand.
+
 ## Measure daily sessions
 
 Claude Code can send a short report for each model request to a program on the same computer. RealityRode's receiver listens only on `127.0.0.1`. It saves token counts, model, session ID, agent ID and time, and drops everything else, including your email address. Prompts, replies and tool content stay off.
@@ -21,6 +37,16 @@ Claude Code can send a short report for each model request to a program on the s
    ```
 
 3. Start a new Claude Code session in a project that uses the RealityRode hooks.
+4. Send a message, then run `/realityrode:check`. Its `Token use` line names any missing setting, a receiver that is not running or one that serves another organization. It cannot see settings that your administrator manages. A receiver started before this check existed must be restarted once.
+
+If you admit sessions by hand instead of using the plugin, name the Claude Code session, so that its use belongs to the task. Then run the check from that session. It accepts the missing plugin, but no hook checks the edits.
+
+```bash
+python -m pipeline.session_hook --org <organization-id> admit --session <session> --task "<task>" --auto-role --claude-session "$CLAUDE_CODE_SESSION_ID"
+python integrations/claude-code/realityrode.py --org=<organization-id> doctor --project <project-folder>
+```
+
+In PowerShell, use `$env:CLAUDE_CODE_SESSION_ID`.
 
 One receiver saves every session on the computer to one organization. Sessions of other organizations then show as unavailable. For another organization, put `--org <organization-id>` before `receive`. Use `--port` with both commands if port 4319 is taken. If your administrator sends Claude Code telemetry elsewhere, these settings may have no effect.
 
