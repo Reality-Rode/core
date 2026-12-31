@@ -31,6 +31,9 @@ _EXAMPLE_FIELDS = {
     "expires_at", "reason", "preference", "alternatives",
 }
 _ALTERNATIVE_FIELDS = {"revision", "build_sha256", "evidence_sha256", "accepted", "summary"}
+_PERMISSION_FIELDS = {"plan_id", "pair_id", "granted_by", "granted_at", "use"}
+# Permission covers one named use. Any other use needs its own approval and its own reader.
+_USES = {"operator-reference"}
 _ENTRY_FIELDS = {"version", "created_at", "updated_at", "pairs", "example"}
 
 
@@ -67,10 +70,35 @@ def _iso(value: datetime) -> str:
     return value.isoformat().replace("+00:00", "Z")
 
 
+def _permission(value: object, example: dict) -> dict:
+    """The example's named owner must have given permission for this exact pair."""
+    error = "The named owner's permission for this pair is required."
+    if (
+        type(value) is not dict or value.keys() != _PERMISSION_FIELDS
+        or value["granted_by"] != example["owner"]
+        or any(value[key] != example[key] for key in ("plan_id", "pair_id"))
+        or type(value["use"]) is not str or value["use"] not in _USES
+    ):
+        raise CreativeMemoryError(error)
+    try:
+        _timestamp(value["granted_at"])
+    except ValueError:
+        raise CreativeMemoryError(error) from None
+    return dict(value)
+
+
+def _granted(value: object, example: dict, now: datetime) -> dict:
+    permission = _permission(value, example)
+    if _timestamp(permission["granted_at"]) > now:
+        raise CreativeMemoryError("Creative memory permission cannot be dated in the future.")
+    return permission
+
+
 def _example(value: object) -> dict:
+    """Validate an example. Examples saved before permission was recorded have no permission field."""
     error = "Invalid creative memory example."
     if (
-        type(value) is not dict or value.keys() != _EXAMPLE_FIELDS
+        type(value) is not dict or value.keys() - {"permission"} != _EXAMPLE_FIELDS
         or not _hex(value["plan_id"], 64) or not _matches(value["pair_id"], _PAIR)
         or not _matches(value["topic"], _TOPIC) or not _text(value["owner"], 120)
         or any(not _text(value[key], 1000) for key in ("brief", "applicability", "reason"))
@@ -90,6 +118,8 @@ def _example(value: object) -> dict:
             or not _text(arm["summary"], 1000)
         ):
             raise CreativeMemoryError(error)
+    if "permission" in value:
+        _permission(value["permission"], value)
     return {**value, "alternatives": {label: dict(arm) for label, arm in value["alternatives"].items()}}
 
 
@@ -134,10 +164,9 @@ def _withdraw(entry: dict, now: datetime) -> None:
 
 
 def _metadata(memory_id: str, entry: dict) -> dict:
-    return {
-        "memory_id": memory_id, "version": entry["version"],
-        "status": "withdrawn" if entry["example"] is None else "active",
-    }
+    example = entry["example"]
+    status = "withdrawn" if example is None else "active" if "permission" in example else "needs_permission"
+    return {"memory_id": memory_id, "version": entry["version"], "status": status}
 
 
 class CreativeMemory:
@@ -218,6 +247,7 @@ class CreativeMemory:
     def _new_pair(entries: dict, example: dict, now: datetime) -> str:
         if _timestamp(example["expires_at"]) <= now:
             raise CreativeMemoryError("Creative memory expiry must be in the future.")
+        _granted(example.get("permission"), example, now)
         pair = _pair_key(example)
         if any(pair in entry["pairs"] for entry in entries.values()):
             raise CreativeMemoryError("This reviewed pair has already been used.")
@@ -257,7 +287,32 @@ class CreativeMemory:
                 }
                 for memory_id, entry in entries.items()
                 if entry["example"] is not None and entry["example"]["topic"] == topic
+                and "permission" in entry["example"]
             ]
+
+    def pending(self) -> list[dict]:
+        """List examples that need permission: whom to ask and about which pair, without the review text."""
+        with self._transaction() as (entries, _):
+            return [
+                {
+                    **_metadata(memory_id, entry),
+                    **{key: entry["example"][key] for key in ("owner", "plan_id", "pair_id", "topic", "expires_at")},
+                }
+                for memory_id, entry in entries.items()
+                if entry["example"] is not None and "permission" not in entry["example"]
+            ]
+
+    def permit(self, memory_id: str, expected_version: int, permission: dict) -> dict:
+        """Add the owner's permission to an earlier example. The example, and so its version, stay the same."""
+        with self._transaction() as (entries, now):
+            entry = self._active_entry(entries, memory_id, expected_version)
+            example = entry["example"]
+            if "permission" in example:
+                raise CreativeMemoryError("This example already has permission.")
+            entry["example"] = {**example, "permission": _granted(permission, example, now)}
+            entry["updated_at"] = _iso(max(now, _timestamp(entry["updated_at"])))
+            entries[memory_id] = entry
+            return _metadata(memory_id, entry)
 
     def supersede(self, memory_id: str, expected_version: int, example: dict) -> dict:
         with self._transaction() as (entries, now):

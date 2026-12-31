@@ -14,12 +14,13 @@ import re
 import sys
 from typing import Any
 
-from . import claude_hook
+from . import claude_hook, usage
 
 # Codex cuts the middle out of context above about 2,500 tokens, so the registered hooks raise that limit.
 # It counts four bytes as a token.
 CONTEXT_TOKENS = 6_000
 EDIT_CHECK = "edit-check"
+LOG_TAIL = 1_000_000  # Bytes. A long tool result can stand between two sizes.
 _THREAD = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _SESSION = re.compile(rf"--session=({_THREAD})(?:-({_THREAD}))?(?:-task-\d+)?")
 _PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.MULTILINE)
@@ -169,9 +170,34 @@ class Adapter(claude_hook.Adapter):
         super()._clear(key, state, actions, turn)
 
     def watch(self, event: dict[str, Any], key: str) -> dict[str, Any]:
-        return {}
+        self._acknowledge(event, key)
+        return super().watch(event, key)
+
+    def _acknowledge(self, event: dict[str, Any], key: str) -> None:
+        """Codex starts no hook when an agent's conversation was compacted, so its log has to show that."""
+        path = self._log(event) if event.get("agent_id") else None
+        if path and (mark := _last_compaction(path)):
+            with self.lock(key):
+                if (state := self.load(key)) and state.get("compaction") != mark:
+                    self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
+                    self.new_warning(state, {"verdict": "ok"})
+                    state.update(watched=0, compaction=mark)
+                    self.save(key, state)
+
+    def context_size(self, event: dict[str, Any], key: str, state: dict[str, Any]) -> int | None:
+        path = self._log(event)
+        return _last_size(path) if path else None
+
+    @staticmethod
+    def _log(event: dict[str, Any]) -> Path | None:
+        thread = event.get("agent_id") or event["session_id"]
+        path = Path(str(event.get("transcript_path") or ""))
+        if thread not in path.name:  # An agent has its own log.
+            path = next(usage.logs(thread), None)
+        return path if path and path.is_file() else None
 
     def subagent_stop(self, event: dict[str, Any]) -> dict[str, Any]:
+        self._acknowledge(event, claude_hook._actor(event))
         notice = self._measure(claude_hook._actor(event))
         return {**super().subagent_stop(event), **notice}
 
@@ -189,16 +215,19 @@ class Adapter(claude_hook.Adapter):
                 return {}
             reply = self.harness("watchdog", f"--session={state['harness_session']}", "--telemetry-json={}",
                                  f"--repo={state['project']}")
-            verdict = reply.get("verdict", "ok") if reply.get("ok") is True else str(reply.get("error") or "it did not answer")
-            if verdict == state.get("warned", "ok"):
-                return {}
-            state["warned"] = verdict
+            failed = reply.get("ok") is not True
+            if failed:
+                reply = {"verdict": "unknown", "reason": str(reply.get("error") or "it did not answer")}
+            # Codex itself does not see this message. Leave the reason for the next check during the work.
+            seen = {"told": sorted({*state.get("told", []), *state.get("told_user", [])})}
+            new = self.new_warning(seen, reply)
+            state.update(warned=seen["warned"], told_user=seen["told"])
             self.save(key, state)
-        if verdict == "ok":
+        if not new:
             return {}
-        if reply.get("ok") is not True:
-            return {"systemMessage": f"RealityRode could not check this session's size: {verdict}."}
-        advice = " Run /compact before more work." if verdict == "reset_or_compact" and not state["parent"] else ""
+        if failed:
+            return {"systemMessage": f"RealityRode could not check this session's size: {reply['reason']}."}
+        advice = " Run /compact before more work." if reply["verdict"] == "reset_or_compact" and not state["parent"] else ""
         return {"systemMessage": f"RealityRode watchdog: {reply['reason']}.{advice}"}
 
     def targets(self, event: dict[str, Any]) -> list[str]:
@@ -215,6 +244,44 @@ class Adapter(claude_hook.Adapter):
             return []
         folder = Path(str(event.get("call_folder") or "."))
         return [str(folder / path) for path in pattern.findall(str((event.get("tool_input") or {}).get("command") or ""))]
+
+
+def _tail(path: Path) -> list[bytes]:
+    with path.open("rb") as stream:
+        stream.seek(max(0, stream.seek(0, os.SEEK_END) - LOG_TAIL))
+        return stream.read().splitlines()
+
+
+def _last_compaction(path: Path) -> str | None:
+    """Return the time of the last compaction near the end of Codex's log."""
+    for line in reversed(_tail(path)):
+        if b'"compacted"' in line:
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if item.get("type") == "compacted":
+                return str(item.get("timestamp"))
+    return None
+
+
+def _last_size(path: Path) -> int | None:
+    """Read the end of Codex's log. A size from before a compaction no longer counts."""
+    for line in reversed(_tail(path)):
+        if b'"token_count"' not in line and b'"compacted"' not in line:
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue  # The first line can be cut, and Codex may still be writing the last one.
+        if item.get("type") == "compacted":
+            return None
+        payload = item.get("payload") or {}
+        if item.get("type") == "event_msg" and payload.get("type") == "token_count":
+            size = ((payload.get("info") or {}).get("last_token_usage") or {}).get("input_tokens")
+            if type(size) is int and size > 0:
+                return size
+    return None
 
 
 def main(argv: list[str] | None = None, launcher: list[str] | None = None) -> int:

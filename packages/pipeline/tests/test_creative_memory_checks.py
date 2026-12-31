@@ -10,7 +10,7 @@ from pipeline.org_context import resolve_org
 from pipeline.schema import EvalRow
 
 
-def test_cli_runs_both_controls_in_a_disposable_child(monkeypatch, capsys):
+def test_cli_runs_all_controls_in_a_disposable_child(monkeypatch, capsys):
     def reject_parent_profile():
         raise AssertionError("The dashboard accessed the operator profile")
 
@@ -35,6 +35,8 @@ def test_cli_runs_both_controls_in_a_disposable_child(monkeypatch, capsys):
     assert [(row.task_id, row.passed, row.score) for row in rows] == [
         ("creative-memory-scope-isolation", True, 1.0),
         ("creative-memory-withdrawal", True, 1.0),
+        ("creative-memory-retrieval", True, 1.0),
+        ("creative-memory-permission", True, 1.0),
     ]
     assert os.environ["RR_WORKFLOW_OPERATOR_TOKEN"] == "parent-fixture-token"
     (directory,) = calls
@@ -60,17 +62,17 @@ def test_isolated_subprocess_reports_and_sanitizes_a_control_failure(monkeypatch
     assert "synthetic private payload" not in output
     rows = json.loads(output)
     assert [(row["passed"], row["score"], bool(row["faults"])) for row in rows] == [
-        (False, 0.0, True), (True, 1.0, False),
+        (False, 0.0, True), (True, 1.0, False), (True, 1.0, False), (True, 1.0, False),
     ]
 
 
-def test_subprocess_failure_fails_both_controls_without_diagnostics(monkeypatch):
+def test_subprocess_failure_fails_every_control_without_diagnostics(monkeypatch):
     def time_out(*args, **kwargs):
         raise subprocess.TimeoutExpired("synthetic-private-path", timeout=1)
 
     monkeypatch.setattr(creative_memory_checks.subprocess, "run", time_out)
     rows = creative_memory_checks.controls()
-    assert len(rows) == 2
+    assert len(rows) == 4
     assert all(not row["passed"] and row["score"] == 0.0 and row["faults"] for row in rows)
     assert "synthetic-private-path" not in json.dumps(rows)
 
@@ -111,4 +113,15 @@ def test_export_includes_controls_only_in_default_evals(tmp_path, monkeypatch):
         for name in ("agents.json", "metrics.json"):
             assert "creative-memory" not in (dest / name).read_text(encoding="utf-8")
     assert len(calls) == 1
-    assert len(calls[0]) == 2 and all(row["passed"] for row in calls[0])
+    assert len(calls[0]) == 4 and all(row["passed"] for row in calls[0])
+
+
+def test_retrieval_measurement_counts_misses_and_false_matches():
+    saved = {"camera": ["t2-r1", "t2-r2"], "audio-mix": ["t4-r1"]}
+    counts = creative_memory_checks.measure_retrieval(
+        lambda topic: [{"pair_id": pair} for pair in saved.get(topic, [])],
+        [("camera", {"t2-r1"}), ("landing-marker", {"t1-r1"}), ("audio-mix", set())],
+    )
+    assert counts == {
+        "relevant": 2, "found": 1, "missed": 1, "false_matches": 2, "unrelated_returned": 1,
+    }

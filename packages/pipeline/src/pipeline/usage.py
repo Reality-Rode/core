@@ -216,6 +216,7 @@ def collect(root, *, org_id=None, data_dir=None):
         session_files.extend((directory/"role-sessions").glob("*.json"))
     sessions = {}
     project_pins = {}
+    worktrees = {}
     seen_sessions = set()
     recorded_roles_by_file = {}
     for file in session_files:
@@ -251,6 +252,8 @@ def collect(root, *, org_id=None, data_dir=None):
                     if isinstance(state.get(field), str) and state[field]}
             if pins:
                 project_pins[name] = pins
+                if isinstance(state.get("studio_worktree"), str):
+                    worktrees[name] = Path(state["studio_worktree"])
         runs_file = file.parent.parent/"role-runs.jsonl"
         if runs_file not in recorded_roles_by_file:
             recorded_roles_by_file[runs_file] = _index_recorded_roles(runs_file, org_id)
@@ -290,6 +293,7 @@ def collect(root, *, org_id=None, data_dir=None):
     direct = {}
     studio_target = _studio_target(root, data, org_id) if project_pins else None
     project_sessions = {name for name, pins in project_pins.items() if studio_target in pins}
+    project_folders = [studio_target, *{worktrees[name] for name in project_sessions & worktrees.keys()}]
     log_paths = ()
     if org_id is None or labels:
         checkouts, workspace = _log_scopes(root)
@@ -307,7 +311,7 @@ def collect(root, *, org_id=None, data_dir=None):
                     continue
                 cwd = cwd.resolve()
                 internal = cwd == workspace or any(cwd.is_relative_to(checkout) for checkout in checkouts)
-                if not internal and not (project_sessions and cwd.is_relative_to(studio_target)):
+                if not internal and not (project_sessions and any(map(cwd.is_relative_to, project_folders))):
                     continue
                 thread = meta["id"]
                 if thread in used:

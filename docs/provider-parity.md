@@ -2,7 +2,7 @@
 
 Which RealityRode features and fixes work in each application, and what is missing. Checked on 31 December 2026 for [#162](https://github.com/Reality-Rode/core/issues/162).
 
-**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It also stops edits that a role does not allow. It still lacks role agents. OpenCode has no plugin yet. Both applications offer the hooks to build the rest.
+**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It also stops edits that a role does not allow and warns about large sessions. It still lacks role agents. OpenCode has no plugin yet. Both applications offer the hooks to build the rest.
 
 ## How it was checked
 
@@ -24,7 +24,7 @@ Which RealityRode features and fixes work in each application, and what is missi
 | Each role available as its own agent | **Works.** Run: `test_claude_plugin_cli.py` | **Missing.** Run: a hand-written agent file ran on its own model. [Gap 3](#gaps) | **Missing.** Run: a hand-written agent file ran without the edit tools. [Gap 7](#gaps) |
 | Token use for each session | **Works** after its optional setup. Run | **Works** inside the RealityRode folder. Run: the tokens and role appeared in the usage report. For a project elsewhere they show as unavailable. See [reasons](#gaps-that-stay-for-now) | **Missing.** Run: shown as unavailable, not zero. [Gap 8](#gaps) |
 | Token use for each agent | **Works** after its optional setup. Run | **Works** with the plugin, inside the RealityRode folder. Run: an agent's turn is linked to its own record | **Missing.** Part of [gap 8](#gaps) |
-| Large-session warning during the work | **Works** after its optional setup. Run | **Missing.** Run: at 160,000 tokens the warning came only after `record`. [Gap 4](#gaps) | **Missing.** Run: no warning at 160,000 tokens. Part of [gap 8](#gaps) |
+| Large-session warning during the work | **Works** after its optional setup. Run | **Works** with the [plugin](codex.md), without extra setup. Run: `test_codex_plugin_cli.py` | **Missing.** Run: no warning at 160,000 tokens. Part of [gap 8](#gaps) |
 | Warning only when history was really inherited ([#147](https://github.com/Reality-Rode/core/issues/147)) | **Missing.** Read: `meter_telemetry` never reports inherited history for Claude Code. See [reasons](#gaps-that-stay-for-now) | **Works** with [pull request 163](https://github.com/Reality-Rode/core/pull/163), which reports its own runs. Not repeated here | **Not possible** until token use is read |
 | Install, health check, update and removal in one guide | **Works.** Run: `test_claude_plugin_cli.py` | **Works.** Run: the [guide](codex.md)'s commands, on Linux and Windows | **Missing.** Read: the README covers only the knowledge server. Part of [gap 5](#gaps) |
 | Project instructions and the workflow skill found | **Works.** Run | **Works.** Run: `AGENTS.md` and the skill reached the model | **Works.** Run: `AGENTS.md` and the skill reached the model |
@@ -51,12 +51,11 @@ Live drafts for every connection belong to [#97](https://github.com/Reality-Rode
 
 ## Gaps
 
-Each row has its own issue. Gaps 1, 2 and 9 are fixed: the Codex plugin admits and records sessions and checks edits, and Codex's shell tool is recognized.
+Each row has its own issue. Gaps 1, 2, 4 and 9 are fixed: the Codex plugin admits and records sessions, checks edits and warns about large sessions, and Codex's shell tool is recognized.
 
 | # | Issue | Priority | What the check showed |
 | --- | --- | --- | --- |
 | 3 | [Offer each role as a Codex agent](https://github.com/Reality-Rode/core/issues/183) | P2 | An agent file sets the model and instructions. The [Codex guide](https://learn.chatgpt.com/docs/agent-configuration/subagents.md) lists no setting that removes only the edit tools, so read-only roles rely on the edit check |
-| 4 | [Warn about a large Codex session during the work](https://github.com/Reality-Rode/core/issues/184) | P2 | The size is already in Codex's log. Only the timing is missing. Extends the Codex plugin |
 | 5 | [Admit, brief and record OpenCode sessions from a plugin, with a setup guide](https://github.com/Reality-Rode/core/issues/185) | P2 | A plugin saw new sessions, prompts, tools and idle sessions, and added text to the system prompt |
 | 6 | [Stop OpenCode edits that a role does not allow](https://github.com/Reality-Rode/core/issues/186) | P2 | An error thrown by the plugin blocked a file write and a shell write |
 | 7 | [Offer each role as an OpenCode agent](https://github.com/Reality-Rode/core/issues/187) | P3 | `edit: deny` removed the edit and write tools. The shell stayed, so gap 6 is still needed |
