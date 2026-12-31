@@ -1333,14 +1333,17 @@ def test_dot_names_and_other_types_refuse_the_whole_sample(place, name):
 @pytest.mark.parametrize("name", [
     "credentials", "credentials.json", "js/aws-credentials.js", "secrets.txt", "client_secret_12.json", "clientSecret.json",
     "id_rsa", "id_rsa.txt", "id_ed25519", "service-account.json", "serviceAccountKey.json", "private-key.txt", "api_keys.json",
-    "secrets/list.txt"])
+    "secrets/list.txt", "password.txt", "passwd.txt", "passwords.csv", "token.json", "tokens.txt", "access_token.json",
+    "auth.json", "accessKeys.csv", "root_accessKeys.csv", "cookies.txt", "cookies.json", "keystore.json", "wallet.json",
+    "recovery-codes.txt", "env.txt", "production.env.txt", "terraform.tfstate.json", "app-firebase-adminsdk-x1.json"])
 def test_names_of_secret_files_refuse_the_whole_sample(place, name):
     refused(place, sample(place, {"index.html": PAGE, name: b"x"}), "passwords or keys")
 
 
 def test_ordinary_names_are_not_taken_for_secrets(place):
     files = {name: b"x" for name in ("design-tokens.css", "secretary.js", "password-meter.js", "keyboard.js", "secret-door.png",
-                                     "android_rsa_free.txt")}
+                                     "android_rsa_free.txt", "token.js", "tokens.css", "tokens.json", "auth.js", "password.js",
+                                     "cookies.js", "wallet.svg", "wallet-animation.json", "accesskey.js", "environment.txt")}
     assert place.add(sample(place, {"index.html": PAGE, **files}))["stored"]
 
 
@@ -1354,8 +1357,12 @@ BODY = "MIIEvSYNTHETICkeyBODYthatIsNotARealOne0123456789+/abcdefghijklm"
     f'const k = "-----BEGIN PRIVATE KEY-----\\n" +\n  "{BODY}"', f"-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n{BODY}\n",
     "const key='sk-" + "a1B2c3D4" * 6 + "'", "const key='sk-ant-api03-" + "a1B2_c3-D4" * 9 + "'",
     "token: ghp_" + "a1B2" * 9, "github_pat_" + "a1B2" * 9, "id=AKIA" + "ABCD2345" * 2,
+    "id=ASIA" + "ABCD2345" * 2, "key: 'AIza" + "a1B2_" * 7 + "'", "xoxb-" + "1234567890-" * 2 + "a1B2" * 6,
+    "xoxp-" + "1234567890-" * 3 + "a1B2" * 8, "sk_" + "live_" + "a1B2" * 6, "rk_" + "live_" + "a1B2" * 6, "glpat-" + "a1B2_" * 4,
+    "npm_" + "a1B2" * 9, "aws_secret_access_key = " + "a1B2/" * 8, '{"secretAccessKey": "' + "a1B2+" * 8 + '"}',
+    "postgres://admin:" + "a1B2c3" + "@db.internal/x", "redis://:" + "a1B2c3" + "@10.0.0.1:6379",
 ])
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-16-le", "utf-16-be"])
 def test_keys_in_a_file_refuse_the_whole_sample(place, content, encoding):
     given = sample(place, {"index.html": PAGE, "js/config.js": content.encode(encoding)})
     refused(place, given, "js/config.js.*key")
@@ -1380,6 +1387,39 @@ def test_a_minified_library_is_not_taken_for_a_secret(place):
              "blob-url.js": b"-sk-" + base64.urlsafe_b64encode(blob), "model.glb": blob}
     reply = place.add(sample(place, files))
     assert reply["stored"] and "note" not in reply and saved(place)[1] == files
+
+
+@pytest.mark.parametrize("content", [
+    "https://user:password@example.com", "ftp://me:s3cretish@files.example.org/a", "mongodb://user:<password>@host/db",
+    "postgres://app:${DB_PASSWORD}@db/x", "postgres://app:$DB_PASSWORD@db/x", "https://user:xxxxxxxx@host", "http://a:b@c/",
+    "https://cdn.jsdelivr.net:443/npm/@scope/a", 'x="https://"+user+":"+secret+"@"+host', "https://your-name:your-password@host",
+    "xoxb-your-token-goes-here-please", "sk_live_yourStripeSecretKeyHere", "glpat-your-token-goes-here", "sk_test_" + "a1B2" * 6,
+    "npm_config_registry_and_some_more_words_here", "ASIAPACIFIC", "aws_secret_access_key = YOUR_KEY",
+    "eyJhbGciOiJub25lIn0.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJl", "Authorization: Bearer abcdefghijklmnop", '{"password": "hunter2hunter2"}',
+])
+def test_placeholders_and_ordinary_values_are_not_taken_for_secrets(place, content):
+    assert place.add(sample(place, {"index.html": PAGE, "js/config.js": content.encode()}))["stored"]
+
+
+def test_a_file_named_tokens_json_is_decided_by_its_contents(place):
+    design = {"color": {"accent": {"value": "#3366ff"}}, "token": "accent-color-token-name"}
+    given = sample(place, {"index.html": PAGE, "tokens.json": json.dumps(design).encode()})
+    assert place.add(given)["stored"]
+    for key in ("access_token", "refreshToken"):
+        write(place.app / "demo" / "tokens.json", json.dumps({key: "a1B2c3D4" * 3}).encode())
+        with pytest.raises(BoardError, match="tokens.json"):
+            place.add(given)
+
+
+@pytest.mark.parametrize("part", [
+    "<link rel=", "<link rel=icon ", "<script ", "<script importmap>", "<script importmap ", "<img ", "<img" + " " * 90, "@import ",
+    "import" + " " * 90, "url( ", " src=", " rel=", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----Version:Version:",
+    "Version:", "://a:", "://", "glpat-", "xoxb-1-", "secret_access_key", "document ", "sk-", "ghp_"])
+def test_searching_a_page_stays_fast_on_any_input(part):
+    text = "-----BEGIN PRIVATE KEY-----<link " + part * (500_000 // len(part))
+    started = time.monotonic()
+    showcase._is_online(text), showcase._has_secret(text), showcase._STORAGE.search(text), showcase._TOKEN_VALUE.search(text)
+    assert time.monotonic() - started < 10  # Well under a second here..
 
 
 def test_too_many_files_or_bytes_refuse_the_whole_sample(place, monkeypatch):

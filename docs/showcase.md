@@ -30,7 +30,7 @@ python -B -m pipeline.showcase add --repo <dashboard-checkout> --session <sessio
 
 Everything in that folder and the folders below it is saved with the page, as one version. Earlier versions can still be run, one at a time. Nothing is left out silently. If one file can't be accepted, the whole share is refused and `error` names the reason.
 
-A sample runs only after someone clicks **Run**. It has no internet access and can't see the dashboard, your records or other files. Include libraries and fonts as files in the folder, and refer to them with relative paths. Write names exactly as the files are named, including capital letters. If the page refers to files on the internet, it is saved anyway and `note` says so.
+A sample runs only after someone clicks **Run**. It can't load files from the internet, and can't see the dashboard, your records or other files. **Use a current version of Chrome or Edge for samples.** Other browsers leave some gaps, see [Known limits](#known-limits). Include libraries and fonts as files in the folder, and refer to them with relative paths. Write names exactly as the files are named, including capital letters. If the page refers to files on the internet, it is saved anyway and `note` says so.
 
 These things don't work in a sample:
 
@@ -38,7 +38,7 @@ These things don't work in a sample:
 - sending forms
 - `alert`, `confirm` and `prompt`
 - pop-ups, downloads and full screen
-- the clipboard, camera and microphone
+- the camera and microphone, and reading the clipboard
 - frames inside the page
 
 Using browser storage causes an error. Catch it, or the page can stay empty. If a page or script mentions browser storage or cookies, `note` reminds you.
@@ -52,16 +52,38 @@ A share is refused if:
 | The HTML file is directly in the project folder | The whole project would be saved with it |
 | The folder has a link, junction, hard link or special file | It could bring in files from somewhere else |
 | A name starts with a dot, such as `.env` or `.git` | These files are often private. `.DS_Store`, `Thumbs.db` and `desktop.ini` are left out instead |
-| A name or a file's contents look like passwords or keys | Anything in a sample can be read by its scripts. This check finds common cases only, so look through the folder yourself |
+| A name or a file's contents look like passwords or keys | Anything in a sample can be read by its scripts. This check finds only common names and formats, see below |
 | A file is not of a type that web pages use | It is probably there by mistake. Pages, styles, scripts, data, text, images, fonts, sound, video, 3D models, shaders and WebAssembly are accepted |
 | There are more than 500 files or more than 20 MB | Samples are meant to be small |
 
+The check for passwords and keys finds private keys, the keys of common services, web addresses with a password in them and file names such as `passwords.txt` or `credentials.json`. It does not look for sign-in tokens (JWTs), `Bearer` headers or values such as `"password": "..."`, because ordinary samples and libraries contain those too. Look through the folder yourself before you share it.
+
 ### Known limits
 
-- A sample that gets stuck, for example in an endless loop, can freeze the whole page in Safari and in older browsers. Close the tab if that happens.
+Run only samples whose source you trust, in a current version of Chrome or Edge. These blocked every attempt to contact the internet in our tests.
+
+**All browsers**
+
+- A sample can take the keyboard focus and keep it, so text you type on the dashboard can go to the sample. Use the mouse to click **Stop**. Don't type passwords while a sample runs.
 - If you close a stuck sample and quit the browser within about 20 seconds, the sample's process can keep running and use the processor. End the leftover browser process, or restart the computer.
-- In Safari and older versions of Firefox, a sample can send the dashboard page back in its history. The sample ends, and nothing is exposed. Open the Projects page again.
-- Firefox and older Chromium-based browsers don't block WebRTC, a way for pages to contact other computers directly. A sample written to do harm could use it there to send out its own files. It still can't read anything else. Run only samples whose source you trust.
+
+**Firefox and older Chromium-based browsers**
+
+- A sample written to do harm can contact outside addresses, for example through WebRTC, by opening connections in advance or by loading a page in advance. It could send out its own files, or what someone types into it.
+- Clicking a link in a sample with Ctrl, Shift or the middle mouse button can open the address in a new tab.
+
+**Safari and Firefox**
+
+- A sample can move the dashboard page back in its history. The sample ends, and nothing is exposed. Anything you typed on the dashboard but did not save is lost. Open the Projects page again.
+
+**Firefox only**
+
+- After a key press or click, a sample can write to the clipboard, but not read it. It can also open a floating picture-in-picture video.
+
+**Safari and older browsers**
+
+- A sample that gets stuck, for example in an endless loop, can freeze the whole page. Close the tab if that happens.
+- We did not test whether Safari blocks WebRTC.
 
 ## Which images and video are accepted
 

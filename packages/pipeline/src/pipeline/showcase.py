@@ -82,20 +82,40 @@ _SAMPLE_TYPES = _SAMPLE_CODE | {
     "hdr", "ktx2", "mp3", "ogg", "wav", "m4a", "mp4", "webm"}
 _SAMPLE_IGNORED = {".ds_store", "thumbs.db", "desktop.ini"}
 _SECRET_NAME = re.compile(r"(?<![a-z])(?:credentials?|secrets?|passwords|id[-_ ]?(?:rsa|dsa|ecdsa|ed25519)"
-                          r"|(?:service[-_ .]?account|private[-_ .]?key|api[-_ .]?key)s?)(?![a-z])")
+                          r"|(?:service[-_ .]?account|private[-_ .]?key|api[-_ .]?key)s?|firebase[-_ .]?adminsdk|tfstate)"
+                          r"(?![a-z])")
+# Ordinary in the names of scripts and styles, but not of data. tokens.json is left to _TOKEN_VALUE, as it often
+# holds design tokens.
+_SECRET_DATA = re.compile(
+    r"(?:(?<![a-z])(?:access[-_ .]?keys?|recovery[-_ .]?codes?)(?![a-z]).*"
+    r"|(?:^|/)(?:(?:access|auth|refresh|session|api)[-_ .]?tokens?|token|password|passwd|auth|cookies|keystore|wallet))"
+    r"\.(?:json|txt|csv|xml)$|(?:^|/)tokens\.(?:txt|csv|xml)$|(?<![a-z])env\.txt$")
+_TOKEN_VALUE = re.compile(r"""(?:access|refresh|id|auth)[-_]?token["']?\s{0,9}:\s{0,9}["'][^"'\s]{16}""", re.IGNORECASE)
 # Crypto libraries contain the first line alone. A real key goes on, in code perhaps after quotes and escapes.
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
-    r"(?:[\\nr\s\"'`+,]{0,40}(?:Proc-Type|DEK-Info|Version|Comment):[^\r\n\\]{0,200}){0,4}"
+    r"(?:[\\nr\s\"'`+,]{0,40}(?:Proc-Type|DEK-Info|Version|Comment):[^\r\n\\]{0,200}(?=[\r\n\\])){0,4}"
     r"[\\nr\s\"'`+,]{0,40}[A-Za-z0-9+/=]{40}")
+# Keys with a fixed start. Formats that ordinary samples contain, such as JWTs, are left out.
+_ACCESS_KEY = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:AIza[A-Za-z0-9_-]{35}|xox[abeoprs]-[0-9]{1,15}-[A-Za-z0-9-]{20,250}"
+    r"|[rs]k_live_(?=[A-Za-z]{0,60}[0-9])[A-Za-z0-9]{20,250}|glpat-(?=[a-z_-]{0,60}[A-Z0-9])[A-Za-z0-9_-]{20,250}"
+    r"|npm_[A-Za-z0-9]{36}|ASIA[A-Z0-9]{16})(?![A-Za-z0-9_-])"
+    r"|(?i:secret[-_]?access[-_]?key)[\"']?\s{0,9}(?:=>|[:=])\s{0,9}[\"']?[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])")
+_URL_PASSWORD = re.compile(r"(?<=[A-Za-z0-9])://[^\s:/?#@\"'`<>{}\\]{0,64}:([^\s:/?#@\"'`<>{}\\]{6,128})@([A-Za-z0-9.-]{1,253})")
+_NO_PASSWORD = re.compile(r"\$.*|%[sdv].*|(?:my|your)?[-_]?(?:pass(?:word|wd)?|secret)[-_]?(?:here)?|[x*.]+|changeme|redacted",
+                          re.IGNORECASE)
+_EXAMPLE_HOST = re.compile(r"(?:.*\.)?(?:example(?:\.(?:com|net|org))?|test|invalid)", re.IGNORECASE)
 _ONLINE_CHARS = 1024 * 1024
-# What a page would load from the internet: tags, imports, import maps and styles.
-_ONLINE = re.compile(
-    r"""<(?:script|img|source|video|audio|track|image|link(?=[^>]{0,2000}\brel\s*=[^>]{0,100}(?:stylesheet|preload|icon)))\b"""
-    r"""[^>]{0,2000}?\s(?:src|srcset|href|poster)\s*=\s*["']?\s*(?:https?:)?//"""
-    r"""|<script\b[^>]{0,500}\bimportmap\b[^>]{0,500}>[^<]{0,20000}?:\s*["']https?://"""
-    r"""|\b(?:import|from)\s{0,99}\(?\s{0,99}["']https?://"""
+# What a page would load from the internet. Tags are found first and their attributes looked at after, because one
+# pattern for both takes very long on some input.
+_TAG = re.compile(r"<(script|img|source|video|audio|track|image|link)\b([^<>]{0,2000})", re.IGNORECASE)
+_ONLINE_ATTRIBUTE = re.compile(r"""\s(?:src|srcset|href|poster)\s{0,9}=\s{0,9}["']?\s{0,9}(?:https?:)?//""", re.IGNORECASE)
+_LOADING_LINK = re.compile(r"""\srel\s{0,9}=[^>]{0,100}(?:stylesheet|preload|icon)""", re.IGNORECASE)
+_ONLINE_IMPORT = re.compile(
+    r"""\b(?:import|from)\s{0,99}(?:\(\s{0,99})?["']https?://"""
     r"""|(?:@import\s{1,99}|\burl\(\s{0,99})["']?(?:https?:)?//""", re.IGNORECASE)
+_ONLINE_MAP = re.compile(r""":\s{0,99}["']https?://""", re.IGNORECASE)
 # What a sample may not use, as it runs without an origin of its own.
 _STORAGE = re.compile(r"\b(?:localStorage|sessionStorage|indexedDB)\b|\bdocument\s{0,9}\.\s{0,9}cookie\b")
 # Other files share this container, such as HEIC images and M4A sound.
@@ -413,7 +433,7 @@ def _sample_name(name: str, file: bool = True) -> str:
     if file:
         kind = PurePosixPath(name).suffix[1:].lower()
         words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", name).lower()
-        if (kind in _SAMPLE_CODE or kind not in _SAMPLE_TYPES) and _SECRET_NAME.search(words):
+        if (kind in _SAMPLE_CODE or kind not in _SAMPLE_TYPES) and _SECRET_NAME.search(words) or _SECRET_DATA.search(words):
             raise BoardError(f"{name}: this looks like a file with passwords or keys. Move it out of the folder, "
                              "or rename it if it has none.")
         if kind not in _SAMPLE_TYPES:
@@ -447,12 +467,28 @@ def _sample_files(folder: Path) -> list[str]:
 
 
 def _sample_text(payload: bytes) -> str:
-    """Text to search. Any bytes are accepted, and nothing is lost."""
-    return payload.decode("utf-16" if payload[:2] in (b"\xff\xfe", b"\xfe\xff") else "latin-1", "replace")
+    """Text to search. Without zero bytes, UTF-16 reads like plain text in any byte order."""
+    return payload.replace(b"\0", b"").decode("latin-1")
+
+
+def _is_online(text: str) -> bool:
+    if _ONLINE_IMPORT.search(text):
+        return True
+    for tag in _TAG.finditer(text):
+        name, attributes = tag[1].lower(), tag[2]
+        if _ONLINE_ATTRIBUTE.search(attributes) and (name != "link" or _LOADING_LINK.search(attributes)):
+            return True
+        if name == "script" and "importmap" in attributes.lower():
+            end = text.find("<", tag.end(), tag.end() + 20_000)
+            if _ONLINE_MAP.search(text, tag.end(), end if end >= 0 else tag.end() + 20_000):
+                return True
+    return False
 
 
 def _has_secret(text: str) -> bool:
-    if _PRIVATE_KEY.search(text):
+    if _PRIVATE_KEY.search(text) or _ACCESS_KEY.search(text):
+        return True
+    if any(not _NO_PASSWORD.fullmatch(url[1]) and not _EXAMPLE_HOST.fullmatch(url[2]) for url in _URL_PASSWORD.finditer(text)):
         return True
     for match in _PROVIDER_KEY_RE.finditer(text):
         key = match[0]
@@ -493,11 +529,12 @@ def _accept_sample(org: OrgPaths, root: Path, given: str) -> _Media:
         if name in files:
             raise _Busy("The sample's folder changed while it was read. Try again.")
         text = _sample_text(payload)
-        if _has_secret(text):
-            raise BoardError(f"{name}: this file seems to contain a private key or an access key. Remove it first.")
+        if _has_secret(text) or PurePosixPath(name).name.lower() == "tokens.json" and _TOKEN_VALUE.search(text):
+            raise BoardError(f"{name}: this file seems to contain a private key, an access key or a password. "
+                             "Remove it first.")
         if (kind := PurePosixPath(name).suffix[1:].lower()) in _PAGES | {"css", "js", "mjs"}:
             # Only for a note, so the start of a very large file is enough.
-            online = online or bool(_ONLINE.search(text[:_ONLINE_CHARS]))
+            online = online or _is_online(text[:_ONLINE_CHARS])
             storing = storing or kind != "css" and bool(_STORAGE.search(text))
         files[name], used = payload, used + len(payload)
     if page.name not in files:
