@@ -45,6 +45,7 @@ node_modules/
 /data/production/*
 !/data/production/.gitkeep
 /dashboard/public/data/
+/integrations/opencode/local.js
 /orgs/
 /.records-location.json
 /output/

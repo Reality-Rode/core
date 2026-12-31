@@ -40,7 +40,7 @@ def check_author(author: dict | None, author_id: str, reviewer_id: str, *, org_i
 
 
 def _changed(author: dict) -> set[str]:
-    """List the author's changes. A Studio folder is shared, so changes elsewhere are someone else's."""
+    """List the author's changes. A Studio project folder is shared, so changes elsewhere are someone else's."""
     changed = set((author.get("last_git_check") or {}).get("changed") or [])
     assigned = author.get("assigned_paths") or []
     if not author.get("studio_mode") or not assigned or {".", "./"}.intersection(assigned):
@@ -157,14 +157,24 @@ def _some(items: list) -> str:
     return ", ".join(map(str, items[:5])) + (f" and {len(items) - 5} more" if len(items) > 5 else "")
 
 
+def _recorded(author: dict) -> str | None:
+    """Return the checkout that surely holds the work. Studio authors in the project folder may have saved elsewhere."""
+    if author.get("studio_mode"):
+        return author.get("studio_worktree")
+    return (author.get("git_baseline") or {}).get("worktree_root")
+
+
 def _checkout(root: Path, author: dict) -> Path:
-    """Outside Studio, the author's session recorded its own checkout. Never read another copy instead."""
-    recorded = (author.get("git_baseline") or {}).get("worktree_root")
-    if author.get("studio_mode") or not recorded:
+    """An author who worked in a known checkout is reviewed there. Never read another copy instead."""
+    recorded = _recorded(author)
+    if not recorded:
         return root
     own = Path(recorded).resolve()
     if own == root or own in (_worktrees(root) or []):
         return own
+    if author.get("studio_mode"):
+        raise ValueError(f"The author's worktree is missing: {own}. Restore it, or have a session in the project folder "
+                         "record the imported work and review that session")
     raise ValueError(f"The author worked in {own}, which is not a known worktree of {root}. "
                      "If it still exists, start a new reviewer session with --repo set to that folder")
 
@@ -181,7 +191,7 @@ def _locate(root: Path, author: dict) -> tuple[Path, list[str], str]:
     claims = (sorted(_assigned_folders(author)) if ticket else []) or paths
     missing, deleted = _absent(root, claims, author)
     # A recorded checkout is certain, so only guess without one.
-    known = not author.get("studio_mode") and (author.get("git_baseline") or {}).get("worktree_root")
+    known = _recorded(author)
     worktrees = [] if known else _worktrees(root)
     # Other worktrees normally still have a deleted file, so only a ticket's whole folder is in doubt.
     doubtful = missing + (deleted if ticket else [])

@@ -171,9 +171,8 @@ def test_route_revalidation_detects_a_new_nested_repo_assignment(tmp_path, monke
         session_hook._verify_mutation_route(team)
 
 
-def test_publication_retries_record_replaced_during_dependency_lookup(tmp_path, monkeypatch):
+def test_listing_retries_record_replaced_during_lookup(tmp_path, monkeypatch):
     org = resolve_org(tmp_path)
-    _write_definition(org, "workflow", "legacy", steps=["role-first"])
     path, state = _write(org, "stuck")
     stat = operator_store._stat
     calls = 0
@@ -187,12 +186,11 @@ def test_publication_retries_record_replaced_during_dependency_lookup(tmp_path, 
         return stat(entry, **kwargs)
 
     monkeypatch.setattr(operator_store, "_stat", replace_before_validation)
-    with pytest.raises(RunRequestError, match="affected sessions"):
-        check_publication(org, {"kind": "workflow", "target_id": "legacy"}, "")
-    assert calls >= 4
+    row, = _list(org)
+    assert row["session_id"] == "stuck" and calls >= 4
 
 
-def test_publication_distinguishes_unreadable_sessions_and_owner_can_recover_others(tmp_path, monkeypatch):
+def test_unreadable_session_stops_neither_publication_nor_recovery_of_others(tmp_path, monkeypatch):
     org = resolve_org(tmp_path)
     _write_definition(org, "workflow", "legacy", steps=["role-first"])
     blocked, _ = _write(org, "unreadable", workflow_id="other")
@@ -205,9 +203,7 @@ def test_publication_distinguishes_unreadable_sessions_and_owner_can_recover_oth
         return stat(entry, **kwargs)
 
     monkeypatch.setattr(operator_store, "_stat", deny_read)
-    with pytest.raises(RunRequestError, match="Could not verify a direct session") as error:
-        check_publication(org, {"kind": "workflow", "target_id": "legacy"}, "")
-    assert "private path" not in str(error.value)
+    check_publication(org, {"kind": "workflow", "target_id": "legacy"}, "")
     row, = _list(org)
     assert row["session_id"] == "recoverable"
     assert manage_sessions(org, _request(row))["ok"]

@@ -10,7 +10,7 @@ import type { InjectionBenchmarkCase, InjectionBenchmarkReport } from "@/lib/api
 import { benchmarkGroups, benchmarkTiers, matrixCases, percentOrNull, summarizeBenchmark } from "@/lib/benchmarkSummary";
 import { searchChecks } from "@/lib/checkLists";
 import { toCheckView } from "@/lib/checkView";
-import { displayName, timeLabel } from "@/lib/displayNames";
+import { definitionName, timeLabel } from "@/lib/displayNames";
 
 export type HistoryPoint = {
   run: string;
@@ -41,7 +41,7 @@ const metricNumber = (value: unknown) =>
 const countLabel = ({ passed, total }: { passed: number; total: number }) =>
   total ? `${passed} of ${total} passed` : "No cases";
 const matrixLabel = (role: string) =>
-  role === "unknown" ? "Unknown" : displayName({ kind: "role", role });
+  role === "unknown" ? "Unknown" : definitionName("role", role);
 const buttonStyle = "rr-focus min-h-10 rounded-control border border-border px-3 py-1.5 text-sm font-medium hover:bg-page";
 const controlStyle = "rr-focus min-h-10 max-w-full rounded-control border border-border bg-surface px-2 py-1 text-sm";
 const panelStyle = "min-w-0 rounded-control border border-border bg-surface p-4";

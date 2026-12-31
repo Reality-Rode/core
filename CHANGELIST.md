@@ -1,22 +1,25 @@
 ## Summary
 
-Set the version of RealityRode, its packages and its two plugins to 0.2.0 for the next release.
+Bring release [0.2.1](https://github.com/Reality-Rode/core/releases/tag/v0.2.1) into `main`. Refs [#222](https://github.com/Reality-Rode/core/issues/222).
+
+**Merge this with a merge commit, not a squash.**
 
 ## Changes
 
-- The workspace, the six packages, the Claude Code plugin and the Codex plugin say 0.2.0.
-- [`docs/codex.md:L11`](https://github.com/Reality-Rode/core/blob/chore/version-0.2.0/docs/codex.md#L11) says that Codex needs 0.2.0 or later, and no longer tells people to stay on `main`.
-- [`packages/pipeline/tests/claude_code/test_claude_plugin_cli.py:L98`](https://github.com/Reality-Rode/core/blob/chore/version-0.2.0/packages/pipeline/tests/claude_code/test_claude_plugin_cli.py#L98) updates the plugin from 0.2.0 to 0.3.0, so that it still tests a real update.
+- The workspace, the six packages, and the Claude Code and Codex plugins say 0.2.1.
+- [`packages/pipeline/tests/claude_code/test_claude_plugin_cli.py:L98`](https://github.com/Reality-Rode/core/blob/fix/release-0.2.1/packages/pipeline/tests/claude_code/test_claude_plugin_cli.py#L98) updates the plugin from 0.2.1 to 0.3.0.
+- The release's fix for the **New project with AI** button is already here through [#223](https://github.com/Reality-Rode/core/pull/223).
 
 ## Why
 
-The release tag, the packages and the plugins should name the same version. Release 0.1.0 had no Codex plugin, so its guide sent people to `main`.
+0.2.1 was released from its own branch, as 0.2.0 plus one fix. The Update button moves a local `main` only to a release that contains its current commit. A squash would leave the 0.2.1 commit out of `main`, and people who updated to it would not be offered the next release.
 
 ## Subsystem Impact
 
-Version numbers and one line of the Codex guide. No behavior changes.
+Version numbers only. The Grok Build plugin is new since 0.2.0 and keeps its own version until the next release.
 
 ## Verification
 
-- `test_claude_plugin.py` passed on Linux with Python 3.13.
-- The changed update test needs the Claude Code program and was not run locally. GitHub's checks run it, and the Codex plugin tests.
+- All 14 checks passed on the release commit, `5db3836`.
+- The Update button's code moved a fresh copy of 0.2.0 to 0.2.1.
+- GitHub's checks run on this branch with `main` merged in.
