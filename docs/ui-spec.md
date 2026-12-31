@@ -41,9 +41,9 @@ On the local dashboard you can rename projects and features, mark a feature done
 
 While the page is visible it checks for changes every five seconds. A hidden tab does not ask. A first read that takes longer than a few seconds shows how many records have been read and continues until the whole board can be shown.
 
-### Images and video
+### Images, video and samples
 
-A feature and a project's **Unsorted** list show the images and video that agents made there. **Shared by agents** lists what an agent chose to show, with its caption. **Latest files** lists image and video files that were picked up from recorded changes, 12 at first. Pinned items come first, then the newest. A feature with a picture also shows a small one on the board. [Images and video from agents](./showcase.md) explains how to share a file and what is picked up.
+A feature and a project's **Unsorted** list show the images and video that agents made there, and the samples they shared. A sample is a small web page with its own files, such as a playable prototype. **Shared by agents** lists what an agent chose to show, with its caption. **Latest files** lists image and video files that were picked up from recorded changes, 12 at first. Pinned items come first, then the newest. A feature with a picture also shows a small one on the board. Samples have an icon instead of a picture and are never picked up on their own. [The showcase guide](./showcase.md) explains how to share a file and what is picked up.
 
 Open a card to see the full image or play the video. Video is loaded only when you play it. When a file changed, choose an earlier version or compare one with the version before it. If there is no saved copy, the page says why: it was too large, there was no space left, or the copy is missing.
 
@@ -52,6 +52,23 @@ On the local dashboard you can also:
 - **Pin** an item to keep it first and keep its saved copies.
 - **Remove** an item with all its saved versions. The file in the project stays.
 - **Stop picking up files** from the folder of a picked up file, including the folders inside it. This applies to all projects in the organization. Excluded folders are listed under the section, each with a button that starts it again.
+
+#### Running a sample
+
+Opening a sample's card loads nothing from it. **Run** starts it inside the dialog and **Stop** ends it. Stop and Close stay at the top while you scroll. A sample also stops when you close the dialog, choose another version, remove the item, leave the page or run a sample in another tab. Only one sample runs at a time. New activity on the board does not restart it. Samples can't be compared side by side.
+
+A sample can't see the dashboard or your records, and can't load files from the internet. Run only samples you trust. Samples run on a server of their own, on this computer only, which starts with the first Run and closes with the dashboard. Each run gets a new random address that ends with it. The dashboard's own address never serves a sample's files. Current versions of Chrome and Edge also keep a sample from opening windows, saving downloads, covering the screen and using the camera, the microphone or the clipboard. A Ctrl, Shift or middle click on a link can still open an empty error tab. Other browsers leave more gaps.
+
+Some limits remain, and most depend on the browser. [Known limits](./showcase.md#known-limits) has the details:
+
+- In Firefox and older Chromium-based browsers, a sample can still contact other computers, for example with WebRTC. Current versions of Chrome and Edge block this.
+- In Safari and current versions of Firefox, a sample can send the dashboard page back in its history. That ends the sample. Open the Projects page again.
+- A sample can take the keyboard focus. Click Stop or Close before you type, because clicking outside the sample may not be enough.
+- A sample that never finishes its work can freeze the dashboard's tab in Safari and in older browsers. Close the tab if that happens. In current versions of Chrome, Edge and Firefox the dashboard stays usable.
+
+Run needs the dashboard at `localhost` or `127.0.0.1`. There is no Run in copies open to the network, on a phone or in exports.
+
+Samples also run when the records are [kept outside the checkout](./records-location.md). If the records move while a sample runs, that run ends. If the records folder is missing or its setting is damaged, the page says so, and saved previews are not read from the original in the checkout.
 
 New files are picked up about every five seconds while the board is open, and never hold up the board or a save. Saved copies are served only to a browser on the same computer, only by the hash of a listed file and never to another site. The whole Projects page answers only a browser on the same computer and is off when the dashboard is open to the network. It then says that it needs the local dashboard. Previews are not part of exports or builds, and saving them does not refresh other pages.
 
