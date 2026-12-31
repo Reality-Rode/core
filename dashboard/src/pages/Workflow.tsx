@@ -29,6 +29,7 @@ const LEGACY_WORKFLOW_RUN = "__legacy__";
 const PROVIDER_METHODS: Record<string, string> = {
   mock: "Offline mock",
   app_server_stdio: "Local Codex App Server (stdio)",
+  claude_stream_json: "Installed Claude Code",
 };
 
 function roleLabel(id?:string|null) {

@@ -18,7 +18,7 @@ from .authoring import _authoring_data_lock, require_complete_library
 from .folder_access import folder_question
 from .git_enforcement import snapshot
 from .injector import _parse_frontmatter
-from .managed_providers import LIVE_TRANSPORTS, PROVIDERS, ManagedConnection, connect, new_binding, pack_provider
+from .managed_providers import LIVE_TRANSPORTS, PROVIDERS, ManagedConnection, connect, live_provider, new_binding, pack_provider
 from .redaction import redact_obj, redact_text
 from .role_injection_export import discover_active_docs
 from .workflow_channels import deliver_message
@@ -157,7 +157,7 @@ def provider_binding(organization_id: str, provider: str, model: str | None = No
             "auth_mode": "offline", "requested_model": model or "offline",
         }
     if provider not in PROVIDERS or not model:
-        _refuse("REFUSE_PROVIDER", "select mock explicitly or supply a Codex model")
+        _refuse("REFUSE_PROVIDER", "select mock explicitly or name a live provider and its model")
     return new_binding(PROVIDERS[provider], organization_id, model)
 
 
@@ -606,7 +606,7 @@ class WorkflowController:
             _refuse("REFUSE_POLICY", "the role cannot submit from this assignment")
         connection = None
         if live:
-            connection = stack.enter_context(self.codex_connection(binding))
+            connection = stack.enter_context(self._open_connection(binding))
             self._require_live(connection)
         self._policy(self.inspect(run_id))
         assignment = engine.create_assignment(
@@ -722,6 +722,12 @@ class WorkflowController:
             if "observation" in challenge:
                 dispatch["contract"]["independent_observation"] = challenge["observation"]
         return dispatch
+
+    def _open_connection(self, binding: Record) -> AbstractContextManager[ManagedConnection]:
+        provider = live_provider(binding)
+        if provider is not None and provider.opt_in and self.authorize_delivery is None:
+            _refuse("REFUSE_ROLLOUT", "this live provider requires an operator who can allow it")
+        return self.codex_connection(binding)
 
     @staticmethod
     def _require_live(connection: ManagedConnection) -> None:
@@ -1220,7 +1226,7 @@ class WorkflowController:
         handoff = canonical_json(redact_obj(payload)) if predecessors or payload["findings"] else None
         dispatch = self._dispatch_payload(run, assignment, task, handoff=handoff, challenge=challenge)
         if live:
-            with self.codex_connection(assignment["provider"]) as connection:
+            with self._open_connection(assignment["provider"]) as connection:
                 self._require_live(connection)
                 return self._execute_live(connection, dispatch, expected_version=expected_version, effect=effect)
         self._policy(self.inspect(run_id))
