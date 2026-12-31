@@ -37,6 +37,10 @@ Re-read the issue in GitHub timeline order before editing. The earliest outstand
 - Before merge, compare with the latest `origin/main`. If two PRs change the same row, the coordinator orders them. The second owner incorporates the first result and reapplies only the remaining change. Keep the changelist specific to the current PR. Check links, re-run affected checks and review the new head.
 - An implementation PR can close a tooling issue while a pilot stays open. For example, a report that counts returns leaves the [20-request reconciliation](metrics.md#first-20-code-review-requests) outstanding. Publish only approved aggregate results following the [publication guidance](publication-safety.md).
 
+## Check the other providers
+
+When a pull request fixes a fault or adds a feature for one provider or application, check the same thing in the others. Update the matching row in [provider parity](provider-parity.md) in that pull request. For each other provider, fix the gap, link an issue or give the reason it stays. Write "not tested" when you could not run it.
+
 ## Try it with two chats
 
 Give both chats the same synthetic issue. One claims it, the other re-reads the timeline and withdraws. Give the second chat a different issue sharing one product file. It should wait or negotiate a narrower scope. Then hand off the original work and verify exactly one writer resumes. Finally close the test PR without merging and check that the roadmap still shows the work as unfinished.

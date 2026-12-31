@@ -1,6 +1,7 @@
 """Back up and restore synthetic organizations. Never point these tests at real records."""
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
+import hashlib
 import io
 import json
 import os
@@ -1036,7 +1037,7 @@ def test_a_large_definition_deleted_during_the_copy_is_left_out(checkout, store,
 
 
 def add_previews(data: Path) -> dict[str, bytes]:
-    """One session with a saved image of two versions."""
+    """One session with a saved image of two versions and a sample."""
     versions, files = [], {}
     for number, letter in enumerate("ab", 1):
         sha = letter * 64
@@ -1046,7 +1047,12 @@ def add_previews(data: Path) -> dict[str, bytes]:
             "thumb": True, "stored": True, "reason": None, "session": "one", "run": "run-1", "also": [], "mtime": 1})
     item = {"id": "v-" + "0" * 20, "session": "one", "run": "run-1", "source": "shared", "name": "shot.png", "title": None,
             "kind": "image", "pinned": False, "versions": versions}
-    write(data / "previews" / "index.json", json.dumps({**project_board.empty_previews(), "items": [item]}))
+    sample = b'RRSAMPLE1\n{"entry":"index.html","files":[["index.html",3]]}\n<p>'
+    sha = hashlib.sha256(sample).hexdigest()
+    files[f"{sha}.sample"] = sample
+    page = {**item, "id": "v-" + "1" * 20, "name": "menu/index.html", "kind": "sample", "versions": [{
+        **versions[0], "sha": sha, "ext": "sample", "size": len(sample), "width": None, "height": None, "thumb": False}]}
+    write(data / "previews" / "index.json", json.dumps({**project_board.empty_previews(), "items": [item, page]}))
     write(data / "previews" / ".lock", "")
     write(data / "previews" / "pickup.json", json.dumps({"revision": 0, "id": "", "logs": {}, "trying": {}}))
     for name, raw in files.items():
@@ -1076,7 +1082,7 @@ def test_saved_previews_are_left_out_unless_asked(checkout, store, tmp_path, cap
             assert "previews_left_out" not in reply
         else:
             left_out = reply["previews_left_out"]
-            assert (left_out["files"], left_out["bytes"]) == (4, sum(map(len, files.values())))
+            assert (left_out["files"], left_out["bytes"]) == (5, sum(map(len, files.values())))
             assert "--include-previews" in left_out["note"]
     media = target / "data" / "previews" / "media"
     assert ({path.name: path.read_bytes() for path in media.iterdir()} if media.exists() else {}) == (files if included else {})
@@ -1084,8 +1090,9 @@ def test_saved_previews_are_left_out_unless_asked(checkout, store, tmp_path, cap
         assert (target / "data/previews" / name).read_bytes() == (org.data_dir / "previews" / name).read_bytes()
     board = project_board.Board(resolve_org(tmp_path / "fresh", "alpha"))
     [feature] = board.reply({"kind": "index"})["features"]
-    [row] = board.reply({"kind": "items", "feature": feature["id"]})["previews"]
-    assert feature["previews"] == 1 and (feature["cover"] is not None) == included
+    row, page = sorted(board.reply({"kind": "items", "feature": feature["id"]})["previews"], key=lambda row: row["kind"])
+    assert feature["previews"] == 2 and (feature["cover"] is not None) == included
+    assert page["kind"] == "sample" and page["versions"][0]["stored"] == included
     assert {(v["stored"], v["thumb"], v["reason"]) for v in row["versions"]} == {
         (True, True, None) if included else (False, False, "missing")}
 
