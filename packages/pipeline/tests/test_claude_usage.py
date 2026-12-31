@@ -265,7 +265,9 @@ def test_the_receiver_names_its_folder_only_to_local_programs(receiver, tmp_path
         reply = connection.getresponse()
         assert reply.status == status and reply.read() == b"{}"
         connection.close()
-    assert not receiver.data.exists()
+    assert receiver({}, path="/v1/realityrode/stop", Origin="https://example.com") == 403
+    assert receiver({}, path="/v1/realityrode/stop", **{"Content-Type": "text/plain"}) == 415
+    assert claude_receiver.serving(port) and not receiver.data.exists()
 
 
 def test_the_printed_settings_turn_all_content_off(capsys):

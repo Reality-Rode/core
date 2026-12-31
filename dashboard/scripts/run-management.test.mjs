@@ -237,9 +237,9 @@ test("direct controls send a confirmed scoped revision and reject incomplete blo
   await assert.rejects(cancelDirectSession("default", direct), /did not confirm cancellation/);
 
   const affected = { ...direct, block_reason: "The session uses this role." };
-  response = { ok: true, runs: [], sessions: [affected] };
+  response = { ok: true, runs: [], sessions: [affected], open_sessions: 2 };
   const blockers = await listProposalBlockers("other", id, signal);
-  assert.deepEqual(blockers, { runs: [], sessions: [affected] });
+  assert.deepEqual(blockers, { runs: [], sessions: [affected], openSessions: 2 });
   assert.equal(canPromoteProposal(blockers.runs, false, blockers.sessions.length), false);
   response = { ok: true, runs: [] };
   await assert.rejects(listProposalBlockers("other", id), /valid session list/);
