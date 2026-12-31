@@ -369,22 +369,63 @@ def test_a_prompt_is_not_saved(host):
     assert {run["name"] for run in host.runs()} == {"Claude Code session", "Claude Code agent: general-purpose"}
 
 
-@pytest.mark.parametrize("text, role, decision", [
-    ("Rename the discount function to apply_discount everywhere.", "role-implementer", None),
-    ("Update the README with a short example of how to use discount.", "role-implementer", None),
-    ("Write tests for the total function. Don't change the source.", "role-implementer", None),
-    ("hi", "role-implementer", None),
-    ("Run the tests and tell me if they pass.", "role-tester", "deny"),
-    ("Run the tests. Don't write new tests.", "role-tester", "deny"),
-    ("Review src/cart.py for bugs.", "role-reviewer", "deny"),
-    ("Plan how we could add coupon codes to the cart. Don't write code yet.", "role-planner", "deny"),
+@pytest.mark.parametrize("text, role", [
+    ("Rename the discount function to apply_discount everywhere.", "role-implementer"),
+    ("Write tests for the total function. Don't change the source.", "role-implementer"),
+    ("Run the tests and tell me if they pass.", "role-tester"),
+    ("hi", "role-planner"),
+    # A long introduction does not hide the request.
+    ("The shop sells many things and the page is old. " * 6 + "Rename the discount function.", "role-implementer"),
+    ("The shop sells many things and the page is old. " * 6 + "Rename nothing, just look. Do not edit anything.", "role-planner"),
 ])
-def test_only_a_request_for_a_read_only_role_limits_edits(host, text, role, decision):
+def test_a_request_for_a_change_starts_with_a_role_that_may_edit(host, text, role):
     host.prompt(text)
-    assert host.session()["role_id"] == role and host.policy("Write", file_path="a.py")[0] == decision
+    assert host.session()["role_id"] == role
+    assert host.policy("Write", file_path="a.py")[0] == (None if role == "role-implementer" else "deny")
     # A later task follows the same rule.
     host.command("new-task", "--session", SESSION, "--task", text)
     assert host.session(f"{SESSION}-task-2")["role_id"] == role
+
+
+@pytest.mark.parametrize("text", [
+    "Update the README with a short example of how to use discount.",
+    "Review the code in src and fix any bug you find.",
+    "Can you please make the header blue?",
+    "Rename the branch selector component.",
+    "Change the schedule text on the home page.",
+    "Update the design doc with the new endpoint.",
+    "Fix src/cart.py. Don\u2019t change the tests.",
+])
+def test_a_clear_request_for_a_change(text):
+    assert claude_hook._asks_for_a_change(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Don't edit anything. Explain what the discount function does.",
+    "Do not change any files. Tell me why total() returns NaN.",
+    "Read-only please: where is the discount applied?",
+    "Explain the cart module, no edits.",
+    "Just look at cart.py and tell me what is wrong. Don't touch the code.",
+    "Give me a second opinion on cart.py. Don't modify it.",
+    "Summarize this repository without changing anything.",
+    "Fix the plan only. Don\u2019t write code yet.",
+    "What does src/cart.py do?",
+    "Is the login safe?",
+    "Check src/cart.py for problems.",
+    "Make sure the tests pass.",
+    "Did my last update break any tests?",
+    "Run the tests after the update and report coverage.",
+    "Tell me how to improve test coverage.",
+    "Tell me what is wrong and fix ideas.",
+    "Verify the tests. Do not edit any files, only report which tests need an update to coverage.",
+    "Plan how we could rename the cart and add coupon codes.",
+    "Review the cart and write a short report.",
+    "Create a plan for the login page.",
+    "The log says \"Fix the header\".",
+    "Rename it. " * 3000,
+])
+def test_an_unclear_or_read_only_request_is_not_a_change(text):
+    assert not claude_hook._asks_for_a_change(text)
 
 
 def test_an_organization_without_an_implementer_keeps_its_own_role(host):
@@ -623,6 +664,11 @@ def agent(host):
                           tool_input={"file_path": path})
         return reply.get("hookSpecificOutput", {}).get("permissionDecision")
     return edit
+
+
+def test_an_agent_of_a_session_that_only_explains_may_not_edit(host, agent):
+    host.prompt("Explain what the cart does. Don't edit anything.")
+    assert agent() == "deny"
 
 
 def test_an_agent_follows_the_parents_role_after_a_handoff(host, agent):

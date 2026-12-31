@@ -70,7 +70,20 @@ _LABEL = "Claude Code session"
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
 _WRITER = "role-implementer"
-_WRITES_TESTS = re.compile(r"\b(add|build|create|extend|fix|improve|make|repair|update|write)\b[^.!?\n]*\b(tests?|coverage)\b", re.IGNORECASE)
+# A sentence that asks for a change starts with one of these verbs, or adds one with "and" or "then".
+_CHANGE = re.compile(
+    r"(?:^|,|\b(?:and|then)\b)\s*(?:(?:please|now|just|then|also|(?:can|could|would) you|let's|i (?:want|need) you to)\s+)*"
+    r"(?P<verb>add|change|convert|correct|create|delete|extract|fix|implement|improve|insert|make(?!\s+sure)|move|refactor|"
+    r"remove|rename|repair|replace|rewrite|simplify|update|write)\b(?P<rest>.*)", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"[.!?]+(?=\s|$)|[;:\n]")
+_QUESTION = re.compile(r"\b(how|what|why|when|where|which|whether|should|if|plan|explain|describe|suggest|propose|tell)\b", re.IGNORECASE)
+# "Write a plan" asks for an answer, not for a changed file.
+_ANSWER = re.compile(r"(?:\s+[\w-]+){0,4}?\s+(plan|review|report|summary|list|analysis|proposal|estimate|comparison|overview)s?\b", re.IGNORECASE)
+_NO_EDITS = re.compile(
+    r"\bread[- ]only\b|\bno\s+(?:\w+\s+)?(?:edits?|changes?|modifications?)\b|"
+    r"\b(?:not|never|without|don't|dont|avoid)\s+(?:\w+\s+){0,2}?(?:edit|chang|modif|touch|alter|writ|mak|fix)\w*"
+    r"(?:\s+(?:the|this|my|our|to))?(?:\s+(?:any\w*|files?|code|it|them|changes?|edits?|yet)\b|\s*(?:[.,;!?\n]|$))", re.IGNORECASE)
+_LONGEST_REQUEST = 20_000
 
 
 class HookError(Exception):
@@ -225,7 +238,8 @@ class Adapter:
     # Admission
 
     def begin(self, event: dict[str, Any], key: str, parent: str | None, project: str, label: str,
-              text: str, fallback_role: str | None = None, own_role: str | None = None) -> dict[str, Any]:
+              text: str, fallback_role: str | None = None, own_role: str | None = None,
+              request: str = "") -> dict[str, Any]:
         """Admit a session that has no local draft yet. The fallback applies when the text suggests no role.
 
         A role agent has its own role, whatever its text says. It is saved with the first draft, so that the agent
@@ -248,7 +262,7 @@ class Adapter:
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 reply = self.switch(key, state, fallback_role)
             elif parent is None:
-                reply = self.let_write(key, state, reply, text)
+                reply = self.let_write(key, state, reply, request or text)
         return _context_reply(event, self.context(key, state, self.own(key, state, reply)))
 
     def own(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
@@ -275,23 +289,19 @@ class Adapter:
         return [state["parent"], key.removeprefix(f"{state['parent']}-")] if state["parent"] else [key]
 
     def let_write(self, key: str, state: dict[str, Any], reply: dict[str, Any], text: str) -> dict[str, Any]:
-        """Start as the implementer when the user's message does not ask for a read-only role.
+        """Start as the implementer when the user clearly asks for a change but the chosen role may not edit.
 
-        Without this, "Rename this function" starts as the planner, which may not edit. Claude Code still asks the
-        user before edits.
+        Without this, "Rename this function" starts as the planner. Any doubt keeps the read-only role, and the
+        user can change it.
         """
-        from .session_hook import SUGGESTION_THRESHOLD, _sanitize_task_for_routing
-
-        asked = (float(reply.get("suggestion_confidence") or 0) >= SUGGESTION_THRESHOLD
-                 or any(signal.startswith(("intent:", "name:")) for signal in reply.get("suggestion_signals") or []))
-        # The tester runs tests but may not write them.
-        writes_tests = reply["role_id"] == "role-tester" and _WRITES_TESTS.search(_sanitize_task_for_routing(text))
-        if reply["role_id"] == _WRITER or "assigned_paths" in reply or asked and not writes_tests:
+        named = any(signal.startswith("name:") for signal in reply.get("suggestion_signals") or [])
+        if ("edit-code" not in (reply.get("forbidden") or ()) or "assigned_paths" in reply or named
+                or not _asks_for_a_change(text)):
             return reply
         try:
             return self.switch(key, state, _WRITER)
         except HookError:
-            return reply  # This organization has no implementer.
+            return reply  # Keep the read-only role, for example when the organization has no implementer.
 
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
         reply = self.harness("switch", f"--session={state['harness_session']}", f"--role={role}",
@@ -434,7 +444,7 @@ class Adapter:
             if state is None:
                 if not prompt.strip():
                     return {}  # Nothing to choose a role from yet.
-                return self.begin(event, key, None, _project(event), _LABEL, _summary(prompt))
+                return self.begin(event, key, None, _project(event), _LABEL, _summary(prompt), request=prompt)
             if not state.get("delivered"):
                 return _context_reply(event, self.context(key, state, self.show(key, state)))
             known = state["open"] or state.get("prompted")
@@ -636,7 +646,7 @@ class Adapter:
             task = _summary(args.task)
             reply = self.admit(args.session, state, task, task)
             if state["parent"] is None:
-                reply = self.let_write(args.session, state, reply, task)
+                reply = self.let_write(args.session, state, reply, args.task)
             return self.context(args.session, state, reply)
 
     def role(self, args: argparse.Namespace) -> str:
@@ -875,6 +885,21 @@ def _relative(path: str, project: str) -> str:
         return Path(path).resolve().relative_to(Path(project).resolve()).as_posix()
     except (OSError, ValueError):
         return path
+
+
+def _asks_for_a_change(text: str) -> bool:
+    """True if a sentence asks to change something and nothing in the text rules edits out."""
+    from .session_hook import _sanitize_task_for_routing
+
+    text = text.replace("\u2019", "'")
+    if len(text) > _LONGEST_REQUEST or _NO_EDITS.search(text):
+        return False
+    for sentence in _SENTENCE_END.split(_sanitize_task_for_routing(text)):
+        found = _CHANGE.search(sentence.strip())
+        if found and not _QUESTION.search(sentence.strip()[:found.start()]) and not (
+                found["verb"].lower() in {"add", "create", "make", "write"} and _ANSWER.match(found["rest"])):
+            return True
+    return False
 
 
 def _summary(text: str) -> str:
