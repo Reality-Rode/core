@@ -1,28 +1,30 @@
 ## Summary
 
-One page shows which Claude Code features and fixes also work in Codex, OpenCode and Gemini, and what is missing. Refs [#162](https://github.com/Reality-Rode/core/issues/162).
+Codex sessions get a role and a record without manual commands, as Claude Code sessions already do. Refs [#162](https://github.com/Reality-Rode/core/issues/162).
 
 ## Changes
 
-- [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/docs/provider-parity-162/docs/provider-parity.md#L1) has a table for working sessions and one for Studio. Each cell says works, missing, not possible or not tested, with evidence. Nine gaps are listed as proposed issues.
-- [`docs/issue-ownership.md:L40`](https://github.com/Reality-Rode/core/blob/docs/provider-parity-162/docs/issue-ownership.md#L40) asks for this check when a provider fault is fixed.
-- [`README.md:L10`](https://github.com/Reality-Rode/core/blob/docs/provider-parity-162/README.md#L10) links to the page.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-sessions/packages/pipeline/src/pipeline/codex_hook.py#L1) holds what differs from Claude Code: the provider, patches that change several files, agents and token use.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L83`](https://github.com/Reality-Rode/core/blob/feat/codex-sessions/packages/pipeline/src/pipeline/claude_hook.py#L83) turns fixed names into class settings, so Codex can reuse the adapter. Claude Code behaves as before.
+- [`packages/pipeline/src/pipeline/codex_plugin.py:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-sessions/packages/pipeline/src/pipeline/codex_plugin.py#L1) writes the plugin for one computer and checks that it works. Codex has no plugin settings, so the files must name the Python program. They go to the ignored `data` folder.
+- [`integrations/codex/realityrode.py:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-sessions/integrations/codex/realityrode.py#L1) starts the setup, hooks, knowledge server and check from the checkout.
+- [`packages/pipeline/src/pipeline/session_hook.py:L79`](https://github.com/Reality-Rode/core/blob/feat/codex-sessions/packages/pipeline/src/pipeline/session_hook.py#L79) recognizes `exec_command`, Codex's shell tool.
+- [`docs/codex.md:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-sessions/docs/codex.md#L1) covers install, use, update and removal. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-sessions/docs/provider-parity.md#L1) is updated.
+- [`.github/workflows/ci.yml:L227`](https://github.com/Reality-Rode/core/blob/feat/codex-sessions/.github/workflows/ci.yml#L227) runs the real Codex offline on Linux and Windows.
 
 ## Why
 
-Nobody had compared the providers. The shared parts and the Studio fixes work everywhere. Codex and OpenCode have no automatic admission, no edit checks before an edit, no role agents and no setup guide.
+A Codex session had a role and a record only if the agent remembered to run the commands, and a second `admit` could change its role.
 
 ## Subsystem Impact
 
-Documentation only.
+New for Codex. Edits are **not** stopped before they happen. That is the next pull request.
 
-- The page describes the code with [#167](https://github.com/Reality-Rode/core/pull/167) applied, so merge that first.
-- The nine issues are drafted but not opened. #162 stays open until the page links to them.
+- Contains [#167](https://github.com/Reality-Rode/core/pull/167) and [#169](https://github.com/Reality-Rode/core/pull/169). Merge those first.
+- The user must trust the hooks in Codex, or they do not run.
+- Token use is counted only for sessions inside the RealityRode folder, as before.
 
 ## Verification
 
-- Codex 0.180.0 and 0.179.0, OpenCode 1.19.6 and Claude Code 2.1.358 ran on Linux with made-up projects and a scripted local model. No account was used.
-- For each application, at least one "works" and one "missing" result was seen by running it.
-- Claude Code: 99 of its CLI tests passed and 9 were skipped. Two could not run as root and passed as an ordinary user.
-- Links to files in the repository were checked.
-- Not tested: Windows, macOS, real accounts, and the cells marked "not tested".
+- `tests/codex_cli` runs Codex 0.180.0 with scripted replies: install, admit, resume, agents, compaction, a long handoff, completion, failed admission, untrusted hooks and removal.
+- Not tested: a real model or account, the desktop app, macOS and the trust question in `/hooks`.
