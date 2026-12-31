@@ -1,32 +1,31 @@
 ## Summary
 
-Show the saved name of every role and policy in the dashboard, and make sure new ones have a name.
+A phone that is signed in to the phone page (#204) can now browse the dashboard for every organization, read-only. The view without a sign-in is unchanged and stays limited to Default.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/team_maps.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/team_maps.py) reads `title` for roles and workflows. Before, only policies and definitions from guided setup had their names read.
-- [`dashboard/src/lib/displayNames.ts`](https://github.com/Reality-Rode/core/blob/fix/definition-names/dashboard/src/lib/displayNames.ts) looks up saved titles first, then the built-in names, then makes a name from the ID. The Agents, Traces, Checks, Economics, Correlation, Instructions and Studio pages all use it.
-- [`packages/pipeline/src/pipeline/authoring.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/authoring.py) refuses to stage a new role or policy without a title, and preview warns about it. `pipeline.new_doc` takes `--title`.
-- Studio's starter drafts, the AI drafting requests for every provider and the Organization Manager instructions include a title. A rule suggested in chat without a title is named after its opening words, and keeps that name if its title is later cleared.
-- [`packages/pipeline/src/pipeline/policy_metadata.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/policy_metadata.py) no longer writes a YAML alias when it edits the title of an older policy. Studio refused any later metadata edit to such a policy.
-- The game studio template's own roles and policies have titles.
+- [`dashboard/server/phoneAccess.ts:L355`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/server/phoneAccess.ts#L355) serves the built dashboard to a signed-in phone. Files are looked up by exact name in the build, so a request can't name another file.
+- [`dashboard/server/phoneAccess.ts:L373`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/server/phoneAccess.ts#L373) passes on one organization's exported data files, after checking the name and the organization.
+- [`dashboard/server/authoringPlugin.ts:L417`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/server/authoringPlugin.ts#L417) builds the pages into a temporary folder when phone access starts. The folder is removed when it stops.
+- [`dashboard/server/phone/phone.js:L99`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/server/phone/phone.js#L99) lists the organizations on the phone's first page.
+- [`dashboard/src/components/shell.tsx:L57`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/src/components/shell.tsx#L57) adds **Approve proposals** to the menu on the phone. Studio points there too.
+- [`docs/phone-approvals.md:L1`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/docs/phone-approvals.md#L1) explains what the phone can see and what a lost phone would expose.
 
 ## Why
 
-Most custom roles and policies showed "Name unavailable". Role titles were ignored, several pages only knew a fixed list of names, and nothing asked for a title when a definition was created.
+On the phone, Benjamin saw only Default in the organization menu. Showing the others needs a sign-in, because they contain private activity, documents and costs.
 
 ## Subsystem Impact
 
-Existing definitions without a title still load, run and can be edited. A script that stages new roles or policies, or calls `pipeline.new_doc` for them, must now supply a title. Run, task and reference IDs are still never shown as names. Built-in definitions and mandatory shared policies are unchanged.
+Dashboard only. The phone still can't change anything except by approving or rejecting a proposal. The Projects page keeps answering only on the computer.
 
 ## Verification
 
-On Linux with Python 3.13 and Node:
+On Linux with Node 22, level with `main` at 0f7c2c6:
 
-- All 371 dashboard tests pass, and the dashboard builds.
-- 4,071 pipeline tests pass on the latest main. 8 fail in the same way without this change, because this container runs as root and has limited network access. 24 knowledge package tests also fail there with and without this change.
-- In a browser, a sample game studio showed saved titles for titled roles and policies, and names made from the ID for untitled ones, on the Agents and Instructions pages. Studio's role list was also checked.
+- `npm test` in `dashboard`: 374 passed. `npm run build`: passed.
+- In Chrome at iPhone size on this version: signed in, opened four pages of Default and returned to the proposals. On an earlier version, against the real dashboard with two organizations: signed in, opened RTS Studio, visited ten pages, switched to Default and returned to the proposals. The only failed requests were the sign-in check and the Projects page's.
+- The tests cover access without a sign-in, after a disconnect, from other sites and with paths that point outside the build.
+- An independent security review found nothing blocking. Its two low findings are fixed and tested: data already on its way when a phone is disconnected, and a page that stayed open when its temporary folder could not be made. A second review found nothing blocking either. Its two main findings, about settings that could not be saved and a second dashboard, were fixed in #204.
 
-## Remaining work
-
-[#211](https://github.com/Reality-Rode/core/pull/211) names notes and procedures, and should merge after this.
+Not tested: a real phone, Safari and Windows.

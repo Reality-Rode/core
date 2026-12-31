@@ -32,9 +32,17 @@ async function setup(t, { details = {}, blockers = { runs: [], sessions: [] }, b
   const network = { addresses: ["127.0.0.1"] };
   const writes = [];
   const all = { one: reviewed(proposal("one"), { review_revision: REVISION }), ...details };
-  const state = { all, blockers, onReview: undefined };
+  const state = { all, blockers, onReview: undefined, built: [], asked: [], failBuild: false };
   const backend = {
     organizations: async () => [{ id: "default", name: "Default" }, { id: "rts-studio", name: "RTS Studio" }],
+    data: async pathname => { state.asked.push(pathname); await state.onData?.(); return new Response('{"private":true}'); },
+    build: async to => {
+      state.built.push(to);
+      if (state.failBuild) throw new Error("No build in " + to);
+      fs.mkdirSync(path.join(to, "assets"));
+      fs.writeFileSync(path.join(to, "index.html"), "<html><head></head><body>app</body></html>");
+      fs.writeFileSync(path.join(to, "assets", "app-1.js"), "app()");
+    },
     author: async (org, target, body) => {
       if (broken.includes(org)) throw new Error("Broken");
       if (target === "proposals?status=staged") return { proposals: org === "rts-studio" ? Object.values(state.all).map(item => item.proposal) : [] };
@@ -55,7 +63,8 @@ async function setup(t, { details = {}, blockers = { runs: [], sessions: [] }, b
   t.after(async () => { await access.stop(); fs.rmSync(folder, { recursive: true, force: true }); });
   const origin = `https://127.0.0.1:${port}`;
   const ask = (target, { body, cookie, method = body === undefined ? "GET" : "POST", headers = {} } = {}) => new Promise((resolve, reject) => {
-    const req = https.request(origin + target, {
+    const req = https.request(origin, {
+      path: target,
       method, rejectUnauthorized: false, agent: false,
       headers: {
         "User-Agent": iPhone, ...(cookie && { Cookie: cookie }),
@@ -419,6 +428,69 @@ test("the phone is told what else approving does", async t => {
   assert.deepEqual([(await read()).team, (await read()).activates], [null, false]);
   state.all.one = reviewed(proposal("one", { kind: "workflow", manager_scope }), { manager_review_revision: REVISION, activates_role: true });
   assert.deepEqual([(await read()).team, (await read()).activates], ["payments", true]);
+});
+
+test("a connected phone can browse every organization, and nobody else can", async t => {
+  const { access, ask, connect, state } = await setup(t);
+  await access.change({ action: "enable" });
+  const files = ["/assets/app-1.js", "/data/orgs/rts-studio/catalog.json", "/api/orgs"];
+  const open = await ask("/o/rts-studio/workflow");
+  assert.deepEqual([open.status, open.headers.location, open.text], [303, "/", ""]);
+  for (const file of files) assert.equal((await ask(file)).status, 401, file);
+  const cookie = await connect();
+  const page = await ask("/o/rts-studio/workflow?view=runs", { cookie });
+  assert.equal(page.status, 200);
+  assert.match(page.text, /rr-phone-view/);
+  assert.match(page.headers["content-security-policy"], /script-src 'self'; .*frame-ancestors 'none'/);
+  assert.deepEqual(await Promise.all(files.map(async file => (await ask(file, { cookie })).text)),
+    ["app()", '{"private":true}', JSON.stringify([{ id: "default", name: "Default" }, { id: "rts-studio", name: "RTS Studio" }])]);
+  assert.deepEqual(state.asked, ["/data/orgs/rts-studio/catalog.json"]);
+  for (const file of files) assert.equal((await ask(file, { cookie, headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403, file);
+  for (const wrong of ["/index.html", "/assets/", "/assets/../index.html", "/assets/%2e%2e/index.html", "/data/orgs/unknown/catalog.json", "/data/catalog.json",
+    "/data/orgs/rts-studio/../default/catalog.json", "/data/orgs/rts-studio/a/b.json", "/@fs/etc/passwd", "/src/main.tsx", "//evil.example/x",
+    "/api/orgs/rts-studio/projects", "/api/orgs/rts-studio/author/proposals"]) assert.equal((await ask(wrong, { cookie })).status, 404, wrong);
+  assert.equal((await ask("/data/orgs/rts-studio/catalog.json", { cookie, body: {} })).status, 404);
+  assert.equal(state.asked.length, 1);
+  for (const name of ["/data/orgs/rts-studio/catalog.json", "/o/rts-studio/overview"]) {
+    const { status, headers } = await ask(name, { cookie });
+    assert.deepEqual([status, headers["cache-control"]], [200, "no-store"], name);
+  }
+  await access.change({ action: "disconnect", id: access.status().phones[0].id });
+  assert.equal((await ask("/data/orgs/rts-studio/catalog.json", { cookie })).status, 401);
+  const again = await connect();
+  state.onData = async () => { await access.change({ action: "disconnect", id: access.status().phones[0].id }); };
+  await assert.rejects(ask("/data/orgs/rts-studio/catalog.json", { cookie: again }), { code: "ECONNRESET" });
+});
+
+test("the built pages are made again after a failure and removed at the end", async t => {
+  const { access, ask, connect, state } = await setup(t);
+  state.failBuild = true;
+  const cookie = await connect();
+  const failed = await ask("/o/default/", { cookie });
+  assert.equal(failed.status, 503);
+  assert.equal(failed.text.includes("rr-phone-"), false);
+  state.failBuild = false;
+  assert.equal((await ask("/o/default/", { cookie })).status, 200);
+  // A cleaned temporary folder is noticed and built again.
+  fs.rmSync(state.built.at(-1), { recursive: true });
+  assert.equal((await ask("/o/default/", { cookie })).status, 503);
+  assert.equal((await ask("/o/default/", { cookie })).status, 200);
+  const count = state.built.length;
+  assert.equal((await ask("/o/default/", { cookie })).status, 200);
+  assert.equal(state.built.length, count);
+  await access.change({ action: "disable" });
+  for (let tries = 0; tries < 50 && state.built.some(folder => fs.existsSync(folder)); tries += 1) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(state.built.filter(folder => fs.existsSync(folder)), []);
+});
+
+test("phone access can be turned off when no temporary folder can be made", async t => {
+  const { access, ask } = await setup(t);
+  t.mock.method(fs, "mkdtempSync", () => { throw new Error("Disk full"); });
+  const { error, url } = await access.change({ action: "enable" });
+  assert.deepEqual([error, Boolean(url)], [undefined, true]);
+  assert.equal((await ask("/")).status, 200);
+  await access.change({ action: "disable" });
+  await assert.rejects(ask("/"), { code: "ECONNREFUSED" });
 });
 
 test("damaged settings let no phone in", async t => {

@@ -95,6 +95,10 @@ async function list(message = "") {
         el("span", { text: item.summary }),
         el("span", { className: "quiet", text: `${kinds[item.kind] ?? item.kind} · ${new Date(item.created).toLocaleString()}` }))))),
     !waiting.length && el("p", { text: "Nothing is waiting for your review." }),
+    el("section", {},
+      el("h2", { text: "Your organizations" }),
+      el("p", { className: "quiet", text: "Open one to browse its dashboard. Nothing can be changed there, and the Projects page needs your PC." }),
+      ...data.organizations.map(org => el("a", { className: "item", href: `/o/${encodeURIComponent(org.id)}/` }, el("strong", { text: org.name })))),
     el("p", {}, el("button", { type: "button", text: "Sign out of this phone", onclick: () => ask("/api/sign-out", {}).then(signIn, failed) })),
   );
 }

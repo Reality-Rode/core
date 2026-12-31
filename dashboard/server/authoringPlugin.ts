@@ -397,6 +397,10 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot(), userFolder
       const overflow = reader();
       server.httpServer?.once("close", () => { documents.close(); previews.close(); overflow.close(); });
       const jobs = studioJobs();
+      const ownAddress = () => {
+        const { address, port, family } = server.httpServer!.address() as AddressInfo;
+        return `http://${family === "IPv6" ? `[${address}]` : address}:${port}`;
+      };
       // The phone page has no access to this server. It asks through the same checked routes as the dashboard.
       const phones = phoneAccess({
         // Kept per checkout and outside it, so another checkout's dashboard never opens a port on its own.
@@ -409,9 +413,19 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot(), userFolder
             if (!orgs) throw new Error("The list of organizations is unavailable. Try again.");
             return orgs;
           },
+          data: pathname => fetch(ownAddress() + pathname, { redirect: "error" }),
+          build: folder => new Promise((resolve, reject) => {
+            const vite = path.join(repoRoot, "dashboard", "node_modules", "vite", "bin", "vite.js");
+            const env: NodeJS.ProcessEnv = { ...process.env };
+            // This process runs in development mode, and the operator grant is not for a build.
+            delete env.NODE_ENV;
+            delete env.RR_WORKFLOW_OPERATOR_TOKEN;
+            execFile(process.execPath, [vite, "build", "--outDir", folder, "--emptyOutDir", "--logLevel", "error"], {
+              cwd: path.join(repoRoot, "dashboard"), env, windowsHide: true, timeout: 120_000,
+            }, error => error ? reject(error) : resolve());
+          }),
           author: async (org, target, body) => {
-            const { address, port, family } = server.httpServer!.address() as AddressInfo;
-            const reply = await fetch(`http://${family === "IPv6" ? `[${address}]` : address}:${port}/api/orgs/${org}/author/${target}`, {
+            const reply = await fetch(`${ownAddress()}/api/orgs/${org}/author/${target}`, {
               method: body ? "POST" : "GET", redirect: "error", body: body && JSON.stringify(body),
               headers: { Authorization: `Bearer ${bootToken}`, "Content-Type": "application/json" },
             });
