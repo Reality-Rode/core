@@ -29,6 +29,7 @@ _BODY = """## RealityRode project workflow
 From the assigned project directory, check `{hook} --help`.
 If Python cannot find pipeline, ask the owner to check Project instructions in Studio. Do not search other checkouts.
 For local sessions, run `{hook} admit --session <unique-id> --task "<short non-sensitive summary>" --auto-role --provider <name>`.
+The summary chooses the role. Start it with the user's own verb and keep any limit they set, such as "dry run only".
 Use the provider name for the application you are running in:
 - Codex: `openai`
 - Claude Code: `anthropic`

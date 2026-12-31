@@ -1,33 +1,34 @@
 ## Summary
 
-Keep unsaved Studio edits when the owner opens another document, changes team or organization, leaves Studio, reloads or updates the dashboard. Closes [#129](https://github.com/Reality-Rode/core/issues/129).
+A clear request for a change, such as "Rename this function", now starts with a role that may edit files for every provider. A message that rules edits out, such as "Dry run only", never does. Before, only Claude Code had the first part. Fixes [#161](https://github.com/Reality-Rode/core/issues/161).
 
 ## Changes
 
-- [`dashboard/src/lib/studioDrafts.ts:L1-L203`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/lib/studioDrafts.ts#L1-L203) stores each draft in this browser as the owner types, separately for each organization, document type, document and editing visit. Drafts expire 30 days after the last change. If the browser refuses to save, the draft stays in the page and the browser asks before the page unloads.
-- [`dashboard/src/components/StudioDrafts.tsx:L1-L117`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/StudioDrafts.tsx#L1-L117) lists unsaved edits and offers **Restore** or **Discard**. If the published document changed, it shows both versions before the choice.
-- [`dashboard/src/pages/Studio.tsx:L505-L520`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/pages/Studio.tsx#L505-L520) saves edits, and [`dashboard/src/pages/Studio.tsx:L883-L904`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/pages/Studio.tsx#L883-L904) restores or discards them. Nothing is restored silently. [`dashboard/src/pages/Studio.tsx:L1087-L1092`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/pages/Studio.tsx#L1087-L1092) clears the draft once it is staged.
-- [`dashboard/src/components/WorkflowEditor.tsx:L61`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/WorkflowEditor.tsx#L61) and [`dashboard/src/components/WorkflowSetup.tsx:L42`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/WorkflowSetup.tsx#L42) also keep edits still open in the visual editor and workflow settings that were typed but not applied.
-- [`dashboard/src/components/shell.tsx:L92`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/shell.tsx#L92) makes the **Update Dashboard** question say whether Studio edits are kept.
-- [`dashboard/scripts/studio-drafts-smoke.mjs:L1-L349`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-drafts-smoke.mjs#L1-L349) is a browser test in two disposable organizations. It shares its setup with the role tag test through [`dashboard/scripts/studio-smoke-host.mjs:L1-L201`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-smoke-host.mjs#L1-L201), which now also runs on Linux.
-- [`dashboard/scripts/studio-drafts.test.mjs:L1-L140`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-drafts.test.mjs#L1-L140) tests the storage rules.
-- [`dashboard/server/authoringPlugin.ts:L42`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/server/authoringPlugin.ts#L42) names the folders that hold the documents, so checkouts served from the same address do not mix their drafts.
-- [`docs/ui-spec.md:L150`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/docs/ui-spec.md#L150) describes the behavior and its limits.
+- [`packages/pipeline/src/pipeline/edit_requests.py:L1`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/edit_requests.py#L1) holds the rule: one check for a clear request for a change, taken from the Claude Code hook, and a new check for messages that rule out every edit. A limit on part of the work, such as "don't change the tests", does not count.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1482-L1546`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/session_hook.py#L1482-L1546) applies the rule to the role suggestion. Studio, assigned paths, agents and organizations without an implementer gain no edit rights. A named role is kept, unless the message rules out edits and that role may edit.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1711`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/session_hook.py#L1711) uses it in admission. The first 200 characters choose the ordinary role, as in Claude Code, so a log pasted below a question does not. The whole message is checked for limits, but in a pasted log only instructions such as "Don't change anything" count. Studio and directory teams can still name a role anywhere, and role names in pasted text no longer stop admission there. Repeating the same request in a session keeps its role.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1064`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/session_hook.py#L1064) no longer hangs on a message with thousands of blank lines.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L227`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/claude_hook.py#L227) no longer has its own copy, and passes the whole message to admission. Prompts are still not saved.
+- [`packages/pipeline/src/pipeline/project_onboarding.py:L32`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/project_onboarding.py#L32) tells agents to keep the user's verb and limits in the task summary, because the summary chooses the role. Installed project instructions will show an update.
+- [`packages/pipeline/tests/test_edit_requests.py:L1`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/tests/test_edit_requests.py#L1) runs the request lists from [#160](https://github.com/Reality-Rode/core/pull/160), and many new ones, for `openai`, `xai` and `anthropic`.
 
 ## Why
 
-The editor kept drafts only in memory, so opening another document or leaving the page dropped them without a warning.
+The role decides who may edit. Sessions from Codex and other hosts refused the edit the user had just asked for, and "Fix the totals. Dry run only." started as the implementer for everyone.
 
 ## Subsystem Impact
 
-Dashboard only. The local server adds one tag to the page. No pipeline or stored record changes. Drafts are ordinary browser data, readable by anyone who uses the same browser profile. The read-only view stores nothing. Guides and Organization Manager prompts are not included.
+Session admission and the `suggest-role` command, for every provider. Role matching itself (`suggest_role`) and its routing cases are unchanged.
+
+- For messages over 200 characters, providers other than Claude Code now choose the ordinary role from the opening only. In a directory team, text below the opening can't add edit rights.
+- An unusual wording of a limit can still be missed, and some ambiguous messages, such as "Fix the crash in read-only mode", are treated as a limit. So is a bare line such as "No changes." in pasted output. Output pasted below a line that starts with "On", "For" or "Re" can still choose the role. The user can change the role.
 
 ## Verification
 
-- The new browser test failed on `main` at `4866f1e`, where the edits were gone, and passes with this change. It covers opening another document, leaving Studio, reloading, switching team and organization, **Update Dashboard** (with the update service replaced), restore, discard, staging, a changed published document, blocked storage, the read-only view, and policy, role, workflow, eval and summary edits.
-- It restores a draft by keyboard, and takes the version comparison through light and dark themes. Screenshots of both were checked by eye.
-- The existing role tag browser test passed.
-- All 335 dashboard tests, the type check and the build passed after the latest update from `main`, and so did both browser tests.
-- An automated code review found ten problems in the first version, including edits lost after a failed load, drafts shared between checkouts and a restored workflow that could not be edited. All ten are changed here. The browser test covers most of them. It does not cover the question about a different team, or leaving Studio while staging.
+On Linux with Python 3.13:
 
-The browser tests ran in headless Chrome on Linux and are not part of GitHub's checks. Not run: Edge or Windows, and an agent-generated draft in the browser.
+- `pytest -n4` in `packages/pipeline`: 3,205 passed, 20 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change. After the last small corrections, the 475 tests for role choice, sessions and the Claude Code hook passed.
+- `python -m pipeline.ci_gate`: passed, with the routing cases unchanged.
+- An independent review, repeated twice after fixes, tried more than 400 messages of its own. It found requests that got edit rights although they ruled edits out, and long pasted text that chose the role. Those are fixed and are now tests. The last review found nothing blocking. A later review of a branch built on this one found a few problems with pasted text, which are fixed and tested too. A few wordings, such as "Run it by me first", are still missed.
+
+Not run: real Codex or Claude Code sessions, because they cost money.
