@@ -34,7 +34,7 @@ from .injector import (
     _parse_frontmatter, build_pack, injection_tags, normalize_provider, resolve_model_hint_source, runtime_document,
     sanitize_handoff,
 )
-from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, studio_worktrees
+from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, session_commits, studio_worktrees
 from .pr_changelist_hook import run_on_complete
 from .records_location import orgs_root, record_root, superseded
 from .redaction import redact_obj, redact_text
@@ -1103,6 +1103,7 @@ def _save_state(
 SUGGESTION_THRESHOLD = 0.5
 _OPENING = 200  # Characters
 _CLEARLY_HIGHER = 1.5
+_SEVERAL = "request:several-specialists"
 _ACTIVE_SECONDS = 3600
 _UNRECORDED_SECONDS = 24 * 3600
 _NAMED_SESSIONS = 5
@@ -1205,6 +1206,36 @@ INTENT_BOOSTS: dict[str, list[str]] = {
         "encryption", "tls", "rbac", "permissions", "access control", "supply chain",
     ],
 }
+
+# These ask for code or an answer. "Create", "build" and "add" can also ask for a specialist's work, such as a model.
+_PROGRAMMING = (
+    "implement", "implements", "implementing", "implementation", "code", "coding", "fix", "fixes", "fixing", "refactor",
+    "refactoring", "patch", "patching", "bugfix", "hotfix", "debug", "wire up", "hook up", "integrate", "migrate", "bug", "bugs",
+    "crash", "program", "script", "scripts", "class", "function", "logic", "api", "endpoint", "service", "database", "playtest",
+    "component", "loader", "spawner", "system", "report", "explain", "tell me",
+)
+_MAKES_RE = re.compile(
+    r"(?:^|[:.;!\n]|\b(?:and|then) )[^\S\n]*(?:[-*] )?(?:please |now |let['\u2019]?s |(?:can|could) you (?:please )?|"
+    r"(?:we|i) (?:need|want)(?: you)? to )?"
+    r"(?:add|animate|build|compose|create|draw|make|model|paint|produce|rig|sculpt|texture) ", re.IGNORECASE)
+
+_REVIEWS_RE = re.compile(
+    r"(?:^|[:.;!\n])[^\S\n]*(?:[-*] )?(?:please |now |let['\u2019]?s |(?:can|could) you (?:please )?|"
+    r"(?:we|i) (?:need|want)(?: you)? to )?(?:(?:do|perform|run|give me) )?"
+    r"(?:(?:independently |carefully |now )?(?:re-?)?(?:review(?! of | for )|critique|look over|give feedback on) |"
+    r"(?:(?:an?|the|another|independent|second|third|final|fresh|full|quick|visual|peer|art|3d) ){0,5}review(?: of| for|:) "
+    r"(?![^.:;\n]{0,200}\b(?:is|was|has|had|found|finished|failed|passed|said|says|showed)\b))", re.IGNORECASE)
+# The task also asks for changes, which a reviewer must not make.
+_CHANGES_RE = re.compile(
+    r"(?:^|[.:;,!\n]|\b(?:and|then) )[^\S\n]*(?:[-*] )?(?:please |now |then )?"
+    r"(?:address|adjust|apply|change|close|correct|delete|edit|fix|improve|modify|move|remove|rename|replace|resolve|save|update) ", re.IGNORECASE)
+_CODE_FILE_RE = re.compile(r"\bC#|\w\.(?:cginc|compute|cpp|cs|css|go|h|hlsl|html|java|js|json|py|rs|shader|sql|ts|tsx|ya?ml)\b", re.IGNORECASE)
+# A review of these is a code review, or is not about finished work.
+_NOT_SPECIALIST_REVIEW = (
+    "diff", "pr", "prs", "pull request", "pull requests", "branch", "commit", "commits", "merge", "repo", "repository", "codebase",
+    "changelist", "change", "changes", "test", "tests", "plan", "plans", "spec", "proposal",
+    "shader", "shaders", "collision", "collisions", "controller", "importer", "exporter", "pipeline", "method", "module",
+)
 
 _FAMILY_ALIASES: dict[str, set[str]] = {
     "planning": {"planning", "planner"},
@@ -1413,12 +1444,13 @@ def _name_phrases(role_id: str) -> list[str]:
 
 def suggest_role(
     task: str, knowledge_dir: Path | None = None, workflow_id: str | None = None,
-    *, team: _TeamAdmission | None = None,
+    *, team: _TeamAdmission | None = None, tickets: bool = True,
 ) -> dict[str, Any]:
     """Suggest the active role whose metadata best matches the task context.
 
-    Studio and directory teams choose only from the steps of the workflow. If another active role fits clearly better,
-    outside_role names it. That role is never chosen here.
+    Studio and directory teams choose from the steps of the workflow. A request to make or review something can also
+    choose a specialist that the workflow offers as a ticket, unless tickets is False. If any other active role fits clearly
+    better, outside_role only names it.
     """
     suggestion = _best_role(task, knowledge_dir, workflow_id, team=team)
     scores = suggestion.pop("scores", None)
@@ -1427,10 +1459,67 @@ def suggest_role(
         wide = _best_role(task, kdir, workflow_id, team=team, outside_steps=True)
         found, all_scores = wide.get("suggested_role"), wide.get("scores") or {}
         inside = max((all_scores.get(role, 0.0) for role in scores), default=0.0)
+        workflow = workflow_id or _default_workflow(kdir)
+        if tickets and _asks_for_specialist_review(task):
+            reviewer = _specialist_reviewer(task, kdir, workflow, team)
+            if reviewer:
+                return reviewer
+        elif tickets and _asks_to_make(task):
+            offered = [role for role, score in all_scores.items()
+                       if role not in scores and round(score - inside, 3) >= _CLEARLY_HIGHER
+                       and _ticket_allowed(kdir, workflow, role, team, [])]
+            if len(offered) > 1:  # The first step plans work that several specialists share.
+                return suggestion | {"suggested_role": load_workflow_steps(kdir, workflow, team=team)[0],
+                                     "confidence": SUGGESTION_THRESHOLD, "matched_signals": [_SEVERAL]}
+            if (offered == [found] and wide["confidence"] >= SUGGESTION_THRESHOLD
+                    and any(item.startswith("routing_keyword:") for item in wide["matched_signals"])):
+                wide.pop("scores")
+                return wide
         if (found in all_scores and found not in scores and wide["confidence"] >= SUGGESTION_THRESHOLD
                 and round(all_scores[found] - inside, 3) >= _CLEARLY_HIGHER):
-            suggestion["outside_role"] = _role_offer(kdir, workflow_id or _default_workflow(kdir), found, team)
+            suggestion["outside_role"] = _role_offer(kdir, workflow, found, team)
     return suggestion
+
+
+def _asks_to_make(task: str) -> bool:
+    """True if the task asks for something to be made, and mentions no code, plan, review, test or security work."""
+    text = _sanitize_task_for_routing(without_paste(task)).strip()
+    if not _MAKES_RE.search(text) or "?" in text and not _MAKES_RE.match(text) or rules_out_edits(task):
+        return False
+    text = _norm_text(text)
+    other = (phrase for family in ("planning", "testing", "review", "security") for phrase in INTENT_BOOSTS[family])
+    return not any(_phrase_in(text, phrase) for phrase in (*_PROGRAMMING, *other))
+
+
+def _asks_for_specialist_review(task: str) -> bool:
+    """True if the task asks for a review, and mentions no code, security, tests or plans."""
+    text = _sanitize_task_for_routing(without_paste(task)).strip()
+    if not _REVIEWS_RE.search(text) or _MAKES_RE.search(text) or _CHANGES_RE.search(text) or _CODE_FILE_RE.search(text):
+        return False
+    text = _norm_text(text)
+    return not any(_phrase_in(text, phrase) for phrase in (*_PROGRAMMING, *_NOT_SPECIALIST_REVIEW, *INTENT_BOOSTS["security"]))
+
+
+def _specialist_reviewer(task: str, knowledge_dir: Path, workflow_id: str, team: _TeamAdmission | None) -> dict[str, Any] | None:
+    """Return the ticket reviewer that fits clearly better than every step, or None.
+
+    Specialists who made the work often match it better than its reviewer does, so they are not compared.
+    """
+    from .role_injection_export import discover_roles
+
+    steps = load_workflow_steps(knowledge_dir, workflow_id, team=team)
+    reviewers = {role["id"] for role in discover_roles(knowledge_dir)
+                 if role["id"] not in steps and review_events.gate_for_role(role["id"]) == "review"
+                 and _ticket_allowed(knowledge_dir, workflow_id, role["id"], team, [])}
+    if not reviewers:
+        return None
+    match = _best_role(task, knowledge_dir, workflow_id, team=team, outside_steps=True, only={*steps, *reviewers})
+    scores = match.pop("scores", None) or {}
+    found = match.get("suggested_role")
+    clear = found in reviewers and round(
+        scores.get(found, 0.0) - max((scores.get(step, 0.0) for step in steps), default=0.0), 3) >= _CLEARLY_HIGHER
+    keyword = any(item.startswith("routing_keyword:") for item in match.get("matched_signals") or [])
+    return match if clear and keyword and match["confidence"] >= SUGGESTION_THRESHOLD else None
 
 
 def _role_offer(knowledge_dir: Path, workflow_id: str, role: str, team: _TeamAdmission | None) -> dict[str, Any]:
@@ -1455,7 +1544,7 @@ def _role_offer(knowledge_dir: Path, workflow_id: str, role: str, team: _TeamAdm
 
 def _best_role(
     task: str, knowledge_dir: Path | None, workflow_id: str | None,
-    *, team: _TeamAdmission | None, outside_steps: bool = False,
+    *, team: _TeamAdmission | None, outside_steps: bool = False, only: set[str] | None = None,
 ) -> dict[str, Any]:
     """Match the task to a role. The scores are returned only when a role was matched by its metadata."""
     from .role_injection_export import discover_active_docs
@@ -1504,10 +1593,13 @@ def _best_role(
             }
         if outside_steps:
             excluded = team.excluded_ids if team is not None else ()
-            roles = [role for role in roles if role["id"] not in excluded]
+            roles = [role for role in roles if role["id"] not in excluded and (only is None or role["id"] in only)]
         else:
             roles = [role for role in roles if role["id"] in steps]
     norm_task = _norm_text(active_task)
+    if outside_steps:
+        roles = [role for role in roles if role["id"] in steps
+                 or not any(_phrase_in(norm_task, phrase) for phrase in _as_list(role["frontmatter"].get("routing_exclusions")))]
     stuffed_tokens = _detect_stuffed_tokens(norm_task)
     task_tokens = _content_tokens(norm_task) - stuffed_tokens
 
@@ -1752,23 +1844,23 @@ def _best_role(
 
 
 def _match_opening(
-    task: str, knowledge_dir: Path | None, workflow_id: str | None, team: _TeamAdmission | None,
+    task: str, knowledge_dir: Path | None, workflow_id: str | None, team: _TeamAdmission | None, tickets: bool = True,
 ) -> dict[str, Any]:
     """Match the start of a long message. A log or file pasted below the request must not choose the role."""
     kdir = Path(knowledge_dir) if knowledge_dir is not None else find_core_root() / "knowledge"
     text = without_paste(task).strip()
     if len(text) <= _OPENING and text == task.strip():
-        return suggest_role(task, kdir, workflow_id, team=team)
+        return suggest_role(task, kdir, workflow_id, team=team, tickets=tickets)
     if len(text) > _OPENING:
         text = text[:_OPENING].rsplit(maxsplit=1)[0]
     if text.count("```") % 2:
         text = text[:text.rindex("```")].strip() or text
-    opening = suggest_role(text, kdir, workflow_id, team=team) | {"task": task}
+    opening = suggest_role(text, kdir, workflow_id, team=team, tickets=tickets) | {"task": task}
     studio = _studio_manifest(kdir)
     if team is None and not studio:
         return opening
     # These can name the role for an assignment anywhere. Several names below the opening are part of a pasted text.
-    whole = suggest_role(task, kdir, workflow_id, team=team)
+    whole = suggest_role(task, kdir, workflow_id, team=team, tickets=tickets)
     if not whole.get("ok"):
         return opening if whole.get("error_code") == "REFUSE_ROLE" else whole
     can_edit = _roles_that_may_edit(kdir, team)
@@ -1778,14 +1870,14 @@ def _match_opening(
 
 def choose_start_role(
     task: str, knowledge_dir: Path | None = None, workflow_id: str | None = None,
-    *, team: _TeamAdmission | None = None, may_edit: bool = True,
+    *, team: _TeamAdmission | None = None, may_edit: bool = True, tickets: bool = True,
 ) -> dict[str, Any]:
     """Suggest the role that a new session or task starts with, for every provider.
 
     The best match often may not edit, even when the user clearly asks for a change, and it ignores a limit such as
     "dry run only". Both are corrected here. Set may_edit to False if the request must not gain edit rights.
     """
-    suggestion = _match_opening(task, knowledge_dir, workflow_id, team)
+    suggestion = _match_opening(task, knowledge_dir, workflow_id, team, tickets)
     limited = rules_out_edits(task)
     if not suggestion.get("ok") or not (limited or may_edit and asks_for_a_change(task)):
         return suggestion
@@ -2006,17 +2098,25 @@ def admit_session(
                       "matched_signals": ["existing-assignment"]}
     elif new_session or state.get("completed"):
         # Assigned paths and the parent of an agent already set the limits, so the request adds no edit rights.
-        # Claude Code names its agents. A later task in one of its sessions shares the run of the first.
+        # Claude Code and OpenCode name their agents. A later task in one of its sessions shares the run of the first.
         agent = "/" in claude_session if claude_session else state.get("workflow_run_id") not in (None, session_id)
         assigned = parsed_assigned is not None or state.get("assigned_paths") is not None
-        suggestion = choose_start_role(task, kdir, effective_wf, team=team, may_edit=not (agent or assigned))
+        may_edit = not (agent or assigned)
+        tickets = auto_role and project is not None and not existing_studio
+        suggestion = choose_start_role(task, kdir, effective_wf, team=team, may_edit=may_edit, tickets=tickets)
+        chosen = suggestion.get("suggested_role")
+        # Without a matching ticket for the assigned paths, the task gets a workflow role, as before.
+        if tickets and suggestion.get("ok") and (
+                _SEVERAL in suggestion["matched_signals"] and parsed_assigned
+                or chosen not in steps and not _ticket_allowed(kdir, effective_wf, chosen, team, parsed_assigned or [], project)):
+            suggestion = choose_start_role(task, kdir, effective_wf, team=team, may_edit=may_edit, tickets=False)
     elif not existing_studio and (
             rules_out_edits(task) or asks_for_a_change(task) and "edit-code" not in (state.get("forbidden") or [])):
         # Work has started. Repeating its request must not change what it may edit.
         suggestion = {"ok": True, "suggested_role": state.get("role_id"), "confidence": 1.0,
                       "matched_signals": ["existing-assignment"]}
     else:
-        suggestion = _match_opening(task, kdir, effective_wf, team)
+        suggestion = _match_opening(task, kdir, effective_wf, team, tickets=False)
     if not suggestion.get("ok"):
         return suggestion
     if existing_studio:
@@ -2124,7 +2224,7 @@ def admit_session(
         }
     )
     if claude_session and "claude_usage" not in state:
-        # Requests from here on belong to this task. Claude Code can run several tasks in one session.
+        # Requests from here on belong to this task. One session can hold several tasks.
         owner, _, agent = claude_session.partition("/")
         state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"]}
     if parsed_assigned is not None:
@@ -2151,6 +2251,7 @@ def admit_session(
     if project is not None and not existing_studio:
         _assign_studio_docs(kdir, state, team, parsed_assigned)
         git_attribution.start_step(state, state.get("assigned_paths"))
+        session_commits.start(state, project)
     _mark_resumed(state)
     if feedback_scope and not state.get("role_feedback_scope"):
         state["role_feedback_scope"] = feedback_scope
@@ -2243,7 +2344,7 @@ def switch_session(
         target = str(state.get("suggested_role") or "")
         if not target:
             task = str(state.get("task") or "")
-            suggestion = suggest_role(task, kdir, effective_wf, team=team) if team else suggest_role(task, kdir, effective_wf)
+            suggestion = suggest_role(task, kdir, effective_wf, team=team, tickets=False) if team else suggest_role(task, kdir, effective_wf)
             target = str(suggestion.get("suggested_role") or "")
     if target not in active_roles or (team is not None and target not in steps):
         return {"ok": False, "error": f"unknown role: {role_id}", "role_id": state.get("role_id")}
@@ -2525,6 +2626,8 @@ def handoff_session(
     )
     _assign_studio_docs(kdir, state, team, parsed_assigned)
     git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
+    if project is not None:
+        session_commits.start(state, project)
     _keep_workflow(state, plan)
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
@@ -2735,6 +2838,8 @@ def rework_session(
 
     _assign_studio_docs(kdir, state, team, parsed_assigned)
     git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
+    if project is not None:
+        session_commits.start(state, project)
     _keep_workflow(state, plan)
     _remember_session_pack(state, team, pack)
     if review_request_id is None:
@@ -3126,6 +3231,11 @@ def record_session(
         reasons.append("Token usage unavailable")
     if project is not None or outcome != "unknown":
         state["last_outcome"] = outcome
+    commits = None
+    if project is not None and not manager and git_check.get("active") and (candidate or {}).get("head_sha"):
+        commits = session_commits.inspect(ddir, state, project, candidate["head_sha"])
+        if commits_note := session_commits.note(commits):
+            reasons.append(commits_note)
     if project is not None and outcome == "unknown":
         reasons.append("Studio outcome verification was not recorded")
     if project is not None:
@@ -3234,6 +3344,8 @@ def record_session(
         row["pack_versions"] = dict(versions)
     if used := methods.current(state):
         row["method"] = dict(used)
+    if commits:
+        row["commits"] = commits
     if decision is not None:
         row["watchdog"] = {**decision, "action": guidance(decision["verdict"])}
 
@@ -3583,7 +3695,7 @@ def _session_route(root: Path, repo: Path | None, org_id: str | None = None) -> 
 
 
 def _started_without_team(root: Path, args: argparse.Namespace) -> bool:
-    """Whether this session began in a worktree before worktrees had a team. It stays in its organization."""
+    """Whether this saved session has no team, such as one from before worktrees had one. It stays in its organization."""
     from .org_context import resolve_org
     from .org_resolver import select_org
 
@@ -3924,7 +4036,7 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--label", default=None, help="Save this instead of the task text")
-    p_admit.add_argument("--claude-session", default=None, help="The Claude Code session, or session/agent, to measure")
+    p_admit.add_argument("--claude-session", default=None, help="The Claude Code or OpenCode session, or session/agent, to measure")
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
@@ -4073,6 +4185,9 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             _check_folder_exists(repo_arg)
             raise
+        if route is None and getattr(args, "session", None) and not _started_without_team(host_root, args):
+            # Only a saved session that had no team can go on. The deleted folder could have had one.
+            _check_folder_exists(repo_arg)
         if Path(sys.prefix).parent.name == "project-runtimes":
             from .project_runtime import check_client
 
@@ -4116,6 +4231,7 @@ def main(argv: list[str] | None = None) -> int:
                 repo_path = repo_arg.resolve()
                 if (copy is None and repo_path not in {host_root.resolve(), target}
                         and not repo_path.is_relative_to(route.directory)):
+                    _check_folder_exists(repo_arg)
                     raise ValueError("--repo conflicts with the directory assignment")
             args.knowledge_dir, args.data_dir = org.knowledge_dir, org.data_dir
             if hasattr(args, "repo"):
@@ -4325,6 +4441,11 @@ def main(argv: list[str] | None = None) -> int:
             label=args.label,
             claude_session=args.claude_session,
         )
+        if args.claude_session and out.get("ok"):
+            from .claude_receiver import start_if_approved
+
+            start_if_approved(selected, args.data_dir or canonical_data,
+                              args.data_dir if args.data_dir and Path(args.data_dir) != Path(canonical_data) else None)
         if (repo_arg is None and out.get("ok") and out.get("studio_mode") and not out.get("studio_worktree")
                 and (here := studio_worktrees.find(org.target_repo_root, Path.cwd()))):
             out["worktree_note"] = (

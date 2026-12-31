@@ -14,7 +14,7 @@ check at the end of a task stays the final evidence.
 
 Tool events run on every call, so the harness is imported only when it is needed.
 
-`codex_hook` reuses this adapter for Codex and overrides what differs there.
+`codex_hook` and `grok_hook` reuse this adapter and override what differs there.
 """
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ import tempfile
 import time
 from typing import Any
 
+from . import session_end
 from .claude_agents import role_of
 from .claude_usage import context_tokens
 from .org_resolver import find_code_root
@@ -67,7 +68,7 @@ POLICY_MATCHER = f"^(?!({'|'.join(_OTHER_TOOLS)})$)"
 POLICY_ON_FAILURE = "block"
 MIN_VERSION = (2, 1, 295)
 # The plugin starts this module through realityrode.py. Windows ignores the case of file names.
-_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|session)_hook|realityrode\.py", re.IGNORECASE)
+_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|grok|opencode|session)_hook|realityrode\.py", re.IGNORECASE)
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
 
@@ -93,6 +94,7 @@ class Adapter:
         self.root = self.data / self.drafts
         self.launcher = args.launcher
         self.damaged = 0
+        self.extra: dict[str, Any] = {}  # Added to the reply, also after a failure.
 
     # Harness
 
@@ -197,7 +199,10 @@ class Adapter:
         command = ["record", f"--session={state['harness_session']}", f"--actions={json.dumps(sent)}",
                    f"--outcome={outcome}", f"--repo={state['project']}"]
         skip = []
-        if late and (current := _snapshot(state["project"])) != state.get("snapshot"):
+        gone = not Path(state["project"]).is_dir()
+        if gone and (late or (self.folder(state["parent"] or key) / "ended").exists()):
+            skip = ["--no-git-check", "--git-check-note=Git check skipped: the project folder no longer exists"]
+        elif late and (current := _snapshot(state["project"])) != state.get("snapshot"):
             # Later changes in the project are not evidence about an abandoned task.
             reason = ("the session ended before its files could be checked" if current and not state.get("snapshot")
                       else "the project changed after the session's last reply")
@@ -431,11 +436,19 @@ class Adapter:
             (self.folder(key) / "ended").unlink(missing_ok=True)
             if state := self.load(key):
                 if event.get("source") == "compact":
-                    self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
-                    self.new_warning(state, {"verdict": "ok"})
-                    state.update(watched=0, compacted=time.time())
+                    self.reset_size(state)
                 self.save(key, state)  # A resumed session is active again.
                 reply = _context_reply(event, self.context(key, state, self.show(key, state)))
+        return self.recover(key, reply)
+
+    def reset_size(self, state: dict[str, Any]) -> None:
+        """A compaction made the conversation small again."""
+        self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
+        self.new_warning(state, {"verdict": "ok"})
+        state.update(watched=0, compacted=time.time())
+
+    def recover(self, key: str, reply: dict[str, Any]) -> dict[str, Any]:
+        """Record what earlier sessions left behind, and tell the user about it."""
         retry, stopped = self.sweep(key)
         notices = []
         if retry:
@@ -592,11 +605,13 @@ class Adapter:
                 self.save(key, state)
         return {}
 
+    def compacted(self, event: dict[str, Any]) -> dict[str, Any]:
+        """Claude Code and Codex start the session again instead, with `compact` as its source."""
+        return {}
+
     def session_end(self, event: dict[str, Any]) -> dict[str, Any]:
         """Leave a mark. Claude Code allows too little time here to record."""
-        folder = self.folder(_identifier(event, "session_id"))
-        if (folder / "state.json").is_file():
-            (folder / "ended").touch()
+        session_end.mark(self.folder(_identifier(event, "session_id")))
         return {}
 
     def sweep(self, current: str) -> tuple[int, int]:
@@ -646,8 +661,8 @@ class Adapter:
         folder = self.folder(key)
         idle = time.time() - max(item.stat().st_mtime for item in (folder / "state.json", folder / "actions") if item.exists())
         ended = (self.folder(state["parent"] or key) / "ended").exists()
-        if not ended and idle < IDLE_SECONDS:
-            return None
+        if idle < IDLE_SECONDS and not (ended and Path(state["project"]).is_dir()):
+            return None  # A missing folder can come back, and only then can its files be checked.
         if state.get("failures", 0) < SWEEP_ATTEMPTS and self.has_work(key, state):
             return "record"
         return "remove" if idle > KEEP_SECONDS else None
@@ -992,11 +1007,13 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
             "SessionStart": adapter.session_start, "UserPromptSubmit": adapter.prompt,
             "PreToolUse": adapter.policy, "PostToolUse": adapter.tool, "PostToolUseFailure": adapter.tool,
             "SubagentStart": adapter.subagent_start, "SubagentStop": adapter.subagent_stop,
-            "Stop": adapter.stop, "SessionEnd": adapter.session_end,
+            "PostCompact": adapter.compacted, "Stop": adapter.stop, "SessionEnd": adapter.session_end,
         }[args.event](event)
         adapter.recovered(event)
     except Exception as exc:  # A silent failure would look like a working session.
         reply = _failure(adapter, args.event, exc, project)
+    if adapter:
+        reply.update(adapter.extra)
     if adapter and adapter.damaged:
         notice = f"RealityRode set aside {adapter.damaged} damaged session file(s). That work was not recorded."
         reply["systemMessage"] = " ".join(filter(None, (reply.get("systemMessage"), notice)))

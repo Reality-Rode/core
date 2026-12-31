@@ -4,6 +4,7 @@ import { CodexSetup, useCodexSetup } from "@/components/CodexSetup";
 import { Page } from "@/components/shell";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { RecordType } from "@/components/RecordType";
+import { PhoneAccess } from "@/components/PhoneAccess";
 import { StateMark } from "@/components/StateMark";
 import { TeamDirectories } from "@/components/TeamDirectories";
 import { isAuthoringAvailable, loadAgentsResult, loadEvalsResult, loadKnowledgeResult, loadMetricsResult, loadProposalsResult, loadTracesResult } from "@/lib/api";
@@ -49,11 +50,13 @@ export function SettingsPage() {
   const [sources, setSources] = useState<SourceState[] | null>(null);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
-    let alive = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     Promise.all([
-      loadMetricsResult(), loadAgentsResult(), loadTracesResult(), loadEvalsResult(), loadKnowledgeResult(), loadProposalsResult(),
+      loadMetricsResult(signal), loadAgentsResult(signal), loadTracesResult(signal), loadEvalsResult(signal),
+      loadKnowledgeResult(undefined, signal), loadProposalsResult(undefined, signal),
     ]).then(([metrics, agents, traces, evals, knowledge, proposals]) => {
-      if (!alive) return;
+      if (signal.aborted) return;
       setMetricsTime(!metrics.error ? metrics.data?.generated_at ?? null : null);
       setRefreshedAt(new Date().toISOString());
       setSources([
@@ -66,11 +69,11 @@ export function SettingsPage() {
       ]);
       setLoading(false);
     }).catch(() => {
-      if (!alive) return;
+      if (signal.aborted) return;
       setSources(null);
       setLoading(false);
     });
-    return () => { alive = false; };
+    return () => controller.abort();
   }, [orgId]);
   const missing = sources?.filter((source) => !source.available) ?? [];
 
@@ -79,6 +82,7 @@ export function SettingsPage() {
     {isAuthoringAvailable() && <ErrorBoundary variant="panel" name="AI connections" resetKey={orgId}>
       <ConnectionSettings key={orgId} organization={orgId} />
     </ErrorBoundary>}
+    {isAuthoringAvailable() && <ErrorBoundary variant="panel" name="Phone approvals"><PhoneAccess /></ErrorBoundary>}
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(17rem,.85fr)]">
       <section className="rounded-2xl border border-border bg-surface p-5 shadow-sm sm:p-6">
         <div className="flex items-center gap-3"><RecordType kind="organization" /><span className="text-muted" aria-hidden="true">·</span><code className="num break-all text-sm text-secondary">{orgId}</code></div>

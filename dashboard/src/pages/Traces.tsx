@@ -212,7 +212,7 @@ export function TracesPage() {
   const [allTraces, setTraces] = useState<TraceRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const { snapshot, map, organizationId, groups, preview, scopeQuery } = useTeamScope();
+  const { snapshot, map, organizationId, groups, preview, scopeQuery, names } = useTeamScope();
   const groupId = searchParams.get("group");
   const workflowId = searchParams.get("flow");
   const scope = { organizationId, groupId, groups, preview };
@@ -239,11 +239,15 @@ export function TracesPage() {
   const selectedTraceId = searchParams.get("trace");
 
   useEffect(() => {
-    loadTracesResult().then(({ data, error: err }) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadTracesResult(signal).then(({ data, error: err }) => {
+      if (signal.aborted) return;
       setTraces(data);
       setError(err);
       setLoaded(true);
     });
+    return () => controller.abort();
   }, []);
 
   const updateParams = (patch: Record<string, string | null>, resetPage = false) => {
@@ -315,7 +319,7 @@ export function TracesPage() {
       }
       return true;
     });
-  }, [traces, q, agentFilter, statusFilter, sourceFilter]);
+  }, [traces, q, agentFilter, statusFilter, sourceFilter, names]);
 
   const { sessionGroups, unassignedLive, nonSessionCounts } = useMemo(() => {
     const bySession = new Map<string, TraceRow[]>();

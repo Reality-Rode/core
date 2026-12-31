@@ -1,5 +1,5 @@
 import { roleTestFor } from "@/lib/checkView";
-import {displayName, timeLabel} from "@/lib/displayNames";
+import {definitionKind, definitionName, displayName, timeLabel} from "@/lib/displayNames";
 import {RecordType} from "@/components/RecordType";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
@@ -179,7 +179,7 @@ function formatDuration(ms: number | null): string {
 }
 
 export const activitySource = {live_session:"Recorded work",injector_eval:"Practice check",runtime_span:"System activity"};
-export const roleTitle = (id?:string|null) => displayName({kind:id?.startsWith("policy-")?"policy":"role", id});
+export const roleTitle = (id?:string|null) => definitionName(definitionKind(id), id);
 export function activityTitle(row:TraceRow) {
   if (row.agent_id==="workflow-complete" || row.task_id==="workflow-complete" || row.id.includes("workflow-complete")) return "Workflow completion marker";
   if (traceSource(row)==="injector_eval") {
@@ -382,11 +382,15 @@ export function TraceInspectorPage() {
   if (workflowId) activityQuery.set("flow", workflowId);
 
   useEffect(() => {
-    loadTracesResult().then(({ data: rows, error: err }) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadTracesResult(signal).then(({ data: rows, error: err }) => {
+      if (signal.aborted) return;
       setAllTraces(rows);
       setError(err);
       setLoaded(true);
     });
+    return () => controller.abort();
   }, []);
 
   const handleCompareChange = (targetId: string) => {

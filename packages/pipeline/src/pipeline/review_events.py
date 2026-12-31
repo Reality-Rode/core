@@ -15,6 +15,7 @@ from typing import Any
 from .org_resolver import confined_path, validate_slug
 from .records_location import refuse_superseded
 from .redaction import redact_text
+from .session_records import read_session_record
 
 GATE_ROLES = {
     "test": {"role-tester", "role-qa-tester"},
@@ -545,7 +546,7 @@ def triage(data_dir: Path, org_id: str, *, team_id: str | None = None) -> dict:
     }
     for path in sorted((data_dir / "role-sessions").glob("*.json")):
         try:
-            state = json.loads(path.read_text(encoding="utf-8"))
+            state = read_session_record(path)
         except (OSError, ValueError):
             queue["unreadable"] += 1
             continue

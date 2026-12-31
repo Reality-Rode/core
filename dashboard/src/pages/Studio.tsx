@@ -25,7 +25,7 @@ import { ShadowInterview } from "@/components/ShadowInterview";
 import { applyPreferences, type Preference } from "@/lib/shadowing";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
 import { RecordType, typeClass } from "@/components/RecordType";
-import { definitionName, displayName, proposalDefinitionName } from "@/lib/displayNames";
+import { definitionName, displayName, nameFromId, proposalDefinitionName } from "@/lib/displayNames";
 import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "@/components/RunControls";
 import { canPromoteProposal, visibleRunControls } from "@/lib/runControls";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
@@ -59,6 +59,7 @@ import {
   getAuthorProposal,
   hasPendingDraft,
   isAuthoringAvailable,
+  isPhoneView,
   listAuthorProposals,
   listDrafterProviders,
   previewAuthorProposal,
@@ -131,6 +132,7 @@ function starterTemplate(kind: ArtifactKind, id: string, defaults: ReturnType<ty
       "---",
       `id: ${id}`,
       "type: role",
+      `title: ${JSON.stringify(nameFromId("role", id) ?? "")}`,
       "source: studio",
       "owner: team",
       "confidence: 0.9",
@@ -185,6 +187,7 @@ function starterTemplate(kind: ArtifactKind, id: string, defaults: ReturnType<ty
     "---",
     `id: ${id}`,
     "type: policy",
+    `title: ${JSON.stringify(nameFromId("policy", id) ?? "")}`,
     "source: studio",
     "owner: security-team",
     "confidence: 0.95",
@@ -1305,10 +1308,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       {!authoringEnabled ? (
         <div className="mb-4 flex items-center gap-2 rounded-control border border-border bg-surface-subtle px-4 py-2.5 text-sm text-ink-2">
           <AlertTriangle size={16} className="shrink-0 text-warn" />
-          <span>
+          {isPhoneView() ? <span>Studio is read-only on your phone. To decide on staged changes, <a href="/" className="font-semibold underline">open Approve proposals</a>.</span>
+          : <span>
             Read-only preview mode — authoring actions (Edit, Preview, Stage, Draft with Agent) require the local Vite
             dev server on <code className="font-mono text-xs">localhost</code>.
-          </span>
+          </span>}
         </div>
       ) : null}
       {activeTab !== "guides" && authoringEnabled && canStartRun && organization &&
@@ -1950,7 +1954,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   setAttachRolesRaw(next.join(", "));
                 }}
                 availableRoles={scopedDefinitions(roles, activeRoles).map((r) => ({
-                  id: r.id, title: activeRoles?.find(role => role.id === r.id)?.name || displayName({ kind: "role", id: r.id }),
+                  id: r.id, title: definitionName("role", r.id),
                 }))}
                 scoped={Boolean(map)}
               />

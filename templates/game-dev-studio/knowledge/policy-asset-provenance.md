@@ -1,6 +1,7 @@
 ---
 id: policy-asset-provenance
 type: policy
+title: Asset Provenance
 source: internal
 owner: system
 confidence: 0.95

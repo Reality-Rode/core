@@ -5,7 +5,7 @@ import { Copy, Search, SlidersHorizontal } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { ChipList, Drawer, SubTabs } from "@/components/ui";
 import { RecordType, typeClass } from "@/components/RecordType";
-import { displayName } from "@/lib/displayNames";
+import { documentName } from "@/lib/displayNames";
 import { useTeamScope } from "@/lib/teamScope";
 import {
   loadKnowledgeResult,
@@ -132,7 +132,7 @@ export function KnowledgePage() {
       if (ownerFilter !== "all" && row.owner !== ownerFilter) return false;
       if (q) {
         const policy = policies.get(row.id);
-        const hay = `${policy?.name ?? ""} ${policy?.description ?? ""} ${row.id} ${row.type} ${row.owner} ${(row.tags ?? []).join(" ")} ${row.content ?? ""}`.toLowerCase();
+        const hay = `${policy?.name ?? documentName(row)} ${policy?.description ?? ""} ${row.id} ${row.type} ${row.owner} ${(row.tags ?? []).join(" ")} ${row.content ?? ""}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -256,7 +256,7 @@ export function KnowledgePage() {
                 const count = row.consult_count;
                 const widthPct = count != null && maxCount > 0 ? Math.round((count / maxCount) * 100) : 0;
                 const policy = policies.get(row.id);
-                const title = policy?.name || displayName({ kind: row.type || "document", id: row.id });
+                const title = policy?.name || documentName(row);
                 return (
                   <li
                     key={row.id}
@@ -355,7 +355,7 @@ export function KnowledgePage() {
       <Drawer
         open={Boolean(selectedDoc)}
         onClose={() => setSelectedDoc(null)}
-        title={selectedDoc ? policies.get(selectedDoc.id)?.name || displayName({ kind: selectedDoc.type || "document", id: selectedDoc.id }) : "Document"}
+        title={selectedDoc ? policies.get(selectedDoc.id)?.name || documentName(selectedDoc) : "Document"}
         headerActions={selectedDoc ? <button type="button" onClick={copySelectedId} className="rr-focus inline-flex min-h-11 items-center gap-1.5 rounded-control border border-border px-3 text-xs" aria-label="Copy document ID"><Copy size={14} />{copiedId ? "Copied" : "Copy ID"}</button> : null}
         subtitle={
           selectedDoc

@@ -39,6 +39,7 @@ If you already set up the RealityRode knowledge server or hooks by hand, remove 
 | `/realityrode:handoff` | Pass the work to the next role |
 | `/realityrode:complete` | Record the outcome and its evidence |
 | `/realityrode:check` | Test the connection |
+| `/realityrode:repair` | Repair the token setup, asking before each change |
 | `/realityrode:workflow` | Preview and run a managed workflow |
 
 You do not need `start` for a normal task. The first message admits the session.

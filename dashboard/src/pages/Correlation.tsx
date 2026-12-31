@@ -1,6 +1,7 @@
+import { useSavedNames } from "@/lib/teamScope";
 import {scoreAgreement,independentScore} from "@/lib/scoreAgreement";
 import {RecordType} from "@/components/RecordType";
-import {displayName} from "@/lib/displayNames";
+import {definitionKind,definitionName,displayName} from "@/lib/displayNames";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -17,6 +18,7 @@ import { PaginationBar, StatusBadge } from "@/components/ui";
 import { loadMetricsResult, pct, type MetricsFile } from "@/lib/api";
 
 export function CorrelationPage() {
+  useSavedNames();
   const [metrics, setMetrics] = useState<MetricsFile | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -29,11 +31,15 @@ export function CorrelationPage() {
     const q = searchParams.get("q") || "";
     setFilter(q);
     setPage(1);
-    loadMetricsResult().then(({ data, error: err }) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadMetricsResult(signal).then(({ data, error: err }) => {
+      if (signal.aborted) return;
       setMetrics(data);
       setError(err);
       setLoaded(true);
     });
+    return () => controller.abort();
   }, [searchParams]);
 
   const scatter = metrics?.correlation_scatter ?? [];
@@ -168,7 +174,7 @@ export function CorrelationPage() {
                     return (
                       <tr key={rowKey} className="border-b border-border last:border-b-0">
                         <td className="py-2 pr-3">{displayName({kind:"task",title:row.task_id})}</td>
-                        <td className="py-2 pr-3 text-secondary">{displayName({kind:"role",id:row.agent_id})}</td>
+                        <td className="py-2 pr-3 text-secondary">{definitionName(definitionKind(row.agent_id),row.agent_id)}</td>
                         <td className="py-2 pr-3 text-xs text-muted"><RecordType kind={row.source==="live_run"?"run":row.source==="role_eval"?"check":"other"} compact/></td>
                         <td className="num py-2 pr-3">{pct(row.eval_score)}</td>
                         <td className="py-2">
