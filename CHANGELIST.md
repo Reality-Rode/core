@@ -22,4 +22,7 @@ Only `admit --reviews`. Some reviews that used to open are now refused, each wit
 
 ## Verification
 
-VERIF
+- Full pipeline test suite on Linux with Python 3.13: 3,338 passed, 12 skipped, 0 failed.
+- An independent review in three rounds found six blocking problems and several smaller ones. All six are fixed. The reviewer described the last fix and said it would approve with that change. It has not rechecked that final edit.
+- Reviewing 1,000 deleted files took 0.3 seconds in the reviewer's test.
+- Not run against live records. GitHub's checks run only part of this on Windows.
