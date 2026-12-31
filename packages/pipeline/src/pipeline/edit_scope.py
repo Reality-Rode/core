@@ -22,6 +22,7 @@ _CONTROL_STEMS = frozenset({
     "codeowners", "copilot-instructions", "gemini", "instructions", "jenkinsfile",
     "skill",
 })
+_DOCUMENT_SUFFIXES = frozenset({".md", ".txt"})
 
 
 def _eligible_path(relative: str) -> bool:
@@ -36,10 +37,21 @@ def _eligible_path(relative: str) -> bool:
         return True
     name = Path(parts[-1])
     return (
-        name.suffix.casefold() in {".md", ".txt"}
+        names_document(parts[-1])
         and name.stem.casefold() not in _CONTROL_STEMS
         and not name.stem.casefold().endswith(".instructions")
     )
+
+
+def folder_claim(repo: Path, path: str) -> str:
+    """Add the final slash to an assigned folder. A new path without a file extension is a folder too."""
+    path = path.replace("\\", "/")
+    folder = not names_document(path) and (not Path(path).suffix or (repo / path).is_dir())
+    return path + "/" if folder and not path.endswith("/") else path
+
+
+def names_document(path: str) -> bool:
+    return Path(path).suffix.casefold() in _DOCUMENT_SUFFIXES
 
 
 def is_document_claim(repo: Path, path: str) -> bool:

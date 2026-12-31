@@ -24,7 +24,7 @@ Without that version the CLI tests skip and the fast tests still run.
 
 ## Add a test
 
-Put CLI tests in this folder so they can import `claude_rig`. A script is a function that takes one captured request and returns the reply.
+Put CLI tests in this folder so they can import `claude_rig`. A script is a function that takes one captured request and returns the reply. To report token use, return the reply and a `usage` object together.
 
 - `run.reached_model(text)` checks that text was in a request to the model.
 - `space.add_probe(event, reply)` registers a hook that logs its input, and `space.fired(event)` returns those inputs.
