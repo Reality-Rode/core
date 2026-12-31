@@ -22,6 +22,7 @@ import sqlite3
 import subprocess
 import tempfile
 import threading
+import time
 from uuid import uuid4
 
 from .workflow_spec import WorkflowContractError
@@ -192,13 +193,20 @@ def _command(name: str, user: int, program: str, *arguments: str) -> list[str]:
 
 
 def _remove(name: str) -> bool:
-    """Remove a container that may already be going away. Return whether it is gone."""
-    try:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False, timeout=30)
-        left = subprocess.run(["docker", "ps", "-q", "--filter", f"name={name}"], capture_output=True, check=False, timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return left.returncode == 0 and not left.stdout.strip()
+    """Remove a container and wait until it is gone. Another removal can already be in progress."""
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        try:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False, timeout=30)
+            left = subprocess.run(["docker", "ps", "-aq", "--filter", f"name={name}"], capture_output=True, check=False, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        if left.returncode:
+            return False
+        if not left.stdout.strip():
+            return True
+        time.sleep(0.1)
+    return False
 
 
 _PROBE = """

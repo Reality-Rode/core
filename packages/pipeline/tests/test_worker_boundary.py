@@ -2,6 +2,7 @@
 
 The container tests need Docker and the pinned image. They skip without it, unless RR_REQUIRE_WORKER_BOUNDARY is set.
 """
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -255,3 +256,15 @@ def test_a_running_worker_loses_access_and_a_stuck_one_is_removed(studio, monkey
             isolated(studio, fresh, [read] * 3)
     left = subprocess.run(["docker", "ps", "-aq", "--filter", "name=rr-worker-"], capture_output=True, text=True, check=True)
     assert left.stdout == ""
+
+
+@needs_container
+def test_overlapping_cleanups_both_wait_until_the_container_is_gone():
+    """The time limit and the end of a run can remove the same container at once."""
+    for attempt in range(3):
+        name = f"rr-worker-cleanup-{attempt}"
+        command = worker_boundary._command(name, 65531, "import time; time.sleep(60)")
+        command.insert(command.index("--rm"), "-d")
+        subprocess.run(command, check=True, capture_output=True, timeout=60)
+        with ThreadPoolExecutor(4) as pool:
+            assert list(pool.map(worker_boundary._remove, [name] * 4)) == [True] * 4
