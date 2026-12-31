@@ -19,6 +19,7 @@ from .redaction import redact_obj, redact_text
 from .alignment import score_alignment
 from . import experiment_registry, manager_session
 from .records_location import RecordsLocationError, record_root
+from .session_records import read_session_record
 
 DEFAULT_WORKFLOW_STEPS: list[str] = [
     "role-planner",
@@ -458,7 +459,7 @@ def load_sessions(
             if not path.is_file():
                 continue
             try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
+                raw = read_session_record(path)
             except Exception:
                 continue
             if not isinstance(raw, dict):
