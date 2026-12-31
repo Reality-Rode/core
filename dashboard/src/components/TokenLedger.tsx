@@ -1,5 +1,5 @@
 import { RecordType } from "./RecordType";
-import { displayName, timeLabel } from "@/lib/displayNames";
+import { definitionName, displayName, timeLabel } from "@/lib/displayNames";
 import { useState } from "react";
 import { PaginationBar } from "@/components/ui";
 
@@ -100,7 +100,7 @@ export function TokenLedger({data,error}: {data?:TokenLedgerData; error:boolean}
       {pageGroups.map(([key,group])=>{
         const roleGroups = new Map<string,TokenLedgerRow[]>();
         for (const r of group.rows) {
-          const role = r.roles?.length ? [...r.roles].sort().map(id=>displayName({id,role:id,kind:"role"})).join(" + ") : (r.stage === "direct" ? "Originating agent" : r.stage);
+          const role = r.roles?.length ? [...r.roles].sort().map(id=>definitionName("role",id)).join(" + ") : (r.stage === "direct" ? "Originating agent" : r.stage);
           roleGroups.set(role,[...(roleGroups.get(role) ?? []),r]);
         }
         return <details key={key} className="rounded border border-border p-3">

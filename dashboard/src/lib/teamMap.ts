@@ -1,3 +1,5 @@
+import { savedName } from "./displayNames.ts";
+
 export type TeamRole = { id: string; name?: string; responsibility: string; policies: string[]; forbidden: string[]; output: string };
 export type TeamStep = { id: string; role: string; checks: string[]; policies: string[]; output: string; attempts: number | null };
 export type Route = { from: string; to: string };
@@ -18,6 +20,7 @@ export function messageCounts(rows: MessageCount[] | null | undefined, kind = ""
 }
 export type TeamFlow = {
   id: string;
+  name?: string;
   source?: string;
   preview_only?: boolean;
   steps: TeamStep[];
@@ -52,6 +55,8 @@ export type MapProps = {
 };
 
 export function displayName(id: string) {
+  const saved = savedName(id);
+  if (saved) return saved;
   return id.replace(/^(role|policy)-/, "").split(/[-_]/).map(word =>
     ["qa", "ui", "api", "pr"].includes(word) ? word.toUpperCase() : word.charAt(0).toUpperCase() + word.slice(1)
   ).join(" ");

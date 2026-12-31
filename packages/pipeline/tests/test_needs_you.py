@@ -251,7 +251,7 @@ def test_no_reply_contains_a_local_path_or_secret(root, tmp_path):
 
 
 def test_a_staged_proposal_from_authoring_is_listed(root):
-    source = "---\nid: role-maker\ntype: role\nsource: internal\nowner: system\nconfidence: 0.9\n" \
+    source = "---\nid: role-maker\ntype: role\ntitle: Maker\nsource: internal\nowner: system\nconfidence: 0.9\n" \
              "effective_from: 2026-01-01\ntags: [making]\nrequired_ids: []\nallowed_tags: [making]\n" \
              "forbidden: []\n---\nMake things.\n"
     staged = authoring.stage_proposal(kind="role", target_id="role-maker", artifact_markdown=source,

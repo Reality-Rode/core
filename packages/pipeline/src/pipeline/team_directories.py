@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-from . import operator_store as store, orgs, workflow_access
+from . import operator_store as store, orgs, studio_worktrees, workflow_access
 from .org_resolver import find_code_root
 from .team_maps import build_team_map, export_teams, local_team_directory
 from .team_setup import SetupError, _read_request, _slug, _team_scope
@@ -244,7 +244,8 @@ def match_team(root: Path, directory: Path) -> TeamRoute | None:
             return None
         # Do not let an alias or a replaced assigned folder silently redirect a chat.
         lexical = directory.absolute()
-        here = directory.resolve(strict=True)
+        # A deleted folder has no team unless it was in an assigned one, which is refused below.
+        here = directory.resolve(strict=os.path.lexists(directory))
         assigned = next((entry for entry in (lexical, *lexical.parents) if entry in routes), None)
         canonical = next((entry for entry in (here, *here.parents) if entry in routes), None)
         if assigned != canonical:
@@ -255,6 +256,64 @@ def match_team(root: Path, directory: Path) -> TeamRoute | None:
             raise SetupError("Directory alias is not supported")
         org_id, team_id = routes[assigned]
         return _team(root, org_id, team_id, [assigned])
+    except (OSError, ValueError, RuntimeError, yaml.YAMLError):
+        raise ValueError("Cannot safely resolve local team assignments. Check dashboard settings.") from None
+
+
+def project_owner(root: Path, folder: Path) -> str | None:
+    """Name the organization whose project folder this is."""
+    from .org_context import resolve_org
+
+    for item in orgs.list_orgs(root):
+        if item["valid"] and item["id"] != "default":
+            org = resolve_org(root, item["id"])
+            if org.manifest.target_repo and org.target_repo_root == folder:
+                return org.org_id
+    return None
+
+
+def match_worktree_team(root: Path, directory: Path, org_id: str | None = None) -> TeamRoute | None:
+    """Match a worktree of a Studio project as if it were the same folder in the project itself.
+
+    The requested organization only decides between several that use the repository. The caller refuses a conflict.
+    """
+    try:
+        path = _registry_path(root)
+        if not directory.exists() or studio_worktrees.checkout_root(directory) is None or not _prepare(path):
+            return None
+        routes = _routes(store._load(path, _scope(root)))
+        here, found = directory.resolve(strict=True), []
+        for owner in sorted({owner for owner, _ in routes.values()}):
+            try:
+                _, manifest = _team_scope(root, owner)
+                if (not manifest or not manifest.template or manifest.template.id != orgs.GAME_STUDIO_TEMPLATE
+                        or not manifest.target_repo):
+                    continue
+                target = _local(str(root / manifest.target_repo.path))
+            except (OSError, ValueError, RuntimeError, yaml.YAMLError):
+                if org_id == owner:
+                    raise
+                continue  # Another organization's damaged settings say nothing about this folder.
+            if (copy := studio_worktrees.find(target, here)) is None:
+                continue
+            inside = target / here.relative_to(copy)
+            assigned = next((entry for entry in (inside, *inside.parents) if entry in routes), None)
+            if assigned is not None and routes[assigned][0] == owner:
+                found.append((owner, routes[assigned][1], assigned))
+        # A worktree can be another organization's own project folder. It is then not a copy of this project.
+        if not found or project_owner(root, studio_worktrees.checkout_root(here)):
+            return None
+        if org_id not in (None, "default", *(item[0] for item in found)):
+            # The requested organization may share the repository without having assigned folders.
+            _, manifest = _team_scope(root, org_id)
+            if manifest and manifest.target_repo and studio_worktrees.find(root / manifest.target_repo.path, here):
+                return None
+        if len(found) > 1:
+            found = [item for item in found if item[0] == org_id]
+            if not found:
+                raise SetupError("Several organizations use this repository")
+        owner, team_id, assigned = found[0]
+        return _team(root, owner, team_id, [assigned])
     except (OSError, ValueError, RuntimeError, yaml.YAMLError):
         raise ValueError("Cannot safely resolve local team assignments. Check dashboard settings.") from None
 

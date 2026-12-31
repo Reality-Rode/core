@@ -95,6 +95,62 @@ def test_the_user_hears_once_about_a_large_session(fire, monkeypatch):
     assert fire("Stop") == {}
 
 
+def test_codex_also_hears_a_warning_that_the_user_got_at_the_end_of_a_turn(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    log = Path(os.environ["CODEX_HOME"]) / "sessions" / f"rollout-x-{SESSION}.jsonl"
+    log.parent.mkdir(parents=True)
+
+    def grow(size):
+        usage = {"input_tokens": size, "cached_input_tokens": 0, "output_tokens": 5, "reasoning_output_tokens": 0}
+        events = [{"type": "session_meta", "payload": {"id": SESSION}},
+                  *({"type": "event_msg", "timestamp": "2026-12-31T00:00:00Z", "payload": payload} for payload in (
+                      {"type": "task_started", "turn_id": "turn-1"},
+                      {"type": "token_count", "info": {"total_token_usage": usage, "last_token_usage": usage}}))]
+        log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+
+    def call():
+        return fire("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="one")
+    grow(105_000)
+    assert "warning threshold" in fire("Stop")["systemMessage"] and fire("Stop") == {}
+    assert "105,000 tokens" in call()["hookSpecificOutput"]["additionalContext"]
+    grow(116_000)
+    assert call() == {} and fire("Stop") == {}
+
+
+def test_each_reason_for_a_warning_is_told_once():
+    size, history, small = "context tokens reached warning threshold (100000)", "session contains forked or inherited history", "within limits"
+    state = {}
+
+    def told(verdict, reason):
+        return codex_hook.Adapter.new_warning(state, {"verdict": verdict, "reason": reason})
+    assert told("warn", history) and not told("ok", small) and not told("warn", history)
+    assert told("warn", size) and not told("warn", f"{size}; {history}")
+    assert not told("ok", small) and told("warn", size)
+
+
+def test_the_size_comes_from_the_last_request_of_the_right_log(fire, tmp_path):
+    def count(size):
+        return json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": size}}}})
+    own, agents = tmp_path / f"rollout-x-{SESSION}.jsonl", tmp_path / ".codex" / "sessions" / f"rollout-y-{AGENT}.jsonl"
+    agents.parent.mkdir(parents=True)
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+
+    def call(**changes):
+        return fire("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="one", transcript_path=str(own), **changes)
+    assert call() == {}  # No log.
+    own.write_text(count(170_000) + "\n" + json.dumps({"type": "compacted", "payload": {}}) + "\n", encoding="utf-8")
+    assert call() == {}  # The size from before the compaction.
+    agents.write_text(count(120_000) + "\n", encoding="utf-8")
+    assert "120,000 tokens" in call(agent_id=AGENT)["systemMessage"]
+    text = "x" * codex_hook.LOG_TAIL
+    own.write_text(count(170_000) + "\n" + json.dumps({"type": "other", "payload": text}) + "\n" + count(130_000) + "\n" + '{"type": "token_count"',
+                   encoding="utf-8")
+    reply = call()
+    assert "130,000 tokens" in reply["systemMessage"] and "130,000" in reply["hookSpecificOutput"]["additionalContext"]
+    assert call() == {}
+
+
 def test_every_file_in_a_patch_is_recorded(fire):
     fire("UserPromptSubmit", prompt="Implement the login form")
     text = ("*** Begin Patch\n*** Add File: a.py\n+*** Delete File: text.py\n*** Update File: old name.py\n*** Move to: new.py\n"
@@ -187,6 +243,7 @@ def test_a_session_with_assigned_paths_cannot_go_around_them(fire):
     assert all("cannot be checked" in _refusal(fire, _shell(command)) for command in commands)
     assert _refusal(fire, _shell("pytest -q")) is None
     assert _refusal(fire, _shell(f"python -m pipeline.codex_hook new-task --session {SESSION} --task x"))
+    assert _refusal(fire, _shell(f"python -m pipeline.opencode_hook new-task --session {SESSION} --task x"))
 
 
 def test_a_handoff_ends_the_users_permissions(fire):

@@ -1,17 +1,14 @@
 import { approveOwnerProposal, promoteAuthorProposal, type AuthoringProposal, type AuthoringProposalDetail } from "./api.ts";
+import { isOwnerReviewed } from "./proposalReview.ts";
 
-export type Blockers = { runs: number; sessions: number };
-export type BulkReview = { detail: AuthoringProposalDetail; blockers: Blockers | null } | { error: string };
+export { holdReason, isOwnerReviewed, type Blockers, type BulkReview } from "./proposalReview.ts";
+
 export type BulkResult = { ok: true } | { ok: false; error: string };
 
 // feedback_review.py adds this when the role differs from the one the chat rule was captured on.
 // An earlier approval in the same batch causes it by design.
 export const roleChangedWarning = "The role changed since capture. Review the updated role diff before approving.";
 export const changedSinceReview = "An earlier approval changed this proposal. Check it again before approving.";
-
-export function isOwnerReviewed(proposal: AuthoringProposal) {
-  return Boolean(proposal.feedback_scope || proposal.manager_scope || proposal.id.startsWith("policy-revision-"));
-}
 
 /** Publish the revision in this review. The service refuses it if an owner-reviewed proposal has changed. */
 export async function approveReviewedProposal(organization: string, detail: AuthoringProposalDetail, confirmWeakening = false) {
@@ -31,32 +28,6 @@ export async function approveReviewedProposal(organization: string, detail: Auth
 
 export function approvalOrder(a: AuthoringProposal, b: AuthoringProposal) {
   return a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
-}
-
-/** Why this proposal cannot be approved with the others, or null when it can. */
-export function holdReason(
-  review: BulkReview, included: AuthoringProposal[], organization: string, nameOf: (proposal: AuthoringProposal) => string,
-): string | null {
-  if ("error" in review) return "Could not load this proposal. " + review.error;
-  const { detail, blockers } = review;
-  const { proposal } = detail;
-  if (proposal.status !== "staged") return `This proposal is already ${proposal.status}.`;
-  const reviewError = detail.feedback_review_error ?? detail.manager_review_error ?? detail.policy_review_error;
-  if (reviewError) return reviewError;
-  if (detail.security_weakening_detected ?? proposal.security_weakening_detected) {
-    return isOwnerReviewed(proposal) ? "It removes a safeguard, so it cannot be approved."
-      : "It removes a safeguard. Open it to confirm that decision by itself.";
-  }
-  const scope = proposal.feedback_scope ?? proposal.manager_scope;
-  const revision = proposal.feedback_scope ? detail.feedback_review_revision
-    : proposal.manager_scope ? detail.manager_review_revision : detail.policy_review_revision;
-  if (scope && scope.organization_id !== organization) return "It belongs to another organization.";
-  if (isOwnerReviewed(proposal) && !revision) return "Its review is incomplete. Open it to check the details.";
-  if (!blockers) return "Could not check for runs and sessions that use it.";
-  if (blockers.runs + blockers.sessions > 0) return "A run or session in progress still uses it. Open it to see which.";
-  const rival = included.find(other => other.id !== proposal.id && other.target_relpath === proposal.target_relpath);
-  if (rival) return `“${nameOf(rival)}” replaces the same ${proposal.kind}. Leave one of them out.`;
-  return null;
 }
 
 function changedLines(diff: string) {

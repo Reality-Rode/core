@@ -40,6 +40,6 @@ For a separate snapshot, run the [exporter](../packages/pipeline/src/pipeline/ex
 python -B -m pipeline.export_ui --org default --out ../output/dashboard/default
 ```
 
-Use the relevant organization ID in both arguments for a named organization. The Vite server also exposes live workflow, experiment, organization and proposal endpoints. Knowledge and Studio edits are staged for review before promotion. Keep Vite on loopback. Organization selection filters the view and does not authenticate viewers. Snapshots can contain document text, traces and usage records. Do not publish generated data or distribute builds containing private snapshots.
+Use the relevant organization ID in both arguments for a named organization. The Vite server also exposes live workflow, experiment, organization and proposal endpoints. Knowledge and Studio edits are staged for review before promotion. Keep Vite on loopback. To use the dashboard on a phone, use the separate [phone page](../docs/phone-approvals.md) instead of opening Vite to the network. Organization selection filters the view and does not authenticate viewers. Snapshots can contain document text, traces and usage records. Do not publish generated data or distribute builds containing private snapshots.
 
 The [Game Dev Studio pilot](../docs/plans/game-dev-studio.md) proposes build review and creative comparison. The existing Studio page edits organization definitions.

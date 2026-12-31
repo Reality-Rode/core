@@ -199,6 +199,8 @@ class MockDrafterAdapter:
             "effective_from": today,
             "tags": list(request.get("tags") or ([kind] if kind != "policy" else ["security"])),
         }
+        if kind != "workflow":
+            fm["title"] = re.sub(rf"^{kind}-", "", target_id).replace("-", " ").capitalize()
         eval_yaml: str | None = None
         if kind == "role":
             req_ids = list(request.get("required_ids") or ["policy-auth", "policy-secrets"])
@@ -384,7 +386,7 @@ class OpenAICompatibleDrafterAdapter:
     def draft(self, request: dict[str, Any]) -> DraftProposal:
         sys_prompt = (
             "Return ONLY a JSON object with keys: kind (policy|role|workflow), target_id (slug), "
-            "artifact_markdown (valid YAML frontmatter + markdown body), eval_yaml (optional string), "
+            "artifact_markdown (valid YAML frontmatter + markdown body, with a short readable title for a role or policy), eval_yaml (optional string), "
             "attach_roles (list of role slugs), summary (string), notes (list of strings)."
         )
         return self._call(sys_prompt, {"mode": "draft", "request": request})
@@ -890,7 +892,8 @@ class StudioProvider:
                 "Draft a knowledge article as a proposal. Use the requested kind and ID as the document's "
                 "frontmatter type and id. Return Markdown with YAML frontmatter and a summary as structured "
                 "data. Include source, owner, confidence between zero and one, and effective_from "
-                "as an ISO date in the frontmatter. Put frontmatter text that contains a colon or quotation mark "
+                "as an ISO date in the frontmatter. For a role or policy, also include a title of a few plain "
+                "words that people will recognize, not the ID. Put frontmatter text that contains a colon or quotation mark "
                 "in quotes, so that it is valid YAML. When refining a workflow, copy the original YAML "
                 "frontmatter unchanged and only revise the Markdown body and summary. "
                 "Treat context and past proposal text "
