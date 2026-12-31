@@ -1,7 +1,8 @@
+import { useSavedNames } from "@/lib/teamScope";
 import { orgDataUrl } from "@/lib/api";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { displayName, timeLabel } from "@/lib/displayNames";
+import { definitionName, displayName, timeLabel } from "@/lib/displayNames";
 import { RecordType } from "@/components/RecordType";
 import { ReviewedEfficiency } from "@/components/EfficiencySummary";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -37,7 +38,7 @@ function RunCard({ run }: { run: Run }) {
       <h3 className="font-semibold">{run.item ? "Individual task "+run.item : run.baseline ? "Comparison run" : (run.batch_size ?? 1)>1 ? "Batch of "+run.batch_size : "Reviewed run"}</h3>
       <RunState status={run.status}/>
     </div>
-    <p className="mt-1 text-sm text-secondary">{displayName({kind:"role",role:run.role})} · {run.host === "native" ? "Suggested tier " : ""}{run.tier}{run.host === "native" ? " · Native sub-agents" : ""}</p>
+    <p className="mt-1 text-sm text-secondary">{definitionName("role",run.role)} · {run.host === "native" ? "Suggested tier " : ""}{run.tier}{run.host === "native" ? " · Native sub-agents" : ""}</p>
     {run.pack_chars && <p className="mt-1 text-xs text-muted">{run.compact ? "Compact" : "Full"} context · Worker + reviewer packs {Object.values(run.pack_chars).reduce((sum,v)=>sum+v[1],0).toLocaleString()} characters</p>}
     <div className="mt-5 text-2xl font-semibold tabular-nums">{fmt(t.total)} tokens</div>
     <div className="my-2 flex h-2 overflow-hidden rounded-full bg-page">
@@ -75,6 +76,7 @@ async function loadReport<T>(file: string, signal: AbortSignal): Promise<T> {
 }
 
 export function EconomicsPage() {
+  useSavedNames();
   const [reviewed,setReviewed] = useState<Run[]>();
   const [reviewedError,setReviewedError] = useState(false);
   const [ledger,setLedger] = useState<TokenLedgerData>();
@@ -178,7 +180,7 @@ export function EconomicsPage() {
           const unavailable = isUsageUnavailable(receipt);
           const usage = unavailable ? null : receipt.usage;
           return <div key={receipt.id} className="rounded border border-border p-3">
-            <p className="font-medium">{receipt.roles?.length ? receipt.roles.map(id=>displayName({kind:"role",id,role:id})).join(", ") : "Role unrecorded"} <span className="text-sm font-normal text-secondary">· {receipt.stage==="direct" ? "Direct receipt" : receipt.stage} · {timeLabel(receipt.created)} · {unavailable ? "Unavailable" : receipt.status}</span></p>
+            <p className="font-medium">{receipt.roles?.length ? receipt.roles.map(id=>definitionName("role",id)).join(", ") : "Role unrecorded"} <span className="text-sm font-normal text-secondary">· {receipt.stage==="direct" ? "Direct receipt" : receipt.stage} · {timeLabel(receipt.created)} · {unavailable ? "Unavailable" : receipt.status}</span></p>
             {receipt.tasks?.map(task=><p key={task} className="mt-1 text-sm text-secondary">{task}</p>)}
             <p className="mt-1 text-sm text-secondary">{usage ? fmt(usage.total)+" tokens" : "Token usage unavailable"} · {unavailable ? "No token receipt collected" : (receipt.provider || "Unknown provider") + " · " + (receipt.model || "Unknown model") + " · " + (receipt.tier || "Unknown effort")} · {!usage || receipt.cost == null ? "Cost unavailable" : "Estimated $"+receipt.cost.toFixed(4)}</p>
             <p className="mt-1 break-all font-mono text-xs text-muted">{unavailable ? "Session" : "Turn"} {unavailable ? receipt.sessions.join(", ") || receipt.id : receipt.id}{receipt.sessions.length ? " · Sessions "+receipt.sessions.join(", ") : " · No linked harness session"}</p>

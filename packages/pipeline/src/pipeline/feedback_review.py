@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import sys
+import textwrap
 from datetime import date
 from pathlib import Path
 from uuid import uuid4
@@ -37,6 +38,15 @@ def _policy(identifier: str, rule: str, effective: str, metadata: dict | None = 
         "id": identifier, "type": "policy", "source": "role-feedback", "owner": "team",
         "confidence": 1.0, "effective_from": effective, "tags": [], **fields,
     }, rule)
+
+
+def _default_title(rule: str) -> str:
+    """Name an untitled rule after its opening words. The owner can change it before approval."""
+    title = textwrap.shorten(rule, 80, placeholder="…").rstrip(".")
+    try:
+        return validate_metadata({"title": title})["title"] or "Rule from chat"
+    except ValueError:
+        return "Rule from chat"
 
 
 def _receipt(org: OrgPaths, meta: dict, *, duplicate: bool) -> dict:
@@ -150,6 +160,8 @@ def stage_feedback(org: OrgPaths, target: Target, scope: dict, rule: str, retry:
     policy = "policy-feedback-" + uuid4().hex
     _check_new_policy(kdir, policy, target.role_id)
     effective = date.today().isoformat()
+    if not metadata.get("title"):
+        metadata["title"] = _default_title(rule)
     scope.update(
         retries=[retry], effective=effective, metadata=metadata, role_path=target.path.relative_to(kdir).as_posix(),
         base=authoring._manager_base(target.path),

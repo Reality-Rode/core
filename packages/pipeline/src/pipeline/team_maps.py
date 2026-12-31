@@ -364,16 +364,16 @@ def build_team_map(
     except OSError:
         return empty
 
-    def guided_name(doc_id: str) -> dict[str, str]:
+    def saved_name(doc_id: str) -> dict[str, str]:
         fm = docs[doc_id][0]
-        name = _plain(fm.get("name"), 96) if fm.get("source") == "guided-setup" else ""
+        name = _plain(fm.get("title"), 120)
+        if not name and fm.get("source") == "guided-setup":
+            name = _plain(fm.get("name"), 96)
         return {"name": name} if name else {}
 
     def policy_metadata(doc_id: str) -> dict:
         fm = docs[doc_id][0]
-        result = guided_name(doc_id)
-        if title := _plain(fm.get("title"), 120):
-            result["name"] = title
+        result = saved_name(doc_id)
         if description := _plain(fm.get("description"), 320):
             result["description"] = description
         if isinstance(fm.get("tags"), list):
@@ -388,7 +388,7 @@ def build_team_map(
         try:
             if fm.get("source") == "guided-setup":
                 body = body.lstrip().removeprefix(f"# {fm.get('name')}\n")
-            roles[doc_id] = {"id": doc_id, **guided_name(doc_id), "responsibility": _plain(body, 400),
+            roles[doc_id] = {"id": doc_id, **saved_name(doc_id), "responsibility": _plain(body, 400),
                              "policies": [ref for ref in _ids(fm.get("required_ids", [])) if ref in policies],
                              "forbidden": _ids(fm.get("forbidden", [])), "output": _plain(fm.get("output_contract"), 240)}
         except ValueError:
@@ -408,7 +408,7 @@ def build_team_map(
                 continue
             if fm.get("source") == "guided-setup" and fm.get("organization_id") == organization_id:
                 flow["source"] = "guided-setup"
-            flows.append({"id": doc_id, **guided_name(doc_id), "guidance": _plain(body, 1000), **flow})
+            flows.append({"id": doc_id, **saved_name(doc_id), "guidance": _plain(body, 1000), **flow})
         except ValueError:
             continue
     return {"roles": list(roles.values()),

@@ -1,30 +1,31 @@
 ## Summary
 
-Give two studio owners a way to rehearse an organization pack transfer and compare how it behaves on each side, without sharing their own policies. Refs [#104](https://github.com/Reality-Rode/core/issues/104).
+Show the saved name of every role and policy in the dashboard, and make sure new ones have a name.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L69-L110`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L69-L110) describes how each installed pack item behaves on one installation. It uses the pack's original IDs and never names a local definition or completion hook.
-- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L113-L143`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L113-L143) lists items that are missing, not ready or behave differently for the recipient. Guidance from either owner's own library always prevents a match.
-- [`packages/pipeline/tests/test_pack_rehearsal.py:L1-L261`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/tests/test_pack_rehearsal.py#L1-L261) rehearses a transfer between two separate installations with synthetic content.
-- [`docs/organization-packs.md`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/docs/organization-packs.md#rehearse-a-transfer-with-another-owner) gives both owners the steps, and says that a completed import has no undo.
+- [`packages/pipeline/src/pipeline/team_maps.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/team_maps.py) reads `title` for roles and workflows. Before, only policies and definitions from guided setup had their names read.
+- [`dashboard/src/lib/displayNames.ts`](https://github.com/Reality-Rode/core/blob/fix/definition-names/dashboard/src/lib/displayNames.ts) looks up saved titles first, then the built-in names, then makes a name from the ID. The Agents, Traces, Checks, Economics, Correlation, Instructions and Studio pages all use it.
+- [`packages/pipeline/src/pipeline/authoring.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/authoring.py) refuses to stage a new role or policy without a title, and preview warns about it. `pipeline.new_doc` takes `--title`.
+- Studio's starter drafts, the AI drafting request and the Organization Manager instructions include a title. A rule suggested in chat without a title is named after its opening words.
+- The game studio template's own roles and policies have titles.
 
 ## Why
 
-An import can succeed and still behave differently, because the recipient renames definitions and has policies of their own. Owners had no way to see that without sharing private files.
+Most custom roles and policies showed "Name unavailable". Role titles were ignored, several pages only knew a fixed list of names, and nothing asked for a title when a definition was created.
 
 ## Subsystem Impact
 
-This adds a local command, `python -m pipeline.pack_rehearsal`. It imports nothing, runs no workflow and calls no model. Export and import are unchanged.
+Existing definitions without a title still load, run and can be edited. A script that stages new roles or policies, or calls `pipeline.new_doc` for them, must now supply a title. Run, task and reference IDs are still never shown as names. Built-in definitions and mandatory shared policies are unchanged.
 
 ## Verification
 
-On Linux with Python 3.12, with synthetic content only:
+On Linux with Python 3.13 and Node:
 
-- The 5 new tests pass. They cover preview, cancel, path approval, conflicting IDs, an unsupported pack version, a missing requirement, a local exclusion and rollback after a failed write. Refused and failed imports leave the recipient's files byte-for-byte unchanged.
-- 32 existing pack and transfer tests pass.
-- A code review reported six possible problems. Five are fixed and tested, including local policies that could hide behind equal counts and files saved by Windows PowerShell. The sixth needed no change, because a role's listed restrictions come only from its own card.
+- All 350 dashboard tests pass, and the dashboard builds.
+- 3,840 pipeline tests pass. 8 fail in the same way on an unchanged copy of main, because this container runs as root and has limited network access. 24 knowledge package tests also fail there with and without this change.
+- In a browser, a sample game studio showed saved titles for titled roles and policies, and names made from the ID for untitled ones, on the Agents and Instructions pages. Studio's role list was also checked.
 
 ## Remaining work
 
-One person wrote both sides of this rehearsal. Issue #104 stays open until a second owner repeats it on their own installation and both owners record their assessment.
+Notes and procedures without a title still show "Name unavailable" on the Instructions page.

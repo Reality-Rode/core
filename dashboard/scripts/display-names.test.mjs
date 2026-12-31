@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { definitionName, displayName, faultLabel, timeLabel } from "../src/lib/displayNames.ts";
+import { definitionName, displayName, faultLabel, nameFromId, setSavedNames, timeLabel } from "../src/lib/displayNames.ts";
 
 test("uses reviewed titles and known human names", () => {
   assert.equal(displayName({ kind: "role", id: "role-reviewer" }), "Code reviewer");
@@ -45,4 +45,26 @@ test("uses readable custom workflow and participant names only for definition ID
     assert.equal(definitionName("role", id), "Role · Name unavailable");
   }
   assert.equal(displayName({ kind: "role", id: "role-level_designer" }), "Role · Name unavailable");
+});
+
+test("prefers titles saved in the organization's definitions", () => {
+  setSavedNames([
+    { id: "role-level-designer", name: "World Builder" }, { id: "role-reviewer", name: "Art Reviewer" },
+    { id: "policy-scale", name: "policy-scale" }, { id: "role-untitled" },
+  ]);
+  try {
+    assert.equal(definitionName("role", "role-level-designer"), "World Builder");
+    assert.equal(definitionName("role", "role-reviewer"), "Art Reviewer");
+    assert.equal(displayName({ kind: "run", role: "role-level-designer" }), "World Builder");
+    assert.equal(definitionName("policy", "policy-scale"), "Scale");
+    assert.equal(definitionName("role", "role-untitled"), "Untitled");
+  } finally { setSavedNames([]); }
+  assert.equal(definitionName("role", "role-reviewer"), "Code reviewer");
+});
+
+test("names untitled policies from their ID unless the ID is random", () => {
+  assert.equal(definitionName("policy", "policy-asset-provenance"), "Asset Provenance");
+  assert.equal(definitionName("policy", "policy-feedback-" + "a1".repeat(16)), "Policy · Name unavailable");
+  assert.equal(nameFromId("role", "role-ux-designer"), "UX Designer");
+  assert.equal(nameFromId("role", ""), undefined);
 });

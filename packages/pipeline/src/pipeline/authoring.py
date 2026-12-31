@@ -528,6 +528,16 @@ def _prepare_artifact(kind: str, artifact: str, target: Path) -> str:
     return normalized[:offset] + "\ninjection_tags: " + json.dumps(sorted(tags), ensure_ascii=False) + normalized[offset:]
 
 
+def missing_title(kind: str, frontmatter: dict[str, Any], target: Path) -> str | None:
+    """Explain what a new role or policy needs. Existing untitled definitions stay editable."""
+    title = frontmatter.get("title")
+    if kind not in ("role", "policy") or target.is_file():
+        return None
+    if isinstance(title, str) and title.strip() and title.strip() != frontmatter.get("id"):
+        return None
+    return f"Add a title to this {kind}'s frontmatter so people can recognize it, such as 'title: Level Designer'."
+
+
 def _guard_reserved_document(target: Path, target_id: str, artifact: str) -> None:
     fm, _ = _parse_doc(artifact)
     if str(fm.get("supersedes") or "").casefold().startswith(CHAT_POLICY_PREFIX):
@@ -632,6 +642,7 @@ def preview_proposal(
         _studio_tags(new_fm["studio_tags"])
         _role_tag_frontmatter(_role_tag_sections(norm_artifact)["yaml"])
 
+    title_warning = missing_title(kind, new_fm, live_target)
     clean_eval = _validate_eval_yaml(eval_yaml)
     attach_list = _attach_role_ids(attach_roles)
     if attach_list and kind != "policy":
@@ -639,6 +650,8 @@ def preview_proposal(
 
     old_text = live_target.read_text(encoding="utf-8") if live_target.is_file() else ""
     weakened, warnings = _detect_security_weakening(old_text if old_text else None, new_fm)
+    if title_warning:
+        warnings.append(title_warning)
     required_roles = set()
     if kind == "policy":
         from .policy_promotion import mandatory_ids, policy_role_bases
@@ -899,6 +912,8 @@ def stage_proposal(
         workflow_team_id=workflow_team_id, create_workflow=create_workflow,
         evals_dir=evals_dir, target_relpath=target_relpath, attach_roles=attach_list, eval_yaml=eval_yaml, org=org,
     )
+    if kind != "workflow" and (message := missing_title(kind, _parse_doc(artifact)[0], target)):
+        raise ValueError(message)
     policy_scope = None
     reviewed = review_policy or manager_scope is not None or (chat_policy and feedback_scope is None)
     if reviewed:

@@ -412,3 +412,8 @@ def test_verifier_reserves_space_for_dispatch_pins(org):
     )
     with pytest.raises(ValueError, match="pack byte budget"):
         verify_policy(kdir, policy, ["role-reviewer"], org=org)
+
+
+def test_untitled_chat_rule_is_named_after_its_opening_words(org):
+    metadata = authoring.get_proposal(org.knowledge_dir, capture(org)["id"])["feedback_metadata"]
+    assert metadata["title"] and RULE.startswith(metadata["title"].rstrip("…"))

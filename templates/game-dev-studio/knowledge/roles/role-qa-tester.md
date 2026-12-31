@@ -1,6 +1,7 @@
 ---
 id: role-qa-tester
 type: role
+title: QA Tester
 source: internal
 owner: system
 confidence: 0.9

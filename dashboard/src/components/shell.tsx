@@ -7,7 +7,7 @@ import {
 } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import { checkDashboardUpdate, isAuthoringAvailable, updateDashboard } from "@/lib/api";
-import { TeamScopeContext, useTeamScope } from "@/lib/teamScope";
+import { TeamScopeContext, useCatalogNames, useTeamScope } from "@/lib/teamScope";
 import { useWorkflowSnapshot } from "@/lib/useWorkflowSnapshot";
 import { teamSelectionFromQuery, type TeamGroup } from "@/lib/teamMap";
 import { starters } from "@/lib/teamSetup";
@@ -166,8 +166,9 @@ export function Shell() {
   const examples = orgId === "default" ? starters.filter(item => maps[item.id]) : [];
   const selection = teamSelectionFromQuery(query, maps, groups, examples);
   const { scopeQuery, map, preview } = selection;
+  const names = useCatalogNames(maps.current, preview ? map : undefined);
   const organizationName = orgs.find(org => org.id === orgId)?.name ?? (orgId === "default" ? "Default" : orgId);
-  const scope = { ...selection, snapshot, groups, needs, organizationId: orgId, organizationName,
+  const scope = { ...selection, snapshot, groups, needs, names, organizationId: orgId, organizationName,
     addTeam: (team: TeamGroup) => setCreated(prev => [...prev.filter(item => item.id !== team.id), team]) };
   const authoring = isAuthoringAvailable();
   const catalog = ["/knowledge", "/studio", "/agents"].includes(location.pathname);

@@ -89,6 +89,8 @@ def test_new_doc_role_scaffolds_warns_and_verifies_export(tmp_path: Path, capsys
         [
             "role",
             "role-reviewer",
+            "--title",
+            "Test definition",
             "--tags",
             "review",
             "--required-ids",
@@ -126,6 +128,8 @@ def test_new_doc_role_add_to_workflow_suppresses_warning(tmp_path: Path, capsys)
         [
             "role",
             "role-security-reviewer",
+            "--title",
+            "Test definition",
             "--tags",
             "security",
             "--required-ids",
@@ -157,6 +161,8 @@ def test_new_doc_policy_scaffolds_and_appears_in_evals_and_traces(tmp_path: Path
         [
             "policy",
             "policy-secrets",
+            "--title",
+            "Test definition",
             "--tags",
             "security,secrets",
             "--owner",
@@ -185,6 +191,8 @@ def test_new_doc_rejects_unknown_required_id(tmp_path: Path, capsys) -> None:
         [
             "role",
             "role-bad",
+            "--title",
+            "Test definition",
             "--required-ids",
             "does-not-exist",
             "--knowledge-dir",
@@ -204,6 +212,8 @@ def test_new_doc_dry_run_writes_nothing(tmp_path: Path, capsys) -> None:
         [
             "policy",
             "policy-dry",
+            "--title",
+            "Test definition",
             "--tags",
             "security",
             "--knowledge-dir",
@@ -271,6 +281,8 @@ def test_new_doc_policy_attach_roles_idempotent(tmp_path: Path, capsys) -> None:
         [
             "policy",
             "policy-audit",
+            "--title",
+            "Test definition",
             "--tags",
             "security,audit",
             "--attach-roles",
@@ -291,6 +303,8 @@ def test_new_doc_policy_attach_roles_idempotent(tmp_path: Path, capsys) -> None:
         [
             "policy",
             "policy-audit",
+            "--title",
+            "Test definition",
             "--tags",
             "security,audit",
             "--attach-roles",
@@ -312,6 +326,8 @@ def test_new_doc_role_starter_eval_and_opt_out(tmp_path: Path, capsys) -> None:
         [
             "role",
             "role-docs",
+            "--title",
+            "Test definition",
             "--tags",
             "docs",
             "--required-ids",
@@ -335,6 +351,8 @@ def test_new_doc_role_starter_eval_and_opt_out(tmp_path: Path, capsys) -> None:
         [
             "role",
             "role-no-eval",
+            "--title",
+            "Test definition",
             "--tags",
             "docs",
             "--no-starter-eval",
@@ -345,3 +363,14 @@ def test_new_doc_role_starter_eval_and_opt_out(tmp_path: Path, capsys) -> None:
     )
     assert rc2 == 0
     assert not (tmp_path / "evals" / "roles" / "role-no-eval.yaml").exists()
+
+
+def test_new_doc_requires_a_title_for_roles_and_policies(tmp_path: Path, capsys) -> None:
+    kdir = tmp_path / "knowledge"
+    kdir.mkdir()
+    for kind in ("role", "policy"):
+        args = [kind, f"{kind}-sample", "--knowledge-dir", str(kdir), "--dry-run"]
+        assert new_doc_main(args) == 1
+        assert "--title" in capsys.readouterr().err
+        assert new_doc_main([*args, "--title", "Sample name"]) == 0
+        assert "title: Sample name" in capsys.readouterr().out
