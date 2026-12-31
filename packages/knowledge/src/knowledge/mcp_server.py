@@ -149,6 +149,10 @@ async def on_list_tools(ctx: Any, params: Any) -> ListToolsResult:
         Tool(name="status", annotations=reads, description="Get system status and proposals", inputSchema={"type": "object", "properties": {}}),
         Tool(name="refresh", annotations=writes, description="Refresh dashboard metrics", inputSchema={"type": "object", "properties": {}}),
     ]
+    from pipeline import bug_report_draft
+    if bug_report_draft.enabled():
+        tools.append(Tool(name="propose_bug_report", annotations=writes, description=bug_report_draft.DESCRIPTION,
+                          inputSchema=bug_report_draft.SCHEMA))
     return ListToolsResult(tools=tools)
 
 
@@ -170,6 +174,13 @@ async def on_call_tool(ctx: Any, params: CallToolRequestParams) -> CallToolResul
         if image:
             content.append(ImageContent(type="image", data=image, mimeType="image/png"))
         return CallToolResult(content=content)
+    if name == "propose_bug_report":
+        import asyncio
+        from pipeline.bug_report_draft import propose
+        reply = await asyncio.to_thread(propose, (_BOUND_ORG or _bind_org()).org_id, dict(arguments))
+        result = _json(reply)
+        result.is_error = not reply["saved"]
+        return result
     store = _get_store()
     if name == "retrieve":
         doc = store.get(arguments.get("id", ""))
