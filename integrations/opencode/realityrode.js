@@ -4,9 +4,9 @@ import { readFileSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 const TOOLS = { bash: "Bash", edit: "Edit", write: "Write" }
-// Built-in tools that change nothing are not worth a record.
-const READING = new Set(["glob", "grep", "list", "list_mcp_resource_templates", "list_mcp_resources", "question", "read",
-  "read_mcp_resource", "skill", "task", "todoread", "todowrite", "webfetch", "websearch"])
+// Built-in tools that change nothing need no check and no record. An agent that `task` starts has its own role.
+const READING = new Set(["codesearch", "glob", "grep", "invalid", "list", "list_mcp_resource_templates", "list_mcp_resources",
+  "lsp", "plan_enter", "plan_exit", "question", "read", "read_mcp_resource", "skill", "task", "todoread", "todowrite", "webfetch", "websearch"])
 const POSIX = /(^|[\\/])(ba|z)?sh(\.exe)?$/i
 const quoted = (part, posix) => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", posix ? `'"'"'` : "''")}'`
 
@@ -24,7 +24,7 @@ export const create = (launcher) => async ({ client, directory }) => {
             resolve(JSON.parse(stdout))
           } catch {
             const reason = error?.code ?? error?.signal ?? "no answer"
-            resolve({ systemMessage: `RealityRode is not active: its Python program failed (${reason}). Repeat the setup.` })
+            resolve({ failed: true, systemMessage: `RealityRode is not active: its Python program failed (${reason}). Repeat the setup.` })
           }
         })
       child.stdin.on("error", () => {}) // The program may have failed to start, which is reported above.
@@ -39,6 +39,11 @@ export const create = (launcher) => async ({ client, directory }) => {
     // Without the terminal interface nobody sees this. The model is told as well.
     await client.tui.showToast({ body: { message: reply.systemMessage, variant: "warning" } }).catch(() => {})
   }
+
+  const used = (id, session, tool, callID, args) => ({
+    ...named(id, session), tool_name: TOOLS[tool] ?? tool, tool_use_id: callID, call_folder: args?.workdir,
+    tool_input: { command: args?.command ?? args?.patchText, file_path: args?.filePath },
+  })
 
   // An agent has its own session. Its records belong to the session that the user started.
   const owner = async (id) => {
@@ -119,13 +124,22 @@ export const create = (launcher) => async ({ client, directory }) => {
       if (session.notice && session.noticed === written(session)) system.push(session.notice)
     },
 
+    // An error thrown here stops the call, and the model sees its text.
+    "tool.execute.before": async ({ tool, sessionID, callID }, { args }) => {
+      if (READING.has(tool)) return
+      const session = sessions.get(sessionID)
+      if (!session?.owner) throw new Error("RealityRode is not active in this session, so this call was not checked and did not run. Tell the user.")
+      const reply = await hook("PreToolUse", used(sessionID, session, tool, callID, args))
+      if (reply.failed) throw new Error(`${reply.systemMessage} The role's limits could not be checked, so this call did not run. Tell the user.`)
+      const { permissionDecision, permissionDecisionReason } = reply.hookSpecificOutput ?? {}
+      if (permissionDecision === "deny") throw new Error(permissionDecisionReason)
+      await show(reply)
+    },
+
     "tool.execute.after": async ({ tool, sessionID, callID, args }) => {
       const session = sessions.get(sessionID)
       if (!session?.owner || READING.has(tool)) return
-      await show(await hook("PostToolUse", {
-        ...named(sessionID, session), tool_name: TOOLS[tool] ?? tool, tool_use_id: callID,
-        tool_input: { command: args?.command ?? args?.patchText, file_path: args?.filePath },
-      }))
+      await show(await hook("PostToolUse", used(sessionID, session, tool, callID, args)))
     },
 
     event: async ({ event }) => {

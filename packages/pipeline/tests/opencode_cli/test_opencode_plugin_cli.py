@@ -137,6 +137,25 @@ def test_agents_have_their_own_records(opencode, installed):
     assert f"{ACTIVE}{child}" in request.system
 
 
+def test_a_reviewers_edits_are_stopped(opencode, installed):
+    project = opencode.project
+    run = opencode.run("Review the login form", steps(
+        call("write", "write", filePath=str(project / "new.py"), content="x"),
+        call("read", "read", filePath=str(project / "old.py")),
+        call("edit", "edit", filePath=str(project / "old.py"), oldString="x = 1", newString="x = 2"),
+        shell("shell", "echo x > shell.py"), shell("look", "git status"),
+        call("knowledge", "realityrode-knowledge_search", query="review")))
+    last = run.requests[-1]
+    assert all("may not edit files" in last.result(name) for name in ("write", "edit"))
+    assert "On branch" in last.result("look") and "RealityRode" not in last.result("knowledge")
+    assert (project / "old.py").read_text(encoding="utf-8") == "x = 1\n"
+    code = last.result("shell").split("`allow ")[1][:8]
+    assert not (project / "shell.py").exists() and not (project / "new.py").exists()
+
+    opencode.run(f"allow {code}", steps(shell("again", "echo x > shell.py")), resume=run.session)
+    assert (project / "shell.py").exists() and _problems(installed) == []
+
+
 def test_the_agent_can_complete_its_task_and_change_its_role(opencode, installed):
     def script(request):
         if request.result("complete") is None:
@@ -193,8 +212,9 @@ def test_a_missing_python_program_reaches_the_model(opencode, checkout, installe
     text = plugin.read_text(encoding="utf-8")
     plugin.write_text(text.replace(json.dumps(sys.executable), '"/missing/python"'), encoding="utf-8")
     assert plugin.read_text(encoding="utf-8") != text
-    run = opencode.run("Implement the login form", steps())
+    run = opencode.run("Implement the login form", steps(shell("shell", "echo x > new.py")))
     assert "RealityRode is not active" in run.requests[0].system
+    assert "limits could not be checked" in run.requests[-1].result("shell") and not (opencode.project / "new.py").exists()
 
 
 def test_remove(opencode, installed):

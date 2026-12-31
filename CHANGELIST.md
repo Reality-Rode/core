@@ -1,27 +1,26 @@
 ## Summary
 
-RealityRode now admits, briefs and records OpenCode sessions from a plugin. Closes [#185](https://github.com/Reality-Rode/core/issues/185). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
+The OpenCode plugin now stops edits that the session's role does not allow. Closes [#186](https://github.com/Reality-Rode/core/issues/186). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
 
 ## Changes
 
-- [`integrations/opencode/realityrode.js:L13`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/integrations/opencode/realityrode.js#L13) is the plugin. It passes OpenCode's events to the hook adapter, adds the role to each request, and adds two commands and the knowledge server.
-- [`packages/pipeline/src/pipeline/opencode_hook.py:L16`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/packages/pipeline/src/pipeline/opencode_hook.py#L16) holds what differs from the Claude Code adapter.
-- [`packages/pipeline/src/pipeline/opencode_plugin.py:L25`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/packages/pipeline/src/pipeline/opencode_plugin.py#L25) writes the plugin file for this computer and has the health check.
-- [`docs/opencode.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/docs/opencode.md#L1) is the setup guide. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/docs/provider-parity.md#L1) is updated.
-- [`.github/workflows/ci.yml:L251`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/.github/workflows/ci.yml#L251) runs the new tests on Linux and Windows.
+- [`integrations/opencode/realityrode.js:L128`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/integrations/opencode/realityrode.js#L128) asks the hook adapter before each call that could change files, and stops the call if the answer is no or if there is no answer.
+- [`packages/pipeline/src/pipeline/opencode_hook.py:L90`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/packages/pipeline/src/pipeline/opencode_hook.py#L90) reads the files that an OpenCode edit or patch names.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L34`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/packages/pipeline/src/pipeline/codex_hook.py#L34) now holds the `allow <code>` reply in a class that both adapters use. Codex behaves as before.
+- [`docs/opencode.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/docs/opencode.md#L1) explains the limits and the permission reply. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/docs/provider-parity.md#L1) is updated.
 
 ## Why
 
-In OpenCode, a role and a record existed only if the agent ran the commands itself. A later message could also change the role.
+A reviewer's edit went through in OpenCode and was only reported when the session was recorded.
 
 ## Subsystem Impact
 
-- The user adds one line to their OpenCode settings. Nothing changes for people who don't.
-- The plugin does not stop edits yet. That is [#186](https://github.com/Reality-Rode/core/issues/186), and the guide says so.
-- Token use is not read yet. That is [#188](https://github.com/Reality-Rode/core/issues/188).
+- Reading roles can no longer edit in OpenCode. Other commands need the user's `allow <code>` reply, as in Codex.
+- If RealityRode fails, calls that could change files are stopped. Codex lets them run in that case.
+- Each edit and shell command waits for one run of the Python program.
 
 ## Verification
 
-- OpenCode 1.19.6 with scripted replies: setup, a first and a resumed session, an agent, completion, a role change, both failure messages and removal.
-- Unit tests: the provider, the context file, edited files and the setup file.
+- OpenCode 1.19.6 with scripted replies: a reviewer's write, edit and shell write were stopped, `git status` and the knowledge search ran, and an allowed command ran after the user's reply.
+- Unit tests: patches, assigned paths, permissions and a session that was not admitted.
 - Not tested: a real model, an account or a Mac.

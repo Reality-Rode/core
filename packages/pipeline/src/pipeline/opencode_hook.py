@@ -7,20 +7,26 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
 from . import claude_hook, codex_hook
 
+# OpenCode needs no space after the colon. The check before an edit also counts lines that start with spaces.
+_PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to):[^\S\n]*(\S.*?)\s*$", re.MULTILINE)
+_POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
+_KNOWLEDGE = "realityrode-knowledge_"
 
-class Adapter(claude_hook.Adapter):
+
+class Adapter(codex_hook.AskInChat):
     app = "OpenCode"
     provider = "opencode"  # The plugin names the provider of each session's model.
     module = "pipeline.opencode_hook"
     drafts = "opencode-sessions"
     context_limit = 200_000  # OpenCode sends the whole system prompt.
-    events = ("SessionStart", "UserPromptSubmit", "PostToolUse", "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
-    written: Path | None = None
+    events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
+    written = ""
 
     def prepare(self, event: dict[str, Any]) -> dict[str, Any]:
         self.provider = str(event.get("provider") or self.provider)
@@ -59,10 +65,9 @@ class Adapter(claude_hook.Adapter):
 
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
         """Save the text too. The plugin adds the file to each request, so a new role replaces the old one."""
-        text = super().context(key, state, reply)
-        self.written = self.folder(key) / "context.md"
-        self.written.write_text(text, encoding="utf-8", newline="\n")
-        return text
+        self.written = super().context(key, state, reply)
+        (self.folder(key) / "context.md").write_text(self.written, encoding="utf-8", newline="\n")
+        return self.written
 
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
         key = claude_hook._identifier(event, "session_id")
@@ -74,16 +79,35 @@ class Adapter(claude_hook.Adapter):
         return self._with_file(claude_hook._actor(event), super().subagent_start(event))
 
     def _with_file(self, key: str, reply: dict[str, Any]) -> dict[str, Any]:
-        if self.written:
-            reply = {name: value for name, value in reply.items() if name != "hookSpecificOutput"}
+        output = reply.get("hookSpecificOutput") or {}
+        if self.written and output:
+            notice = output["additionalContext"].replace(self.written, "").strip()
+            reply = {**reply, "hookSpecificOutput": {**output, "additionalContext": notice}} if notice else {
+                name: value for name, value in reply.items() if name != "hookSpecificOutput"}
         path = self.folder(key) / "context.md"
         return {**reply, "context_file": str(path)} if path.is_file() else reply
 
+    def policy(self, event: dict[str, Any]) -> dict[str, Any]:
+        tool = str(event.get("tool_name") or "")
+        if tool == "Bash" and self._is_doctor(str((event.get("tool_input") or {}).get("command") or "")):
+            return {}
+        if tool.startswith(_KNOWLEDGE):  # The name that the shared check knows it by.
+            event = {**event, "tool_name": f"mcp__realityrode-knowledge__{tool.removeprefix(_KNOWLEDGE)}"}
+        return super().policy(event)
+
+    def targets(self, event: dict[str, Any]) -> list[str]:
+        return self._paths(_POSSIBLE, event)
+
     @staticmethod
     def edited(event: dict[str, Any]) -> list[str]:
-        if event.get("tool_name") == "apply_patch":
-            return codex_hook.Adapter.edited({**event, "call_folder": event.get("cwd")})
-        return claude_hook.Adapter.edited(event)
+        return Adapter._paths(_PATCHED, event)
+
+    @staticmethod
+    def _paths(pattern: re.Pattern[str], event: dict[str, Any]) -> list[str]:
+        """Return the files of a patch, or of an edit. Relative paths start at the project."""
+        found = (pattern.findall(str((event.get("tool_input") or {}).get("command") or ""))
+                 if event.get("tool_name") == "apply_patch" else claude_hook.Adapter.edited(event))
+        return [str(Path(event["cwd"]) / path) for path in found]
 
 
 def forget_other_applications() -> None:
