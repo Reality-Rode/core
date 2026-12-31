@@ -13,7 +13,7 @@ New users get one guide for RealityRode with Claude Code, from install to remova
 
 CC-15 in the Claude Code plan. The steps were spread over three pages.
 
-The guide describes how roles start after [pull request 160](https://github.com/Reality-Rode/core/pull/160), so merge that one first.
+The guide describes how roles start since [pull request 160](https://github.com/Reality-Rode/core/pull/160), which is merged.
 
 ## Subsystem Impact
 
