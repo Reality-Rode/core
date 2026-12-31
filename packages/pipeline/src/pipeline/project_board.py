@@ -472,7 +472,8 @@ _VERSION_FIELDS = {
 
 
 def empty_previews() -> dict:
-    return {"schema": 1, "revision": 0, "id": "", "items": [], "settings": {"excluded_folders": []}, "removed": [], "more": {}}
+    return {"schema": 1, "revision": 0, "id": "", "previous": "", "items": [], "settings": {"excluded_folders": []},
+            "removed": [], "more": {}}
 
 
 def parse_previews(payload: bytes) -> dict:
@@ -482,9 +483,10 @@ def parse_previews(payload: bytes) -> dict:
 
     index = json.loads(payload)
     index.setdefault("id", "")
+    index.setdefault("previous", "")
     if (index["schema"] != 1 or index.keys() != empty_previews().keys() or not texts(index["removed"])
             or not texts(index["settings"]["excluded_folders"]) or not type(index["revision"]) is int
-            or not isinstance(index["id"], str)
+            or not isinstance(index["id"], str) or not isinstance(index["previous"], str)
             or not isinstance(index["items"], list) or not isinstance(index["more"], dict)
             or any(type(count) is not int for count in index["more"].values())):
         raise ValueError("Unknown previews format")

@@ -361,7 +361,7 @@ def _load(org: OrgPaths) -> dict:
 def _write(org: OrgPaths, index: dict) -> None:
     marks = _load_marks(org)
     current = _same_index(marks, index)
-    index.update(revision=index["revision"] + 1, id=uuid.uuid4().hex)
+    index.update(revision=index["revision"] + 1, previous=index["id"], id=uuid.uuid4().hex)
     _save_text(_board_path(org.data_dir, "index.json", PREVIEWS), json.dumps(index, separators=(",", ":")))
     if current and marks["logs"]:
         _save_marks(org, {**marks, "revision": index["revision"], "id": index["id"]})
@@ -609,8 +609,11 @@ def _save_marks(org: OrgPaths, marks: dict) -> None:
 
 
 def _same_index(marks: dict, index: dict) -> bool:
-    """Whether the marks belong to this index. An older one that was put back may lack what they passed."""
-    return marks["id"] == index["id"] and marks["revision"] <= index["revision"]
+    """Whether the marks belong to this index, or to the one before it if a crash kept them from following.
+
+    An older index that was put back may lack what they passed.
+    """
+    return marks["id"] in (index["id"], index["previous"]) and marks["revision"] <= index["revision"]
 
 
 class Pickup:
@@ -796,13 +799,17 @@ class Pickup:
         return before
 
     def _look(self, ext: str, payload: bytes) -> tuple[int | None, int | None, bytes | None]:
-        """Decode an image unless that already stopped the whole process twice, which leaves the notes behind."""
+        """Decode an image unless that already stopped the whole process twice, which leaves the notes behind.
+
+        Notes that prevented decoding stay, so a later turn can't bring the image back.
+        """
         sha = hashlib.sha256(payload).hexdigest()
         before = self._trying(sha, True)
         try:
             return _picture(ext, payload, before < 2)
         finally:
-            self._trying(sha, False)
+            if before < 2:
+                self._trying(sha, False)
 
     def _take(self, _item: str, root: Path, name: str, session: str, run: str | None, at: str) -> bool:
         media = _accept(self.org, root, name, self._look)

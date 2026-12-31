@@ -803,7 +803,15 @@ def test_an_image_that_stops_the_worker_is_not_decoded_again(place):
     assert place.pickup() == 2
     versions = {name: item["versions"][0] for name, item in place.items().items()}
     assert versions["killer.png"]["stored"] and not versions["killer.png"]["thumb"] and versions["later.png"]["thumb"]
-    assert showcase._load_marks(place.org)["trying"] == {}
+    # Only its own note stays, so it is not decoded after a removal either, wherever a turn lists it.
+    killer = hashlib.sha256((place.app / "killer.png").read_bytes()).hexdigest()
+    showcase.save(place.org, {"action": "remove", "id": place.items()["killer.png"]["id"]})
+    write(place.app / "copy.png", (place.app / "killer.png").read_bytes())
+    for number in (2, 3):
+        place.turn("one", number, "killer.png", "copy.png")
+        done = subprocess.run([sys.executable, "-B", "-c", STOPPED, str(place.code)], env=environment())
+        assert done.returncode == 0 and set(place.items()) == {"later.png", "copy.png"}
+        assert set(showcase._load_marks(place.org)["trying"]) == {killer}
 
 
 @pytest.mark.parametrize("where", ["_opened_path", "_put", "_picture"])
@@ -1076,6 +1084,38 @@ def test_log_marks_newer_than_the_index_are_not_trusted(place):
         write(place.previews / "pickup.json", marks) if marks else (place.previews / "pickup.json").unlink()
         assert place.pickup() == 0 and len(place.items()) == 2
         assert showcase._load_marks(place.org)["logs"]
+
+
+def test_a_crash_between_the_index_and_the_log_marks_skips_no_lines(place, monkeypatch):
+    write(place.app / "first.png", picture())
+    place.turn("one", 1, "first.png")
+    assert place.pickup() == 1
+    write(place.app / "unread.png", picture((8, 8, 8)))
+    place.turn("one", 2, "unread.png")
+    for number in range(showcase.FIRST_LINES + 50):
+        place.turn("one", 3 + number, "notes.txt")
+    monkeypatch.setattr(showcase, "_save_marks", lambda *args: (_ for _ in ()).throw(Killed()))
+    with pytest.raises(Killed):
+        place.add("shared.png", picture((1, 2, 3)))
+    monkeypatch.undo()
+    place.add("shared.png", picture((3, 2, 1)))  # The next write brings the marks along again.
+    assert place.pickup() == 1 and set(place.items()) == {"first.png", "shared.png", "unread.png"}
+
+
+def test_an_index_without_ids_still_loads(place):
+    place.add("shared.png", picture())
+    path = place.previews / "index.json"
+    index = json.loads(path.read_bytes())
+    del index["previous"]
+    path.write_text(json.dumps(index), encoding="utf-8")
+    assert showcase._load(place.org)["previous"] == "" and set(place.items()) == {"shared.png"}
+    del index["id"]
+    path.write_text(json.dumps(index), encoding="utf-8")
+    place.add("shared.png", picture((1, 1, 1)))
+    assert len(place.items()["shared.png"]["versions"]) == 2
+    path.write_text(json.dumps({**index, "previous": 5}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        project_board.parse_previews(path.read_bytes())
 
 
 def test_sharing_without_pillow_keeps_an_existing_thumbnail(place, monkeypatch):

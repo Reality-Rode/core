@@ -361,6 +361,75 @@ test("pickups are spaced, continue while there is more and rest after a failure"
   assert.deepEqual(warnings, ["[rr-showcase] pickup_failed org=default"]);
 });
 
+test("no pickup step starts during a choice, and pickup goes on however the choice ends", async t => {
+  const { showcasePickups, showcaseSavers } = await import("../server/projectBoardPlugin.ts");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  const steps = [];
+  const choices = [];
+  const mocked = t.mock.method(childProcess, "spawn", () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new EventEmitter(), stdout: new PassThrough(), stderr: new PassThrough(), kill() {},
+    });
+    child.stdin.write = line => {
+      const { kind } = JSON.parse(line);
+      (kind === "pickup" ? steps : choices).push(reply => child.stdout.write(JSON.stringify(reply) + "\n"));
+    };
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.mock.method(console, "warn", () => {});
+  const vite = { httpServer: new EventEmitter(), middlewares: { use() {} } };
+  showcasePlugin("unused").configureServer(vite);
+  t.after(() => { vite.httpServer.emit("close"); mocked.mock.restore(); syncBuiltinESMExports(); });
+  const poll = showcasePickups.get(vite);
+  const choose = (org = "default") => showcaseSavers.get(vite)(org, { action: "remove", id: "v-1" })
+    .then(reply => reply.ok, () => "failed");
+  const after = async elapsed => { t.mock.timers.tick(elapsed); await settle(); return steps.length; };
+  const more = ok({ more: true });
+
+  // Two choices at once, made while a step is running. That step still counts.
+  poll("default");
+  assert.equal(await after(0), 1);
+  const [first, second] = [choose(), choose("studio")];
+  steps[0](more);
+  assert.equal(await after(1000), 1);
+  choices[0](ok({ ok: true }));
+  assert.equal(await first, true);
+  assert.equal(await after(1000), 1, "another organization's choice is still going");
+  choices[1](ok({ ok: false, error: "No longer listed." }));
+  assert.equal(await second, false);
+  assert.equal(await after(0), 2);
+
+  // A failed choice, made in the pause between two steps.
+  steps[1](more);
+  await settle();
+  const failed = choose();
+  assert.equal(await after(1000), 2, "the planned step waits as well");
+  choices[2]({ ok: false, error: "private detail" });
+  assert.equal(await failed, "failed");
+  assert.equal(await after(0), 3);
+
+  // A choice that never answers, while the page keeps polling.
+  steps[2](more);
+  await settle();
+  const lost = choose();
+  for (let step = 0; step < 5; step += 1) {
+    assert.equal(await after(10_000), 3);
+    poll("default");
+  }
+  await after(10_000);
+  assert.equal(await lost, "failed");
+  assert.equal(await after(0), 4);
+
+  // Closing ends the open choice and starts nothing more.
+  steps[3](more);
+  await settle();
+  const closing = choose();
+  vite.httpServer.emit("close");
+  assert.equal(await closing, "failed");
+  assert.equal(await after(60_000), 4);
+});
+
 test("a failing pickup never reaches the board", async t => {
   const app = await setup(t, { answer: board(() => ({ ok: false, error: "private detail" })) });
   for (let count = 0; count < 3; count += 1) assert.deepEqual(JSON.parse((await poll(app)).body), index);

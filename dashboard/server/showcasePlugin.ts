@@ -89,11 +89,12 @@ export default function showcasePlugin(repoRoot = resolveRepoRoot()): Plugin {
 
       const pickups = new Map<string, { polledAt: number; readyAt: number; wanted: boolean; failed?: boolean }>();
       let running = false;
+      let choosing = 0;
       let closed = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const pump = () => {
         clearTimeout(timer);
-        if (closed || running) return;
+        if (closed || running || choosing) return;
         const now = Date.now();
         for (const pickup of pickups.values()) if (now - pickup.polledAt > WATCHED_MS) pickup.wanted = false;
         const next = [...pickups].filter(([, pickup]) => pickup.wanted).sort((a, b) => a[1].readyAt - b[1].readyAt)[0];
@@ -129,8 +130,15 @@ export default function showcasePlugin(repoRoot = resolveRepoRoot()): Plugin {
         pickup.wanted = true;
         pump();
       });
-      showcaseSavers.set(server, (org, request) =>
-        choices.request({ kind: "save", org, request }, TIMEOUT_MS) as Promise<SaveReply>);
+      // Both need the index lock, and a busy pickup would keep taking it first. The step
+      // already running goes on. The next one waits until no choice is left.
+      showcaseSavers.set(server, (org, request) => {
+        choosing += 1;
+        return (choices.request({ kind: "save", org, request }, TIMEOUT_MS) as Promise<SaveReply>).finally(() => {
+          choosing -= 1;
+          pump();
+        });
+      });
       stop = () => {
         closed = true;
         clearTimeout(timer);
