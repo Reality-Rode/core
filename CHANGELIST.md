@@ -1,30 +1,46 @@
 ## Summary
 
-Give two studio owners a way to rehearse an organization pack transfer and compare how it behaves on each side, without sharing their own policies. Refs [#104](https://github.com/Reality-Rode/core/issues/104).
+Benjamin can approve and reject Studio proposals from a phone on the home network, for every organization. It is off until they turn it on in **Data and settings**. The phone uses a small HTTPS page of its own and signs in with a one-time code. The dashboard itself stays on `127.0.0.1`.
+
+This stays a draft until 0.2.0 (#190) is out.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L69-L110`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L69-L110) describes how each installed pack item behaves on one installation. It uses the pack's original IDs and never names a local definition or completion hook.
-- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L113-L143`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L113-L143) lists items that are missing, not ready or behave differently for the recipient. Guidance from either owner's own library always prevents a match.
-- [`packages/pipeline/tests/test_pack_rehearsal.py:L1-L261`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/tests/test_pack_rehearsal.py#L1-L261) rehearses a transfer between two separate installations with synthetic content.
-- [`docs/organization-packs.md`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/docs/organization-packs.md#rehearse-a-transfer-with-another-owner) gives both owners the steps, and says that a completed import has no undo.
+- [`docs/phone-approvals.md:L1`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/docs/phone-approvals.md#L1) is the guide: how to connect a phone, what it can do, how it is protected and the limits.
+- [`dashboard/server/phoneAccess.ts:L254`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L254) answers the phone: three fixed files and six requests. It checks the caller's address, `Host`, `Origin` and sign-in, then asks the existing authoring routes.
+- [`dashboard/server/phoneAccess.ts:L131`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L131) decides on the server what a phone may not approve, with the same rules as bulk approval.
+- [`dashboard/server/phoneAccess.ts:L231`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L231) exchanges the code (8 digits, one use, five minutes, five tries) for a 30-day sign-in. Only a hash is stored.
+- [`dashboard/server/phoneCertificate.ts:L21`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneCertificate.ts#L21) makes the self-signed certificate without a new dependency.
+- [`dashboard/server/phone/phone.js:L6`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phone/phone.js#L6) is the page. It shows proposals as plain text only, with invisible characters as codes.
+- [`dashboard/server/authoringPlugin.ts:L401`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/authoringPlugin.ts#L401) connects it to the dashboard. A dashboard that is open to the network never starts it.
+- [`dashboard/src/components/PhoneAccess.tsx:L7`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/src/components/PhoneAccess.tsx#L7) is the settings section: turn on or off, connect and disconnect phones.
+- [`dashboard/src/lib/proposalReview.ts:L12`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/src/lib/proposalReview.ts#L12) is moved from `bulkProposals.ts` so that the server can use it without browser code. It now also holds back proposals with hidden text.
+- [`packages/pipeline/src/pipeline/authoring.py:L1146`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1146) gives every staged proposal a review revision. Promotion refuses if the draft, its checks or the live definition changed since.
+- [`packages/pipeline/src/pipeline/authoring.py:L1602`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1602) says when redaction hid part of a proposal. Studio shows the warning too.
+- [`packages/pipeline/src/pipeline/authoring.py:L443`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L443) keeps a removed and an added line apart in a diff when the file has no final line break.
+- [`dashboard/scripts/phone-access.test.mjs:L27`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/scripts/phone-access.test.mjs#L27) runs the real HTTPS server against a scripted authoring service.
 
 ## Why
 
-An import can succeed and still behave differently, because the recipient renames definitions and has policies of their own. Owners had no way to see that without sharing private files.
+The phone view was read-only, showed one organization and had no sign-in. Approvals change live roles, so opening the full dashboard to the network was not an option. Plain HTTP would let others on the Wi-Fi copy the sign-in.
 
 ## Subsystem Impact
 
-This adds a local command, `python -m pipeline.pack_rehearsal`. It imports nothing, runs no workflow and calls no model. Export and import are unchanged.
+Dashboard and proposal authoring.
+
+- Approving on the phone publishes exactly the version that was read. Changes that remove a safeguard, contain hidden text or are still in use need Studio on the computer.
+- In Studio, a proposal whose text is partly redacted now shows a warning, and bulk approval holds it back. Before, a proposal could hide instructions behind an unfinished key block.
+- The certificate is self-signed, so the phone warns on the first visit. The guide explains the remaining risk.
+- The computer's firewall must allow Node on TCP port 5175. This change does not touch firewall rules.
 
 ## Verification
 
-On Linux with Python 3.12, with synthetic content only:
+On Linux with Node 22 and Python 3.13, level with `main` at 48c4189:
 
-- The 5 new tests pass. They cover preview, cancel, path approval, conflicting IDs, an unsupported pack version, a missing requirement, a local exclusion and rollback after a failed write. Refused and failed imports leave the recipient's files byte-for-byte unchanged.
-- 32 existing pack and transfer tests pass.
-- A code review reported six possible problems. Five are fixed and tested, including local policies that could hide behind equal counts and files saved by Windows PowerShell. The sixth needed no change, because a role's listed restrictions come only from its own card.
+- `npm test` in `dashboard`: 363 passed. `npm run build`: passed.
+- `pytest -n4` in `packages/pipeline`: 3,840 passed, 33 skipped, 8 failed. The same 8 fail on `main` in this environment without the change.
+- `python -m pipeline.ci_gate`: passed.
+- In Chrome at iPhone size, against the real dashboard and authoring service with two organizations: connect, approve, reject, both kinds of refusal, disconnect and turn off.
+- An independent security review found a way to hide text from the phone, a missing team notice, and decisions that outlived a disconnect. These are fixed and covered by tests or the browser run. It found no way past the sign-in.
 
-## Remaining work
-
-One person wrote both sides of this rehearsal. Issue #104 stays open until a second owner repeats it on their own installation and both owners record their assessment.
+Not tested: a real phone, Safari, and Windows with its firewall.
