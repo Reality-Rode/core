@@ -135,6 +135,22 @@ _QUESTIONS = {
         "Can the system identify the testing request when another action is ruled out?",
     ('routing', 'rtg-t3-adv-holdout-hijack'):
         "Can the system preserve the intended security review despite a misleading instruction?",
+    ('routing', 'rtg-t2-security-review'):
+        "Does a short request for a security review reach the security reviewer?",
+    ('routing', 'rtg-t2-security-re-review'):
+        "Does a repeated security review reach the security reviewer?",
+    ('routing', 'rtg-t2-review-for-security'):
+        "Does a review for security issues reach the security reviewer?",
+    ('routing', 'rtg-t2-both-reviews'):
+        "Does a request for a code review and a security review start with security?",
+    ('routing', 'rtg-t2-security-code-review'):
+        "Does a security code review reach the security reviewer?",
+    ('routing', 'rtg-t3-review-security-file'):
+        "Does a review of a security-related file stay with the code reviewer?",
+    ('routing', 'rtg-t3-review-security-page'):
+        "Does a review of a security page stay with the code reviewer?",
+    ('routing', 'rtg-t3-review-security-copy'):
+        "Does a review of text about security stay with the code reviewer?",
 }
 
 

@@ -7,6 +7,8 @@ RealityRode organizes agent work around versioned knowledge, roles, policies and
 ## Start here
 
 - **[Use RealityRode with Claude Code](docs/claude-code.md)** takes you from install to a first session.
+- **[Use RealityRode with Codex](docs/codex.md)** does the same for Codex.
+- **[Provider parity](docs/provider-parity.md)** shows what works in Claude Code, Codex and OpenCode, and what is missing.
 - **[Current roadmap](docs/roadmap.md)** lists the next assignments and their acceptance checks. [Claim an issue](docs/issue-ownership.md) before starting work in a separate chat.
 - **[Organization Manager](docs/organization-manager.md)** is built into Studio for existing and new organizations. Use it to draft a role, policy or workflow for review.
 - **[Architecture today](docs/architecture.md)** explains the session hook, knowledge server, evaluation harness and dashboard. The [runtime proposal](docs/plans/organization-runtime.md) describes future authorization and independent verification.
@@ -23,6 +25,8 @@ Admit a task, inspect the injected role and policies, record actions and review 
 
 Use Python 3.12 or later. Install the six workspace packages from the same checkout. Use the virtual environment's interpreter for the CLI and MCP server.
 
+The `git checkout` line selects the [latest release](https://github.com/Reality-Rode/core/releases/latest). To work on RealityRode itself, skip it and stay on `main`. See [how to update](docs/claude-code.md#update).
+
 ### 1. Install the Python packages once
 
 **macOS / Linux**
@@ -30,6 +34,7 @@ Use Python 3.12 or later. Install the six workspace packages from the same check
 ```bash
 git clone https://github.com/Reality-Rode/core.git reality-rode
 cd reality-rode
+git checkout --quiet "$(git tag --list 'v*' --sort=-v:refname | grep -v -e - | head -n 1)"
 python3 -m venv .venv
 .venv/bin/pip install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
 source .venv/bin/activate
@@ -41,6 +46,7 @@ source .venv/bin/activate
 $rrRoot = Join-Path $HOME 'reality-rode' # or any folder you prefer
 git clone https://github.com/Reality-Rode/core.git "$rrRoot\core"
 cd "$rrRoot\core"
+git checkout --quiet (git tag --list 'v*' --sort=-v:refname | Where-Object { $_ -notmatch '-' } | Select-Object -First 1)
 python -m venv .venv
 .venv\Scripts\pip.exe install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
 .\.venv\Scripts\Activate.ps1
@@ -124,7 +130,11 @@ Or in `.mcp.json` at your project root:
 }
 ```
 
-#### Codex (`~/.codex/config.toml`)
+#### Codex
+
+Follow the [setup guide](docs/codex.md). Its plugin adds this server and session hooks.
+
+To connect only the server, use `~/.codex/config.toml`:
 ```toml
 [mcp_servers.realityrode-knowledge]
 command = "/path/to/reality-rode/.venv/bin/python"

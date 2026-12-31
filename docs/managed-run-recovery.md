@@ -72,3 +72,41 @@ Managed run cancellation requires the local Studio session and an active operato
 in the dashboard process. Chat recovery and restart require the operator
 grant in the CLI environment. Follow the [local rollout instructions](../.agents/skills/realityrode-workflow/SKILL.md#local-rollout-and-authorization).
 Keep credentials out of prompts and command arguments.
+
+## Check a delivery after an interruption
+
+A delivery that was sent but never confirmed shows `"action": "reconcile"` and
+`"delivery_status": "unknown"` in the recovery report. Nothing is sent again
+until you settle it. The report gives two values to compare with the receiver:
+
+- `operation_id` names the delivery. It stays the same across restarts and
+  across a retry after proven non-delivery.
+- `payload_digest` covers the work being delivered. It changes if the accepted
+  submissions or the assignment change. It leaves out role instructions and
+  project files, which the controller checks separately when it sends.
+
+First make sure the sender has stopped, because a delivery still in progress
+can arrive after you look. Then look up the operation ID at the receiver and
+reconcile with the matching outcome from the [operator recovery procedure](plans/workflow-v2.md#recover-an-interrupted-run).
+
+| What the receiver shows | Status | Outcome to record |
+| --- | --- | --- |
+| A receipt with the same payload digest | `delivered` | `succeeded` |
+| Proof that it has no receipt and no delivery in progress for the operation | `not_delivered` | `not_delivered`, which permits one retry within the budget |
+| A receipt with a different payload digest | `conflict` | `uncertain`. Do not retry. Find out which work the receiver holds first. |
+| No answer, an error or an incomplete receipt | `unknown` | `uncertain`. Check again later. A timeout is not proof. |
+
+Completion handlers currently receive only the operation ID. If a receiver's
+record has no payload digest, compare the delivered work with the run yourself
+and record `succeeded` only if they match.
+
+A receiver qualifies only if it saves its effect and its receipt together,
+returns the original receipt for a repeat, and refuses a different payload
+under a used operation ID. `python -B -m pipeline.workflow_recovery_checks`
+checks this against a local synthetic receiver, including a stop just before
+and just after the receiver saves. The tests also kill the sending process at
+both points and send the same delivery from four processes at once.
+
+These checks cover a synthetic receiver only. External publication stays
+disabled. Before connecting a real receiver, change the controller to pass
+the payload digest to its handler, and run the same checks against it.

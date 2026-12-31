@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from pipeline import workflow_access, workflow_approvals
+from pipeline import action_board, operator_store, workflow_access, workflow_approvals
 from pipeline.org_context import resolve_org
 from pipeline.workflow_approvals import WorkflowApprovalError, WorkflowApprovals
 from pipeline.workflow_controller import provider_binding
@@ -88,15 +88,15 @@ class _Studio:
     def controller(self):
         return workflow_access.WorkflowAccess(self.org).controller()
 
-    def complete(self):
+    def complete(self, run_id=_RUN):
         controller = self.controller()
-        run = controller.start(_RUN, "Synthetic task payload", workflow_id="managed")
-        assignment = controller.dispatch(_RUN, expected_version=run["version"],
+        run = controller.start(run_id, "Synthetic task payload", workflow_id="managed")
+        assignment = controller.dispatch(run_id, expected_version=run["version"],
                                          provider=provider_binding("studio", "mock"))["assignment"]
         result = controller.record(
-            _RUN, assignment_id=assignment["assignment_id"], session_id=assignment["session_id"],
+            run_id, assignment_id=assignment["assignment_id"], session_id=assignment["session_id"],
             result={
-                "result_id": "synthetic-output", "assignment_id": assignment["assignment_id"],
+                "result_id": f"synthetic-output-{run_id}", "assignment_id": assignment["assignment_id"],
                 "output_contract_version": "report", "artifacts": [
                     {"artifact_id": artifact_id, "immutable": True, "digest": _digest(content)}
                     for artifact_id, content in _ARTIFACTS.items()
@@ -107,8 +107,8 @@ class _Studio:
         assert result["status"] == "complete"
         return controller
 
-    def request(self, operation, **fields):
-        return self.approvals.execute({"op": operation, "action": _ACTION, **fields})
+    def request(self, operation, *, action=_ACTION, **fields):
+        return self.approvals.execute({"op": operation, "action": action, **fields})
 
     def pending(self):
         for version, mode in enumerate(("observation", "assisted")):
@@ -316,3 +316,133 @@ def test_cli_authenticates_before_read_and_refuses_duplicate_or_oversized_json(s
     monkeypatch.setattr(workflow_approvals.sys, "stdin", SimpleNamespace(buffer=request))
     assert workflow_approvals.main(arguments) == 0
     assert json.loads(capsys.readouterr().out)["version"] == 0
+
+
+class _Sink:
+    """Stand in for a review tool: perform one effect for each new inbox item, in either queue."""
+
+    def __init__(self, studio):
+        self.studio = studio
+        self.effects = {}
+
+    def run(self):
+        for action in action_board.ACTIONS:
+            for item in self.studio.request("inbox", action=action)["items"]:
+                self.effects.setdefault((action, item["item_id"]), item["subject"]["run_id"])
+        return sorted((action, run_id) for (action, _), run_id in self.effects.items())
+
+
+def _advance(studio, mode, action=_ACTION, limit=1):
+    modes = action_board.MODES[1:action_board.MODES.index(mode) + 1]
+    for version, step in enumerate(modes):
+        fields = {"workflow_id": "managed"} if step == "conditional" else {}
+        studio.request("configure", action=action, expected_version=version, mode=step, expires_at=_future(),
+                       limit=limit, reason="Synthetic review plan", **fields)
+    return len(modes)
+
+
+@pytest.mark.parametrize("case", [
+    "unapproved", "denied", "revoked", "revised", "expired", "paused", "restored", "mode-changed", "other-queue",
+])
+def test_refused_requests_have_zero_effects(studio, monkeypatch, case):
+    controller, sink = studio.complete(), _Sink(studio)
+    _advance(studio, "assisted", "queue-art-review")
+    request_id = studio.pending()["request_id"]
+    version, action = 2, _ACTION
+    if case == "denied":
+        studio.request("deny", expected_version=2, request_id=request_id, reason="Synthetic denial")
+    elif case != "unapproved":
+        studio.request("approve", expected_version=2, request_id=request_id, reason="Synthetic approval")
+    if case == "revoked":
+        studio.request("revoke", expected_version=2, request_id=request_id, reason="Synthetic withdrawal")
+    elif case == "revised":
+        with controller.store.transaction() as db:
+            run = read_run(db, _RUN)
+            run["revision"] += 1
+            write_run(db, run)
+    elif case == "expired":
+        expires = datetime.fromisoformat(studio.request("status")["expires_at"])
+        monkeypatch.setattr(workflow_approvals, "datetime", SimpleNamespace(
+            now=lambda tz: expires.astimezone(tz), fromisoformat=datetime.fromisoformat,
+        ))
+    elif case in {"paused", "restored"}:
+        version = studio.request("pause", expected_version=2, reason="Synthetic stop")["version"]
+        if case == "restored":
+            version = studio.request("restore", expected_version=version, target_version=2,
+                                     reason="Synthetic recovery")["version"]
+    elif case == "mode-changed":
+        version = studio.request("configure", expected_version=2, mode="conditional", workflow_id="managed",
+                                 expires_at=_future(), limit=5, reason="Synthetic promotion")["version"]
+    elif case == "other-queue":
+        action = "queue-art-review"
+    remaining = studio.request("status")["remaining"]
+    # The current version proves that each case is refused for its own reason. The old one is a replay.
+    for expected_version in {2, version}:
+        with pytest.raises(WorkflowApprovalError):
+            studio.request("deliver", action=action, expected_version=expected_version, request_id=request_id)
+    assert sink.run() == []
+    assert studio.request("status")["remaining"] == remaining
+
+
+@pytest.mark.parametrize("published", [False, True], ids=["before-save", "after-save"])
+def test_interrupted_delivery_has_one_effect_after_retry(studio, monkeypatch, published):
+    studio.complete()
+    sink = _Sink(studio)
+    request_id = studio.pending()["request_id"]
+    studio.request("approve", expected_version=2, request_id=request_id, reason="Synthetic approval")
+    replace = operator_store._replace
+
+    def interrupt(staged, path):
+        if published:
+            replace(staged, path)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(operator_store, "_replace", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            studio.request("deliver", expected_version=2, request_id=request_id)
+    assert sink.run() == ([(_ACTION, _RUN)] if published else [])
+    receipts = [studio.request("deliver", expected_version=2, request_id=request_id) for _ in range(2)]
+    assert receipts[0] == receipts[1] and receipts[0]["status"] == "delivered"
+    assert sink.run() == [(_ACTION, _RUN)]
+    assert studio.request("status")["remaining"] == 4
+    with pytest.raises(WorkflowApprovalError):
+        studio.request("propose", expected_version=2, run_id=_RUN)
+
+
+def test_exhausted_queue_returns_to_manual_review_without_affecting_the_other(studio):
+    for run_id in (_RUN, "second-run", "third-run"):
+        studio.complete(run_id)
+    sink, art = _Sink(studio), "queue-art-review"
+    version = _advance(studio, "bounded")
+    _advance(studio, "bounded", art)
+    queued = [studio.request("propose", expected_version=version, run_id=run_id) for run_id in (_RUN, "second-run")]
+    assert [request["status"] for request in queued] == ["authorized", "authorized"]
+    studio.request("deliver", expected_version=version, request_id=queued[0]["request_id"])
+    with pytest.raises(WorkflowApprovalError):
+        studio.request("deliver", expected_version=version, request_id=queued[1]["request_id"])
+    with pytest.raises(WorkflowApprovalError):
+        studio.request("propose", expected_version=version, run_id="third-run")
+    # An exhausted queue refuses work. Manual review resumes only when the operator chooses it.
+    assert studio.request("status")["mode"] == "bounded"
+    studio.request("pause", expected_version=version, reason="Return to manual review")
+    manual = studio.request("restore", expected_version=version + 1, target_version=2, reason="Return to manual review")
+    assert (manual["mode"], manual["remaining"]) == ("assisted", 1)
+
+    other = studio.request("status", action=art)
+    assert (other["mode"], other["remaining"], other["paused"]) == ("bounded", 1, False)
+    request = studio.request("propose", action=art, expected_version=version, run_id=_RUN)
+    studio.request("deliver", action=art, expected_version=version, request_id=request["request_id"])
+
+    third = studio.request("propose", expected_version=manual["version"], run_id="third-run")
+    assert third["status"] == "pending"
+    with pytest.raises(WorkflowApprovalError):
+        studio.request("deliver", expected_version=manual["version"], request_id=third["request_id"])
+    with pytest.raises(WorkflowApprovalError):
+        studio.request("configure", expected_version=manual["version"], mode="bounded", expires_at=_future(),
+                       limit=1, reason="Skip a level")
+    assert sink.run() == [(art, _RUN), (_ACTION, _RUN)]
+    decision = {"expected_version": manual["version"], "request_id": third["request_id"]}
+    studio.request("approve", reason="Synthetic approval", **decision)
+    studio.request("deliver", **decision)
+    assert sink.run() == [(art, _RUN), (_ACTION, _RUN), (_ACTION, "third-run")]

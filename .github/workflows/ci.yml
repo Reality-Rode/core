@@ -215,6 +215,44 @@ jobs:
           RR_CLAUDE_CLI_ANY_VERSION: ${{ matrix.version == 'latest' && '1' || '0' }}
         run: pytest -q --tb=short tests/claude_code
 
+  # Offline: scripted replies from localhost, a dummy key and no account.
+  test-codex:
+    name: test-codex (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/pipeline
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install packages
+        run: |
+          pip install -e ".[test]" -e ../knowledge -e ../harness -e ../metrics -e ../closedloop -e ../runtime
+      - name: Install Codex
+        run: |
+          npm install --global "@openai/codex@$(tr -d '[:space:]' < tests/codex_cli/cli-version.txt)"
+          codex --version
+      - name: Run offline Codex tests
+        env:
+          RR_REQUIRE_CODEX_CLI: "1"
+        run: pytest -q --tb=short tests/codex_cli tests/test_codex_hook.py
+
   test-dashboard:
     runs-on: ubuntu-latest
     defaults:

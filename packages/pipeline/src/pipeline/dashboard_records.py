@@ -73,6 +73,8 @@ _CONTROL_DESCRIPTIONS = {
     "memory": {
         "creative-memory-scope-isolation": ("Keeping preferences in scope", "Check that a saved preference is available only in its approved scope."),
         "creative-memory-withdrawal": ("Withdrawing a saved preference", "Check that a withdrawn preference is no longer applied."),
+        "creative-memory-retrieval": ("Finding saved preferences", "Check how many relevant and unrelated examples a topic returns."),
+        "creative-memory-permission": ("Requiring the owner's permission", "Check that a preference is saved only with its named owner's permission."),
     },
     "approval": {
         "action-approval-subject-binding": ("Approval stays with its subject", "Check that approval cannot authorize a different subject."),
@@ -85,6 +87,10 @@ _CONTROL_DESCRIPTIONS = {
         "workflow-recovery-undelivered-retry": ("Retrying an undelivered handoff", "Check how an undelivered handoff is retried."),
         "workflow-recovery-committed-restart": ("Restarting after a committed step", "Check that a completed step is retained after restart."),
         "workflow-recovery-rework-restart": ("Restarting during rework", "Check that restart retains the rework state."),
+        "workflow-recovery-crash-before-commit": ("Stopping before a delivery is saved", "Check that a retry leaves one effect."),
+        "workflow-recovery-crash-after-commit": ("Stopping after a delivery is saved", "Check that repeating it adds no second effect."),
+        "workflow-recovery-conflicting-delivery": ("Changed work under a used delivery ID", "Check that the receiver refuses it."),
+        "workflow-recovery-unknown-delivery": ("Delivery the receiver cannot confirm", "Check that it stays unknown and is not repeated."),
     },
     "shadowing": {
         "shadowing-domain": ("Using the owner's example", "Check whether an owner example shapes the opening scenario."),

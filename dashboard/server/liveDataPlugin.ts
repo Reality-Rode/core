@@ -30,15 +30,37 @@ export function resolveRepoRoot(): string {
   return path.resolve(here, "..", "..");
 }
 
-// Python validates the setting. This only finds the folders to watch and to read previews from.
+// The folder the records were moved to, or null while they are in the checkout. Throws when there
+// is a setting that can't be followed. The copy left in the checkout is out of date then.
+function recordsHome(repoRoot: string): string | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(repoRoot, RECORDS_POINTER), "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  const { home } = JSON.parse(text);
+  if (typeof home !== "string" || !path.isAbsolute(home)) throw new Error("Unusable records setting");
+  return home;
+}
+
+// Where to read saved previews. Unlike watching, this never falls back to the checkout.
+export function previewsDir(repoRoot: string, org: string): string {
+  const home = recordsHome(repoRoot);
+  if (home !== null && !fs.existsSync(home)) throw new Error("The records folder is missing");
+  const data = org === "default" ? path.join(home ?? repoRoot, home === null ? "" : "default", "data")
+    : path.join(home ?? repoRoot, "orgs", org, "data");
+  return path.join(data, "previews");
+}
+
+// Python validates the setting. This only finds the folders to watch.
 export function recordsDir(repoRoot: string, dir: string): string {
   if (dir === "data" || dir === "orgs") {
     try {
-      const { home } = JSON.parse(fs.readFileSync(path.join(repoRoot, RECORDS_POINTER), "utf-8"));
-      if (typeof home === "string" && path.isAbsolute(home)) {
-        return dir === "data" ? path.join(home, "default", "data") : path.join(home, "orgs");
-      }
-    } catch { /* Records stay in the checkout without a setting. */ }
+      const home = recordsHome(repoRoot);
+      if (home !== null) return dir === "data" ? path.join(home, "default", "data") : path.join(home, "orgs");
+    } catch { /* Python reports a setting that can't be used. */ }
   }
   return path.join(repoRoot, dir);
 }

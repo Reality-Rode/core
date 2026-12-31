@@ -58,6 +58,8 @@ python -B -m pipeline.records_move use --repo /path/to/other-checkout --to /path
 
 Each checkout opts in separately. The command refuses a checkout that has records of its own, because they would be hidden. Set each organization's project to an absolute path first. A relative path starts from the checkout, so two checkouts could work on different projects.
 
+Update RealityRode in every checkout that uses the records before you [share a sample](showcase.md#share-a-sample-that-runs) from any of them. Older versions can't read a list of previews that has a sample in it, so they show no previews until you update them. Nothing is lost. Don't delete the previews folder because of the error they show.
+
 ## If the folder is missing
 
 The harness and dashboard stop with an error if the records folder is missing, such as when a drive is disconnected. They never start an empty history in its place. Reconnect the drive if you can. If the folder is lost, restore from backups:
