@@ -392,3 +392,32 @@ def test_a_role_change_first_records_what_the_old_role_forbids(tmp_path: Path, c
     assert not record_session("open", ["read_file"], **paths)["compliant"]
     assert "previous_role_record" not in to_writer()
     assert [found["role_id"] for found in rows()] == ["role-reviewer"] * 2
+
+    # The same violation in a later step is a new one.
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    (repo / "src" / "app.py").write_text("x = 7\n", encoding="utf-8")
+    assert to_writer()["previous_role_record"]["id"] == rows()[-1]["id"]
+    assert len(rows()) == 3
+
+
+@pytest.mark.parametrize("change", ["handoff", "rework"])
+def test_a_new_step_first_records_what_the_old_role_forbids(tmp_path: Path, change: str) -> None:
+    repo, data = _init_git_repo(tmp_path), tmp_path / "data"
+    paths = {"knowledge_dir": KNOWLEDGE_DIR, "data_dir": data, "repo": repo}
+
+    def leave_review() -> dict[str, Any]:
+        reply = (handoff_session("open", "Done", dry_run=True, **paths) if change == "handoff"
+                 else session_hook.rework_session("open", "Fix it", **paths))
+        assert reply["ok"], reply
+        return reply
+
+    admit_session("open", "Look at the app", **paths)
+    for number in (5, 6):
+        session_hook.switch_session("open", "role-reviewer", **paths)
+        (repo / "src" / "app.py").write_text(f"x = {number}\n", encoding="utf-8")
+        earlier = leave_review()["previous_role_record"]
+        assert earlier["role_id"] == "role-reviewer" and not earlier["compliant"]
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    assert "previous_role_record" not in leave_review()
+    log = (data / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["git_check"]["violations"] for line in log] == [["edit-code"]] * 2
