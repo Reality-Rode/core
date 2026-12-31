@@ -6,7 +6,7 @@ import { pipeline } from "node:stream";
 import {
   extractHostname, isAllowedHost, isAuthoringEnabled, isLocalOrigin, isLoopbackRemoteAddress, isResolvedServerHostLoopback,
 } from "./authoringPlugin.ts";
-import { buildPythonPath, liveOrganizationRegistries, recordsDir, resolvePythonExe, resolveRepoRoot } from "./liveDataPlugin.ts";
+import { buildPythonPath, liveOrganizationRegistries, previewsDir, resolvePythonExe, resolveRepoRoot } from "./liveDataPlugin.ts";
 import { jsonWorker } from "./panelWorker.ts";
 import { showcasePickups, showcaseSavers, type SaveReply } from "./projectBoardPlugin.ts";
 
@@ -50,7 +50,7 @@ export function byteRange(header: string | undefined, size: number): { start: nu
 
 // Opens a regular file that really is inside the media folder. The checks and the
 // reply use the same open file, so swapping it in between changes nothing.
-async function openMedia(previews: string, name: string) {
+export async function openMedia(previews: string, name: string) {
   const file = path.join(previews, "media", name);
   const plain = (info: BigIntStats) => info.isFile() && info.nlink === 1n;
   const before = await lstat(file, { bigint: true });
@@ -189,8 +189,7 @@ export default function showcasePlugin(repoRoot = resolveRepoRoot()): Plugin {
             const orgs = await liveOrganizationRegistries.get(server)?.();
             if (!orgs?.some(item => item.id === org)) return refuse(404);
           }
-          const data = org === "default" ? recordsDir(repoRoot, "data") : path.join(recordsDir(repoRoot, "orgs"), org, "data");
-          const previews = path.join(data, "previews");
+          const previews = previewsDir(repoRoot, org);
           const saved = await savedFile(previews, sha);
           if (!saved || (thumb && !saved.thumb)) return refuse(404);
           const media = await openMedia(previews, thumb ? `${sha}.thumb.webp` : `${sha}.${saved.ext}`);

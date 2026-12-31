@@ -35,7 +35,7 @@ DEFINITIONS = ("org.yaml", "knowledge", "evals")
 RECORDS = ("data", "traces", "research")
 # Git recreates these in an empty checkout, so they do not count as records.
 PLACEHOLDERS = {"data/.gitkeep", "data/production/.gitkeep", "data/sor.example.json"}
-# Copies of images and video for the dashboard. They can be large, so a backup leaves them out unless asked.
+# Copies of images, video and samples for the dashboard. They can be large, so a backup leaves them out unless asked.
 _MEDIA = "data/previews/media"
 _TOOL = "realityrode-record-backup"
 _ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
@@ -657,7 +657,7 @@ def _left_out(manifest: dict) -> dict:
         return {}
     return {"previews_left_out": {
         "files": found["files"], "bytes": found["bytes"],
-        "note": "Saved images and video were left out. Use --include-previews to back them up."}}
+        "note": "Saved images, video and samples were left out. Use --include-previews to back them up."}}
 
 
 def status(destination: Path, org_id: str) -> dict:
@@ -864,7 +864,7 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("--keep", type=int, help="Remove older complete backups beyond this number")
             command.add_argument("--if-older-than-hours", type=float, help="Do nothing if a newer backup exists")
             command.add_argument("--include-previews", action="store_true",
-                                 help="Also back up saved images and video, up to 500 MB")
+                                 help="Also back up saved images, video and samples, up to 500 MB")
         if name in ("verify", "restore"):
             command.add_argument("--backup", required=True)
         if name == "restore":
