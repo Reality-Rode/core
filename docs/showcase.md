@@ -60,11 +60,11 @@ The check for passwords and keys finds private keys, the keys of common services
 
 ### Known limits
 
-Run only samples whose source you trust, in a current version of Chrome or Edge. These blocked every attempt to contact the internet in our tests.
+Run only samples whose source you trust, in a current version of Chrome or Edge. We found no way for a sample to contact the internet in these.
 
 **All browsers**
 
-- A sample can take the keyboard focus and keep it, so text you type on the dashboard can go to the sample. Use the mouse to click **Stop**. Don't type passwords while a sample runs.
+- A sample can take the keyboard focus and keep it, so text you type on the dashboard can go to the sample. In Chrome and Edge this takes a click in the sample first. Use the mouse to click **Stop**. Don't type passwords while a sample runs.
 - If you close a stuck sample and quit the browser within about 20 seconds, the sample's process can keep running and use the processor. End the leftover browser process, or restart the computer.
 
 **Firefox and older Chromium-based browsers**
@@ -75,10 +75,11 @@ Run only samples whose source you trust, in a current version of Chrome or Edge.
 **Safari and Firefox**
 
 - A sample can move the dashboard page back in its history. The sample ends, and nothing is exposed. Anything you typed on the dashboard but did not save is lost. Open the Projects page again.
+- After a key press or click, a sample can write to the clipboard, but not read it.
 
 **Firefox only**
 
-- After a key press or click, a sample can write to the clipboard, but not read it. It can also open a floating picture-in-picture video.
+- After a click, a sample can open a floating picture-in-picture video. We could not test this in Safari.
 
 **Safari and older browsers**
 
