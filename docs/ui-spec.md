@@ -104,7 +104,7 @@ On Default, select a starter in the team menu to explore a read-only example. En
 
 The Game Dev Studio preview opens **Game Delivery Collaborative**. The seven roles share 21 two-way connections. Select QA Tester to isolate its six connections, inspect per-direction limits or use **Show matrix** to see all 42 permissions. Each role may ask questions, answer open questions and send feedback. Messaging leaves task ownership, independent reviews and the director's final decision unchanged. **Handoffs** shows the delivery order.
 
-The [collaborative example](../templates/game-dev-studio/previews/game-delivery-collaborative.md) is available only in the preview. Studio installations use **Game Delivery** with rework to the producer. Running the collaborative example would require controller support for independent studio checks and live messaging peers.
+The [collaborative example](../templates/game-dev-studio/previews/game-delivery-collaborative.md) is available only in the preview. Studio installations use **Game Delivery** with rework to the producer. An offline rehearsal of the example passes with synthetic work: its seven roles exchange messages, the three reviews need their own evidence, and a rejected step is redone before completion. It stays a preview because only offline peers can be assigned to answer messages. A live run also needs peers from a real provider.
 
 ### Following a run
 
@@ -146,6 +146,14 @@ Managed workflows have three additional controls.
 Review the changes and full diff. **Use in proposal** returns the checked draft to Studio. Editing the source or evaluation invalidates that preview. **Stage Proposal** saves a proposal for review. Staging and promotion repeat validation against current knowledge. Removing protected step policies or required checks triggers a confirmation before promotion. Existing proposals still require an explicit promotion decision.
 
 The visual editor handles version 2 workflows with block-style frontmatter. Changed sections are rewritten as YAML and can lose inline comments and formatting. The editor preserves surrounding metadata, unchanged sections and the Markdown body. Use the source editor for worker assignments or advanced YAML such as anchors. Resolve duplicate keys and unsupported values before visual editing.
+
+### Unsaved edits in Studio
+
+Studio keeps policy, role and workflow edits in this browser as you type, for 30 days after the last change. This covers the Markdown, eval YAML, summary, target ID, attached roles, advanced workflow settings and edits inside the visual editor. Each organization, document and editing visit has its own copy, so two tabs never overwrite each other. Checkouts see each other's edits only for organizations whose records they share. Moving an organization's records or the checkout to another folder leaves earlier kept edits behind, so stage them first.
+
+**Unsaved edits** lists what you left behind in the current organization. Choose **Review** to open the published document beside your edits, then **Restore** or **Discard**. If the published document changed after you started, Studio shows both versions first. Studio asks before it restores a new workflow or attached roles in a different team. New documents can be restored from the list. Staging clears the kept copy.
+
+If the browser refuses to save, Studio says so and asks before the page reloads or closes. The read-only view stores nothing. Kept edits are ordinary browser data: other people who use the same browser profile can read them, and they do not follow you to another device. Organization Manager prompts and Guides are not included.
 
 ### Set up project instructions
 

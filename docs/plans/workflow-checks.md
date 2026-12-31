@@ -48,3 +48,14 @@ Get-Content -Raw -LiteralPath .\observation.json |
 The operator host verifies the candidate again before sealing the observation. Identical repeats are idempotent. A correction creates a new revision or downstream input and requires fresh evidence. A gate rejection requires the current independent failure and cites its check ID and observation digest. A live gate waits for independent evidence before opening a provider turn, so that waiting consumes no live attempt. Both CLI and Studio dispatch use the same authorization and evidence checks.
 
 An explicit CLI dispatch or transport retry with `--provider codex-local` runs the synthetic isolation probe on the same connection used for the assigned turn. The actual task proceeds after a successful probe. The controller validates the size of the serialized prompt and its wire frame before claiming live delivery.
+
+## Review gates in other workflows
+
+A step in any other managed workflow becomes a review gate when it requires `trusted-test`, `trusted-review` or `trusted-security`. The [collaborative studio example](../../templates/game-dev-studio/previews/game-delivery-collaborative.md) uses one for replay, code review and security review. The same issuers, commands and evidence record apply, with these differences.
+
+- The binding lists the accepted work from every earlier step that is not itself a gate, with its step ID and digest. Rework changes the binding, so earlier evidence no longer fits.
+- `challenge` returns work that is not a patch in `candidate_documents`, because it has no workspace to open. Give the reviewer that exact text.
+- The worker submits the same typed verdict, using the step's own output contract as `kind`.
+- The workflow preview refuses a gate on the first step, a gate that requires two independent checks and a gate that produces a patch.
+
+A message never counts as evidence, and a gate rejection still needs a failed observation. Messages stop when the run's team no longer has the workflow. Work already assigned can still finish.
