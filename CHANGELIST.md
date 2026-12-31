@@ -1,30 +1,22 @@
 ## Summary
 
-Give two studio owners a way to rehearse an organization pack transfer and compare how it behaves on each side, without sharing their own policies. Refs [#104](https://github.com/Reality-Rode/core/issues/104).
+Set the version of RealityRode, its packages and its two plugins to 0.2.0 for the next release.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L69-L110`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L69-L110) describes how each installed pack item behaves on one installation. It uses the pack's original IDs and never names a local definition or completion hook.
-- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L113-L143`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L113-L143) lists items that are missing, not ready or behave differently for the recipient. Guidance from either owner's own library always prevents a match.
-- [`packages/pipeline/tests/test_pack_rehearsal.py:L1-L261`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/tests/test_pack_rehearsal.py#L1-L261) rehearses a transfer between two separate installations with synthetic content.
-- [`docs/organization-packs.md`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/docs/organization-packs.md#rehearse-a-transfer-with-another-owner) gives both owners the steps, and says that a completed import has no undo.
+- The workspace, the six packages, the Claude Code plugin and the Codex plugin say 0.2.0.
+- [`docs/codex.md:L11`](https://github.com/Reality-Rode/core/blob/chore/version-0.2.0/docs/codex.md#L11) says that Codex needs 0.2.0 or later, and no longer tells people to stay on `main`.
+- [`packages/pipeline/tests/claude_code/test_claude_plugin_cli.py:L98`](https://github.com/Reality-Rode/core/blob/chore/version-0.2.0/packages/pipeline/tests/claude_code/test_claude_plugin_cli.py#L98) updates the plugin from 0.2.0 to 0.3.0, so that it still tests a real update.
 
 ## Why
 
-An import can succeed and still behave differently, because the recipient renames definitions and has policies of their own. Owners had no way to see that without sharing private files.
+The release tag, the packages and the plugins should name the same version. Release 0.1.0 had no Codex plugin, so its guide sent people to `main`.
 
 ## Subsystem Impact
 
-This adds a local command, `python -m pipeline.pack_rehearsal`. It imports nothing, runs no workflow and calls no model. Export and import are unchanged.
+Version numbers and one line of the Codex guide. No behavior changes.
 
 ## Verification
 
-On Linux with Python 3.12, with synthetic content only:
-
-- The 5 new tests pass. They cover preview, cancel, path approval, conflicting IDs, an unsupported pack version, a missing requirement, a local exclusion and rollback after a failed write. Refused and failed imports leave the recipient's files byte-for-byte unchanged.
-- 32 existing pack and transfer tests pass.
-- A code review reported six possible problems. Five are fixed and tested, including local policies that could hide behind equal counts and files saved by Windows PowerShell. The sixth needed no change, because a role's listed restrictions come only from its own card.
-
-## Remaining work
-
-One person wrote both sides of this rehearsal. Issue #104 stays open until a second owner repeats it on their own installation and both owners record their assessment.
+- `test_claude_plugin.py` passed on Linux with Python 3.13.
+- The changed update test needs the Claude Code program and was not run locally. GitHub's checks run it, and the Codex plugin tests.
