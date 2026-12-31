@@ -1,17 +1,26 @@
 ## Summary
 
-Agents can offer a local draft about a possible Reality Rode defect, and the customer can edit or dismiss it in the dashboard. The feature is off by default and cannot send anything.
+When an active role outside the selected workflow fits a task clearly better, the admission reply now names it and says which ticket or workflow offers it. The chosen role and all permissions stay the same. Fixes [#146](https://github.com/Reality-Rode/core/issues/146).
 
 ## Changes
 
-- `propose_bug_report` appears on the knowledge server only when `RR_BUG_REPORT_DRAFTS=1`. It posts once to the dashboard on `127.0.0.1` and never reports a draft without confirmation.
-- The dashboard keeps drafts in memory, groups similar observations from one task, remembers dismissals and discards unanswered drafts after 24 hours.
-- Text that looks private is refused when an agent proposes it and again when the customer edits it.
-- A notice opens the review, with edit, cancel and dismiss. There is no send route, signing key or enrollment.
-- `docs/bug-report-drafts.md` explains setup and limits.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1249-L1291`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/session_hook.py#L1249-L1291) matches the task a second time against every role that the organization and team may use, for Studio organizations and directory teams only. It adds `outside_role` when such a role scores at least 1.5 higher than every step of the workflow.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1689`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/session_hook.py#L1689) writes the note, with the options that start the role, or advice to ask the owner.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L324`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/claude_hook.py#L324) tells the user in Claude Code and Codex. Their adapters can't select another workflow themselves.
+- [`packages/pipeline/tests/test_role_outside_workflow.py:L1`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/tests/test_role_outside_workflow.py#L1) uses disposable organizations: a matching task, unrelated tasks, and roles that are excluded, inactive or not in the team. It also follows the advice in the note.
+
+## Why
+
+These organizations choose only among the steps of the workflow. A better role was left out without a sign that it exists.
+
+## Subsystem Impact
+
+Role suggestion for Studio organizations and directory teams, for every provider. Matching runs twice there, which adds about 0.02 seconds for a short task.
 
 ## Verification
 
-- Dashboard tests cover default off, access, grouping, dismissal, expiry, edits and private text. One runs the whole flow with connections, processes and file writes blocked.
-- Python tests cover the off state, local-only delivery, redirects and unconfirmed replies.
-- A browser run used the real agent tool with the real dashboard: propose, review, blocked edit, cancel, save, dismiss and repeat.
+On Linux with Python 3.13:
+
+- `pytest -n4` in `packages/pipeline`, on this branch together with the next one ([#179](https://github.com/Reality-Rode/core/pull/179)): 3,778 passed, 33 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change. On this branch alone, the 636 tests for roles, sessions and hooks passed.
+- `python -m pipeline.ci_gate`: passed.
+- An independent review compared 270 replies with the branch below this one and found no change to any role, confidence, refusal or permission. It found that the first version's advice left out options, which is fixed and tested.
