@@ -9,6 +9,7 @@ The app selects data under `/o/<org-id>`. This route is a view selector, not an 
 | Page | Route | Question it answers |
 | --- | --- | --- |
 | Overview | `/` | What was independently verified? Which runs failed and how much work needed a retry? |
+| Projects | `/projects` | What is each project working on and which features need attention? |
 | Teams and workflows | `/workflow` | Who can communicate, which step is active and what can unblock it? |
 | Activity history | `/traces` and `/traces/:id` | What happened in this session or check? |
 | Roles and rules | `/agents` and `/agents/:id` | Which responsibilities, rules and system components were involved? |
@@ -21,6 +22,23 @@ The app selects data under `/o/<org-id>`. This route is a view selector, not an 
 | Data and settings | `/settings` | Which folders select this team for new chats? How do I show technical details? |
 
 The interface loads JSON or JSONL snapshots from the selected organization data directory. Workflow, experiment and authoring views also call Vite development-server endpoints. Missing data is shown as unavailable or empty according to the view. The dashboard does not infer that an absent record is a failed run.
+
+## Projects and features
+
+**Projects** shows one section per Git repository, with linked worktrees counted as the same project. Separate clones are separate projects. Work from a removed worktree rejoins its project only when that project is the organization's own repository (its target repository, or the RealityRode checkout when none is set) and the recorded commit is there. Otherwise it is listed as a project named after the old folder. It covers all teams in the selected organization; the **Team** selector does not filter it. Projects with a feature needing attention come first, then the most recently active. Search by name or filter by status. Opening a feature or a project's **Unsorted** list changes the address, so reload, Back and saved links work.
+
+| Status | Rule |
+| --- | --- |
+| Needs attention | The last check failed, or a reviewer sent work back after the last passing check. |
+| Active | Work was recorded in the last 15 minutes. |
+| Quiet | Neither of the above. The page shows for how long. |
+| Done | You marked it done. It stays done, and the page says when new activity was recorded afterward. |
+
+A feature gathers the sessions and managed runs that share a workflow run ID, plus anything you put in it. Everything else is listed under **Unsorted** for its project. A feature shows its status, working role, last check, recent sessions and runs, and recorded token use. A turn shared by several sessions counts once. Token use reads **Not recorded** when there is no measurement and is marked partial when some are missing.
+
+On the local dashboard you can rename projects and features, mark a feature done, merge features, undo a merge, and move selected work to another feature, a new feature or back to Unsorted. Other copies are read-only, and a static export cannot show this page. Your choices are saved in `project-board/board.json` inside the organization's data folder. Session and run records are never changed. Names can't contain passwords, keys or file paths. A name typed into the file by hand that breaks this rule is ignored. Items you move into a feature do not change its default name or its project while it has work of its own. If someone else changed the board first, the change is refused and the board reloads so you can try again. While a change is saving, the other change buttons are disabled, and a refused change keeps what you typed. If an open feature is missing from one check, the page keeps it and only reports it gone after a second check. Projects with the same name are numbered, for example "example-game (2)".
+
+While the page is visible it checks for changes every five seconds. A hidden tab does not ask. A first read that takes longer than a few seconds shows how many records have been read and continues until the whole board can be shown.
 
 ## Organization and workflow maps
 
@@ -113,7 +131,7 @@ python -B -m pipeline.session_hook admit --session game-001 --task "Implement pl
 
 Check the returned organization, team, workflow, role and required policies. Keep using the same assignment for the session. A conflicting explicit organization, path override or unavailable team blocks admission. If several session workflows are assigned and none is the organization default, specify one with `--workflow`. Unassigned directories use the existing organization selection. A directory team needs at least one session workflow with a list of role IDs as its steps. Directory settings are excluded from dashboard exports.
 
-Game Delivery can assign individual specialist tickets without changing its seven review and delivery steps. The specialist must be active, belong to the directory team and have a list of approved directory roots under `ticket_roles` in the organization's `game-delivery` workflow. Each root ends in `/`. Use a fresh session, `--workflow game-delivery --auto-role` and exactly one role ID in the task. Supply only the producer-approved files or directories under those roots via `--assigned-paths`. Omitting paths makes the ticket read-only. Use a separate ticket for a different assignment.
+Game Delivery can assign individual specialist tickets without changing its seven review and delivery steps. The specialist must be active, belong to the directory team and have a list of approved directory roots under `ticket_roles` in the organization's `game-delivery` workflow. Each root ends in `/`. Use a fresh session, `--workflow game-delivery --auto-role` and exactly one role ID in the task. Supply only the producer-approved files or directories under those roots via `--assigned-paths`. A folder works with or without a final `/`. Omitting paths makes the ticket read-only, and the reply says so. Use a separate ticket for a different assignment.
 
 If local admission returns `REFUSE_MANAGED`, check the execution mode in Studio. Continue existing managed assignments through Studio. A failed admission creates no local session to record. For a new run, an authorized operator with an enabled rollout can preview the team's managed workflow from its assigned folder inside the organization's target repository. Use the project's configured interpreter and supply the exact workflow ID.
 
