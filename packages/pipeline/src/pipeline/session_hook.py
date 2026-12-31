@@ -29,7 +29,7 @@ from .alignment import score_alignment
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
-from . import git_attribution, git_enforcement, manager_session, review_events
+from . import git_attribution, git_enforcement, manager_session, review_events, review_links
 from .pr_changelist_hook import run_on_complete
 from .redaction import redact_obj, redact_text
 from .session_management import direct_session_lock, session_file_lock
@@ -804,7 +804,12 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         resp["watchdog_checkpoint"] = note
     if state.get("last_git_check") is not None:
         resp["last_git_check"] = state["last_git_check"]
-    feedback_instructions = _role_feedback_instructions(state)
+    if work := state.get("review_assignment"):
+        resp["review_assignment"] = {key: work.get(key) for key in (
+            "request_id", "author_session", "author_role", "work_item_id", "round", "files", "decision")}
+    if review_note := review_links.note(state):
+        resp["review_note"] = review_note
+    feedback_instructions = review_links.instructions(state) + _role_feedback_instructions(state)
     if feedback_instructions:
         pack_text = resp["pack_text"]
         boundary = pack_text.rfind("\n\n## Handoff from Previous Step\n")
@@ -2566,6 +2571,14 @@ def record_session(
             "completed": False,
         }
 
+    if not experiment_id and not worktree:
+        try:
+            review_decision = review_links.decision(state, review_decision, outcome)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": redact_text(str(exc))}
+        if review_decision is not None:
+            initial_state = json.dumps(state, sort_keys=True)
+
     bind(state, ddir, session_id)
     mapped_actions, detected_shell = _normalize_actions(actions)
     write_resources = git_attribution.explicit_writes(mapped_actions)
@@ -2764,6 +2777,8 @@ def record_session(
                 state.pop("git_writer", None)
         _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         _append_run(ddir, row)
+        if review_note := review_links.note(state):
+            row["review_note"] = review_note
         if receipts and not git_attribution.publish(
             ddir, state, observed_at, receipts, session=_git_session_identity(state),
         ):
@@ -2772,6 +2787,10 @@ def record_session(
 
     recorded = row
     write_error = None
+    work = state.get("review_assignment")
+    linked = work and work["request_id"] == review_decision.get("request_id")
+    if linked:
+        work["decision"] = review_decision.get("decision")
 
     def persist_turn() -> None:
         nonlocal recorded, write_error
@@ -2792,7 +2811,9 @@ def record_session(
             write_error = redact_text(str(exc))
 
     try:
-        receipt = review_events.append_decision(ddir, state, review_decision, record_turn=persist_turn)
+        receipt = review_events.append_decision(
+            ddir, review_links.scope(state) if linked else state, review_decision, record_turn=persist_turn,
+        )
     except (ValueError, OSError, sqlite3.Error) as exc:
         return {"ok": False, "error": redact_text(str(exc))}
     if receipt["status"] == "conflict":
@@ -3197,6 +3218,30 @@ def _register_review(
     return review_events.open_request(data, author, reviewer, payload, automatic=automatic)
 
 
+def _link_review(
+    data: Path, canonical: Path, team: _TeamAdmission | None, org_id: str, root: Path,
+    reviewer_id: str, author_id: str, work_item: str | None, paths: list[str] | None,
+) -> dict:
+    """Open the ledger request for an admitted reviewer while both sessions are held still."""
+    with ExitStack() as stack:
+        for name in sorted({_session_path(data, key).name.casefold() for key in (author_id, reviewer_id)}):
+            stack.enter_context(session_file_lock(data, name))
+        _verify_mutation_route(team)
+        author, reviewer = _load_state(data, author_id), _load_state(data, reviewer_id)
+        review_links.check_author(author, author_id, reviewer_id, org_id=org_id,
+                                  team_id=team.route.team_id if team else None)
+        for directory in {canonical, data}:
+            if _managed_refusal(directory, author_id, author.get("workflow_run_id")):
+                raise ValueError("Managed review assignments use the workflow controller")
+        if not reviewer or reviewer.get("completed") or reviewer.get("cancelled"):
+            raise ValueError("The reviewer session is no longer active")
+        reviewer["review_assignment"] = review_links.link(
+            data, author, reviewer, root, work_item=work_item, paths=paths,
+        )
+        _save_state(data, reviewer_id, reviewer, atomic=True)
+        return _pack_response(reviewer)
+
+
 def _review_json(raw: str) -> dict:
     value = json.load(sys.stdin) if raw == "-" else json.loads(raw)
     if not isinstance(value, dict):
@@ -3377,6 +3422,9 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--auto-role", action="store_true")
     p_admit.add_argument("--assigned-paths", default=None)
     p_admit.add_argument("--repo", type=Path, default=None)
+    p_admit.add_argument("--reviews", metavar="AUTHOR_SESSION", help="Review this session's latest recorded turn")
+    p_admit.add_argument("--work-item", help="Job name shared by every review of the same work")
+    p_admit.add_argument("--submission", help="Files or folders to review. Defaults to the author's assigned paths")
 
     p_suggest = sub.add_parser("suggest-role")
     p_suggest.add_argument("--task", required=True)
@@ -3693,6 +3741,17 @@ def main(argv: list[str] | None = None) -> int:
                 out = review_events.resolve_request(ddir, state, _review_json(args.resolution_json))
             print(json.dumps(out))
             return 0
+        reviews = getattr(args, "reviews", None)
+        if args.cmd == "admit" and reviews is None and (args.work_item or args.submission):
+            raise ValueError("--work-item and --submission describe a review. Add --reviews")
+        if args.cmd == "admit" and reviews is not None:
+            if args.worktree is not None or args.experiment_id is not None:
+                raise ValueError("Review commands require organization-local paths")
+            args.data_dir = args.data_dir or org.data_dir
+            review_links.check_author(
+                _load_state(args.data_dir, reviews), reviews, args.session,
+                org_id=selected, team_id=team.route.team_id if team else None,
+            )
         submission = _review_json(args.submission_json) if review_handoff and args.submission_json is not None else None
         review_decision = None
         if args.cmd == "record" and args.review_decision_json is not None:
@@ -3728,6 +3787,20 @@ def main(argv: list[str] | None = None) -> int:
             label=args.label,
             claude_session=args.claude_session,
         )
+        if args.reviews is not None and out.get("ok") and not out.get("managed"):
+            try:
+                linked = _link_review(
+                    args.data_dir, canonical_data, team, selected,
+                    args.repo or root,
+                    args.session, args.reviews, args.work_item, _parse_assigned_paths(args.submission),
+                )
+                # Keep guides and suggestions from the admission reply.
+                out.pop("review_note", None)
+                out.update({key: linked[key] for key in ("pack_text", "review_assignment")})
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                out = {"ok": False, "admitted": True, "error": redact_text(
+                    f"The reviewer was admitted, but the review was not linked. {str(exc).rstrip('.')}. "
+                    "Fix this and run the same admission again.")}
     elif args.cmd == "suggest-role":
         out = suggest_role(args.task, knowledge_dir=args.knowledge_dir, workflow_id=args.workflow, team=team)
         if team is not None:
