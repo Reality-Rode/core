@@ -90,7 +90,7 @@ function DashboardUpdate() {
   }, [pathname]);
 
   async function update() {
-    if (!window.confirm("This updates all RealityRode files from the main branch and reloads this page. " + (hasUnstoredDrafts()
+    if (!window.confirm("This updates all RealityRode files to the latest release and reloads this page. " + (hasUnstoredDrafts()
       ? "This browser could not save your Studio edits, so the reload will lose them. Stage or copy them first. Continue anyway?"
       : "Studio keeps your unsaved policy, role and workflow edits in this browser. Save any open Guide first. Continue?"))) return;
     setUpdating(true);

@@ -3,6 +3,10 @@ from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import os
+from pathlib import Path
+import re
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -10,6 +14,14 @@ import pytest
 from pipeline import creative_memory, operator_store, workflow_access
 from pipeline.creative_memory import CreativeMemory, CreativeMemoryError
 from pipeline.org_context import resolve_org
+
+
+def _granted(number=1, **changes):
+    return {
+        "plan_id": f"{number:064x}", "pair_id": "t1-r1",
+        "granted_by": "Fixture operator", "granted_at": "2026-01-02T03:04:05Z",
+        "use": "operator-reference", **changes,
+    }
 
 
 def _example(number=1, *, topic="movement", expiry=None):
@@ -21,6 +33,7 @@ def _example(number=1, *, topic="movement", expiry=None):
         "applicability": "A synthetic comparison",
         "owner": "Fixture operator",
         "expires_at": expiry or (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        "permission": _granted(number),
         "reason": "Synthetic operator judgment",
         "preference": "A",
         "alternatives": {
@@ -310,3 +323,135 @@ def test_concurrent_withdraw_and_supersede_resolve_one_expected_version(project)
     assert "requested version" in refused
     recalled = project.store().recall("movement")
     assert len(recalled) == (1 if committed["status"] == "active" else 0)
+
+
+# Each call runs in its own process, so nothing survives in memory between steps.
+_STEP = """
+import json, sys
+from pathlib import Path
+from pipeline import workflow_access
+from pipeline.creative_memory import CreativeMemory
+from pipeline.org_context import resolve_org
+
+engine, profile, organization, method, *args = json.loads(sys.argv[1])
+workflow_access._profile_directory = lambda: Path(profile)
+print(json.dumps(getattr(CreativeMemory(resolve_org(Path(engine), organization)), method)(*args)))
+"""
+
+
+def test_two_projects_save_retrieve_withdraw_across_restarts(project):
+    other_project = project.base / "other-project"
+    other_project.mkdir()
+    project.manifest("other", project=other_project)
+    project.authorize("other", other_project)
+
+    def step(organization, method, *args):
+        request = json.dumps([str(project.engine), str(project.profile), organization, method, *args])
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", _STEP, request], capture_output=True, text=True, timeout=60, check=True,
+        )
+        return json.loads(done.stdout)
+
+    # The same pair and topic in both projects, with different text.
+    first = {**_example(), "brief": "First project brief"}
+    second = {**_example(), "brief": "Second project brief"}
+    receipt = step("studio", "remember", first)
+    step("other", "remember", second)
+    assert [row["brief"] for row in step("studio", "recall", "movement")] == ["First project brief"]
+    assert [row["brief"] for row in step("other", "recall", "movement")] == ["Second project brief"]
+
+    step("studio", "withdraw", receipt["memory_id"], receipt["version"])
+    for _ in range(2):
+        assert step("studio", "recall", "movement") == []
+    assert [row["brief"] for row in step("other", "recall", "movement")] == ["Second project brief"]
+
+
+def test_only_operator_commands_and_checks_can_read_examples():
+    # Automated use stays off until the owner accepts the retrieval results. A new
+    # reader, direct or through the operator command, must be added here on purpose.
+    root = Path(creative_memory.__file__).resolve().parents[4]
+    names = re.compile(r"\b(?:creative_memory|studio_memory|CreativeMemory)\b")
+    folders = [*root.glob("packages/*/src"), *(root / name for name in (
+        "integrations", "scripts", "dashboard/server", "dashboard/src", "dashboard/scripts",
+    ))]
+    assert all(folder.is_dir() for folder in folders)
+    readers = {
+        path.name for folder in folders for path in folder.rglob("*")
+        if path.suffix in {".py", ".ts", ".tsx", ".js", ".mjs", ".json", ".sh", ".ps1"} and path.is_file()
+        and names.search(path.read_text(encoding="utf-8"))
+    }
+    assert readers == {"creative_memory.py", "studio_memory.py", "creative_memory_checks.py"}
+
+
+@pytest.mark.parametrize("permission", [
+    None, True, {}, {"granted_by": "Fixture operator"}, _granted(extra="field"),
+    _granted(granted_by="Someone else"), _granted(granted_by=None),
+    _granted(3), _granted(pair_id="t1-r2"),
+    _granted(use="automated"), _granted(use=["operator-reference"]),
+    _granted(granted_at="yesterday"), _granted(granted_at="2999-01-01T00:00:00Z"),
+])
+def test_saving_requires_the_named_owners_permission(project, permission):
+    store = project.store()
+    unpermitted = {**_example(), "permission": permission}
+    without = {key: value for key, value in unpermitted.items() if key != "permission"}
+    for refused in (unpermitted, without):
+        with pytest.raises(CreativeMemoryError, match="permission"):
+            store.remember(refused)
+    created = store.remember(_example())
+    with pytest.raises(CreativeMemoryError, match="permission"):
+        store.supersede(created["memory_id"], 1, {**_example(2), "permission": permission})
+    (active,) = project.store().recall("movement")
+    assert active["version"] == 1 and active["permission"] == _granted()
+
+
+def _forget_permission(project):
+    """Rewrite the ledger as it was before permission was recorded."""
+    path = project.ledger()
+    ledger = json.loads(path.read_text(encoding="utf-8"))
+    for entry in ledger["entries"].values():
+        entry["example"].pop("permission")
+    path.write_text(json.dumps(ledger), encoding="utf-8")
+
+
+def test_earlier_examples_stay_hidden_until_permission_is_added(project):
+    created = [project.store().remember(_example(number)) for number in (1, 2)]
+    _forget_permission(project)
+    store = project.store()
+    assert store.recall("movement") == []
+    waiting = store.pending()
+    assert [{key: row[key] for key in receipt} for row, receipt in zip(waiting, created, strict=True)] == [
+        {**receipt, "status": "needs_permission"} for receipt in created
+    ]
+    assert [(row["owner"], row["plan_id"], row["pair_id"], row["topic"]) for row in waiting] == [
+        ("Fixture operator", f"{number:064x}", "t1-r1", "movement") for number in (1, 2)
+    ]
+    assert all(row.keys() == {*created[0], "owner", "plan_id", "pair_id", "topic", "expires_at"} for row in waiting)
+
+    first, second = (receipt["memory_id"] for receipt in created)
+    for version, permission in (
+        (1, None), (1, _granted(granted_by="Someone else")), (1, _granted(use="automated")),
+        (1, _granted(granted_at="2999-01-01T00:00:00Z")), (1, _granted(2)), (2, _granted()),
+    ):
+        with pytest.raises(CreativeMemoryError):
+            store.permit(first, version, permission)
+    assert store.recall("movement") == [] and store.pending() == waiting
+
+    assert store.permit(first, 1, _granted()) == created[0]
+    (active,) = project.store().recall("movement")
+    assert active["memory_id"] == first and active["permission"] == _granted()
+    with pytest.raises(CreativeMemoryError, match="already"):
+        store.permit(first, 1, _granted())
+
+    # A hidden example can still be withdrawn, and permission cannot bring it back.
+    assert store.withdraw(second, 1)["status"] == "withdrawn"
+    with pytest.raises(CreativeMemoryError):
+        store.permit(second, 2, _granted(2))
+    assert project.store().pending() == []
+
+
+def test_altered_permission_in_the_ledger_is_refused(project):
+    project.store().remember(_example())
+    path = project.ledger()
+    path.write_text(path.read_text(encoding="utf-8").replace("operator-reference", "automated"), encoding="utf-8")
+    with pytest.raises(CreativeMemoryError):
+        project.store().recall("movement")
