@@ -5,8 +5,11 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
+import time
 
 from pipeline import claude_hook, grok_hook, grok_plugin
+from pipeline.session_management import session_file_lock
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -208,6 +211,57 @@ def test_the_end_is_marked_without_loading_the_adapter(tmp_path):
     for event in ({"session_id": AGENT, "agent_type": "general-purpose"}, {"session_id": "../" + AGENT}, {}):
         assert "is not active" in end(**event)["systemMessage"]
     assert not (drafts / AGENT / "ended").exists()
+
+
+def test_the_first_prompt_records_an_earlier_session(fire):
+    """Grok Build waits for this hook. It does not wait for the one at the start, which a short run can outlast."""
+    _start(fire)
+    _tool(fire, "PostToolUse", "write", tool_input={"file_path": "src/a.py"})
+    fire("SessionEnd")
+    records, later = fire.data / "role-runs.jsonl", {"session_id": NESTED}
+    assert fire("SessionStart", source="new", **later) == {} and not records.exists()
+    fire("UserPromptSubmit", prompt=IMPLEMENT, **later)
+    [record] = [json.loads(line) for line in records.read_text(encoding="utf-8").splitlines()]
+    assert record["id"] == f"run-{SESSION}-1"
+    # A resumed session records others when it starts.
+    fire("SessionEnd", **later)
+    fire("SessionStart", source="load")
+    assert len(records.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_a_damaged_earlier_session_does_not_hide_that_this_one_is_active(fire):
+    _start(fire)
+    fire("SessionEnd")
+    saved = fire.data / "grok-sessions" / SESSION / "state.json"
+    state = json.loads(saved.read_text(encoding="utf-8"))
+    saved.write_text(json.dumps({name: value for name, value in state.items() if name != "open"}), encoding="utf-8")
+    later = {"session_id": NESTED}
+    message = fire("UserPromptSubmit", prompt=IMPLEMENT, **later)["systemMessage"]
+    assert "could not record earlier tasks" in message and "not active" not in message
+    assert ACTIVE + NESTED in _tool(fire, "PostToolUse", "list_dir", **later)["additionalContext"]
+
+
+def test_a_waiting_hook_continues_soon_after_the_other_ends(tmp_path):
+    """Windows looks at a lock only once a second by default."""
+    def waited():
+        taken, free, times = threading.Event(), threading.Event(), []
+
+        def hold():
+            with session_file_lock(tmp_path, "a"):
+                taken.set()
+                free.wait(10)
+                times.append(time.monotonic())
+
+        other = threading.Thread(target=hold)
+        other.start()
+        assert taken.wait(10)
+        threading.Timer(0.2, free.set).start()
+        with session_file_lock(tmp_path, "a"):
+            times.append(time.monotonic())
+        other.join()
+        return times[1] - times[0]
+
+    assert min(waited() for _ in range(3)) < 0.5  # A busy computer can delay one of them.
 
 
 def test_the_size_comes_from_the_end_of_the_log(tmp_path):
