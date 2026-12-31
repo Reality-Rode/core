@@ -411,6 +411,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-13. Managed workflow isolation study
 
+**Status.** [The study](claude-isolation.md) is written. The owner chose option A on 30 December 2026: the installed program with strict flags and a check before any text is sent. The study names six weaknesses that come with it.
+
 **Problem.** Managed work requires a fresh thread, denied tools and a verified structured result. It is not yet known how well Claude Code can prove these (F14).
 
 **Files.** New `docs/plans/claude-isolation.md` and offline experiments under `T/claude_code/isolation/`. No production code.
@@ -474,7 +476,7 @@ Work can start on the recommended defaults. D3 and D4 need an answer only when t
 | D1 | Which Claude models should roles suggest? | Opus 5.6 for planning, coordination and both review roles. Sonnet 5.6 for implementation, testing and research. Haiku 5.5 for monitoring. This is a starting point, not a measured result. | CC-01 merge |
 | D2 | Should Studio keep copy and paste after automatic drafting works? | Yes, as a fallback for people without Claude Code. | CC-11 |
 | D3 | How much may live tests spend? | No live calls until a limit is set. Offline tests need no account. | CC-10 live check, CC-15 |
-| D4 | Should Claude run managed workflows? | Decide after CC-13. Milestones A and B do not depend on it. | CC-14 |
+| D4 | Should Claude run managed workflows? | **Yes, option A of the [isolation study](claude-isolation.md)**, chosen on 30 December 2026. | CC-14 |
 
 ## 8. Main risks
 

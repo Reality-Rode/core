@@ -1,14 +1,25 @@
 ## Summary
 
-Claude Code can run each RealityRode role as its own agent.
+Study whether Claude Code can run managed workflow steps with the guarantees Codex gives today (CC-13). No product code changes.
 
 ## Changes
 
-- The plugin has one agent for each default role, such as `realityrode:rr-reviewer`, with that role's Claude model. Agents of read-only roles have no editing tools.
-- `realityrode.py agents` generates the files. For an organization it previews them, then writes them to the project. It does not replace a file that it did not generate, and it does not follow links.
-- An agent gets exactly the role in its name. Before, the hook guessed a role from the name. If the role can't be assigned, the agent may not edit.
+- [`docs/plans/claude-isolation.md:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/docs/plans/claude-isolation.md#L1) compares the options, marks each guarantee and recommends one.
+- [`packages/pipeline/tests/claude_code/isolation/test_print_mode.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/test_print_mode.py#L1) tests the installed program with planted files, plugins, commands and variables.
+- [`packages/pipeline/tests/claude_code/isolation/test_agent_sdk.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/test_agent_sdk.py#L1) and [`packages/pipeline/tests/claude_code/isolation/test_container.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/test_container.py#L1) test the Agent SDK and a locked-down container. Both skip unless set up.
+- [`packages/pipeline/tests/claude_code/isolation/isolation_kit.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/isolation_kit.py#L1) holds the strict flags and the check that runs before any text is sent.
+- [`packages/pipeline/tests/claude_code/claude_rig.py:L95`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/claude_rig.py#L95) also records text that is sent only to count tokens.
+
+## Why
+
+CC-14 needed an option chosen from evidence. The owner chose option A, the installed program.
+
+## Subsystem Impact
+
+Documentation and tests only. The Claude Code jobs in CI also run the new print mode tests.
 
 ## Verification
 
-- A test fails when a role changes and its agent file does not.
-- A test with the real Claude Code CLI, offline, shows a reviewer agent running on its model with only the reviewer's instructions and no editing tools.
+- All 34 isolation tests pass offline on Windows with Claude Code 2.1.358, Agent SDK 0.2.205 and a Linux container.
+- No account was used and no request left the computer.
+- An independent review found two gaps in the first version. Both are closed and tested: messages from other sessions, and a check that sent the role instructions.
