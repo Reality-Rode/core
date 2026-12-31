@@ -1,8 +1,6 @@
 # Use RealityRode with Codex
 
-RealityRode gives each Codex session a role with rules and keeps a record of the work. You run no RealityRode commands for this.
-
-**It does not stop edits yet.** An edit that the role does not allow goes through and is reported when the task is recorded.
+RealityRode gives each Codex session a role with rules, stops edits that the role does not allow and keeps a record of the work. You run no RealityRode commands for this.
 
 It was tested offline with Codex 0.180.0 on Linux and Windows, with scripted replies instead of a real model. It has not been tested on a Mac.
 
@@ -40,6 +38,9 @@ If you set up the RealityRode knowledge server by hand, remove that entry. The p
 ## Work as usual
 
 - **Your first message chooses a role**, and Codex is told its rules. Later messages keep the role.
+- **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
+- **Other commands, including tests, need your permission** in these roles. Codex shows you the command and a code. Reply with only `allow <code>` if you expected it. This lasts until the task or role changes.
+- **If a role has assigned paths**, patches to other files are stopped. Other shell commands can still write there, and the record reports it.
 - **A finished task** is recorded by Codex with its outcome, or with `$realityrode:complete`. Codex may ask you to allow the command, because it saves outside your project. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask Codex. Its session notes hold the commands.
 - **Agents** that Codex starts get their own role and record.
@@ -58,8 +59,11 @@ codex plugin marketplace remove realityrode-local
 
 Your session records stay in the `data` folder.
 
+Remove the plugin before you move or delete the RealityRode folder. Codex blocks messages and commands if it can't find the hook's file.
+
 ## Good to know
 
+- **The check can miss an edit.** Codex runs a call if the hook takes longer than a minute or its Python program is gone. The record still reports changed files that the role does not allow.
 - Token use appears in the usage report only for sessions inside the RealityRode folder. For other projects it shows as unavailable.
 - Role instructions use some of your Codex usage in every session.
 - Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. The name of a new task is the short summary Codex gives it.

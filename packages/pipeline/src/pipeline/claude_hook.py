@@ -61,7 +61,7 @@ _OTHER_TOOLS = (
     "WebFetch", "WebSearch", "Workflow",
 )
 _READING_MCP_TOOL = re.compile(
-    r"mcp__(plugin_realityrode_)?realityrode-knowledge__(retrieve|search|metadata|status)")
+    r"mcp__(plugin_realityrode_)?realityrode[-_]knowledge__(retrieve|search|metadata|status)")
 # How to register the policy hook. A crash or timeout must block the call, which needs this version.
 POLICY_MATCHER = f"^(?!({'|'.join(_OTHER_TOOLS)})$)"
 POLICY_ON_FAILURE = "block"
@@ -82,6 +82,7 @@ class Adapter:
     module = "pipeline.claude_hook"
     drafts = "claude-sessions"
     events = EVENTS
+    other_tools = _OTHER_TOOLS
     context_limit: int | None = None
 
     def __init__(self, args: argparse.Namespace) -> None:
@@ -448,7 +449,7 @@ class Adapter:
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         """Decide one tool call from the limits that the harness saved for this session."""
         tool = str(event.get("tool_name") or "")
-        if tool in _OTHER_TOOLS or _READING_MCP_TOOL.fullmatch(tool):
+        if tool in self.other_tools or _READING_MCP_TOOL.fullmatch(tool):
             return {}
         arguments = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
         _require_version()
@@ -475,8 +476,8 @@ class Adapter:
                 instead = ("Describe the change in your reply, or ask the user whether to change the role." if role
                            else f"Ask the user to send a new message, or run `{self.command('check')}`.")
                 return _decision("deny", f"{who} may not edit files. {instead}")
-            path = str(arguments.get("file_path") or arguments.get("notebook_path") or "")
-            outside = next((scope for scope in assigned or scopes if not _assigned(path, event, state, scope)), None)
+            outside = next((scope for scope in assigned or scopes for path in self.targets(event) or [""]
+                            if not _assigned(path, event, state, scope)), None)
             if outside is None:
                 return {}
             return _decision("deny", f"{who} may edit only {json.dumps(outside.get('assigned_paths') or [])}. Work inside "
@@ -487,15 +488,23 @@ class Adapter:
             if self._only_records(command) or (
                     _only_reads(command) if read_only else not _LIMIT_CHANGE.search(re.sub(r"[\"'`^\\]", "", command))):
                 return {}
-            return _decision("ask", f"{who} has limits that this command could go around. Allow it only if it "
-                                    "changes nothing the role may not change.")
-        return _decision("ask", f"RealityRode does not know whether {tool} can change files, and {who[0].lower()}{who[1:]} "
-                                "has limits on edits.")
+            return self.ask(event, state, f"{who} has limits that this command could go around. Allow it only if it "
+                                          "changes nothing the role may not change.")
+        return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
+                                      f"{who[0].lower()}{who[1:]} has limits on edits.")
+
+    def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
+        """Let the user decide about this call."""
+        return _decision("ask", reason)
+
+    def targets(self, event: dict[str, Any]) -> list[str]:
+        """Return every file that a call could change."""
+        return self.edited(event)
 
     def _only_records(self, command: str) -> bool:
         """The session must be able to finish its own task."""
-        command, complete = command.strip().removeprefix("& "), self.command("complete") + " "
-        return command == self.command("check") or (
+        command, complete = command.strip().removeprefix("& "), self.command("complete").removeprefix("& ") + " "
+        return command == self.command("check").removeprefix("& ") or (
             command.startswith(complete) and _PLAIN_ARGUMENTS.fullmatch(command.removeprefix(complete)) is not None)
 
     def _own_call(self, command: str) -> bool:

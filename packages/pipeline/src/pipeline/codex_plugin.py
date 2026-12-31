@@ -43,7 +43,7 @@ def build(folder: Path, launcher: list[str]) -> None:
     })
     _write(plugin / ".codex-plugin" / "plugin.json", {
         "name": PLUGIN, "version": "0.1.0",
-        "description": "Gives each Codex session a RealityRode role and its policies, and records the work.",
+        "description": "Gives each Codex session a RealityRode role and its policies, checks edits and records the work.",
         "skills": "./skills/", "hooks": "./hooks/hooks.json", "mcpServers": "./.mcp.json",
     })
     _write(plugin / ".mcp.json", {"mcpServers": {

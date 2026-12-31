@@ -13,12 +13,17 @@ MODES = ("setup", "hook", "knowledge", "doctor")
 
 
 def failed(mode, arguments, reason):
-    """A hook must answer in JSON. A failing exit code could block the user's prompt."""
+    """A hook must answer in JSON. A failing exit code could block the user's prompt, or let an edit through."""
     reason = "RealityRode is not active: {}.".format(reason)
     if mode != "hook":
         print(reason, file=sys.stderr)
         return 1
-    print(json.dumps({"systemMessage": reason}))
+    reply = {"systemMessage": reason}
+    if "PreToolUse" in arguments:
+        reply["hookSpecificOutput"] = {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": reason + " The role's limits could not be checked. Tell the user."}
+    print(json.dumps(reply))
     return 0
 
 
@@ -51,6 +56,10 @@ def main(arguments):
         return codex_plugin.setup(arguments, launcher) if mode == "setup" else codex_plugin.doctor(choice + arguments, launcher)
     except ImportError as error:
         return failed(mode, arguments, "this Python program lacks a RealityRode package ({})".format(error))
+    except Exception as error:
+        if mode != "hook":
+            raise
+        return failed(mode, arguments, "it stopped with {}".format(type(error).__name__))
 
 
 if __name__ == "__main__":

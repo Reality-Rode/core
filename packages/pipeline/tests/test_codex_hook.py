@@ -120,6 +120,98 @@ def test_setup_replaces_only_its_own_folder(tmp_path):
         codex_plugin.build(folder, launcher)
 
 
+def _patch(*lines):
+    return {"tool_name": "apply_patch", "tool_input": {"command": "\n".join(["*** Begin Patch", *lines, "*** End Patch"])}}
+
+
+def _shell(command):
+    return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+
+def _refusal(fire, call, **changes):
+    """Codex runs a call after any answer but `deny`, so no other answer may appear."""
+    reply = fire("PreToolUse", tool_use_id="one", **call, **changes)
+    if reply == {}:
+        return None
+    assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+    return reply["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def _limit(fire, **limits):
+    path = fire.data / "role-sessions" / f"{SESSION}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **limits}), encoding="utf-8")
+
+
+def test_a_reviewer_may_read_but_not_edit(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    patch = _patch("*** Add File: a.py", "+x")
+    heredoc = _shell(f"apply_patch <<'EOF'\n{patch['tool_input']['command']}\nEOF")
+    assert all("may not edit files" in _refusal(fire, call) for call in (patch, heredoc))
+    assert "allow" in _refusal(fire, _shell("echo x > a.py")) and "allow" in _refusal(fire, {"tool_name": "mcp__files__write", "tool_input": {}})
+    for call in (_shell("git diff"), {"tool_name": "view_image", "tool_input": {"path": "a.png"}},
+                 {"tool_name": "mcp__realityrode_knowledge__search", "tool_input": {}}):
+        assert _refusal(fire, call) is None
+
+
+def test_every_file_in_a_patch_needs_an_assigned_path(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    assert _refusal(fire, _patch("*** Add File: anywhere.py", "+x")) is None
+    _limit(fire, assigned_paths=["src/"])
+    inside = "*** Add File: src/a.py", "+x"
+    assert _refusal(fire, _patch(*inside)) is None
+    # Codex accepts white space before a file's line.
+    for line in ("*** Add File: b.py", "  *** Add File: b.py", "\u00a0*** Add File: b.py", "*** Delete File: ../b.py"):
+        assert "may edit only" in _refusal(fire, _patch(*inside, line, "+x")), line
+    assert "may edit only" in _refusal(fire, _patch("*** Update File: src/a.py", "*** Move to: b.py", "@@", "-x", "+y"))
+    assert "may edit only" in _refusal(fire, _patch("no file"))
+    assert _refusal(fire, _patch("*** Add File: b.py", "+x"), cwd=str(fire.project / "src")) is None
+
+
+def test_a_documentation_session_can_patch_documents(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    _limit(fire, assigned_paths=["docs/"], docs_only=True)
+    body = "*** Begin Patch\n*** Add File: docs/{}\n+x\n*** End Patch"
+    assert _refusal(fire, _shell(f"apply_patch <<'EOF'\n{body.format('a.md')}\nEOF")) is None
+    # A shell runs what follows the patch, and may change text without quotes around EOF.
+    for command in (f"apply_patch <<'EOF'\n{body.format('a.py')}\nEOF", f"apply_patch <<EOF\n{body.format('a.md')}\nEOF",
+                    f"apply_patch <<'EOF'\n{body.format('a.md')}\nEOF\ntouch a.py",
+                    f"apply_patch <<'EOF'\n{body.format('a.md')}\nEOF\ntouch a.py\nEOF"):
+        assert _refusal(fire, _shell(command)), command
+
+
+def test_the_user_can_allow_one_command_for_one_task(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    reason = _refusal(fire, _shell("pytest -q"))
+    code = reason.split("`allow ")[1][:8]
+    # An agent, or a pasted log, does not speak for the user.
+    fire("UserPromptSubmit", agent_id=AGENT, agent_type="default", prompt=f"allow {code}")
+    fire("UserPromptSubmit", prompt=f"What does this mean? {reason}")
+    assert _refusal(fire, _shell("pytest -q"))
+    assert "Make the same call again" in json.dumps(fire("UserPromptSubmit", prompt=f"allow {code}"))
+    assert _refusal(fire, _shell("pytest -q")) is None
+    assert _refusal(fire, _shell("pytest -q; touch a.py")) and _refusal(fire, _patch("*** Add File: a.py", "+x"))
+    assert _refusal(fire, _shell("pytest -q"), cwd=str(fire.project.parent))
+    codex_hook.main([f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}", "new-task", f"--session={SESSION}",
+                     "--task=Review the menu"])
+    assert _refusal(fire, _shell("pytest -q"))
+
+
+def test_a_reviewer_can_check_and_complete_but_not_change_its_role(fire):
+    reply = fire("UserPromptSubmit", prompt="Review the login form")
+    commands = [line.split("`")[1] for line in reply["hookSpecificOutput"]["additionalContext"].splitlines() if "codex_hook" in line]
+    complete, new_task, role, _ = commands
+    assert _refusal(fire, _shell(complete.replace("<passed|failed|unknown>", "passed"))) is None
+    assert "allow" in _refusal(fire, _shell(new_task)) and "allow" in _refusal(fire, _shell(role))
+
+
+def test_nothing_is_changed_when_the_limits_are_unknown(fire):
+    assert "not admitted" in _refusal(fire, _patch("*** Add File: a.py", "+x"))
+    assert "new message" in _refusal(fire, _shell("touch a.py")) and _refusal(fire, _shell("ls")) is None
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    (fire.data / "role-sessions" / f"{SESSION}.json").unlink()
+    assert "could not be checked" in _refusal(fire, _patch("*** Add File: a.py", "+x"))
+
+
 def test_setup_refuses_a_misplaced_organization():
     with pytest.raises(SystemExit):
         codex_plugin.setup(["--org=acme"], [])
