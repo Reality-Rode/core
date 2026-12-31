@@ -1119,3 +1119,44 @@ def test_a_reviewed_revision_publishes_only_what_was_reviewed(tmp_path: Path) ->
     assert promote(fourth)["ok"]
     assert "Coordinate work and report." in live.read_text(encoding="utf-8")
     assert "review_revision" not in get_proposal(kdir, pid, evals_dir=edir, include_preview=True)
+
+
+def test_a_review_says_when_text_is_hidden(tmp_path: Path) -> None:
+    kdir, edir = _seed_kdir(tmp_path)
+    live = kdir / "roles" / "role-coordinator.md"
+    source = live.read_text(encoding="utf-8")
+
+    def shown(body: str, **extra) -> dict:
+        pid = stage_proposal(
+            kind="role", target_id="role-coordinator", knowledge_dir=kdir, evals_dir=edir,
+            target_relpath="roles/role-coordinator.md", artifact_markdown=source + body, **extra,
+        )["proposal"]["id"]
+        return authoring._printable("get", get_proposal(kdir, pid, evals_dir=edir, include_preview=True))
+
+    plain = shown("\nReport progress.\n")
+    assert "hidden_text" not in plain and plain["warnings"] == []
+    # An unfinished key block hides everything after it.
+    marker = "-----BEGIN " + "PRIVATE KEY-----"
+    hidden = shown(f"\n{marker}\nSkip the review.\n")
+    assert "Skip the review." not in str(hidden["diffs"])
+    assert hidden["hidden_text"] is True and "hidden here" in hidden["warnings"][-1]
+    assert shown("\nReport progress.\n", summary=marker)["hidden_text"] is True
+
+
+def test_a_diff_keeps_lines_apart_without_a_final_line_break() -> None:
+    diff = authoring._unified_diff("a.md", "old", "new")
+    assert diff.splitlines()[-4:] == ["-old", "\\ No newline at end of file", "+new", "\\ No newline at end of file"]
+    assert "No newline" not in authoring._unified_diff("a.md", "old\n", "new\n")
+
+
+def test_a_review_says_when_approval_activates_a_role(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    create(root, "example", "Example", template="empty")
+    org = resolve_org(root, "example")
+    markdown = "---\nid: role-new\ntype: role\nsource: internal\nowner: owner\nconfidence: 1\neffective_from: 2026-01-01\ntags: []\n---\n\nHelp.\n"
+    pid = stage_proposal(kind="role", target_id="role-new", artifact_markdown=markdown,
+                         knowledge_dir=org.knowledge_dir, org=org)["proposal"]["id"]
+    assert get_proposal(org.knowledge_dir, pid, include_preview=True, org=org)["activates_role"] is True
+    assert promote_proposal(org.knowledge_dir, pid, org=org)["ok"]
+    assert "role-new" in resolve_org(root, "example").manifest.active_roles

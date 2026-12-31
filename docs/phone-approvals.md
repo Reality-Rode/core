@@ -27,6 +27,7 @@ Opening a proposal shows the full diff, warnings and check results. Invisible ch
 Some proposals need Studio on the computer. The phone shows why and does not offer to approve them:
 
 - The change removes a safeguard.
+- Part of its text looks like a password or key, so the dashboard hides it. You could not read all of what you approve.
 - A run or session in progress still uses the definition, or that could not be checked.
 - The review is out of date or incomplete.
 

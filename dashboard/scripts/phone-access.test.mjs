@@ -30,12 +30,13 @@ async function setup(t, { details = {}, blockers = { runs: [], sessions: [] }, b
   const clock = { now: Date.now() };
   const writes = [];
   const all = { one: reviewed(proposal("one"), { review_revision: REVISION }), ...details };
-  const state = { all, blockers };
+  const state = { all, blockers, onReview: undefined };
   const backend = {
     organizations: async () => [{ id: "default", name: "Default" }, { id: "rts-studio", name: "RTS Studio" }],
     author: async (org, target, body) => {
       if (broken.includes(org)) throw new Error("Broken");
       if (target === "proposals?status=staged") return { proposals: org === "rts-studio" ? Object.values(state.all).map(item => item.proposal) : [] };
+      if (target.startsWith("proposals?id=")) await state.onReview?.();
       if (target.startsWith("proposals?id=")) return state.all[new URLSearchParams(target.split("?")[1]).get("id")] ?? Promise.reject(new Error("Not there"));
       if (target === "manage-runs") return state.blockers ?? Promise.reject(new Error("No answer"));
       writes.push([org, target, body]);
@@ -244,6 +245,8 @@ test("proposals that need the PC can't be approved, even by a direct request", a
   const ready = state.all.one;
   state.all.one = { ...ready, security_weakening_detected: true };
   await refused(/removes a safeguard/);
+  state.all.one = { ...ready, hidden_text: true };
+  await refused(/looks like a secret and is hidden/);
   state.all.one = { ...ready, policy_review_error: "The live definition changed." };
   await refused(/live definition changed/);
   state.all.one = { ...ready, review_revision: undefined };
@@ -266,6 +269,32 @@ test("rejecting discards the version that was read", async t => {
   assert.deepEqual(writes, []);
   assert.equal((await reject("2026-01-02T00:00:00Z")).status, 200);
   assert.deepEqual(writes, [["rts-studio", "discard", { id: "one", reason: "Rejected from a phone", author: "studio-phone" }]]);
+});
+
+test("disconnecting a phone or turning the page off stops a decision that is still being checked", async t => {
+  const { access, ask, connect, state, writes } = await setup(t);
+  for (const change of [() => ({ action: "disconnect", id: access.status().phones[0].id }), () => ({ action: "disable" })]) {
+    for (const [action, body] of [["approve", { revision: REVISION }], ["reject", { updated: "2026-01-02T00:00:00Z" }]]) {
+      const cookie = await connect();
+      state.onReview = async () => { state.onReview = undefined; await access.change(change()); };
+      const reply = await ask(`${target}/${action}`, { cookie, body }).catch(error => error);
+      assert.ok(reply.status === 401 || reply.code === "ECONNRESET", action);
+      assert.equal(state.onReview, undefined);
+      await access.change({ action: "disable" });
+      for (const phone of access.status().phones) await access.change({ action: "disconnect", id: phone.id });
+    }
+  }
+  assert.deepEqual(writes, []);
+});
+
+test("the phone is told what else approving does", async t => {
+  const manager_scope = { organization_id: "rts-studio", team_id: "payments", session_id: "s", assign_workflow: true };
+  const { ask, connect, state } = await setup(t);
+  const cookie = await connect();
+  const read = async () => (await ask(target, { cookie })).data;
+  assert.deepEqual([(await read()).team, (await read()).activates], [null, false]);
+  state.all.one = reviewed(proposal("one", { kind: "workflow", manager_scope }), { manager_review_revision: REVISION, activates_role: true });
+  assert.deepEqual([(await read()).team, (await read()).activates], ["payments", true]);
 });
 
 test("damaged settings let no phone in", async t => {

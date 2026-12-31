@@ -18,6 +18,7 @@ export function holdReason(
   if (proposal.status !== "staged") return `This proposal is already ${proposal.status}.`;
   const reviewError = detail.feedback_review_error ?? detail.manager_review_error ?? detail.policy_review_error;
   if (reviewError) return reviewError;
+  if (detail.hidden_text) return "Part of it looks like a secret and is hidden, so it cannot be reviewed in full here.";
   if (detail.security_weakening_detected ?? proposal.security_weakening_detected) {
     return isOwnerReviewed(proposal) ? "It removes a safeguard, so it cannot be approved."
       : "It removes a safeguard. Open it to confirm that decision by itself.";

@@ -591,6 +591,8 @@ export type AuthoringProposalDetail = {
   policy_review_revision?: string;
   policy_review_error?: string;
   review_revision?: string;
+  hidden_text?: boolean;
+  activates_role?: boolean;
 };
 
 export type AuthoringPreviewResponse = {

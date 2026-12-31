@@ -438,8 +438,10 @@ def _detect_security_weakening(
 
 
 def _unified_diff(relpath: str, old_text: str, new_text: str) -> str:
+    # A last line without a line break must not run into the next one.
     return "".join(
-        difflib.unified_diff(
+        line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
+        for line in difflib.unified_diff(
             old_text.splitlines(keepends=True),
             new_text.splitlines(keepends=True),
             fromfile=f"a/{relpath}",
@@ -1147,6 +1149,12 @@ def get_proposal(
         result["security_weakening_detected"] = prev["security_weakening_detected"]
         if "workflow" in prev:
             result["workflow"] = prev["workflow"]
+        if org is not None and org.manifest is not None:
+            try:
+                target = _confined_path(org.knowledge_dir, meta["target_relpath"])
+                result["activates_role"] = _new_role_manifest_update(org, meta, target) is not None
+            except (KeyError, OSError, ValueError, yaml.YAMLError):
+                pass  # Promotion reports it.
     return result
 
 
@@ -1585,7 +1593,19 @@ def _printable(command: str, out: dict[str, Any]) -> dict[str, Any]:
             "markdown": out.get("markdown", ""),
             "eval_yaml": out.get("eval_yaml", ""),
         }
-    return redact_obj(out)
+    shown = redact_obj(out)
+    if command == "get" and "diffs" in out:
+        reviewed = ("diffs", "eval_yaml", "warnings")
+        if (any(shown.get(key) != out.get(key) for key in reviewed)
+                or shown["proposal"].get("summary") != out["proposal"].get("summary")):
+            # The owner must know that this is not all of what would be published.
+            shown["hidden_text"] = True
+            shown["warnings"] = [
+                *(shown.get("warnings") or []),
+                "Part of this proposal looks like a secret and is hidden here. "
+                f"Read knowledge/proposals/{out['proposal'].get('id')} on your computer before approving.",
+            ]
+    return shown
 
 
 def _panel_read(root: Path, request: dict[str, Any]) -> dict[str, Any]:

@@ -123,6 +123,8 @@ async function open(org, item) {
     return failed(error);
   }
   if (turn !== shown) return;
+  // The proposal can have changed since the list was loaded.
+  heading.textContent = visible(detail.name);
   const files = Object.entries(detail.diffs);
   const actions = el("div", { className: "actions" });
   const act = async (action, body, done) => {
@@ -148,10 +150,10 @@ async function open(org, item) {
   const choose = () => actions.replaceChildren(
     el("button", { type: "button", className: "danger", text: "Reject", onclick: () => confirm(
       "Reject this proposal? Nothing changes, and it can't be reopened.", "Yes, reject", "danger",
-      () => act("reject", { updated: detail.updated }, `Rejected: ${item.name}`)) }),
+      () => act("reject", { updated: detail.updated }, `Rejected: ${visible(detail.name)}`)) }),
     el("button", { type: "button", className: "primary", text: "Approve", disabled: Boolean(detail.hold), onclick: () => confirm(
       `Approve and publish this to ${org.name}? It goes live now.`, "Yes, approve", "primary",
-      () => act("approve", { revision: detail.revision }, `Approved: ${item.name}`)) }),
+      () => act("approve", { revision: detail.revision }, `Approved: ${visible(detail.name)}`)) }),
   );
   choose();
   show(back, heading,
@@ -160,13 +162,14 @@ async function open(org, item) {
     detail.hold && el("p", { className: "warn", text: `Can't be approved here. ${detail.hold}` }),
     ...detail.warnings.map(text => el("p", { className: "warn", text })),
     detail.roles.length > 0 && el("p", { text: `Added to: ${detail.roles.join(", ")}` }),
-    detail.kind === "workflow" && el("p", { text: detail.team ? `For the team ${detail.team}` : "Goes live without joining a team. To choose a team, use Studio on your PC." }),
+    detail.team && el("p", { text: `Approving also adds this workflow to the team ${detail.team}.` }),
+    detail.creates && !detail.team && el("p", { text: "Goes live without joining a team. To choose a team, use Studio on your PC." }),
+    detail.activates && el("p", { text: "Approving also makes this new role active in the organization." }),
     detail.checks && el("p", { text: `Checks that pass: ${detail.checks.after} after this change, ${detail.checks.before} before.` }),
     detail.checks?.failing.length > 0 && el("p", { className: "bad", text: `Newly failing: ${detail.checks.failing.join(", ")}` }),
     el("h2", { text: "What changes" }),
     ...files.map(([file, diff]) => change(file, diff)),
     !files.length && el("p", { text: "No difference from the live version." }),
-    detail.evals && change("Checks saved with this change", detail.evals),
     actions,
   );
 }

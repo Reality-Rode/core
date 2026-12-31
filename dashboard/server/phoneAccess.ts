@@ -195,7 +195,8 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     const checks = detail.dry_run_summary;
     return {
       ...summary(proposal), revision, hold, roles: proposal.attach_roles, warnings: detail.warnings ?? proposal.warnings ?? [],
-      diffs: detail.diffs ?? {}, evals: detail.eval_yaml ?? null, team: proposal.workflow_team_id ?? null,
+      diffs: detail.diffs ?? {}, activates: detail.activates_role === true,
+      team: proposal.manager_scope?.assign_workflow ? proposal.manager_scope.team_id : null, creates: proposal.create_workflow === true,
       checks: checks && {
         before: `${checks.before_passed} of ${checks.before_total}`, after: `${checks.after_passed} of ${checks.after_total}`,
         failing: checks.newly_failing,
@@ -203,12 +204,13 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     };
   };
 
-  const approve = async (org: string, id: string, revision: unknown) => {
+  const approve = async (org: string, id: string, revision: unknown, stillAllowed: () => void) => {
     if (typeof revision !== "string" || !REVISION.test(revision)) throw new Refusal(400, "Open the proposal again before approving.");
     const { detail, revision: current, hold } = await review(org, id);
     if (hold) throw new Refusal(409, hold);
     if (current !== revision) throw new Refusal(409, "The proposal changed after you opened it. Read it again before approving.");
     const { feedback_scope, manager_scope } = detail.proposal;
+    stillAllowed();
     // The service checks the revision again under its own lock, so only what was read can go live.
     if (feedback_scope) await backend.author(org, "approve-feedback", { id, revision });
     else if (manager_scope) await backend.author(org, "approve-manager", { id, revision });
@@ -219,9 +221,10 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     }
   };
 
-  const reject = async (org: string, id: string, updated: unknown) => {
+  const reject = async (org: string, id: string, updated: unknown, stillAllowed: () => void) => {
     const { proposal } = await backend.author(org, `proposals?id=${id}`) as AuthoringProposalDetail;
     if (proposal.updated_at !== updated) throw new Refusal(409, "The proposal changed after you opened it. Read it again first.");
+    stillAllowed();
     await backend.author(org, "discard", { id, reason: "Rejected from a phone", author: "studio-phone" });
   };
 
@@ -282,10 +285,13 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     if (!ID.test(id) || !(await backend.organizations()).some(item => item.id === org)) throw new Refusal(404, "Not found");
     if (!action) return { status: 200, payload: await read(org, id) };
     const body = await readJson(req);
-    // The phone may have been disconnected while its request was arriving.
-    if (!signedIn(req)) throw new Refusal(401, "Sign in first.");
-    if (action === "approve") await approve(org, id, body.revision);
-    else await reject(org, id, body.updated);
+    // The checks take seconds. The owner may disconnect the phone or turn the page off meanwhile.
+    const current = server;
+    const stillAllowed = () => {
+      if (!current || server !== current || !signedIn(req)) throw new Refusal(401, "Sign in first.");
+    };
+    if (action === "approve") await approve(org, id, body.revision, stillAllowed);
+    else await reject(org, id, body.updated, stillAllowed);
     return { status: 200, payload: {} };
   };
 
