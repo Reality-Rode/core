@@ -1,26 +1,32 @@
 ## Summary
 
-When an active role outside the selected workflow fits a task clearly better, the admission reply now names it and says which ticket or workflow offers it. The chosen role and all permissions stay the same. Fixes [#146](https://github.com/Reality-Rode/core/issues/146).
+The dashboard's Update button and the install guides follow published releases instead of `main`.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/session_hook.py:L1249-L1291`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/session_hook.py#L1249-L1291) matches the task a second time against every role that the organization and team may use, for Studio organizations and directory teams only. It adds `outside_role` when such a role scores at least 1.5 higher than every step of the workflow.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1689`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/session_hook.py#L1689) writes the note, with the options that start the role, or advice to ask the owner.
-- [`packages/pipeline/src/pipeline/claude_hook.py:L324`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/claude_hook.py#L324) tells the user in Claude Code and Codex. Their adapters can't select another workflow themselves.
-- [`packages/pipeline/tests/test_role_outside_workflow.py:L1`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/tests/test_role_outside_workflow.py#L1) uses disposable organizations: a matching task, unrelated tasks, and roles that are excluded, inactive or not in the team. It also follows the advice in the note.
+- [`dashboard/server/dashboardUpdate.ts:L18-L81`](https://github.com/Reality-Rode/core/blob/claude/project-thread-kfxi53/dashboard/server/dashboardUpdate.ts#L18-L81) finds the highest `vX.Y.Z` tag on the official remote. A release checkout moves to it. A clean `main` fast-forwards to it, and a `main` already ahead waits for the next release. Previews, feature branches and other detached commits are left alone.
+- [`dashboard/src/components/shell.tsx:L93-L95`](https://github.com/Reality-Rode/core/blob/claude/project-thread-kfxi53/dashboard/src/components/shell.tsx#L93-L95) says the update installs the latest release.
+- [`dashboard/scripts/dashboard-update.test.mjs:L29-L107`](https://github.com/Reality-Rode/core/blob/claude/project-thread-kfxi53/dashboard/scripts/dashboard-update.test.mjs#L29-L107) covers both kinds of checkout, unreleased and preview versions, local edits, ignored files and offline use.
+- [`dashboard/README.md:L17-L25`](https://github.com/Reality-Rode/core/blob/claude/project-thread-kfxi53/dashboard/README.md#L17-L25) describes the new button.
+- [`README.md:L28-L54`](https://github.com/Reality-Rode/core/blob/claude/project-thread-kfxi53/README.md#L28-L54) and [`docs/claude-code.md:L14-L38`](https://github.com/Reality-Rode/core/blob/claude/project-thread-kfxi53/docs/claude-code.md#L14-L38) check out the latest release after cloning.
+- [`docs/claude-code.md:L81-L105`](https://github.com/Reality-Rode/core/blob/claude/project-thread-kfxi53/docs/claude-code.md#L81-L105) updates to the latest release, and tells people whose `main` is newer to wait.
+- [`docs/codex.md:L11-L12`](https://github.com/Reality-Rode/core/blob/claude/project-thread-kfxi53/docs/codex.md#L11-L12) keeps Codex users on `main` for now, because release 0.1.0 has no Codex plugin.
 
 ## Why
 
-These organizations choose only among the steps of the workflow. A better role was left out without a sign that it exists.
+The website now installs the latest release. The button only worked on `main`, so those installs never saw an update, and the guides still put new people on unreleased work.
+
+The button now appears for every newer release, not only when dashboard files differ, because the other packages matter to a release install too. It reads tags with Git rather than calling the GitHub API, so a `vX.Y.Z` tag counts as a release as soon as it is pushed.
+
+Release 0.1.0 contains the old button. Those installs must update by hand once.
 
 ## Subsystem Impact
 
-Role suggestion for Studio organizations and directory teams, for every provider. Matching runs twice there, which adds about 0.02 seconds for a short task.
+Dashboard updates and installation guides. No change to the harness, policies or records.
 
 ## Verification
 
-On Linux with Python 3.13:
-
-- `pytest -n4` in `packages/pipeline`, on this branch together with the next one ([#179](https://github.com/Reality-Rode/core/pull/179)): 3,778 passed, 33 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change. On this branch alone, the 636 tests for roles, sessions and hooks passed.
-- `python -m pipeline.ci_gate`: passed.
-- An independent review compared 270 replies with the branch below this one and found no change to any role, confidence, refusal or permission. It found that the first version's advice left out options, which is fixed and tested.
+- `npm test` in `dashboard`: 348 passed.
+- `npm run build` in `dashboard`: passed.
+- The new check against the real GitHub remote offers nothing to a `v0.1.0` checkout, which is the latest release.
+- The bash checkout command selected `v0.1.0` in a fresh clone. The PowerShell version was not run.
