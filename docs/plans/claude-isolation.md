@@ -2,6 +2,8 @@
 
 Can Claude Code run managed workflow steps with the guarantees that [Codex gives today](codex-isolation.md)? This study tested the installed program, the Claude Agent SDK and a container with Claude Code 2.1.358. It changes no product code.
 
+**Decision:** the owner chose option A on 30 December 2026.
+
 ## Recommendation
 
 **Choose option A: the installed `claude` program with strict flags, a fixed environment and a check before any text is sent.** Accept one exact version, keep it off by default and let each person use their own sign-in.
@@ -26,7 +28,7 @@ It keeps out everything the tests planted, needs no new dependency and works wit
 
 A and B differ by one flag, so CC-14 could support both. The Claude Agent SDK is not an option here. It starts the same program, so it adds no isolation, and it needs a new dependency.
 
-[CC-14](claude-code-compatibility.md) starts only after the owner chooses A, B or C.
+[CC-14](claude-code-compatibility.md) builds the chosen option.
 
 ## Guarantees
 

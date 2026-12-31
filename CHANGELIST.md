@@ -12,7 +12,7 @@ Study whether Claude Code can run managed workflow steps with the guarantees Cod
 
 ## Why
 
-CC-14 needs an option chosen from evidence. **The owner decides between options A to D in the study.** CC-14 does not start before that.
+CC-14 needed an option chosen from evidence. The owner chose option A, the installed program.
 
 ## Subsystem Impact
 
