@@ -7,7 +7,7 @@ Show the saved name of every role and policy in the dashboard, and make sure new
 - [`packages/pipeline/src/pipeline/team_maps.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/team_maps.py) reads `title` for roles and workflows. Before, only policies and definitions from guided setup had their names read.
 - [`dashboard/src/lib/displayNames.ts`](https://github.com/Reality-Rode/core/blob/fix/definition-names/dashboard/src/lib/displayNames.ts) looks up saved titles first, then the built-in names, then makes a name from the ID. The Agents, Traces, Checks, Economics, Correlation, Instructions and Studio pages all use it.
 - [`packages/pipeline/src/pipeline/authoring.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/authoring.py) refuses to stage a new role or policy without a title, and preview warns about it. `pipeline.new_doc` takes `--title`.
-- Studio's starter drafts, the AI drafting request and the Organization Manager instructions include a title. A rule suggested in chat without a title is named after its opening words.
+- Studio's starter drafts, the AI drafting requests for every provider and the Organization Manager instructions include a title. A rule suggested in chat without a title is named after its opening words.
 - [`packages/pipeline/src/pipeline/policy_metadata.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/policy_metadata.py) no longer writes a YAML alias when it edits the title of an older policy. Studio refused any later metadata edit to such a policy.
 - The game studio template's own roles and policies have titles.
 
