@@ -34,6 +34,16 @@ export const create = (launcher) => async ({ client, directory }) => {
     return answer.finally(() => running.delete(answer))
   }
 
+  // Without them the session still works, and the health check names the problem.
+  const agents = () => new Promise((resolve) => execFile(launcher[0], [...launcher.slice(1), "agents"],
+    { cwd: directory, env, timeout: 30_000, windowsHide: true }, (_, stdout) => {
+      try {
+        resolve(JSON.parse(stdout))
+      } catch {
+        resolve({})
+      }
+    }))
+
   const show = async (reply) => {
     if (!reply.systemMessage) return
     // Without the terminal interface nobody sees this. The model is told as well.
@@ -71,6 +81,8 @@ export const create = (launcher) => async ({ client, directory }) => {
       // PowerShell needs this before a quoted program.
       const call = !posix && doctor.startsWith("'") ? "& " : ""
       config.mcp = { "realityrode-knowledge": { type: "local", command: [...launcher, "knowledge"] }, ...config.mcp }
+      config.agent = { ...config.agent }
+      for (const [name, agent] of Object.entries(await agents())) config.agent[name] = { ...agent, ...config.agent[name] }
       config.command = { ...config.command }
       for (const name of ["check", "complete"]) {
         const [, description, template] = readFileSync(new URL(`commands/${name}.md`, import.meta.url), "utf8")

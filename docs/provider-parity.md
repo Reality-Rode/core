@@ -2,7 +2,7 @@
 
 Which RealityRode features and fixes work in each application, and what is missing. Checked on 31 December 2026 for [#162](https://github.com/Reality-Rode/core/issues/162).
 
-**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It also stops edits that a role does not allow and warns about large sessions. Each role can be a Codex agent. OpenCode has a plugin that admits and records sessions. It also stops edits that a role does not allow. It does not read token use yet.
+**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It also stops edits that a role does not allow and warns about large sessions. Each role can be a Codex or OpenCode agent. OpenCode has a plugin that admits and records sessions. It also stops edits that a role does not allow. It does not read token use yet.
 
 ## How it was checked
 
@@ -21,7 +21,7 @@ Which RealityRode features and fixes work in each application, and what is missi
 | Shell use noted in the record | **Works.** Run | **Works.** Run: `exec_command` is recognized | **Works.** Run: `bash` is recognized |
 | A role chosen from the first message ([#161](https://github.com/Reality-Rode/core/issues/161)) | **Works** with pull request 167. Run | **Works** with pull request 167. Run: "Rename the total function" started as the implementer | **Works** with the plugin. Run |
 | A later message keeps the role | **Works.** Run | **Works** with the plugin. Run | **Works** with the plugin. Run |
-| Each role available as its own agent | **Works.** Run: `test_claude_plugin_cli.py` | **Works** after its [optional setup](codex.md#role-agents). Run: `test_codex_plugin_cli.py` | **Missing.** Run: a hand-written agent file ran without the edit tools. [Gap 7](#gaps) |
+| Each role available as its own agent | **Works.** Run: `test_claude_plugin_cli.py` | **Works** after its [optional setup](codex.md#role-agents). Run: `test_codex_plugin_cli.py` | **Works** with the [plugin](opencode.md), without files. Run: `test_opencode_plugin_cli.py` |
 | Token use for each session | **Works** after its optional setup. Run | **Works** inside the RealityRode folder. Run: the tokens and role appeared in the usage report. For a project elsewhere they show as unavailable. See [reasons](#gaps-that-stay-for-now) | **Missing.** Run: shown as unavailable, not zero. [Gap 8](#gaps) |
 | Token use for each agent | **Works** after its optional setup. Run | **Works** with the plugin, inside the RealityRode folder. Run: an agent's turn is linked to its own record | **Missing.** Part of [gap 8](#gaps) |
 | Large-session warning during the work | **Works** after its optional setup. Run | **Works** with the [plugin](codex.md), without extra setup. Run: `test_codex_plugin_cli.py` | **Missing.** Run: no warning at 160,000 tokens. Part of [gap 8](#gaps) |
@@ -51,11 +51,10 @@ Live drafts for every connection belong to [#97](https://github.com/Reality-Rode
 
 ## Gaps
 
-Each row has its own issue. Gaps 1 to 6 and 9 are fixed: the Codex plugin admits and records sessions, checks edits and warns about large sessions, each role can be a Codex agent, Codex's shell tool is recognized, and OpenCode has a plugin with a guide and an edit check.
+Each row has its own issue. Gaps 1 to 7 and 9 are fixed: the Codex plugin admits and records sessions, checks edits and warns about large sessions, each role can be a Codex agent, Codex's shell tool is recognized, and OpenCode has a plugin with a guide, an edit check and an agent for each role.
 
 | # | Issue | Priority | What the check showed |
 | --- | --- | --- | --- |
-| 7 | [Offer each role as an OpenCode agent](https://github.com/Reality-Rode/core/issues/187) | P3 | `edit: deny` removed the edit and write tools. The shell stayed, and the plugin checks it |
 | 8 | [Show OpenCode token use and warn about large sessions](https://github.com/Reality-Rode/core/issues/188) | P3 | The plugin received token counts with each reply, including an agent's |
 
 ### Gaps that stay for now

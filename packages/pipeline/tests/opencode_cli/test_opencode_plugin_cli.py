@@ -156,6 +156,22 @@ def test_a_reviewers_edits_are_stopped(opencode, installed):
     assert (project / "shell.py").exists() and _problems(installed) == []
 
 
+def test_a_role_agent_has_its_role_and_cannot_edit(opencode, installed):
+    def script(request):
+        if "CHILD-TASK" in request.user:
+            return steps(shell("child", "echo x > child.txt"))(request)
+        return steps(call("task", "task", description="A part", prompt="CHILD-TASK implement it", subagent_type="rr-reviewer"))(request)
+
+    run = opencode.run("Implement a file", script)
+    requests = [request for request in run.requests if "CHILD-TASK" in request.user]
+    saved = _sessions(installed)
+    [child] = set(saved) - {run.session}
+    assert saved[child]["role_id"] == "role-reviewer" and _has(requests[0], saved[child]["pack_text"])
+    tools = {tool["function"]["name"] for tool in requests[0].body["tools"]}
+    assert "bash" in tools and not tools & {"edit", "write", "apply_patch"}
+    assert "`allow " in requests[-1].result("child") and not (opencode.project / "child.txt").exists()
+
+
 def test_the_agent_can_complete_its_task_and_change_its_role(opencode, installed):
     def script(request):
         if request.result("complete") is None:

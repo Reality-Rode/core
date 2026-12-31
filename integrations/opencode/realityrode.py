@@ -9,7 +9,7 @@ import runpy
 import sys
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-MODES = ("setup", "hook", "knowledge", "doctor")
+MODES = ("setup", "hook", "knowledge", "agents", "doctor")
 
 
 def failed(mode, arguments, reason):
@@ -53,6 +53,8 @@ def main(arguments):
             return opencode_hook.main(choice + arguments, launcher + ["hook"])
         from pipeline import opencode_plugin
 
+        if mode == "agents":
+            return opencode_plugin.print_agents(choice + arguments)
         return opencode_plugin.setup(arguments, launcher) if mode == "setup" else opencode_plugin.doctor(choice + arguments, launcher)
     except ImportError as error:
         return failed(mode, arguments, "this Python program lacks a RealityRode package ({})".format(error))
