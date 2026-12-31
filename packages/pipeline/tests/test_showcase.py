@@ -1,4 +1,5 @@
 """Shared and picked up images and video. Everything here is synthetic."""
+import base64
 from contextlib import closing
 import hashlib
 import io
@@ -1236,3 +1237,469 @@ def test_exports_and_packs_leave_previews_out(tmp_path, org_id):
     preview = write(source.parent / "data" / "previews" / "index.json", (place.previews / "index.json").read_bytes())
     pack = organization_pack.handle_pack(place.code, "source", {"action": "export", "kind": "role", "id": "role-artist"})
     assert preview.exists() and not any(mark.decode("latin-1") in json.dumps(pack) for mark in marks[:4])
+
+
+# Samples
+
+
+PAGE = b"<!doctype html><link rel=stylesheet href=css/app.css><script src=js/app.js></script>"
+
+
+def sample(place, files=None, folder="demo"):
+    for name, content in (files or {"index.html": PAGE, "js/app.js": b"let a = 1", "css/app.css": b"p{}"}).items():
+        write(place.app / folder / name, content)
+    return f"{folder}/index.html"
+
+
+def saved(place, name="demo/index.html"):
+    """The entry and files of the newest saved version, read as the format says."""
+    version = place.items()[name]["versions"][-1]
+    content = (place.media / f"{version['sha']}.sample").read_bytes()
+    assert hashlib.sha256(content).hexdigest() == version["sha"] and len(content) == version["size"]
+    magic, header, rest = content.split(b"\n", 2)
+    assert magic == b"RRSAMPLE1" and len(header) < 256 * 1024
+    listing, files = json.loads(header), {}
+    for file, size in listing["files"]:
+        files[file], rest = rest[:size], rest[size:]
+    assert rest == b""
+    return listing["entry"], files
+
+
+def test_a_sample_is_one_file_in_a_fixed_format(place):
+    reply = place.add(sample(place), caption="Try it")
+    assert reply["ok"] and reply["kind"] == "sample" and reply["stored"] and not reply["thumbnail"] and "note" not in reply
+    [name] = place.files()
+    # Written out, as the dashboard's server reads it.
+    assert (place.media / name).read_bytes() == (
+        b'RRSAMPLE1\n{"entry":"index.html","files":[["css/app.css",3],["index.html",%d],["js/app.js",9]]}\n' % len(PAGE)
+        + b"p{}" + PAGE + b"let a = 1")
+    [row] = place.board(unsorted=place.board()["projects"][0]["id"])["previews"]
+    assert (row["kind"], row["source"], row["title"], row["name"]) == ("sample", "shared", "Try it", "demo/index.html")
+
+
+def test_a_sample_does_not_depend_on_the_order_files_are_listed_in(place, monkeypatch):
+    place.add(sample(place))
+    real = os.listdir
+    monkeypatch.setattr(showcase.os, "listdir", lambda path: sorted(real(path), reverse=True))
+    os.utime(place.app / "demo" / "js" / "app.js", (1, 1))
+    assert place.add("demo/index.html")["version"] == 1 and len(place.files()) == 1
+
+
+def test_a_changed_sample_is_a_new_version(place):
+    given = sample(place, {"index.html": PAGE, "a.js": b"1"})
+    assert [place.add(given)["version"], place.add(given)["version"]] == [1, 1]
+    write(place.app / "demo" / "a.js", b"2")
+    assert place.add(given)["version"] == 2 and saved(place)[1]["a.js"] == b"2"
+    write(place.app / "demo" / "a.js", b"1")
+    assert place.add(given)["version"] == 2 and len(place.files()) == 2
+    # Another page in the same folder is its own sample.
+    write(place.app / "demo" / "other.HTM", PAGE)
+    assert place.add("demo/other.HTM")["version"] == 1 and saved(place, "demo/other.HTM")[0] == "other.HTM"
+
+
+def test_unusual_but_valid_names_and_contents_are_kept(place):
+    files = {"index.html": PAGE, "a b.js": b"\n{\n", "\u00e9t\u00e9 100%#1.css": b"", "deep/er/x.bin": bytes(range(256)),
+             "minified.min.js.map": b"{}"}
+    place.add(sample(place, files))
+    assert saved(place) == ("index.html", files)
+
+
+def test_system_files_are_left_out(place):
+    place.add(sample(place, {"index.html": PAGE, ".DS_Store": b"x", "img/Thumbs.db": b"x", "Desktop.ini": b"x"}))
+    assert list(saved(place)[1]) == ["index.html"]
+
+
+def test_a_sample_directly_in_the_project_folder_is_refused(place, monkeypatch):
+    write(place.app / "index.html", PAGE)
+    monkeypatch.setattr(showcase, "_sample_files", lambda folder: pytest.fail("listed"))
+    for given in ("index.html", place.app / "index.html", "./index.html"):
+        refused(place, given, "own folder")
+
+
+def test_sample_paths_outside_the_project_are_refused(place, tmp_path):
+    write(tmp_path / "private" / "index.html", PAGE)
+    sample(place)
+    for given in (tmp_path / "private" / "index.html", "../private/index.html", "demo/../../private/index.html",
+                  "demo/../demo/index.html", "//host/share/index.html", "demo/gone.html"):
+        refused(place, given)
+
+
+@pytest.mark.parametrize("name", [
+    ".env", ".git/config", ".hidden.js", "js/.cache/a.js", ".DS_Store/a.js", "run.exe", "a.py", "key.pem", "README", "a.zip"])
+def test_dot_names_and_other_types_refuse_the_whole_sample(place, name):
+    refused(place, sample(place, {"index.html": PAGE, name: b"x"}))
+
+
+@pytest.mark.parametrize("name", [
+    "credentials", "credentials.json", "js/aws-credentials.js", "secrets.txt", "client_secret_12.json", "clientSecret.json",
+    "id_rsa", "id_rsa.txt", "id_ed25519", "service-account.json", "serviceAccountKey.json", "private-key.txt", "api_keys.json",
+    "secrets/list.txt", "password.txt", "passwd.txt", "passwords.csv", "token.json", "tokens.txt", "access_token.json",
+    "password.json", "auth.json", "locales/en/auth.json", "auth.txt", "auth.csv", "auth.xml", "cookies.json", "accessKeys.csv", "root_accessKeys.csv", "cookies.txt", "cookies.csv",
+    "keystore.json", "wallet.json",
+    "recovery-codes.txt", "env.txt", "production.env.txt", "terraform.tfstate.json", "app-firebase-adminsdk-x1.json"])
+def test_names_of_secret_files_refuse_the_whole_sample(place, name):
+    refused(place, sample(place, {"index.html": PAGE, name: b"x"}), "passwords or keys")
+
+
+def test_ordinary_names_are_not_taken_for_secrets(place):
+    files = {name: b"x" for name in ("design-tokens.css", "secretary.js", "password-meter.js", "keyboard.js", "secret-door.png",
+                                     "android_rsa_free.txt", "token.js", "tokens.css", "tokens.json", "auth.js", "password.js",
+                                     "cookies.js", "wallet.svg", "wallet-animation.json", "accesskey.js", "environment.txt")}
+    assert place.add(sample(place, {"index.html": PAGE, **files}))["stored"]
+
+
+BODY = "MIIEvSYNTHETICkeyBODYthatIsNotARealOne0123456789+/abcdefghijklm"
+
+
+@pytest.mark.parametrize("content", [
+    f"-----BEGIN PRIVATE KEY-----\n{BODY}\n-----END PRIVATE KEY-----", f"-----BEGIN OPENSSH PRIVATE KEY-----\r\n{BODY}\r\n",
+    f"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n{BODY}\n",
+    json.dumps({"type": "service_account", "private_key": f"-----BEGIN PRIVATE KEY-----\n{BODY}\n"}),
+    f'const k = "-----BEGIN PRIVATE KEY-----\\n" +\n  "{BODY}"', f"-----BEGIN PGP PRIVATE KEY BLOCK-----\n\n{BODY}\n",
+    "const key='sk-" + "a1B2c3D4" * 6 + "'", "const key='sk-ant-api03-" + "a1B2_c3-D4" * 9 + "'",
+    "token: ghp_" + "a1B2" * 9, "github_pat_" + "a1B2" * 9, "id=AKIA" + "ABCD2345" * 2,
+    "id=ASIA" + "ABCD2345" * 2, "key: 'AIza" + "a1B2_" * 7 + "'", "xoxb-" + "1234567890-" * 2 + "a1B2" * 6,
+    "xoxp-" + "1234567890-" * 3 + "a1B2" * 8, "sk_" + "live_" + "a1B2" * 6, "rk_" + "live_" + "a1B2" * 6, "glpat-" + "a1B2_" * 4,
+    "npm_" + "a1B2" * 9, "aws_secret_access_key = " + "a1B2/" * 8, '{"secretAccessKey": "' + "a1B2+" * 8 + '"}',
+    "postgres://admin:" + "a1B2c3" + "@db.internal/x", "redis://:" + "a1B2c3" + "@10.0.0.1:6379",
+])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-16-le", "utf-16-be"])
+def test_keys_in_a_file_refuse_the_whole_sample(place, content, encoding):
+    given = sample(place, {"index.html": PAGE, "js/config.js": content.encode(encoding)})
+    refused(place, given, "js/config.js.*key")
+
+
+LIBRARY = (
+    # Lines as minified crypto, interface and network libraries have them.
+    '!function(e,t){"object"==typeof exports?module.exports=t():e.Lib=t()}(this,(function(){"use strict";'
+    'var token=e.token,password="password",apiKey=void 0,secret:this.secretOrKey;'
+    'getPrivateKey(){let e="-----BEGIN RSA PRIVATE KEY-----\\n";return e+=this.wordwrap(this.getPrivateBaseKeyB64())+"\\n",'
+    'e+="-----END RSA PRIVATE KEY-----"}'
+    'if(/-----BEGIN (?:RSA )?PRIVATE KEY-----([A-Za-z0-9+\\/=\\s]+)-----END/.exec(t))throw Error("bad key");'
+    'headers.Authorization="Bearer "+accessToken;i.setRequestHeader("Authorization","Bearer undefinedtoken");'
+    '.sk-cube-grid-container .sk-cubeGridScaleDelayAnimation{}#sk-container-id-1 div.sk-toggleable__content-wrapper{}'
+    'xmlns="http://www.w3.org/2000/svg";/* https://example.test/license */fetch("https://example.test/errors/"+code);'
+    '}));\n//# sourceMappingURL=lib.min.js.map\n')
+
+
+def test_a_minified_library_is_not_taken_for_a_secret(place):
+    blob = random.Random(5).randbytes(1_500_000)
+    files = {"index.html": PAGE, "lib.min.js": LIBRARY.encode() * 50, "blob.js": base64.b64encode(blob),
+             "blob-url.js": b"-sk-" + base64.urlsafe_b64encode(blob), "model.glb": blob}
+    reply = place.add(sample(place, files))
+    assert reply["stored"] and "note" not in reply and saved(place)[1] == files
+
+
+@pytest.mark.parametrize("content", [
+    "https://user:password@example.com", "ftp://me:s3cretish@files.example.org/a", "mongodb://user:<password>@host/db",
+    "postgres://app:${DB_PASSWORD}@db/x", "postgres://app:$DB_PASSWORD@db/x", "https://user:xxxxxxxx@host", "http://a:b@c/",
+    "https://cdn.jsdelivr.net:443/npm/@scope/a", 'x="https://"+user+":"+secret+"@"+host', "https://your-name:your-password@host",
+    "xoxb-your-token-goes-here-please", "sk_live_yourStripeSecretKeyHere", "glpat-your-token-goes-here", "sk_test_" + "a1B2" * 6,
+    "npm_config_registry_and_some_more_words_here", "ASIAPACIFIC", "aws_secret_access_key = YOUR_KEY",
+    "eyJhbGciOiJub25lIn0.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJl", "Authorization: Bearer abcdefghijklmnop", '{"password": "hunter2hunter2"}',
+])
+def test_placeholders_and_ordinary_values_are_not_taken_for_secrets(place, content):
+    assert place.add(sample(place, {"index.html": PAGE, "js/config.js": content.encode()}))["stored"]
+
+
+KEYS = ["ghp_" + "a1B2" * 9, "AKIA" + "ABCD2345" * 2]
+
+
+@pytest.mark.parametrize("key", KEYS)
+@pytest.mark.parametrize("name,before,after,encoding", [
+    ("a.wasm", "name\0", "\0next\0", "latin-1"),  # Text in a program ends with a zero byte.
+    ("a.txt", "\ufeff\u4e2d", "\u4e2d", "utf-16-le"), ("a.txt", "\ufeff\u4e2d", "\u4e2d", "utf-16-be"),
+])
+def test_a_key_between_zero_bytes_or_other_scripts_is_found(place, key, name, before, after, encoding):
+    refused(place, sample(place, {"index.html": PAGE, name: (before + key + after).encode(encoding)}), f"{name}.*key")
+
+
+def layouts(content, encoding="utf-8"):
+    """The same data as tools write it: on one line, spread out and in plain or escaped characters."""
+    return [json.dumps(content, **options).encode(encoding) for options in (
+        {"separators": (",", ":")}, {"indent": 2}, {"indent": "\t", "ensure_ascii": False})]
+
+
+HEX, LONG = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "a1B2c3D4" * 4
+JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJl"
+
+
+@pytest.mark.parametrize("content", [
+    # Tokens Studio, with the IDs it keeps for its themes.
+    {"global": {"colors": {"blue": {"500": {"value": "#0b5fff", "type": "color"}}, "accent": {"value": "{colors.blue.500}", "type": "color"}},
+                "token": {"value": "button-primary-500", "type": "other"}, "fontFamilies": {"body": {"value": "SourceSans3Variable"}},
+                "shadow": {"value": [{"x": "0", "y": "4", "blur": "12", "color": "rgba(0,0,0,0.25)", "type": "dropShadow"}]}},
+     "$themes": [{"id": HEX, "name": "Light", "$figmaStyleReferences": {"colors.blue.500": f"S:{HEX},"},
+                  "$figmaVariableReferences": {"colors.blue.500": HEX}}], "$metadata": {"tokenSetOrder": ["global"]}},
+    # W3C format.
+    {"color": {"$type": "color", "blue-500": {"$value": "#0b5fff", "$extensions": {"com.figma": {"hash": HEX}}}},
+     "font": {"$type": "fontFamily", "body": {"$value": ["Helvetica Neue LT Std 55 Roman", "Arial"]}},
+     "ease": {"$type": "cubicBezier", "$value": [0.4, 0, 0.2, 1]}, "shadow": {"$value": {"color": "{color.blue-500}", "blur": "12px"}}},
+    # Style Dictionary, before and after its build.
+    {"size": {"font": {"small": {"value": "10px", "comment": "Smallest", "attributes": {"category": "size"}}}},
+     "asset": {"font": {"value": "../fonts/SourceSans3-600-Italic.woff2"}}, "key": "{size.font.small.value}"},
+    {"colorPrimaryBackground500Hover": "#0b5fff", "fontFamilyBody": "SourceSans3VariableRoman", "token": "accent-color-500-token-name",
+     "access-badge": "var(--color-access-500)", "breakpoints": ["320px", "NotoSansJapanese55Regular"]},
+])
+def test_design_tokens_are_accepted(place, content):
+    for raw in layouts(content):
+        assert place.add(sample(place, {"index.html": PAGE, "theme/tokens.json": raw}))["stored"]
+
+
+@pytest.mark.parametrize("content", [
+    {"token": HEX}, {"access_token": "ya29." + LONG, "expires_in": 3600}, {"tokens": {"refreshToken": "1//0g" + LONG}}, {"OPENAI_API_KEY": LONG},
+    {"alice": {"token": LONG}, "bob": {"token": LONG}}, {"alice": HEX}, {"tokens": [LONG, LONG]}, [HEX], {"jwt": JWT}, {"alice": [JWT]},
+    {"key": LONG}, {"secret": LONG}, {"refresh": "abc_" + LONG, "type": "oauth"}, {"access": LONG}, {"sessionid": LONG}, {"sid": "s%3A" + LONG},
+    [{"name": "ci", "type": "deploy", "value": LONG}], {"password": "a1-B2_c3.D4~e5+F6"}, {"token": "123e4567-e89b-42d3-a456-426614174000"},
+])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-16-le"])
+def test_sign_in_keys_in_tokens_json_are_refused(place, content, encoding):
+    for raw in layouts(content, encoding):
+        refused(place, sample(place, {"index.html": PAGE, "js/Tokens.json": raw}), "js/Tokens.json.*sign-in keys.*rename it")
+
+
+def test_only_tokens_json_is_searched_for_sign_in_keys(place):
+    assert place.add(sample(place, {"index.html": PAGE, "data.json": json.dumps({"token": HEX, "jwt": JWT}).encode()}))["stored"]
+
+
+@pytest.mark.parametrize("part", [
+    "<link rel=", "<link rel=icon ", "<script ", "<script importmap>", "<script importmap ", "<img ", "<img" + " " * 90, "@import ",
+    "import" + " " * 90, "url( ", " src=", " rel=", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----Version:Version:",
+    "Version:", "://a:", "://", "glpat-", "xoxb-1-", "secret_access_key", "document ", "sk-", "ghp_", "\0", "ghp_\0", "\"eyJ",
+    "\"eyJ-", "token", "password:'", "token:'a", "token:'ab_", "key" + " " * 90, "'a1", "'" + "a1" * 100, "'" + "a" * 60])
+@pytest.mark.parametrize("encoding", ["latin-1", "utf-16"])
+def test_searching_a_page_stays_fast_on_any_input(part, encoding):
+    content = ("-----BEGIN PRIVATE KEY-----<link " + part * (500_000 // len(part))).encode(encoding)
+    started = time.monotonic()
+    for text in showcase._sample_texts(content):
+        showcase._is_online(text), showcase._has_secret(text), showcase._STORAGE.search(text), showcase._has_login(text)
+    assert time.monotonic() - started < 10  # About a second here at most.
+
+
+def test_too_many_files_or_bytes_refuse_the_whole_sample(place, monkeypatch):
+    given = sample(place, {"index.html": PAGE, **{f"d{n % 7}/{n}.js": b"" for n in range(500)}})
+    with monkeypatch.context() as patch:
+        patch.setattr(showcase.os, "open", lambda *args, **kwargs: pytest.fail("opened"))
+        with pytest.raises(BoardError, match="500 files"):
+            showcase._sample_files(place.app / "demo")
+    refused(place, given, "500 files")
+    (place.app / "demo" / "d0" / "0.js").unlink()
+    assert place.add(given)["stored"]
+    given = sample(place, {"index.html": PAGE, "a/1.bin": b"x" * 600, "b/2.bin": b"x" * 600}, "big")
+    monkeypatch.setattr(showcase, "MAX_SAMPLE_BYTES", 1200 + len(PAGE))
+    assert place.add(given)["stored"]
+    monkeypatch.setattr(showcase, "MAX_SAMPLE_BYTES", 1199 + len(PAGE))
+    with pytest.raises(BoardError, match="at most"):
+        place.add(given)
+
+
+def test_a_list_of_files_that_is_too_long_is_refused(place, monkeypatch):
+    monkeypatch.setattr(showcase, "MAX_SAMPLE_HEADER", 80)
+    refused(place, sample(place), "too long")
+
+
+def test_links_in_a_sample_are_refused_and_never_opened(place, tmp_path, monkeypatch):
+    write(tmp_path / "private" / "a.js", b"private")
+    given = sample(place)
+    link(place.app / "demo" / "lib", tmp_path / "private", folder=True)
+    real = showcase._open_plain
+    monkeypatch.setattr(showcase, "_open_plain", lambda path: real(path) if path.name == "index.html" else pytest.fail("opened"))
+    refused(place, given, "lib: links")
+
+
+def test_a_sample_reached_through_a_link_is_refused(place, tmp_path):
+    write(tmp_path / "private" / "index.html", PAGE)
+    link(place.app / "demo", tmp_path / "private", folder=True)
+    refused(place, "demo/index.html", "Links")
+
+
+def test_a_file_link_in_a_sample_is_refused(place, tmp_path):
+    given = sample(place)
+    link(place.app / "demo" / "a.js", write(tmp_path / "private" / "a.js", b"private"))
+    refused(place, given, "a.js: links")
+
+
+def test_a_hard_link_in_a_sample_is_refused(place, tmp_path):
+    given = sample(place)
+    os.link(write(tmp_path / "private" / "a.js", b"private"), place.app / "demo" / "a.js")
+    refused(place, given, "a.js: .*hard link")
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="This system has no named pipes in folders")
+def test_a_special_file_in_a_sample_is_refused(place):
+    given = sample(place)
+    os.mkfifo(place.app / "demo" / "a.js")
+    refused(place, given, "regular")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows does not allow these names")
+def test_a_backslash_in_a_name_is_refused(place):
+    refused(place, sample(place, {"index.html": PAGE, "..\\a.js": b"x"}), "backslash")
+
+
+def test_a_private_name_in_a_sample_is_refused_without_repeating_it(place):
+    name = "token=" + "sk-" + "a1b2c3d4" * 4 + ".js"
+    given = sample(place, {"index.html": PAGE, name: b"x"})
+    with pytest.raises(BoardError, match="private") as caught:
+        place.add(given)
+    assert "a1b2" not in str(caught.value) and place.files() == set()
+
+
+def test_records_inside_a_sample_are_refused(place):
+    engine = place.app / "tool" / "packages" / "pipeline" / "src" / "pipeline"
+    engine.mkdir(parents=True)
+    write(place.app / "tool" / "data" / "a.json", b"{}")
+    write(place.app / "tool" / "index.html", PAGE)
+    refused(place, "tool/index.html", "data/a.json: .*inside")
+
+
+def test_a_folder_in_a_sample_swapped_for_a_link_is_refused(place, tmp_path, monkeypatch):
+    write(tmp_path / "private" / "app.js", b"private")
+    write(place.app / "elsewhere" / "app.js", b"another part of the project")
+    given = sample(place)
+    real = showcase._open_plain
+    for number, target in enumerate((tmp_path / "private", place.app / "elsewhere")):
+        done = []
+
+        def swap(path):
+            if path.name == "app.js" and not done:
+                done.append((place.app / "demo" / "js").rename(tmp_path / f"moved-{number}"))
+                link(place.app / "demo" / "js", target, folder=True)
+            return real(path)
+
+        monkeypatch.setattr(showcase, "_open_plain", swap)
+        refused(place, given, "js/app.js: .*(inside|outside)")
+        assert done
+        os.unlink(place.app / "demo" / "js")
+        (tmp_path / f"moved-{number}").rename(place.app / "demo" / "js")
+
+
+def test_a_file_renamed_to_a_harmless_name_is_still_checked(place, monkeypatch):
+    """The name of what was opened decides, not the name that was listed."""
+    given = sample(place, {"index.html": PAGE, "a.js": b"1"})
+    real = showcase._opened_path
+    monkeypatch.setattr(showcase, "_opened_path", lambda descriptor: (
+        found.with_name(".env") if (found := real(descriptor)).name == "a.js" else found))
+    refused(place, given, "dot")
+
+
+def test_a_file_in_a_sample_that_keeps_changing_or_disappears_is_refused(place, monkeypatch):
+    given = sample(place)
+    path = place.app / "demo" / "js" / "app.js"
+    real = showcase._opened_path
+
+    def grow(descriptor):
+        found = real(descriptor)
+        if found.name == "app.js":
+            with path.open("ab") as stream:
+                stream.write(b"more")
+        return found
+
+    monkeypatch.setattr(showcase, "_opened_path", grow)
+    refused(place, given, "js/app.js: .*kept changing")
+    monkeypatch.setattr(showcase, "_opened_path", real)
+    monkeypatch.setattr(showcase, "_sample_files", lambda folder: ["index.html", "gone.js"])
+    refused(place, given, "gone.js: .*exist")
+
+
+@pytest.mark.parametrize("name,content,online", [
+    ("index.html", b'<script src="https://cdn.test/a.js"></script>', True), ("index.html", b"<img src=//cdn.test/a.png>", True),
+    ("index.html", b'<link href="https://cdn.test/a.css" rel="stylesheet">', True), ("css/a.css", b"@import url(https://cdn.test/a)", True),
+    ("index.html", b'<script type="importmap">{"imports":{"three":"https://cdn.test/three.js"}}</script>', True),
+    ("js/a.js", b"import * as T from 'https://cdn.test/three.js'", True),
+    ("index.html", b'<a href="https://site.test">Site</a><link rel="canonical" href="https://site.test">', False),
+    ("index.html", b'<svg xmlns="http://www.w3.org/2000/svg"/><script src="js/a.js"></script><!-- https://site.test -->', False),
+])
+def test_a_sample_that_needs_the_internet_is_saved_with_a_note(place, name, content, online):
+    reply = place.add(sample(place, {"index.html": PAGE, name: content}))
+    assert reply["stored"] and ("no internet access" in reply.get("note", "")) == online
+
+
+@pytest.mark.parametrize("name,content,storing", [
+    ("index.html", b"<script>localStorage.getItem('best')</script>", True), ("js/a.js", b"window.sessionStorage", True),
+    ("js/a.mjs", b"indexedDB.open('x')", True), ("js/a.js", b"document.cookie='a=1'", True),
+    ("js/a.js", b"x" * (showcase._ONLINE_CHARS + 1) + b";localStorage.a=1", True),
+    ("js/a.js", b"let cookie = 1, storage = {}, myLocalStorage = document.title", False),
+    ("css/app.css", b"/* localStorage */", False), ("notes.md", b"localStorage", False),
+])
+def test_a_sample_that_uses_browser_storage_is_saved_with_a_note(place, name, content, storing):
+    reply = place.add(sample(place, {"index.html": PAGE, name: content}))
+    assert reply["stored"] and ("can't save anything in the browser" in reply.get("note", "")) == storing
+
+
+def test_a_sample_can_have_both_notes(place):
+    reply = place.add(sample(place, {"index.html": b"<script src=https://cdn.test/a.js></script><script>localStorage</script>"}))
+    assert "no internet access" in reply["note"] and "save anything in the browser" in reply["note"]
+
+
+def test_an_index_from_a_newer_version_asks_for_an_update_and_loses_nothing(place):
+    """Older versions met samples like this. The advice must never cost the owner the saved copies."""
+    place.add("a.png", picture())
+    path = place.previews / "index.json"
+    index = json.loads(path.read_bytes())
+    index["items"][0].update(kind="future", source="shared")
+    index["items"][0]["versions"][0]["ext"] = "future"
+    path.write_text(json.dumps(index), encoding="utf-8")
+    before, saved = path.read_bytes(), place.files()
+    with pytest.raises(BoardError) as caught:
+        place.add("a.png")
+    message = str(caught.value)
+    assert 0 < message.index("update RealityRode") < message.index("backup") < message.index("Keep the previews folder")
+    assert not any(word in message.lower() for word in ("remove", "delete"))
+    assert path.read_bytes() == before and place.files() == saved
+
+
+def test_html_in_recorded_changes_is_never_picked_up(place, monkeypatch):
+    sample(place)
+    write(place.app / "a.svg", b"<svg/>")
+    write(place.app / "shot.png", picture())
+    monkeypatch.setattr(showcase, "_accept_sample", lambda *args: pytest.fail("accepted"))
+    place.turn("one", 1, "demo/index.html", "demo/js/app.js", "a.svg", "shot.png")
+    assert place.pickup() == 1 and set(place.items()) == {"shot.png"}
+    # Not even if a file with such a name gets as far as being accepted.
+    with pytest.raises(BoardError, match="Only"):
+        showcase._accept(place.org, place.app, "demo/index.html")
+    monkeypatch.undo()
+    # A turn that lists a shared sample again changes nothing.
+    place.add("demo/index.html")
+    before = place.items()
+    write(place.app / "demo" / "index.html", PAGE + b"changed")
+    place.turn("one", 2, "demo/index.html")
+    assert place.pickup() == 0 and place.items() == before
+
+
+def test_sessions_that_cannot_share_files_cannot_share_samples(place):
+    place.session("trial", experiment_id="exp-1")
+    with pytest.raises(BoardError, match="experiments"):
+        place.add(sample(place), session="trial")
+
+
+def test_samples_are_pinned_and_removed_like_other_files(place):
+    reply = place.add(sample(place))
+    showcase.save(place.org, {"action": "pin", "id": reply["id"], "pinned": True})
+    assert place.items()["demo/index.html"]["pinned"]
+    showcase.save(place.org, {"action": "remove", "id": reply["id"]})
+    assert place.files() == set() and place.items() == {}
+    assert place.add("demo/index.html")["stored"]
+
+
+def test_samples_share_the_space_limit(place, small):
+    size = len(small[0])
+    pages = [sample(place, {"index.html": PAGE, "a.bin": bytes([n]) * (size - 300)}, f"s{n}") for n in range(4)]
+    pinned = place.add(pages[0])
+    showcase.save(place.org, {"action": "pin", "id": pinned["id"], "pinned": True})
+    write(place.app / "auto.png", small[1])
+    place.turn("one", 1, "auto.png")
+    assert place.pickup() == 1
+    for page in pages[1:]:
+        assert place.add(page)["stored"]
+    stored = {name: item["versions"][-1]["stored"] for name, item in place.items().items()}
+    # The picked up image goes first, then the oldest sample that is not pinned.
+    assert stored == {pages[0]: True, "auto.png": False, pages[1]: False, pages[2]: True, pages[3]: True}
+
+
+def test_a_missing_sample_comes_back_when_shared_again(place):
+    place.add(sample(place))
+    [name] = place.files()
+    (place.media / name).unlink()
+    assert place.add("demo/index.html")["stored"] and place.files() == {name}
