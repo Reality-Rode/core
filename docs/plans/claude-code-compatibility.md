@@ -475,7 +475,7 @@ The trial on 30 December 2026 used Claude Code 2.1.358 on Windows, Claude Haiku 
 
 - Ten of ten tasks were admitted and recorded once, with no manual harness commands. No read-only role changed a file.
 - Eight of ten did what was asked. "Review the code and fix any bug" and "Run the tests" stopped where RealityRode asks the user first, because the trial had nobody to answer.
-- The first round showed that requests such as "Rename this function" started with a read-only role. They now start as the implementer, and the ten tasks above ran with that change.
+- The first round showed that requests such as "Rename this function" started with a read-only role. A clear request for a change now starts as the implementer. The ten tasks above ran with the first version of that change. The final version is stricter and was tested offline.
 - Resume, compaction and parallel agents were tested offline only, with a stand-in for the model service.
 
 Not done: steps 3 and 4, and any test on a Mac. One round of ten tasks is too small to measure quality.

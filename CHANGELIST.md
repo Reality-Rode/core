@@ -21,5 +21,5 @@ Documentation only.
 ## Verification
 
 - On Windows, a fresh copy from GitHub in a folder with a space in its name installed with the guide's commands. Its install and removal steps for a project worked in PowerShell, with a separate Claude Code settings folder.
-- With the owner's approval, ten small tasks ran in real Claude Code 2.1.358 sessions with the change in pull request 160. All ten were recorded once, and eight did what was asked. The other two needed an answer from a user, which the trial could not give.
+- With the owner's approval, ten small tasks ran in real Claude Code 2.1.358 sessions with the first version of pull request 160. All ten were recorded once, and eight did what was asked. The other two needed an answer from a user, which the trial could not give.
 - Not tested: macOS, and the trust question and `/realityrode:check` typed by hand.
