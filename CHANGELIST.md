@@ -11,7 +11,7 @@ This builds on the Needs you list of #137 and the shared files of #154 and #180.
 ## Changes
 
 - [`packages/pipeline/src/pipeline/chat_signals.py:L1-L341`](https://github.com/Reality-Rode/core/blob/feat/chat-signals-vd6/packages/pipeline/src/pipeline/chat_signals.py#L1-L341) saves what a chat waits for, its title and its branch. The storage doesn't depend on Claude Code, so other apps can use it later.
-- [`packages/pipeline/src/pipeline/claude_hook.py:L865-L879`](https://github.com/Reality-Rode/core/blob/feat/chat-signals-vd6/packages/pipeline/src/pipeline/claude_hook.py#L865-L879) calls it after each event and ignores any failure. The same file adds the `waiting` and `share` commands and `complete --name`.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L877-L891`](https://github.com/Reality-Rode/core/blob/feat/chat-signals-vd6/packages/pipeline/src/pipeline/claude_hook.py#L877-L891) calls it after each event and ignores any failure. The same file adds the `waiting` and `share` commands and `complete --name`.
 - [`integrations/claude-code/hooks/hooks.json:L1-L225`](https://github.com/Reality-Rode/core/blob/feat/chat-signals-vd6/integrations/claude-code/hooks/hooks.json#L1-L225) adds the `Notification` event and a second hook for questions and plans.
 - [`integrations/claude-code/realityrode.py:L62-L73`](https://github.com/Reality-Rode/core/blob/feat/chat-signals-vd6/integrations/claude-code/realityrode.py#L62-L73) runs that hook. It prints nothing and always succeeds, so it can't answer or block a prompt.
 - [`packages/pipeline/src/pipeline/project_board.py:L454-L477`](https://github.com/Reality-Rode/core/blob/feat/chat-signals-vd6/packages/pipeline/src/pipeline/project_board.py#L454-L477) groups chats by branch, and [`packages/pipeline/src/pipeline/project_board.py:L1095-L1127`](https://github.com/Reality-Rode/core/blob/feat/chat-signals-vd6/packages/pipeline/src/pipeline/project_board.py#L1095-L1127) decides which chats are listed. Links to a feature's earlier ID still work.
@@ -34,7 +34,7 @@ A chat that waits for an answer looks the same as one that is working, unless yo
 - **Start of a chat:** Claude gets two more notes and one more option, 392 characters or about 100 tokens by estimate.
 - **Speed:** the hook after each tool takes as long as before, about half a second on the Windows test computer. Permission prompts, questions and quiet chats start one more hook of the same length.
 - **Edit limits:** a read-only role can also run `waiting` and `complete --name` without a question to you. `share` still asks.
-- **Codex** is unchanged. The [comparison of apps](https://github.com/Reality-Rode/core/blob/feat/chat-signals-vd6/docs/provider-parity.md) lists the gap.
+- **Codex, OpenCode and Grok Build** are unchanged. The [comparison of apps](https://github.com/Reality-Rode/core/blob/feat/chat-signals-vd6/docs/provider-parity.md) lists the gaps.
 - The first read of the Projects page after the update reads all records again, once.
 
 Known limits:

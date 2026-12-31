@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from pipeline import chat_signals, claude_hook, codex_hook, opencode_hook, project_board, session_hook, showcase
+from pipeline import chat_signals, claude_hook, codex_hook, grok_hook, opencode_hook, project_board, session_hook, showcase
 from pipeline.org_context import resolve_org
 from test_claude_hook import AGENT, ROOT, SESSION, Host, context
 from test_project_board import _git, _repository
@@ -535,7 +535,7 @@ def test_the_note_names_the_commands_for_the_main_chat_only(chat):
     assert len(note) + len(added[2]) - 1 < 450
 
 
-@pytest.mark.parametrize("module", [codex_hook, opencode_hook])
+@pytest.mark.parametrize("module", [codex_hook, opencode_hook, grok_hook])
 def test_other_applications_see_and_save_nothing_new(chat, monkeypatch, capsys, module):
     event = {"session_id": SESSION, "cwd": str(chat.project), "session_title": "Title", "prompt": "Implement the login form",
              "tool_name": "Bash", "tool_use_id": "1", "tool_input": {"command": "ls"}}

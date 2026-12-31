@@ -49,6 +49,7 @@ Grok Build was added after this check. It was tested on its own, offline, with v
 | Each role available as its own agent | **Missing** |
 | Token use | **Missing.** It shows as unavailable |
 | Large-session warning during the work | **Works.** Run |
+| Chat names and waiting chats on the Projects page | **Missing** |
 | Knowledge server | **Works.** Run |
 
 Grok Bot is a different application. It has no hooks, so none of this applies to it.
