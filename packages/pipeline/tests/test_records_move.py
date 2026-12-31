@@ -539,6 +539,32 @@ def test_previews_move_with_their_pins_and_versions(checkout, home, tmp_path, or
             showcase.share(new, "wide", path.relative_to(tmp_path).as_posix())
 
 
+def test_records_another_checkout_moved_stay_private(checkout, home, tmp_path):
+    write(checkout / "orgs" / "beta" / "data" / "clip.mp4", "\0\0\0\x18ftypisom")
+    go(checkout, home)
+    other = tmp_path / "other"
+    write(other / "data" / "role-sessions" / "wide.json", json.dumps({
+        "session_id": "wide", "org_id": "default", "updated_at": datetime.now(UTC).isoformat(), "git_baseline": {"worktree_root": str(tmp_path)}}))
+    clip = (home / "orgs" / "beta" / "data" / "clip.mp4").relative_to(tmp_path).as_posix()
+    with pytest.raises(showcase.BoardError, match="inside"):
+        showcase.share(resolve_org(other), "wide", clip)
+
+
+def test_previews_find_a_studio_after_its_original_is_removed(checkout, home, tmp_path, monkeypatch):
+    app, other = tmp_path / "app", tmp_path / "other"
+    app.mkdir()
+    (other / "packages" / "pipeline" / "src" / "pipeline").mkdir(parents=True)
+    write(checkout / "orgs" / "alpha" / "org.yaml", json.dumps({
+        "id": "alpha", "name": "Alpha", "template": {"id": "game-dev-studio", "version": "1", "git_sha": "a" * 40},
+        "target_repo": {"path": str(app)}}))
+    monkeypatch.setattr(showcase, "find_code_root", lambda: checkout)
+    monkeypatch.setattr("pipeline.session_hook._directory_route", lambda *_: None)
+    monkeypatch.delenv("RR_ORG", raising=False)
+    go(checkout, home)
+    remove_original(checkout, remove_original(checkout)["confirm"])
+    assert showcase._resolve(other, "alpha").data_dir == home / "orgs" / "alpha" / "data"
+
+
 def test_a_move_waits_for_a_preview_being_saved(checkout, home):
     lock = checkout / "data" / "previews" / ".lock"
     lock.parent.mkdir()

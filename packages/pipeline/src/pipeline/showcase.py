@@ -32,7 +32,7 @@ from .authoring import _atomic_write_bytes
 from .dashboard_export import discover_worktree_roots
 from .org_context import resolve_org
 from .org_resolver import _DEVICES, OrgPaths, find_code_root, select_org
-from .records_location import RecordsLocationError, records_home
+from .records_location import MARKER, RecordsLocationError, orgs_root, records_home
 from .operator_store import _stat
 from .project_board import (
     MEDIA_EXTENSIONS, PREVIEWS, Board, BoardError, _board_path, _id, _network_path, _private, _raw, _save_text,
@@ -191,10 +191,10 @@ def _harness_private(org: OrgPaths, root: Path, path: Path) -> bool:
         return True
     code = Path(os.path.realpath(org.code_root))
     own = org.org_id != "default" and root.is_relative_to(os.path.realpath(org.org_root))
-    if (home := records_home(org.code_root)) and not own and path.is_relative_to(os.path.realpath(home)):
-        return True
     records = {"data", "traces", "research"}
     for parent in path.parents:
+        if not own and (parent / MARKER).is_file():  # A records folder of any checkout.
+            return True
         if parent == code or (parent / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             inside = [part.casefold() for part in path.relative_to(parent).parts]
             if inside[0] in records or inside[0] == "orgs" and (
@@ -909,7 +909,7 @@ def _resolve(repo: Path | None, requested: str | None) -> OrgPaths:
     selected = select_org(requested, pointer=Path.home() / ".reality-rode" / "active-org")
     if repo and (repo / "packages" / "pipeline" / "src" / "pipeline").is_dir():
         root = repo
-    if selected != "default" and root != host and (host / "orgs" / selected).exists():
+    if selected != "default" and root != host and (orgs_root(host) / selected).exists():
         template = resolve_org(host, selected).manifest.template
         if template and template.id == STUDIO_TEMPLATE:
             root = host
