@@ -315,11 +315,11 @@ def update_watchdog(
             flag("token-jump", "warn", f"context tokens increased by at least {JUMP_WARN} in one turn")
         wd["last_known_tokens"] = context
 
-    history = [
+    inherited = [
         data.get(key)
         for key in ("forked", "inherited", "forked_history", "inherited_history", "forked_from_id")
     ]
-    if any(value and value != UNKNOWN for value in history):
+    if any(value and value != UNKNOWN for value in inherited):
         flag("inherited-history", "warn", "session contains forked or inherited history")
 
     events = data.get("events")
@@ -501,7 +501,7 @@ def update_watchdog(
             highest[finding[0]] = finding
     ordered = sorted(highest.values(), key=lambda f: -SEVERITY[f[1]])
     reason = "; ".join(f[2] for f in ordered) if ordered else "within limits"
-    if not ordered and UNKNOWN in history:
+    if not ordered and UNKNOWN in inherited:
         reason += "; inherited history unknown"
 
     if severity == "reset_or_compact" and not wd.get("reset_required"):

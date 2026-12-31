@@ -142,7 +142,8 @@ def test_only_recorded_codex_forks_warn_about_inherited_history(codex_test_home,
         codex_test_home.write_text(first + "\n" + codex_test_home.read_text())
     found = watchdog.meter_telemetry({"meter": {"source": "codex", "id": "test-turn"}})
     assert found == {"context_tokens": 10, **({"forked": forked} if forked else {})}
-    result = watchdog.update_watchdog({}, found)
+    edit = {"tool": "edit", "path": "a.py", "content_hash": "a" * 64}
+    result = watchdog.update_watchdog({}, {**found, "events": [edit]})
     assert result["verdict"] == ("warn" if forked is True else "ok")
     assert result["reason"] == {
         None: "within limits", True: "session contains forked or inherited history",

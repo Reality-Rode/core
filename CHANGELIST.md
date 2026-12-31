@@ -19,6 +19,7 @@ Watchdog verdicts for Codex sessions only. Damaged metadata on a log's first lin
 ## Verification
 
 - Codex 0.115.0, 0.125.0 and 0.180.0 were run offline against a scripted local model, once with a clean sub-agent and once with one that inherited history. In 0.180.0 both versions of its sub-agent tool were tried. Only the sub-agents that inherited history had `forked_from_id`, and only their logs contained the parent's text.
-- Full pipeline suite on Linux with Python 3.13: 3,093 passed, 21 skipped, 2 failed. Both failures are Claude Code tests that cannot run as root, which this container uses.
+- Full pipeline suite on Linux with Python 3.13: 3,093 passed, 21 skipped, 2 failed. Both failures are Claude Code tests that cannot run as root, which this container uses. After a small fix from review, the watchdog and usage tests were run again and passed. GitHub's checks run the full suite on the final code.
+- A code review found that an edit in the same update hid the "unknown" note. It is fixed and tested.
 - The policy case gate passed.
 - Not checked: logs from the owner's own computer.
