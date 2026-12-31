@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from contextlib import ExitStack
 from functools import wraps
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -28,7 +29,7 @@ from .alignment import score_alignment
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
-from . import git_attribution, git_enforcement, manager_session, review_events, review_links
+from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links
 from .pr_changelist_hook import run_on_complete
 from .redaction import redact_obj, redact_text
 from .session_management import direct_session_lock, session_file_lock
@@ -748,7 +749,7 @@ def _write_access_notice(state: dict[str, Any]) -> str:
     )
 
 
-def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
+def _pack_response(state: dict[str, Any], data: Path | None = None) -> dict[str, Any]:
     if state.get("cancelled") is True:
         return {"ok": True, "cancelled": True, "completed": False}
     resp = {
@@ -808,20 +809,22 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
             "request_id", "author_session", "author_role", "work_item_id", "round", "files", "decision")}
     if review_note := review_links.note(state):
         resp["review_note"] = review_note
-    feedback_instructions = review_links.instructions(state) + _role_feedback_instructions(state)
-    if feedback_instructions:
+    extra_sections = review_links.instructions(state) + _role_feedback_instructions(state)
+    if data is not None:
+        extra_sections += methods.card(data, state)
+    if extra_sections:
         pack_text = resp["pack_text"]
         boundary = pack_text.rfind("\n\n## Handoff from Previous Step\n")
         if boundary < 0:
             boundary = pack_text.rfind("\n\n## Not in Scope (Omitted)\n")
         if boundary < 0:
             boundary = len(pack_text)
-        resp["pack_text"] = pack_text[:boundary] + feedback_instructions + pack_text[boundary:]
+        resp["pack_text"] = pack_text[:boundary] + extra_sections + pack_text[boundary:]
     return resp
 
 
 def _assignment_response(state: dict[str, Any], knowledge: Path, data: Path) -> dict[str, Any]:
-    response = _pack_response(state)
+    response = _pack_response(state, data)
     if state.get("team_id") and not state.get("completed"):
         # The optional knowledge package can be unavailable in isolated
         # project runtimes (for example when Git is absent from PATH).
@@ -1656,6 +1659,9 @@ def admit_session(
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
         return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
 
+    if state.get("completed") or not refresh and state.get("task") != (label or task):
+        # A different job must not count toward the method chosen for the last one.
+        state.pop("methods_used", None)
     if state.get("completed"):
         state["completed"] = False
 
@@ -2755,6 +2761,8 @@ def record_session(
         "git_check": git_check,
         "spans": redacted_spans,
     }
+    if used := methods.current(state):
+        row["method"] = dict(used)
     if decision is not None:
         row["watchdog"] = {**decision, "action": guidance(decision["verdict"])}
 
@@ -2778,6 +2786,8 @@ def record_session(
         _append_run(ddir, row)
         if review_note := review_links.note(state):
             row["review_note"] = review_note
+        if method_note := methods.note(ddir, state):
+            row["method_note"] = method_note
         if receipts and not git_attribution.publish(
             ddir, state, observed_at, receipts, session=_git_session_identity(state),
         ):
@@ -2819,7 +2829,8 @@ def record_session(
         return {"ok": False, "error": "Conflicting review decisions", "review_receipt": receipt}
     if write_error is not None:
         return {"ok": False, "error": write_error, "review_receipt": receipt}
-    return {**recorded, "review_receipt": receipt}
+    method_note = methods.note(ddir, state)
+    return {**recorded, **({"method_note": method_note} if method_note else {}), "review_receipt": receipt}
 
 
 def show_session(
@@ -2832,7 +2843,7 @@ def show_session(
     state = _load_state(ddir, session_id)
     if state is None:
         return {"ok": False, "error": "missing session"}
-    return _pack_response(state)
+    return _pack_response(state, ddir)
 
 
 @_session_mutation()
@@ -2908,13 +2919,12 @@ _WORKFLOW_WORKER_OPERATIONS = {"record", "reject", "message"}
 _FEEDBACK_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
-def _feedback_request(source: str) -> dict[str, Any]:
+def _feedback_request(source: str, *, command: str = "feedback", limit: int = 16 * 1024) -> dict[str, Any]:
     if source != "-":
-        raise ValueError("REFUSE_REQUEST: feedback requires --request-json - (stdin)")
-    limit = 16 * 1024
+        raise ValueError(f"REFUSE_REQUEST: {command} requires --request-json - (stdin)")
     raw = getattr(sys.stdin, "buffer", sys.stdin).read(limit + 1)
     if len(raw) > limit:
-        raise ValueError("REFUSE_REQUEST: feedback request is too large")
+        raise ValueError(f"REFUSE_REQUEST: {command} request is too large")
 
     def unique_fields(items):
         fields = dict(items)
@@ -2957,11 +2967,12 @@ def _managed_feedback(controller: WorkflowController, org: Any, run_id: str, req
 
 
 @contextmanager
-def _cli_codex_connection(binding: dict[str, Any]):
-    from .codex_provider import CodexProvider, CodexProviderError
+def _cli_live_connection(binding: dict[str, Any]):
+    from .codex_provider import CodexProviderError
+    from .managed_providers import connect, live_provider
 
-    with CodexProvider(binding) as connection:
-        report = connection.probe(synthetic_input="rr_managed_dispatch", timeout_seconds=30)
+    with connect(binding) as connection:
+        report = connection.probe(synthetic_input="rr_managed_dispatch", timeout_seconds=live_provider(binding).probe_seconds)
         if report["states"].get("execution_permitted") is not True:
             raise CodexProviderError(report["refusal"] or "REFUSE_TOOL_ISOLATION")
         yield connection
@@ -2989,9 +3000,22 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         return {"ok": True, "recovery": recovery_plan(
             path, run_id=args.run, organization_id=org.org_id, repository_id=str(org.target_repo_root),
         )}
+    from .managed_providers import CODEX, PROVIDERS, connect
+
     options = {}
-    if command in {"dispatch", "retry-dispatch"} and args.provider == "codex-local":
-        options["codex_connection"] = _cli_codex_connection
+    if command in {"dispatch", "retry-dispatch"}:
+        def connection(binding: dict[str, Any]):
+            access.require_live(binding)
+            if args.provider not in PROVIDERS:
+                if binding["provider_id"] != CODEX.provider_id:
+                    raise ValueError(f"REFUSE_PROVIDER: retry this step with --provider {binding['provider_id']}")
+                return connect(binding)
+            if binding["provider_id"] != CODEX.provider_id:
+                # End normally, so the program and its folders do not outlive this command.
+                signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+            return _cli_live_connection(binding)
+
+        options["codex_connection"] = connection
     controller = access.controller(private_dispatch=command in {"dispatch", "retry-dispatch"}, **options)
     if command in ("preview", "start") and not args.task:
         raise ValueError("REFUSE_WORKFLOW: --task is required")
@@ -3224,7 +3248,7 @@ def _link_review(
             data, author, reviewer, root, work_item=work_item, paths=paths,
         )
         _save_state(data, reviewer_id, reviewer, atomic=True)
-        return _pack_response(reviewer)
+        return _pack_response(reviewer, data)
 
 
 def _review_json(raw: str) -> dict:
@@ -3267,6 +3291,20 @@ def _feedback_command(args: argparse.Namespace, org: Any, state: dict, scope: di
         if _team_pack_hashes(active) != state.get("role_feedback_pack_hashes"):
             raise ValueError("REFUSE_SESSION: role pack is outdated. Re-admit the session to refresh it")
     return capture_feedback(org, state, _feedback_request(args.request_json), route=route)
+
+
+def _method_command(args: argparse.Namespace, data: Path, state: dict | None) -> dict:
+    if not state or state.get("session_id") != args.session or state.get("completed") or not state.get("role_id"):
+        raise ValueError("Methods need an active admitted session")
+    if state.get("experiment_id"):
+        raise ValueError("Experiment sessions do not use methods")
+    if refusal := _reset_refusal(state) or _studio_resume_refusal(state):
+        return refusal
+    payload = _feedback_request(args.request_json, command="method", limit=methods.REQUEST_LIMIT)
+    out = methods.request(data, state, payload)
+    if payload["action"] == "use":
+        _save_state(data, args.session, state, atomic=True)
+    return out
 
 
 def _organization_management(
@@ -3505,6 +3543,11 @@ def main(argv: list[str] | None = None) -> int:
     p_feedback.add_argument("--repo", type=Path, default=None)
     p_feedback.add_argument("--request-json", required=True, help="Read one JSON object from stdin using -")
 
+    p_method = sub.add_parser("method", help="Read, write or use this role's own methods")
+    p_method.add_argument("--session", required=True)
+    p_method.add_argument("--repo", type=Path, default=None)
+    p_method.add_argument("--request-json", required=True, help="Read one JSON object from stdin using -")
+
     p_org_edit = sub.add_parser("org-edit")
     p_org_edit.add_argument("operation", choices=manager_session.OPERATIONS)
     p_org_edit.add_argument("--session", required=True)
@@ -3518,13 +3561,13 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--task")
     p_workflow.add_argument("--workflow")
     p_workflow.add_argument("--team", help="Installed team for workflow preview or start")
-    p_workflow.add_argument("--provider", choices=["mock", "codex-local"])
+    p_workflow.add_argument("--provider", choices=["mock", "codex-local", "claude-local"])
     p_workflow.add_argument("--model")
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 
     for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion,
                            p_record, p_watchdog, p_show, p_workflow,
-                           p_review, p_resolve, p_triage, p_folder, p_feedback, p_org_edit):
+                           p_review, p_resolve, p_triage, p_folder, p_feedback, p_method, p_org_edit):
         command_parser.add_argument("--org", default=None)
     args = parser.parse_args(argv)
 
@@ -3684,6 +3727,14 @@ def main(argv: list[str] | None = None) -> int:
                 out = _cancelled_refusal(state) or _feedback_command(
                     args, org, state, _feedback_scope(org, repo_arg, route), route,
                 )
+            print(json.dumps(out))
+            return 0 if out.get("ok") else 1
+        if args.cmd == "method":
+            if args.worktree is not None or args.experiment_id is not None:
+                raise ValueError("Methods require organization-local paths")
+            with session_file_lock(ddir, _session_path(ddir, args.session).name):
+                state = _load_state(ddir, args.session)
+                out = _cancelled_refusal(state) or _method_command(args, ddir, state)
             print(json.dumps(out))
             return 0 if out.get("ok") else 1
         if args.cmd == "request-folder":

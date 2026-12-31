@@ -7,6 +7,7 @@ import sqlite3
 
 from .guide_library import LIBRARY_FILENAME, GuideLibrary
 from .guide_session import ACTIONS, FIELDS, summaries, validate_request
+from .managed_providers import LIVE_TRANSPORTS
 from .workflow_references import _MAX_IMAGES, combined_usage, remaining
 from .workflow_spec import WorkflowContractError
 from .workflow_store import canonical_json
@@ -62,7 +63,7 @@ def hints(data: Path, run, assignment, pack, resolve_team):
     team = assignment.get("team_id")
     if (not team or run.get("team_id") != team or not (data / LIBRARY_FILENAME).is_file()
             or "read" not in pack["permissions"]["allowed_actions"]
-            or assignment["provider"]["transport_kind"] != "app_server_stdio"):
+            or assignment["provider"]["transport_kind"] not in LIVE_TRANSPORTS):
         return None
     try:
         if resolve_team(run["workflow_id"], team) == team:

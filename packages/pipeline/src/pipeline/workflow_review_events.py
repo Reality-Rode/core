@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 from . import workflow_engine as engine
+from .managed_providers import live_provider
 from .redaction import redact_obj
 from .workflow_controller import STORE_FILENAME
 from .workflow_store import Record
@@ -25,9 +26,7 @@ def _live(assignment: Record) -> bool:
     provider = assignment["provider"]
     return (
         provider["organization_id"] == assignment["organization_id"]
-        and provider["provider_id"] == "codex-local"
-        and provider["transport_kind"] == "app_server_stdio"
-        and provider["auth_mode"] == "managed_oauth"
+        and live_provider(provider) is not None
     )
 
 
