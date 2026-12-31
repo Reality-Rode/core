@@ -46,6 +46,7 @@ import {
   FilePenLine as LucideFilePenLine,
   Filter as LucideFilter,
   FlaskConical as LucideFlaskConical,
+  FolderKanban as LucideFolderKanban,
   Gauge as LucideGauge,
   GitBranch as LucideGitBranch,
   Gavel as LucideGavel,
@@ -135,6 +136,7 @@ export const FileText = withDefaults(LucideFileText);
 export const FilePenLine = withDefaults(LucideFilePenLine);
 export const Filter = withDefaults(LucideFilter);
 export const FlaskConical = withDefaults(LucideFlaskConical);
+export const FolderKanban = withDefaults(LucideFolderKanban);
 export const Gauge = withDefaults(LucideGauge);
 export const GitBranch = withDefaults(LucideGitBranch);
 export const Gavel = withDefaults(LucideGavel);

@@ -3,7 +3,7 @@ import { Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode }
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import {
   Activity, AlertTriangle, BookOpenText, Building2, ChartScatter, ClipboardList, FilePenLine, FlaskConical,
-  GitBranch, LayoutDashboard, Moon, Search, Settings, Sun, UserRound, Wallet, X,
+  FolderKanban, GitBranch, LayoutDashboard, Moon, Search, Settings, Sun, UserRound, Wallet, X,
 } from "@/components/icons";
 import { cn } from "@/lib/cn";
 import { checkDashboardUpdate, isAuthoringAvailable, updateDashboard } from "@/lib/api";
@@ -17,7 +17,10 @@ import { TeamLibrary } from "./TeamLibrary";
 import { ErrorBoundary } from "./ErrorBoundary";
 
 const GROUPS = [
-  { title: "Start", items: [{ to: "/", label: "Overview", icon: LayoutDashboard, end: true }] },
+  { title: "Start", items: [
+    { to: "/", label: "Overview", icon: LayoutDashboard, end: true },
+    { to: "/projects", label: "Projects", icon: FolderKanban },
+  ] },
   { title: "Daily work", items: [
     { to: "/workflow", label: "Teams and workflows", icon: GitBranch },
     { to: "/traces", label: "Activity history", icon: Activity },
@@ -135,7 +138,7 @@ export function Shell() {
   const query = new URLSearchParams(location.search);
   const onWorkflow = location.pathname === "/workflow";
   const onActivity = location.pathname === "/traces";
-  const showHeaderSearch = location.pathname !== "/evals";
+  const showHeaderSearch = !["/evals", "/projects"].includes(location.pathname);
   const onTrace = location.pathname.startsWith("/traces/");
   const starterPreview = query.has("example") || query.has("team");
   const needsHistory = onActivity || onTrace || (onWorkflow && !starterPreview);
@@ -163,7 +166,7 @@ export function Shell() {
     const params = new URLSearchParams(value);
     if (location.pathname === "/studio" && query.has("tab")) params.set("tab", query.get("tab")!);
     if (onWorkflow && query.has("view")) params.set("view", query.get("view")!);
-    const keepPage = catalog || ((onActivity || location.pathname === "/settings") && !params.has("example"));
+    const keepPage = catalog || ((onActivity || ["/projects", "/settings"].includes(location.pathname)) && !params.has("example"));
     navigate({ pathname: keepPage ? location.pathname : "/workflow", search: params.toString() });
   };
   useEffect(() => {
