@@ -27,8 +27,8 @@ Session admission and the `suggest-role` command, for every provider. Role match
 
 On Linux with Python 3.13:
 
-- `pytest -n4` in `packages/pipeline`: 3,205 passed, 20 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
+- `pytest -n4` in `packages/pipeline`: 3,205 passed, 20 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change. After the last small corrections, the 358 tests for role choice, sessions and the Claude Code hook passed.
 - `python -m pipeline.ci_gate`: passed, with the routing cases unchanged.
-- An independent review, repeated twice after fixes, tried more than 400 messages of its own. It found requests that got edit rights although they ruled edits out, and long pasted text that chose the role. Those are fixed and are now tests. The last review found nothing blocking. A later review of a branch built on this one found two problems with pasted text, which are fixed and tested too. A few wordings, such as "Run it by me first", are still missed.
+- An independent review, repeated twice after fixes, tried more than 400 messages of its own. It found requests that got edit rights although they ruled edits out, and long pasted text that chose the role. Those are fixed and are now tests. The last review found nothing blocking. A later review of a branch built on this one found a few problems with pasted text, which are fixed and tested too. A few wordings, such as "Run it by me first", are still missed.
 
 Not run: real Codex or Claude Code sessions, because they cost money.

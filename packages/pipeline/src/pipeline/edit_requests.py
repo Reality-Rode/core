@@ -69,7 +69,7 @@ _NO_EDITS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     rf"\b(?:hands off|stay out of) (?:{_FILES}|everything){_END}",
     rf"\b(?:skip|hold off on|hold) (?:the |any |all )?(?:{_CHANGES}|editing){_END}",
     # "Add a dry-run option" and "Make the field read-only" are changes, so these must stand on their own.
-    rf"(?:^|[.;!?(\n] ?){_ALONE}(?= ?(?:$|[.,;:!?)\n]))",
+    rf"(?:^|[.;!?(\n] ?|\b(?:mode|important|note|constraints?|limits?|rules?|scope|reminder|warning): ?){_ALONE}(?= ?(?:$|[.,;:!?)\n]))",
     rf"(?:, ?|\bbut ){_ALONE}{_STOP}",
     rf"\b(?:only|just|as|do) a dry[- ]run{_END}",
     r"\bdry[- ]run only\b",
@@ -100,13 +100,18 @@ _PASTE = re.compile(
     r"^([^\n]*\b(?:logs?|output|errors?|trace|traceback|diff|results?|response|messages?|console|terminal|stderr|stdout|"
     r"says|shows|prints|printed|returns|returned|config|configuration)\b[^\n]{0,40}:[ \t]*\n)((?:[ \t]*\S[^\n]*(?:\n|$))+)",
     re.IGNORECASE | re.MULTILINE)
-_INSTRUCTION = re.compile(r"\s*(?:please |but |and |also )*(?:do not|don.t|dont|never|ask|wait|just|only|leave|hands off|this is)\b",
-                          re.IGNORECASE)
+_INSTRUCTION = re.compile(
+    r"\s*(?:[-*\u2022] )?(?:(?:please|but|and|also|important|note):? )*(?:(?:do not|don.t|dont|never|ask|wait|just|only|leave|"
+    r"hands off|this is|make no|without|you (?:may|must|can|should)(?: ?not|n.t))\b|"
+    r"no (?:edits|(?:code|file) (?:edits|changes))\b|(?:no changes|read[- ]only|dry[- ]run)(?: only| please| yet)?[.!]?\s*$)",
+    re.IGNORECASE)
+# "About the config:" introduces the request itself.
+_TOPIC = re.compile(r"\s*(?:about|regarding|re|for|on|context|background|notes?|task|request)\b", re.IGNORECASE)
 
 
 def without_paste(text: str) -> str:
     """Leave out a log or other output that the user pasted below a line such as "Log:"."""
-    return _PASTE.sub(r"\1", text)
+    return _PASTE.sub(lambda found: found[0] if _TOPIC.match(found[1]) else found[1], text)
 
 
 def _keep_instructions(found: re.Match[str]) -> str:
