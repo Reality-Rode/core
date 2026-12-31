@@ -72,15 +72,17 @@ _WATCH_STEP = 10_000
 _WRITER = "role-implementer"
 # A message asks for a change only if it opens with one of these verbs and contains none of the words below.
 _CHANGE = re.compile(
-    r"(?:(?:please|now) |(?P<ask>(?:can|could|would) you )(?:please )?)?"
+    r"(?:(?:please|now) |(?P<ask>(?:can|could) you )(?:please )?)?"
     r"(?:add|change|convert|correct|create|delete|extract|fix|implement|improve|insert|make|move|refactor|remove|rename|"
-    r"repair|replace|rewrite|simplify|update|write) (?!(?:sure|sense|me|us|is|are|was|were)\b)", re.IGNORECASE)
+    r"repair|replace|rewrite|simplify|update|write) (?!(?:sure|sense|me|us|is|are|was|were|on|up|down|access|speed|log|your)\b)", re.IGNORECASE)
 # Limits, questions and requests for an answer. A word too many only means that the user is asked before edits.
 _DOUBT = re.compile(
-    r"n't\b|\b(?:no|not|dont|cannot|cant|never|nothing|none|neither|without|avoid|only|just|unless|except|until|yet|before|"
-    r"first|wait|ask|leave|hands|keep|dry|read|show|pretend|hypothetical\w*|draft\w*|propos\w*|suggest\w*|recommend\w*|"
+    r"n't\b|\b(?:no|not|dont|donot|cannot|cant|never|nothing|none|neither|without|avoid|only|just|unless|except|until|yet|before|"
+    r"first|wait|ask|leave|hands|hold|stay|stop|skip|refrain|later|after|approv\w*|keep|dry|read|show|tell|diff|chat|reply|myself|"
+    r"pretend|hypothetical\w*|draft\w*|propos\w*|suggest\w*|recommend\w*|"
     r"review\w*|audit\w*|expla\w*|descri\w*|summar\w*|analy\w*|investigat\w*|assess\w*|compar\w*|plan\w*|estimat\w*|"
-    r"report\w*|finding\w*|feedback|verdict|opinion|guess|idea\w*|list|table|diagram|overview|answer\w*|why|how|whether|"
+    r"report\w*|finding\w*|feedback|verdict|opinions?|guess|idea\w*|lists?|tables?|"
+    r"diagrams?|overviews?|outline|critique|thoughts|understanding|message|email|notes?|answer\w*|why|how|whether|"
     r"should|pr|pull request|issue|ticket|role)\b", re.IGNORECASE)
 _LONGEST_REQUEST = 2_000
 
@@ -890,7 +892,7 @@ def _asks_for_a_change(text: str) -> bool:
     """True if the message opens by asking for an edit and nothing in it raises a doubt."""
     if len(text) > _LONGEST_REQUEST:
         return False
-    text = " ".join(text.replace("\u2019", "'").split())
+    text = " ".join(re.sub("[\u2018\u2019\u00b4`]", "'", text).split())
     found = _CHANGE.match(text)
     return bool(found and not _DOUBT.search(text) and ("?" not in text or found["ask"]))
 
