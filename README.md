@@ -7,6 +7,7 @@ RealityRode organizes agent work around versioned knowledge, roles, policies and
 ## Start here
 
 - **[Use RealityRode with Claude Code](docs/claude-code.md)** takes you from install to a first session.
+- **[Use RealityRode with Codex](docs/codex.md)** does the same for Codex.
 - **[Provider parity](docs/provider-parity.md)** shows what works in Claude Code, Codex and OpenCode, and what is missing.
 - **[Current roadmap](docs/roadmap.md)** lists the next assignments and their acceptance checks. [Claim an issue](docs/issue-ownership.md) before starting work in a separate chat.
 - **[Organization Manager](docs/organization-manager.md)** is built into Studio for existing and new organizations. Use it to draft a role, policy or workflow for review.
@@ -125,7 +126,11 @@ Or in `.mcp.json` at your project root:
 }
 ```
 
-#### Codex (`~/.codex/config.toml`)
+#### Codex
+
+Follow the [setup guide](docs/codex.md). Its plugin adds this server and session hooks.
+
+To connect only the server, use `~/.codex/config.toml`:
 ```toml
 [mcp_servers.realityrode-knowledge]
 command = "/path/to/reality-rode/.venv/bin/python"
