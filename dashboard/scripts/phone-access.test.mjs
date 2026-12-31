@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import https from "node:https";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -138,7 +139,7 @@ test("nothing listens until the owner turns it on, and it stops when turned off"
 });
 
 test("the page is open on the chosen address only", async t => {
-  const { access, ask, create, network, port } = await setup(t);
+  const { access, ask, create, file, network, port } = await setup(t);
   const reach = host => new Promise((resolve, reject) => {
     https.get({ host, port, rejectUnauthorized: false, agent: false }, res => { res.resume(); resolve(res.statusCode); }).on("error", reject);
   });
@@ -155,6 +156,8 @@ test("the page is open on the chosen address only", async t => {
   await restarted.start();
   assert.equal(restarted.status().url, undefined);
   await restarted.stop();
+  // Turning it on again doesn't move it to this network.
+  assert.deepEqual([(await access.change({ action: "enable" })).url, access.status().address], [undefined, "127.0.0.1"]);
   network.addresses = ["127.0.0.1", "127.0.0.2"];
   await access.check();
   assert.equal((await ask("/")).status, 200);
@@ -163,7 +166,17 @@ test("the page is open on the chosen address only", async t => {
   assert.equal((await access.change({ action: "enable", address: "127.0.0.2" })).address, "127.0.0.2");
   assert.equal(await reach("127.0.0.2"), 200);
   await assert.rejects(ask("/"), { code: "ECONNREFUSED" });
-  await access.change({ action: "disable" });
+  // It closes when the addresses can't be read, and when the choice can't be saved.
+  const { addresses } = network;
+  Object.defineProperty(network, "addresses", { configurable: true, get() { throw new Error("No answer"); } });
+  await access.check();
+  await assert.rejects(reach("127.0.0.2"), { code: "ECONNREFUSED" });
+  Object.defineProperty(network, "addresses", { value: addresses });
+  await access.check();
+  assert.equal(await reach("127.0.0.2"), 200);
+  fs.rmSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(path.dirname(file), "");
+  await assert.rejects(access.change({ action: "disable" }));
   await access.check();
   await assert.rejects(reach("127.0.0.2"), { code: "ECONNREFUSED" });
 });
@@ -242,6 +255,39 @@ test("requests from other sites, names and formats are refused", async t => {
   assert.deepEqual(writes, []);
 });
 
+test("another host name or a public address gets nothing, not even the sign-in page", async t => {
+  const { ask, connect } = await setup(t);
+  const cookie = await connect();
+  for (const Host of ["evil.example", "localhost", "[::1]"]) {
+    for (const path of ["/", "/api/proposals"]) assert.equal((await ask(path, { cookie, headers: { Host } })).status, 403, Host + path);
+  }
+  // Every caller now counts as being outside the home network.
+  t.mock.method(net.BlockList.prototype, "check", () => false);
+  for (const path of ["/", "/api/proposals"]) assert.equal((await ask(path, { cookie })).status, 403, path);
+});
+
+test("one device can't take every connection", async t => {
+  const { access, ask, port } = await setup(t);
+  await access.change({ action: "enable" });
+  const idle = Array.from({ length: 17 }, () => net.connect(port, "127.0.0.1").on("error", () => {}));
+  t.after(() => idle.forEach(socket => socket.destroy()));
+  // The one too many is closed at once.
+  await Promise.race(idle.map(socket => new Promise(resolve => socket.once("close", resolve))));
+  await assert.rejects(ask("/"));
+  await Promise.all(idle.map(socket => new Promise(resolve => socket.destroyed ? resolve() : socket.once("close", resolve).destroy())));
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal((await ask("/")).status, 200);
+});
+
+test("a phone is disconnected even if that can't be saved", async t => {
+  const { access, ask, connect, file } = await setup(t);
+  const cookie = await connect();
+  fs.rmSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(path.dirname(file), "");
+  await assert.rejects(access.change({ action: "disconnect", id: access.status().phones[0].id }));
+  assert.equal((await ask("/api/proposals", { cookie })).status, 401);
+});
+
 test("proposals from every organization are listed, and one failure hides nothing else", async t => {
   const { ask, connect } = await setup(t, { broken: ["default"] });
   const { data } = await ask("/api/proposals", { cookie: await connect() });
@@ -309,7 +355,7 @@ test("rejecting discards the version that was read", async t => {
   assert.equal((await reject("2026-01-03T00:00:00Z")).status, 409);
   assert.deepEqual(writes, []);
   assert.equal((await reject("2026-01-02T00:00:00Z")).status, 200);
-  assert.deepEqual(writes, [["rts-studio", "discard", { id: "one", reason: "Rejected from a phone", author: "studio-phone" }]]);
+  assert.deepEqual(writes, [["rts-studio", "discard", { id: "one", reason: "Rejected from a phone", author: "studio-phone", reviewed_updated_at: "2026-01-02T00:00:00Z" }]]);
 });
 
 test("disconnecting a phone or turning the page off stops a decision that is still being checked", async t => {

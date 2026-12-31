@@ -1435,6 +1435,7 @@ def discard_proposal(
     *,
     reason: str = "",
     author: str = "studio",
+    reviewed_updated_at: str | None = None,
 ) -> dict[str, Any]:
     """Mark a proposal bundle as discarded without touching live knowledge."""
     kdir = Path(knowledge_dir).resolve()
@@ -1452,6 +1453,8 @@ def discard_proposal(
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     if meta.get("status") != "staged":
         raise ValueError("The proposal is no longer staged")
+    if reviewed_updated_at is not None and meta.get("updated_at") != reviewed_updated_at:
+        raise ValueError("The proposal changed after it was reviewed")
     now = _utc_now()
     meta["status"] = "discarded"
     meta["updated_at"] = now
@@ -1779,7 +1782,13 @@ def main(argv: list[str] | None = None) -> int:
             pid = args.id or str(payload["id"])
             reason = args.reason or str(payload.get("reason") or "")
             with _authoring_lock(org):
-                out = discard_proposal(kdir, pid, reason=reason, author=str(payload.get("author") or "studio"))
+                out = discard_proposal(
+                    kdir,
+                    pid,
+                    reason=reason,
+                    author=str(payload.get("author") or "studio"),
+                    reviewed_updated_at=payload.get("reviewed_updated_at"),
+                )
         else:
             return 2
     except Exception as exc:

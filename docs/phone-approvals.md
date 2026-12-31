@@ -15,7 +15,7 @@ If the page doesn't load:
 
 - Check that the phone is on the same network. Guest Wi-Fi is often kept apart.
 - The computer's firewall must allow Node to accept connections on that port. If you add a rule, limit it to TCP port 5175 and your local subnet.
-- The page is open on one address only. If the computer has several, or your router gave it a new one, choose the right one in **Data and settings**. You can also reserve the address in the router. A new address needs a new sign-in.
+- The page is open on one address only. The first time, the dashboard picks it. If the computer has several, or your router gave it a new one, choose the right one in **Data and settings**. You can also reserve the address in the router. A new address needs a new sign-in.
 - If another program uses port 5175, set `RR_PHONE_PORT` to a free port and restart the dashboard.
 
 ## What the phone can do
@@ -43,11 +43,11 @@ Studio on the computer is also where you choose a team for a new workflow. For m
 
 - **A server of its own.** The dashboard stays on this computer only. The phone page is a separate server. Without signing in, it gives out only the three files of its sign-in page. A connected phone can read the built dashboard pages and the same data files that the dashboard's own pages use. The development server, the project's files and every other action stay out of reach. A dashboard that is itself open to the network never starts it.
 - **Encrypted.** All traffic uses HTTPS, so others on the Wi-Fi can't read your records or copy the sign-in. The certificate is self-made and lasts about 13 months. When it is replaced, your phone shows the warning again.
-- **Home network only.** It listens on the one IPv4 address you chose, not on other networks, and refuses callers without a private address. Requests must use the numeric address and come from the page itself.
-- **Little is stored.** The certificate, its key and a hash of each phone's sign-in are in `.reality-rode/phone-access` in your user folder, one file for each checkout. They are not part of record backups.
+- **Home network only.** It listens on one IPv4 address of this computer, the one shown in **Data and settings**, and refuses callers without a private address. Requests must use the numeric address and come from the page itself.
+- **Little is stored.** The certificate, its key and a hash of each phone's sign-in are in `.reality-rode/phone-access` in your user folder, one file for each checkout. They are not part of record backups. On Windows they are as private as your user folder.
 
 Limits:
 
 - The certificate can't prove to your phone that it reached your computer. Someone who controls the network during your first visit, or whose warning you accept later, could stand in between. If the warning comes back unexpectedly, don't continue. Check the address in **Data and settings** first.
 - Anyone who can use your unlocked phone can approve proposals and read every organization's records, such as activity, documents and costs. Disconnect a phone that is lost.
-- When the computer joins another network, the page closes and comes back with the address you chose. If the other network happens to give the computer the same address, the page opens there too. Without a code, others there can only load the sign-in page.
+- When the computer joins another network, the page closes and comes back with its address. If the other network happens to give the computer the same address, the page opens there too. Without a code, others there can only load the sign-in page.
