@@ -1,43 +1,34 @@
 ## Summary
 
-Let the owner keep live records in a folder outside every checkout, so that removing a worktree cannot delete them. Refs [#128](https://github.com/Reality-Rode/core/issues/128). This is off by default. Nothing moves until the owner previews and confirms a move for one checkout.
+Show that a delivery repeated after an interruption has one effect, and say plainly when a receiver cannot confirm what happened. Closes [#98](https://github.com/Reality-Rode/core/issues/98). External publication stays disabled.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/records_location.py:L46-L101`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_location.py#L46-L101) finds the records folder through an ignored settings file in the checkout. It stops with an error if that file or the folder is damaged, or if the folder is missing or incomplete.
-- [`packages/pipeline/src/pipeline/records_move.py:L118-L199`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L118-L199) refuses to move while sessions or managed runs are active, and previews a move.
-- [`packages/pipeline/src/pipeline/records_move.py:L202-L378`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L202-L378) copies and checks every organization, then switches the checkout as the last step. The original stays. `use` connects another checkout to the same records.
-- [`packages/pipeline/src/pipeline/records_move.py:L405-L497`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L405-L497) removes the original only after a separate confirmation. It refuses if an original file changed, or if a moved file is gone or looks damaged.
-- [`packages/pipeline/src/pipeline/records_move.py:L500-L514`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L500-L514) reports where the records are, late writes to the original, and moved records that are no longer in use.
-- [`packages/pipeline/src/pipeline/orgs.py:L122`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/orgs.py#L122), [`packages/pipeline/src/pipeline/session_hook.py:L903`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/session_hook.py#L903), [`packages/pipeline/src/pipeline/review_events.py:L71`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/review_events.py#L71), [`packages/pipeline/src/pipeline/review_cases.py:L60`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/review_cases.py#L60), [`packages/pipeline/src/pipeline/outcomes.py:L95`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/outcomes.py#L95) and [`packages/pipeline/src/pipeline/authoring.py:L855`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/authoring.py#L855) stop programs that started before a move from writing to the original.
-- [`packages/pipeline/src/pipeline/claude_receiver.py:L75`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/claude_receiver.py#L75) makes a running token use receiver look up the folder for each request.
-- [`packages/pipeline/src/pipeline/organization_pack.py:L837`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/organization_pack.py#L837) leaves an interrupted import to the checkout that started it, because checkouts can share records.
-- [`packages/pipeline/src/pipeline/record_backup.py:L128`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L128) refuses a backup folder inside the records folder.
-- [`dashboard/server/liveDataPlugin.ts:L430`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/liveDataPlugin.ts#L430) makes a running dashboard follow the setting.
-- [`packages/pipeline/src/pipeline/showcase.py:L186`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/showcase.py#L186), [`dashboard/server/showcasePlugin.ts:L192`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/showcasePlugin.ts#L192) and [`packages/pipeline/src/pipeline/records_move.py:L301`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L301) make saved images and video follow the records: pins and older versions move, the dashboard reads them at the new location, and a records folder's own files can't be shared.
-- [`packages/pipeline/src/pipeline/record_backup.py:L391`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L391) ends the wait for a held lock at its time limit on every system. On Linux and macOS, a move, backup or preview could wait without end.
-- [`packages/pipeline/tests/test_records_move.py:L1-L755`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_move.py#L1-L755) and [`packages/pipeline/tests/test_records_location.py:L1-L130`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_location.py#L1-L130) cover the cases below with synthetic records.
-- [`docs/records-location.md:L1-L70`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/docs/records-location.md#L1-L70) explains the move, keeping the setting, going back and recovery.
+- [`packages/pipeline/src/pipeline/workflow_recovery.py:L31-L61`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/workflow_recovery.py#L31-L61) gives each delivery an identity: the operation ID that already survives restarts and retries, plus a digest of the work it carries.
+- [`packages/pipeline/src/pipeline/workflow_recovery.py:L64-L85`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/workflow_recovery.py#L64-L85) compares a receiver's saved receipt with that identity. The result is delivered, not delivered, conflict or unknown. It reads only, and an error or incomplete answer is unknown.
+- [`packages/pipeline/src/pipeline/workflow_recovery.py:L131`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/workflow_recovery.py#L131) adds the digest and `delivery_status: unknown` to the recovery report for a delivery that was sent but never confirmed.
+- [`packages/pipeline/src/pipeline/workflow_recovery_checks.py:L156-L202`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/workflow_recovery_checks.py#L156-L202) is a local receiver that saves its effect and receipt together. It keeps effects without a unique key, so a repeated effect would show.
+- [`packages/pipeline/src/pipeline/workflow_recovery_checks.py:L405-L500`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/workflow_recovery_checks.py#L405-L500) adds four checks: a stop before saving, a stop after saving, changed work under a used operation ID, and a receiver that cannot answer.
+- [`packages/pipeline/src/pipeline/dashboard_records.py:L88`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/dashboard_records.py#L88) names the four new checks in the dashboard.
+- [`packages/pipeline/tests/test_workflow_recovery.py:L243-L312`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/tests/test_workflow_recovery.py#L243-L312) kills the sending process at both points, and sends one delivery from four processes at once.
+- [`docs/managed-run-recovery.md`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/docs/managed-run-recovery.md#check-a-delivery-after-an-interruption) tells the operator what to record for each status.
 
 ## Why
 
-Git ignores live records, and `git worktree remove` deletes them without a warning. [Backups](https://github.com/Reality-Rode/core/pull/131) make that recoverable. This prevents it.
+The harness already refused to repeat an unconfirmed delivery, but nothing showed that a receiver would apply a repeat once, or refuse different work under the same ID. That had to be shown before external publication.
 
 ## Subsystem Impact
 
-Every part that reads or writes live records now asks one function for the folder: the harness, Claude Code hooks, Studio, dashboard, knowledge server and backups. Without the settings file they use the same folders as before.
+Recovery reports gain two fields on unconfirmed deliveries. Nothing is sent, retried or reconciled automatically, and no saved format changes. The workflow controller is unchanged.
 
 ## Verification
 
-On Windows with Python 3.13.11, with synthetic records only:
+On Linux with Python 3.12, with synthetic records only:
 
-- Full Python test suite: 3,162 passed, 12 skipped, 3 failed. One failure was a memory error on a busy computer, and that test file passed when run alone. Two tests that start Claude Code failed because the run's temporary folder was inside Claude Code's own temporary folder. They fail there on `main` too, and passed from an ordinary folder.
-- That run left out `test_showcase.py`, because Pillow was not installed. GitHub's checks run it.
-- After the last updates from `main`, the 388 tests for the move, the records location and the Claude Code hooks passed.
-- The full suite ran before the fix for waiting on locks. After that fix, the 179 tests for moves, backups, organizations and session locks passed. GitHub's checks run the full suite on the final code.
-- The move tests cover a failure at every step, sessions that write during the copy, writers that were waiting during the switch, saved previews, a missing or damaged folder, damaged copies, a lost setting, a second checkout, another drive, and a changed or missing original.
-- All 306 dashboard tests and the type check passed.
+- Full pipeline test suite: 2,999 passed, 12 skipped.
+- The eight recovery checks passed.
+- A separate code review found three problems: a lookup that could miss a delivery in progress, and two places where the guide claimed more than the digest covers. All three are fixed.
 
-An independent review, repeated after each round of fixes, found three blocking problems and several smaller ones. All are fixed, and the last review found nothing blocking.
+## Remaining work
 
-Not run: a move of a real organization's records.
+Only a synthetic receiver was checked. Before connecting a real one, pass the payload digest to its handler and run the same checks against it.
