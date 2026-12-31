@@ -1,4 +1,4 @@
-"""A better role that the selected workflow leaves out is named, but never chosen."""
+"""A better role that the selected workflow leaves out is chosen as a ticket, or only named."""
 import shutil
 
 import pytest
@@ -8,7 +8,8 @@ from pipeline import session_hook
 from test_team_admission import ROOT, _assign, _document, artist_project, harness  # noqa: F401
 
 ARTIST = "role-environment"
-TASK = "Model the terrain and scenery for the harbour"
+TASK = "Fix the terrain and scenery for the harbour"  # A fix can mean code, so the workflow keeps it.
+ART = "Create the terrain and scenery for the harbour"
 
 
 def _org(org, **changes):
@@ -101,3 +102,81 @@ def test_another_workflow_of_the_team_is_named(harness, tmp_path, monkeypatch): 
     assert reply["outside_role"] == {"role_id": "role-security-reviewer", "ticket_folders": [], "workflows": ["audit"]}
     assert "--auto-role and --workflow audit" in reply["role_suggestion_note"]
     assert cli("admit", "--session", "b", "--task", "Security review PR 12", "--auto-role", "--workflow", "audit")["role_id"] == "role-security-reviewer"
+
+
+@pytest.mark.parametrize("task", [
+    ART, "Please create the harbour terrain", "Can you model the harbour terrain?", "Artist: build the harbour terrain",
+])
+def test_ways_to_ask_for_art(studio, task):
+    cli, _, _ = studio
+    assert cli("suggest-role", "--task", task)["suggested_role"] == ARTIST
+
+
+def test_a_request_to_make_art_starts_as_the_specialist(studio):
+    cli, _, _ = studio
+    assert cli("suggest-role", "--task", ART)["suggested_role"] == ARTIST
+    ticket = cli("admit", "--session", "a", "--task", ART, "--auto-role", "--assigned-paths", "Art/World/")
+    assert (ticket["role_id"], ticket["studio_mode"], ticket["assigned_paths"]) == (ARTIST, "ticket", ["Art/World/"])
+    # Without paths, the ticket may not edit anything.
+    ticket = cli("admit", "--session", "b", "--task", ART, "--auto-role")
+    assert ticket["role_id"] == ARTIST and ticket["assigned_paths"] == [] and "read-only" in ticket["pack_text"]
+
+
+@pytest.mark.parametrize("options", [[], ["--auto-role", "--assigned-paths", "src/"]])
+def test_a_session_that_cannot_be_the_ticket_starts_as_before(studio, options):
+    cli, _, _ = studio
+    reply = cli("admit", "--session", "a", "--task", ART, *options)
+    assert reply["role_id"] in session_hook.STUDIO_STEPS and reply["outside_role"]["role_id"] == ARTIST
+
+
+def test_a_session_in_progress_keeps_its_role(studio):
+    cli, _, _ = studio
+    first = cli("admit", "--session", "a", "--task", "Fix the jump timing bug", "--auto-role")
+    again = cli("admit", "--session", "a", "--task", ART, "--auto-role")
+    assert again["role_id"] == first["role_id"] and again["suggested_role"] in session_hook.STUDIO_STEPS
+
+
+@pytest.mark.parametrize("task", [
+    "Review the terrain and scenery for the harbour", "Test the terrain and scenery for the harbour",
+    "Write code for the terrain and scenery for the harbour", "Create the harbour terrain generation service",
+    "Is the scenery too dark?",
+    "What is the harbour terrain scenery?", "Playtest the harbour terrain scenery", "Check the harbour terrain scenery for bugs",
+    "Create the harbour terrain and scenery and test it", "Create a C# class that spawns the harbour terrain scenery",
+    "Script the harbour terrain scenery", "Resolve the crash in the harbour terrain scenery", "Plan the harbour terrain scenery",
+    "Do not edit anything, explain the harbour terrain scenery", "Create the harbour terrain scenery, but as a dry run",
+])
+def test_other_work_on_the_same_subject_keeps_a_workflow_role(studio, task):
+    cli, org, _ = studio
+    _document(org / "knowledge", ARTIST, "role", required_ids=["policy-assigned-paths"], tags=["terrain", "scenery"],
+              routing_keywords=["harbour"], routing_exclusions=["terrain generation"])
+    assert cli("suggest-role", "--task", task)["suggested_role"] in session_hook.STUDIO_STEPS
+
+
+def test_work_for_two_specialists_starts_with_the_producer(studio):
+    cli, org, _ = studio
+    _document(org / "knowledge", "role-character", "role", required_ids=["policy-assigned-paths"], tags=["cavalry", "rider"],
+              routing_keywords=["horse"])
+    reply = cli("admit", "--session", "a", "--task", f"{ART} and add a cavalry rider with a horse", "--auto-role")
+    assert reply["role_id"] == "role-producer"
+    # A session with assigned paths can't plan for others, so it starts as before.
+    task = ("--task", f"{ART} and add a cavalry rider with a horse", "--auto-role", "--assigned-paths", "src/")
+    assert cli("admit", "--session", "b", *task)["role_id"] == "role-gameplay-engineer"
+
+
+def test_the_dashboard_checks_route_as_sessions_do(studio, tmp_path):
+    from pipeline.export_ui import _project_team
+    from pipeline.injection_benchmark import run_benchmark
+    from pipeline.org_context import resolve_org
+
+    _, org, _ = studio
+    paths = resolve_org(org.parent.parent, org.name)
+    suite = tmp_path / "suite"
+    (suite / "cases").mkdir(parents=True)
+    (suite / "cases" / "routing.yaml").write_text(yaml.safe_dump({"cases": [
+        {"id": "art", "kind": "routing", "tier": 1, "split": "dev", "tags": [], "task": ART, "acceptable_roles": [ARTIST]},
+    ]}), encoding="utf-8")
+    team = _project_team(paths)
+    assert team.route.team_id == "art"
+    options = {"knowledge_dir": paths.knowledge_dir, "active_roles": paths.manifest.active_roles}
+    assert run_benchmark(suite, **options, team=team)["cases"][0]["passed"]
+    assert not run_benchmark(suite, **options)["cases"][0]["passed"]

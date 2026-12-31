@@ -1,30 +1,32 @@
 ## Summary
 
-Give two studio owners a way to rehearse an organization pack transfer and compare how it behaves on each side, without sharing their own policies. Refs [#104](https://github.com/Reality-Rode/core/issues/104).
+In a Studio organization, a request to make something can now start as the specialist that the workflow offers for it, such as a 3D artist. Before, a specialist was chosen only if the request contained its role ID, so art requests started as the gameplay engineer, and the organization's "Choosing a role" checks for art failed.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L69-L110`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L69-L110) describes how each installed pack item behaves on one installation. It uses the pack's original IDs and never names a local definition or completion hook.
-- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L113-L143`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L113-L143) lists items that are missing, not ready or behave differently for the recipient. Guidance from either owner's own library always prevents a match.
-- [`packages/pipeline/tests/test_pack_rehearsal.py:L1-L261`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/tests/test_pack_rehearsal.py#L1-L261) rehearses a transfer between two separate installations with synthetic content.
-- [`docs/organization-packs.md`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/docs/organization-packs.md#rehearse-a-transfer-with-another-owner) gives both owners the steps, and says that a completed import has no undo.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1331-L1341`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1331-L1341) chooses a specialist from the workflow's `ticket_roles` if it fits clearly better than every step and one of its `routing_keywords` matches. Work for several specialists starts with the first step, the producer.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1348`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1348) accepts only requests to make something. Programming, plans, tests, reviews, security work and requests that rule out edits keep a workflow role.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1934`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1934) keeps the earlier choice for a session that can't become the ticket: without `--auto-role`, with paths outside the specialist's folders, or already in progress.
+- `routing_exclusions` in a role now works: those phrases never choose a role from outside the workflow's steps.
+- [`packages/pipeline/src/pipeline/export_ui.py:L78`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/export_ui.py#L78) finds the team of the organization's project, so that [`packages/pipeline/src/pipeline/injection_benchmark.py:L407`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/injection_benchmark.py#L407) checks the roles that real sessions get.
+- [`packages/pipeline/tests/test_role_outside_workflow.py:L1`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/tests/test_role_outside_workflow.py#L1) covers these cases, and [`docs/ui-spec.md:L188`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/docs/ui-spec.md#L188) describes the rule.
 
 ## Why
 
-An import can succeed and still behave differently, because the recipient renames definitions and has policies of their own. Owners had no way to see that without sharing private files.
+A workflow can list specialists, but nothing chose them. The pull request before this one ([#173](https://github.com/Reality-Rode/core/pull/173)) only named them in a note.
 
 ## Subsystem Impact
 
-This adds a local command, `python -m pipeline.pack_rehearsal`. It imports nothing, runs no workflow and calls no model. Export and import are unchanged.
+Role choice in Studio organizations with a directory team, for every provider. Other organizations are unchanged. No session gains rights that naming the role did not already give: without assigned paths the ticket is read-only, and with them the specialist's folders still apply.
+
+- A request that uses a specialist's keyword for something else, such as "Build the terrain rules", can start as the specialist. `routing_exclusions` can prevent that.
+- If only a subfolder of the project is assigned to a team, the checks still run without a team.
 
 ## Verification
 
-On Linux with Python 3.12, with synthetic content only:
+On Linux with Python 3.13:
 
-- The 5 new tests pass. They cover preview, cancel, path approval, conflicting IDs, an unsupported pack version, a missing requirement, a local exclusion and rollback after a failed write. Refused and failed imports leave the recipient's files byte-for-byte unchanged.
-- 32 existing pack and transfer tests pass.
-- A code review reported six possible problems. Five are fixed and tested, including local policies that could hide behind equal counts and files saved by Windows PowerShell. The sixth needed no change, because a role's listed restrictions come only from its own card.
-
-## Remaining work
-
-One person wrote both sides of this rehearsal. Issue #104 stays open until a second owner repeats it on their own installation and both owners record their assessment.
+- `pytest` in `packages/pipeline`: 3,861 passed, 33 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
+- `python -m pipeline.ci_gate`: passed.
+- With one organization's own roles and checks, 24 of 29 passed before the change and all 29 pass now.
+- An independent review found questions and code requests that became tickets, a changed role for sessions with other paths, and a slower export. These are fixed and tested.
