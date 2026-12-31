@@ -3500,7 +3500,7 @@ def _session_route(root: Path, repo: Path | None, org_id: str | None = None) -> 
 
 
 def _started_without_team(root: Path, args: argparse.Namespace) -> bool:
-    """Whether this session began in a worktree before worktrees had a team. It stays in its organization."""
+    """Whether this saved session has no team, such as one from before worktrees had one. It stays in its organization."""
     from .org_context import resolve_org
     from .org_resolver import select_org
 
@@ -3990,6 +3990,9 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             _check_folder_exists(repo_arg)
             raise
+        if route is None and getattr(args, "session", None) and not _started_without_team(host_root, args):
+            # Only a saved session that had no team can go on. The deleted folder could have had one.
+            _check_folder_exists(repo_arg)
         if Path(sys.prefix).parent.name == "project-runtimes":
             from .project_runtime import check_client
 

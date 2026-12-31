@@ -81,6 +81,12 @@ class Host:
     def adapter(self):
         return claude_hook.Adapter(argparse.Namespace(org=None, data_dir=self.data, knowledge_dir=self.knowledge, launcher=None))
 
+    def wait_a_day(self):
+        old = time.time() - claude_hook.IDLE_SECONDS - 60
+        for path in (folder := self.data / "claude-sessions" / SESSION) / "state.json", folder / "actions":
+            if path.exists():
+                os.utime(path, (old, old))
+
     def runs(self):
         path = self.data / "role-runs.jsonl"
         return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
@@ -301,8 +307,7 @@ def test_quiet_drafts_are_recorded_and_live_ones_are_left_alone(host):
     host.prompt()
     host.fire("SessionStart", session_id="another-session")
     assert host.runs() == []
-    old = time.time() - claude_hook.IDLE_SECONDS - 60
-    os.utime(host.data / "claude-sessions" / SESSION / "state.json", (old, old))
+    host.wait_a_day()
     host.fire("SessionStart", session_id="another-session")
     assert len(host.runs()) == 1
 
@@ -524,7 +529,49 @@ def test_a_deleted_project_is_still_recorded(host):
     shutil.rmtree(host.project)
     host.monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(other))
     host.fire("SessionStart", session_id="another-session")
+    assert host.runs() == []  # The folder can still come back.
+    host.wait_a_day()
+    host.fire("SessionStart", session_id="another-session")
     assert len(host.runs()) == 1
+
+
+@pytest.mark.parametrize("command", ("sweep", "complete"))
+@pytest.mark.parametrize("replied", (False, True))
+def test_a_record_says_that_the_project_is_gone(host, monkeypatch, command, replied):
+    host.git("init", "-q")
+    host.git("commit", "-q", "--allow-empty", "-m", "start")
+    host.prompt()
+    if replied:
+        host.fire("Stop")
+    host.fire("SessionEnd")
+    os.chdir(host.project.parent)
+    shutil.rmtree(host.project, onexc=lambda remove, path, _: (os.chmod(path, 0o700), remove(path)))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(host.project.parent))
+    if command == "complete":
+        assert host.command("complete", "--session", SESSION, "--outcome", "unknown")[0] == 0
+    else:
+        host.wait_a_day()
+        host.fire("SessionStart", session_id="another-session")
+    [run] = host.runs()
+    assert "Git check skipped: the project folder no longer exists" in run["reason"] and run["compliant"]
+
+
+def test_a_folder_that_comes_back_is_still_checked(host, monkeypatch):
+    host.git("init", "-q")
+    host.git("commit", "-q", "--allow-empty", "-m", "start")
+    host.prompt("Review the login diff")
+    (host.project / "b.txt").write_text("added by the reviewer")
+    host.fire("Stop")
+    host.fire("SessionEnd")
+    os.chdir(host.project.parent)
+    away = host.project.rename(host.project.with_name("away"))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(host.project.parent))
+    host.fire("SessionStart", session_id="another-session")
+    assert host.runs() == []
+    away.rename(host.project)
+    host.fire("SessionStart", session_id="another-session")
+    [run] = host.runs()
+    assert run["git_check"]["active"] and not run["compliant"]
 
 
 @pytest.mark.parametrize("teams", (False, True))
@@ -540,6 +587,7 @@ def test_a_deleted_project_inside_a_checkout_is_still_recorded(host, monkeypatch
     os.chdir(host.project.parent)
     shutil.rmtree(host.project)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(host.project.parent))
+    host.wait_a_day()
     assert "systemMessage" not in host.fire("SessionStart", session_id="another-session")
     assert len(host.runs()) == 1
 
@@ -551,6 +599,7 @@ def test_a_task_that_was_given_up_can_still_be_completed(host, monkeypatch):
     os.chdir(host.project.parent)
     shutil.rmtree(host.project)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(host.project.parent))
+    host.wait_a_day()
     with monkeypatch.context() as broken:
         broken.setattr(session_hook, "_directory_route", lambda *_: (_ for _ in ()).throw(ValueError("refused")))
         for _ in range(claude_hook.SWEEP_ATTEMPTS):
