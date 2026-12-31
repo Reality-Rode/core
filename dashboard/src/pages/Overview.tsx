@@ -90,6 +90,8 @@ export function OverviewPage() {
     const timer = setTimeout(()=>setWaited(true), QUICK_DATA_WAIT_MS);
     return ()=>clearTimeout(timer);
   },[]);
+  // The team list can go back to loading for a retry. That must not cancel reports already on their way.
+  useEffect(()=>{ if (teamsLoaded) setWaited(true); },[teamsLoaded]);
   const ready = teamsLoaded || waited;
   useEffect(()=>{
     if (!ready) return;
