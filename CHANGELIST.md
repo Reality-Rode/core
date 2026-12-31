@@ -1,32 +1,37 @@
 ## Summary
 
-In a Studio organization, a request to make something can now start as the specialist that the workflow offers for it, such as a 3D artist. Before, a specialist was chosen only if the request contained its role ID, so art requests started as the gameplay engineer, and the organization's "Choosing a role" checks for art failed.
+Fixes two faults that came to light after [#198](https://github.com/Reality-Rode/core/pull/198). A session whose project folder was deleted is recorded again, and setting up a project's Python no longer needs Git on PATH.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/session_hook.py:L1413-L1423`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1413-L1423) chooses a specialist from the workflow's `ticket_roles` if it fits clearly better than every step and one of its `routing_keywords` matches. Work for several specialists starts with the first step, the producer.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1430`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L1430) accepts only requests to make something. Programming, questions, plans, tests, reviews, security work and requests that rule out edits keep a workflow role.
-- [`packages/pipeline/src/pipeline/session_hook.py:L2020`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/session_hook.py#L2020) keeps the earlier choice for a session that can't become the ticket: without `--auto-role`, with paths outside the specialist's folders, or already in progress.
-- `routing_exclusions` in a role now works: those phrases never choose a role from outside the workflow's steps.
-- [`packages/pipeline/src/pipeline/export_ui.py:L78`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/export_ui.py#L78) finds the team of the organization's project, so that [`packages/pipeline/src/pipeline/injection_benchmark.py:L407`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/src/pipeline/injection_benchmark.py#L407) checks the roles that real sessions get.
-- [`packages/pipeline/tests/test_role_outside_workflow.py:L1`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/packages/pipeline/tests/test_role_outside_workflow.py#L1) covers these cases, and [`docs/ui-spec.md:L188`](https://github.com/Reality-Rode/core/blob/fix/specialist-role-choice/docs/ui-spec.md#L188) describes the rule.
+- `team_directories.py` treats a deleted folder as having no team, unless it was in an assigned folder. Until now the lookup failed, and the record was refused.
+- `session_hook.py` goes on without a `--repo` folder only for a saved session that has no team. A new session, or one with a team, is refused with "The folder does not exist".
+- `claude_hook.py` waits a day before it records a finished session whose folder is missing, because the folder can come back and its files can then be checked. After that, the record says that the project folder no longer exists. Codex and OpenCode use the same code.
+- `knowledge/store.py` loads GitPython only to read a document's history. GitPython fails to load where Git is not on PATH.
+- `ci.yml` also runs `test_claude_hook.py` in the Claude Code jobs, which include Windows.
 
 ## Why
 
-A workflow can list specialists, but nothing chose them. The pull request before this one ([#173](https://github.com/Reality-Rode/core/pull/173)) only named them in a note.
+- **Deleted folder:** after three refused attempts Reality Rode gives up on a session, and it removes the kept draft after 30 days. #198 caused this for deleted folders inside a Git checkout. On installations with assigned team folders it already happened before #198, for any deleted folder.
+- **Git on PATH:** since #198, `session_hook` loads the knowledge package when it starts. The check of a new project's Python runs without PATH, so on Windows it failed and the project was not ready.
+
+GitHub's checks missed both. The pipeline tests run only on Linux, where Python finds Git in `/usr/bin` even without PATH. The deleted-folder test ran outside any Git checkout and with no saved team folders, so it never reached the failing code.
 
 ## Subsystem Impact
 
-Role choice in Studio organizations with a directory team, for every provider. Other organizations are unchanged. No session gains rights that naming the role did not already give: without assigned paths the ticket is read-only, and with them the specialist's folders still apply.
+Session records and new project setup.
 
-- A request that uses a specialist's keyword for something else, such as "Build the terrain rules", can start as the specialist. `routing_exclusions` can prevent that.
-- If only a subfolder of the project is assigned to a team, the checks still run without a team.
+- A deleted folder inside an assigned project is still refused, because its team can't be checked.
+- A finished session whose folder was deleted is now recorded after a day, not at the next session start. `complete` still records it at once.
+- A session that was already given up is not retried by itself. While its draft exists, `complete --session <id> --outcome unknown` records it.
 
 ## Verification
 
 On Linux with Python 3.13:
 
-- `pytest` in `packages/pipeline`: 3,880 passed, 38 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
-- `python -m pipeline.ci_gate`: passed.
-- With one organization's own roles and checks, 24 of 29 passed before the change and all 29 pass now.
-- An independent review found questions and code requests that became tickets, a changed role for sessions with other paths, a slower export and a slow pattern on long text. These are fixed and tested.
+- Both faults were reproduced before the fix, and the new tests cover them on Linux.
+- Recovering a given-up session was tested on made-up records.
+- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 4,005 passed and 62 skipped.
+- An independent review found that the first version of this fix let new sessions start in the default organization when their worktree was missing, and that it skipped the Git check of a folder that was only moved for a while. Both are fixed and tested.
+
+**Not run:** nothing was tried on a Windows PC.

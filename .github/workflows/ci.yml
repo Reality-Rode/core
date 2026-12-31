@@ -213,7 +213,7 @@ jobs:
         env:
           RR_REQUIRE_CLAUDE_CLI: "1"
           RR_CLAUDE_CLI_ANY_VERSION: ${{ matrix.version == 'latest' && '1' || '0' }}
-        run: pytest -q --tb=short tests/claude_code tests/test_claude_repair.py
+        run: pytest -q --tb=short tests/claude_code tests/test_claude_hook.py tests/test_claude_repair.py
 
   # Offline: scripted replies from localhost, a dummy key and no account.
   test-codex:

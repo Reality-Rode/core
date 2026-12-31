@@ -198,7 +198,10 @@ class Adapter:
         command = ["record", f"--session={state['harness_session']}", f"--actions={json.dumps(sent)}",
                    f"--outcome={outcome}", f"--repo={state['project']}"]
         skip = []
-        if late and (current := _snapshot(state["project"])) != state.get("snapshot"):
+        gone = not Path(state["project"]).is_dir()
+        if gone and (late or (self.folder(state["parent"] or key) / "ended").exists()):
+            skip = ["--no-git-check", "--git-check-note=Git check skipped: the project folder no longer exists"]
+        elif late and (current := _snapshot(state["project"])) != state.get("snapshot"):
             # Later changes in the project are not evidence about an abandoned task.
             reason = ("the session ended before its files could be checked" if current and not state.get("snapshot")
                       else "the project changed after the session's last reply")
@@ -647,8 +650,8 @@ class Adapter:
         folder = self.folder(key)
         idle = time.time() - max(item.stat().st_mtime for item in (folder / "state.json", folder / "actions") if item.exists())
         ended = (self.folder(state["parent"] or key) / "ended").exists()
-        if not ended and idle < IDLE_SECONDS:
-            return None
+        if idle < IDLE_SECONDS and not (ended and Path(state["project"]).is_dir()):
+            return None  # A missing folder can come back, and only then can its files be checked.
         if state.get("failures", 0) < SWEEP_ATTEMPTS and self.has_work(key, state):
             return "record"
         return "remove" if idle > KEEP_SECONDS else None
