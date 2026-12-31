@@ -2,7 +2,7 @@
 
 Which RealityRode features and fixes work in each application, and what is missing. Checked on 31 December 2026 for [#162](https://github.com/Reality-Rode/core/issues/162).
 
-**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It also stops edits that a role does not allow and warns about large sessions. Each role can be a Codex or OpenCode agent. OpenCode has a plugin that admits and records sessions. It also stops edits that a role does not allow. It does not read token use yet.
+**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It also stops edits that a role does not allow and warns about large sessions. Each role can be a Codex or OpenCode agent. OpenCode has a plugin that admits and records sessions. It also stops edits that a role does not allow. It measures token use and warns about large sessions.
 
 ## How it was checked
 
@@ -22,10 +22,10 @@ Which RealityRode features and fixes work in each application, and what is missi
 | A role chosen from the first message ([#161](https://github.com/Reality-Rode/core/issues/161)) | **Works** with pull request 167. Run | **Works** with pull request 167. Run: "Rename the total function" started as the implementer | **Works** with the plugin. Run |
 | A later message keeps the role | **Works.** Run | **Works** with the plugin. Run | **Works** with the plugin. Run |
 | Each role available as its own agent | **Works.** Run: `test_claude_plugin_cli.py` | **Works** after its [optional setup](codex.md#role-agents). Run: `test_codex_plugin_cli.py` | **Works** with the [plugin](opencode.md), without files. Run: `test_opencode_plugin_cli.py` |
-| Token use for each session | **Works** after its optional setup. Run | **Works** inside the RealityRode folder. Run: the tokens and role appeared in the usage report. For a project elsewhere they show as unavailable. See [reasons](#gaps-that-stay-for-now) | **Missing.** Run: shown as unavailable, not zero. [Gap 8](#gaps) |
-| Token use for each agent | **Works** after its optional setup. Run | **Works** with the plugin, inside the RealityRode folder. Run: an agent's turn is linked to its own record | **Missing.** Part of [gap 8](#gaps) |
-| Large-session warning during the work | **Works** after its optional setup. Run | **Works** with the [plugin](codex.md), without extra setup. Run: `test_codex_plugin_cli.py` | **Missing.** Run: no warning at 160,000 tokens. Part of [gap 8](#gaps) |
-| Warning only when history was really inherited ([#147](https://github.com/Reality-Rode/core/issues/147)) | **Missing.** Read: `meter_telemetry` never reports inherited history for Claude Code. See [reasons](#gaps-that-stay-for-now) | **Works** with [pull request 163](https://github.com/Reality-Rode/core/pull/163), which reports its own runs. Not repeated here | **Not possible** until token use is read |
+| Token use for each session | **Works** after its optional setup. Run | **Works** inside the RealityRode folder. Run: the tokens and role appeared in the usage report. For a project elsewhere they show as unavailable. See [reasons](#gaps-that-stay-for-now) | **Works** with the [plugin](opencode.md), without extra setup. Run: `test_opencode_plugin_cli.py` |
+| Token use for each agent | **Works** after its optional setup. Run | **Works** with the plugin, inside the RealityRode folder. Run: an agent's turn is linked to its own record | **Works** with the plugin. Run |
+| Large-session warning during the work | **Works** after its optional setup. Run | **Works** with the [plugin](codex.md), without extra setup. Run: `test_codex_plugin_cli.py` | **Works** with the plugin. Run: one warning at 105,000 tokens |
+| Warning only when history was really inherited ([#147](https://github.com/Reality-Rode/core/issues/147)) | **Missing.** Read: `meter_telemetry` never reports inherited history for Claude Code. See [reasons](#gaps-that-stay-for-now) | **Works** with [pull request 163](https://github.com/Reality-Rode/core/pull/163), which reports its own runs. Not repeated here | **Missing.** Read: `meter_telemetry` never reports inherited history for OpenCode |
 | Install, health check, update and removal in one guide | **Works.** Run: `test_claude_plugin_cli.py` | **Works.** Run: the [guide](codex.md)'s commands, on Linux and Windows | **Works.** Run: the [guide](opencode.md)'s commands |
 | Project instructions and the workflow skill found | **Works.** Run | **Works.** Run: `AGENTS.md` and the skill reached the model | **Works.** Run: `AGENTS.md` and the skill reached the model |
 | Model suggestions that say when a provider has none | **Works.** Run: `anthropic` has suggestions | **Works.** Run: `openai` has suggestions | **Works.** Run: `xai` has suggestions. `google`, `openrouter` and `opencode` report `none` |
@@ -51,17 +51,13 @@ Live drafts for every connection belong to [#97](https://github.com/Reality-Rode
 
 ## Gaps
 
-Each row has its own issue. Gaps 1 to 7 and 9 are fixed: the Codex plugin admits and records sessions, checks edits and warns about large sessions, each role can be a Codex agent, Codex's shell tool is recognized, and OpenCode has a plugin with a guide, an edit check and an agent for each role.
-
-| # | Issue | Priority | What the check showed |
-| --- | --- | --- | --- |
-| 8 | [Show OpenCode token use and warn about large sessions](https://github.com/Reality-Rode/core/issues/188) | P3 | The plugin received token counts with each reply, including an agent's |
+All nine gaps that the check found are fixed. Their issues are linked in [#162](https://github.com/Reality-Rode/core/issues/162).
 
 ### Gaps that stay for now
 
 - **Codex token use in other projects.** `usage.py` reads only the first line of a Codex log from another folder, to leave other work private. Reading more needs the owner's decision.
 - **Inherited history in Claude Code.** It is not known whether Claude Code tells a hook that an agent started with its parent's history. Check that before proposing work.
-- **Proof of delegated agents in Claude Code.** Already planned as CC-12 in the [compatibility plan](plans/claude-code-compatibility.md). For OpenCode it depends on gap 8.
+- **Proof of delegated agents in Claude Code.** Already planned as CC-12 in the [compatibility plan](plans/claude-code-compatibility.md). For OpenCode nothing is planned yet.
 - **Managed workflow steps with OpenCode or Gemini.** Each needs an isolation study first, as [Codex](plans/codex-isolation.md) and [Claude Code](plans/claude-isolation.md) had. Nobody has asked for either.
 
 ## Keep this page current

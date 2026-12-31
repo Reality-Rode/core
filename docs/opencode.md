@@ -36,6 +36,7 @@ The plugin also connects the RealityRode knowledge server. If your settings alre
 - **A finished task** is recorded by the model with its outcome, or with `/realityrode-complete`. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask for it. The session notes hold the commands.
 - **Agents** that OpenCode starts get their own role and record. The plugin adds one agent for each role. Ask, for example, "Use rr-reviewer to check this change". They use the model of your session. To give one another model, set `agent.rr-reviewer.model` in your OpenCode settings.
+- **A session that grows too large** gets a warning during the work, by default at 100,000 and 150,000 tokens. You and the model both see it. Compacting clears it.
 - **Any model provider works.** The record names the one that the session started with.
 
 ## Update
@@ -51,6 +52,6 @@ Do this before you move or delete the RealityRode folder.
 ## Good to know
 
 - **If RealityRode fails, edits and commands are stopped** and the model is told why. To work without it, remove the plugin.
-- Token use is not read yet. It shows as unavailable in the usage report, and there is no warning about a large session.
+- Token use is measured without extra setup, also for each agent. The counts stay in `opencode-usage` in the `data` folder. If your model provider sends no counts, the usage report shows them as unavailable. The report leaves the cost empty if it has no price for the model.
 - Role instructions use some of your model usage in every request.
 - Records stay on your computer. They hold the actions taken and the names of changed files, not your messages.

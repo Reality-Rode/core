@@ -7,6 +7,7 @@ const TOOLS = { bash: "Bash", edit: "Edit", write: "Write" }
 // Built-in tools that change nothing need no check and no record. An agent that `task` starts has its own role.
 const READING = new Set(["codesearch", "glob", "grep", "invalid", "list", "list_mcp_resource_templates", "list_mcp_resources",
   "lsp", "plan_enter", "plan_exit", "question", "read", "read_mcp_resource", "skill", "task", "todoread", "todowrite", "webfetch", "websearch"])
+const STEP = 10_000 // Tokens. The size of the conversation is checked again after this much growth.
 const POSIX = /(^|[\\/])(ba|z)?sh(\.exe)?$/i
 const quoted = (part, posix) => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", posix ? `'"'"'` : "''")}'`
 
@@ -65,6 +66,24 @@ export const create = (launcher) => async ({ client, directory }) => {
     }
   }
 
+  // Send the counts of finished replies along. PreToolUse gets none, so a problem with them can't stop an edit.
+  const report = async (name, id, session, event) => {
+    // OpenCode does not wait for events. An old size that is read during a compaction would bring the warning back.
+    if (name !== "SessionStart") await session.compacting
+    const usage = session.usage?.splice(0)
+    const reply = await hook(name, { ...named(id, session), ...event, usage })
+    if (reply.failed) session.usage?.unshift(...usage)
+    return reply
+  }
+
+  const measure = (session, info) => {
+    if (info.role !== "assistant" || !info.time.completed || session.measured?.has(info.id)) return
+    session.measured = (session.measured ?? new Set()).add(info.id)
+    const { id, tokens, modelID: model, providerID: provider } = info
+    session.usage = [...session.usage ?? [], { id, at: info.time.completed, model, provider, summary: info.summary === true, tokens }]
+    if (!info.summary) session.size = tokens.input + tokens.cache.read + tokens.cache.write
+  }
+
   const written = (session) => {
     try {
       return statSync(session.file).mtimeMs
@@ -109,8 +128,7 @@ export const create = (launcher) => async ({ client, directory }) => {
       }
       const main = session.owner === id
       if (first && main) await show(await hook("SessionStart", { session_id: id, source: "startup" }))
-      const reply = await hook(main ? "UserPromptSubmit" : "SubagentStart", {
-        ...named(id, session),
+      const reply = await report(main ? "UserPromptSubmit" : "SubagentStart", id, session, {
         provider: message.model?.providerID,
         // The text of RealityRode's own commands must not choose the role.
         ...(main ? { prompt: command ? "" : parts.filter((part) => part.type === "text" && !part.synthetic).map((part) => part.text).join("\n") }
@@ -148,18 +166,31 @@ export const create = (launcher) => async ({ client, directory }) => {
       await show(reply)
     },
 
-    "tool.execute.after": async ({ tool, sessionID, callID, args }) => {
+    "tool.execute.after": async ({ tool, sessionID, callID, args }, output) => {
       const session = sessions.get(sessionID)
-      if (!session?.owner || READING.has(tool)) return
-      await show(await hook("PostToolUse", used(sessionID, session, tool, callID, args)))
+      if (!session?.owner) return
+      const reading = READING.has(tool)
+      if (reading && Math.abs((session.size ?? 0) - (session.watched ?? 0)) < STEP) return
+      session.watched = session.size
+      const reply = await report("PostToolUse", sessionID, session, { ...used(sessionID, session, tool, callID, args), reading })
+      const notice = reply.hookSpecificOutput?.additionalContext
+      if (notice && typeof output?.output === "string") output.output += `\n\n${notice}`
+      await show(reply)
     },
 
     event: async ({ event }) => {
-      const id = event.properties?.sessionID ?? event.properties?.info?.id
+      const info = event.properties?.info
+      const id = event.properties?.sessionID ?? info?.sessionID ?? info?.id
       const session = sessions.get(id)
       if (!session?.owner) return
       const main = session.owner === id
-      if (event.type === "session.idle") await show(await hook(main ? "Stop" : "SubagentStop", named(id, session)))
+      if (event.type === "message.updated") measure(session, info)
+      if (event.type === "session.compacted") {
+        session.size = session.watched = 0
+        session.compacting = report("SessionStart", id, session, { source: "compact" })
+        await show(await session.compacting)
+      }
+      if (event.type === "session.idle") await show(await report(main ? "Stop" : "SubagentStop", id, session, {}))
       if (event.type === "session.deleted") {
         sessions.delete(id)
         if (main) await hook("SessionEnd", { session_id: id })
@@ -168,6 +199,9 @@ export const create = (launcher) => async ({ client, directory }) => {
 
     dispose: async () => {
       await Promise.all(running)
+      // The user may have stopped OpenCode during its work.
+      await Promise.all([...sessions].filter(([, session]) => session.usage?.length)
+        .map(([id, session]) => report(session.owner === id ? "Stop" : "SubagentStop", id, session, {})))
       for (const [id, session] of sessions) {
         // The next session then records unfinished work. A resumed session removes this mark.
         if (session.owner !== id || !session.file) continue
