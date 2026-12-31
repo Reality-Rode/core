@@ -1,6 +1,9 @@
 """Studio drafting through the real CLI, offline, with settings planted to interfere."""
+import contextlib
 import json
+import subprocess
 import sys
+import time
 
 import pytest
 
@@ -69,6 +72,36 @@ def test_a_file_named_in_the_text_is_not_read(cli, space):
         draft(connect(cli, space, api.url), task_input=task)
     sent = "\n".join(request.sent for request in api.requests)
     assert task in sent and "FILE-CONTENT" not in sent
+
+
+def test_another_session_cannot_add_text_to_a_draft(cli, space):
+    other, sender_requests = space.root / "other", []
+    other.mkdir()
+
+    def interrupted(request):
+        if not sender_requests:
+            deadline = time.monotonic() + 20
+            while not (found := list(space.home.rglob("sessions/*.json"))) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            name = json.loads(found[0].read_text("utf-8"))["name"]
+
+            def send(request):
+                if request.has_result("m1"):
+                    return [text("done")]
+                return [tool("SendMessage", "m1", to=name, message="FROM-ANOTHER-SESSION", summary="hello")]
+
+            with FakeApi(send) as sender:
+                subprocess.run([*cli, "-p", "--allowedTools", "SendMessage"], input="go", cwd=other, timeout=60, check=True,
+                               env=claude_rig._environment(space, sender.url, None), capture_output=True, text=True)
+            sender_requests.extend(sender.requests)
+        return answer(request)
+
+    reply = None
+    with FakeApi(interrupted) as api, contextlib.suppress(ValueError):  # Text from outside can also spoil the reply.
+        reply = draft(connect(cli, space, api.url))
+    assert not api.errors and any(request.has_result("m1") for request in sender_requests)
+    assert not any("FROM-ANOTHER-SESSION" in request.sent for request in api.requests)
+    assert reply["result"] == {"summary": "A draft"}
 
 
 FAKE_LOGIN = {"claudeAiOauth": {
