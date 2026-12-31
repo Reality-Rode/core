@@ -72,7 +72,7 @@ def render(path: Path, app: str = "claude-code") -> str:
         "Your final reply goes to the agent that started you. It hands the workflow on and RealityRode records your work, so "
         "do not do either yourself.",
     ]
-    if contract := " ".join(str(role.get("output_contract") or "").split()):
+    if contract := " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", str(role.get("output_contract") or "")).split()):
         text.append(f"Reply with: {contract}")
     if codex:
         return "\n".join([
