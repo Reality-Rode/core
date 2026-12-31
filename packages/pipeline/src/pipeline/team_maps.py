@@ -16,6 +16,7 @@ from knowledge.org_schema import OrgTeam, TeamDirectory
 
 from .injector import _superseded_targets
 from .operator_store import _stat
+from .records_location import record_root
 from .redaction import redact_text
 from .session_hook import REWORK_ALLOWED_ROLES
 from .watchdog import normalize_config
@@ -62,7 +63,7 @@ class _TeamDirectoryLoader(yaml.SafeLoader):
 
 def local_team_directory(root: Path, *, require_valid: bool = False) -> TeamDirectory | None:
     """Read local display settings for an organization without following links."""
-    path = root / "data" / "teams.yaml"
+    path = record_root(root) / "data" / "teams.yaml"
     try:
         _stat(path.parent, directory=True)
         expected = _stat(path)

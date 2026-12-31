@@ -34,6 +34,7 @@ from typing import Any
 from .claude_agents import role_of
 from .claude_usage import context_tokens
 from .org_resolver import find_code_root
+from .records_location import record_root, superseded
 
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
           "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
@@ -96,7 +97,7 @@ class Adapter:
         self.org = args.org
         self.data_dir = args.data_dir
         self.knowledge_dir = args.knowledge_dir
-        self.data = Path(args.data_dir or find_code_root() / "data").absolute()
+        self.data = Path(args.data_dir or record_root(find_code_root()) / "data").absolute()
         self.root = self.data / "claude-sessions"
         self.launcher = args.launcher
         self.damaged = 0
@@ -364,7 +365,8 @@ class Adapter:
 
     def limits(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
         """Read the harness's own file, so a handoff or role change applies to the next call."""
-        if not state.get("session_file"):  # Saved before this adapter kept the path.
+        # An older session did not save the path. A move of the records leaves an out-of-date copy behind it.
+        if not state.get("session_file") or superseded(Path(state["session_file"])):
             with self.lock(key):
                 self.show(key, state)
         path = Path(state["session_file"])

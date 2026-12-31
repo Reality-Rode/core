@@ -31,6 +31,7 @@ from .usage import bind
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
 from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links
 from .pr_changelist_hook import run_on_complete
+from .records_location import orgs_root, record_root, superseded
 from .redaction import redact_obj, redact_text
 from .session_management import direct_session_lock, session_file_lock
 from .workflow_controller import (
@@ -492,11 +493,11 @@ def _resolve_session_data_dir(
     sessions_dir: Path | None = None,
 ) -> Path:
     if worktree is not None:
-        return Path(worktree).resolve() / "data" / "experiments" / "sessions"
+        return record_root(Path(worktree).resolve()) / "data" / "experiments" / "sessions"
     if sessions_dir is not None:
         directory = Path(sessions_dir)
         return directory.parent if directory.name == "role-sessions" else directory
-    return data_dir or (find_core_root() / "data")
+    return data_dir or (record_root(find_core_root()) / "data")
 
 
 def _parse_assigned_paths(
@@ -899,6 +900,8 @@ def _save_state(
     atomic: bool = False,
     new: bool = False,
 ) -> Path:
+    if superseded(data_dir):
+        raise ValueError("The records moved during this command. Try again")
     if experiment_id:
         state["experiment_id"] = experiment_id
     p = _session_path(data_dir, session_id)
@@ -3597,7 +3600,7 @@ def main(argv: list[str] | None = None) -> int:
             selected = select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org")
         if route is None and repo_arg and (repo_arg / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             root = repo_arg
-        if selected != "default" and root != host_root and (host_root / "orgs" / selected).exists():
+        if selected != "default" and root != host_root and (orgs_root(host_root) / selected).exists():
             host_org = resolve_org(host_root, selected)
             if host_org.manifest.template and host_org.manifest.template.id == STUDIO_TEMPLATE:
                 root = host_root
@@ -3667,7 +3670,7 @@ def main(argv: list[str] | None = None) -> int:
             # A legacy override must not hide an authoritative managed session.
             canonical_data = org.data_dir
             if root != host_root and selected == "default":
-                canonical_data = host_root / "data"
+                canonical_data = record_root(host_root) / "data"
             managed = _managed_refusal(canonical_data, args.session, getattr(args, "workflow_run_id", None))
             if managed is not None and (team is not None or args.cmd != "admit" or managed_path_override):
                 print(json.dumps(managed))

@@ -681,6 +681,20 @@ def test_a_role_change_applies_to_the_next_call(host):
     assert host.policy("Edit", file_path="a.py")[0] is None
 
 
+def test_limits_follow_the_records_when_they_move(host, tmp_path):
+    host.prompt()
+    assert host.policy("Edit", file_path="a.py")[0] is None
+    old, new = host.data, tmp_path / "live records" / "default" / "data"
+    shutil.copytree(old, new)
+    (old.parent / ".records-location.json").write_text("{}")
+    host.data = new
+    path = new / "role-sessions" / f"{SESSION}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "forbidden": ["edit-code"]}))
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"
+    shutil.rmtree(old)
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"
+
+
 def test_an_agent_has_the_limits_of_its_own_role(host):
     host.prompt()
     host.fire("SubagentStart", agent_type="code-reviewer")

@@ -138,6 +138,22 @@ test("saved files are served with fixed types and headers that keep them inert",
   assert.equal(app.requests.length, 0, "serving starts no process");
 });
 
+test("previews are read from the records folder after the owner moves the records", async t => {
+  const { root } = store(t);
+  const { get } = await setup(t, { root });
+  assert.equal((await get(IMAGE)).status, 200);
+  const home = path.join(root, "records");
+  fs.mkdirSync(path.join(home, "default"), { recursive: true });
+  fs.renameSync(path.join(root, "data"), path.join(home, "default", "data"));
+  fs.renameSync(path.join(root, "orgs"), path.join(home, "orgs"));
+  assert.equal((await get(IMAGE)).status, 404);
+  fs.writeFileSync(path.join(root, ".records-location.json"), JSON.stringify({ home }));
+  assert.deepEqual((await get(IMAGE)).body, png);
+  assert.equal((await get(IMAGE, {}, "/thumb")).status, 200);
+  assert.equal((await get(STUDIO, {}, "", "studio")).status, 200);
+  assert.equal((await get(STUDIO)).status, 404);
+});
+
 test("only listed and stored hashes of that organization are served", async t => {
   const { root, media } = store(t);
   const app = await setup(t, { root });

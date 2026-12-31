@@ -6,9 +6,12 @@ import json
 from pathlib import Path
 import sys
 import threading
-from typing import Any
+from typing import Any, Callable
+
+import yaml
 
 from .claude_usage import PORT, save_events
+from .records_location import RecordsLocationError, refuse_superseded
 
 _MAX_BODY = 8 * 1024 * 1024
 
@@ -47,7 +50,10 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             body = json.loads(content)
             with self.server.saving:
-                saved, refused = save_events(self.server.data, body)
+                saved, refused = save_events(self.server.folder(), body)
+        except RecordsLocationError as exc:
+            print(f"RealityRode: {exc}", file=sys.stderr, flush=True)
+            return self._reply(503)
         except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
             return self._reply(400)
         except OSError:
@@ -62,9 +68,19 @@ class Receiver(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False  # On Windows a second receiver would silently share the port.
 
-    def __init__(self, data: Path, port: int = PORT):
-        self.data, self.saving = Path(data), threading.Lock()
+    def __init__(self, data: Path, port: int = PORT, find: Callable[[], Path] | None = None):
+        self.data, self.find, self.saving = Path(data), find, threading.Lock()
         super().__init__(("127.0.0.1", port), _Handler)
+
+    def folder(self) -> Path:
+        """Return the data folder. The owner can move the records, or go back, while this runs."""
+        if self.find is None:
+            refuse_superseded(self.data)
+            return self.data
+        try:
+            return self.find()
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            raise RecordsLocationError(str(exc)) from exc
 
     def handle_error(self, *args: Any) -> None:
         if not isinstance(sys.exc_info()[1], ConnectionError):  # Claude Code closes idle connections when it exits.

@@ -32,6 +32,7 @@ from .authoring import _atomic_write_bytes
 from .dashboard_export import discover_worktree_roots
 from .org_context import resolve_org
 from .org_resolver import _DEVICES, OrgPaths, find_code_root, select_org
+from .records_location import MARKER, RecordsLocationError, orgs_root, records_home
 from .operator_store import _stat
 from .project_board import (
     MEDIA_EXTENSIONS, PREVIEWS, Board, BoardError, _board_path, _id, _network_path, _private, _raw, _save_text,
@@ -192,6 +193,8 @@ def _harness_private(org: OrgPaths, root: Path, path: Path) -> bool:
     own = org.org_id != "default" and root.is_relative_to(os.path.realpath(org.org_root))
     records = {"data", "traces", "research"}
     for parent in path.parents:
+        if not own and (parent / MARKER).is_file():  # A records folder of any checkout.
+            return True
         if parent == code or (parent / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             inside = [part.casefold() for part in path.relative_to(parent).parts]
             if inside[0] in records or inside[0] == "orgs" and (
@@ -577,9 +580,21 @@ def share(org: OrgPaths, session: str, file: str, caption: str = "") -> dict:
 
 def _checkout_note(org: OrgPaths) -> str | None:
     """Each checkout keeps its own previews, so a share can end up where no dashboard looks."""
-    index = org.data_dir.relative_to(org.code_root) / PREVIEWS / "index.json"
+    if records_home(org.code_root):
+        return None  # Every checkout that uses this records folder shows it.
+    inside = org.data_dir.relative_to(org.code_root) / PREVIEWS / "index.json"
+
+    def has_previews(root: Path) -> bool:
+        try:
+            home = records_home(root)
+        except RecordsLocationError:
+            return False
+        if home is None:
+            return (root / inside).is_file()
+        return ((home if org.org_id != "default" else home / "default") / inside).is_file()
+
     if not (org.code_root / ".git").is_file() and not any(
-            (root / index).is_file() for root in discover_worktree_roots(org.code_root) if root != org.code_root):
+            has_previews(root) for root in discover_worktree_roots(org.code_root) if root != org.code_root):
         return None
     return (f"This shows only in a dashboard that runs from this checkout ({org.code_root.name}). "
             "If yours runs from another one, share the file again with --repo set to that checkout.")
@@ -894,7 +909,7 @@ def _resolve(repo: Path | None, requested: str | None) -> OrgPaths:
     selected = select_org(requested, pointer=Path.home() / ".reality-rode" / "active-org")
     if repo and (repo / "packages" / "pipeline" / "src" / "pipeline").is_dir():
         root = repo
-    if selected != "default" and root != host and (host / "orgs" / selected).exists():
+    if selected != "default" and root != host and (orgs_root(host) / selected).exists():
         template = resolve_org(host, selected).manifest.template
         if template and template.id == STUDIO_TEMPLATE:
             root = host

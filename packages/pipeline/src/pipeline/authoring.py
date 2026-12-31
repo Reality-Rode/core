@@ -33,6 +33,7 @@ from yaml.tokens import AliasToken, BlockMappingStartToken, DocumentEndToken, Fl
 from .injector import injection_tags, reuse_frontmatter, reuse_snapshot_docs
 from .redaction import redact_obj
 from .org_resolver import OrgPaths
+from .records_location import record_root, refuse_superseded
 from .role_injection_export import (
     _find_evals_roles_dir,
     _find_knowledge_dir,
@@ -851,6 +852,7 @@ def stage_proposal(
     if manager_scope is not None and (proposal_id or eval_yaml is not None or feedback_scope is not None):
         raise ValueError("Organization manager proposals cannot override proposal fields")
     kdir = Path(knowledge_dir).resolve()
+    refuse_superseded(kdir)
     require_complete_library(kdir)
     attach_list = _attach_role_ids(attach_roles)
     chat_policy = target_id.startswith(CHAT_POLICY_PREFIX)
@@ -1145,7 +1147,7 @@ PACK_JOURNAL = ".organization-pack-transaction.json"
 
 def require_complete_library(knowledge_dir: Path) -> None:
     # Read paths cannot replay an interrupted local pack write.
-    if os.path.lexists(knowledge_dir.parent / "data" / PACK_JOURNAL):
+    if os.path.lexists(record_root(knowledge_dir.parent) / "data" / PACK_JOURNAL):
         raise ValueError("Pack import pending. Reopen Import pack in local Studio to recover.")
 
 

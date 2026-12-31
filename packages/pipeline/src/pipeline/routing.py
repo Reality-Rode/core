@@ -11,6 +11,7 @@ import tempfile
 import uuid
 
 from .redaction import redact_text
+from .records_location import record_root
 from .usage import current, counters
 from .session_hook import admit_session, switch_session, record_session, find_core_root
 
@@ -241,7 +242,7 @@ def main():
         parser.error("Batch requires 2–8 inputs, low risk and at most 16000 JSON characters")
     if not args.verifier.is_file():
         parser.error("Supply a trusted verification script")
-    directory = find_core_root() / "data" / "experiments" / "routing"
+    directory = record_root(find_core_root()) / "data" / "experiments" / "routing"
     directory.mkdir(exist_ok=True, parents=True)
     pair = uuid.uuid4().hex
     ok = execute(args, evidence, directory, pair)

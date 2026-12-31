@@ -65,8 +65,15 @@ def _bind_org(org_id: str | None = None, code_root: Path | None = None):
     return _BOUND_ORG
 
 
+def _org():
+    """Resolve the bound organization again, because the owner can move its records while this server runs."""
+    from pipeline.org_context import resolve_org
+    bound = _BOUND_ORG or _bind_org()
+    return resolve_org(bound.code_root, bound.org_id)
+
+
 def _get_store() -> KnowledgeStore:
-    org = _BOUND_ORG or _bind_org()
+    org = _org()
     return KnowledgeStore(org.knowledge_dir)
 
 
@@ -152,7 +159,7 @@ async def on_call_tool(ctx: Any, params: CallToolRequestParams) -> CallToolResul
         from pipeline.guide_session import request_guide
         payload = dict(arguments)
         try:
-            result = request_guide(_BOUND_ORG or _bind_org(), payload.pop("session", None),
+            result = request_guide(_org(), payload.pop("session", None),
                                    payload.pop("assignment", None), payload, include_image=True)
         except (ValueError, OSError, sqlite3.Error):
             refusal = _json({"error": "Guide request refused. Check your team directory, assignment, IDs and version."})
@@ -184,7 +191,7 @@ async def on_call_tool(ctx: Any, params: CallToolRequestParams) -> CallToolResul
         )
         return _json({"path": path, "id": pid})
     elif name == "status":
-        org = _BOUND_ORG or _bind_org()
+        org = _org()
         repo_root = org.code_root
         metrics = repo_root / "dashboard" / "public" / "data"
         if org.org_id != "default":
@@ -204,7 +211,7 @@ async def on_call_tool(ctx: Any, params: CallToolRequestParams) -> CallToolResul
             "proposals": props,
         })
     elif name == "refresh":
-        org = _BOUND_ORG or _bind_org()
+        org = _org()
         repo_root = org.code_root
         env = os.environ.copy()
         paths = [

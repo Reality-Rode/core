@@ -6,7 +6,7 @@ import { pipeline } from "node:stream";
 import {
   extractHostname, isAllowedHost, isAuthoringEnabled, isLocalOrigin, isLoopbackRemoteAddress, isResolvedServerHostLoopback,
 } from "./authoringPlugin.ts";
-import { buildPythonPath, liveOrganizationRegistries, resolvePythonExe, resolveRepoRoot } from "./liveDataPlugin.ts";
+import { buildPythonPath, liveOrganizationRegistries, recordsDir, resolvePythonExe, resolveRepoRoot } from "./liveDataPlugin.ts";
 import { jsonWorker } from "./panelWorker.ts";
 import { showcasePickups, showcaseSavers, type SaveReply } from "./projectBoardPlugin.ts";
 
@@ -189,7 +189,8 @@ export default function showcasePlugin(repoRoot = resolveRepoRoot()): Plugin {
             const orgs = await liveOrganizationRegistries.get(server)?.();
             if (!orgs?.some(item => item.id === org)) return refuse(404);
           }
-          const previews = path.join(repoRoot, ...(org === "default" ? [] : ["orgs", org]), "data", "previews");
+          const data = org === "default" ? recordsDir(repoRoot, "data") : path.join(recordsDir(repoRoot, "orgs"), org, "data");
+          const previews = path.join(data, "previews");
           const saved = await savedFile(previews, sha);
           if (!saved || (thumb && !saved.thumb)) return refuse(404);
           const media = await openMedia(previews, thumb ? `${sha}.thumb.webp` : `${sha}.${saved.ext}`);

@@ -15,6 +15,7 @@ from .operator_store import _plain_directory, _stat
 from .org_context import resolve_org
 from .org_resolver import OrgPaths
 from .policy_metadata import validate_metadata
+from .records_location import record_root
 from .organization_manager import _path_id, _validate_tree
 from .redaction import redact_text
 from .role_injection_export import discover_active_docs
@@ -61,7 +62,7 @@ def resolve_role(roles: list[dict], value: str) -> str:
 def locked_org(org: OrgPaths, *, routed: bool):
     """Use the team editor's lock order and reload settings under the locks."""
     _plain_directory(org.org_root)
-    if org.data_dir != org.org_root / "data":
+    if org.data_dir != record_root(org.org_root) / "data":
         raise ValueError("Organization data path changed")
     with (_team_data_lock(org.code_root, org.org_root, create=True),
           directory_lock(org.code_root) if routed else nullcontext(),

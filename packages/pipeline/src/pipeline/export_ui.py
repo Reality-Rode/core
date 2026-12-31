@@ -35,6 +35,7 @@ from .injector import reuse_frontmatter
 from .live_catalog import finish_workflow, load_workflow_runs, project_knowledge, project_workflow_history
 from .org_resolver import confined_path
 from .outcomes import WriterKeys, load_outcomes, outcome_evals, read_writer_keys
+from .records_location import record_root
 from .redaction import redact_obj, redact_text
 from .role_injection_export import records as role_injection_records, reuse_evaluations, traces as role_injection_traces
 from .schema import AgentRow, EvalRow, KnowledgeRow, MetricsFile, TraceRow
@@ -104,8 +105,8 @@ def export_ui(
     repo_root = org.code_root if org is not None else _find_core_root()
     from .economics import export_economics
     if not skip_usage and (data_dir is None or org_id != "default"):
-        _write_usage(dest, repo_root, org_id, org.data_dir if org is not None else repo_root / "data")
-    _write_json(dest / "economics.json", redact_obj(export_economics(data_dir or repo_root / "data")))
+        _write_usage(dest, repo_root, org_id, org.data_dir if org is not None else record_root(repo_root) / "data")
+    _write_json(dest / "economics.json", redact_obj(export_economics(data_dir or record_root(repo_root) / "data")))
     data_dirs = discover_data_dirs(repo_root, data_dir=data_dir)
     managed_runs, managed_ids = load_managed_workflow_traces(
         data_dirs, org_id=org_id,
@@ -141,9 +142,9 @@ def export_ui(
         knowledge_docs=kdocs,
     )
     # Independent evidence belongs only to the selected checkout and organization.
-    dashboard.update(load_outcomes(data_dir or repo_root / "data", org_id, keys=outcome_keys))
+    dashboard.update(load_outcomes(data_dir or record_root(repo_root) / "data", org_id, keys=outcome_keys))
     from .review_metrics import load_reviews, summarize_reviews
-    selected_data = data_dir or repo_root / "data"
+    selected_data = data_dir or record_root(repo_root) / "data"
     from .review_events import triage
     dashboard["reviews"] = summarize_reviews(load_reviews(selected_data, org_id))
     dashboard["reviews"]["unlinked"] = len(triage(selected_data, org_id)["legacy_unlinked"])
@@ -230,7 +231,7 @@ def export_ui(
         from .studio_playtest import eval_rows as studio_playtest_evals
 
         add_controls("playtest", studio_playtest_evals(repo_root, org=org))
-        if org_id == "default" and (org is None or org.data_dir == repo_root / "data"):
+        if org_id == "default" and (org is None or org.data_dir == record_root(repo_root) / "data"):
             from harness.studio_evaluation import controls as studio_evaluation_controls
 
             add_controls("studio", studio_evaluation_controls())

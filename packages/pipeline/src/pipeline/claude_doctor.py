@@ -19,6 +19,7 @@ from typing import Any
 
 from . import claude_hook
 from .org_resolver import find_code_root
+from .records_location import RecordsLocationError
 
 PLUGIN = "realityrode"
 _SECONDS = 30
@@ -207,16 +208,22 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None) -> in
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     args.launcher = [*launcher, "hook"] if launcher else None
-    adapter = claude_hook.Adapter(args)
+    try:
+        adapter = claude_hook.Adapter(args)
+    except RecordsLocationError as exc:
+        return _report([("FAIL", "Records folder", str(exc))], args.json)
     state = adapter.load(args.session) if args.session and claude_hook._ID.fullmatch(args.session) else None
     project = str(args.project.absolute()) if args.project else state["project"] if state else adapter.current_project()
     if not Path(project).is_dir():
         print(f"RealityRode: {project} is not a folder", file=sys.stderr)
         return 1
     os.chdir(project)  # The harness finds the project's team from here.
-    checks = examine(adapter, project, args.session, launcher or [])
+    return _report(examine(adapter, project, args.session, launcher or []), args.json)
+
+
+def _report(checks: list[tuple[str, str, str]], as_json: bool) -> int:
     active = all(result != "FAIL" for result, _, _ in checks)
-    if args.json:
+    if as_json:
         print(json.dumps({"active": active, "checks": [dict(zip(("result", "name", "detail"), check)) for check in checks]}))
     else:
         for result, name, detail in checks:

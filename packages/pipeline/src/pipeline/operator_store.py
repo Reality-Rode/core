@@ -16,6 +16,7 @@ import stat
 from . import workflow_access
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, validate_slug
+from .records_location import orgs_root
 
 
 _LEDGER_LIMIT = 8 * 1024 * 1024
@@ -81,7 +82,7 @@ def _canonical_org(original: OrgPaths) -> OrgPaths:
     if validate_slug(original.org_id) == "default":
         raise ValueError("Expected a named organization")
     _plain_directory(original.code_root)
-    org_root = original.code_root / "orgs" / original.org_id
+    org_root = orgs_root(original.code_root) / original.org_id
     _plain_directory(org_root)
     _stat(org_root / "org.yaml")
     current = resolve_org(original.code_root, original.org_id)

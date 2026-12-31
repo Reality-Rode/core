@@ -32,6 +32,7 @@ from .needs_you import proposal_source, run_source, stop_row
 from .operator_store import _stat
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, find_code_root
+from .records_location import orgs_root
 from .redaction import redact_text
 from .session_hook import _safe_session_filename
 from .session_management import _read_snapshot, _session_lock
@@ -567,7 +568,7 @@ class Board:
         if self.org.org_id != "default":
             found = [self.org.data_dir]
         else:
-            named = self.org.code_root / "orgs"
+            named = orgs_root(self.org.code_root)
             found = [d for d in discover_data_dirs(self.org.code_root)
                      if d.parts[-2:] != ("experiments", "sessions") and not d.resolve().is_relative_to(named)]
         self.dirs = (time.monotonic(), found)

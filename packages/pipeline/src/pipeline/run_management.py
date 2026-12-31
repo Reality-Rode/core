@@ -20,6 +20,7 @@ from .injector import _parse_frontmatter, _read_pack_docs, _superseded_targets
 from .operator_store import _stat
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, find_code_root
+from .records_location import record_root
 from .redaction import redact_obj
 from .workflow_access import WorkflowAccess, _BASE_POLICIES
 from .workflow_controller import STORE_FILENAME
@@ -213,7 +214,7 @@ def check_publication(org: OrgPaths, meta: dict, artifact: str) -> None:
 
 def _store_path(org: OrgPaths) -> Path:
     path = org.data_dir / STORE_FILENAME
-    if org.data_dir != org.org_root / "data" or path.resolve() != path:
+    if org.data_dir != record_root(org.org_root) / "data" or path.resolve() != path:
         raise RunRequestError("The managed run store is unavailable.")
     if os.path.lexists(path):
         _stat(path)

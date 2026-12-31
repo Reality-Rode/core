@@ -279,19 +279,19 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"env": settings(args.port)}, indent=2))
         return 0
     try:
-        if args.data_dir:
-            data = args.data_dir.absolute()
-        else:
+        def find() -> Path:
             from .org_context import resolve_org
             from .org_resolver import find_code_root
 
-            data = resolve_org(find_code_root(), args.org).data_dir
+            return resolve_org(find_code_root(), args.org).data_dir
+
+        data = args.data_dir.absolute() if args.data_dir else find()
         if args.command == "result":
             print(f"Saved the token use of session {save_result(data, _last_result(sys.stdin.buffer.read().decode('utf-8-sig')))}.")
             return 0
         from .claude_receiver import Receiver
 
-        with Receiver(data, args.port) as server:
+        with Receiver(data, args.port, None if args.data_dir else find) as server:
             print(f"Receiving Claude Code token use on 127.0.0.1:{server.server_port}. Press Ctrl+C to stop.", flush=True)
             server.serve_forever()
     except KeyboardInterrupt:

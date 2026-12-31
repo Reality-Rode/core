@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import sys
+import threading
 from typing import TYPE_CHECKING
 
 import yaml
@@ -19,6 +20,7 @@ from knowledge.org_schema import OrgManifest, OrgTeam, TeamDirectory, validate_s
 from .operator_store import _stat
 from .org_resolver import find_code_root
 from .org_context import resolve_org
+from .records_location import orgs_root, superseded
 
 if TYPE_CHECKING:
     from .wizard_plan import WizardPlan
@@ -62,7 +64,7 @@ def validate_template_tree(template: Path) -> None:
 
 def list_orgs(root: Path) -> list[dict]:
     orgs = [{"id": "default", "name": "Default", "path": str(root), "valid": True}]
-    directory = root / "orgs"
+    directory = orgs_root(root)
     if not directory.is_dir():
         return orgs
     for child in sorted(directory.iterdir(), key=lambda p: p.name.casefold()):
@@ -85,6 +87,10 @@ def describe(root: Path, org_id: str) -> dict:
             "manifest": org.manifest.model_dump(mode="json") if org.manifest else None}
 
 
+# record_backup._waiting sets `once` to try a lock without blocking and keep its own time limit.
+_TRY = threading.local()
+
+
 class _CreationLock:
     """Serialize updates to local settings across processes."""
 
@@ -102,16 +108,19 @@ class _CreationLock:
         try:
             if not os.path.samestat(os.fstat(self.handle), _stat(self.path)):
                 raise ValueError("Creation lock changed while opening")
+            once = getattr(_TRY, "once", False)
             if os.name == "nt":
                 import msvcrt
 
-                msvcrt.locking(self.handle, msvcrt.LK_LOCK, 1)
+                msvcrt.locking(self.handle, msvcrt.LK_NBLCK if once else msvcrt.LK_LOCK, 1)
             else:
                 import fcntl
 
-                fcntl.flock(self.handle, fcntl.LOCK_EX)
+                fcntl.flock(self.handle, fcntl.LOCK_EX | (fcntl.LOCK_NB if once else 0))
             if not os.path.samestat(os.fstat(self.handle), _stat(self.path)):
                 raise ValueError("Creation lock changed while waiting")
+            if superseded(self.path):
+                raise ValueError("The records moved while this was waiting. Try again")
         except BaseException:
             os.close(self.handle)
             raise
@@ -142,7 +151,7 @@ def _local_storage(directory: Path) -> None:
 def _require_untracked(root: Path, path: Path) -> None:
     # Unpacked installations have no index. In a Git checkout, reject a tracked
     # path even if a sparse checkout or local deletion has left it absent.
-    if not os.path.lexists(root / ".git"):
+    if not os.path.lexists(root / ".git") or not path.is_relative_to(root):
         return
     result = subprocess.run(
         ["git", "-c", "core.fsmonitor=false", "-C", str(root), "ls-files", "-z", "--",
@@ -254,7 +263,7 @@ def create(root: Path, org_id: str, name: str, *, target_repo: str | None = None
         validate_template_tree(template_dir)
         if not (template_dir / "template.yaml").is_file():
             raise ValueError("Starter template is missing")
-    orgs = root / "orgs"
+    orgs = orgs_root(root)
     orgs.mkdir(exist_ok=True)
     _stat(orgs, directory=True)
     control = orgs / ".create"

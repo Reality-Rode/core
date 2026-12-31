@@ -14,6 +14,7 @@ from .injector import _parse_frontmatter
 from .operator_store import _canonical_org, _plain_directory, _stat
 from .org_resolver import OrgPaths, validate_slug
 from .policy_promotion import chat_policy_path
+from .records_location import overlaps_engine
 from .redaction import redact_text
 from .role_injection_export import discover_active_docs
 from .session_hook import STUDIO_STEPS, STUDIO_TEMPLATE, STUDIO_WORKFLOW_ID
@@ -53,7 +54,7 @@ def _validate_tree(root: Path, *, skip_proposals: bool = False) -> None:
 def _scope_org(org: OrgPaths) -> OrgPaths:
     current = _canonical_org(org)
     project, code = current.target_repo_root, current.code_root
-    if project.is_relative_to(code) or code.is_relative_to(project):
+    if overlaps_engine(code, project):
         raise ValueError("Organization manager editing requires an external project")
     if current.knowledge_dir != current.org_root / "knowledge":
         raise ValueError("Organization knowledge location changed")

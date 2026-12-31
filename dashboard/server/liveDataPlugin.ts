@@ -15,6 +15,7 @@ const DEBOUNCE_MS = 400;
 const PREWARM_DELAY_MS = 1500;
 const KEEP_WARM_MS = 90_000;
 const RENEW_AFTER_MS = 30_000;
+const RECORDS_POINTER = ".records-location.json";
 const SAFE_ORG_ID = /^[a-z0-9][a-z0-9-]*$/;
 const ECONOMICS_REPORTS = new Set(["economics.json", "usage.json"]);
 // Own the exporter's legacy JSON routes even when live data is unavailable.
@@ -27,6 +28,19 @@ const LEGACY_LIVE_JSON = new Set([
 export function resolveRepoRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(here, "..", "..");
+}
+
+// Python validates the setting. This only finds the folders to watch and to read previews from.
+export function recordsDir(repoRoot: string, dir: string): string {
+  if (dir === "data" || dir === "orgs") {
+    try {
+      const { home } = JSON.parse(fs.readFileSync(path.join(repoRoot, RECORDS_POINTER), "utf-8"));
+      if (typeof home === "string" && path.isAbsolute(home)) {
+        return dir === "data" ? path.join(home, "default", "data") : path.join(home, "orgs");
+      }
+    } catch { /* Records stay in the checkout without a setting. */ }
+  }
+  return path.join(repoRoot, dir);
 }
 
 function resolvePrimaryCheckout(repoRoot: string): string | null {
@@ -398,7 +412,7 @@ export default function liveDataPlugin(): Plugin {
         watchers.get(dir)?.close();
         watchers.delete(dir);
         try {
-          const watcher = fs.watch(path.join(repoRoot, dir), { recursive: Boolean(dir) }, (event, filename) => {
+          const watcher = fs.watch(recordsDir(repoRoot, dir), { recursive: Boolean(dir) }, (event, filename) => {
             listener(event, filename?.toString() ?? "");
           });
           watcher.on("error", () => {
@@ -414,6 +428,12 @@ export default function liveDataPlugin(): Plugin {
       };
       for (const dir of watchedDirs) watch(dir, (event, filename) => onChange(dir, filename, event));
       watch("", (event, filename) => {
+        if (filename === RECORDS_POINTER) {
+          for (const dir of ["data", "orgs"]) {
+            onChange(dir, "");
+            watch(dir, (childEvent, child) => onChange(dir, child, childEvent));
+          }
+        }
         if (event === "rename" && watchedDirs.includes(filename)) {
           onChange(filename, "");
           watch(filename, (childEvent, child) => onChange(filename, child, childEvent));

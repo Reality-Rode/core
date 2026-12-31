@@ -9,6 +9,7 @@ from knowledge.guides import split_markdown
 from .guide_library import GuideLibrary
 from .injector import _parse_frontmatter
 from .org_resolver import OrgPaths
+from .records_location import record_root
 from .team_maps import build_team_map, export_teams, installed_teams
 from .session_hook import _workflow_path
 
@@ -163,7 +164,7 @@ def studio_guides(org: OrgPaths, request: dict) -> dict:
     from .org_context import resolve_org
 
     _require_host_authoring()
-    if org.data_dir != org.org_root / "data" or org.knowledge_dir != org.org_root / "knowledge":
+    if org.data_dir != record_root(org.org_root) / "data" or org.knowledge_dir != org.org_root / "knowledge":
         raise ValueError("Guide storage requires local organization directories.")
     action = request.get("action")
     team_id = request.get("team_id")
@@ -180,7 +181,7 @@ def studio_guides(org: OrgPaths, request: dict) -> dict:
         if type(version) is not int or version < 0:
             raise ValueError("Invalid Guide version.")
     if action in {"save", "publish", "withdraw"}:
-        with _authoring_data_lock(org.org_root / "data"):
+        with _authoring_data_lock(record_root(org.org_root) / "data"):
             live = resolve_org(org.code_root, org.org_id)
             if (live.data_dir != org.data_dir or live.knowledge_dir != org.knowledge_dir
                     or live.org_root != org.org_root):

@@ -214,3 +214,14 @@ def test_the_knowledge_server_is_really_started():
     assert claude_doctor._knowledge(launcher)[0] == "OK"
     result, name, detail = claude_doctor._knowledge([*launcher[:-1], "--org=missing-team"])
     assert result == "FAIL" and "gave no answer" in detail
+
+
+def test_a_missing_records_folder_is_a_failed_check(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / ".records-location.json").write_text(json.dumps(
+        {"tool": "realityrode-records", "schema": 1, "id": "a" * 32, "home": str(tmp_path / "unplugged")}))
+    monkeypatch.setattr(claude_hook, "find_code_root", lambda: root)
+    assert claude_doctor.main(["--json"]) == 1
+    [check] = json.loads(capsys.readouterr().out)["checks"]
+    assert check["result"] == "FAIL" and "records folder is missing" in check["detail"]

@@ -19,6 +19,7 @@ from yaml import YAMLError
 from .managed_providers import live_provider
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, confined_path
+from .records_location import overlaps_engine
 from .role_injection_export import discover_active_docs
 from .workflow_checks import TrustedChecks, validate_issuers
 from .workflow_controller import STORE_FILENAME, WorkflowController
@@ -247,7 +248,7 @@ class WorkflowAccess:
         org = self.org
         namespace = digest([org.org_id, str(org.target_repo_root)]).removeprefix("sha256:")
         root = _authority_root().absolute() / namespace / "live-project-inputs"
-        if root.resolve() != root or root.is_relative_to(org.target_repo_root) or root.is_relative_to(org.code_root):
+        if root.resolve() != root or root.is_relative_to(org.target_repo_root) or overlaps_engine(org.code_root, root):
             raise ValueError("REFUSE_INPUT: live catalog storage must be outside both repositories")
         return root
 
