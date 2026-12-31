@@ -369,6 +369,34 @@ def test_a_prompt_is_not_saved(host):
     assert {run["name"] for run in host.runs()} == {"Claude Code session", "Claude Code agent: general-purpose"}
 
 
+@pytest.mark.parametrize("text, role, decision", [
+    ("Rename the discount function to apply_discount everywhere.", "role-implementer", None),
+    ("Update the README with a short example of how to use discount.", "role-implementer", None),
+    ("Write tests for the total function. Don't change the source.", "role-implementer", None),
+    ("hi", "role-implementer", None),
+    ("Run the tests and tell me if they pass.", "role-tester", "deny"),
+    ("Run the tests. Don't write new tests.", "role-tester", "deny"),
+    ("Review src/cart.py for bugs.", "role-reviewer", "deny"),
+    ("Plan how we could add coupon codes to the cart. Don't write code yet.", "role-planner", "deny"),
+])
+def test_only_a_request_for_a_read_only_role_limits_edits(host, text, role, decision):
+    host.prompt(text)
+    assert host.session()["role_id"] == role and host.policy("Write", file_path="a.py")[0] == decision
+    # A later task follows the same rule.
+    host.command("new-task", "--session", SESSION, "--task", text)
+    assert host.session(f"{SESSION}-task-2")["role_id"] == role
+
+
+def test_an_organization_without_an_implementer_keeps_its_own_role(host):
+    host.knowledge = host.project / "knowledge"
+    shutil.copytree(ROOT / "knowledge", host.knowledge)
+    (host.knowledge / "roles" / "role-implementer.md").unlink()
+    workflow = host.knowledge / "workflows" / "feature-delivery.md"
+    if workflow.exists():
+        workflow.write_text(workflow.read_text(encoding="utf-8").replace("role-implementer", "role-coordinator"), encoding="utf-8")
+    assert "Role: role-planner" in context(host.prompt("Rename the discount function."))
+
+
 def test_an_empty_prompt_does_not_choose_a_role(host):
     assert host.prompt("  ") == {}
     assert not (host.data / "role-sessions").exists()

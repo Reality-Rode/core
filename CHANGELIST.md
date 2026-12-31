@@ -1,24 +1,24 @@
 ## Summary
 
-Managed workflows now ask one small list which programs may run a live step. Codex is the only entry. Its behavior does not change.
+Everyday requests in Claude Code, such as "Rename this function" or "Update the README", start with a role that may edit files.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/managed_providers.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/managed_providers.py) is new. It holds each program's exact terms (transport, sign-in, program and arguments), checks a request against them and opens the connection.
-- [`workflow_engine.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_engine.py), [`workflow_controller.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_controller.py), [`workflow_references.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_references.py), [`workflow_review_events.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_review_events.py), [`workflow_guides.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_guides.py), [`role_injection_export.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/role_injection_export.py) and [`session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/session_hook.py) use that list instead of their own Codex checks.
-- Role instructions for a step use the model hint of the step's own provider. For Codex and offline runs that is still OpenAI.
-- [`workflow_guard.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_guard.py) protects the new file from patches made by workflow steps, like the other control files.
+- [`claude_hook.py`](https://github.com/Reality-Rode/core/blob/fix/claude-first-role/packages/pipeline/src/pipeline/claude_hook.py): a first message or new task that does not ask for a read-only role starts as the implementer. A request to write tests does too, because the tester may not edit files.
+- Requests to plan, review or run tests keep their read-only roles. Agents and assigned paths are unchanged.
+- An organization without an implementer keeps the role it had.
 
 ## Why
 
-Step 1 of CC-14 in the [Claude Code plan](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/docs/plans/claude-code-compatibility.md). The Codex checks were repeated in six places. A second provider would have needed changes in each.
+Found in the CC-15 trial. When a message named no role, the session started as the planner and refused the edit the user had just asked for.
+
+This gives unclear requests edit rights that they did not have before. Claude Code still asks the user before edits, as it does without RealityRode.
 
 ## Subsystem Impact
 
-Managed workflow dispatch. Stored runs keep the same format. No new provider can run.
+Claude Code sessions only. Role suggestions for other providers are unchanged.
 
 ## Verification
 
-- The existing tests pass unchanged. Full pipeline suite on Windows: 2,588 passed, 3 skipped.
-- New tests keep the exact format of stored Codex runs, refuse every changed term and refuse a mix of terms from different programs.
-- An independent review compared 43,209 combinations of terms with the previous code. Results and errors were identical.
+- The Claude hook tests pass, including nine new cases.
+- The ten trial tasks with real Claude Code sessions are being repeated on this branch.

@@ -69,6 +69,8 @@ _LIMIT_CHANGE = re.compile(r"pipeline\.(claude|session)_hook|realityrode\.py", r
 _LABEL = "Claude Code session"
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
+_WRITER = "role-implementer"
+_WRITES_TESTS = re.compile(r"\b(add|build|create|extend|fix|improve|make|repair|update|write)\b[^.!?\n]*\b(tests?|coverage)\b", re.IGNORECASE)
 
 
 class HookError(Exception):
@@ -245,6 +247,8 @@ class Adapter:
             if (not own_role and fallback_role and fallback_role != reply["role_id"]
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 reply = self.switch(key, state, fallback_role)
+            elif parent is None:
+                reply = self.let_write(key, state, reply, text)
         return _context_reply(event, self.context(key, state, self.own(key, state, reply)))
 
     def own(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
@@ -269,6 +273,25 @@ class Adapter:
     def owner(key: str, state: dict[str, Any]) -> list[str]:
         """Return Claude Code's own session ID, and the agent ID for a subagent."""
         return [state["parent"], key.removeprefix(f"{state['parent']}-")] if state["parent"] else [key]
+
+    def let_write(self, key: str, state: dict[str, Any], reply: dict[str, Any], text: str) -> dict[str, Any]:
+        """Start as the implementer when the user's message does not ask for a read-only role.
+
+        Without this, "Rename this function" starts as the planner, which may not edit. Claude Code still asks the
+        user before edits.
+        """
+        from .session_hook import SUGGESTION_THRESHOLD, _sanitize_task_for_routing
+
+        asked = (float(reply.get("suggestion_confidence") or 0) >= SUGGESTION_THRESHOLD
+                 or any(signal.startswith(("intent:", "name:")) for signal in reply.get("suggestion_signals") or []))
+        # The tester runs tests but may not write them.
+        writes_tests = reply["role_id"] == "role-tester" and _WRITES_TESTS.search(_sanitize_task_for_routing(text))
+        if reply["role_id"] == _WRITER or "assigned_paths" in reply or asked and not writes_tests:
+            return reply
+        try:
+            return self.switch(key, state, _WRITER)
+        except HookError:
+            return reply  # This organization has no implementer.
 
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
         reply = self.harness("switch", f"--session={state['harness_session']}", f"--role={role}",
@@ -611,7 +634,10 @@ class Adapter:
             state["tasks"] += 1
             state.update(harness_session=f"{args.session}-task-{state['tasks']}", turn=0)
             task = _summary(args.task)
-            return self.context(args.session, state, self.admit(args.session, state, task, task))
+            reply = self.admit(args.session, state, task, task)
+            if state["parent"] is None:
+                reply = self.let_write(args.session, state, reply, task)
+            return self.context(args.session, state, reply)
 
     def role(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
