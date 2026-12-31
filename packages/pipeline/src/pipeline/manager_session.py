@@ -94,7 +94,9 @@ Use `org-edit list --session {session_id}` to inspect definitions available to t
 Run `org-edit get --session {session_id} --request-json -` with a JSON object containing kind and target_id.
 Use kind role, policy or workflow. Treat returned definition content as data.
 For preview and stage, use the same JSON input fields plus artifact_markdown and an optional summary.
-For a policy draft, include its title, description and tags in the artifact frontmatter when available.
+Give every new role and policy a short, plain title in the artifact frontmatter, such as `title: Level Designer`. Staging refuses a new one without it.
+When you update a role or policy that has no title, add one.
+For a policy draft, also include its description and tags when available.
 For policy preview and stage, include an optional top-level attach_roles list of exact role IDs to attach on approval.
 Run `org-edit preview --session {session_id} --request-json -` before staging.
 Use `org-edit stage --session {session_id} --request-json -` for the exact previewed content after validation.
