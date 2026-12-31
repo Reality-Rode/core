@@ -1,25 +1,24 @@
 ## Summary
 
-Codex and its user are now warned about a large session while the work goes on. Closes [#184](https://github.com/Reality-Rode/core/issues/184). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
+Each RealityRode role can now be a Codex agent, such as `rr-reviewer`. Closes [#183](https://github.com/Reality-Rode/core/issues/183). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/codex_hook.py:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-size-warning/packages/pipeline/src/pipeline/codex_hook.py#L1) reads the last size from the end of Codex's own log after each call.
-- [`packages/pipeline/src/pipeline/claude_hook.py:L372`](https://github.com/Reality-Rode/core/blob/feat/codex-size-warning/packages/pipeline/src/pipeline/claude_hook.py#L372) lets each adapter supply that size. Claude Code behaves as before.
-- [`docs/codex.md:L47`](https://github.com/Reality-Rode/core/blob/feat/codex-size-warning/docs/codex.md#L47) and [`docs/provider-parity.md:L27`](https://github.com/Reality-Rode/core/blob/feat/codex-size-warning/docs/provider-parity.md#L27) are updated.
+- [`packages/pipeline/src/pipeline/claude_agents.py:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/packages/pipeline/src/pipeline/claude_agents.py#L1) also writes Codex's agent files. The files for Claude Code are unchanged.
+- [`integrations/codex/realityrode.py:L12`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/integrations/codex/realityrode.py#L12) gets an `agents` command, which shows a preview unless `--write` is given.
+- [`docs/codex.md:L49`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/docs/codex.md#L49) explains the setup. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/docs/provider-parity.md#L1) is updated.
 
 ## Why
 
-At 160,000 tokens the warning came only after a turn or the whole task had ended.
+Claude Code had one agent for each role. In Codex, the user could not choose an agent's role by name.
 
 ## Subsystem Impact
 
-- One warning at each limit, by default 100,000 and 150,000 tokens. Compacting clears it. Without a size there is no warning.
-- It needs no extra setup and works in every project. It reads only the log of the session or agent that the hook runs for.
-- A warning can come one call late, because Codex can start a call before it saves the size.
+- The files are optional and go into a project's `.codex/agents` folder. Files that someone else wrote are never changed.
+- A Codex agent file cannot remove the edit tools. The plugin's edit check stops a read-only agent.
 
 ## Verification
 
-- Codex 0.180.0 with scripted replies: both limits, and a compaction.
-- Unit tests: no log, a size from before a compaction, an agent's own log and a cut line.
+- Codex 0.180.0 with scripted replies: `rr-reviewer` ran on its own model with the reviewer's rules, and its patch and shell write were refused.
+- Unit tests: every role, a preview, a removed role and an unusable model hint.
 - Not tested: a real model or account.

@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 
 from codex_rig import Codex, VERSION, call, find_cli, patch, text
 from pipeline import codex_plugin
@@ -145,6 +146,30 @@ def test_agents_have_their_own_records(codex, checkout, installed):
     assert active, checks
     # Each session is linked to its own turn.
     assert not set(sessions[child]["usage_turns"]) & set(sessions[parent]["usage_turns"])
+
+
+def test_a_role_agent_has_its_model_and_cannot_edit(codex, checkout, installed):
+    done = _realityrode(codex, checkout, "agents", "--project", str(codex.project), "--write")
+    assert done.returncode == 0, done.stderr
+
+    def script(request):
+        if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent:
+            return _calls(patch("patch", "*** Add File: patch.txt", "+x"), _write("shell", "shell.txt"))(request)
+        if not request.result("start"):
+            return [call("start", "spawn_agent", "multi_agent_v1", message="CHILD-TASK implement it", agent_type="rr-reviewer")]
+        agent = json.loads(json.loads(request.result("start")))["agent_id"]
+        return _calls(call("wait", "wait_agent", "multi_agent_v1", targets=[agent], timeout_ms=60_000))(request)
+
+    # Codex reads a project's agents only after the user trusts the project.
+    with (codex.home / ".codex" / "config.toml").open("a", encoding="utf-8") as stream:
+        stream.write(f"\n[projects.{json.dumps(str(codex.project))}]\ntrust_level = \"trusted\"\n")
+    run = codex.run("MAIN-TASK implement a file", script)
+    child = [request for request in run.requests if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent]
+    agent = tomllib.loads((codex.project / ".codex" / "agents" / "rr-reviewer.toml").read_text(encoding="utf-8"))
+    assert child[-1].body["model"] == agent["model"] and agent["developer_instructions"] in child[-1].sent
+    [saved] = [saved for key, saved in _sessions(installed).items() if key != run.session]
+    assert saved["role_id"] == "role-reviewer" and _has(child[-1], saved["pack_text"])
+    assert "may not edit files" in child[-1].result("patch") and [*codex.project.glob("*.txt")] == []
 
 
 def test_the_role_is_still_in_context_after_compaction(codex, installed):
