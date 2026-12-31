@@ -7,6 +7,7 @@ import notesPlugin from "./server/notesPlugin";
 import liveDataPlugin from "./server/liveDataPlugin";
 import authoringPlugin from "./server/authoringPlugin";
 import projectBoardPlugin from "./server/projectBoardPlugin";
+import showcasePlugin from "./server/showcasePlugin";
 
 const themeScript = "assets/theme.js";
 
@@ -14,7 +15,7 @@ export default defineConfig({
   // Never copy local exports into a distributable build.
   build: { copyPublicDir: false },
   plugins: [
-    react(), tailwindcss(), notesPlugin(), liveDataPlugin(), authoringPlugin(), projectBoardPlugin(),
+    react(), tailwindcss(), notesPlugin(), liveDataPlugin(), authoringPlugin(), projectBoardPlugin(), showcasePlugin(),
     {
       name: "dashboard-theme-startup",
       transformIndexHtml() {

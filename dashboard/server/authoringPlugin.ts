@@ -2,7 +2,7 @@ import { jsonWorker } from "./panelWorker.ts";
 import { dashboardUpdater } from "./dashboardUpdate.ts";
 import { GENERATION, studioJobs, usesStudioWorker, type StudioReply } from "./studioJobs.ts";
 import { liveOrganizationRegistries } from "./liveDataPlugin.ts";
-import { projectBoardSavers } from "./projectBoardPlugin.ts";
+import { projectBoardSavers, showcaseSavers } from "./projectBoardPlugin.ts";
 import type { Plugin } from "vite";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -82,7 +82,7 @@ function buildPythonPath(repoRoot: string): string {
   return [...pkgs, ...existing].join(path.delimiter);
 }
 
-function extractHostname(hostHeader: string): string {
+export function extractHostname(hostHeader: string): string {
   const trimmed = hostHeader.trim().toLowerCase();
   if (trimmed.startsWith("[")) {
     const close = trimmed.indexOf("]");
@@ -92,7 +92,7 @@ function extractHostname(hostHeader: string): string {
   return colon > 0 ? trimmed.slice(0, colon) : trimmed;
 }
 
-function isAllowedHost(hostname: string): boolean {
+export function isAllowedHost(hostname: string): boolean {
   let norm = hostname.trim().toLowerCase();
   if (norm.startsWith("[") && norm.endsWith("]")) {
     norm = norm.slice(1, -1);
@@ -100,20 +100,20 @@ function isAllowedHost(hostname: string): boolean {
   return LOOPBACK_HOSTS.has(norm);
 }
 
-function isAuthoringEnabled(): boolean {
+export function isAuthoringEnabled(): boolean {
   const configured = process.env.RR_DASHBOARD_HOST?.trim();
   if (!configured) return true;
   return isAllowedHost(extractHostname(configured));
 }
 
-function isResolvedServerHostLoopback(host: unknown): boolean {
+export function isResolvedServerHostLoopback(host: unknown): boolean {
   if (host === undefined || host === false) return true;
   if (host === true) return false;
   if (typeof host !== "string") return false;
   return isAllowedHost(host);
 }
 
-function isLoopbackRemoteAddress(remoteAddress: string | undefined): boolean {
+export function isLoopbackRemoteAddress(remoteAddress: string | undefined): boolean {
   if (!remoteAddress) return false;
   const norm = remoteAddress.trim().toLowerCase();
   return norm === "127.0.0.1" || norm === "::1" || norm === "::ffff:127.0.0.1";
@@ -132,7 +132,7 @@ function verifyBearerToken(authHeader: string | undefined, expectedToken: string
   return crypto.timingSafeEqual(a, b);
 }
 
-function isLocalOrigin(req: IncomingMessage, host: string): boolean {
+export function isLocalOrigin(req: IncomingMessage, host: string): boolean {
   if (req.headers["sec-fetch-site"] === "cross-site" || req.headers.forwarded ||
       Object.keys(req.headers).some((key) => key.startsWith("x-forwarded-"))) {
     return false;
@@ -445,7 +445,9 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
         if (command === "watchdog" && (!scoped || (method !== "GET" && method !== "POST"))) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
-        if (command === "project-board" && (!scoped || method !== "POST")) {
+        const showcase = command === "showcase";
+        const boardSave = command === "project-board" || showcase;
+        if (boardSave && (!scoped || method !== "POST")) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
         const session = req.headers["x-studio-session"];
@@ -464,13 +466,13 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
         if (!ID_RE.test(org)) return sendJson(res, 404, { ok: false, error: "Organization not found" });
-        if (command === "project-board") {
+        if (boardSave) {
           const contentType = req.headers["content-type"]?.split(";")[0].trim().toLowerCase();
           if (contentType !== "application/json") {
             return sendJson(res, 415, { ok: false, error: "Expected application/json" });
           }
           // Take the body before anything slow. Leaving the page then no longer loses the save.
-          const result = await readBody(req, 64 * 1024);
+          const result = await readBody(req, (showcase ? 16 : 64) * 1024);
           if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
           let payload: unknown;
           try {
@@ -489,12 +491,13 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
                 return sendJson(res, 404, { ok: false, error: "Organization not found" });
               }
             }
-            const save = projectBoardSavers.get(server);
+            const save = (showcase ? showcaseSavers : projectBoardSavers).get(server);
             if (!save) return sendJson(res, 503, { ok: false, error: "Projects are unavailable" });
             const reply = await save(org, payload);
             return sendJson(res, reply.ok ? 200 : 400, reply);
           } catch {
-            return sendJson(res, 503, { ok: false, error: "Could not save the board. Refresh and try again." });
+            return sendJson(res, 503, { ok: false, error: showcase
+              ? "Could not save this change. Try again." : "Could not save the board. Refresh and try again." });
           }
         }
         // The default organization is built in. Named reads can reuse the live
