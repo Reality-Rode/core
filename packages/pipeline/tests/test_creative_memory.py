@@ -360,7 +360,7 @@ def test_two_projects_save_retrieve_withdraw_across_restarts(project):
 def test_only_operator_commands_and_checks_can_read_examples():
     # Automated use stays off until the owner accepts the retrieval results. A new
     # reader, direct or through the operator command, must be added here on purpose.
-    root = Path(creative_memory.__file__).resolve().parents[5]
+    root = Path(creative_memory.__file__).resolve().parents[4]
     names = re.compile(r"\b(?:creative_memory|studio_memory|CreativeMemory)\b")
     folders = [*root.glob("packages/*/src"), *(root / name for name in (
         "integrations", "scripts", "dashboard/server", "dashboard/src", "dashboard/scripts",
