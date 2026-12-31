@@ -81,6 +81,11 @@ class Adapter(claude_hook.Adapter):
         return text if state["parent"] else (
             f"{text}\n- These commands save records outside the project. If the sandbox stops one, ask the user to allow it.")
 
+    def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
+        if event.get("source") != "compact":  # The user may have stopped trusting the hook since.
+            (self.folder(claude_hook._identifier(event, "session_id")) / EDIT_CHECK).unlink(missing_ok=True)
+        return super().session_start(event)
+
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
         # An agent's instructions arrive as a prompt too. SubagentStart already admitted it.
         if event.get("agent_id"):

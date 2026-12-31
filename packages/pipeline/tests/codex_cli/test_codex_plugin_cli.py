@@ -228,12 +228,14 @@ def test_a_reviewers_edits_are_stopped_until_the_user_allows_one(codex, checkout
 
 
 def test_the_check_notices_a_plugin_without_the_edit_check(codex, checkout, installed):
+    session = codex.run("Review the login form", _calls(call("read", "exec_command", cmd="git diff"))).session
+    assert _doctor(codex, checkout, "--session", session)[1]["Edit check"][0] == "OK"
     [hooks] = codex.home.rglob("hooks/hooks.json")  # Codex's own copy, as an update of RealityRode leaves it.
     old = json.loads(hooks.read_text(encoding="utf-8"))
     del old["hooks"]["PreToolUse"]
     hooks.write_text(json.dumps(old), encoding="utf-8")
-    run = codex.run("Review the login form", _calls(patch("patch", "*** Add File: patch.txt", "+x")))
-    active, checks = _doctor(codex, checkout, "--session", run.session)
+    codex.run("Go on", _calls(patch("patch", "*** Add File: patch.txt", "+x")), resume=session)
+    active, checks = _doctor(codex, checkout, "--session", session)
     assert (codex.project / "patch.txt").exists() and not active and checks["Edit check"][0] == "FAIL"
 
 
