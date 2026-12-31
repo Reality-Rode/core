@@ -14,7 +14,7 @@ check at the end of a task stays the final evidence.
 
 Tool events run on every call, so the harness is imported only when it is needed.
 
-`codex_hook` reuses this adapter for Codex and overrides what differs there.
+`codex_hook` and `grok_hook` reuse this adapter and override what differs there.
 """
 from __future__ import annotations
 
@@ -67,7 +67,7 @@ POLICY_MATCHER = f"^(?!({'|'.join(_OTHER_TOOLS)})$)"
 POLICY_ON_FAILURE = "block"
 MIN_VERSION = (2, 1, 295)
 # The plugin starts this module through realityrode.py. Windows ignores the case of file names.
-_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|session)_hook|realityrode\.py", re.IGNORECASE)
+_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|grok|opencode|session)_hook|realityrode\.py", re.IGNORECASE)
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
 
@@ -435,11 +435,19 @@ class Adapter:
             (self.folder(key) / "ended").unlink(missing_ok=True)
             if state := self.load(key):
                 if event.get("source") == "compact":
-                    self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
-                    self.new_warning(state, {"verdict": "ok"})
-                    state.update(watched=0, compacted=time.time())
+                    self.reset_size(state)
                 self.save(key, state)  # A resumed session is active again.
                 reply = _context_reply(event, self.context(key, state, self.show(key, state)))
+        return self.recover(key, reply)
+
+    def reset_size(self, state: dict[str, Any]) -> None:
+        """A compaction made the conversation small again."""
+        self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
+        self.new_warning(state, {"verdict": "ok"})
+        state.update(watched=0, compacted=time.time())
+
+    def recover(self, key: str, reply: dict[str, Any]) -> dict[str, Any]:
+        """Record what earlier sessions left behind, and tell the user about it."""
         retry, stopped = self.sweep(key)
         notices = []
         if retry:
@@ -594,6 +602,10 @@ class Adapter:
             if state := self.load(key):
                 state["snapshot"] = _snapshot(state["project"])
                 self.save(key, state)
+        return {}
+
+    def compacted(self, event: dict[str, Any]) -> dict[str, Any]:
+        """Claude Code and Codex start the session again instead, with `compact` as its source."""
         return {}
 
     def session_end(self, event: dict[str, Any]) -> dict[str, Any]:
@@ -996,7 +1008,7 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
             "SessionStart": adapter.session_start, "UserPromptSubmit": adapter.prompt,
             "PreToolUse": adapter.policy, "PostToolUse": adapter.tool, "PostToolUseFailure": adapter.tool,
             "SubagentStart": adapter.subagent_start, "SubagentStop": adapter.subagent_stop,
-            "Stop": adapter.stop, "SessionEnd": adapter.session_end,
+            "PostCompact": adapter.compacted, "Stop": adapter.stop, "SessionEnd": adapter.session_end,
         }[args.event](event)
         adapter.recovered(event)
     except Exception as exc:  # A silent failure would look like a working session.

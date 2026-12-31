@@ -1,28 +1,29 @@
 ## Summary
 
-In a Studio organization, a request to review something can now start as the specialist reviewer that the workflow offers for it, such as an art reviewer. Before, it started as the code reviewer unless the request named the specialist's role ID. This builds on [#207](https://github.com/Reality-Rode/core/pull/207), which does the same for requests to make something.
+Grok Build, xAI's coding command, can now use RealityRode. Each session gets a role and its rules, has its edits checked and is recorded. Refs [#162](https://github.com/Reality-Rode/core/issues/162).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/session_hook.py:L1462`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/src/pipeline/session_hook.py#L1462) accepts requests for a review. Reviews of code, changes, tests, plans or security keep a workflow role, and so do requests that also ask for changes or only mention a review.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1471`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/src/pipeline/session_hook.py#L1471) chooses a reviewer from the workflow's `ticket_roles` if it fits clearly better than every step and one of its `routing_keywords` matches. Its ID must end in `-reviewer`, because only such a role can record a review.
-- [`packages/pipeline/tests/test_role_outside_workflow.py:L196`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/tests/test_role_outside_workflow.py#L196) adds tests with a made-up reviewer, and [`docs/ui-spec.md:L188`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/docs/ui-spec.md#L188) describes the rule.
+- [`packages/pipeline/src/pipeline/grok_hook.py:L27`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/grok_hook.py#L27) reuses the Claude Code hook adapter and holds what differs in Grok Build.
+- [`packages/pipeline/src/pipeline/grok_plugin.py:L26`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/grok_plugin.py#L26) writes the plugin for this computer and adds the health check. The launcher and two skills are in `integrations/grok`.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L433`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/claude_hook.py#L433) splits two steps out of the session start, so that Grok Build can use them. A session with assigned paths now also asks before it changes its limits through the OpenCode adapter, which was missing from that check.
+- [`packages/pipeline/src/pipeline/redaction.py:L19`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/redaction.py#L19) removes xAI keys from saved text.
+- [`packages/pipeline/src/pipeline/records_move.py:L146`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/records_move.py#L146) moves Grok Build sessions with the other records.
+- [`.github/workflows/ci.yml:L288`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/.github/workflows/ci.yml#L288) runs the tests with the real program on Linux and Windows.
+- [`docs/grok-build.md:L1`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/docs/grok-build.md#L1) is the guide. [`docs/provider-parity.md`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/docs/provider-parity.md) lists what works and what is missing.
 
 ## Why
 
-A code reviewer has no criteria for a sculpt or an animation, so a workflow can offer a reviewer who does. Nothing chose that role.
+RealityRode worked with Claude Code, Codex and OpenCode, but not with Grok Build.
 
 ## Subsystem Impact
 
-Role choice in Studio organizations whose `game-delivery` workflow lists a reviewer in `ticket_roles`, for every provider. Everything else starts as before. The ticket is read-only without assigned paths, and with them the role's folders still apply.
-
-A review request that mentions code words, such as "Review the changes to the sculpt", stays with the code reviewer.
+- Grok Build drops text that a hook adds to a message. The role's rules therefore arrive with the first tool result, and edits are stopped until then. An answer without any tool call does not have the rules.
+- Grok Build also loads RealityRode's Claude Code plugin, which can't start there and stops every tool call. The new plugin replaces it. The guide says how to turn it off without the new plugin.
+- Nothing changes for people who do not install the plugin.
 
 ## Verification
 
-On Linux with Python 3.13:
-
-- `pytest` in `packages/pipeline`: 3,917 passed, 38 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change. After a last small correction to two patterns, only the 223 tests for roles and sessions ran again, and they passed.
-- `python -m pipeline.ci_gate`: passed.
-- With one organization's roles and checks, all 29 pass with and without a specialist reviewer added to a scratch copy.
-- An independent review found code reviews that reached the specialist, mentions that counted as requests, and a role that could not record its review. These are fixed and tested.
+- Grok Build 1.0.122 with scripted replies on Linux: admission, late role rules, a reviewer that cannot edit, agents, completion, a role change, a failing check, the size warning, a compaction and the knowledge server.
+- Unit tests cover the adapter. The Claude Code, Codex and OpenCode adapter tests still pass.
+- Not tested: a real model, an account, the full-screen terminal, the desktop app or a Mac. Token use and role agents are not built yet.
