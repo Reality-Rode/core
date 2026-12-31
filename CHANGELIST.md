@@ -1,43 +1,34 @@
 ## Summary
 
-Let the owner keep live records in a folder outside every checkout, so that removing a worktree cannot delete them. Refs [#128](https://github.com/Reality-Rode/core/issues/128). This is off by default. Nothing moves until the owner previews and confirms a move for one checkout.
+Make the collaborative studio example's message permissions and review gates work in practice, checked offline from start to finish. Refs [#102](https://github.com/Reality-Rode/core/issues/102). The example stays preview only.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/records_location.py:L46-L101`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_location.py#L46-L101) finds the records folder through an ignored settings file in the checkout. It stops with an error if that file or the folder is damaged, or if the folder is missing or incomplete.
-- [`packages/pipeline/src/pipeline/records_move.py:L118-L199`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L118-L199) refuses to move while sessions or managed runs are active, and previews a move.
-- [`packages/pipeline/src/pipeline/records_move.py:L202-L378`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L202-L378) copies and checks every organization, then switches the checkout as the last step. The original stays. `use` connects another checkout to the same records.
-- [`packages/pipeline/src/pipeline/records_move.py:L405-L497`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L405-L497) removes the original only after a separate confirmation. It refuses if an original file changed, or if a moved file is gone or looks damaged.
-- [`packages/pipeline/src/pipeline/records_move.py:L500-L514`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L500-L514) reports where the records are, late writes to the original, and moved records that are no longer in use.
-- [`packages/pipeline/src/pipeline/orgs.py:L122`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/orgs.py#L122), [`packages/pipeline/src/pipeline/session_hook.py:L903`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/session_hook.py#L903), [`packages/pipeline/src/pipeline/review_events.py:L71`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/review_events.py#L71), [`packages/pipeline/src/pipeline/review_cases.py:L60`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/review_cases.py#L60), [`packages/pipeline/src/pipeline/outcomes.py:L95`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/outcomes.py#L95) and [`packages/pipeline/src/pipeline/authoring.py:L855`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/authoring.py#L855) stop programs that started before a move from writing to the original.
-- [`packages/pipeline/src/pipeline/claude_receiver.py:L75`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/claude_receiver.py#L75) makes a running token use receiver look up the folder for each request.
-- [`packages/pipeline/src/pipeline/organization_pack.py:L837`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/organization_pack.py#L837) leaves an interrupted import to the checkout that started it, because checkouts can share records.
-- [`packages/pipeline/src/pipeline/record_backup.py:L128`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L128) refuses a backup folder inside the records folder.
-- [`dashboard/server/liveDataPlugin.ts:L430`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/liveDataPlugin.ts#L430) makes a running dashboard follow the setting.
-- [`packages/pipeline/src/pipeline/showcase.py:L186`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/showcase.py#L186), [`dashboard/server/showcasePlugin.ts:L192`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/showcasePlugin.ts#L192) and [`packages/pipeline/src/pipeline/records_move.py:L301`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L301) make saved images and video follow the records: pins and older versions move, the dashboard reads them at the new location, and a records folder's own files can't be shared.
-- [`packages/pipeline/src/pipeline/record_backup.py:L391`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L391) ends the wait for a held lock at its time limit on every system. On Linux and macOS, a move, backup or preview could wait without end.
-- [`packages/pipeline/tests/test_records_move.py:L1-L755`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_move.py#L1-L755) and [`packages/pipeline/tests/test_records_location.py:L1-L130`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_location.py#L1-L130) cover the cases below with synthetic records.
-- [`docs/records-location.md:L1-L70`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/docs/records-location.md#L1-L70) explains the move, keeping the setting, going back and recovery.
+- [`packages/pipeline/src/pipeline/workflow_engine.py:L532-L550`](https://github.com/Reality-Rode/core/blob/feat/studio-review-gates-102/packages/pipeline/src/pipeline/workflow_engine.py#L532-L550) treats a step that requires a trusted check as a review gate in any managed workflow. Before this, only Feature Delivery had gates, so the example could never pass its replay, code review or security review.
+- [`packages/pipeline/src/pipeline/workflow_engine.py:L553-L571`](https://github.com/Reality-Rode/core/blob/feat/studio-review-gates-102/packages/pipeline/src/pipeline/workflow_engine.py#L553-L571) refuses a gate with nothing to review, two independent checks or a patch as its output, before a run starts.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L435-L486`](https://github.com/Reality-Rode/core/blob/feat/studio-review-gates-102/packages/pipeline/src/pipeline/workflow_controller.py#L435-L486) binds a gate's evidence to all the accepted work it covers. Feature Delivery bindings are unchanged, so evidence for active runs stays valid.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L488-L499`](https://github.com/Reality-Rode/core/blob/feat/studio-review-gates-102/packages/pipeline/src/pipeline/workflow_controller.py#L488-L499) gives the operator the exact text to review when the work is not a patch.
+- [`packages/pipeline/src/pipeline/workflow_controller.py:L306-L310`](https://github.com/Reality-Rode/core/blob/feat/studio-review-gates-102/packages/pipeline/src/pipeline/workflow_controller.py#L306-L310) stops messages when the run's team no longer has the workflow. Work already assigned can still finish.
+- [`packages/pipeline/tests/test_workflow_collaboration.py:L1-L340`](https://github.com/Reality-Rode/core/blob/feat/studio-review-gates-102/packages/pipeline/tests/test_workflow_collaboration.py#L1-L340) runs an installed copy of the example with synthetic work.
+- [`docs/plans/workflow-checks.md`](https://github.com/Reality-Rode/core/blob/feat/studio-review-gates-102/docs/plans/workflow-checks.md#review-gates-in-other-workflows), [`docs/ui-spec.md`](https://github.com/Reality-Rode/core/blob/feat/studio-review-gates-102/docs/ui-spec.md) and [`docs/roadmap.md`](https://github.com/Reality-Rode/core/blob/feat/studio-review-gates-102/docs/roadmap.md) describe the gates and what is still missing.
 
 ## Why
 
-Git ignores live records, and `git worktree remove` deletes them without a warning. [Backups](https://github.com/Reality-Rode/core/pull/131) make that recoverable. This prevents it.
+The example declared who may message whom and which reviews are required, but the controller could not finish it. Its permissions and gates had to be shown working before it can leave preview.
 
 ## Subsystem Impact
 
-Every part that reads or writes live records now asks one function for the folder: the harness, Claude Code hooks, Studio, dashboard, knowledge server and backups. Without the settings file they use the same folders as before.
+A custom managed workflow that requires a trusted check now needs a typed verdict and matching evidence at that step, and failed evidence to reject. Such a step could not be accepted at all before. No saved format changes.
 
 ## Verification
 
-On Windows with Python 3.13.11, with synthetic records only:
+On Linux with Python 3.12, with synthetic work only:
 
-- Full Python test suite: 3,162 passed, 12 skipped, 3 failed. One failure was a memory error on a busy computer, and that test file passed when run alone. Two tests that start Claude Code failed because the run's temporary folder was inside Claude Code's own temporary folder. They fail there on `main` too, and passed from an ordinary folder.
-- That run left out `test_showcase.py`, because Pillow was not installed. GitHub's checks run it.
-- After the last updates from `main`, the 388 tests for the move, the records location and the Claude Code hooks passed.
-- The full suite ran before the fix for waiting on locks. After that fix, the 179 tests for moves, backups, organizations and session locks passed. GitHub's checks run the full suite on the final code.
-- The move tests cover a failure at every step, sessions that write during the copy, writers that were waiting during the switch, saved previews, a missing or damaged folder, damaged copies, a lost setting, a second checkout, another drive, and a changed or missing original.
-- All 306 dashboard tests and the type check passed.
+- The nine new tests pass. They cover an allowed exchange, a rejection with rework, and exported counts by direction without message text or identifiers.
+- They also refuse an undeclared reverse message, a wrong message type, a stale attempt, another team, a revoked run, size, time and round limits, a message used as approval, evidence from another gate and evidence from before rework.
+- 183 existing workflow, team and evidence tests pass, including Feature Delivery without messages.
+- A separate code review found no bugs that needed a change.
 
-An independent review, repeated after each round of fixes, found three blocking problems and several smaller ones. All are fixed, and the last review found nothing blocking.
+## Remaining work
 
-Not run: a move of a real organization's records.
+Only offline peers can be assigned to answer messages. Issue #102 stays open for live peers and one supervised live run, which needs a provider account and may cost money. Remove `preview_only` after that.

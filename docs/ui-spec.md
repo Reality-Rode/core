@@ -87,7 +87,7 @@ On Default, select a starter in the team menu to explore a read-only example. En
 
 The Game Dev Studio preview opens **Game Delivery Collaborative**. The seven roles share 21 two-way connections. Select QA Tester to isolate its six connections, inspect per-direction limits or use **Show matrix** to see all 42 permissions. Each role may ask questions, answer open questions and send feedback. Messaging leaves task ownership, independent reviews and the director's final decision unchanged. **Handoffs** shows the delivery order.
 
-The [collaborative example](../templates/game-dev-studio/previews/game-delivery-collaborative.md) is available only in the preview. Studio installations use **Game Delivery** with rework to the producer. Running the collaborative example would require controller support for independent studio checks and live messaging peers.
+The [collaborative example](../templates/game-dev-studio/previews/game-delivery-collaborative.md) is available only in the preview. Studio installations use **Game Delivery** with rework to the producer. An offline rehearsal of the example passes with synthetic work: its seven roles exchange messages, the three reviews need their own evidence, and a rejected step is redone before completion. It stays a preview because only offline peers can be assigned to answer messages. A live run also needs peers from a real provider.
 
 ### Following a run
 
