@@ -384,6 +384,20 @@ def test_normal_changes_after_a_move_do_not_look_like_damage(checkout, home):
     assert remove_original(checkout, remove_original(checkout)["confirm"])["removed"]
 
 
+def test_finished_reviews_and_edited_examples_are_not_damage(checkout, home):
+    cases = checkout / "data" / "production" / "review-cases.sqlite3"
+    cases.parent.mkdir(parents=True, exist_ok=True)
+    database(cases, ("CREATE TABLE manual_examples (id TEXT)",), ("INSERT INTO manual_examples VALUES (?)", "one"))
+    write(checkout / "orgs" / "alpha" / "evals" / "cases.jsonl", '{"a": 1}\n{"b": 2}\n')
+    go(checkout, home)
+    with closing(sqlite3.connect(home / "default" / "data" / "production" / cases.name)) as db, db:
+        db.execute("DELETE FROM manual_examples")
+    edited = home / "orgs" / "alpha" / "evals" / "cases.jsonl"
+    write(edited, '{"b": 2}\n')
+    os.utime(edited, (LATER.timestamp(), LATER.timestamp()))
+    assert remove_original(checkout)["files"]
+
+
 def test_a_log_can_grow_right_after_a_move(checkout, home):
     go(checkout, home)
     with (home / "default" / "data" / "role-runs.jsonl").open("a") as log:

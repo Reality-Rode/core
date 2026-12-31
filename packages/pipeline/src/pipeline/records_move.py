@@ -435,7 +435,7 @@ def _is_json(path: Path) -> bool:
     return True
 
 
-def _damaged(original: Path, copy: Path) -> bool:
+def _damaged(label: str, original: Path, copy: Path) -> bool:
     """Return whether a moved file is no longer a good replacement for its original."""
     with _open(original) as stream:
         database = stream.read(len(_SQLITE)) == _SQLITE
@@ -449,9 +449,11 @@ def _damaged(original: Path, copy: Path) -> bool:
             if getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
                 raise MoveError(f"{copy.name} is in use. Stop the program that uses it and try again") from None
             return True
-        # Work can remove rows. Losing most of a table means that something recreated it.
-        return any(after.get(name, -1) * 2 < count or name not in after for name, count in before.items())
-    if original.suffix == ".jsonl":  # Programs only add lines to these.
+        # Losing most of a table means that something recreated it. Reviews empty manual_examples as they go.
+        return any(name not in after or name != "manual_examples" and after[name] * 2 < count
+                   for name, count in before.items())
+    # Programs only add lines to these logs. People can edit the ones in evals/ and knowledge/.
+    if original.suffix == ".jsonl" and {"data", "traces"} & set(label.split("/")):
         return not _starts_with(copy, original)
     before, after = original.stat(), copy.stat()
     # The copy keeps the original's time, so an equal time means that nothing has rewritten it. Some drives round it.
@@ -472,7 +474,7 @@ def remove_original(repo: Path, confirm: str | None = None) -> dict:
     # Definitions and records can be removed after a move, but a whole organization should still be there.
     if gone := sorted({_owner(label) for label in absent} - {_owner(label) for label in kept}):
         raise MoveError(f"The records folder has nothing left from {gone[0]}, so nothing was removed. Check it first")
-    if damaged := sorted(label for label in kept if _damaged(_io(root / label), _placed(home, label))):
+    if damaged := sorted(label for label in kept if _damaged(label, _io(root / label), _placed(home, label))):
         raise MoveError(f"{len(damaged)} files in the records folder look damaged, so nothing was removed. First: {damaged[0]}")
     token = _token("remove", _real(root), _real(home), len(present), len(absent))
     if confirm is None:
