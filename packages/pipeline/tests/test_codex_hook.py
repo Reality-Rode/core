@@ -66,6 +66,11 @@ def test_a_later_task_can_get_a_role_that_may_edit(fire, capsys):
     assert codex_hook.main([f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}", "new-task",
                             f"--session={SESSION}", "--task=Rename the total function"]) == 0
     assert _saved(fire)["role"] == "role-implementer"
+    # An agent belongs to the task that started it.
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+    runs = {json.loads(path.read_text(encoding="utf-8"))["workflow_run_id"]
+            for name in (f"{SESSION}-task-2", f"{SESSION}-{AGENT}") for path in [fire.data / "role-sessions" / f"{name}.json"]}
+    assert runs == {f"{SESSION}-task-2"}
 
 
 def test_the_user_hears_once_about_a_large_session(fire, monkeypatch):
