@@ -7,18 +7,20 @@ This stays a draft until 0.2.0 (#190) is out.
 ## Changes
 
 - [`docs/phone-approvals.md:L1`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/docs/phone-approvals.md#L1) is the guide: how to connect a phone, what it can do, how it is protected and the limits.
-- [`dashboard/server/phoneAccess.ts:L264`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L264) answers the phone: three fixed files and six requests. It checks the caller's address, `Host`, `Origin` and sign-in, then asks the existing authoring routes.
-- [`dashboard/server/phoneAccess.ts:L131`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L131) decides on the server what a phone may not approve, with the same rules as bulk approval.
-- [`dashboard/server/phoneAccess.ts:L241`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L241) exchanges the code (8 digits, one use, five minutes, five tries) for a 30-day sign-in. Only a hash is stored.
+- [`dashboard/server/phoneAccess.ts:L272`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L272) answers the phone: three fixed files and six requests. It checks the caller's address, `Host`, `Origin` and sign-in, then asks the existing authoring routes.
+- [`dashboard/server/phoneAccess.ts:L133`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L133) decides on the server what a phone may not approve, with the same rules as bulk approval.
+- [`dashboard/server/phoneAccess.ts:L249`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L249) exchanges the code (8 digits, one use, five minutes, five tries) for a 30-day sign-in. Only a hash is stored.
+- [`dashboard/server/phoneAccess.ts:L343`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L343) opens the page on one address of the computer. On another network it closes, and it comes back with the address. Only the owner can move it.
 - [`dashboard/server/phoneCertificate.ts:L21`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneCertificate.ts#L21) makes the self-signed certificate without a new dependency.
 - [`dashboard/server/phone/phone.js:L6`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phone/phone.js#L6) is the page. It shows proposals as plain text only, with invisible characters as codes.
 - [`dashboard/server/authoringPlugin.ts:L401`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/authoringPlugin.ts#L401) connects it to the dashboard. A dashboard that is open to the network never starts it.
 - [`dashboard/src/components/PhoneAccess.tsx:L7`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/src/components/PhoneAccess.tsx#L7) is the settings section: turn on or off, connect and disconnect phones.
 - [`dashboard/src/lib/proposalReview.ts:L12`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/src/lib/proposalReview.ts#L12) is moved from `bulkProposals.ts` so that the server can use it without browser code. It now also holds back proposals with hidden text.
 - [`packages/pipeline/src/pipeline/authoring.py:L1146`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1146) gives every staged proposal a review revision. Promotion refuses if the draft, its checks or the live definition changed since.
-- [`packages/pipeline/src/pipeline/authoring.py:L1602`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1602) says when redaction hid part of a proposal. Studio shows the warning too.
+- [`packages/pipeline/src/pipeline/authoring.py:L1605`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1605) says when redaction hid part of a proposal. Studio shows the warning too.
 - [`packages/pipeline/src/pipeline/authoring.py:L443`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L443) keeps a removed and an added line apart in a diff when the file has no final line break.
-- [`dashboard/scripts/phone-access.test.mjs:L27`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/scripts/phone-access.test.mjs#L27) runs the real HTTPS server against a scripted authoring service.
+- [`packages/pipeline/src/pipeline/authoring.py:L1432`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1432) refuses to discard a proposal that changed after it was read, when the caller says which version it read.
+- [`dashboard/scripts/phone-access.test.mjs:L28`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/scripts/phone-access.test.mjs#L28) runs the real HTTPS server against a scripted authoring service.
 
 ## Why
 
@@ -37,10 +39,10 @@ Dashboard and proposal authoring.
 
 On Linux with Node 22 and Python 3.13, level with `main` at 48c4189:
 
-- `npm test` in `dashboard`: 363 passed. `npm run build`: passed.
+- `npm test` in `dashboard`: 367 passed. `npm run build`: passed.
 - `pytest -n4` in `packages/pipeline`: 3,840 passed, 33 skipped, 8 failed. The same 8 fail on `main` in this environment without the change.
 - `python -m pipeline.ci_gate`: passed.
 - In Chrome at iPhone size, against the real dashboard and authoring service with two organizations: connect, approve, reject, both kinds of refusal, disconnect and turn off.
-- An independent security review found a way to hide text from the phone, a missing team notice, and decisions that outlived a disconnect. These are fixed and covered by tests or the browser run. It found no way past the sign-in. A second review confirmed the fixes and found nothing blocking.
+- An independent security review found a way to hide text from the phone, a missing team notice, and decisions that outlived a disconnect. These are fixed and covered by tests or the browser run. It found no way past the sign-in. A second review confirmed the fixes and found nothing blocking. Later reviews led to smaller fixes: one address instead of every network, access that ends even when the settings can't be saved, a limit on connections from one device, and tests for the address and host checks.
 
 Not tested: a real phone, Safari, and Windows with its firewall.
