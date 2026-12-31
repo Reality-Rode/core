@@ -16,9 +16,13 @@ Open the URL printed by Vite, usually `http://localhost:5173`. The app redirects
 
 ## Update the dashboard
 
-On page load, the local dashboard checks the official RealityRode Git remote (`origin/main`) in the background. **Update Dashboard** appears when your local `main` can fast-forward and the dashboard files differ. Save open drafts before confirming. The update fast-forwards the entire checkout and reloads the page. Commit or stash local changes first. If dependencies changed, run `npm ci` in `dashboard` and restart Vite.
+On page load, the local dashboard checks the official RealityRode Git remote for a newer release in the background. **Update Dashboard** appears when there is one. Save open drafts before confirming. The update moves the entire checkout to that release and reloads the page. Commit or stash local changes first. If dependencies changed, run `npm ci` in `dashboard`, repeat the `pip install` command from the [main README](../README.md#1-install-the-python-packages-once) and restart Vite.
 
-Feature branches, static previews and read-only viewers skip the check. If Git or the remote is unavailable, you can keep using the dashboard.
+Releases are tags such as `v0.1.0`. Previews such as `v1.0.0-rc.1` are not offered. The button works from a release checkout, or from a local `main` that the release can fast-forward. A `main` with newer commits than the latest release stays as it is until the next release. To follow `main` itself, use `git pull`.
+
+Version 0.1.0 has an older check that never offers updates to a release checkout. [Update it with Git](../docs/claude-code.md#update) once.
+
+Feature branches, other commits, static previews and read-only viewers skip the check. If Git or the remote is unavailable, you can keep using the dashboard.
 
 ## Inspect a result
 

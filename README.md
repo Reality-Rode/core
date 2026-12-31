@@ -25,6 +25,8 @@ Admit a task, inspect the injected role and policies, record actions and review 
 
 Use Python 3.12 or later. Install the six workspace packages from the same checkout. Use the virtual environment's interpreter for the CLI and MCP server.
 
+The `git checkout` line selects the [latest release](https://github.com/Reality-Rode/core/releases/latest). To work on RealityRode itself, skip it and stay on `main`. See [how to update](docs/claude-code.md#update).
+
 ### 1. Install the Python packages once
 
 **macOS / Linux**
@@ -32,6 +34,7 @@ Use Python 3.12 or later. Install the six workspace packages from the same check
 ```bash
 git clone https://github.com/Reality-Rode/core.git reality-rode
 cd reality-rode
+git checkout --quiet "$(git tag --list 'v*' --sort=-v:refname | grep -v -e - | head -n 1)"
 python3 -m venv .venv
 .venv/bin/pip install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
 source .venv/bin/activate
@@ -43,6 +46,7 @@ source .venv/bin/activate
 $rrRoot = Join-Path $HOME 'reality-rode' # or any folder you prefer
 git clone https://github.com/Reality-Rode/core.git "$rrRoot\core"
 cd "$rrRoot\core"
+git checkout --quiet (git tag --list 'v*' --sort=-v:refname | Where-Object { $_ -notmatch '-' } | Select-Object -First 1)
 python -m venv .venv
 .venv\Scripts\pip.exe install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
 .\.venv\Scripts\Activate.ps1
