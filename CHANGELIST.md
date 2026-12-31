@@ -1,30 +1,35 @@
 ## Summary
 
-Give two studio owners a way to rehearse an organization pack transfer and compare how it behaves on each side, without sharing their own policies. Refs [#104](https://github.com/Reality-Rode/core/issues/104).
+Demonstrate a boundary that separates a worker from the operator, its credentials and the network, using synthetic work only. Refs [#106](https://github.com/Reality-Rode/core/issues/106).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L69-L110`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L69-L110) describes how each installed pack item behaves on one installation. It uses the pack's original IDs and never names a local definition or completion hook.
-- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L113-L143`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L113-L143) lists items that are missing, not ready or behave differently for the recipient. Guidance from either owner's own library always prevents a match.
-- [`packages/pipeline/tests/test_pack_rehearsal.py:L1-L261`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/tests/test_pack_rehearsal.py#L1-L261) rehearses a transfer between two separate installations with synthetic content.
-- [`docs/organization-packs.md`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/docs/organization-packs.md#rehearse-a-transfer-with-another-owner) gives both owners the steps, and says that a completed import has no undo.
+- [`packages/pipeline/src/pipeline/worker_boundary.py:L55-L183`](https://github.com/Reality-Rode/core/blob/feat/worker-boundary-106/packages/pipeline/src/pipeline/worker_boundary.py#L55-L183) decides each request from a grant the operator tied to one connection. A worker and an evidence writer each get only their own operations, and neither receives a token.
+- [`packages/pipeline/src/pipeline/worker_boundary.py:L48-L52`](https://github.com/Reality-Rode/core/blob/feat/worker-boundary-106/packages/pipeline/src/pipeline/worker_boundary.py#L48-L52) keeps the credential on the host. Only the reply can reach a worker.
+- [`packages/pipeline/src/pipeline/worker_boundary.py:L240-L260`](https://github.com/Reality-Rode/core/blob/feat/worker-boundary-106/packages/pipeline/src/pipeline/worker_boundary.py#L240-L260) tests the user, privileges, network, host files and environment from inside a new container.
+- [`packages/pipeline/src/pipeline/worker_boundary.py:L270-L319`](https://github.com/Reality-Rode/core/blob/feat/worker-boundary-106/packages/pipeline/src/pipeline/worker_boundary.py#L270-L319) starts nothing if a control is missing. The work stays with a supervising operator.
+- [`packages/pipeline/tests/test_worker_boundary.py:L1-L270`](https://github.com/Reality-Rode/core/blob/feat/worker-boundary-106/packages/pipeline/tests/test_worker_boundary.py#L1-L270) runs the permission matrix before and after revocation and restart.
+- [`.github/workflows/ci.yml`](https://github.com/Reality-Rode/core/blob/feat/worker-boundary-106/.github/workflows/ci.yml) downloads one pinned Python image, so GitHub runs the container tests on each change.
+- [`docs/plans/organization-runtime.md`](https://github.com/Reality-Rode/core/blob/feat/worker-boundary-106/docs/plans/organization-runtime.md#worker-boundary) lists the identities and the supported and unsupported environments.
 
 ## Why
 
-An import can succeed and still behave differently, because the recipient renames definitions and has policies of their own. Owners had no way to see that without sharing private files.
+Managed steps rely on a trusted operator watching them. Unattended work needs controls that hold even if the program misbehaves, and proof that they do.
 
 ## Subsystem Impact
 
-This adds a local command, `python -m pipeline.pack_rehearsal`. It imports nothing, runs no workflow and calls no model. Export and import are unchanged.
+This adds a local command, `python -m pipeline.worker_boundary`. Managed workflows do not use the boundary and no permission changes. The pipeline tests on GitHub now need Docker, which its Linux runners include.
 
 ## Verification
 
-On Linux with Python 3.12, with synthetic content only:
+On Linux with Python 3.12 and Docker 29.10.2:
 
-- The 5 new tests pass. They cover preview, cancel, path approval, conflicting IDs, an unsupported pack version, a missing requirement, a local exclusion and rollback after a failed write. Refused and failed imports leave the recipient's files byte-for-byte unchanged.
-- 32 existing pack and transfer tests pass.
-- A code review reported six possible problems. Five are fixed and tested, including local policies that could hide behind equal counts and files saved by Windows PowerShell. The sixth needed no change, because a role's listed restrictions come only from its own card.
+- The 16 new test cases pass, including the matrix through real containers.
+- Turning off or weakening one protection at a time makes the matching control fail.
+- GitHub found a cleanup check that ran too early when a run reached its time limit. A new test reproduces it, and cleanup now waits until the container is gone.
+- A container with a network reaches a test server. The isolated one does not.
+- A code review found nine problems, including a credential with quotes that could pass through and a failed program that looked successful. All nine are fixed. A service must still set its own time limit, because the broker cannot interrupt a call.
 
 ## Remaining work
 
-One person wrote both sides of this rehearsal. Issue #104 stays open until a second owner repeats it on their own installation and both owners record their assessment.
+Issue #106 stays open for an independent security review. Codex and Claude Code steps stay supervised, because they need a gateway that reaches only their model service. Docker Desktop on Windows and macOS is untested.
