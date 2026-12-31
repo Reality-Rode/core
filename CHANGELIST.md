@@ -1,27 +1,35 @@
 ## Summary
 
-RealityRode now admits, briefs and records OpenCode sessions from a plugin. Closes [#185](https://github.com/Reality-Rode/core/issues/185). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
+When a Studio session records its work, Reality Rode now traces the commits that arrived during its step to the sessions that made them, and names the commits that it can't trace to one. This is information only. It never fails a record.
 
 ## Changes
 
-- [`integrations/opencode/realityrode.js:L13`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/integrations/opencode/realityrode.js#L13) is the plugin. It passes OpenCode's events to the hook adapter, adds the role to each request, and adds two commands and the knowledge server.
-- [`packages/pipeline/src/pipeline/opencode_hook.py:L16`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/packages/pipeline/src/pipeline/opencode_hook.py#L16) holds what differs from the Claude Code adapter.
-- [`packages/pipeline/src/pipeline/opencode_plugin.py:L25`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/packages/pipeline/src/pipeline/opencode_plugin.py#L25) writes the plugin file for this computer and has the health check.
-- [`docs/opencode.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/docs/opencode.md#L1) is the setup guide. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/docs/provider-parity.md#L1) is updated.
-- [`.github/workflows/ci.yml:L251`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/.github/workflows/ci.yml#L251) runs the new tests on Linux and Windows.
+- `session_commits.py` reads the part of Git's own log that was added for the folder since the step began. Commits made there are remembered on the session. The others are looked up among the organization's sessions.
+- `session_hook.py` notes where that log ends when a step starts, and saves the result under `commits` in the run record. It adds a line to the reason when a commit can't be traced to a session, or when the log is incomplete.
+- `docs/studio-worktrees.md` explains what is linked and what is not.
 
 ## Why
 
-In OpenCode, a role and a record existed only if the agent ran the commands itself. A later message could also change the role.
+A session could bring in finished commits and pass, and nothing showed whether any session had built them.
 
 ## Subsystem Impact
 
-- The user adds one line to their OpenCode settings. Nothing changes for people who don't.
-- The plugin does not stop edits yet. That is [#186](https://github.com/Reality-Rode/core/issues/186), and the guide says so.
-- Token use is not read yet. That is [#188](https://github.com/Reality-Rode/core/issues/188).
+Studio records only. Other organizations and all pass or fail results are unchanged.
+
+- A cherry-picked commit, a patch applied with `git am`, or someone else's commit in a rebase, is named once and then counts as the session's that copied it. A squashed commit counts as the work of the session that commits it.
+- A commit made in a shared folder can be counted for more than one session that is open there.
+- Work recorded before this change can't be traced. A session that was already open says that the log is incomplete if it has new commits.
+- Reviews and tests are not linked to commits yet, and the dashboard has no view of its own for this.
+
+This builds on [#198](https://github.com/Reality-Rode/core/pull/198), which is merged.
 
 ## Verification
 
-- OpenCode 1.19.6 with scripted replies: setup, a first and a resumed session, an agent, completion, a role change, both failure messages and removal.
-- Unit tests: the provider, the context file, edited files and the setup file.
-- Not tested: a real model, an account or a Mac.
+On Linux with Python 3.13:
+
+- The new tests in `test_session_commits.py` use real worktrees. They cover recorded and unrecorded imports, earlier commits, amending, reverting, merges, rebases, cherry-picks, applied patches, another text encoding, handoffs and an incomplete log.
+- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 3,911 passed and 43 skipped.
+- `python -m pipeline.ci_gate`: passed.
+- An independent review found that commits from before a session counted as its own, and that some kinds of commit were misjudged. A second look found a few more such cases. These are fixed and tested.
+
+**Not run:** the `workflow preview` step from `AGENTS.md` stopped with `REFUSE_ROLLOUT`, because it needs a local organization rollout. Nothing was tried on Windows or on Promethea's real project.
