@@ -181,8 +181,8 @@ def test_usage_only_can_include_paired_economics_for_selected_org(organizations,
         assert (root, org_id, data_dir) == (organizations, "studio", org.data_dir)
         return usage_payload
 
-    def export(root):
-        assert root == org.data_dir
+    def export(root, shared):
+        assert (root, shared) == (org.data_dir, organizations / "data")
         return economics_payload
 
     monkeypatch.setattr(usage, "collect", collect)

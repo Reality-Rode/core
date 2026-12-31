@@ -85,6 +85,17 @@ def test_totals_and_cost_match_hand_worked_numbers(ledger):
     assert missing == [] and len(rows) == 2
 
 
+def test_a_named_organization_gets_a_cost_from_the_published_prices(ledger, tmp_path):
+    ledger.session("main")
+    organization = tmp_path / "orgs" / "studio" / "data"
+    organization.mkdir(parents=True)
+    (ledger.data / "role-sessions").rename(organization / "role-sessions")
+    claude_usage.save_events(organization, body(WORK[0], WORK[1]))
+    found = usage.collect(tmp_path, data_dir=organization)
+    assert [row["cost"] for row in found["rows"]] == [pytest.approx(6520e-6)]
+    assert [item["provider"] for item in found["pricing"]] == ["anthropic"]
+
+
 def test_a_repeated_export_counts_once(ledger):
     ledger.session("main")
     for _ in range(2):

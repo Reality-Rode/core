@@ -52,6 +52,8 @@ The local dashboard refreshes OpenAI standard short-context API list prices
 from the official pricing page at startup and at most daily while running.
 These are API-equivalent estimates, not subscription charges. Cached published
 rates remain available offline. Historical runs use the latest available rates.
+Every organization uses these published prices. Prices in `data/routing-prices.json`
+apply only to the organization whose `data` folder holds the file.
 OpenRouter catalog pricing is also refreshed daily for exact model IDs with
 published cache-read prices. These are OpenRouter prices, not necessarily the
 direct provider's rates. Pricing matches the recorded provider and model.

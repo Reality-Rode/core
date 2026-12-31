@@ -24,20 +24,32 @@ def price(usage, rate):
             extra += count*amount if count else 0
     return ((i-c-written)*values[0] + c*values[1] + extra + o*values[2])/1e6
 
-def load_prices(root):
-    try:
-        public = json.loads((root / "experiments" / "pricing-openai.json").read_text(encoding="utf8")).get("rates", {})
-        if not isinstance(public, dict):
-            public = {}
-    except (OSError, ValueError):
-        public = {}
-    public = {"openai/" + k: v for k, v in public.items()}
-    for provider in ("openrouter", "anthropic", "google"):
+def published_prices(root, provider, shared=None):
+    """Return the newest saved public price list for a provider, or an empty one.
+
+    The daily refresh saves lists only for the default organization. `shared` is that organization's data folder.
+    """
+    found = []
+    for folder in dict.fromkeys(filter(None, (root, shared))):
         try:
-            routed = json.loads((root / "experiments" / ("pricing-" + provider + ".json")).read_text(encoding="utf8")).get("rates", {})
-            public.update({provider + "/" + k: v for k, v in routed.items()})
-        except (OSError, ValueError, AttributeError):
+            saved = json.loads((folder / "experiments" / f"pricing-{provider}.json").read_text(encoding="utf8"))
+            if isinstance(saved, dict) and isinstance(saved.get("rates"), dict):
+                found.append(saved)
+        except (OSError, ValueError):
             continue
+    return max(found, key=_fetched_at, default={})
+
+
+def _fetched_at(saved):
+    at = saved.get("fetched_at")
+    return at if type(at) in (int, float) else 0
+
+
+def load_prices(root, shared=None):
+    """Return public prices with the organization's own prices on top. Its own prices are never read from `shared`."""
+    public = {}
+    for provider in ("openai", "openrouter", "anthropic", "google"):
+        public.update({provider + "/" + k: v for k, v in published_prices(root, provider, shared).get("rates", {}).items()})
     try:
         value = json.loads((root / "routing-prices.json").read_text(encoding="utf-8-sig"))
         if not isinstance(value, dict):
@@ -86,9 +98,9 @@ def summarize(run, rates):
     return run
 
 
-def export_economics(root):
+def export_economics(root, shared=None):
     directory = root / "experiments" / "routing"
-    rates = load_prices(root)
+    rates = load_prices(root, shared)
     route_files = list(directory.glob("route-*.json"))
     if route_files:
         from .routing import snapshot

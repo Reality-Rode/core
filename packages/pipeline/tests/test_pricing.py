@@ -43,3 +43,22 @@ def test_direct_provider_table_parsers():
     page = "## Gemini Test {#test}\n\n*[`gemini-test`](/docs/models/gemini-test)*\nStandard\n<table>" + rows + "</table>"
     assert google_rates(page)["gemini-test"] == {"input": 1, "output": 5, "cached": .1}
     assert google_rates(page.replace("$0.1", "Not available")) == {}
+
+
+def test_a_named_organization_uses_the_published_prices_but_not_another_ones_contract(tmp_path):
+    own, shared = tmp_path / "own", tmp_path / "shared"
+
+    def save(folder, at, rate):
+        (folder / "experiments").mkdir(parents=True, exist_ok=True)
+        (folder / "experiments" / "pricing-anthropic.json").write_text(json.dumps(
+            {"fetched_at": at, "rates": {"claude-opus-5-6": {"input": rate, "cached": 1, "output": 1}}}))
+
+    save(shared, 20, 4)
+    (shared / "routing-prices.json").write_text(json.dumps({"private/model": {"input": 9, "cached": 9, "output": 9}}))
+    own.mkdir()
+    assert load_prices(own) == {}
+    assert load_prices(own, shared) == {"anthropic/claude-opus-5-6": {"input": 4, "cached": 1, "output": 1}}
+    save(own, 10, 3)  # An old copy does not hide the refreshed list.
+    assert load_prices(own, shared)["anthropic/claude-opus-5-6"]["input"] == 4
+    (own / "routing-prices.json").write_text(json.dumps({"anthropic/claude-opus-5-6": {"input": 2, "cached": 0, "output": 2}}))
+    assert load_prices(own, shared)["anthropic/claude-opus-5-6"]["input"] == 2
