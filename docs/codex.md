@@ -39,7 +39,7 @@ If you set up the RealityRode knowledge server by hand, remove that entry. The p
 
 - **Your first message chooses a role**, and Codex is told its rules. Later messages keep the role.
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
-- **Other commands, including tests, need your permission** in these roles. Codex shows you the command and a code. Reply with only `allow <code>` if you expected it. This lasts until the task or role changes.
+- **Other commands, including tests, need your permission** in these roles. Codex shows you the command and a code. Reply with only `allow <code>` if you expected it. For a tool from another server, this allows every call to that tool. This lasts until the task or role changes.
 - **If a role has assigned paths**, patches to other files are stopped. Other shell commands can still write there, and the record reports it.
 - **A finished task** is recorded by Codex with its outcome, or with `$realityrode:complete`. Codex may ask you to allow the command, because it saves outside your project. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask Codex. Its session notes hold the commands.

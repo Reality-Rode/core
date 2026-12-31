@@ -5,6 +5,7 @@ Codex sends nearly the same hook events as Claude Code, so this reuses the adapt
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -93,7 +94,7 @@ class Adapter(claude_hook.Adapter):
             return reply
         context = (reply.get("hookSpecificOutput") or {}).get("additionalContext")
         return {**reply, **claude_hook._context_reply(event, "\n\n".join(filter(None, (
-            context, "The user allowed that call until the task or role changes. Make the same call again."))))}
+            context, "The user gave that permission until the task or role changes. Make the same call again."))))}
 
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         command = str((event.get("tool_input") or {}).get("command") or "")
@@ -103,6 +104,14 @@ class Adapter(claude_hook.Adapter):
             patch = _SHELL_PATCH.fullmatch(command)
             if patch and f"\n{patch[2]}\n" not in f"\n{patch[3]}":
                 event = {**event, "tool_name": "apply_patch", "tool_input": {"command": patch[3]}}
+            elif re.search(r"apply_?patch", command) and "*** Begin Patch" in command:
+                # Codex reports some of these as a patch, and leaves others to the shell. No file fits assigned paths.
+                reply = super().policy(event)
+                if reply or not super().policy({**event, "tool_name": "apply_patch", "tool_input": {}}):
+                    return reply
+                return self.ask(event, self.load(claude_hook._actor(event)), (
+                    "This session may edit only its assigned paths, and this form of a patch cannot be checked. "
+                    "Send it as `apply_patch <<'EOF'` with nothing before or after it."))
         return super().policy(event)
 
     def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
@@ -115,8 +124,9 @@ class Adapter(claude_hook.Adapter):
         code = hashlib.sha256(json.dumps(call).encode()).hexdigest()[:8]
         if any(code in (known or {}).get("allowed", ()) for known in (state, state["parent"] and self.load(state["parent"]))):
             return {}
+        scope = "this call" if tool == "Bash" else f"every {tool} call"
         return claude_hook._decision("deny", (
-            f"{reason} Show the user this call and stop. They can allow it by sending only `allow {code}`."))
+            f"{reason} Show the user this call and stop. They can allow {scope} by sending only `allow {code}`."))
 
     def _is_doctor(self, command: str) -> bool:
         """The check that the user runs through the plugin's skill."""
@@ -134,6 +144,13 @@ class Adapter(claude_hook.Adapter):
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
         state.pop("allowed", None)
         return super().switch(key, state, role)
+
+    def handoff(self, args: argparse.Namespace) -> str:
+        with self.lock(args.session):
+            state = self._admitted(args.session)
+            if state.pop("allowed", None):
+                self.save(args.session, state)
+        return super().handoff(args)
 
     def _clear(self, key: str, state: dict[str, Any], actions: list[Path], turn: int) -> None:
         state.pop("allowed", None)

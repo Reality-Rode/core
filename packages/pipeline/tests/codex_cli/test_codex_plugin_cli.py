@@ -246,8 +246,12 @@ def test_an_agent_cannot_edit_for_a_session_with_limits(codex, installed):
     assert made == ["src/child.txt"], run.requests[-1].sent[-2000:]
 
 
-def test_a_broken_checkout_stops_edits(codex, checkout, installed):
-    (checkout / "packages" / "pipeline" / "src" / "pipeline" / "codex_hook.py").write_text("raise ValueError", encoding="utf-8")
+@pytest.mark.parametrize("damage", [
+    lambda packages: (packages / "pipeline" / "src" / "pipeline" / "codex_hook.py").write_text("raise ValueError", encoding="utf-8"),
+    shutil.rmtree,
+], ids=["error", "missing"])
+def test_a_broken_checkout_stops_edits(codex, checkout, installed, damage):
+    damage(checkout / "packages")
     run = codex.run("Implement the login form", _calls(patch("patch", "*** Add File: patch.txt", "+x")))
     assert "could not be checked" in run.requests[-1].result("patch") and not (codex.project / "patch.txt").exists()
 

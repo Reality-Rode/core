@@ -37,16 +37,16 @@ def main(arguments):
         return 1
     if sys.version_info < (3, 12):
         return failed(mode, arguments, "Python 3.12 or later is required, and this is {}.{}".format(*sys.version_info[:2]))
-    packages = os.path.join(CHECKOUT, "packages")
-    sys.path[:0] = [path for path in (os.path.join(packages, name, "src") for name in sorted(os.listdir(packages)))
-                    if os.path.isdir(path)]
     choice = ["--org=" + organization] if organization else []
+    packages = os.path.join(CHECKOUT, "packages")
     launcher = [sys.executable, "-I", "-B", os.path.abspath(__file__)] + choice
-    if mode == "knowledge":
-        sys.argv = ["knowledge"] + choice + ["--repo=" + CHECKOUT, "--host=codex", "--provider=openai"]
-        runpy.run_module("knowledge.mcp_server", run_name="__main__")
-        return 0
     try:
+        sys.path[:0] = [path for path in (os.path.join(packages, name, "src") for name in sorted(os.listdir(packages)))
+                        if os.path.isdir(path)]
+        if mode == "knowledge":
+            sys.argv = ["knowledge"] + choice + ["--repo=" + CHECKOUT, "--host=codex", "--provider=openai"]
+            runpy.run_module("knowledge.mcp_server", run_name="__main__")
+            return 0
         if mode == "hook":
             from pipeline import codex_hook
 

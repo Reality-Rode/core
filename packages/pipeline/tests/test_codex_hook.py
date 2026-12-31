@@ -167,6 +167,31 @@ def test_every_file_in_a_patch_needs_an_assigned_path(fire):
     assert _refusal(fire, _patch("*** Add File: b.py", "+x"), cwd=str(fire.project / "src")) is None
 
 
+def test_a_session_with_assigned_paths_cannot_go_around_them(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    body = "*** Begin Patch\n*** Add File: b.py\n+x\n*** End Patch"
+    commands = (f"apply_patch '{body}'", f"apply_patch <<'EOF'\n{body}\nEOF\ntrue", f"bash -c \"apply_patch <<X\n{body}\nX\"")
+    assert not any(_refusal(fire, _shell(command)) for command in commands)
+    _limit(fire, assigned_paths=["src/"])
+    assert all("cannot be checked" in _refusal(fire, _shell(command)) for command in commands)
+    assert _refusal(fire, _shell("pytest -q")) is None
+    assert _refusal(fire, _shell(f"python -m pipeline.codex_hook new-task --session {SESSION} --task x"))
+
+
+def test_a_handoff_ends_the_users_permissions(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    _limit(fire, assigned_paths=["src/"])
+    tool = {"tool_name": "mcp__files__write", "tool_input": {"path": "a"}}
+    reason = _refusal(fire, tool)
+    assert "every mcp__files__write call" in reason
+    options = [f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}"]
+    codex_hook.main([*options, "complete", f"--session={SESSION}", "--outcome=passed"])
+    fire("UserPromptSubmit", prompt="allow " + reason.split("`allow ")[1][:8])
+    assert _refusal(fire, tool) is None
+    assert codex_hook.main([*options, "handoff", f"--session={SESSION}", "--outcome=passed", "--text=Ready"]) == 0
+    assert _refusal(fire, tool)
+
+
 def test_a_documentation_session_can_patch_documents(fire):
     fire("UserPromptSubmit", prompt="Review the login form")
     _limit(fire, assigned_paths=["docs/"], docs_only=True)
