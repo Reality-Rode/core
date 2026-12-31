@@ -93,6 +93,7 @@ class FakeApi:
 
     def __init__(self, script: Script) -> None:
         self.requests: list[Request] = []
+        self.counted: list[Request] = []  # Text sent only to count its tokens.
         self.outside: list[str] = []
         self.errors: list[str] = []
         self._lock = threading.Lock()
@@ -138,6 +139,8 @@ class FakeApi:
                     return
                 route = self.path.split("?")[0]
                 if route.endswith("/count_tokens"):
+                    with api._lock:
+                        api.counted.append(Request(json.loads(raw)))
                     self._send(200, b'{"input_tokens":1}')
                 elif route != "/v1/messages":
                     self._send(404, b"{}")
