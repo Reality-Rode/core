@@ -290,6 +290,43 @@ jobs:
           RR_REQUIRE_OPENCODE_CLI: "1"
         run: pytest -q --tb=short tests/opencode_cli tests/test_opencode_hook.py
 
+  test-grok:
+    name: test-grok (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/pipeline
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install packages
+        run: |
+          pip install -e ".[test]" -e ../knowledge -e ../harness -e ../metrics -e ../closedloop -e ../runtime
+      - name: Install Grok Build
+        run: |
+          npm install --global "@xai-official/grok@$(tr -d '[:space:]' < tests/grok_cli/cli-version.txt)"
+          grok --version
+      - name: Run offline Grok Build tests
+        env:
+          RR_REQUIRE_GROK_CLI: "1"
+        run: pytest -q --tb=short tests/grok_cli tests/test_grok_hook.py
+
   test-dashboard:
     runs-on: ubuntu-latest
     defaults:
