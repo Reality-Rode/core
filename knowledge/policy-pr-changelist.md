@@ -32,3 +32,12 @@ Every feature-delivery pull request must maintain a committed `CHANGELIST.md` at
 
 - `CHANGELIST.md` must be tracked by git and have no uncommitted changes before the completion hook opens or updates a PR.
 - The completion hook never pushes branches or merges PRs; push the feature branch explicitly before running live PR creation/update.
+
+## Draft Until Ready
+
+- Open every pull request as a draft (`gh pr create --draft`). An open pull request that is not a draft counts as ready to merge, and a person or an automated process may merge it at any time.
+- Mark it ready (`gh pr ready <number>`) only when its reviews and required checks are finished and it is safe to merge on its own.
+- Keep it a draft while it depends on another unmerged pull request or a pending decision. Say in the pull request what it is waiting for.
+- If a problem appears after it is marked ready, return it to draft (`gh pr ready <number> --undo`) before doing anything else.
+- Open the draft before completing the workflow. The completion hook then updates its description and leaves the draft state alone.
+- If the repository does not support draft pull requests, push the branch and open the pull request only when it is ready.
