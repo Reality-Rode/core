@@ -1,6 +1,6 @@
 # Using Guides
 
-A Guide teaches an agent how to complete a process. Keep mandatory rules in policies and approvals in the workflow. A Guide is optional reference material. Checking off a step grants no access and has no effect on a workflow verdict.
+A Guide teaches an agent how to complete a process. Keep mandatory rules in policies and approvals in the workflow. A Guide is optional reference material. For a role's own way of doing a job, use a [method](methods.md). Checking off a step grants no access and has no effect on a workflow verdict.
 
 ## Import material in Studio
 
