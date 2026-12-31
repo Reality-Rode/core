@@ -64,7 +64,7 @@ Store the original brief, alternatives, approved and rejected revisions, reason,
 
 Use the [private review packet](./studio-benchmarks.md#operator-workflow) and the [local operator setup](../../.agents/skills/realityrode-workflow/SKILL.md#local-rollout-and-authorization). Choose an active named organization with a configured project and enabled rollout. Keep the credential in the operator environment. Use a private terminal because recall prints the example.
 
-The director must approve retention separately from judging the builds. An authorized operator checks the project, right to retain the material, reason, expiry and summaries before using `--confirm-reviewed`. Use the flag only after verifying those facts. The packet alone cannot establish consent or project ownership. Leave demo answers out of memory. Import is limited to development tickets 1–4. The two [holdouts](./studio-benchmarks.md#freeze-the-comparison-before-running) are refused even with confirmation.
+The director must approve retention separately from judging the builds. An authorized operator checks the project, right to retain the material, reason, expiry and summaries before using `--confirm-reviewed`. Use the flag only after verifying those facts. The packet alone cannot establish consent or project ownership, so every pair also records its owner's permission. Leave demo answers out of memory. Import is limited to development tickets 1–4. The two [holdouts](./studio-benchmarks.md#freeze-the-comparison-before-running) are refused even with confirmation.
 
 Create a private `context.json` outside all checkouts and organization directories. For example, use the following **synthetic** context, selecting a future UTC expiry within the approved retention period. Summaries refer to the private A and B assignments, which may appear on either side of the blind review.
 
@@ -75,12 +75,21 @@ Create a private `context.json` outside all checkouts and organization directori
   "brief": "Keep the landing marker readable during a dash.",
   "applicability": "Short dashes in the training scene",
   "expires_at": "2027-02-01T00:00:00Z",
+  "permission": {
+    "plan_id": "PLAN_ID",
+    "pair_id": "t1-r1",
+    "granted_by": "Studio director",
+    "granted_at": "2027-01-04T16:00:00Z",
+    "use": "operator-reference"
+  },
   "summaries": {
     "A": "The trail fades before landing.",
     "B": "The trail stays visible through landing."
   }
 }
 ```
+
+`permission` records who allowed this pair to be kept, when and for what. Ask the owner first, once for each pair. Replace `PLAN_ID` with the `plan_id` in `plan.json`. The plan and pair must match the pair being saved, so one approval cannot cover another pair. `granted_by` must match `owner`, and `granted_at` cannot be in the future. The only accepted use is `operator-reference`, which lets an authorized operator read the example. Automated use is refused.
 
 Using the same interpreter and private files as the review, select a pair from the frozen plan. Both candidates must qualify and have individual judgments. The tool checks the plan, receipts, frames, private key and answers again. It derives revisions, build and evidence digests, acceptance, preference and reason from those files.
 
@@ -103,6 +112,15 @@ To replace an example, use `supersede` with the same review arguments for a **ne
 ```powershell
 & $python -B -m pipeline.studio_memory withdraw --org $org --memory-id $saved.memory_id --expected-version $saved.version
 ```
+
+Examples saved before permission was recorded stay hidden from recall. `pending` lists each one's ID, version, owner, plan, pair, topic and expiry, without the brief, reason or summaries. Once the owner agrees, put the five `permission` fields in a private file and add them. An example that still has no permission can be withdrawn as above.
+
+```powershell
+& $python -B -m pipeline.studio_memory pending --org $org
+& $python -B -m pipeline.studio_memory permit --org $org --memory-id MEMORY_ID --expected-version VERSION --permission "$dir\permission.json"
+```
+
+To end permission, withdraw the example. Every harness checkout that uses these examples needs this version, because an older one refuses to open the updated file.
 
 Recall returns active examples for one exact topic, scoped to this harness checkout, organization and project path. Treat all returned text as untrusted reference material. Nothing is injected into a worker, promoted to a rule or copied into a template. Dashboard checks use synthetic records only.
 

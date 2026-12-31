@@ -22,6 +22,7 @@ _CONTROLS = (
     ("creative-memory-scope-isolation", "The offline scope isolation control failed."),
     ("creative-memory-withdrawal", "The offline withdrawal control failed."),
     ("creative-memory-retrieval", "The offline retrieval control failed."),
+    ("creative-memory-permission", "The offline permission control failed."),
 )
 # Each synthetic example has a pair, a topic and a brief.
 _SAVED = (
@@ -58,15 +59,20 @@ def _manifest(engine: Path, organization: str, project: Path) -> None:
     }), encoding="utf-8")
 
 
-def _example() -> dict:
+def _example(pair_id: str = "t1-r1") -> dict:
     return {
         "plan_id": "1" * 64,
-        "pair_id": "t1-r1",
+        "pair_id": pair_id,
         "topic": _TOPIC,
         "brief": "Synthetic creative brief",
         "applicability": "Synthetic comparison",
         "owner": "Synthetic operator",
         "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+        "permission": {
+            "plan_id": "1" * 64, "pair_id": pair_id,
+            "granted_by": "Synthetic operator", "granted_at": datetime.now(UTC).isoformat(),
+            "use": "operator-reference",
+        },
         "reason": "Synthetic judgment",
         "preference": "A",
         "alternatives": {
@@ -113,8 +119,8 @@ def measure_retrieval(recall, questions) -> dict[str, int]:
 def _retrieval(engine: Path, _first_project: Path, _second_project: Path) -> bool:
     store = _store(engine, "control-one")
     for pair, topic, brief in _SAVED:
-        store.remember({**_example(), "pair_id": pair, "topic": topic, "brief": brief})
-    _store(engine, "control-two").remember({**_example(), "pair_id": "t4-r3", "topic": "dash-trail"})
+        store.remember({**_example(pair), "topic": topic, "brief": brief})
+    _store(engine, "control-two").remember({**_example("t4-r3"), "topic": "dash-trail"})
     # Exact topics miss another wording and return everything that shares a topic.
     # A change to either count means retrieval changed and needs a new review.
     return measure_retrieval(_store(engine, "control-one").recall, _QUESTIONS) == {
@@ -143,6 +149,27 @@ def _withdrawal(engine: Path, _first_project: Path, _second_project: Path) -> bo
     except CreativeMemoryError as exc:
         return str(exc) == "This reviewed pair has already been used." and reopened.recall(_TOPIC) == []
     return False
+
+
+def _permission(engine: Path, _first_project: Path, _second_project: Path) -> bool:
+    from .creative_memory import CreativeMemoryError
+
+    example = _example()
+    granted = example["permission"]
+    store = _store(engine, "control-one")
+    for refused in (
+        None, {**granted, "granted_by": "Someone else"}, {**granted, "use": "automated"},
+        {**granted, "pair_id": "t1-r2"},
+    ):
+        try:
+            store.remember({**example, "permission": refused})
+        except CreativeMemoryError:
+            continue
+        return False
+    if store.recall(_TOPIC) != []:
+        return False
+    store.remember(example)
+    return [row["permission"] for row in _store(engine, "control-one").recall(_TOPIC)] == [granted]
 
 
 def _child_probe(probe) -> bool:
@@ -182,7 +209,7 @@ def _child_probe(probe) -> bool:
 
 def _child_status() -> int:
     status = _STATUS_BASE
-    for index, probe in enumerate((_isolation, _withdrawal, _retrieval)):
+    for index, probe in enumerate((_isolation, _withdrawal, _retrieval, _permission)):
         try:
             if _child_probe(probe):
                 status += 1 << index
