@@ -6,6 +6,7 @@ RealityRode organizes agent work around versioned knowledge, roles, policies and
 
 ## Start here
 
+- **[Use RealityRode with Claude Code](docs/claude-code.md)** takes you from install to a first session.
 - **[Current roadmap](docs/roadmap.md)** lists the next assignments and their acceptance checks. [Claim an issue](docs/issue-ownership.md) before starting work in a separate chat.
 - **[Organization Manager](docs/organization-manager.md)** is built into Studio for existing and new organizations. Use it to draft a role, policy or workflow for review.
 - **[Architecture today](docs/architecture.md)** explains the session hook, knowledge server, evaluation harness and dashboard. The [runtime proposal](docs/plans/organization-runtime.md) describes future authorization and independent verification.
@@ -105,7 +106,7 @@ If the interpreter is shared, point its executable at the shared environment, se
 
 #### Claude Code
 
-Install the [RealityRode plugin](integrations/claude-code/README.md). It adds this server, session hooks, role checks before edits, skills and a health check.
+Follow the [setup guide](docs/claude-code.md). It installs the [RealityRode plugin](integrations/claude-code/README.md). It adds this server, session hooks, role checks before edits, skills and a health check.
 
 To connect only the server, use the CLI or `.mcp.json`:
 ```bash
