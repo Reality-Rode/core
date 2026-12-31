@@ -7,7 +7,6 @@ Name notes, facts and procedures on the Instructions and policies page. This fol
 - [`packages/knowledge/src/knowledge/mcp_server.py`](https://github.com/Reality-Rode/core/blob/fix/note-names/packages/knowledge/src/knowledge/mcp_server.py) saves the title of a suggested note. Before, it was only used to make the ID. Line breaks and `---` are removed, so a title cannot change the rest of the header.
 - [`packages/pipeline/src/pipeline/live_catalog.py`](https://github.com/Reality-Rode/core/blob/fix/note-names/packages/pipeline/src/pipeline/live_catalog.py) lists saved titles for every document type, not only policies.
 - [`dashboard/src/lib/displayNames.ts`](https://github.com/Reality-Rode/core/blob/fix/note-names/dashboard/src/lib/displayNames.ts) names a document from its title, or from its ID without the prefix and date.
-
 - The same file names an activity record after its role's ID when the record has no task text and the role has no title or was removed.
 
 ## Why
