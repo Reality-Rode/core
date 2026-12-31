@@ -54,7 +54,7 @@ Attach the file if you can. If you can only send a short message, tell the assis
 
 Grok Bot can't see your folders unless you allow it to run commands on your computer. Without that, name a repository that it can open in the task. It then returns the result in its last message, with a patch for a coding job.
 
-If you want a result file on your computer, keep the Grok Bot app open there. One user reported that Grok Bot accepted jobs while the app was closed, but returned nothing until it was opened. We have not checked this. Their jobs then took between about 1 and 5 minutes.
+**The simplest setup is a folder that is already on your computer.** Make the worktree and write the task file there, and allow Grok Bot to run commands. The task file then names that folder and the result file. Keep the Grok Bot app open and look there for questions it asks. One user reported results within about 5 minutes this way. We have not checked this. Our own trial asked Grok Bot to get its own copy, and no result had arrived after 18 minutes.
 
 ## 4. Check and record the result
 
