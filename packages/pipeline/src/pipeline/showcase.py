@@ -87,15 +87,19 @@ _SECRET_NAME = re.compile(r"(?<![a-z])(?:credentials?|secrets?|passwords|id[-_ ]
 # Ordinary in the names of scripts and styles, but not of data.
 _SECRET_DATA = re.compile(
     r"(?:(?<![a-z])(?:access[-_ .]?keys?|recovery[-_ .]?codes?)(?![a-z]).*"
-    r"|(?:^|/)(?:(?:access|auth|refresh|session|api)[-_ .]?tokens?|token|password|passwd|keystore|wallet))"
-    r"\.(?:json|txt|csv|xml)$|(?:^|/)(?:tokens|auth|cookies)\.(?:txt|csv|xml)$|(?<![a-z])env\.txt$")
-# These also hold design tokens, translations or lists of cookies, so their contents decide: a long value with a digit
-# and no spaces under one of these names, or cookies saved by a browser.
-_DECIDED_BY_CONTENT = {"tokens.json", "auth.json", "cookies.json"}
+    r"|(?:^|/)(?:(?:access|auth|refresh|session|api)[-_ .]?tokens?|token|password|passwd|auth|cookies|keystore|wallet))"
+    r"\.(?:json|txt|csv|xml)$|(?:^|/)tokens\.(?:txt|csv|xml)$|(?<![a-z])env\.txt$")
+# Design tools use the name tokens.json too, so its contents decide: a JWT, or a long value with a digit under a name
+# like these. Names that only sign-in keys have allow more kinds of values.
 _LOGIN_VALUE = re.compile(
-    r"""(?:(?:access|refresh|id|auth|session|api|bearer)[-_]?token|api[-_]?key|client[-_]?secret|session(?:[-_]?id)?|\bsid"""
-    r"""|auth|password)["']?\s{0,9}:\s{0,9}["'](?=[A-Za-z._~+/=-]{0,200}[0-9])[A-Za-z0-9._~+/=-]{16}"""
-    r"""|["']http_?only["']\s{0,9}:\s{0,9}(?:true|false)""", re.IGNORECASE)
+    r"""["']eyJ[A-Za-z0-9_-]{10,1000}\.eyJ"""
+    r"""|(?:token|key|secret|refresh|access|value|sess(?:ion)?[-_]?id|sid)["']?\s{0,99}:\s{0,99}["'](?:s%3A|[a-z0-9]{2,8}_)?"""
+    r"""(?:(?=[a-z]{0,60}[0-9])[a-z0-9]{20}|[0-9a-f]{8}-[0-9a-f]{4}-)"""
+    r"""|(?:(?:access|refresh|id|auth|session|api|bearer)[-_]?token|api[-_]?key|client[-_]?secret|password)"""
+    r"""["']?\s{0,99}:\s{0,99}["'](?=[a-z._~+/=-]{0,200}[0-9])[a-z0-9._~+/=-]{16}""", re.IGNORECASE)
+# A list of tokens, or one for each user, has no such names. Files of design tools do, and can hold random IDs.
+_DESIGN_FILE = re.compile(r"""["']\$?(?:value|type)["']\s{0,99}:""")
+_RANDOM_VALUE = re.compile(r"""["'](?=(?:[A-Za-z]{0,60}[0-9]){3})[A-Za-z0-9]{20,}["'](?!\s{0,99}:)""")
 # Crypto libraries contain the first line alone. A real key goes on, in code perhaps after quotes and escapes.
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
@@ -508,6 +512,10 @@ def _has_secret(text: str) -> bool:
     return False
 
 
+def _has_login(text: str) -> bool:
+    return bool(_LOGIN_VALUE.search(text) or not _DESIGN_FILE.search(text) and _RANDOM_VALUE.search(text))
+
+
 def _accept_sample(org: OrgPaths, root: Path, given: str) -> _Media:
     """Read an HTML file and everything in its folder, or refuse all of it.
 
@@ -539,10 +547,12 @@ def _accept_sample(org: OrgPaths, root: Path, given: str) -> _Media:
         if name in files:
             raise _Busy("The sample's folder changed while it was read. Try again.")
         texts = _sample_texts(payload)
-        logins = PurePosixPath(name).name.lower() in _DECIDED_BY_CONTENT
-        if any(_has_secret(text) or logins and _LOGIN_VALUE.search(text) for text in texts):
+        if any(map(_has_secret, texts)):
             raise BoardError(f"{name}: this file seems to contain a private key, an access key or a password. "
                              "Remove it first.")
+        if PurePosixPath(name).name.lower() == "tokens.json" and any(map(_has_login, texts)):
+            raise BoardError(f"{name}: this file seems to contain sign-in keys. Move it out of the folder, "
+                             "or rename it if it has none.")
         if (kind := PurePosixPath(name).suffix[1:].lower()) in _PAGES | {"css", "js", "mjs"}:
             # Only for a note, so the start of a very large file is enough.
             online = online or _is_online(texts[-1][:_ONLINE_CHARS])

@@ -57,7 +57,7 @@ On the local dashboard you can also:
 
 Opening a sample's card loads nothing from it. **Run** starts it inside the dialog and **Stop** ends it. Stop and Close stay at the top while you scroll. A sample also stops when you close the dialog, choose another version, remove the item, leave the page or run a sample in another tab. Only one sample runs at a time. New activity on the board does not restart it. Samples can't be compared side by side.
 
-A sample can't see the dashboard or your records, and can't load files from the internet. Run only samples you trust. Samples run on a server of their own, on this computer only, which starts with the first Run and closes with the dashboard. Each run gets a new random address that ends with it. The dashboard's own address never serves a sample's files. Current versions of Chrome and Edge also keep a sample from opening windows, saving downloads, covering the screen and using the camera, the microphone or the clipboard. Other browsers leave some gaps.
+A sample can't see the dashboard or your records, and can't load files from the internet. Run only samples you trust. Samples run on a server of their own, on this computer only, which starts with the first Run and closes with the dashboard. Each run gets a new random address that ends with it. The dashboard's own address never serves a sample's files. Current versions of Chrome and Edge also keep a sample from opening windows, saving downloads, covering the screen and using the camera, the microphone or the clipboard. A Ctrl, Shift or middle click on a link can still open an empty error tab. Other browsers leave more gaps.
 
 Some limits remain, and most depend on the browser. [Known limits](./showcase.md#known-limits) has the details:
 

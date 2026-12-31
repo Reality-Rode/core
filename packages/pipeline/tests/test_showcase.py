@@ -1334,7 +1334,7 @@ def test_dot_names_and_other_types_refuse_the_whole_sample(place, name):
     "credentials", "credentials.json", "js/aws-credentials.js", "secrets.txt", "client_secret_12.json", "clientSecret.json",
     "id_rsa", "id_rsa.txt", "id_ed25519", "service-account.json", "serviceAccountKey.json", "private-key.txt", "api_keys.json",
     "secrets/list.txt", "password.txt", "passwd.txt", "passwords.csv", "token.json", "tokens.txt", "access_token.json",
-    "password.json", "auth.txt", "auth.csv", "auth.xml", "accessKeys.csv", "root_accessKeys.csv", "cookies.txt", "cookies.csv",
+    "password.json", "auth.json", "locales/en/auth.json", "auth.txt", "auth.csv", "auth.xml", "cookies.json", "accessKeys.csv", "root_accessKeys.csv", "cookies.txt", "cookies.csv",
     "keystore.json", "wallet.json",
     "recovery-codes.txt", "env.txt", "production.env.txt", "terraform.tfstate.json", "app-firebase-adminsdk-x1.json"])
 def test_names_of_secret_files_refuse_the_whole_sample(place, name):
@@ -1414,42 +1414,66 @@ def test_a_key_between_zero_bytes_or_other_scripts_is_found(place, key, name, be
     refused(place, sample(place, {"index.html": PAGE, name: (before + key + after).encode(encoding)}), f"{name}.*key")
 
 
-@pytest.mark.parametrize("name,content", [
-    ("tokens.json", {"color": {"accent": {"value": "#3366ff"}}, "token": "accent-color-500-token-name"}),
-    ("locales/en/auth.json", {"password": "Password", "accessToken": "Your access token", "session": "Session expired in 2 h",
-                              "refreshToken": "Aktualisierungstoken", "auth": "\u8bbf\u95ee\u4ee4\u724c" * 9}),
-    ("cookies.json", [{"name": "_ga", "domain": "site.test", "purpose": "Statistics", "duration": "2 years"}]),
-])
-def test_ordinary_data_in_files_with_login_names_is_accepted(place, name, content):
-    for raw in (json.dumps(content), json.dumps(content, ensure_ascii=False)):
-        assert place.add(sample(place, {"index.html": PAGE, name: raw.encode()}))["stored"]
+def layouts(content, encoding="utf-8"):
+    """The same data as tools write it: on one line, spread out and in plain or escaped characters."""
+    return [json.dumps(content, **options).encode(encoding) for options in (
+        {"separators": (",", ":")}, {"indent": 2}, {"indent": "\t", "ensure_ascii": False})]
 
 
-LONG = "a1B2c3D4" * 3
+HEX, LONG = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "a1B2c3D4" * 4
+JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJl"
 
 
 @pytest.mark.parametrize("content", [
-    {"access_token": LONG}, {"tokens": {"refreshToken": LONG}}, {"OPENAI_API_KEY": LONG}, {"sessionid": LONG},
-    {"http-basic": {"repo.test": {"username": "me", "password": LONG}}}, {"auths": {"registry.test": {"auth": LONG + "=="}}},
-    {"cookies": [{"name": "s", "value": "x", "domain": "site.test", "httpOnly": True}]},
+    # Tokens Studio, with the IDs it keeps for its themes.
+    {"global": {"colors": {"blue": {"500": {"value": "#0b5fff", "type": "color"}}, "accent": {"value": "{colors.blue.500}", "type": "color"}},
+                "token": {"value": "button-primary-500", "type": "other"}, "fontFamilies": {"body": {"value": "SourceSans3Variable"}},
+                "shadow": {"value": [{"x": "0", "y": "4", "blur": "12", "color": "rgba(0,0,0,0.25)", "type": "dropShadow"}]}},
+     "$themes": [{"id": HEX, "name": "Light", "$figmaStyleReferences": {"colors.blue.500": f"S:{HEX},"},
+                  "$figmaVariableReferences": {"colors.blue.500": HEX}}], "$metadata": {"tokenSetOrder": ["global"]}},
+    # W3C format.
+    {"color": {"$type": "color", "blue-500": {"$value": "#0b5fff", "$extensions": {"com.figma": {"hash": HEX}}}},
+     "font": {"$type": "fontFamily", "body": {"$value": ["Helvetica Neue LT Std 55 Roman", "Arial"]}},
+     "ease": {"$type": "cubicBezier", "$value": [0.4, 0, 0.2, 1]}, "shadow": {"$value": {"color": "{color.blue-500}", "blur": "12px"}}},
+    # Style Dictionary, before and after its build.
+    {"size": {"font": {"small": {"value": "10px", "comment": "Smallest", "attributes": {"category": "size"}}}},
+     "asset": {"font": {"value": "../fonts/SourceSans3-600-Italic.woff2"}}, "key": "{size.font.small.value}"},
+    {"colorPrimaryBackground500Hover": "#0b5fff", "fontFamilyBody": "SourceSans3VariableRoman", "token": "accent-color-500-token-name",
+     "access-badge": "var(--color-access-500)", "breakpoints": ["320px", "NotoSansJapanese55Regular"]},
 ])
-@pytest.mark.parametrize("name", ["tokens.json", "js/auth.json", "Cookies.json"])
+def test_design_tokens_are_accepted(place, content):
+    for raw in layouts(content):
+        assert place.add(sample(place, {"index.html": PAGE, "theme/tokens.json": raw}))["stored"]
+
+
+@pytest.mark.parametrize("content", [
+    {"token": HEX}, {"access_token": "ya29." + LONG, "expires_in": 3600}, {"tokens": {"refreshToken": "1//0g" + LONG}}, {"OPENAI_API_KEY": LONG},
+    {"alice": {"token": LONG}, "bob": {"token": LONG}}, {"alice": HEX}, {"tokens": [LONG, LONG]}, [HEX], {"jwt": JWT}, {"alice": [JWT]},
+    {"key": LONG}, {"secret": LONG}, {"refresh": "abc_" + LONG, "type": "oauth"}, {"access": LONG}, {"sessionid": LONG}, {"sid": "s%3A" + LONG},
+    [{"name": "ci", "type": "deploy", "value": LONG}], {"password": "a1-B2_c3.D4~e5+F6"}, {"token": "123e4567-e89b-42d3-a456-426614174000"},
+])
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-16-le"])
-def test_logins_in_files_with_login_names_are_refused(place, name, content, encoding):
-    refused(place, sample(place, {"index.html": PAGE, name: json.dumps(content).encode(encoding)}), f"{name}.*password")
+def test_sign_in_keys_in_tokens_json_are_refused(place, content, encoding):
+    for raw in layouts(content, encoding):
+        refused(place, sample(place, {"index.html": PAGE, "js/Tokens.json": raw}), "js/Tokens.json.*sign-in keys.*rename it")
+
+
+def test_only_tokens_json_is_searched_for_sign_in_keys(place):
+    assert place.add(sample(place, {"index.html": PAGE, "data.json": json.dumps({"token": HEX, "jwt": JWT}).encode()}))["stored"]
 
 
 @pytest.mark.parametrize("part", [
     "<link rel=", "<link rel=icon ", "<script ", "<script importmap>", "<script importmap ", "<img ", "<img" + " " * 90, "@import ",
     "import" + " " * 90, "url( ", " src=", " rel=", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----Version:Version:",
-    "Version:", "://a:", "://", "glpat-", "xoxb-1-", "secret_access_key", "document ", "sk-", "ghp_", "\0", "ghp_\0", "auth", "password:'", "session:'a"])
+    "Version:", "://a:", "://", "glpat-", "xoxb-1-", "secret_access_key", "document ", "sk-", "ghp_", "\0", "ghp_\0", "\"eyJ",
+    "\"eyJ-", "token", "password:'", "token:'a", "token:'ab_", "key" + " " * 90, "'a1", "'" + "a1" * 100, "'" + "a" * 60])
 @pytest.mark.parametrize("encoding", ["latin-1", "utf-16"])
 def test_searching_a_page_stays_fast_on_any_input(part, encoding):
     content = ("-----BEGIN PRIVATE KEY-----<link " + part * (500_000 // len(part))).encode(encoding)
     started = time.monotonic()
     for text in showcase._sample_texts(content):
-        showcase._is_online(text), showcase._has_secret(text), showcase._STORAGE.search(text), showcase._LOGIN_VALUE.search(text)
-    assert time.monotonic() - started < 10  # Well under a second here..
+        showcase._is_online(text), showcase._has_secret(text), showcase._STORAGE.search(text), showcase._has_login(text)
+    assert time.monotonic() - started < 10  # About a second here at most.
 
 
 def test_too_many_files_or_bytes_refuse_the_whole_sample(place, monkeypatch):
