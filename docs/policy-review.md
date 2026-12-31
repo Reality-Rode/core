@@ -35,7 +35,7 @@ In a directory assigned to an external project team, Organization Manager can us
 
 ## Upgrading an existing installation
 
-Finish active managed runs before installing this version. A managed run checks the exact knowledge snapshot it started with. The new prompt format omits descriptive policy fields, so an older run can refuse to resume after an upgrade. If a directory session reports an outdated role pack, re-admit that session and review its refreshed instructions.
+Finish active managed runs before installing this version. A managed run checks the exact knowledge snapshot it started with. The new prompt format omits descriptive policy fields, so an older run can refuse to resume after an upgrade. An open session keeps the instructions it started with.
 
 No policy migration is required. The original approval record stays with each policy. Once installed, editing titles, descriptions or descriptive tags through Studio leaves the policy text sent to agents unchanged.
 

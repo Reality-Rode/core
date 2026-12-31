@@ -5,7 +5,7 @@ import { cancelManagedRun, listProposalBlockers, listRunControls, type RunContro
 import { runStatus } from "@/lib/execution";
 import { runRecoveryPrompt } from "@/lib/runControls";
 
-type Lookup = { key: string; runs: RunControl[] | null; sessions: SessionControl[]; error: string | null };
+type Lookup = { key: string; runs: RunControl[] | null; sessions: SessionControl[]; openSessions: number; error: string | null };
 type Notice = { key: string; type: "success" | "error"; message: string };
 
 function messageFor(error: unknown) {
@@ -43,10 +43,10 @@ export function useRunControls(organization?: string, proposalId?: string) {
       try {
         const result = proposalId
           ? await listProposalBlockers(organization, proposalId, controller.signal)
-          : { runs: await listRunControls(organization, {}, controller.signal), sessions: [] };
+          : { runs: await listRunControls(organization, {}, controller.signal), sessions: [], openSessions: 0 };
         if (!controller.signal.aborted) setLookup({ key, ...result, error: null });
       } catch (error) {
-        if (!controller.signal.aborted) setLookup({ key, runs: null, sessions: [], error: messageFor(error) });
+        if (!controller.signal.aborted) setLookup({ key, runs: null, sessions: [], openSessions: 0, error: messageFor(error) });
       } finally {
         if (!controller.signal.aborted) {
           active = undefined;
@@ -94,6 +94,7 @@ export function useRunControls(organization?: string, proposalId?: string) {
   return {
     runs: current?.runs ?? null,
     sessions: current?.sessions ?? [],
+    openSessions: current?.openSessions ?? 0,
     checking: Boolean(organization && !current),
     verifying: verifyingKey === key,
     error: current?.error,

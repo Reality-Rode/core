@@ -13,7 +13,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStart",
           "SubagentStop", "Stop", "SessionEnd")
-MODES = ("hook", "signal", "session", "knowledge", "doctor", "agents", "setup")
+MODES = ("hook", "signal", "session", "knowledge", "doctor", "repair", "agents", "setup")
 
 
 def problem(checkout):
@@ -112,6 +112,10 @@ def main(arguments):
         from pipeline import claude_doctor
 
         return claude_doctor.main([*choice, *arguments], launcher)
+    if mode == "repair":
+        from pipeline import claude_repair
+
+        return claude_repair.main([*choice, *arguments])
     if mode == "agents":
         from pipeline import claude_agents
 
