@@ -1,22 +1,21 @@
 ## Summary
 
-Set the version of RealityRode, its packages and its two plugins to 0.2.0 for the next release.
+A session no longer gets an unrelated Guide because its task contains words such as "the" and "for".
 
 ## Changes
 
-- The workspace, the six packages, the Claude Code plugin and the Codex plugin say 0.2.0.
-- [`docs/codex.md:L11`](https://github.com/Reality-Rode/core/blob/chore/version-0.2.0/docs/codex.md#L11) says that Codex needs 0.2.0 or later, and no longer tells people to stay on `main`.
-- [`packages/pipeline/tests/claude_code/test_claude_plugin_cli.py:L98`](https://github.com/Reality-Rode/core/blob/chore/version-0.2.0/packages/pipeline/tests/claude_code/test_claude_plugin_cli.py#L98) updates the plugin from 0.2.0 to 0.3.0, so that it still tests a real update.
+- [`packages/pipeline/src/pipeline/guide_library.py:L453`](https://github.com/Reality-Rode/core/blob/fix/guide-matching/packages/pipeline/src/pipeline/guide_library.py#L453) ignores more common words when it matches a task with published Guides.
+- [`packages/pipeline/tests/test_guide_session.py:L109`](https://github.com/Reality-Rode/core/blob/fix/guide-matching/packages/pipeline/tests/test_guide_session.py#L109) checks a code review that shares only common words with a sculpting Guide, and an art review that should still get it.
+- [`docs/guides.md:L21`](https://github.com/Reality-Rode/core/blob/fix/guide-matching/docs/guides.md#L21) says that common words don't count.
 
 ## Why
 
-The release tag, the packages and the plugins should name the same version. Release 0.1.0 had no Codex plugin, so its guide sent people to `main`.
+The list of ignored words held none with three letters. Two shared words were enough for a match, so a code review received a guide on character sculpting.
 
 ## Subsystem Impact
 
-Version numbers and one line of the Codex guide. No behavior changes.
+Only the automatic suggestion at the start of a session or workflow step changes. Links from roles, policies and workflow steps, saved progress and an agent's own search stay the same. The list is English only.
 
 ## Verification
 
-- `test_claude_plugin.py` passed on Linux with Python 3.13.
-- The changed update test needs the Claude Code program and was not run locally. GitHub's checks run it, and the Codex plugin tests.
+The new test fails without the change and passes with it. All 28 Guide library, session, image and workflow tests pass on Linux.
