@@ -1,22 +1,24 @@
 ## Summary
 
-Stop other Claude Code sessions on the same computer from adding text to a Studio draft.
+Pull requests that RealityRode opens when a workflow finishes now start as drafts.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/studio_providers/claude_cli.py:L43`](https://github.com/Reality-Rode/core/blob/fix/studio-session-messages/packages/pipeline/src/pipeline/studio_providers/claude_cli.py#L43) refuses messages from other sessions for every request.
-- [`packages/pipeline/tests/claude_code/test_studio_drafting_cli.py:L77`](https://github.com/Reality-Rode/core/blob/fix/studio-session-messages/packages/pipeline/tests/claude_code/test_studio_drafting_cli.py#L77) sends a message during a draft and checks that it does not reach the request.
-- [`docs/studio-connections.md:L41`](https://github.com/Reality-Rode/core/blob/fix/studio-session-messages/docs/studio-connections.md#L41) says so.
+- [`packages/pipeline/src/pipeline/pr_changelist_hook.py:L581-L594`](https://github.com/Reality-Rode/core/blob/fix/completion-hook-draft-prs/packages/pipeline/src/pipeline/pr_changelist_hook.py#L581-L594) passes `--draft` when the completion hook creates a pull request. Updating an existing pull request leaves its draft or ready state alone.
+- [`packages/pipeline/tests/test_pr_changelist_hook.py:L283-L398`](https://github.com/Reality-Rode/core/blob/fix/completion-hook-draft-prs/packages/pipeline/tests/test_pr_changelist_hook.py#L283-L398) checks that new pull requests are drafts, that existing ones keep their state and that a repository without draft support gets a clear error.
 
 ## Why
 
-Claude Code sessions of one person can message each other. A message sent while Studio was drafting became part of the prompt, so it could change or spoil the draft. The [isolation study](https://github.com/Reality-Rode/core/pull/151) found this.
+A workflow can finish before reviews and checks do. A pull request opened as ready can then be merged too early, by a person or by automation.
 
 ## Subsystem Impact
 
-Studio's **Claude Code (automatic)** connection only.
+The workflow completion hook. Nothing else in the repository depends on the pull request being ready.
+
+Some repositories do not support draft pull requests. There, the hook now reports GitHub's error and opens nothing. The session still completes. Open the pull request by hand when it is ready.
 
 ## Verification
 
-- The new test fails without the change because the message is in the request, and passes with it.
-- The Studio drafting tests against the real CLI and the related Studio tests pass offline.
+- `pytest packages/pipeline/tests/test_pr_changelist_hook.py -k "live_mode or dry_run_returns or title_override"`, run in parts, covers the new behavior.
+- `pytest packages/pipeline/tests/test_session_hook_completion.py packages/pipeline/tests/test_session_enforcement_hardening.py`: 9 passed.
+- GitHub's checks run the full suite.
