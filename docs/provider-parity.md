@@ -2,7 +2,7 @@
 
 Which RealityRode features and fixes work in each application, and what is missing. Checked on 31 December 2026 for [#162](https://github.com/Reality-Rode/core/issues/162).
 
-**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex and OpenCode lack what Claude Code gets from its plugin: automatic admission and recording, edit checks before an edit, role agents and a setup guide. Both applications offer the hooks to build these.
+**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It still lacks edit checks before an edit and role agents. OpenCode has no plugin yet. Both applications offer the hooks to build the rest.
 
 ## How it was checked
 
@@ -15,18 +15,18 @@ Which RealityRode features and fixes work in each application, and what is missi
 
 | Feature or fix | Claude Code | Codex | OpenCode |
 | --- | --- | --- | --- |
-| Sessions admitted, briefed and recorded without manual commands | **Works.** Run: `test_claude_hook_cli.py` | **Missing.** Run: works only if the agent runs the commands. [Gap 1](#gaps) | **Missing.** Run: same as Codex. [Gap 5](#gaps) |
+| Sessions admitted, briefed and recorded without manual commands | **Works.** Run: `test_claude_hook_cli.py` | **Works** with the [plugin](codex.md). Run: `test_codex_plugin_cli.py` | **Missing.** Run: works only if the agent runs the commands. [Gap 5](#gaps) |
 | Edits checked against the role before they happen | **Works.** Run: a reviewer's edits left the files unchanged | **Missing.** Run: a reviewer's edit went through and was reported at `record`. [Gap 2](#gaps) | **Missing.** Run: same as Codex. [Gap 6](#gaps) |
 | Forbidden edits reported afterwards | **Works.** Run | **Works.** Run: the Git check failed the session, and `apply_patch` counts as an edit | **Works.** Run: the Git check failed the session, and `edit` and `write` count as edits |
-| Shell use noted in the record | **Works.** Run | **Missing.** Run: `exec_command`, Codex's shell tool, is not recognized. [Gap 9](#gaps) | **Works.** Run: `bash` is recognized |
+| Shell use noted in the record | **Works.** Run | **Works.** Run: `exec_command` is recognized | **Works.** Run: `bash` is recognized |
 | A role chosen from the first message ([#161](https://github.com/Reality-Rode/core/issues/161)) | **Works** with pull request 167. Run | **Works** with pull request 167. Run: "Rename the total function" started as the implementer | **Works** with pull request 167. Run: `test_edit_requests.py` for `xai`, not inside OpenCode |
-| A later message keeps the role | **Works.** Run | **Missing.** Run: a second `admit` with "Review the diff" changed an implementer to a reviewer. Part of [gap 1](#gaps) | **Missing.** Run: the same command with `xai`. Part of [gap 5](#gaps) |
+| A later message keeps the role | **Works.** Run | **Works** with the plugin. Run | **Missing.** Run: a second `admit` with "Review the diff" changed an implementer to a reviewer. Part of [gap 5](#gaps) |
 | Each role available as its own agent | **Works.** Run: `test_claude_plugin_cli.py` | **Missing.** Run: a hand-written agent file ran on its own model. [Gap 3](#gaps) | **Missing.** Run: a hand-written agent file ran without the edit tools. [Gap 7](#gaps) |
 | Token use for each session | **Works** after its optional setup. Run | **Works** inside the RealityRode folder. Run: the tokens and role appeared in the usage report. For a project elsewhere they show as unavailable. See [reasons](#gaps-that-stay-for-now) | **Missing.** Run: shown as unavailable, not zero. [Gap 8](#gaps) |
-| Token use for each agent | **Works** after its optional setup. Run | **Not tested** | **Missing.** Part of [gap 8](#gaps) |
+| Token use for each agent | **Works** after its optional setup. Run | **Works** with the plugin, inside the RealityRode folder. Run: an agent's turn is linked to its own record | **Missing.** Part of [gap 8](#gaps) |
 | Large-session warning during the work | **Works** after its optional setup. Run | **Missing.** Run: at 160,000 tokens the warning came only after `record`. [Gap 4](#gaps) | **Missing.** Run: no warning at 160,000 tokens. Part of [gap 8](#gaps) |
 | Warning only when history was really inherited ([#147](https://github.com/Reality-Rode/core/issues/147)) | **Missing.** Read: `meter_telemetry` never reports inherited history for Claude Code. See [reasons](#gaps-that-stay-for-now) | **Works** with [pull request 163](https://github.com/Reality-Rode/core/pull/163), which reports its own runs. Not repeated here | **Not possible** until token use is read |
-| Install, health check, update and removal in one guide | **Works.** Run: `test_claude_plugin_cli.py` | **Missing.** Read: the README covers only the knowledge server. Part of [gap 1](#gaps) | **Missing.** Read: same as Codex. Part of [gap 5](#gaps) |
+| Install, health check, update and removal in one guide | **Works.** Run: `test_claude_plugin_cli.py` | **Works.** Run: the [guide](codex.md)'s commands, on Linux and Windows | **Missing.** Read: the README covers only the knowledge server. Part of [gap 5](#gaps) |
 | Project instructions and the workflow skill found | **Works.** Run | **Works.** Run: `AGENTS.md` and the skill reached the model | **Works.** Run: `AGENTS.md` and the skill reached the model |
 | Model suggestions that say when a provider has none | **Works.** Run: `anthropic` has suggestions | **Works.** Run: `openai` has suggestions | **Works.** Run: `xai` has suggestions. `google`, `openrouter` and `opencode` report `none` |
 | Long handoffs keep the required rules | **Works.** Run | **Works.** Run: with a 20,000-character handoff the rules arrived. Codex cut the middle of the handoff and said so | **Works.** Run: the whole handoff arrived |
@@ -51,19 +51,17 @@ Live drafts for every connection belong to [#97](https://github.com/Reality-Rode
 
 ## Gaps
 
-Each row is one proposed issue. None has been opened yet.
+Each row is one proposed issue. None has been opened yet. Gaps 1 and 9 are fixed: the Codex plugin admits and records sessions, and Codex's shell tool is recognized.
 
 | # | Proposed issue | Priority | What the check showed |
 | --- | --- | --- | --- |
-| 1 | Admit, brief and record Codex sessions from hooks, with a setup guide | P1 | Codex hooks can add context at session, prompt and agent start. They also report tools, stops and session end. The user must trust the hooks first |
 | 2 | Stop Codex edits that a role does not allow | P1 | A hook's refusal blocked a patch and a shell write. **A hook that crashes, or answers "ask", lets the call run**, so the adapter must refuse in both cases |
 | 3 | Offer each role as a Codex agent | P2 | An agent file sets the model and instructions. The [Codex guide](https://learn.chatgpt.com/docs/agent-configuration/subagents.md) lists no setting that removes only the edit tools, so read-only roles depend on gap 2 |
-| 4 | Warn about a large Codex session during the work | P2 | The size is already in Codex's log. Only the timing is missing. Needs gap 1 |
+| 4 | Warn about a large Codex session during the work | P2 | The size is already in Codex's log. Only the timing is missing. Extends the Codex plugin |
 | 5 | Admit, brief and record OpenCode sessions from a plugin, with a setup guide | P2 | A plugin saw new sessions, prompts, tools and idle sessions, and added text to the system prompt |
 | 6 | Stop OpenCode edits that a role does not allow | P2 | An error thrown by the plugin blocked a file write and a shell write |
 | 7 | Offer each role as an OpenCode agent | P3 | `edit: deny` removed the edit and write tools. The shell stayed, so gap 6 is still needed |
 | 8 | Show OpenCode token use and warn about large sessions | P3 | The plugin received token counts with each reply, including an agent's |
-| 9 | Recognize Codex's `exec_command` as a shell tool | P2 | Small change to `SHELL_TOOLS` in `session_hook.py` |
 
 ### Gaps that stay for now
 
