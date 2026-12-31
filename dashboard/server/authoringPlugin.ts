@@ -2,6 +2,7 @@ import { jsonWorker } from "./panelWorker.ts";
 import { dashboardUpdater } from "./dashboardUpdate.ts";
 import { GENERATION, studioJobs, usesStudioWorker, type StudioReply } from "./studioJobs.ts";
 import { liveOrganizationRegistries } from "./liveDataPlugin.ts";
+import { projectBoardSavers } from "./projectBoardPlugin.ts";
 import type { Plugin } from "vite";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -391,7 +392,10 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
         if (scoped) {
           rawUrl = `/api/author/${scoped[2]}`;
         }
-        const parsed = new URL(rawUrl, "http://127.0.0.1");
+        // Parsing other addresses can throw, for example on "//".
+        if (!rawUrl.startsWith("/api/author/")) return next();
+        let parsed: URL;
+        try { parsed = new URL(rawUrl, "http://127.0.0.1"); } catch { return next(); }
         const pathname = parsed.pathname;
 
         if (!pathname.startsWith("/api/author/")) {
@@ -441,6 +445,9 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
         if (command === "watchdog" && (!scoped || (method !== "GET" && method !== "POST"))) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
+        if (command === "project-board" && (!scoped || method !== "POST")) {
+          return sendJson(res, 404, { ok: false, error: "Not found" });
+        }
         const session = req.headers["x-studio-session"];
         const browser = typeof session === "string" && /^[0-9a-f-]{36}$/.test(session)
           ? crypto.createHash("sha256").update(session).digest("hex") : "";
@@ -457,6 +464,39 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
         if (!ID_RE.test(org)) return sendJson(res, 404, { ok: false, error: "Organization not found" });
+        if (command === "project-board") {
+          const contentType = req.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+          if (contentType !== "application/json") {
+            return sendJson(res, 415, { ok: false, error: "Expected application/json" });
+          }
+          // Take the body before anything slow. Leaving the page then no longer loses the save.
+          const result = await readBody(req, 64 * 1024);
+          if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
+          let payload: unknown;
+          try {
+            payload = JSON.parse(result.body);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: "Invalid JSON" });
+          }
+          if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+            return sendJson(res, 400, { ok: false, error: "Expected a JSON object" });
+          }
+          try {
+            if (org !== "default") {
+              const orgs = await liveOrganizationRegistries.get(server)?.();
+              if (!orgs) return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" });
+              if (!orgs.some(item => item.id === org)) {
+                return sendJson(res, 404, { ok: false, error: "Organization not found" });
+              }
+            }
+            const save = projectBoardSavers.get(server);
+            if (!save) return sendJson(res, 503, { ok: false, error: "Projects are unavailable" });
+            const reply = await save(org, payload);
+            return sendJson(res, reply.ok ? 200 : 400, reply);
+          } catch {
+            return sendJson(res, 503, { ok: false, error: "Could not save the board. Refresh and try again." });
+          }
+        }
         // The default organization is built in. Named reads can reuse the live
         // registry, and the Python command still resolves the selected org.
         if (org !== "default") {
