@@ -233,6 +233,13 @@ def test_other_peoples_changes_never_stand_in_for_the_draft(art, trees):
     save(character, "v1")
     linked = art.review("reader", "artist")
     assert linked["review_assignment"]["files"] == 1 and str(project / character) in linked["pack_text"]
+    # An older copy in the project folder is used, but the reviewer hears about the other one.
+    save(".", "older")
+    linked = art.review("reader-2", "artist")
+    assert linked["review_assignment"]["files"] == 1 and "also have files" in linked["pack_text"]
+    workflow = {"studio_mode": "workflow", "assigned_paths": [BUILD],
+                "last_git_check": {"changed": ["Art/Other/peer.blend"]}}
+    assert review_links._submitted_paths(workflow) == [BUILD]
 
 
 def test_work_split_between_folders_needs_a_choice(art, trees):
@@ -242,23 +249,37 @@ def test_work_split_between_folders_needs_a_choice(art, trees):
     linked = art.review("reader", "artist")
     assert linked["review_assignment"]["files"] == 1 and f"Nothing was found at {BUILD}" in linked["pack_text"]
     save(character, "v1")
-    assert "only some" in art.review("reader-2", "artist", ok=False)["error"]
+    assert "lacks some" in art.review("reader-2", "artist", ok=False)["error"]
 
 
-def test_only_tracked_files_are_reviewed_as_deletions(tmp_path):
+@pytest.fixture
+def tracked(tmp_path):
+    """A project with committed art, and the baseline an author would have recorded there."""
     project = git_project(tmp_path / "game")
     (project / "Art").mkdir()
-    (project / "Art" / "old.blend").write_text("old", encoding="utf-8")
+    for name in ("old", "second"):
+        (project / "Art" / f"{name}.blend").write_text(name, encoding="utf-8")
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
     subprocess.run([*git, "add", "Art"], cwd=project, check=True)
     subprocess.run([*git, "commit", "-qm", "art"], cwd=project, check=True)
     head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=project, check=True, capture_output=True, text=True)
-    author = {"studio_mode": "ticket", "assigned_paths": ["Art/"], "git_baseline": {"head_sha": head.stdout.strip()}}
+    return project, head.stdout.strip()
+
+
+def test_only_recorded_deletions_are_reviewed_without_files(tracked, monkeypatch):
+    project, head = tracked
+    names = ["Art/old.blend", "Art/second.blend"]
+    author = {"studio_mode": "ticket", "assigned_paths": ["Art/"], "git_baseline": {"head_sha": head}}
     shutil.rmtree(project / "Art")
-    assert review_links._locate(project, author) == (project, ["Art/"], "")
-    review_links._check_named(project, ["Art/", "Art/old.blend"], author)
+    # Git reported no change, so the folder is only not checked out here.
+    with pytest.raises(ValueError, match="No submitted files"):
+        review_links._locate(project, author)
+    author["last_git_check"] = {"changed": names}
+    assert review_links._locate(project, author) == (project, ["Art/", *names], "")
+    review_links._check_named(project, ["Art/", "Art", "Art\\old.blend"], author)
     with pytest.raises(ValueError, match="No files"):
         review_links._check_named(project, ["Art/never.blend"], author)
+
     # A draft that Git never tracked is gone, not deleted.
     gone = {**author, "assigned_paths": ["New/"], "last_git_check": {"changed": ["New/a.blend"]}}
     with pytest.raises(ValueError, match="No submitted files"):
@@ -267,6 +288,18 @@ def test_only_tracked_files_are_reviewed_as_deletions(tmp_path):
         review_links._locate(project, {"assigned_paths": ["src/*.py"]})
     assert review_links._locate(project, {"studio_mode": "ticket"}) == (project, [], "")
 
+    # One Git call covers any number of deleted files.
+    calls, run = [], review_links.git_enforcement._run_git
+    monkeypatch.setattr(review_links.git_enforcement, "_run_git", lambda *a, **k: calls.append(a) or run(*a, **k))
+    plain = {"last_git_check": {"changed": names}, "git_baseline": {"head_sha": head, "worktree_root": str(project)}}
+    assert review_links._locate(project, plain) == (project, names, "")
+    assert len(calls) == 1
+
+    # The deleted folder may have moved to a worktree, so the reviewer chooses.
+    subprocess.run(["git", "worktree", "add", "-q", "--detach", str(project.parent / "tree")], cwd=project, check=True)
+    with pytest.raises(ValueError, match="lacks some"):
+        review_links._locate(project, author)
+
 
 def test_other_organizations_use_the_authors_recorded_checkout(tmp_path, monkeypatch):
     project, tree, other = git_project(tmp_path / "game"), tmp_path / "tree", tmp_path / "other"
@@ -274,12 +307,20 @@ def test_other_organizations_use_the_authors_recorded_checkout(tmp_path, monkeyp
         subprocess.run(["git", "worktree", "add", "-q", "--detach", str(path)], cwd=project, check=True)
         (path / "x.py").write_text(path.name, encoding="utf-8")
     author = {"git_baseline": {"worktree_root": str(tree)}, "last_git_check": {"changed": ["x.py"]}}
-    assert review_links._locate(project, author) == (tree, ["x.py"], "")
+    assert review_links._checkout(project, author) == tree
+    assert review_links._locate(tree, author) == (tree, ["x.py"], "")
     # Without that record the harness must not pick one of the two.
     unknown = {"last_git_check": {"changed": ["x.py"]}}
+    assert review_links._checkout(project, unknown) == project
     with pytest.raises(ValueError, match="Several worktrees"):
         review_links._locate(project, unknown)
+    # An old copy in the reviewer's checkout must not replace work that can't be found.
+    clone = {"git_baseline": {"worktree_root": str(tmp_path / "clone")}}
+    with pytest.raises(ValueError, match="--repo"):
+        review_links._checkout(project, clone)
     monkeypatch.setattr(review_links.git_enforcement, "_run_git", lambda *a, **k: None)
+    with pytest.raises(ValueError, match="--repo"):
+        review_links._checkout(project, author)
     with pytest.raises(ValueError, match="could not list"):
         review_links._locate(project, unknown)
 

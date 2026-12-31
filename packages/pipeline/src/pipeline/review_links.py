@@ -40,7 +40,12 @@ def check_author(author: dict | None, author_id: str, reviewer_id: str, *, org_i
 
 
 def _changed(author: dict) -> set[str]:
-    return set((author.get("last_git_check") or {}).get("changed") or [])
+    """List the author's changes. A Studio folder is shared, so changes elsewhere are someone else's."""
+    changed = set((author.get("last_git_check") or {}).get("changed") or [])
+    assigned = author.get("assigned_paths") or []
+    if not author.get("studio_mode") or not assigned or {".", "./"}.intersection(assigned):
+        return changed
+    return {path for path in changed if git_enforcement.path_allowed(path, assigned)}
 
 
 def _assigned_folders(author: dict) -> set[str]:
@@ -119,14 +124,23 @@ def _holds(root: Path, raw: str) -> bool:
     return any(names for _, _, names in os.walk(path))
 
 
-def _deleted(root: Path, raw: str, author: dict) -> bool:
-    """Only a file that Git tracked when the author started can be reviewed as a deletion."""
+def _absent(root: Path, paths: list[str], author: dict) -> tuple[list[str], list[str]]:
+    """Split the paths without files into missing ones and deletions that Git recorded for the author."""
+    gone = [path for path in paths if not _holds(root, path)]
     commit = (author.get("git_baseline") or {}).get("head_sha")
-    if not commit or _holds(root, raw):
-        return False
-    path = git_enforcement.broker_relative_path(raw, allow_directory=True).rstrip("/")
-    listed = git_enforcement._run_git(root, ["ls-tree", "-r", "--name-only", commit, "--", path], passive=True)
-    return listed is not None and listed.returncode == 0 and bool(listed.stdout.strip())
+    removed = {path for path in _changed(author) if not os.path.lexists(root / path)}
+    if not gone or not commit or not removed:
+        return gone, []
+    listed = git_enforcement._run_git(root, ["ls-tree", "-r", "--name-only", "-z", commit], passive=True)
+    if listed is None or listed.returncode != 0:
+        return gone, []
+    # A file that Git never tracked is lost, not deleted. A file it did not report is only not checked out.
+    removed &= set(listed.stdout.split("\0"))
+    covered = removed | {parent.as_posix() for path in removed for parent in Path(path).parents}
+    missing, deleted = [], []
+    for path in gone:
+        (deleted if path.replace("\\", "/").rstrip("/") in covered else missing).append(path)
+    return missing, deleted
 
 
 def _worktrees(root: Path) -> list[Path] | None:
@@ -139,6 +153,22 @@ def _worktrees(root: Path) -> list[Path] | None:
     return [path for path in found if path != root and path.is_dir()]
 
 
+def _some(items: list) -> str:
+    return ", ".join(map(str, items[:5])) + (f" and {len(items) - 5} more" if len(items) > 5 else "")
+
+
+def _checkout(root: Path, author: dict) -> Path:
+    """Outside Studio, the author's session recorded its own checkout. Never read another copy instead."""
+    recorded = (author.get("git_baseline") or {}).get("worktree_root")
+    if author.get("studio_mode") or not recorded:
+        return root
+    own = Path(recorded).resolve()
+    if own == root or own in (_worktrees(root) or []):
+        return own
+    raise ValueError(f"The author worked in {own}, which is not a known worktree of {root}. "
+                     "If it still exists, admit the reviewer with --repo set to that folder")
+
+
 def _locate(root: Path, author: dict) -> tuple[Path, list[str], str]:
     """Find the author's files. Return their folder, their paths and a caution for the reviewer."""
     paths = _submitted_paths(author)
@@ -147,26 +177,22 @@ def _locate(root: Path, author: dict) -> tuple[Path, list[str], str]:
             raise ValueError("The author's assigned paths don't name a folder to review. "
                              "Name the files with --submission")
         return root, [], ""
-    # A shared checkout can list other people's changes, so a ticket is found by its own folders.
     ticket = author.get("studio_mode") == "ticket"
-    claims = sorted(_assigned_folders(author)) if ticket else []
-    claims = claims or paths
-    worktrees = _worktrees(root)
-    recorded = (author.get("git_baseline") or {}).get("worktree_root")
-    own = Path(recorded).resolve() if recorded and not author.get("studio_mode") else None
-    if own in (worktrees or []):
-        root, worktrees = own, []
-    elif own == root:
-        worktrees = []
-    missing = [path for path in claims if not _holds(root, path) and not _deleted(root, path, author)]
-    holders = [tree for tree in worktrees or [] if any(_holds(tree, path) for path in missing)]
-    names = ", ".join(map(str, holders))
+    claims = (sorted(_assigned_folders(author)) if ticket else []) or paths
+    missing, deleted = _absent(root, claims, author)
+    # A recorded checkout is certain, so only guess without one.
+    known = not author.get("studio_mode") and (author.get("git_baseline") or {}).get("worktree_root")
+    worktrees = [] if known else _worktrees(root)
+    # Other worktrees normally still have a deleted file, so only a ticket's whole folder is in doubt.
+    doubtful = missing + (deleted if ticket else [])
+    holders = [tree for tree in worktrees or [] if any(_holds(tree, path) for path in doubtful)]
     choose = ("Name the right files with --submission. If their worktree is outside the project folder, "
               "copy them into the project folder first")
-    if holders and len(missing) < len(claims):
-        raise ValueError(f"The project folder holds only some of the assigned paths. Others are in {names}. {choose}")
+    if holders and (deleted or len(missing) < len(claims)):
+        raise ValueError("The project folder lacks some of the assigned paths. "
+                         f"Worktrees that have them: {_some(holders)}. {choose}")
     if len(holders) > 1:
-        raise ValueError(f"Several worktrees hold these files: {names}. {choose}")
+        raise ValueError(f"Several worktrees hold these files: {_some(holders)}. {choose}")
     if holders:
         return holders[0], claims, (
             "These files are in a worktree, not the project folder. The harness can't tell who saved them, "
@@ -177,16 +203,20 @@ def _locate(root: Path, author: dict) -> tuple[Path, list[str], str]:
                              "Check access to the repository, or name the files with --submission")
         raise ValueError(f"No submitted files were found in {root}" + (" or its worktrees" if worktrees else "")
                          + ". Save the work in the author's assigned paths, or name the files with --submission")
-    return root, paths, f"Nothing was found at {', '.join(missing)}. " if missing else ""
+    caution = f"Nothing was found at {_some(missing)}. " if missing else ""
+    copies = [tree for tree in worktrees or [] if ticket and any(_holds(tree, path) for path in claims)]
+    if copies:
+        caution += (f"These worktrees also have files at the same paths: {_some(copies)}. If the author saved there, "
+                    "stop and start a new reviewer session with --submission. ")
+    return root, paths, caution
 
 
 def _check_named(root: Path, paths: list[str], author: dict) -> None:
     """A mistyped path must not silently shrink the review."""
     if not paths:
         raise ValueError("--submission names no files")
-    for path in paths:
-        if not _holds(root, path) and not _deleted(root, path, author):
-            raise ValueError(f"No files were found at {path} in {root}. Check --submission")
+    if missing := _absent(root, paths, author)[0]:
+        raise ValueError(f"No files were found at {_some(missing)} in {root}. Check --submission")
 
 
 def _view(state: dict, work: dict) -> dict:
@@ -217,7 +247,7 @@ def link(data: Path, author: dict, reviewer: dict, root: Path, *,
             raise ValueError("Record a verdict on the current review before starting another")
         if same:
             raise ValueError("This session already reviewed that turn")
-    root = Path(root).resolve()
+    root = _checkout(Path(root).resolve(), author)
     caution = ""
     if paths is None:
         root, paths, caution = _locate(root, author)
@@ -232,6 +262,8 @@ def link(data: Path, author: dict, reviewer: dict, root: Path, *,
         digest, count = fingerprint(work)
     except ValueError as exc:
         raise ValueError(f"In {root}: {exc}") from exc
+    if paths and not count:
+        work["caution"] += "Every submitted file was deleted, so confirm that the deletion was intended. "
     submission = f"{author_id}:{turn}"
     run, parent = _round(data, author, reviewer, work, submission)
     work["workflow_run_id"] = run
