@@ -26,11 +26,12 @@ A project's team assignment also covers its worktrees. If a session starts in th
 
 ### Commits with no session
 
-When a session records, Reality Rode looks at the commits that arrived during its step and traces each one to the session that made it. The reason names the commits that no session made, and the run record keeps the full counts under `commits`. This is information only and never fails a record.
+When a session records, Reality Rode traces the commits that are new since its step began to the sessions that made them. The reason names the commits that it could not trace, and the run record keeps the counts under `commits`. This is information only and never fails a record.
 
 - Commit before you record. A commit made after the last record is not linked.
-- Squashing, rebasing and cherry-picking make new commits. A rebased or cherry-picked commit shows as having no session. A squashed one counts as the work of the session that commits it.
-- A commit counts as a session's if it was made in its folder during its step. In a shared folder, that can include another session's commit.
+- A cherry-picked commit, or someone else's commit in a rebase, is named as not traced when the session that copied it records. After that it counts as that session's.
+- A squashed commit counts as the work of the session that commits it.
+- In a shared folder, a commit can count for every session that was open there.
 - Reviews and tests are not linked to commits yet.
 
 ### Other sessions in the project folder

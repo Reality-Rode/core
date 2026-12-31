@@ -2056,6 +2056,7 @@ def admit_session(
     if project is not None and not existing_studio:
         _assign_studio_docs(kdir, state, team, parsed_assigned)
         git_attribution.start_step(state, state.get("assigned_paths"))
+        session_commits.start(state, project)
     _mark_resumed(state)
     prior = state.get("team_pack_hashes", {})
     if feedback_scope and not state.get("role_feedback_scope"):
@@ -2413,6 +2414,8 @@ def handoff_session(
     )
     _assign_studio_docs(kdir, state, team, parsed_assigned)
     git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
+    if project is not None:
+        session_commits.start(state, project)
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _assignment_response(state, kdir, ddir)
@@ -2610,6 +2613,8 @@ def rework_session(
 
     _assign_studio_docs(kdir, state, team, parsed_assigned)
     git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
+    if project is not None:
+        session_commits.start(state, project)
     _remember_session_pack(state, team, pack)
     if review_request_id is None:
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
