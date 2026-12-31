@@ -107,6 +107,10 @@ LIMITED = [
     "Fix the login bug.\n- no edits",
     "Fix the login bug. Log:\nTypeError: x is not a function\nDon't change anything",
     "Fix the login bug. Log:\nTypeError: x is not a function\n\nNo edits.",
+    *(f"Fix the login errors:\n- empty names fail\n{limit}" for limit in (
+        "- Do not change anything", "No edits.", "Make no changes", "No changes please", "- Read-only.", "You must not edit files.")),
+    "Fix the login bug. Mode: read-only",
+    "Fix the login bug. Important: dry run",
     "Fix the 5\" header. No edits. Use 6\" now",
     "Fix the login bug.\n" + "This is the background. " * 200 + "\nDo not edit anything.",
 ]
@@ -236,6 +240,10 @@ def test_text_pasted_below_a_question_does_not_choose_the_role(admit):
     text = ("What does this output mean? I ran it this morning on the staging server and I do not understand it.\n"
             + "12:00:01 worker 7 is idle and the queue is empty\n" * 4 + "hint: fix it, then build the code again and implement it")
     assert [admit(text, provider)["role_id"] for provider in PROVIDERS] == ["role-planner"] * 3
+
+
+def test_a_request_below_a_topic_line_chooses_the_role(admit):
+    assert admit("About the config:\nReview the login module for bugs")["role_id"] == "role-reviewer"
 
 
 def test_a_repeated_admission_keeps_the_role_of_the_work_in_progress(admit):
