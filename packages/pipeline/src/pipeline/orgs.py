@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import sys
 import threading
+import time
 from typing import TYPE_CHECKING
 
 import yaml
@@ -112,7 +113,16 @@ class _CreationLock:
             if os.name == "nt":
                 import msvcrt
 
-                msvcrt.locking(self.handle, msvcrt.LK_NBLCK if once else msvcrt.LK_LOCK, 1)
+                # LK_LOCK also gives up after ten seconds, but it only looks once a second.
+                deadline = time.monotonic() + (0 if once else 10)
+                while True:
+                    try:
+                        msvcrt.locking(self.handle, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.02)
             else:
                 import fcntl
 

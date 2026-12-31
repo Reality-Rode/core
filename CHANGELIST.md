@@ -1,27 +1,26 @@
 ## Summary
 
-Name notes, facts and procedures on the Instructions and policies page. This follows [#205](https://github.com/Reality-Rode/core/pull/205).
+A short Grok Build run on Windows now records the work of the session before it. Until now it sometimes left that work for a later session.
 
 ## Changes
 
-- [`packages/knowledge/src/knowledge/mcp_server.py`](https://github.com/Reality-Rode/core/blob/fix/note-names/packages/knowledge/src/knowledge/mcp_server.py) saves the title of a suggested note. Before, it was only used to make the ID. Line breaks and `---` are removed, so a title cannot change the rest of the header.
-- [`packages/pipeline/src/pipeline/live_catalog.py`](https://github.com/Reality-Rode/core/blob/fix/note-names/packages/pipeline/src/pipeline/live_catalog.py) lists saved titles for every document type, not only policies.
-- [`dashboard/src/lib/displayNames.ts`](https://github.com/Reality-Rode/core/blob/fix/note-names/dashboard/src/lib/displayNames.ts) names a document from its title, or from its ID without the prefix and date.
-- The same file names an activity record after its role's ID when the record has no task text and the role has no title or was removed.
+- [`packages/pipeline/src/pipeline/grok_hook.py:L131`](https://github.com/Reality-Rode/core/blob/fix/grok-late-record/packages/pipeline/src/pipeline/grok_hook.py#L131) records earlier sessions with a new session's first prompt, no longer when it starts. A resumed session still does it when it starts.
+- [`packages/pipeline/src/pipeline/orgs.py:L120`](https://github.com/Reality-Rode/core/blob/fix/grok-late-record/packages/pipeline/src/pipeline/orgs.py#L120) looks at a taken lock every 20 ms on Windows, no longer once a second. It still gives up after ten seconds.
 
 ## Why
 
-Notes and procedures showed "Name unavailable", even when the person who suggested the note had given it a title.
+Grok Build runs its start hook and its first prompt hook at the same time, and both need the same lock. If the start hook came second, it waited a whole second or more on Windows. Grok Build does not wait for the start hook, so a short run could end before that hook had recorded the earlier session.
+
+This made `test_a_session_is_admitted_and_recorded_without_manual_commands` fail at times on Windows. In one timed job, 4 of 14 runs failed this way. The mark that the earlier session had ended was there every time, so [#221](https://github.com/Reality-Rode/core/pull/221) did not fix this failure.
 
 ## Subsystem Impact
 
-Existing notes are unchanged. An untitled one gets a name made from its ID, such as "Eval on dashboard" for `note-eval-on-dashboard`. IDs made only of random characters or digits still show "Name unavailable".
+- The first prompt of a new Grok Build session takes a little longer when there is earlier work to record. The limit of five seconds for starting such records stays.
+- The faster lock check applies to every part that uses this lock on Windows. Linux and macOS don't change.
+- Nothing is recorded twice, and no work was lost before.
 
 ## Verification
 
-On Linux with Python 3.13 and Node:
-
-- All 376 dashboard tests pass, and the dashboard builds.
-- The proposal header safety test passes with a title that tries to add lines and end the header.
-- 77 catalog, export, page note and feedback tests pass.
-- 24 knowledge package tests can't run in this container and fail the same way on main, so GitHub's checks cover them.
+- New tests check that the first prompt records the earlier session, that a resumed session still does it, and that a waiting hook continues soon after the lock is free.
+- The tests for all four adapters, organizations and backups pass on Linux, with the real Grok Build 1.0.122.
+- The failing test itself is unchanged.
