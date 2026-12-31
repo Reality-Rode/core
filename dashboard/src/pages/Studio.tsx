@@ -387,6 +387,13 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     }, { replace });
   }, [setSearchParams]);
 
+  // Otherwise the shield would open again each time this tab is shown.
+  const forgetWatchdogLink = useCallback(() => setSearchParams(current => {
+    const next = new URLSearchParams(current);
+    next.delete("watchdog");
+    return next;
+  }, { replace: true }), [setSearchParams]);
+
   const { organizationId, organizationName, snapshot, groups: installedTeams } = useTeamScope();
   const { catalog, catalogError, refreshCatalog } = snapshot;
   const knowledge = catalog?.knowledge ?? emptyKnowledge;
@@ -1184,7 +1191,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         </div>
       ) : null}
       {activeTab !== "guides" && authoringEnabled && canStartRun && organization &&
-        <ErrorBoundary variant="panel" name="Watchdog"><WatchdogPanel organization={organization} teamId={teamId} team={map} /></ErrorBoundary>}
+        <ErrorBoundary variant="panel" name="Watchdog"><WatchdogPanel organization={organization} teamId={teamId} team={map}
+          startOpen={searchParams.get("watchdog") === "open"} onOpened={forgetWatchdogLink} /></ErrorBoundary>}
       <ErrorBanner message={error} title="Authoring error" />
       {needsProviders && <ErrorBanner message={providersError} title="Draft providers unavailable" />}
       <ErrorBanner message={catalogError} title="Team catalog unavailable" />

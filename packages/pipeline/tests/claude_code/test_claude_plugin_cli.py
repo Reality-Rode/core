@@ -115,6 +115,33 @@ def test_install_use_update_and_remove(cli, space, claude, checkout):
     assert "realityrode" not in json.dumps([left.get("extraKnownMarketplaces"), left.get("enabledPlugins")])
 
 
+def test_a_reviewer_agent_has_its_model_and_role_and_cannot_edit(cli, space, claude, checkout):
+    _install(claude, checkout)
+
+    def script(request):
+        if "REVIEW THIS" in json.dumps(request.body["messages"][0]):
+            return [text("reviewed")] if request.has_result("write") else _write(space, "a.py")(request)
+        if request.has_result("agent"):
+            return [text("done")]
+        return [tool("Agent", "agent", description="review", prompt="REVIEW THIS", subagent_type="realityrode:rr-reviewer")]
+
+    run = run_claude(cli, space, "Implement the login form", script, args=("--permission-mode", "acceptEdits"), timeout=180)
+    assert run.returncode == 0 and run.api.outside == [], run.stderr
+    [first, *_] = child = [item for item in run.api.requests if "REVIEW THIS" in json.dumps(item.body["messages"][0])]
+    definition = (checkout / PLUGIN / "agents" / "rr-reviewer.md").read_text(encoding="utf-8")
+    assert f"model: {first.body['model']}\n" in definition and len(child) == 2
+    assert "Read" in first.tool_names and not {"Edit", "Write", "NotebookEdit"} & first.tool_names
+    # Its own pack reached it, and the implementer's did not.
+    states = {state["role_id"]: state for state in (
+        json.loads(path.read_text(encoding="utf-8")) for path in (checkout / "data" / "role-sessions").iterdir())}
+    assert set(states) == {"role-implementer", "role-reviewer"}
+    pack = {name: state["pack_text"].split("## Not in Scope")[0] for name, state in states.items()}
+    assert "### role-reviewer" in pack["role-reviewer"] and pack["role-reviewer"].strip() in first.sent
+    assert pack["role-implementer"].strip() not in first.sent and "### role-implementer" not in first.sent
+    assert len({state["workflow_run_id"] for state in states.values()}) == 1
+    assert not (space.project / "a.py").exists()
+
+
 def test_the_check_skill_names_the_running_session(cli, space, claude, checkout):
     _install(claude, checkout)
     run = run_claude(cli, space, "/realityrode:check", lambda request: [text("done")])
