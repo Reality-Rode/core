@@ -20,6 +20,9 @@ export const projectBoardSavers = new WeakMap<ViteDevServer, (org: string, reque
 // Filled by the showcase plugin. Asking for a pickup returns at once.
 export const showcaseSavers = new WeakMap<ViteDevServer, (org: string, request: object) => Promise<SaveReply>>();
 export const showcasePickups = new WeakMap<ViteDevServer, (org: string) => void>();
+// Filled by the sample plugin. Starts or stops the one running sample for the page at this origin.
+export type SampleReply = { ok: boolean; error?: string; run?: string; url?: string };
+export const sampleRunners = new WeakMap<ViteDevServer, (org: string, request: object, origin: string) => Promise<SampleReply>>();
 
 type Job = { payload: object; resolve: (value: unknown) => void; reject: (reason: unknown) => void };
 
