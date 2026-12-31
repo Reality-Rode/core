@@ -2,7 +2,7 @@
 
 **Projects** now has a **Needs you** list: everything the harness knows is waiting for the owner, longest wait first.
 
-This builds on the Projects page in #134 and is stacked on its branch. Merge that one first.
+This builds on the Projects page merged in #134.
 
 ## Changes
 
@@ -48,8 +48,8 @@ Limits:
 
 ## Verification
 
-- `npm test` in `dashboard`: 281 passed, 0 failed. `npm run build`: passed.
-- Python tests for this list, the project board, run management, the Watchdog, organization isolation and the live catalog: 213 passed.
+- `npm test` in `dashboard`: 282 passed, 0 failed, including a new check that Claude Code token use counts on a feature and still shows "Not recorded" when missing. `npm run build`: passed.
+- Python tests for this list, the project board, run management, the Watchdog, organization isolation, the live catalog and Claude Code token use: 239 passed.
 - Browser check with a synthetic organization holding two stops, a real paused run and a proposal, in light and dark themes and at 375 px with no sideways scrolling. All four were listed with the right links. Dismissing a stop, cancelling the run and discarding the proposal each removed its item. Session, run history and proposal files were unchanged by browsing.
 - With opening each file slowed to 1.2 s, the list showed how many records had been read, never an empty list, and then filled in without an error.
 - Independent code and security reviews ran. Their one medium finding and most low ones are fixed. One low one remains: a stop whose session ID looks like a path or secret stays listed after it is dismissed in the shield, until it is acknowledged or closed.

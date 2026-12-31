@@ -544,10 +544,11 @@ def _assign_studio_docs(
     if (team is None or not _docs_editor(knowledge_dir, state)
             or team.route.directory != Path(state["studio_project"])):
         return
-    from .edit_scope import is_document_claim
+    from .edit_scope import folder_claim, is_document_claim
 
+    root = team.route.directory
     paths = ["docs/"] if assigned is None else assigned
-    if not paths or not all(is_document_claim(team.route.directory, path) for path in paths):
+    if not paths or not all(is_document_claim(root, folder_claim(root, path)) for path in paths):
         return
     state["docs_only"] = True
     state["assigned_paths"] = paths
@@ -724,6 +725,29 @@ def _role_feedback_instructions(state: dict[str, Any]) -> str:
     )
 
 
+def _write_access_notice(state: dict[str, Any]) -> str:
+    """Tell a Studio session before it starts that its edits would fail the check."""
+    unit = "ticket" if state.get("studio_mode") == "ticket" else "step"
+    editor = "edit-code" not in (state.get("forbidden") or [])
+    if state.get("assigned_paths"):
+        if editor or state.get("docs_only"):
+            return ""
+        return (
+            f"\n\n## Read-only\nThis {unit} is read-only. This role may not edit code, and the assigned paths do not qualify "
+            "for a documentation assignment. That needs an enrolled role and only .md or .txt files or folders under docs/. "
+            "Write a new folder with a dot in its name with a final \"/\"."
+        )
+    notice = (f"\n\n## Read-only\nThis {unit} is read-only. No project paths are assigned for editing. "
+              f"Paths can be set only when a {unit} starts, with `--assigned-paths`.")
+    if not editor:
+        return notice
+    return notice + (
+        " This role normally edits files, so if the task needs changes, stop and tell the lead before you start. "
+        "The lead can admit a new session as a ticket for this role, with `--auto-role`, "
+        f"{state['role_id']} in the task and `--assigned-paths \"<folder or file>\"`."
+    )
+
+
 def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
     if state.get("cancelled") is True:
         return {"ok": True, "cancelled": True, "completed": False}
@@ -758,9 +782,10 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         resp["studio_mode"] = state["studio_mode"]
     if state.get("assigned_paths"):
         resp["assigned_paths"] = list(state["assigned_paths"])
-    elif state.get("studio_mode") == "ticket" and state.get("assigned_paths") == []:
+    elif state.get("studio_project") and state.get("role_id") and not state.get("completed"):
         resp["assigned_paths"] = []
-        resp["pack_text"] += "\n\nThis ticket is read-only. No project paths are assigned for editing."
+    if state.get("studio_project") and state.get("role_id") and not state.get("completed"):
+        resp["pack_text"] += _write_access_notice(state)
     if state.get("docs_only") and not state.get("completed"):
         resp["docs_only"] = True
         resp["pack_text"] += (
@@ -1482,6 +1507,7 @@ def admit_session(
     team: _TeamAdmission | None = None,
     feedback_scope: dict[str, str | None] | None = None,
     label: str | None = None,
+    claude_session: str | None = None,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes."""
     core_root = find_core_root()
@@ -1681,6 +1707,10 @@ def admit_session(
             "updated_at": _utc_now(),
         }
     )
+    if claude_session and "claude_usage" not in state:
+        # Requests from here on belong to this task. Claude Code can run several tasks in one session.
+        owner, _, agent = claude_session.partition("/")
+        state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"]}
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
@@ -2390,6 +2420,8 @@ def watchdog_session(
     changed = False
     if ack_reset:
         fresh = acknowledge_reset(state)
+        if state.get("claude_usage"):
+            state["claude_usage"]["compacted"] = time.time()
         if fresh.get("intervention"):
             fresh["intervention"]["updated_at"] = _utc_now()
         changed = True
@@ -3071,7 +3103,7 @@ def _ticket_allowed(
             return False
         for claim in claims:
             path = git_enforcement.broker_relative_path(claim, allow_directory=True)
-            if not path.startswith(directories):
+            if not (path.rstrip("/") + "/").startswith(directories):
                 return False
             if project is not None:
                 # Reject aliases even when they point elsewhere inside this project.
@@ -3080,7 +3112,7 @@ def _ticket_allowed(
                 parts = path.rstrip("/").split("/")
                 for index, part in enumerate(parts):
                     current /= part
-                    directory = index < len(parts) - 1 or path.endswith("/")
+                    directory = index < len(parts) - 1 or path.endswith("/") or current.is_dir()
                     if not git_enforcement._broker_path_stat(current, directory=directory):
                         break
         return True
@@ -3324,6 +3356,7 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--label", default=None, help="Save this instead of the task text")
+    p_admit.add_argument("--claude-session", default=None, help="The Claude Code session, or session/agent, to measure")
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
@@ -3678,6 +3711,7 @@ def main(argv: list[str] | None = None) -> int:
             team=team,
             feedback_scope=feedback_scope,
             label=args.label,
+            claude_session=args.claude_session,
         )
     elif args.cmd == "suggest-role":
         out = suggest_role(args.task, knowledge_dir=args.knowledge_dir, workflow_id=args.workflow, team=team)
