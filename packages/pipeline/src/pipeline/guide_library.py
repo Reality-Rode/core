@@ -449,7 +449,14 @@ class GuideLibrary:
                 "from", "guide", "help", "into", "make", "need", "please", "review", "should",
                 "show", "steps", "task", "that", "their", "then", "these", "this", "using",
                 "what", "when", "where", "which", "will", "with", "would", "your", "find", "have", "some",
-                "example", "source", "section", "reference", "https", "html"}
+                "example", "source", "section", "reference", "https", "html",
+                "change", "changed", "changes",
+                # Words that fit any task.
+                "all", "also", "and", "any", "are", "been", "being", "between", "both", "but", "can", "did", "does",
+                "each", "for", "get", "had", "has", "how", "its", "just", "let", "may", "more", "most", "must", "new", "nor",
+                "not", "now", "off", "one", "only", "other", "our", "out", "over", "own", "same", "she", "than", "the",
+                "them", "there", "they", "those", "too", "under", "until", "upon", "use", "used", "uses", "very", "was",
+                "were", "while", "who", "why", "without", "you", "his", "her", "him"}
         terms = list(dict.fromkeys(
             word for word in re.findall(r"[^\W_]+", task[:4096].casefold())
             if 3 <= len(word) <= 64 and word not in stop and not word.isdecimal()
