@@ -1,16 +1,24 @@
 ## Summary
 
-`/realityrode:check` now says whether token use is measured and names each missing part with its fix. It changes nothing.
+Each RealityRode role can now be a Codex agent, such as `rr-reviewer`. Closes [#183](https://github.com/Reality-Rode/core/issues/183). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
 
 ## Changes
 
-- A new `Token use` line checks the telemetry settings in the personal Claude Code settings, the receiver, the organization it saves to and whether the current session was saved.
-- A new `WARN` result means that RealityRode works but an optional part does not. It never makes the check fail.
-- A session admitted by hand with `--claude-session` passes without the plugin. The check says that no hook checks its edits.
-- The receiver answers one local request with an ID of its data folder. The ID does not contain the path. Web pages are refused.
-- The check skill reports `WARN` lines and does not repair anything unless the user asks.
+- [`packages/pipeline/src/pipeline/claude_agents.py:L40`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/packages/pipeline/src/pipeline/claude_agents.py#L40) also writes Codex's agent files. The files for Claude Code are unchanged.
+- [`integrations/codex/realityrode.py:L12`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/integrations/codex/realityrode.py#L12) gets an `agents` command, which shows a preview unless `--write` is given.
+- [`docs/codex.md:L49`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/docs/codex.md#L49) explains the setup. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/docs/provider-parity.md#L1) is updated.
+
+## Why
+
+Claude Code had one agent for each role. In Codex, the user could not choose an agent's role by name.
+
+## Subsystem Impact
+
+- The files are optional and go into a project's `.codex/agents` folder. Files that someone else wrote are never changed.
+- A Codex agent file cannot remove the edit tools. The plugin's edit check stops a read-only agent.
 
 ## Verification
 
-- Tests cover missing and broken settings, a stopped receiver, another organization's receiver, an unknown program on the port, telemetry that goes elsewhere and a measured session.
-- A receiver started before this change must be restarted once.
+- Codex 0.180.0 with scripted replies: `rr-reviewer` ran on its own model with the reviewer's rules, and its patch and shell write were refused.
+- Unit tests: every role, a preview, a removed role and an unusable model hint.
+- Not tested: a real model or account.
