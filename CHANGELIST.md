@@ -5,7 +5,7 @@ OpenCode sessions now show their token use and get a warning when they grow too 
 ## Changes
 
 - [`integrations/opencode/realityrode.js:L70`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/integrations/opencode/realityrode.js#L70) passes the token counts of each finished reply to the hook adapter, and tells it about a compaction.
-- [`packages/pipeline/src/pipeline/claude_usage.py:L121`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/packages/pipeline/src/pipeline/claude_usage.py#L121) saves them in the form it already uses for Claude Code, in a separate `opencode-usage` folder. The usage report and the watchdog then read both.
+- [`packages/pipeline/src/pipeline/claude_usage.py:L125`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/packages/pipeline/src/pipeline/claude_usage.py#L125) saves them in the form it already uses for Claude Code, in a separate `opencode-usage` folder. The usage report and the watchdog then read both.
 - [`packages/pipeline/src/pipeline/opencode_hook.py:L31`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/packages/pipeline/src/pipeline/opencode_hook.py#L31) uses the shared size check.
 - [`docs/opencode.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/docs/opencode.md#L1) and [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/docs/provider-parity.md#L1) are updated.
 

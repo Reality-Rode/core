@@ -31,8 +31,7 @@ class Adapter(codex_hook.AskInChat):
     def prepare(self, event: dict[str, Any]) -> dict[str, Any]:
         self.provider = str(event.get("provider") or self.provider)
         if event.get("usage"):
-            session = claude_hook._identifier(event, "session_id")
-            claude_usage.save_replies(self.usage_data(), session, event.get("agent_id"), event["usage"])
+            self._save_usage(event)
         prompt = str(event.get("prompt") or "")
         # `opencode run` puts a message with spaces in quotes.
         if len(prompt) > 1 and prompt[0] == prompt[-1] == '"' and '"' not in prompt[1:-1]:
@@ -42,6 +41,16 @@ class Adapter(codex_hook.AskInChat):
     def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
         self.provider = state.setdefault("provider", self.provider)
         return super().admit(key, state, label, text)
+
+    def _save_usage(self, event: dict[str, Any]) -> None:
+        """A problem with the counts must not stop the event itself. The plugin sends them again until they are saved."""
+        try:
+            session = claude_hook._identifier(event, "session_id")
+            with self.lock(f"{session}-usage"):
+                claude_usage.save_replies(self.usage_data(), session, event.get("agent_id"), event["usage"])
+            self.extra["usage_saved"] = True
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"RealityRode could not save token counts: {type(exc).__name__}", file=sys.stderr)
 
     def command(self, *arguments: str) -> str:
         command = super().command(*arguments)

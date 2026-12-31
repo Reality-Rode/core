@@ -177,10 +177,23 @@ def test_a_reply_counts_once_and_only_with_counts(fire):
 
     fire("UserPromptSubmit", prompt=IMPLEMENT)
     empty = reply("msg_3", input=0, output=0, reasoning=0, cache={"read": 0, "write": 0})
-    fire("Stop", usage=[reply("msg_1"), reply("msg_2"), empty, reply("msg_4", input=None), {"id": "msg_5"}])
-    fire("Stop", usage=[reply("msg_1")])
+    first = fire("Stop", usage=[reply("msg_1"), {**reply("msg_2"), "model": "@cf/a model+"}, empty, reply("msg_4", input=None), {"id": "msg_5"}])
+    path = fire.data / "opencode-usage" / f"{SESSION}.jsonl"
+    path.write_text(path.read_text(encoding="utf-8") + '{"at": 1', encoding="utf-8")  # A write was cut off.
+    assert first["usage_saved"] and fire("Stop", usage=[reply("msg_1"), reply("msg_6")])["usage_saved"]
     saved = claude_usage.requests(fire.data, SESSION)
-    assert [(item["input"], item["cached"], item["output"], item["reasoning"]) for item in saved] == [(100, 40, 7, 3)] * 2
+    assert [(item["input"], item["cached"], item["output"], item["reasoning"]) for item in saved] == [(100, 40, 7, 3)] * 3
+    assert {item["model"] for item in saved} == {"m", "@cf/a model+"}
+
+
+def test_counts_that_cannot_be_saved_do_not_stop_the_event(fire):
+    fire("UserPromptSubmit", prompt=IMPLEMENT)
+    (fire.data / "opencode-usage").write_text("in the way", encoding="utf-8")
+    counts = {"id": "msg_1", "at": 1.9e12, "model": "m", "provider": "xai",
+              "tokens": {"input": 60, "output": 4, "reasoning": 3, "cache": {"read": 40, "write": 0}}}
+    reply = fire("PostToolUse", tool_name="Edit", tool_use_id="one", tool_input={"file_path": "a.py"}, usage=[counts])
+    assert "usage_saved" not in reply and "systemMessage" not in reply
+    assert len(list((fire.data / "opencode-sessions" / SESSION / "actions").glob("*.json"))) == 1
 
 
 def test_each_role_has_an_agent():

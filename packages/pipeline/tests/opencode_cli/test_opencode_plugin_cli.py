@@ -229,6 +229,19 @@ def test_a_large_session_warns_once(opencode, installed):
     assert "105,000 tokens" in results[2] and _problems(installed) == []
 
 
+def test_the_warning_also_reaches_the_model_after_a_tool_from_another_server(opencode, installed):
+    searches = [call(f"step{number}", "realityrode-knowledge_search", query="review") for number in range(2)]
+    run = opencode.run("Implement the login form", steps(*searches), used=lambda number: {"prompt": 105_000, "output": 7})
+    assert "105,000 tokens" in run.requests[-1].result("step1")
+
+
+def test_a_task_that_ends_soon_is_recorded_with_its_token_use(opencode, installed):
+    opencode.run("Implement the login form", lambda request: steps(
+        shell("work", "echo x > new.py"), shell("complete", _command(request, "complete", passed="passed")))(request))
+    [record] = _runs(installed)
+    assert record["meter"]["source"] == "opencode"
+
+
 def test_a_compaction_ends_the_warning(opencode, installed):
     sizes = {1: 120_000, 2: 195_000}
     run = opencode.run("Implement the login form", steps(*(shell(f"step{number}", f"echo {number}") for number in range(4))),

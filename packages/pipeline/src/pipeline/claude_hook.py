@@ -93,6 +93,7 @@ class Adapter:
         self.root = self.data / self.drafts
         self.launcher = args.launcher
         self.damaged = 0
+        self.extra: dict[str, Any] = {}  # Added to the reply, also after a failure.
 
     # Harness
 
@@ -990,6 +991,8 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
         adapter.recovered(event)
     except Exception as exc:  # A silent failure would look like a working session.
         reply = _failure(adapter, args.event, exc, project)
+    if adapter:
+        reply.update(adapter.extra)
     if adapter and adapter.damaged:
         notice = f"RealityRode set aside {adapter.damaged} damaged session file(s). That work was not recorded."
         reply["systemMessage"] = " ".join(filter(None, (reply.get("systemMessage"), notice)))

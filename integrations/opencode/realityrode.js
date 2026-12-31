@@ -66,13 +66,13 @@ export const create = (launcher) => async ({ client, directory }) => {
     }
   }
 
-  // Send the counts of finished replies along. PreToolUse gets none, so a problem with them can't stop an edit.
+  // Send the counts of finished replies along, and keep them until they are saved.
   const report = async (name, id, session, event) => {
     // OpenCode does not wait for events. An old size that is read during a compaction would bring the warning back.
     if (name !== "SessionStart") await session.compacting
-    const usage = session.usage?.splice(0)
+    const usage = session.usage.splice(0)
     const reply = await hook(name, { ...named(id, session), ...event, usage })
-    if (reply.failed) session.usage?.unshift(...usage)
+    if (!reply.usage_saved) session.usage.unshift(...usage)
     return reply
   }
 
@@ -80,7 +80,7 @@ export const create = (launcher) => async ({ client, directory }) => {
     if (info.role !== "assistant" || !info.time.completed || session.measured?.has(info.id)) return
     session.measured = (session.measured ?? new Set()).add(info.id)
     const { id, tokens, modelID: model, providerID: provider } = info
-    session.usage = [...session.usage ?? [], { id, at: info.time.completed, model, provider, summary: info.summary === true, tokens }]
+    session.usage.push({ id, at: info.time.completed, model, provider, summary: info.summary === true, tokens })
     if (!info.summary) session.size = tokens.input + tokens.cache.read + tokens.cache.write
   }
 
@@ -121,7 +121,7 @@ export const create = (launcher) => async ({ client, directory }) => {
       const command = commands.delete(id)
       let session = sessions.get(id)
       const first = !session?.owner
-      if (first) sessions.set(id, session = { owner: await owner(id) })
+      if (first) sessions.set(id, session = { owner: await owner(id), usage: [] })
       if (!session.owner) {
         session.notice = "RealityRode is not active: OpenCode did not return this session. Tell the user, who can send the message again."
         return show({ systemMessage: session.notice })
@@ -159,7 +159,7 @@ export const create = (launcher) => async ({ client, directory }) => {
       if (READING.has(tool)) return
       const session = sessions.get(sessionID)
       if (!session?.owner) throw new Error("RealityRode is not active in this session, so this call was not checked and did not run. Tell the user.")
-      const reply = await hook("PreToolUse", used(sessionID, session, tool, callID, args))
+      const reply = await report("PreToolUse", sessionID, session, used(sessionID, session, tool, callID, args))
       if (reply.failed) throw new Error(`${reply.systemMessage} The role's limits could not be checked, so this call did not run. Tell the user.`)
       const { permissionDecision, permissionDecisionReason } = reply.hookSpecificOutput ?? {}
       if (permissionDecision === "deny") throw new Error(permissionDecisionReason)
@@ -175,6 +175,7 @@ export const create = (launcher) => async ({ client, directory }) => {
       const reply = await report("PostToolUse", sessionID, session, { ...used(sessionID, session, tool, callID, args), reading })
       const notice = reply.hookSpecificOutput?.additionalContext
       if (notice && typeof output?.output === "string") output.output += `\n\n${notice}`
+      else if (notice && Array.isArray(output?.content)) output.content.push({ type: "text", text: notice }) // From another server.
       await show(reply)
     },
 
@@ -200,7 +201,7 @@ export const create = (launcher) => async ({ client, directory }) => {
     dispose: async () => {
       await Promise.all(running)
       // The user may have stopped OpenCode during its work.
-      await Promise.all([...sessions].filter(([, session]) => session.usage?.length)
+      await Promise.all([...sessions].filter(([, session]) => session.usage.length)
         .map(([id, session]) => report(session.owner === id ? "Stop" : "SubagentStop", id, session, {})))
       for (const [id, session] of sessions) {
         // The next session then records unfinished work. A resumed session removes this mark.

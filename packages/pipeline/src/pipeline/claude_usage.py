@@ -109,17 +109,24 @@ def save_events(data: Path, body: Any) -> tuple[int, int]:
                 lines[session].append(json.dumps(request, separators=(",", ":")) + "\n")
     folder(data).mkdir(parents=True, exist_ok=True)
     for session, saved in lines.items():
-        with (folder(data) / f"{session}.jsonl").open("ab+") as file:
-            if file.tell():
-                file.seek(-1, 2)
-                if file.read(1) != b"\n":
-                    file.write(b"\n")  # A crash cut off the last line. Keep this one apart.
-            file.write("".join(saved).encode())
+        _append(folder(data) / f"{session}.jsonl", saved)
     return sum(map(len, lines.values())), refused
 
 
+def _append(path: Path, lines: list[str]) -> None:
+    with path.open("ab+") as file:
+        if file.tell():
+            file.seek(-1, 2)
+            if file.read(1) != b"\n":
+                file.write(b"\n")  # A crash cut off the last line. Keep this one apart.
+        file.write("".join(lines).encode())
+
+
 def save_replies(data: Path, session: str, agent: str | None, replies: Iterable[dict[str, Any]]) -> None:
-    """Save OpenCode's counts for finished replies. One without counts stays unknown and is left out."""
+    """Save OpenCode's counts for finished replies. One without counts stays unknown and is left out.
+
+    The caller holds a lock, because the session and its agents share a file.
+    """
     lines = []
     for reply in replies:
         try:
@@ -127,19 +134,20 @@ def save_replies(data: Path, session: str, agent: str | None, replies: Iterable[
             # OpenCode reports cached tokens beside the input, and reasoning beside the output.
             thought = _count(tokens["reasoning"])
             counts = _usage(tokens["input"], cache["read"], cache["write"], 0, 0, _count(tokens["output"]) + thought)
-            if not counts["input"] + counts["output"]:
+            # Its model names have no fixed form, as in `@cf/meta/llama`.
+            model = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(reply["model"]))[:120]
+            if not model or not counts["input"] + counts["output"]:
                 continue
             lines.append(json.dumps({
                 "at": reply["at"] / 1000, "sequence": int(hashlib.sha256(reply["id"].encode()).hexdigest()[:12], 16),
-                "agent": agent, "conversation": not reply.get("summary"), "model": _model(reply["model"]),
+                "agent": agent, "conversation": not reply.get("summary"), "model": model,
                 "provider": str(reply["provider"])[:40], "fast": False, **counts, "reasoning": thought,
             }, separators=(",", ":")) + "\n")
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
     if lines:
         folder(data, OPENCODE).mkdir(parents=True, exist_ok=True)
-        with (folder(data, OPENCODE) / f"{session}.jsonl").open("ab") as file:
-            file.write("".join(lines).encode())
+        _append(folder(data, OPENCODE) / f"{session}.jsonl", lines)
 
 
 def save_result(data: Path, result: Any) -> str:
