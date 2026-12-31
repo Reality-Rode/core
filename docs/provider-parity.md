@@ -22,7 +22,7 @@ Which RealityRode features and fixes work in each application, and what is missi
 | A role chosen from the first message ([#161](https://github.com/Reality-Rode/core/issues/161)) | **Works** with pull request 167. Run | **Works** with pull request 167. Run: "Rename the total function" started as the implementer | **Works** with pull request 167. Run: `test_edit_requests.py` for `xai`, not inside OpenCode |
 | A later message keeps the role | **Works.** Run | **Missing.** Run: a second `admit` with "Review the diff" changed an implementer to a reviewer. Part of [gap 1](#gaps) | **Missing.** Run: the same command with `xai`. Part of [gap 5](#gaps) |
 | Each role available as its own agent | **Works.** Run: `test_claude_plugin_cli.py` | **Missing.** Run: a hand-written agent file ran on its own model. [Gap 3](#gaps) | **Missing.** Run: a hand-written agent file ran without the edit tools. [Gap 7](#gaps) |
-| Token use for each session | **Works** after its optional setup. Run | **Works.** Run: the session's tokens and role appeared in the usage report | **Missing.** Run: shown as unavailable, not zero. [Gap 8](#gaps) |
+| Token use for each session | **Works** after its optional setup. Run | **Works** inside the RealityRode folder. Run: the tokens and role appeared in the usage report. For a project elsewhere they show as unavailable. See [reasons](#gaps-that-stay-for-now) | **Missing.** Run: shown as unavailable, not zero. [Gap 8](#gaps) |
 | Token use for each agent | **Works** after its optional setup. Run | **Not tested** | **Missing.** Part of [gap 8](#gaps) |
 | Large-session warning during the work | **Works** after its optional setup. Run | **Missing.** Run: at 160,000 tokens the warning came only after `record`. [Gap 4](#gaps) | **Missing.** Run: no warning at 160,000 tokens. Part of [gap 8](#gaps) |
 | Warning only when history was really inherited ([#147](https://github.com/Reality-Rode/core/issues/147)) | **Missing.** Read: `meter_telemetry` never reports inherited history for Claude Code. See [reasons](#gaps-that-stay-for-now) | **Works** with [pull request 163](https://github.com/Reality-Rode/core/pull/163), which reports its own runs. Not repeated here | **Not possible** until token use is read |
@@ -67,6 +67,7 @@ Each row is one proposed issue. None has been opened yet.
 
 ### Gaps that stay for now
 
+- **Codex token use in other projects.** `usage.py` reads only the first line of a Codex log from another folder, to leave other work private. Reading more needs the owner's decision.
 - **Inherited history in Claude Code.** It is not known whether Claude Code tells a hook that an agent started with its parent's history. Check that before proposing work.
 - **Proof of delegated agents in Claude Code.** Already planned as CC-12 in the [compatibility plan](plans/claude-code-compatibility.md). For OpenCode it depends on gaps 5 and 8.
 - **Managed workflow steps with OpenCode or Gemini.** Each needs an isolation study first, as [Codex](plans/codex-isolation.md) and [Claude Code](plans/claude-isolation.md) had. Nobody has asked for either.
