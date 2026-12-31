@@ -25,7 +25,7 @@ def price(usage, rate):
     return ((i-c-written)*values[0] + c*values[1] + extra + o*values[2])/1e6
 
 def published_prices(root, provider, shared=None):
-    """Return the newest saved public price list for a provider, or an empty one.
+    """Return the saved public prices for a provider, or an empty dict. The newest price of each model wins.
 
     The daily refresh saves lists only for the default organization. `shared` is that organization's data folder.
     """
@@ -37,7 +37,10 @@ def published_prices(root, provider, shared=None):
                 found.append(saved)
         except (OSError, ValueError):
             continue
-    return max(found, key=_fetched_at, default={})
+    if not found:
+        return {}
+    found.sort(key=_fetched_at)
+    return found[-1] | {"rates": {name: rate for saved in found for name, rate in saved["rates"].items()}}
 
 
 def _fetched_at(saved):
@@ -55,8 +58,9 @@ def load_prices(root, shared=None):
         if not isinstance(value, dict):
             return public
         for key, rate in value.items():
-            if "/" not in key and "openai/" + key in public:
-                public["openai/" + key] = rate
+            for provider in ("openai", "openrouter", "anthropic", "google"):
+                if "/" not in key and provider + "/" + key in public:
+                    public[provider + "/" + key] = rate
         return {**public, **value}
     except (OSError, ValueError):
         return public
