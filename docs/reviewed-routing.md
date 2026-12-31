@@ -56,6 +56,7 @@ Every organization uses these published prices. Prices in `data/routing-prices.j
 apply only to the organization whose `data` folder holds the file. They are
 never mixed with published prices. For Claude models, also give `cache_write_5m` and
 `cache_write_1h`, or the cost of a session that writes to the cache stays unknown.
+Add `max_prompt` if your price stops at a prompt length. Without it, the price applies to every prompt.
 OpenRouter catalog pricing is also refreshed daily for exact model IDs with
 published cache-read prices. These are OpenRouter prices, not necessarily the
 direct provider's rates. Pricing matches the recorded provider and model.
