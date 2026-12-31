@@ -11,7 +11,7 @@ A short Grok Build run on Windows now records the work of the session before it.
 
 Grok Build runs its start hook and its first prompt hook at the same time, and both need the same lock. If the start hook came second, it waited a whole second or more on Windows. Grok Build does not wait for the start hook, so a short run could end before that hook had recorded the earlier session.
 
-This made `test_a_session_is_admitted_and_recorded_without_manual_commands` fail at times on Windows. In one timed job, 4 of 14 runs failed this way. The mark that the earlier session had ended was there every time, so [#221](https://github.com/Reality-Rode/core/pull/221) did not fix this failure.
+This made `test_a_session_is_admitted_and_recorded_without_manual_commands` fail at times on Windows. In timed runs on Windows, 19 of 56 failed this way. The mark that the earlier session had ended was there every time, so [#221](https://github.com/Reality-Rode/core/pull/221) did not fix this failure.
 
 ## Subsystem Impact
 
@@ -23,4 +23,5 @@ This made `test_a_session_is_admitted_and_recorded_without_manual_commands` fail
 
 - New tests check that the first prompt records the earlier session, that a resumed session still does it, and that a waiting hook continues soon after the lock is free.
 - The tests for all four adapters, organizations and backups pass on Linux, with the real Grok Build 1.0.122.
+- The same steps passed in all 56 timed runs on Windows with this change.
 - The failing test itself is unchanged.
