@@ -51,16 +51,16 @@ Live drafts for every connection belong to [#97](https://github.com/Reality-Rode
 
 ## Gaps
 
-Each row is one proposed issue. None has been opened yet. Gaps 1, 2 and 9 are fixed: the Codex plugin admits and records sessions and checks edits, and Codex's shell tool is recognized.
+Each row has its own issue. Gaps 1, 2 and 9 are fixed: the Codex plugin admits and records sessions and checks edits, and Codex's shell tool is recognized.
 
-| # | Proposed issue | Priority | What the check showed |
+| # | Issue | Priority | What the check showed |
 | --- | --- | --- | --- |
-| 3 | Offer each role as a Codex agent | P2 | An agent file sets the model and instructions. The [Codex guide](https://learn.chatgpt.com/docs/agent-configuration/subagents.md) lists no setting that removes only the edit tools, so read-only roles rely on the edit check |
-| 4 | Warn about a large Codex session during the work | P2 | The size is already in Codex's log. Only the timing is missing. Extends the Codex plugin |
-| 5 | Admit, brief and record OpenCode sessions from a plugin, with a setup guide | P2 | A plugin saw new sessions, prompts, tools and idle sessions, and added text to the system prompt |
-| 6 | Stop OpenCode edits that a role does not allow | P2 | An error thrown by the plugin blocked a file write and a shell write |
-| 7 | Offer each role as an OpenCode agent | P3 | `edit: deny` removed the edit and write tools. The shell stayed, so gap 6 is still needed |
-| 8 | Show OpenCode token use and warn about large sessions | P3 | The plugin received token counts with each reply, including an agent's |
+| 3 | [Offer each role as a Codex agent](https://github.com/Reality-Rode/core/issues/183) | P2 | An agent file sets the model and instructions. The [Codex guide](https://learn.chatgpt.com/docs/agent-configuration/subagents.md) lists no setting that removes only the edit tools, so read-only roles rely on the edit check |
+| 4 | [Warn about a large Codex session during the work](https://github.com/Reality-Rode/core/issues/184) | P2 | The size is already in Codex's log. Only the timing is missing. Extends the Codex plugin |
+| 5 | [Admit, brief and record OpenCode sessions from a plugin, with a setup guide](https://github.com/Reality-Rode/core/issues/185) | P2 | A plugin saw new sessions, prompts, tools and idle sessions, and added text to the system prompt |
+| 6 | [Stop OpenCode edits that a role does not allow](https://github.com/Reality-Rode/core/issues/186) | P2 | An error thrown by the plugin blocked a file write and a shell write |
+| 7 | [Offer each role as an OpenCode agent](https://github.com/Reality-Rode/core/issues/187) | P3 | `edit: deny` removed the edit and write tools. The shell stayed, so gap 6 is still needed |
+| 8 | [Show OpenCode token use and warn about large sessions](https://github.com/Reality-Rode/core/issues/188) | P3 | The plugin received token counts with each reply, including an agent's |
 
 ### Gaps that stay for now
 

@@ -1,6 +1,6 @@
 ## Summary
 
-Codex now refuses edits that a session's role does not allow, before they happen. Refs [#162](https://github.com/Reality-Rode/core/issues/162).
+Codex now refuses edits that a session's role does not allow, before they happen. Refs [#162](https://github.com/Reality-Rode/core/issues/162). Closes #182.
 
 ## Changes
 
@@ -18,7 +18,7 @@ A reviewer's edit in Codex went through and was reported only when the task was 
 - **New behavior:** Codex cannot ask the user from a hook, and runs the call if a hook tries. So a reviewer or tester is refused commands that could change something, including tests. The user allows one by replying `allow <code>`. For a tool from an MCP server, that covers every call to the tool.
 - **Limit:** Codex runs the call if the hook takes over a minute or its Python program is gone. The Git check still reports the change.
 - **Limit:** with assigned paths, only patches are stopped. Other shell writes are reported at the end, as in Claude Code.
-- Contains [#171](https://github.com/Reality-Rode/core/pull/171). Merge that first. After an update, repeat the plugin setup and trust the new hook.
+- After an update, repeat the plugin setup and trust the new hook.
 
 ## Verification
 
