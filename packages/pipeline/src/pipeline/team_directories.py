@@ -259,8 +259,23 @@ def match_team(root: Path, directory: Path) -> TeamRoute | None:
         raise ValueError("Cannot safely resolve local team assignments. Check dashboard settings.") from None
 
 
+def project_owner(root: Path, folder: Path) -> str | None:
+    """Name the organization whose project folder this is."""
+    from .org_context import resolve_org
+
+    for item in orgs.list_orgs(root):
+        if item["valid"] and item["id"] != "default":
+            org = resolve_org(root, item["id"])
+            if org.manifest.target_repo and org.target_repo_root == folder:
+                return org.org_id
+    return None
+
+
 def match_worktree_team(root: Path, directory: Path, org_id: str | None = None) -> TeamRoute | None:
-    """Match a worktree of a Studio project as if it were the same folder in the project itself."""
+    """Match a worktree of a Studio project as if it were the same folder in the project itself.
+
+    The requested organization only decides between several that use the repository. The caller refuses a conflict.
+    """
     try:
         path = _registry_path(root)
         if studio_worktrees.checkout_root(directory) is None or not _prepare(path):
@@ -268,8 +283,6 @@ def match_worktree_team(root: Path, directory: Path, org_id: str | None = None) 
         routes = _routes(store._load(path, _scope(root)))
         here, found = directory.resolve(strict=True), []
         for owner in sorted({owner for owner, _ in routes.values()}):
-            if org_id not in (None, owner):
-                continue
             try:
                 _, manifest = _team_scope(root, owner)
                 if (not manifest or not manifest.template or manifest.template.id != orgs.GAME_STUDIO_TEMPLATE
@@ -277,7 +290,7 @@ def match_worktree_team(root: Path, directory: Path, org_id: str | None = None) 
                     continue
                 target = _local(str(root / manifest.target_repo.path))
             except (OSError, ValueError, RuntimeError, yaml.YAMLError):
-                if org_id is not None:
+                if org_id == owner:
                     raise
                 continue  # Another organization's damaged settings say nothing about this folder.
             if (copy := studio_worktrees.find(target, here)) is None:
@@ -286,10 +299,13 @@ def match_worktree_team(root: Path, directory: Path, org_id: str | None = None) 
             assigned = next((entry for entry in (inside, *inside.parents) if entry in routes), None)
             if assigned is not None and routes[assigned][0] == owner:
                 found.append((owner, routes[assigned][1], assigned))
-        if not found:
+        # A worktree can be another organization's own project folder. It is then not a copy of this project.
+        if not found or project_owner(root, studio_worktrees.checkout_root(here)):
             return None
         if len(found) > 1:
-            raise SetupError("Several organizations use this repository")
+            found = [item for item in found if item[0] == org_id]
+            if not found:
+                raise SetupError("Several organizations use this repository")
         owner, team_id, assigned = found[0]
         return _team(root, owner, team_id, [assigned])
     except (OSError, ValueError, RuntimeError, yaml.YAMLError):

@@ -13,6 +13,8 @@ python -m pipeline.session_hook admit --org <organization> --session <id> --repo
 
 Add `--repo <folder>` to the session's later commands too. With the [Claude Code](claude-code.md) or [Codex](codex.md) plugin, start the app in the worktree instead. The plugin names the folder for you.
 
+Keep worktrees outside the project folder. If one must be inside, such as in `.claude/worktrees`, add its folder to `.gitignore`. Otherwise Git reports it as a change and sessions in the project folder fail.
+
 A project's team assignment also covers its worktrees. If a session starts in the project folder although you ran the command from a worktree, the reply says so.
 
 ## Bring the work in
