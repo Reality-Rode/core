@@ -2,7 +2,7 @@ import { jsonWorker } from "./panelWorker.ts";
 import { dashboardUpdater } from "./dashboardUpdate.ts";
 import { GENERATION, studioJobs, usesStudioWorker, type StudioReply } from "./studioJobs.ts";
 import { liveOrganizationRegistries, recordsDir } from "./liveDataPlugin.ts";
-import { projectBoardSavers, showcaseSavers } from "./projectBoardPlugin.ts";
+import { projectBoardSavers, sampleRunners, showcaseSavers } from "./projectBoardPlugin.ts";
 import type { Plugin } from "vite";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -139,11 +139,12 @@ function verifyBearerToken(authHeader: string | undefined, expectedToken: string
   return crypto.timingSafeEqual(a, b);
 }
 
+export function isForwarded(req: IncomingMessage): boolean {
+  return Boolean(req.headers.forwarded) || Object.keys(req.headers).some((key) => key.startsWith("x-forwarded-"));
+}
+
 export function isLocalOrigin(req: IncomingMessage, host: string): boolean {
-  if (req.headers["sec-fetch-site"] === "cross-site" || req.headers.forwarded ||
-      Object.keys(req.headers).some((key) => key.startsWith("x-forwarded-"))) {
-    return false;
-  }
+  if (req.headers["sec-fetch-site"] === "cross-site" || isForwarded(req)) return false;
   if (req.headers.origin === undefined) return true;
   try {
     const encrypted = (req.socket as { encrypted?: boolean }).encrypted === true;
@@ -454,7 +455,8 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
         const showcase = command === "showcase";
-        const boardSave = command === "project-board" || showcase;
+        const sample = command === "sample";
+        const boardSave = command === "project-board" || showcase || sample;
         if (boardSave && (!scoped || method !== "POST")) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
@@ -480,7 +482,7 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
             return sendJson(res, 415, { ok: false, error: "Expected application/json" });
           }
           // Take the body before anything slow. Leaving the page then no longer loses the save.
-          const result = await readBody(req, (showcase ? 16 : 64) * 1024);
+          const result = await readBody(req, (showcase || sample ? 16 : 64) * 1024);
           if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
           let payload: unknown;
           try {
@@ -499,12 +501,18 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
                 return sendJson(res, 404, { ok: false, error: "Organization not found" });
               }
             }
+            if (sample) {
+              const run = sampleRunners.get(server);
+              if (!run) return sendJson(res, 503, { ok: false, error: "Samples can't run here." });
+              const reply = await run(org, payload, req.headers.origin ?? `http://${hostHeader}`);
+              return sendJson(res, reply.ok ? 200 : 400, reply);
+            }
             const save = (showcase ? showcaseSavers : projectBoardSavers).get(server);
             if (!save) return sendJson(res, 503, { ok: false, error: "Projects are unavailable" });
             const reply = await save(org, payload);
             return sendJson(res, reply.ok ? 200 : 400, reply);
           } catch {
-            return sendJson(res, 503, { ok: false, error: showcase
+            return sendJson(res, 503, { ok: false, error: sample ? "Could not run this sample. Try again." : showcase
               ? "Could not save this change. Try again." : "Could not save the board. Refresh and try again." });
           }
         }

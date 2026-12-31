@@ -12,7 +12,7 @@ Keep unsaved Studio edits when the owner opens another document, changes team or
 - [`dashboard/scripts/studio-drafts-smoke.mjs:L1-L349`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-drafts-smoke.mjs#L1-L349) is a browser test in two disposable organizations. It shares its setup with the role tag test through [`dashboard/scripts/studio-smoke-host.mjs:L1-L201`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-smoke-host.mjs#L1-L201), which now also runs on Linux.
 - [`dashboard/scripts/studio-drafts.test.mjs:L1-L140`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-drafts.test.mjs#L1-L140) tests the storage rules.
 - [`dashboard/server/authoringPlugin.ts:L42`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/server/authoringPlugin.ts#L42) names the folders that hold the documents, so checkouts served from the same address do not mix their drafts.
-- [`docs/ui-spec.md:L133`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/docs/ui-spec.md#L133) describes the behavior and its limits.
+- [`docs/ui-spec.md:L150`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/docs/ui-spec.md#L150) describes the behavior and its limits.
 
 ## Why
 
@@ -27,7 +27,7 @@ Dashboard only. The local server adds one tag to the page. No pipeline or stored
 - The new browser test failed on `main` at `4866f1e`, where the edits were gone, and passes with this change. It covers opening another document, leaving Studio, reloading, switching team and organization, **Update Dashboard** (with the update service replaced), restore, discard, staging, a changed published document, blocked storage, the read-only view, and policy, role, workflow, eval and summary edits.
 - It restores a draft by keyboard, and takes the version comparison through light and dark themes. Screenshots of both were checked by eye.
 - The existing role tag browser test passed.
-- All 313 dashboard tests, the type check and the build passed.
+- All 335 dashboard tests, the type check and the build passed after the latest update from `main`, and so did both browser tests.
 - An automated code review found ten problems in the first version, including edits lost after a failed load, drafts shared between checkouts and a restored workflow that could not be edited. All ten are changed here. The browser test covers most of them. It does not cover the question about a different team, or leaving Studio while staging.
 
 The browser tests ran in headless Chrome on Linux and are not part of GitHub's checks. Not run: Edge or Windows, and an agent-generated draft in the browser.
