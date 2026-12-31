@@ -59,7 +59,7 @@ These agents get their role when another session starts them. If you start one d
 
 ## Fix problems
 
-`/realityrode:check` names each problem and its fix. If Claude Code itself does not load the plugin, run the same check in a terminal in your project's folder:
+`/realityrode:check` names each problem and its fix. A `WARN` line is about an optional part, such as [token use](../../docs/claude-usage.md). RealityRode works without it. If Claude Code itself does not load the plugin, run the same check in a terminal in your project's folder:
 
 ```bash
 <python> <checkout>/integrations/claude-code/realityrode.py --org=<organization> doctor
