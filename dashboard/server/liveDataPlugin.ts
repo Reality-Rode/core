@@ -24,7 +24,7 @@ const LEGACY_LIVE_JSON = new Set([
   "traces.json", "usage.json", "workflow.json",
 ]);
 
-function resolveRepoRoot(): string {
+export function resolveRepoRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(here, "..", "..");
 }
@@ -43,7 +43,7 @@ function resolvePrimaryCheckout(repoRoot: string): string | null {
   }
 }
 
-function resolvePythonExe(repoRoot: string): string {
+export function resolvePythonExe(repoRoot: string): string {
   if (process.env.RR_PYTHON && process.env.RR_PYTHON.trim()) {
     return process.env.RR_PYTHON.trim();
   }
@@ -63,7 +63,7 @@ function resolvePythonExe(repoRoot: string): string {
   return "python";
 }
 
-function extractHostname(hostHeader: string): string {
+export function extractHostname(hostHeader: string): string {
   const trimmed = hostHeader.trim().toLowerCase();
   if (trimmed.startsWith("[")) {
     const close = trimmed.indexOf("]");
@@ -73,7 +73,7 @@ function extractHostname(hostHeader: string): string {
   return colon > 0 ? trimmed.slice(0, colon) : trimmed;
 }
 
-function isAllowedHost(hostname: string): boolean {
+export function isAllowedHost(hostname: string): boolean {
   let norm = hostname.trim().toLowerCase();
   if (norm.startsWith("[") && norm.endsWith("]")) {
     norm = norm.slice(1, -1);
@@ -88,7 +88,7 @@ function isAllowedHost(hostname: string): boolean {
   return false;
 }
 
-function buildPythonPath(repoRoot: string): string {
+export function buildPythonPath(repoRoot: string): string {
   const srcDirs = [
     path.join("packages", "pipeline", "src"),
     path.join("packages", "knowledge", "src"),
@@ -353,7 +353,11 @@ export default function liveDataPlugin(): Plugin {
           }
         }
       };
-      const onChange = (dir: string, filename: string) => {
+      const onChange = (dir: string, filename: string, event = "rename") => {
+        // The owner's project board is not telemetry.
+        if (/(?:^|[\\/])data[\\/]project-board(?:[\\/]|$)/.test(`${dir}/${filename}`)) return;
+        // Windows also reports parent folders as changed. Their entries report themselves.
+        if (dir === "orgs" && event === "change" && /^[^\\/]+(?:[\\/]data)?$/.test(filename)) return;
         // Numeric receipt files are exporter cache artifacts, not telemetry.
         if (/(?:^|[\\/])data[\\/]experiments[\\/]usage(?:[\\/]|$)/.test(`${dir}/${filename}`)) return;
         if (dir === "data" || dir === "traces") {
@@ -408,11 +412,11 @@ export default function liveDataPlugin(): Plugin {
           // Directories may be absent. The root watcher notices their creation.
         }
       };
-      for (const dir of watchedDirs) watch(dir, (_event, filename) => onChange(dir, filename));
+      for (const dir of watchedDirs) watch(dir, (event, filename) => onChange(dir, filename, event));
       watch("", (event, filename) => {
         if (event === "rename" && watchedDirs.includes(filename)) {
           onChange(filename, "");
-          watch(filename, (_event, child) => onChange(filename, child));
+          watch(filename, (childEvent, child) => onChange(filename, child, childEvent));
         }
       });
 
