@@ -70,6 +70,22 @@ _LIMIT_CHANGE = re.compile(r"pipeline\.(claude|session)_hook|realityrode\.py", r
 _LABEL = "Claude Code session"
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
+_WRITER = "role-implementer"
+# A message asks for a change only if it opens with one of these verbs and contains none of the words below.
+_CHANGE = re.compile(
+    r"(?:(?:please|now) |(?P<ask>(?:can|could) you )(?:please )?)?"
+    r"(?:add|change|convert|correct|create|delete|extract|fix|implement|improve|insert|make|move|refactor|remove|rename|"
+    r"repair|replace|rewrite|simplify|update|write) (?!(?:sure|sense|me|us|is|are|was|were|on|up|down|access|speed|log|your)\b)", re.IGNORECASE)
+# Limits, questions and requests for an answer. A word too many only means that the user is asked before edits.
+_DOUBT = re.compile(
+    r"n't\b|\b(?:no|not|dont|donot|cannot|cant|never|nothing|none|neither|without|avoid|only|just|unless|except|until|yet|before|"
+    r"first|wait|ask|leave|hands|hold|stay|stop|skip|refrain|later|after|approv\w*|keep|dry|read|show|tell|diff|chat|reply|myself|"
+    r"pretend|hypothetical\w*|draft\w*|propos\w*|suggest\w*|recommend\w*|"
+    r"review\w*|audit\w*|expla\w*|descri\w*|summar\w*|analy\w*|investigat\w*|assess\w*|compar\w*|plan\w*|estimat\w*|"
+    r"report\w*|finding\w*|feedback|verdict|opinions?|guess|idea\w*|lists?|tables?|"
+    r"diagrams?|overviews?|outline|critique|thoughts|understanding|message|email|notes?|answer\w*|why|how|whether|"
+    r"should|pr|pull request|issue|ticket|role)\b", re.IGNORECASE)
+_LONGEST_REQUEST = 2_000
 
 
 class HookError(Exception):
@@ -224,7 +240,8 @@ class Adapter:
     # Admission
 
     def begin(self, event: dict[str, Any], key: str, parent: str | None, project: str, label: str,
-              text: str, fallback_role: str | None = None, own_role: str | None = None) -> dict[str, Any]:
+              text: str, fallback_role: str | None = None, own_role: str | None = None,
+              request: str = "") -> dict[str, Any]:
         """Admit a session that has no local draft yet. The fallback applies when the text suggests no role.
 
         A role agent has its own role, whatever its text says. It is saved with the first draft, so that the agent
@@ -246,6 +263,8 @@ class Adapter:
             if (not own_role and fallback_role and fallback_role != reply["role_id"]
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 reply = self.switch(key, state, fallback_role)
+            elif parent is None:
+                reply = self.let_write(key, state, reply, request or text)
         return _context_reply(event, self.context(key, state, self.own(key, state, reply)))
 
     def own(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
@@ -270,6 +289,21 @@ class Adapter:
     def owner(key: str, state: dict[str, Any]) -> list[str]:
         """Return Claude Code's own session ID, and the agent ID for a subagent."""
         return [state["parent"], key.removeprefix(f"{state['parent']}-")] if state["parent"] else [key]
+
+    def let_write(self, key: str, state: dict[str, Any], reply: dict[str, Any], text: str) -> dict[str, Any]:
+        """Start as the implementer when the user clearly asks for a change but the chosen role may not edit.
+
+        Without this, "Rename this function" starts as the planner. Any doubt keeps the read-only role, and the
+        user can change it.
+        """
+        named = any(signal.startswith("name:") for signal in reply.get("suggestion_signals") or [])
+        if ("edit-code" not in (reply.get("forbidden") or ()) or "assigned_paths" in reply or named
+                or not _asks_for_a_change(text)):
+            return reply
+        try:
+            return self.switch(key, state, _WRITER)
+        except HookError:
+            return reply  # Keep the read-only role, for example when the organization has no implementer.
 
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
         reply = self.harness("switch", f"--session={state['harness_session']}", f"--role={role}",
@@ -413,7 +447,7 @@ class Adapter:
             if state is None:
                 if not prompt.strip():
                     return {}  # Nothing to choose a role from yet.
-                return self.begin(event, key, None, _project(event), _LABEL, _summary(prompt))
+                return self.begin(event, key, None, _project(event), _LABEL, _summary(prompt), request=prompt)
             if not state.get("delivered"):
                 return _context_reply(event, self.context(key, state, self.show(key, state)))
             known = state["open"] or state.get("prompted")
@@ -613,7 +647,10 @@ class Adapter:
             state["tasks"] += 1
             state.update(harness_session=f"{args.session}-task-{state['tasks']}", turn=0)
             task = _summary(args.task)
-            return self.context(args.session, state, self.admit(args.session, state, task, task))
+            reply = self.admit(args.session, state, task, task)
+            if state["parent"] is None:
+                reply = self.let_write(args.session, state, reply, args.task)
+            return self.context(args.session, state, reply)
 
     def role(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
@@ -851,6 +888,15 @@ def _relative(path: str, project: str) -> str:
         return Path(path).resolve().relative_to(Path(project).resolve()).as_posix()
     except (OSError, ValueError):
         return path
+
+
+def _asks_for_a_change(text: str) -> bool:
+    """True if the message opens by asking for an edit and nothing in it raises a doubt."""
+    if len(text) > _LONGEST_REQUEST:
+        return False
+    text = " ".join(re.sub("[\u2018\u2019\u00b4`]", "'", text).split())
+    found = _CHANGE.match(text)
+    return bool(found and not _DOUBT.search(text) and ("?" not in text or found["ask"]))
 
 
 def _summary(text: str) -> str:
