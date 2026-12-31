@@ -116,7 +116,7 @@ def test_staged_policy_stays_blocked_until_cancellation(setup):
     org, ctrl = setup
     kdir, edir = org.knowledge_dir, org.org_root / "evals/roles"
     (kdir / "role-coordinator.md").write_text(
-        "---\nid: role-coordinator\ntype: role\nsource: internal\nowner: system\nconfidence: 0.9\n"
+        "---\nid: role-coordinator\ntype: role\ntitle: Coordinator\nsource: internal\nowner: system\nconfidence: 0.9\n"
         "effective_from: 2026-01-01\ntags: [coordination]\nrequired_ids: []\n"
         "allowed_tags: [coordination]\nforbidden: [edit-code]\n---\nCoordinate work.\n", encoding="utf-8",
     )
@@ -126,6 +126,7 @@ def test_staged_policy_stays_blocked_until_cancellation(setup):
         artifact_markdown="""---
 id: policy-logging
 type: policy
+title: Test policy
 source: internal
 owner: security
 confidence: 0.95
@@ -165,6 +166,7 @@ def test_superseding_required_policy_blocks_list_and_promotion(setup):
         artifact_markdown="""---
 id: policy-new
 type: policy
+title: Test policy
 source: internal
 owner: security
 confidence: 0.95
@@ -190,7 +192,7 @@ def test_supersession_through_inactive_policy_is_checked(setup):
         "supersedes: policy-secrets\n---\nDeferred.\n", encoding="utf-8",
     )
     artifact = (
-        "---\nid: policy-new\ntype: policy\nsource: internal\nowner: team\nconfidence: 0.95\n"
+        "---\nid: policy-new\ntype: policy\ntitle: New policy\nsource: internal\nowner: team\nconfidence: 0.95\n"
         "effective_from: 2026-01-01\nsupersedes: policy-middle\ntags: [security]\n---\nReplacement.\n"
     )
     impact = controls.proposal_impact(org, {"kind": "policy", "target_id": "policy-new"}, artifact)

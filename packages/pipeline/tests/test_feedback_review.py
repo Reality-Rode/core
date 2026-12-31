@@ -412,3 +412,34 @@ def test_verifier_reserves_space_for_dispatch_pins(org):
     )
     with pytest.raises(ValueError, match="pack byte budget"):
         verify_policy(kdir, policy, ["role-reviewer"], org=org)
+
+
+def test_untitled_chat_rule_is_named_after_its_opening_words(org):
+    metadata = authoring.get_proposal(org.knowledge_dir, capture(org)["id"])["feedback_metadata"]
+    assert metadata["title"] and RULE.startswith(metadata["title"].rstrip("…"))
+
+
+def test_title_only_edit_can_be_edited_again(org):
+    from pipeline.policy_metadata import edit_metadata
+
+    install_attached_policy(org, "Keep the original rule.", tags=["testing"])
+    for title in ("First name", "Second name"):
+        staged = edit_metadata(org, {"updates": [{"id": "policy-example", "title": title}]})["proposals"][0]
+        detail = review(org, staged["id"])
+        assert "&id" not in detail["artifact_markdown"]
+        authoring.promote_proposal(org.knowledge_dir, staged["id"], org=org,
+                                   reviewed_policy_revision=detail["policy_review_revision"])
+    fm, _ = authoring._parse_doc(live(org)["policy-example.md"].decode())
+    assert fm["title"] == "Second name" and fm["tags"] == fm["injection_tags"] == ["testing"]
+
+
+def test_chat_rule_keeps_a_readable_title(org):
+    long_rule = "確認" * 50
+    assert feedback_review._default_title(long_rule) == long_rule[:79] + "…"
+
+    staged = review(org, capture(org)["id"])
+    original = staged["feedback_metadata"]["title"]
+    edited = feedback_review.revise_metadata(
+        org, staged["proposal"]["id"], staged["feedback_review_revision"], {"title": "", "tags": ["testing"]})
+    assert edited["ok"]
+    assert review(org, staged["proposal"]["id"])["feedback_metadata"]["title"] == original

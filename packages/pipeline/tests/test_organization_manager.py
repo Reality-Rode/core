@@ -18,7 +18,8 @@ from pipeline.team_setup import add_team_workflow, create_team
 def markdown(kind, identifier, body="Guidance.", **fields):
     data = {
         "id": identifier, "type": kind, "source": "synthetic", "owner": "test",
-        "confidence": 0.9, "effective_from": "2026-01-01", **fields,
+        "confidence": 0.9, "effective_from": "2026-01-01",
+        **({} if kind == "workflow" else {"title": f"Test {kind}"}), **fields,
     }
     return "---\n" + yaml.safe_dump(data, sort_keys=False) + "---\n\n" + body + "\n"
 

@@ -166,3 +166,9 @@ def test_studio_manager_is_builtin(tmp_path, monkeypatch, org_id, kind):
     assert callable(turn["validate_result"])
     if kind == "workflow":
         assert drafter.workflow_proposal.INSTRUCTIONS in turn["role_pack"]
+
+
+@pytest.mark.parametrize("kind", ["role", "policy"])
+def test_drafts_of_new_definitions_have_a_title(kind):
+    draft = MockDrafterAdapter().draft({"kind": kind, "target_id": f"{kind}-level-design", "prompt": "Review levels"})
+    assert "\ntitle: Level design\n" in draft.artifact_markdown

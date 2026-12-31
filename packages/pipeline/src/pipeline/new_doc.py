@@ -18,6 +18,7 @@ from typing import Any
 
 import yaml
 
+from .policy_metadata import validate_metadata
 from .role_injection_export import (
     _find_knowledge_dir,
     _slugify,
@@ -152,6 +153,7 @@ def create_doc(
     kind: str,
     doc_id: str,
     knowledge_dir: Path,
+    title: str | None = None,
     export_dir: Path | None = None,
     tags: list[str] | None = None,
     required_ids: list[str] | None = None,
@@ -182,6 +184,12 @@ def create_doc(
         raise ValueError(f"Unsupported doc kind: {kind!r} (expected 'role', 'policy', or 'workflow')")
     if not re.match(r"^[a-z0-9][a-z0-9-]*$", doc_id):
         raise ValueError(f"Invalid doc id {doc_id!r}: use lowercase letters, digits, and hyphens")
+
+    title = (title or "").strip()
+    if kind != "workflow" and (not title or title == doc_id):
+        raise ValueError(f"Add a readable name for the {kind} with --title, such as --title 'Level Designer'")
+    if title:
+        validate_metadata({"title": title})
 
     kdir = Path(knowledge_dir)
     active_docs = discover_active_docs(kdir)
@@ -233,6 +241,7 @@ def create_doc(
     fm: dict[str, Any] = {
         "id": doc_id,
         "type": kind,
+        **({"title": title} if title else {}),
         "source": source,
         "owner": owner,
         "confidence": float(conf),
@@ -363,6 +372,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("kind", choices=["role", "policy", "workflow"], help="Document type to create.")
     parser.add_argument("id", help="Document ID (e.g. role-reviewer, policy-secrets, or quick-fix).")
+    parser.add_argument("--title", default=None, help="Name shown in the dashboard (required for a role or policy).")
     parser.add_argument("--tags", action="append", default=[], help="Tags (repeatable or comma-separated).")
     parser.add_argument("--required-ids", action="append", default=[], help="Required doc IDs (role only; repeatable or comma-separated).")
     parser.add_argument("--allowed-tags", action="append", default=[], help="Allowed tags for note admission (role only).")
@@ -401,6 +411,7 @@ def main(argv: list[str] | None = None) -> int:
         res = create_doc(
             kind=args.kind,
             doc_id=args.id,
+            title=args.title,
             knowledge_dir=kdir,
             export_dir=args.export_dir,
             tags=_parse_list_args(args.tags),
