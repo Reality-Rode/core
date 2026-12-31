@@ -7,9 +7,9 @@ This stays a draft until 0.2.0 (#190) is out.
 ## Changes
 
 - [`docs/phone-approvals.md:L1`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/docs/phone-approvals.md#L1) is the guide: how to connect a phone, what it can do, how it is protected and the limits.
-- [`dashboard/server/phoneAccess.ts:L254`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L254) answers the phone: three fixed files and six requests. It checks the caller's address, `Host`, `Origin` and sign-in, then asks the existing authoring routes.
+- [`dashboard/server/phoneAccess.ts:L264`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L264) answers the phone: three fixed files and six requests. It checks the caller's address, `Host`, `Origin` and sign-in, then asks the existing authoring routes.
 - [`dashboard/server/phoneAccess.ts:L131`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L131) decides on the server what a phone may not approve, with the same rules as bulk approval.
-- [`dashboard/server/phoneAccess.ts:L231`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L231) exchanges the code (8 digits, one use, five minutes, five tries) for a 30-day sign-in. Only a hash is stored.
+- [`dashboard/server/phoneAccess.ts:L241`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L241) exchanges the code (8 digits, one use, five minutes, five tries) for a 30-day sign-in. Only a hash is stored.
 - [`dashboard/server/phoneCertificate.ts:L21`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneCertificate.ts#L21) makes the self-signed certificate without a new dependency.
 - [`dashboard/server/phone/phone.js:L6`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phone/phone.js#L6) is the page. It shows proposals as plain text only, with invisible characters as codes.
 - [`dashboard/server/authoringPlugin.ts:L401`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/authoringPlugin.ts#L401) connects it to the dashboard. A dashboard that is open to the network never starts it.
@@ -41,6 +41,6 @@ On Linux with Node 22 and Python 3.13, level with `main` at 48c4189:
 - `pytest -n4` in `packages/pipeline`: 3,840 passed, 33 skipped, 8 failed. The same 8 fail on `main` in this environment without the change.
 - `python -m pipeline.ci_gate`: passed.
 - In Chrome at iPhone size, against the real dashboard and authoring service with two organizations: connect, approve, reject, both kinds of refusal, disconnect and turn off.
-- An independent security review found a way to hide text from the phone, a missing team notice, and decisions that outlived a disconnect. These are fixed and covered by tests or the browser run. It found no way past the sign-in.
+- An independent security review found a way to hide text from the phone, a missing team notice, and decisions that outlived a disconnect. These are fixed and covered by tests or the browser run. It found no way past the sign-in. A second review confirmed the fixes and found nothing blocking.
 
 Not tested: a real phone, Safari, and Windows with its firewall.
