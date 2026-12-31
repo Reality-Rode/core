@@ -4,7 +4,7 @@ Each RealityRode role can now be a Codex agent, such as `rr-reviewer`. Closes [#
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/claude_agents.py:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/packages/pipeline/src/pipeline/claude_agents.py#L1) also writes Codex's agent files. The files for Claude Code are unchanged.
+- [`packages/pipeline/src/pipeline/claude_agents.py:L40`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/packages/pipeline/src/pipeline/claude_agents.py#L40) also writes Codex's agent files. The files for Claude Code are unchanged.
 - [`integrations/codex/realityrode.py:L12`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/integrations/codex/realityrode.py#L12) gets an `agents` command, which shows a preview unless `--write` is given.
 - [`docs/codex.md:L49`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/docs/codex.md#L49) explains the setup. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-role-agents/docs/provider-parity.md#L1) is updated.
 
