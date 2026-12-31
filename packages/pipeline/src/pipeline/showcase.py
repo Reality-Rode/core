@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, deque
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -24,6 +25,7 @@ import struct
 import sys
 import time
 import unicodedata
+import uuid
 import warnings
 
 from .authoring import _atomic_write_bytes
@@ -281,7 +283,7 @@ def _picture(ext: str, payload: bytes, decode: bool = True) -> tuple[int | None,
             return width, height, None  # For example a truncated image, which browsers show in part.
 
 
-def _accept(org: OrgPaths, root: Path, given: str, decode: bool = True) -> _Media:
+def _accept(org: OrgPaths, root: Path, given: str, look: Callable = _picture) -> _Media:
     """Read an image or video that is inside the project, or refuse it.
 
     Everything is checked on, and read from, one open file, so swapping the path changes nothing.
@@ -332,7 +334,7 @@ def _accept(org: OrgPaths, root: Path, given: str, decode: bool = True) -> _Medi
     if not large:
         files[f"{sha}.{ext}"] = payload
         if kind == "image":
-            width, height, thumb = _picture(ext, payload, decode)
+            width, height, thumb = look(ext, payload)
             if thumb:
                 files[f"{sha}.thumb.webp"] = thumb
     return _Media(_item_id(root, name), name, kind, sha, ext, before.st_size, before.st_mtime_ns, width, height, files)
@@ -357,8 +359,12 @@ def _load(org: OrgPaths) -> dict:
 
 
 def _write(org: OrgPaths, index: dict) -> None:
-    index["revision"] += 1
+    marks = _load_marks(org)
+    current = _same_index(marks, index)
+    index.update(revision=index["revision"] + 1, id=uuid.uuid4().hex)
     _save_text(_board_path(org.data_dir, "index.json", PREVIEWS), json.dumps(index, separators=(",", ":")))
+    if current and marks["logs"]:
+        _save_marks(org, {**marks, "revision": index["revision"], "id": index["id"]})
 
 
 @contextmanager
@@ -587,18 +593,24 @@ def _in_folder(name: str, folder: str) -> bool:
 
 
 def _load_marks(org: OrgPaths) -> dict:
-    """How far each run log was read, and which images were being decoded. Losing this only costs a second look."""
+    """How far each run log was read, and how often decoding an image began without ending. Losing this only costs a second look."""
     try:
         marks = json.loads(_read_snapshot(_board_path(org.data_dir, "pickup.json", PREVIEWS))[1])
-        if type(marks["revision"]) is int and isinstance(marks["logs"], dict) and isinstance(marks["trying"], list):
+        if type(marks["revision"]) is int and isinstance(marks["logs"], dict) and isinstance(marks["trying"], dict)\
+                and isinstance(marks["id"], str):
             return marks
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         pass
-    return {"revision": 0, "logs": {}, "trying": []}
+    return {"revision": 0, "id": "", "logs": {}, "trying": {}}
 
 
 def _save_marks(org: OrgPaths, marks: dict) -> None:
     _save_text(_board_path(org.data_dir, "pickup.json", PREVIEWS), json.dumps(marks, separators=(",", ":")))
+
+
+def _same_index(marks: dict, index: dict) -> bool:
+    """Whether the marks belong to this index. An older one that was put back may lack what they passed."""
+    return marks["id"] == index["id"] and marks["revision"] <= index["revision"]
 
 
 class Pickup:
@@ -623,11 +635,11 @@ class Pickup:
     def run(self) -> dict:
         deadline = time.monotonic() + _BUDGET_SECONDS
         index, added = _load(self.org), 0
-        for queue, entry in self.later:
-            queue.append(entry)
-        self.later = []
-        if not (self.turns or self.files or self.marks):
+        if not (self.turns or self.files):
             self._read(index)
+            for queue, entry in self.later:
+                queue.append(entry)
+            self.later = []
         if self.turns and self.compared is None:
             self.compared = _compared(self.board.data_dirs(), self.org)
         while queue := self.files or self.turns:
@@ -652,10 +664,10 @@ class Pickup:
                     _write(self.org, index)
                 known = {self._log_key(data) for data in self.board.data_dirs()}
                 marks = _load_marks(self.org)
-                # The index comes first, so the marks never run ahead of it in a crash. If an older index
-                # is put back, its lower revision shows that these marks can't be trusted.
-                marks["revision"] = index["revision"]
-                marks["logs"] = {key: mark for key, mark in {**marks["logs"], **self.marks}.items() if key in known}
+                logs = {**(marks["logs"] if _same_index(marks, index) else {}), **self.marks}
+                # The index comes first, so the marks never run ahead of it in a crash.
+                marks.update(revision=index["revision"], id=index["id"],
+                             logs={key: mark for key, mark in logs.items() if key in known})
                 _save_marks(self.org, marks)
             self.marks, self.more = {}, {}
         return {"more": self.unfinished and not self.later, "added": added}
@@ -668,7 +680,8 @@ class Pickup:
         """Queue the turns in new complete lines, newest first."""
         self.seen, self.compared, self.unfinished = set(), None, False
         marks = _load_marks(self.org)
-        logs = marks["logs"] if marks["revision"] <= index["revision"] else {}
+        # What was read while a busy file waits is not saved yet.
+        logs = {**(marks["logs"] if _same_index(marks, index) else {}), **self.marks}
         found = []
         for data in self.board.data_dirs():
             path, key = data / "role-runs.jsonl", self._log_key(data)
@@ -766,33 +779,37 @@ class Pickup:
             version = known.get(item)
             # Turns keep listing files that are not committed yet.
             if not version or (version["mtime"], version["size"]) != (mtime, size) or version["reason"] == "missing":
-                self.files.append((0, f"{item}:{mtime}:{size}", root, name, state["session_id"],
+                # A busy file is already waiting. Turns that list it again must not start its tries over.
+                if any(queue is self.files and entry[1] == item for queue, entry in self.later):
+                    continue
+                self.files.append((0, item, root, name, state["session_id"],
                                    _raw(state.get("workflow_run_id")), at))
 
-    def _trying(self, key: str, now: bool) -> bool:
-        """Note that an image is being decoded, or no longer is. Returns whether it was noted before."""
+    def _trying(self, sha: str, now: bool) -> int:
+        """Note that an image is being decoded, or no longer is. Returns how many notes there were."""
         with _lock(self.org, _PICKUP_LOCK_SECONDS):
             marks = _load_marks(self.org)
-            others = [other for other in marks["trying"] if other != key]
-            before = len(others) < len(marks["trying"])
-            marks["trying"] = [*others, key][-_REMEMBERED:] if now else others
+            before = marks["trying"].pop(sha, 0)
+            if now:
+                marks["trying"] = dict([*marks["trying"].items(), (sha, before + 1)][-_REMEMBERED:])
             _save_marks(self.org, marks)
         return before
 
-    def _take(self, key: str, root: Path, name: str, session: str, run: str | None, at: str) -> bool:
-        # A note that is still there means that decoding this image stopped the whole process.
-        stopped = self._trying(key, True)
+    def _look(self, ext: str, payload: bytes) -> tuple[int | None, int | None, bytes | None]:
+        """Decode an image unless that already stopped the whole process twice, which leaves the notes behind."""
+        sha = hashlib.sha256(payload).hexdigest()
+        before = self._trying(sha, True)
         try:
-            media = _accept(self.org, root, name, decode=not stopped)
-            with _locked(self.org, _PICKUP_LOCK_SECONDS) as index:
-                if any(_in_folder(media.name, folder) for folder in index["settings"]["excluded_folders"]):
-                    placed = None
-                else:
-                    placed = _put(self.org, index, media, session=session, run=run, at=at)
-        except Exception:
-            self._trying(key, False)
-            raise
-        self._trying(key, False)
+            return _picture(ext, payload, before < 2)
+        finally:
+            self._trying(sha, False)
+
+    def _take(self, _item: str, root: Path, name: str, session: str, run: str | None, at: str) -> bool:
+        media = _accept(self.org, root, name, self._look)
+        with _locked(self.org, _PICKUP_LOCK_SECONDS) as index:
+            if any(_in_folder(media.name, folder) for folder in index["settings"]["excluded_folders"]):
+                return False
+            placed = _put(self.org, index, media, session=session, run=run, at=at)
         if placed and placed[0]["versions"][-1]["reason"] == "missing":
             raise _Busy(_REASONS["missing"])
         return bool(placed and placed[1])

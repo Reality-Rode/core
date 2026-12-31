@@ -796,12 +796,32 @@ def test_an_image_that_stops_the_worker_is_not_decoded_again(place):
     for number, name in enumerate(("later.png", "killer.png")):
         os.utime(write(place.app / name, picture((number, 0, 0))), (now - 10 + number,) * 2)
     place.turn("one", 1, "later.png", "killer.png")
-    done = subprocess.run([sys.executable, "-B", "-c", STOPPED, str(place.code)], env=environment())
-    assert done.returncode == 7 and place.items() == {}
+    for count in (1, 2):
+        done = subprocess.run([sys.executable, "-B", "-c", STOPPED, str(place.code)], env=environment())
+        assert done.returncode == 7 and place.items() == {}
+        assert list(showcase._load_marks(place.org)["trying"].values()) == [count]
     assert place.pickup() == 2
     versions = {name: item["versions"][0] for name, item in place.items().items()}
     assert versions["killer.png"]["stored"] and not versions["killer.png"]["thumb"] and versions["later.png"]["thumb"]
-    assert showcase._load_marks(place.org)["trying"] == []
+    assert showcase._load_marks(place.org)["trying"] == {}
+
+
+@pytest.mark.parametrize("where", ["_opened_path", "_put", "_picture"])
+def test_a_worker_closed_once_still_makes_the_thumbnail(place, monkeypatch, where):
+    write(place.app / "a.png", picture())
+    place.turn("one", 1, "a.png")
+    real = getattr(showcase, where)
+    for _ in range(1 if where == "_picture" else 3):
+        monkeypatch.setattr(showcase, where, lambda *args, **kwargs: (_ for _ in ()).throw(Killed()))
+        if where == "_picture":  # A killed process can't clear its note.
+            monkeypatch.setattr(showcase, "_save_marks", lambda org, marks, save=showcase._save_marks:
+                                save(org, marks) if marks["trying"] else None)
+        with pytest.raises(Killed):
+            place.pickup()
+        monkeypatch.undo()
+        assert len(showcase._load_marks(place.org)["trying"]) == (where == "_picture")
+    assert getattr(showcase, where) is real and place.pickup() == 1
+    assert place.items()["a.png"]["versions"][0]["thumb"]
 
 
 def test_home_folders_and_those_above_are_no_projects(place, tmp_path, monkeypatch):
@@ -912,6 +932,37 @@ def test_a_passing_problem_does_not_lose_a_file(place, monkeypatch, problem):
     assert showcase._load_marks(place.org)["logs"]
 
 
+def test_newer_turns_are_picked_up_while_a_busy_file_waits(place, monkeypatch):
+    write(place.app / "busy.png", picture())
+    place.turn("one", 1, "busy.png")
+    picker, tries, real = showcase.Pickup(place.org), [], showcase._accept
+
+    def busy(org, root, name, *args):
+        if name == "busy.png":
+            tries.append(1)
+            raise showcase._Busy("busy")
+        return real(org, root, name, *args)
+
+    monkeypatch.setattr(showcase, "_accept", busy)
+    picker.run()
+    for number in range(2):
+        write(place.app / f"{number}.png", picture((number, 0, 0)))
+        # Turns keep listing files that are not committed, which must not start the tries again.
+        place.turn("one", number + 2, f"{number}.png", "busy.png")
+        assert picker.run() == {"more": False, "added": 1} and f"{number}.png" in place.items()
+        assert showcase._load_marks(place.org)["logs"] == {}
+    # After a restart everything is read again, so the busy file is not lost.
+    monkeypatch.setattr(showcase, "_accept", real)
+    assert showcase.Pickup(place.org).run()["added"] == 1 and len(place.items()) == 3
+    (place.app / "busy.png").write_bytes(picture((9, 9, 9)))
+    place.turn("one", 9, "busy.png")
+    monkeypatch.setattr(showcase, "_accept", busy)
+    tries.clear()
+    for _ in range(9):
+        picker.run()
+    assert len(tries) <= 2 * showcase._TRIES and showcase._load_marks(place.org)["logs"]
+
+
 def test_a_lasting_problem_ends_after_a_few_tries(place, monkeypatch):
     write(place.app / "a.png", picture())
     place.turn("one", 1, "a.png")
@@ -1010,6 +1061,16 @@ def test_log_marks_newer_than_the_index_are_not_trusted(place):
     assert place.pickup() == 1
     (place.previews / "index.json").write_bytes(older)
     assert place.pickup() == 1 and set(place.items()) == {"shared.png", "a.png"}
+    # Later writes to an older index that was put back must not hide what it lacks.
+    (place.previews / "index.json").write_bytes(older)
+    for number in range(6):
+        place.add("shared.png", picture((number, 9, 9)))
+    assert place.pickup() == 1 and set(place.items()) == {"shared.png", "a.png"}
+    # Ordinary shares keep the marks.
+    before = showcase._load_marks(place.org)
+    place.add("shared.png", picture((99, 9, 9)))
+    after = showcase._load_marks(place.org)
+    assert before["logs"] == after["logs"] and after["id"] == showcase._load(place.org)["id"] != before["id"]
     # The other way round, older or broken marks only mean a second look.
     for marks in (b"{", b"[]", None):
         write(place.previews / "pickup.json", marks) if marks else (place.previews / "pickup.json").unlink()

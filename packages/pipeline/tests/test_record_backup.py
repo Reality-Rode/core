@@ -1037,7 +1037,7 @@ def add_previews(data: Path) -> dict[str, bytes]:
             "kind": "image", "pinned": False, "versions": versions}
     write(data / "previews" / "index.json", json.dumps({**project_board.empty_previews(), "items": [item]}))
     write(data / "previews" / ".lock", "")
-    write(data / "previews" / "pickup.json", json.dumps({"revision": 0, "logs": {}, "trying": []}))
+    write(data / "previews" / "pickup.json", json.dumps({"revision": 0, "id": "", "logs": {}, "trying": {}}))
     for name, raw in files.items():
         (data / "previews" / "media").mkdir(exist_ok=True)
         (data / "previews" / "media" / name).write_bytes(raw)
