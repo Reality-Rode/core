@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { definitionName, displayName, faultLabel, nameFromId, setSavedNames, timeLabel } from "../src/lib/displayNames.ts";
+import { definitionName, displayName, documentName, faultLabel, nameFromId, setSavedNames, timeLabel } from "../src/lib/displayNames.ts";
 
 test("uses reviewed titles and known human names", () => {
   assert.equal(displayName({ kind: "role", id: "role-reviewer" }), "Code reviewer");
@@ -19,6 +19,11 @@ test("uses contextual time and attempt without exposing identifiers", () => {
   assert.match(result, /^Implementer · .+ · Attempt 2$/);
   assert.equal(timeLabel("invalid"), "Time unavailable");
   assert.equal(timeLabel(null), "Time unavailable");
+});
+
+test("names an old run after its role even when the role has no title or was removed", () => {
+  assert.equal(displayName({ kind: "run", role: "role-sound-editor", title: "" }), "Sound Editor");
+  assert.equal(displayName({ kind: "run", role: "role-" + "a1".repeat(16) }), "Run · Name unavailable");
 });
 
 test("keeps unknown fault reasons neutral", () => {
@@ -69,4 +74,16 @@ test("names untitled policies from their ID unless the ID is random", () => {
   assert.equal(definitionName("policy", "policy-feedback-" + "a1".repeat(16)), "Policy · Name unavailable");
   assert.equal(nameFromId("role", "role-ux-designer"), "UX Designer");
   assert.equal(nameFromId("role", ""), undefined);
+});
+
+test("names notes, facts and procedures from their title or ID", () => {
+  assert.equal(documentName({ id: "note-a", type: "procedure", title: "Check the build" }), "Check the build");
+  assert.equal(documentName({ id: "note-eval-on-dashboard", type: "procedure" }), "Eval on dashboard");
+  assert.equal(documentName({ id: "proposal-review-api-limits-20261230", type: "procedure" }), "Review API limits");
+  assert.equal(documentName({ id: "policy-asset-provenance", type: "policy" }), "Asset Provenance");
+  assert.equal(documentName({ id: "note-" + "a1".repeat(16), type: "procedure" }), "Procedure · Name unavailable");
+  assert.equal(documentName({ id: "note-model", type: "fact", title: "GPT-5" }), "GPT-5");
+  assert.equal(documentName({ id: "role-sfx", type: "role", title: "Sound Effects Lead" }), "Sound Effects Lead");
+  assert.equal(documentName({ id: "role-sfx", type: "role", title: "role-sfx" }), "Sfx");
+  assert.equal(documentName({ id: "20261230", type: "fact" }), "Fact · Name unavailable");
 });

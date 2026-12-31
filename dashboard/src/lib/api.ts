@@ -131,6 +131,7 @@ export type TraceRow = {
 
 export type KnowledgeRow = {
   id: string;
+  title?: string;
   type: string;
   owner: string;
   confidence: number;
