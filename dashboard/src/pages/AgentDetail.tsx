@@ -46,8 +46,11 @@ export function AgentDetailPage() {
   };
 
   useEffect(() => {
-    Promise.all([loadAgentsResult(), loadEvalsResult(), loadTracesResult()]).then(
+    const controller = new AbortController();
+    const { signal } = controller;
+    Promise.all([loadAgentsResult(signal), loadEvalsResult(signal), loadTracesResult(signal)]).then(
       ([agentsRes, evalsRes, tracesRes]) => {
+        if (signal.aborted) return;
         const found = agentsRes.data.find((a) => a.id === id) || null;
         setAgent(found);
         setEvals(evalsRes.data.filter((e) => e.agent_id === id && e.source !== "completion"));
@@ -57,6 +60,7 @@ export function AgentDetailPage() {
         setLoaded(true);
       },
     );
+    return () => controller.abort();
   }, [id]);
 
   const safeEvalPage = Math.min(evalPage, Math.max(1, Math.ceil(evals.length / evalPageSize)));

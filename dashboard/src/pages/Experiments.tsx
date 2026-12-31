@@ -48,11 +48,15 @@ export function ExperimentsPage() {
   const [pageSize, setPageSize] = useState(25);
 
   useEffect(() => {
-    loadExperiments().then(({ data, error: err }) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadExperiments(signal).then(({ data, error: err }) => {
+      if (signal.aborted) return;
       setPayload(data);
       setError(err);
       setLoaded(true);
     });
+    return () => controller.abort();
   }, []);
 
   const campaign = payload?.campaign ?? null;
