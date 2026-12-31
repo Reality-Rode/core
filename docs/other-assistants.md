@@ -80,5 +80,6 @@ If you used `--org` in step 2, use it here too.
 
 ## Limits
 
-- **A named organization checks edits only in its own repository folder**, so the command refuses a separate worktree. Use that folder as `--repo` and leave it alone until the job is recorded.
+- **A Studio project accepts its own [Git worktrees](studio-worktrees.md)**, so each job can have a separate one. Keep the worktree until the job is recorded. A separate clone is refused.
+- **Any other named organization checks edits only in its own repository folder**, so the command refuses a separate worktree. Use that folder as `--repo` and leave it alone until the job is recorded.
 - Organizations that use managed workflows can't use task files.

@@ -1,21 +1,25 @@
 ## Summary
 
-A session no longer gets an unrelated Guide because its task contains words such as "the" and "for".
+A task file for Grok Bot or another assistant can now use a Git worktree of a Studio project when the organization is named.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/guide_library.py:L453`](https://github.com/Reality-Rode/core/blob/fix/guide-matching/packages/pipeline/src/pipeline/guide_library.py#L453) ignores more common words when it matches a task with published Guides.
-- [`packages/pipeline/tests/test_guide_session.py:L109`](https://github.com/Reality-Rode/core/blob/fix/guide-matching/packages/pipeline/tests/test_guide_session.py#L109) checks a code review that shares only common words with a sculpting Guide, and an art review that should still get it.
-- [`docs/guides.md:L21`](https://github.com/Reality-Rode/core/blob/fix/guide-matching/docs/guides.md#L21) says that common words don't count.
+- `task_file.py` accepts the project folder's registered worktrees for a Studio organization. Separate clones are still refused, and the message now names the worktrees as an option.
+- `docs/other-assistants.md` says which organizations accept a worktree.
 
 ## Why
 
-The list of ignored words held none with three letters. Two shared words were enough for a match, so a code review received a guide on character sculpting.
+Studio sessions accept worktrees since [#198](https://github.com/Reality-Rode/core/pull/198), but the task file command still refused them with `--org`. Without `--org`, it already accepted one through the project's assigned team. A review of the Promethea project noticed that the guide disagreed with this.
 
 ## Subsystem Impact
 
-Only the automatic suggestion at the start of a session or workflow step changes. Links from roles, policies and workflow steps, saved progress and an agent's own search stay the same. The list is English only.
+Only the task file command. Other named organizations still accept only their own repository folder. As before, no file is written if the job would be checked in another folder.
 
 ## Verification
 
-The new test fails without the change and passes with it. All 28 Guide library, session, image and workflow tests pass on Linux.
+On Linux with Python 3.13:
+
+- A new test uses a real worktree, with and without `--org`. It checks that an edit there is reported when the job is recorded, and that a clone is refused.
+- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 4,080 passed and 73 skipped.
+
+**Not run:** nothing was sent to Grok Bot, and nothing was tried on Windows or on Promethea's real project.

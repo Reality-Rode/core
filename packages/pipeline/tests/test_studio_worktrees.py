@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from pipeline import claude_hook, guide_cli, orgs, session_hook, studio_worktrees, usage
+from pipeline import claude_hook, guide_cli, orgs, session_hook, studio_worktrees, task_file, usage
 from test_studio_docs import routed_studio  # noqa: F401
 from test_studio_handoff import studio  # noqa: F401
 from test_team_admission import harness  # noqa: F401
@@ -302,3 +302,31 @@ def test_guides_work_from_a_worktree(routed_tree, harness, monkeypatch):  # noqa
     monkeypatch.setattr("sys.stdout", SimpleNamespace(buffer=(sent := io.BytesIO())))
     assert guide_cli.main(["--session", "s", "--assignment", "a"]) == 0
     assert json.loads(sent.getvalue()) == {"org": "example"}
+
+
+@pytest.mark.parametrize("named", (True, False))
+def test_a_task_file_can_use_a_worktree(routed_tree, harness, tmp_path, monkeypatch, capsys, named):  # noqa: F811
+    cli, project, one = routed_tree
+    monkeypatch.setattr(task_file, "find_code_root", lambda: harness[0])
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    git(tmp_path, "clone", "-q", str(project), "clone")
+
+    def job(session, folder):
+        code = task_file.main([
+            "--session", session, "--provider", "xai", "--task", "Review the total function", "--repo", str(folder),
+            "--out", str(tmp_path / f"{session}.md"), "--result", str(tmp_path / f"{session}-result.md"),
+            *(("--org", "example") if named else ()),
+        ])
+        return code, json.loads(capsys.readouterr().out)
+
+    code, reply = job("grok", one)
+    assert code == 0, reply
+    assert f"Project folder: `{one}`" in (tmp_path / "grok.md").read_text(encoding="utf-8")
+    write(one, "src/a.py")
+    result = cli("record", "--session", "grok", "--actions", "read_file", "--outcome", "passed", "--repo", str(one))
+    assert not result["passed"] and result["git_check"]["changed"] == ["src/a.py"]
+    if named:
+        code, reply = job("copy", tmp_path / "clone")
+        assert code == 1 and "and its Git worktrees" in reply["error"]

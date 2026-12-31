@@ -17,9 +17,11 @@ import sys
 from types import SimpleNamespace
 from typing import Any
 
+from . import studio_worktrees
 from .claude_hook import Adapter, HookError
 from .org_context import resolve_org
 from .org_resolver import find_code_root, select_org
+from .orgs import GAME_STUDIO_TEMPLATE
 from .redaction import redact_text
 
 _LABEL = 120
@@ -50,10 +52,16 @@ def _new_file(path: Path, name: str, project: Path) -> Path:
 
 
 def _check_organization(selected: str | None, project: Path) -> None:
-    """A named organization always checks its own repository, so a job elsewhere would go unchecked."""
+    """A named organization checks its own repository, or a Studio project's worktree. A job elsewhere would go unchecked."""
     name = select_org(selected, pointer=Path.home() / ".reality-rode" / "active-org")
-    if name != "default" and (target := resolve_org(find_code_root(), name).target_repo_root.resolve()) != project:
-        raise ValueError(f"The organization {name} checks edits only in {target}. Use that folder as --repo")
+    if name == "default":
+        return
+    org = resolve_org(find_code_root(), name)
+    target = org.target_repo_root.resolve()
+    studio = org.manifest and org.manifest.template and org.manifest.template.id == GAME_STUDIO_TEMPLATE
+    if target != project and not (studio and studio_worktrees.find(target, project) == project):
+        places = f"{target} and its Git worktrees" if studio else target
+        raise ValueError(f"The organization {name} checks edits only in {places}. Use such a folder as --repo")
 
 
 def _limits(reply: dict[str, Any]) -> str:

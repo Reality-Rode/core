@@ -129,7 +129,7 @@ def test_an_organization_that_checks_another_folder_is_refused(job, monkeypatch)
 
     def resolve(root, name):
         seen.append(name)
-        return SimpleNamespace(target_repo_root=job.folder / "other")
+        return SimpleNamespace(target_repo_root=job.folder / "other", manifest=None)
 
     monkeypatch.setattr(task_file, "resolve_org", resolve)
     assert "checks edits only in" in job.run("Review the total function", "--org=studio")["error"]
