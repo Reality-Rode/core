@@ -76,7 +76,7 @@ STUDIO_STEPS = [
     "role-producer", "role-game-designer", "role-gameplay-engineer",
     "role-ui-effects-artist", "role-qa-tester", "role-reviewer", "role-security-reviewer",
 ]
-SHELL_TOOLS = {"bash", "shell", "powershell", "cmd", "terminal", "sh"}
+SHELL_TOOLS = {"bash", "shell", "powershell", "cmd", "terminal", "sh", "exec_command"}
 
 
 def find_core_root() -> Path:

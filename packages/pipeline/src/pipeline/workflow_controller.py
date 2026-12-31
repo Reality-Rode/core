@@ -303,6 +303,12 @@ class WorkflowController:
             _refuse("REFUSE_TEAM", "installed teams are unavailable")
         return None
 
+    def _require_message_team(self, run: Record) -> None:
+        """Stop messages once the run's team no longer has this workflow. Assigned work can still finish."""
+        team_id = run.get("team_id")
+        if team_id is not None and self._resolve_team(run["workflow_id"], team_id) != team_id:
+            _refuse("REFUSE_TEAM", "the run's team no longer has this workflow")
+
     def start(
         self, run_id: str, task: str, workflow_id: str | None = None, *, team_id: str | None = None,
     ) -> Record:
@@ -429,30 +435,44 @@ class WorkflowController:
     def _gate_challenge(self, run: Record, step: Record) -> Record:
         gate = engine.feature_gate(run, step)
         if not gate or run["active_step_id"] != step["step_id"] or run["status"] not in {"ready", "running"}:
-            _refuse("REFUSE_EVIDENCE", "the run is not at a current feature-delivery gate")
+            _refuse("REFUSE_EVIDENCE", "the run is not at a current review gate")
         self._require_checks(step)
         from .workflow_patch import verify_patch_application
 
         _, check_id = gate
         index, _ = self._step(run, step["step_id"])
-        previous_id = run["spec"]["steps"][index - 1]["step_id"]
-        previous = list(run["accepted"].get(previous_id, {}).values())
-        implementations = list(run["accepted"].get("implement", {}).values())
-        if not previous or not implementations:
-            _refuse("REFUSE_EVIDENCE", "the gate has no accepted input and patch candidate")
+        steps = run["spec"]["steps"]
+        feature = run["workflow_id"] == "feature-delivery-v2"
+        previous = list(run["accepted"].get(steps[index - 1]["step_id"], {}).values())
+        # Verdicts from earlier gates are inputs. The candidate is the work those gates reviewed.
+        candidates = [
+            submission for earlier in steps[:index]
+            if (earlier["step_id"] == "implement" if feature else not engine.feature_gate(run, earlier))
+            for submission in run["accepted"].get(earlier["step_id"], {}).values()
+        ]
+        if not previous or not candidates:
+            _refuse("REFUSE_EVIDENCE", "the gate has no accepted input and candidate")
         bindings = []
         workspaces = []
-        for submission in implementations:
+        for submission in candidates:
             assignment_id = submission["assignment_id"]
             assignment = self.store.get_assignment(assignment_id)
-            if len(submission["artifacts"]) != 1 or self._contract_version(assignment["output_contract"]) != "patch-v1":
+            origin = {} if feature else {"step_id": submission["step_id"]}
+            if self._contract_version(assignment["output_contract"]) != "patch-v1":
+                if feature:
+                    _refuse("REFUSE_EVIDENCE", "implementation must produce a broker-verified patch")
+                for artifact in submission["artifacts"]:
+                    self._content(artifact["digest"])
+                    bindings.append({"submission_id": submission["submission_id"], "artifact": artifact, **origin})
+                continue
+            if len(submission["artifacts"]) != 1:
                 _refuse("REFUSE_EVIDENCE", "implementation must produce a broker-verified patch")
             artifact = submission["artifacts"][0]
             application = verify_patch_application(**self._patch_kwargs(run, assignment, self._content(artifact["digest"])))
             recorded = self._saved_patch(assignment_id, artifact["digest"])
             if recorded != self._patch_summary(application):
                 _refuse("REFUSE_EVIDENCE", "candidate does not match its sealed application receipt")
-            bindings.append({"submission_id": submission["submission_id"], "artifact": artifact, **recorded})
+            bindings.append({"submission_id": submission["submission_id"], "artifact": artifact, **origin, **recorded})
             workspaces.append(str(application.workspace))
         binding = {
             "organization_id": run["organization_id"], "repository_id": run["repository_id"],
@@ -470,7 +490,13 @@ class WorkflowController:
         run = self.inspect(run_id)
         self._policy(run)
         _, step = self._step(run, run["active_step_id"])
-        return self._gate_challenge(run, step)
+        challenge = self._gate_challenge(run, step)
+        documents = [
+            {**candidate, "content": self._content(candidate["artifact"]["digest"]).decode("utf-8")}
+            for candidate in challenge["binding"]["candidates"] if "application_digest" not in candidate
+        ]
+        # A patch is reviewed in its workspace. Other work has no file to open.
+        return {**challenge, "candidate_documents": documents} if documents else challenge
 
     def _gate_dispatch_context(self, run: Record, step: Record, *, live: bool) -> Record | None:
         if not engine.feature_gate(run, step):
@@ -714,7 +740,8 @@ class WorkflowController:
                 "and evidence digest for a verified failure. Candidate content may be in inputs by artifact ID.",
                 "candidates": [
                     candidate if candidate["artifact"]["artifact_id"] in inputs else {
-                        **candidate, "patch": self._content(candidate["artifact"]["digest"]).decode("utf-8"),
+                        **candidate, "patch" if "application_digest" in candidate else "content":
+                        self._content(candidate["artifact"]["digest"]).decode("utf-8"),
                     }
                     for candidate in binding["candidates"]
                 ],
@@ -974,7 +1001,7 @@ class WorkflowController:
         gate = engine.feature_gate(run, step)
         if "review_observations" in raw:
             if not gate:
-                _refuse("REFUSE_RESULT", "review observations require a feature-delivery gate")
+                _refuse("REFUSE_RESULT", "review observations require a review gate")
             draft["review_observations"] = engine.validate_review_findings(
                 redact_obj(raw["review_observations"]), code="REFUSE_RESULT", caused_return=False,
             )
@@ -1137,6 +1164,7 @@ class WorkflowController:
     ) -> Record:
         run = self.inspect(run_id)
         self._policy(run)
+        self._require_message_team(run)
         binding = engine._provider(run, provider)
         if binding["transport_kind"] != "mock" or binding["provider_id"] != "mock":
             _refuse("REFUSE_PROVIDER", "only explicit offline participants can be assigned")
@@ -1166,6 +1194,7 @@ class WorkflowController:
     ) -> Record:
         run = self.inspect(run_id)
         self._policy(run)
+        self._require_message_team(run)
         assignment = self._actor(run, assignment_id, session_id, "message", trusted_live=trusted_live)
         return deliver_message(
             self.store, assignment=assignment, recipient_step_id=recipient_step_id, message=message,

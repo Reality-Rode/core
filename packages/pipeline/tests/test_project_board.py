@@ -1088,6 +1088,10 @@ def test_an_open_board_notices_previews_but_not_rewrites(root):
     {"items": [_preview(1, {**_version("a", "one", _day(1)), "ext": "svg"})]},
     {"items": [_preview(1, {**_version("a", "one", _day(1)), "stored": 1})]},
     {"items": [{**_preview(1, _version("a", "one", _day(1))), "versions": []}]},
+    # A sample that nobody shared, and kinds that don't match the saved file.
+    {"items": [_preview(1, _version("a", "one", _day(1), ext="sample", thumb=False), kind="sample", source="auto")]},
+    {"items": [_preview(1, _version("a", "one", _day(1), ext="sample", thumb=False), kind="image", source="shared")]},
+    {"items": [_preview(1, _version("a", "one", _day(1), ext="html", thumb=False), kind="sample", source="shared")]},
 ])
 def test_a_damaged_previews_index_counts_as_empty(root, change):
     _session(root / "data", "one", workflow_run_id="run-1")
@@ -1096,6 +1100,16 @@ def test_a_damaged_previews_index_counts_as_empty(root, change):
     path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **change}), encoding="utf-8")
     [feature] = _index(root)["features"]
     assert feature["previews"] == 0 and feature["cover"] is None
+
+
+def test_a_shared_sample_is_listed_without_a_cover(root):
+    _session(root / "data", "one", workflow_run_id="run-1")
+    version = _version("a", "one", _day(1), ext="sample", thumb=False, width=None, height=None)
+    _save_previews(root / "data", _preview(1, version, kind="sample", source="shared"))
+    [feature] = _index(root)["features"]
+    assert feature["previews"] == 1 and feature["cover"] is None
+    [row] = project_board.Board(_org(root)).reply({"kind": "items", "feature": feature["id"]})["previews"]
+    assert row["kind"] == "sample" and row["versions"][0]["stored"] and not row["versions"][0]["thumb"]
 
 
 def test_private_text_in_the_previews_index_is_not_shown(root, tmp_path):
