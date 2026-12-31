@@ -7,6 +7,7 @@ PYTHONPATH=<checkout>/packages/pipeline/src alone.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime
 import hashlib
 import json
@@ -777,6 +778,37 @@ def _check_transition_git(
             "git_check": git_check,
         }, current
     return None, current
+
+
+def _record_before_role_change(
+    session_id: str, state: dict[str, Any], repo: Path, *, data: Path, knowledge: Path,
+    team: _TeamAdmission | None, experiment_id: str | None,
+) -> dict[str, Any] | None:
+    """Record edits that the current role forbids, because the next role is checked by other rules.
+
+    Return the record, or nothing if no rule was broken or a record of this step already says so.
+    Raise ValueError if the edits can't be checked or recorded, because the change would hide them.
+    """
+    saved = _load_state(data, session_id)
+    if not saved or saved.get("completed") or not saved.get("role_id") or saved.get("git_baseline") is None:
+        return None
+    check, _ = _check_session_git(copy.deepcopy(saved), repo, studio=False, data=data)
+    if "worktree-mismatch" in check["violations"] or (
+            not check.get("active") and (saved["git_baseline"] or {}).get("head_sha")):
+        raise ValueError("; ".join(check.get("reasons") or ["git check: could not compare the work with its baseline"]))
+    # Each step has its own baseline, so an earlier step's check says nothing about this one.
+    step = saved.get("git_attribution_started_at")
+    known = (saved.get("last_git_check") or {}) if step and saved.get("git_check_step") == step else {}
+    if not check["violations"] or all(
+            set(check.get(key) or ()) <= set(known.get(key) or ()) for key in ("violations", "changed")
+    ) and _run_logged(data, saved.get("git_check_run")):
+        return None
+    row = record_session(session_id, [], data_dir=data, repo=repo, knowledge_dir=knowledge, team=team,
+                         experiment_id=experiment_id)
+    if row.get("ok") is False:
+        raise ValueError(f"Could not record the work of {saved['role_id']} before the role change: {row.get('error')}")
+    state.update({key: value for key, value in (_load_state(data, session_id) or {}).items() if saved.get(key) != value})
+    return {key: row[key] for key in ("id", "role_id", "compliant", "reason")}
 
 
 def _managed_controller(
@@ -2144,6 +2176,14 @@ def admit_session(
     pack = started or _build_session_pack(kdir, role_id, task, handoff=handoff, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
+    earlier = None
+    if was_open and project is None and previous_role != role_id:
+        try:
+            earlier = _record_before_role_change(
+                session_id, state, _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir),
+                data=ddir, knowledge=kdir, team=team, experiment_id=experiment_id)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
     if was_open and not started and previous_role == role_id:
         # The Git check still covers edits from the previous task, so what was forbidden then stays forbidden.
         pack["forbidden"] = list(dict.fromkeys([*pack.get("forbidden", []), *(state.get("forbidden") or [])]))
@@ -2191,7 +2231,7 @@ def admit_session(
         state["assigned_paths"] = parsed_assigned
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     # Preserve an existing baseline so re-admit cannot launder edits made during this step.
-    # Reset happens only on step transitions (handoff and rework).
+    # A new role starts a new step, after the old role's violations were recorded above.
     if state.get("git_baseline") is None:
         state["git_baseline"] = (
             git_enforcement.snapshot(repo_root, passive=True) if project is not None
@@ -2200,7 +2240,11 @@ def admit_session(
         if project is None:
             git_attribution.start_step(state, parsed_assigned if new_session else None)
     elif previous_role != role_id:
-        state.pop("git_writer", None)
+        if was_open and project is None:
+            state["git_baseline"] = git_enforcement.snapshot(repo_root)
+            git_attribution.start_step(state)
+        else:
+            state.pop("git_writer", None)
     if project is not None and not (state.get("git_baseline") or {}).get("head_sha"):
         return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
     _remember_suggestion(state, suggestion)
@@ -2215,7 +2259,8 @@ def admit_session(
     if not started:
         _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-    return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id) | _shared_checkout(ddir, state)
+    return (_attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id) | _shared_checkout(ddir, state)
+            | ({"previous_role_record": earlier} if earlier else {}))
 
 
 def _remember_suggestion(state: dict[str, Any], suggestion: dict[str, Any]) -> None:
@@ -2331,6 +2376,13 @@ def switch_session(
     mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
+    earlier = None
+    if prev_role is not None and target != prev_role:
+        try:
+            earlier = _record_before_role_change(
+                session_id, state, repo_root, data=ddir, knowledge=kdir, team=team, experiment_id=experiment_id)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
     state.update(
         {
             "session_id": session_id,
@@ -2364,6 +2416,8 @@ def switch_session(
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     resp = _assignment_response(state, kdir, ddir)
     resp["switched_to"] = target
+    if earlier:
+        resp["previous_role_record"] = earlier
     return resp
 
 
@@ -2483,6 +2537,15 @@ def handoff_session(
         except (ValueError, OSError, sqlite3.Error) as exc:
             return workflow_refusal(exc)
 
+    earlier = None
+    if project is None:
+        try:
+            earlier = _record_before_role_change(
+                session_id, state, repo_root, data=ddir, knowledge=kdir, team=team, experiment_id=experiment_id)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+    noted = {"previous_role_record": earlier} if earlier else {}
+
     wf_id = state.get("workflow_id", workflow_id)
     next_step = int(state.get("step", 0)) + 1
 
@@ -2511,7 +2574,7 @@ def handoff_session(
             state.pop("assigned_paths", None)
         state.pop("git_writer", None)
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
-        resp = _pack_response(state)
+        resp = _pack_response(state) | noted
         if project is None:
             resp["_on_session_complete"] = lambda: _execute_completion_hook(
                 kdir, wf_id, repo=repo or worktree, dry_run=dry_run,
@@ -2568,7 +2631,7 @@ def handoff_session(
     _keep_workflow(state, plan)
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
-    return _assignment_response(state, kdir, ddir)
+    return _assignment_response(state, kdir, ddir) | noted
 
 
 @_session_mutation(update_dependencies=True)
@@ -2720,6 +2783,7 @@ def rework_session(
     if review_request_id is not None:
         history[-1]["review_request_id"] = review_request_id
 
+    noted = {}
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root, passive=project is not None)
     if mismatch:
@@ -2729,6 +2793,17 @@ def rework_session(
         if git_refusal is not None:
             return git_refusal
     else:
+        try:
+            earlier = _record_before_role_change(
+                session_id, state, repo_root, data=ddir, knowledge=kdir, team=team, experiment_id=experiment_id)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
+        if earlier:
+            noted = {"previous_role_record": earlier}
+            history[-1]["turn"] = int(state.get("turn", 0))
+            reviewer_state = state.copy()
+            if review_request_id is not None:
+                initial_state = json.dumps(_load_state(ddir, session_id), sort_keys=True)
         baseline = git_enforcement.snapshot(repo_root)
     state.update(
         {
@@ -2769,7 +2844,7 @@ def rework_session(
     _remember_session_pack(state, team, pack)
     if review_request_id is None:
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
-        return _assignment_response(state, kdir, ddir)
+        return _assignment_response(state, kdir, ddir) | noted
 
     event_digest = hashlib.sha256(review_request_id.encode("utf-8")).hexdigest()
     payload = {
@@ -2802,7 +2877,7 @@ def rework_session(
         )
     except (ValueError, OSError, sqlite3.Error) as exc:
         return {"ok": False, "error": redact_text(str(exc))}
-    return {**_assignment_response(state, kdir, ddir), "review_request_id": review_request_id}
+    return {**_assignment_response(state, kdir, ddir), **noted, "review_request_id": review_request_id}
 
 
 def _watchdog_knowledge_dir(knowledge_dir: Path | None, worktree: Path | None) -> Path:
@@ -2940,6 +3015,24 @@ def watchdog_session(
         "invoke_role_monitor": invoke,
         "compact_payload": build_monitor_payload(state, cfg),
     }
+
+
+def _run_logged(data_dir: Path, run_id: str | None) -> bool:
+    """Tell whether a record reached the log. The session is saved first, so it can name one that did not."""
+    path = _runs_path(data_dir)
+    if not run_id or not path.is_file():
+        return False
+    with path.open(encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if run_id not in line:
+                continue
+            try:
+                saved = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(saved, dict) and saved.get("id") == run_id:
+                return True
+    return False
 
 
 def _append_run(data_dir: Path, row: dict, *, once: bool = False) -> None:
@@ -3096,6 +3189,7 @@ def record_session(
         git_check["violations"].append("edit-code")
         git_check["reasons"].append("Organization Manager requires HEAD to stay at its baseline")
     state["last_git_check"] = git_check
+    state["git_check_step"] = state.get("git_attribution_started_at")
 
     if pack_unavailable:
         alignment = {
@@ -3173,11 +3267,12 @@ def record_session(
 
     turn = int(state.get("turn", 0)) + 1
     state["turn"] = turn
+    state["git_check_run"] = f"run-{_safe_session_filename(session_id)}-{turn}"
     state["last_alignment"] = alignment
     state["updated_at"] = _utc_now()
     role_id = state.get("role_id") or "workflow-complete"
     task_id = str(state.get("task") or "")[:80]
-    run_id = f"run-{_safe_session_filename(session_id)}-{turn}"
+    run_id = state["git_check_run"]
     ts = _utc_now()
 
     faults: list[str] = []
