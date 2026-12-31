@@ -11,6 +11,7 @@ export function PhoneAccess() {
   // An answer to an older request must not replace a newer one.
   const latest = useRef(0);
   const waiting = Boolean(status?.pairing);
+  const enabled = Boolean(status?.enabled);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -20,10 +21,10 @@ export function PhoneAccess() {
         .catch(reason => { if (!controller.signal.aborted && request === latest.current) setError(String(reason?.message ?? reason)); });
     };
     load();
-    // While a code is shown, notice when the phone has used it.
-    const timer = waiting ? setInterval(load, 2000) : undefined;
+    // Notice when the phone has used a code, and when the computer changes networks.
+    const timer = waiting || enabled ? setInterval(load, waiting ? 2000 : 30_000) : undefined;
     return () => { controller.abort(); clearInterval(timer); };
-  }, [waiting]);
+  }, [waiting, enabled]);
 
   const change = async (request: Parameters<typeof changePhoneAccess>[0]) => {
     setBusy(true);
@@ -49,7 +50,7 @@ export function PhoneAccess() {
     {!status ? !error && <p role="status" className="text-secondary">Loading…</p> : <>
       {status.enabled && !open && !status.error && <p className="max-w-2xl text-secondary">{status.address
         ? `The page opens only where this computer has the address ${status.address}. It doesn’t have it right now. The page comes back when it does.`
-        : "This computer has no address on a home network right now."}</p>}
+        : status.others.length ? "Choose where to open the page." : "This computer has no address on a home network right now."}</p>}
       {open && <div>
         <p>On your phone, connected to the same Wi-Fi, open:</p>
         <p><code className="num select-all break-all text-base font-semibold">{status.url}</code></p>

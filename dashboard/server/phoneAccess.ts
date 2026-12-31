@@ -392,8 +392,13 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
 
   // The computer can join its network after the dashboard starts, leave it, and come back.
   const check = () => inTurn(async () => {
-    if (server && !addresses().includes(saved.address!)) close();
-    if (saved.enabled) await open();
+    try {
+      if (server && !addresses().includes(saved.address!)) close();
+      if (saved.enabled) await open();
+    } catch {
+      // The addresses could not be read. The next check tries again.
+      close();
+    }
   });
   let timer: ReturnType<typeof setInterval> | undefined;
 
@@ -412,15 +417,20 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     change: (request: { action?: unknown; id?: unknown; address?: unknown }) => inTurn(async () => {
       if (request.action === "enable") {
         const found = addresses();
-        const address = found.find(item => item === (request.address ?? saved.address)) ?? (request.address === undefined ? found[0] : undefined);
-        if (request.address !== undefined && !address) return { ok: false, error: "This computer no longer has that address." };
-        if (address && address !== saved.address) close();
-        save({ ...saved, enabled: true, address: address ?? saved.address });
+        if (request.address !== undefined && !found.some(item => item === request.address)) {
+          return { ok: false, error: "This computer no longer has that address." };
+        }
+        // Only the owner replaces an address that was chosen before.
+        const address = found.find(item => item === request.address) ?? saved.address ?? found[0];
+        if (address !== saved.address) close();
+        save({ ...saved, enabled: true, address });
         await open();
       } else if (request.action === "disable") {
-        save({ ...saved, enabled: false });
+        // Closed even if the choice can't be saved.
+        saved = { ...saved, enabled: false };
         error = undefined;
         close();
+        save(saved);
       } else if (request.action === "pair") {
         if (!server) return { ok: false, error: "Turn on phone approvals first." };
         if (activePhones().length >= MAX_PHONES) return { ok: false, error: "Disconnect a phone you no longer use first." };

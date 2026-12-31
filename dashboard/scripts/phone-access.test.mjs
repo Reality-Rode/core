@@ -129,7 +129,7 @@ test("nothing listens until the owner turns it on, and it stops when turned off"
 });
 
 test("the page is open on the chosen address only", async t => {
-  const { access, ask, create, network, port } = await setup(t);
+  const { access, ask, create, file, network, port } = await setup(t);
   const reach = host => new Promise((resolve, reject) => {
     https.get({ host, port, rejectUnauthorized: false, agent: false }, res => { res.resume(); resolve(res.statusCode); }).on("error", reject);
   });
@@ -146,6 +146,8 @@ test("the page is open on the chosen address only", async t => {
   await restarted.start();
   assert.equal(restarted.status().url, undefined);
   await restarted.stop();
+  // Turning it on again doesn't move it to this network.
+  assert.deepEqual([(await access.change({ action: "enable" })).url, access.status().address], [undefined, "127.0.0.1"]);
   network.addresses = ["127.0.0.1", "127.0.0.2"];
   await access.check();
   assert.equal((await ask("/")).status, 200);
@@ -154,7 +156,17 @@ test("the page is open on the chosen address only", async t => {
   assert.equal((await access.change({ action: "enable", address: "127.0.0.2" })).address, "127.0.0.2");
   assert.equal(await reach("127.0.0.2"), 200);
   await assert.rejects(ask("/"), { code: "ECONNREFUSED" });
-  await access.change({ action: "disable" });
+  // It closes when the addresses can't be read, and when the choice can't be saved.
+  const { addresses } = network;
+  Object.defineProperty(network, "addresses", { configurable: true, get() { throw new Error("No answer"); } });
+  await access.check();
+  await assert.rejects(reach("127.0.0.2"), { code: "ECONNREFUSED" });
+  Object.defineProperty(network, "addresses", { value: addresses });
+  await access.check();
+  assert.equal(await reach("127.0.0.2"), 200);
+  fs.rmSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(path.dirname(file), "");
+  await assert.rejects(access.change({ action: "disable" }));
   await access.check();
   await assert.rejects(reach("127.0.0.2"), { code: "ECONNREFUSED" });
 });
