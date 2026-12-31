@@ -26,4 +26,6 @@ Managed workflows. Codex and offline runs behave as before. The engine still app
 
 - 25 tests run the real program offline against a stand-in for the model service. A whole workflow completes with a rejection and a restart before every step. Others cover a retry, a cancelled run, a false claim of success, another tool call, a changed account and loaded instructions.
 - An independent review found six defects, three of them serious. All are fixed. Tests cover the proven ones, except cleanup after a forced stop, where the instructions file is now deleted before the text is sent.
-- Not tested: a real account, macOS, and company-managed settings on Windows.
+- Full pipeline suite on Windows, before merging the latest main: 2,603 passed, 3 skipped.
+- With the owner's approval, one small synthetic workflow completed on Windows with a real subscription, including a rejection. The first try stopped safely when Claude reused an artifact ID, because the made-up role text did not ask for a new one.
+- Not tested: macOS and company-managed settings on Windows.

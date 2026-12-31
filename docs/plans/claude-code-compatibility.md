@@ -426,7 +426,7 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-14. Managed workflow provider
 
-**Status.** Built and off by default. See [the guide](../managed-claude.md). A whole workflow passes offline with the real program and a stand-in for the model service. Still to do, with the owner's approval: one small synthetic workflow with a real account on Windows.
+**Status.** Built and off by default. See [the guide](../managed-claude.md). A whole workflow passes offline with the real program and a stand-in for the model service. With the owner's approval, one small synthetic workflow also completed on Windows with a real subscription and the smallest model on 30 December 2026. It included a rejection by the reviewer. An earlier try stopped safely when Claude reused an artifact ID, because the made-up role text did not ask for a new one.
 
 **Problem.** Managed workflows accept Codex or the mock provider only (F14).
 

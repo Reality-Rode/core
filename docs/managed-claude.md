@@ -45,7 +45,7 @@ A step keeps the provider it was assigned, including on a retry. If a delivery f
 ## Limits
 
 - Use it for your own work with your own account. Ask Anthropic before offering it to customers.
-- The checks were tested against a local stand-in for the model service, not a real account.
+- The refusals were tested against a local stand-in for the model service. With a real account, one small workflow with made-up text has completed on Windows.
 - Detecting company-managed settings was tested on Linux only.
 - Other programs on this computer can see the reply format in the list of running processes. It holds no task text.
 - The program runs as you. The empty folder and closed tools limit what the model can do, not what the program itself could do.
