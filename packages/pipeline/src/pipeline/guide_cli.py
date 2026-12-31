@@ -8,7 +8,7 @@ from pathlib import Path
 from .guide_session import request_guide
 from .org_context import resolve_org
 from .org_resolver import find_code_root
-from .team_directories import match_team
+from .session_hook import _session_route
 
 
 def main(argv=None):
@@ -20,7 +20,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         root = find_code_root(Path(__file__))
-        team = match_team(root, Path.cwd())
+        team = _session_route(root, None)
         if not team:
             raise ValueError("No team directory")
         raw = sys.stdin.buffer.read(16385)

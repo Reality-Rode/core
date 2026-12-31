@@ -68,6 +68,36 @@ In hybrid deployments, route only approved fields across the boundary. Derived c
 
 Before any clinical deployment, use synthetic data, document data flows and vendor responsibilities, and obtain qualified review of applicable agreements, safeguards, access, recovery and incident procedures. Local inference alone cannot establish compliance. See [HHS cloud guidance](https://www.hhs.gov/hipaa/for-professionals/special-topics/cloud-computing/index.html) and [NIST SP 800-66 Rev. 2](https://csrc.nist.gov/pubs/sp/800/66/r2/final).
 
+## Worker boundary
+
+The [worker boundary](../../packages/pipeline/src/pipeline/worker_boundary.py) runs a synthetic program in a container that can only talk to a broker on the host. **Managed workflows do not use it, and it changes no permission.** They still need a supervising operator for every delivery.
+
+| Identity | Where it runs | What it can do for its own assignment |
+| --- | --- | --- |
+| Operator | On the host | Assign inputs, grant and revoke access |
+| Worker | In a container, as user 65531 | Read a named input, use the mediated service, submit one result |
+| Evidence writer | In a separate container, as user 65532 | Read the result, record one decision on its exact digest |
+
+The operator ties a grant to one connection. The program receives no token, so it has nothing to reuse or pass on, and a request that names an identity or assignment is refused. The broker checks the grant on every request. A revocation applies to the next request and survives a restart. Only the host holds the service credential. The broker withholds a reply that contains it word for word, but cannot spot an encoded copy.
+
+Before each run, a check inside a new container tests the user, privileges, network, host files and environment. It also requires Docker's system call filter. If any control is missing, the run is refused with `REFUSE_BOUNDARY` and the work stays with a supervising operator. To check a computer, pull the image named in the module, then run this command. It exits with 1 when the computer must stay supervised.
+
+```powershell
+python -B -m pipeline.worker_boundary
+```
+
+| Environment | Status |
+| --- | --- |
+| Linux with a local Docker daemon | Tested, and repeated by GitHub on each change |
+| Windows or macOS with Docker Desktop | Not tested. The check decides. |
+| Docker missing, stopped or without the image | Supervised only |
+| A remote Docker daemon | Not supported. The check cannot tell that it runs on another computer. |
+| Codex and Claude Code steps | Supervised only. They need their model service, and the container has no network. |
+
+A container shares the host's kernel, and anyone who can use Docker controls the host. Unattended use also needs a gateway that reaches only the model service, broker storage protected from other programs run by the same user, and an independent security review.
+
+`tests/test_worker_boundary.py` runs the permission matrix before and after revocation and restart. It also removes one protection at a time to show that the check notices, and reaches a test server from a container with a network to show that the block is real.
+
 ## Rollout checks
 
 The [owner approval pilot](./action-approvals.md) applies these controls to local playtest and art review queues after managed completion. Each action starts in simulation. Operator grants do not change worker permissions. Measure completed reviews separately from successful queue entries.
