@@ -29,9 +29,10 @@ A project's team assignment also covers its worktrees. If a session starts in th
 When a session records, Reality Rode traces the commits that are new since its step began to the sessions that made them. The reason names the commits that it could not trace, and the run record keeps the counts under `commits`. This is information only and never fails a record.
 
 - Commit before you record. A commit made after the last record is not linked.
-- A cherry-picked commit, or someone else's commit in a rebase, is named as not traced when the session that copied it records. After that it counts as that session's.
+- A cherry-picked commit, a patch applied with `git am`, or someone else's commit in a rebase, is named as not traced when the session that copied it records. After that it counts as that session's.
 - A squashed commit counts as the work of the session that commits it.
 - In a shared folder, a commit can count for every session that was open there.
+- A repository that uses the `reftable` format has no log that Reality Rode can read, so its commits are not traced and the reason says that the log is incomplete.
 - Reviews and tests are not linked to commits yet.
 
 ### Other sessions in the project folder

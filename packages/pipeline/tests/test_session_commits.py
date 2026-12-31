@@ -127,6 +127,45 @@ def test_a_copied_commit_is_named(trees, conflict):  # noqa: F811
     assert (found := found_in(trees))["copied"] == found["without_session"] == 1
 
 
+def test_a_cherry_pick_that_only_moves_forward(trees):  # noqa: F811
+    _, project, _, (one, _) = trees
+    commit(one, "src/a.py")
+    start(trees)
+    git(project, "cherry-pick", "--ff", "one")
+    found = found_in(trees)
+    assert (found["made"], found["copied"], found["imported"], found["without_session"]) == (0, 0, 1, 1)
+
+
+def test_an_applied_patch_is_named(trees):  # noqa: F811
+    _, project, _, (one, _) = trees
+    write(one, "src/a.py")
+    git(one, "add", "-A")
+    git(one, "-c", "user.email=other@example.invalid", "commit", "-qm", "Elsewhere")
+    git(one, "format-patch", "-q", "-1", "-o", str(one.parent / "patches"))
+    start(trees)
+    commit(project, "src/b.py")
+    git(project, "am", "-q", *map(str, (one.parent / "patches").iterdir()))
+    found = found_in(trees)
+    assert (found["made"], found["copied"], found["without_session"]) == (1, 1, 1)
+
+
+def test_an_own_commit_that_git_removed_does_not_hide_the_rest(trees, monkeypatch):  # noqa: F811
+    _, project, _, _ = trees
+    monkeypatch.setattr(session_commits, "_BATCH", 1)
+    known = git(project, "rev-parse", "HEAD")
+    assert list(session_commits._authorship(project, ["0" * 39 + "1", known])) == [known]
+    monkeypatch.setattr(session_commits, "_BATCH", 300)
+    assert list(session_commits._authorship(project, ["0" * 39 + "1", known])) == [known]
+
+
+@pytest.mark.parametrize("message, kind", (
+    ("rebase (reset): 'onto'", "moved"), ("rebase (pick): Work", "copied"), ("cherry-pick: fast-forward", "moved"),
+    ("cherry-pick: Work", "copied"), ("merge two: In-index merge", "made"), ("merge two: Fast-forward", "moved"),
+))
+def test_what_a_log_message_means(message, kind):
+    assert session_commits._kind(message) == kind
+
+
 def test_a_subject_in_another_encoding(trees):  # noqa: F811
     _, project, org, (one, _) = trees
     git(one, "commit", "-q", "--allow-empty", "-m", "Plain")

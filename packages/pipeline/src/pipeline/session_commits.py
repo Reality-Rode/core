@@ -18,6 +18,7 @@ from .redaction import redact_text
 _MOST = 20_000  # Commits looked at in one step.
 _KEPT = 2_000  # Commits remembered for one session.
 _NAMED = 20
+_BATCH = 300  # Commits named in one Git command. Windows limits its length.
 _ENTRY = re.compile(r"([0-9a-f]{40,64}) ([0-9a-f]{40,64}) [^\t]*(?:\t(.*))?")
 
 
@@ -59,13 +60,15 @@ def _kind(message: str) -> str:
     """Tell a new commit from a copy of another one, and from a move to an existing commit."""
     action, _, detail = message.partition(": ")
     verb = action.split(" ", 1)[0]
-    if verb == "cherry-pick" or action == "commit (cherry-pick)":
+    if action == "cherry-pick" and detail == "fast-forward":
+        return "moved"
+    if verb in ("cherry-pick", "am") or action == "commit (cherry-pick)":
         return "copied"
     if verb in ("commit", "revert"):
         return "made"
     if verb in ("rebase", "pull") and (step := re.search(r"\((\w+)\)$", action)):
-        return "moved" if step[1] in ("start", "finish", "abort") else "copied"
-    if verb in ("merge", "pull") and detail.startswith("Merge made by"):
+        return "moved" if step[1] in ("start", "finish", "abort", "reset") else "copied"
+    if verb in ("merge", "pull") and detail.startswith(("Merge made by", "In-index merge")):
         return "made"
     return "moved"
 
@@ -94,8 +97,12 @@ def _makers(data: Path, shas: set[str]) -> dict[str, list[dict[str, Any]]]:
 
 def _authorship(root: Path, shas: list[str]) -> dict[str, str]:
     """Return who wrote each commit and when. Git keeps both when it copies a commit."""
-    log = _read(root, "log", "--no-walk=unsorted", "--no-show-signature", "--format=%H %at %ae", *shas) if shas else ""
-    return dict(line.split(" ", 1) for line in (log or "").splitlines())
+    found: dict[str, str] = {}
+    for first in range(0, len(shas), _BATCH):
+        log = _read(root, "log", "--ignore-missing", "--no-walk=unsorted", "--no-show-signature", "--format=%H %at %ae",
+                    *shas[first:first + _BATCH])
+        found.update(line.split(" ", 1) for line in (log or "").splitlines())
+    return found
 
 
 def _subject(root: Path, sha: str) -> str:
@@ -124,7 +131,7 @@ def inspect(data: Path, state: dict[str, Any], root: Path, head: str) -> dict[st
     if copied:
         # A rebase copies the session's own commits too. Those are not news.
         own = [*made, *(state.get("commits_made") or [])[-200:]]
-        written = _authorship(root, [*copied, *own][:1_000])
+        written = _authorship(root, [*own, *copied][:3_000])
         mine = {written[sha] for sha in own if sha in written}
         copied = [sha for sha in copied if written.get(sha) not in mine]
     kept = state.get("commits_made") or []
