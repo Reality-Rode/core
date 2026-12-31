@@ -38,7 +38,7 @@ Copies are saved, because working folders are often deleted or overwritten. The 
 
 One new Python module, one server plugin and one page section. The hooks and recorders do not change. Previews are not part of exports, organization packs or a dashboard that is open to the network.
 
-- **New dependency:** Pillow. An environment set up earlier needs `python -m pip install "pillow>=12.2"`. Without it, files are still saved and shown, but have no thumbnails.
+- **New dependency:** Pillow. An environment set up earlier needs `python -m pip install "pillow>=12.2"`. Install it before the updated dashboard first opens the page. Without it, files are still saved and open normally, but cards show an icon, and features have no cover. Installing it later does not add thumbnails to files that were already picked up.
 - **Open to the network:** the whole Projects page is now off in that mode, also on the same computer, as Studio saves already are.
 - **Backups** leave the copies out unless `--include-previews` is given. The list of previews is always included, and a restored page shows which copies are missing.
 
@@ -57,6 +57,6 @@ Limits:
 
 - `npm test` in `dashboard`: 304 passed, 0 failed. `npm run build`: passed.
 - Python tests for previews, the project board, Needs you, backups, organization isolation, the live catalog, exports and packs: 380 passed, 2 skipped on Windows.
-- Browser check with a synthetic organization: a shared image appeared within seconds, and changed files were picked up without a reload. Versions, comparison, pin, remove, excluding a folder and undoing that all worked. Real WebM and MP4 clips played. There was no sideways scrolling at 375 px.
+- Browser check with a synthetic organization: a shared image appeared within seconds, and changed files were picked up without a reload. Versions, comparison, pin, remove, excluding a folder and undoing that all worked. Real WebM and MP4 clips played. The page was also checked without Pillow. There was no sideways scrolling at 375 px.
 - Independent code and security reviews ran, and checked the fixes again. A crafted JPEG that kept the decoder busy, lost files after a lock or a restart, and three lower security findings are fixed. Later small fixes were reviewed too.
 - Not run: macOS and Linux by hand, Firefox, Safari, a screen reader, and filling the real 500 MB.

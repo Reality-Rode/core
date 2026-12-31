@@ -58,4 +58,4 @@ Backups leave the copies out unless you add `--include-previews`. See [Back up a
 
 ## Thumbnails need Pillow
 
-Pillow is installed with the pipeline package. In an environment set up before this feature, install the package again or run `python -m pip install "pillow>=12.2"`. Without it, files are still checked and saved, but have no thumbnails. Videos never have one, and neither do JPEG images with more than 100 progressive scans.
+Pillow is installed with the pipeline package. In an environment set up before this feature, install the package again or run `python -m pip install "pillow>=12.2"`. Do this before you open the Projects page for the first time. Without Pillow, files are still checked and saved, but cards show an icon until you open the image, and features have no cover. Files saved that way get a thumbnail only when they are shared again. Videos never have one, and neither do JPEG images with more than 100 progressive scans.
