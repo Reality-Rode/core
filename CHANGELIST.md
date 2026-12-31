@@ -1,23 +1,24 @@
 ## Summary
 
-The pull request policy now says to open every pull request as a draft and mark it ready only when it is safe to merge.
+Managed workflows now ask one small list which programs may run a live step. Codex is the only entry. Its behavior does not change.
 
 ## Changes
 
-- [`knowledge/policy-pr-changelist.md:L36-L43`](https://github.com/Reality-Rode/core/blob/feat/policy-draft-prs/knowledge/policy-pr-changelist.md#L36-L43) adds a "Draft Until Ready" section. It covers when to mark a pull request ready, when to keep it a draft, how to return it to draft and what to do where drafts are unavailable.
-- [`templates/base-software-dev/knowledge/policy-pr-changelist.md:L36-L43`](https://github.com/Reality-Rode/core/blob/feat/policy-draft-prs/templates/base-software-dev/knowledge/policy-pr-changelist.md#L36-L43) adds the same section to the software development starter team, so the two copies stay identical.
+- [`packages/pipeline/src/pipeline/managed_providers.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/managed_providers.py) is new. It holds each program's exact terms (transport, sign-in, program and arguments), checks a request against them and opens the connection.
+- [`workflow_engine.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_engine.py), [`workflow_controller.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_controller.py), [`workflow_references.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_references.py), [`workflow_review_events.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_review_events.py), [`workflow_guides.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_guides.py), [`role_injection_export.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/role_injection_export.py) and [`session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/session_hook.py) use that list instead of their own Codex checks.
+- Role instructions for a step use the model hint of the step's own provider. For Codex and offline runs that is still OpenAI.
+- [`workflow_guard.py`](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/packages/pipeline/src/pipeline/workflow_guard.py) protects the new file from patches made by workflow steps, like the other control files.
 
 ## Why
 
-Some teams merge ready pull requests automatically. An unfinished pull request that is not a draft can then be merged before its reviews and checks are done.
+Step 1 of CC-14 in the [Claude Code plan](https://github.com/Reality-Rode/core/blob/feat/managed-provider-interface/docs/plans/claude-code-compatibility.md). The Codex checks were repeated in six places. A second provider would have needed changes in each.
 
 ## Subsystem Impact
 
-Knowledge and role instructions. The coordinator role receives this policy. Organizations that already exist keep their own copy. No code changes.
-
-The completion hook opens new pull requests as ready today. A separate pull request changes that. This policy is correct with or without it, because the hook leaves an existing draft alone.
+Managed workflow dispatch. Stored runs keep the same format. No new provider can run.
 
 ## Verification
 
-- `pytest packages/pipeline/tests/test_pr_changelist_wiring.py packages/knowledge/tests`: 77 passed.
-- Built the coordinator's instructions from both copies. The new section is included. The tester's instructions, checked as a comparison, do not include it.
+- The existing tests pass unchanged. Full pipeline suite on Windows: 2,588 passed, 3 skipped.
+- New tests keep the exact format of stored Codex runs, refuse every changed term and refuse a mix of terms from different programs.
+- An independent review compared 43,209 combinations of terms with the previous code. Results and errors were identical.
