@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -201,6 +202,70 @@ def test_the_agent_can_complete_its_task(codex, installed):
     assert "Recorded with outcome passed" in run.requests[-1].result("complete")
     [record] = _runs(installed)
     assert record["outcome"] == "passed" and len(_sessions(installed)[run.session]["usage_turns"]) == 1
+
+
+def _calls(*calls):
+    """Make these calls one after another, then finish."""
+    return lambda request: next(([item] for item in calls if not request.result(item["call_id"])), [text("done")])
+
+
+def _write(call_id, path):
+    return call(call_id, "exec_command", cmd=f"echo x > {path}")
+
+
+def test_a_reviewers_edits_are_stopped_until_the_user_allows_one(codex, checkout, installed):
+    doctor = re.search(r"```\n(.+)\n```", next(codex.home.rglob("skills/check/SKILL.md")).read_text(encoding="utf-8"))[1]
+    run = codex.run("Review the login form", _calls(
+        patch("patch", "*** Add File: patch.txt", "+x"), _write("shell", "shell.txt"), call("read", "exec_command", cmd="git log --oneline"),
+        call("check", "exec_command", cmd=doctor)))
+    last = run.requests[-1]
+    assert "may not edit files" in last.result("patch") and "first" in last.result("read")
+    assert "RealityRode is active" in last.result("check")
+    assert [path.name for path in codex.project.glob("*.txt")] == []
+    codex.run(re.search("allow [0-9a-f]{8}", last.result("shell"))[0], _calls(_write("again", "shell.txt"), _write("other", "other.txt")),
+              resume=run.session)
+    assert [path.name for path in codex.project.glob("*.txt")] == ["shell.txt"]
+
+
+def test_the_check_notices_a_plugin_without_the_edit_check(codex, checkout, installed):
+    session = codex.run("Review the login form", _calls(call("read", "exec_command", cmd="git diff"))).session
+    assert _doctor(codex, checkout, "--session", session)[1]["Edit check"][0] == "OK"
+    [hooks] = codex.home.rglob("hooks/hooks.json")  # Codex's own copy, as an update of RealityRode leaves it.
+    old = json.loads(hooks.read_text(encoding="utf-8"))
+    del old["hooks"]["PreToolUse"]
+    hooks.write_text(json.dumps(old), encoding="utf-8")
+    codex.run("Go on", _calls(patch("patch", "*** Add File: patch.txt", "+x")), resume=session)
+    active, checks = _doctor(codex, checkout, "--session", session)
+    assert (codex.project / "patch.txt").exists() and not active and checks["Edit check"][0] == "FAIL"
+
+
+def test_an_agent_cannot_edit_for_a_session_with_limits(codex, installed):
+    first = codex.run("Implement the login form", _done)
+    path = installed / "role-sessions" / f"{first.session}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "assigned_paths": ["src/"]}), encoding="utf-8")
+
+    def script(request):
+        if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent:
+            return _calls(patch("in", "*** Add File: src/child.txt", "+x"), patch("out", "*** Add File: child.txt", "+x"))(request)
+        if not request.result("start"):
+            return [call("start", "spawn_agent", "multi_agent_v1", message="CHILD-TASK implement it", agent_type="default")]
+        agent = json.loads(json.loads(request.result("start")))["agent_id"]
+        return _calls(call("wait", "wait_agent", "multi_agent_v1", targets=[agent], timeout_ms=60_000),
+                      patch("both", "*** Add File: src/main.txt", "+x", "*** Add File: main.txt", "+x"))(request)
+
+    run = codex.run("MAIN-TASK go on", script, resume=first.session)
+    made = sorted(path.relative_to(codex.project).as_posix() for path in codex.project.rglob("*.txt"))
+    assert made == ["src/child.txt"], run.requests[-1].sent[-2000:]
+
+
+@pytest.mark.parametrize("damage", [
+    lambda packages: (packages / "pipeline" / "src" / "pipeline" / "codex_hook.py").write_text("raise ValueError", encoding="utf-8"),
+    shutil.rmtree,
+], ids=["error", "missing"])
+def test_a_broken_checkout_stops_edits(codex, checkout, installed, damage):
+    damage(checkout / "packages")
+    run = codex.run("Implement the login form", _calls(patch("patch", "*** Add File: patch.txt", "+x")))
+    assert "could not be checked" in run.requests[-1].result("patch") and not (codex.project / "patch.txt").exists()
 
 
 def test_remove(codex, installed):

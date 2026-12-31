@@ -1,30 +1,27 @@
 ## Summary
 
-Show that refused approvals have no effect in the playtest and art review queues, and document how each queue returns to manual review. Refs [#107](https://github.com/Reality-Rode/core/issues/107).
+Codex now refuses edits that a session's role does not allow, before they happen. Refs [#162](https://github.com/Reality-Rode/core/issues/162). Closes #182.
 
 ## Changes
 
-- [`packages/pipeline/tests/test_workflow_approvals.py:L321-L332`](https://github.com/Reality-Rode/core/blob/feat/approval-safety-107/packages/pipeline/tests/test_workflow_approvals.py#L321-L332) stands in for a review tool and performs one effect for each new inbox item in either queue.
-- [`packages/pipeline/tests/test_workflow_approvals.py:L347-L384`](https://github.com/Reality-Rode/core/blob/feat/approval-safety-107/packages/pipeline/tests/test_workflow_approvals.py#L347-L384) covers unapproved, denied, revoked, revised, expired, paused, restored and mode-changed requests, and one sent to the other queue.
-- [`packages/pipeline/tests/test_workflow_approvals.py:L388-L410`](https://github.com/Reality-Rode/core/blob/feat/approval-safety-107/packages/pipeline/tests/test_workflow_approvals.py#L388-L410) stops a delivery before and after the save. A retry gives one effect and spends one delivery.
-- [`packages/pipeline/tests/test_workflow_approvals.py:L413-L448`](https://github.com/Reality-Rode/core/blob/feat/approval-safety-107/packages/pipeline/tests/test_workflow_approvals.py#L413-L448) spends one queue's limit, returns it to assisted approval and delivers from the other queue.
-- [`docs/plans/action-approvals.md`](https://github.com/Reality-Rode/core/blob/feat/approval-safety-107/docs/plans/action-approvals.md#when-manual-review-resumes) lists what stops a queue and how the owner continues.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-edit-checks/packages/pipeline/src/pipeline/codex_hook.py#L1) checks each call with the same limits as Claude Code. It reads every file in a patch.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L449`](https://github.com/Reality-Rode/core/blob/feat/codex-edit-checks/packages/pipeline/src/pipeline/claude_hook.py#L449) lets an adapter name its own harmless tools, find a call's files and decide how to ask. Claude Code behaves as before.
+- [`integrations/codex/realityrode.py:L17`](https://github.com/Reality-Rode/core/blob/feat/codex-edit-checks/integrations/codex/realityrode.py#L17) refuses the call if RealityRode itself fails to start.
+- [`docs/codex.md:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-edit-checks/docs/codex.md#L1) and [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/codex-edit-checks/docs/provider-parity.md#L1) are updated.
 
 ## Why
 
-Existing tests checked most refusals one at a time, some only in memory. Nothing counted effects across both queues, tested an interrupted save, or told the owner when manual review resumes.
+A reviewer's edit in Codex went through and was reported only when the task was recorded.
 
 ## Subsystem Impact
 
-Tests and documentation only. The approval code already behaved as the issue asks, so it is unchanged. External actions stay off.
+- **New behavior:** Codex cannot ask the user from a hook, and runs the call if a hook tries. So a reviewer or tester is refused commands that could change something, including tests. The user allows one by replying `allow <code>`. For a tool from an MCP server, that covers every call to the tool.
+- **Limit:** Codex runs the call if the hook takes over a minute or its Python program is gone. The Git check still reports the change.
+- **Limit:** with assigned paths, only patches are stopped. Other shell writes are reported at the end, as in Claude Code.
+- After an update, repeat the plugin setup and trust the new hook.
 
 ## Verification
 
-On Linux with Python 3.12, with disposable credentials and synthetic runs:
-
-- The 12 new test cases pass, along with 37 existing approval tests.
-- A code review found one documentation error. Recovering from a changed policy needs a new managed run, and the guide now says so.
-
-## Remaining work
-
-Unattended use still depends on [#98](https://github.com/Reality-Rode/core/issues/98), which has draft PR [#165](https://github.com/Reality-Rode/core/pull/165), and on [#106](https://github.com/Reality-Rode/core/issues/106). Issue #107 stays open until those are settled.
+- `tests/codex_cli` runs Codex 0.180.0 with scripted replies: a reviewer's patch and shell write, a user's permission, an agent and its parent with assigned paths, and a broken or missing `packages` folder.
+- A timeout, a missing script and a missing Python program were checked by hand on Linux.
+- Not tested: a real model or account, the desktop app and macOS.
