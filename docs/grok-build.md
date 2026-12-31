@@ -35,7 +35,7 @@ The plugin is on in every project. To turn it off, run `grok plugin disable real
 - **Your first message chooses a role.** Later messages keep the role.
 - **The role's rules arrive with the first tool result**, because Grok Build does not let a plugin add text to your message. Until then, edits and most commands are stopped, and Grok is told to list the folder first. An answer without any tool call does not have the rules.
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
-- **Other commands, including tests, need your permission** in these roles. Grok Build asks you, even if you approve everything automatically. In a `grok -p` run nobody can answer, so the command is stopped and Grok says what it could not do.
+- **Other commands, including tests, need your permission** in these roles. Grok Build asks you, even if you approve everything automatically. In a `grok -p` run nobody can answer, so the command is stopped and Grok says what it could not do. If you start a session in the terminal and resume it with `grok -p`, the run ends at such a command instead.
 - **If a role has assigned paths**, edits to other files are stopped. Other shell commands can still write there, and the record reports it.
 - **A finished task** is recorded by Grok with its outcome, or with `/realityrode:complete`. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask Grok. Its session notes hold the commands.

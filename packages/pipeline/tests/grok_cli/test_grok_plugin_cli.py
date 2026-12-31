@@ -142,6 +142,17 @@ def test_a_reviewer_cannot_edit(grok, installed):
     assert _problems(installed) == []
 
 
+def test_an_agent_is_told_when_nobody_can_answer(grok, installed):
+    def script(request):
+        if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent:
+            return _steps(shell("shell", "echo x > other.py"))(request)
+        return _steps(LOOK, call("start", "spawn_subagent", prompt="CHILD-TASK", description="child", background=False))(request)
+
+    run = grok.run("MAIN-TASK Review the diff", script)
+    assert any("nobody can allow it" in (request.result("shell") or "") for request in run.requests)
+    assert not (grok.project / "other.py").exists()
+
+
 def test_agents_have_their_own_roles_and_records(grok, installed):
     def script(request):
         if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent:
@@ -159,6 +170,13 @@ def test_agents_have_their_own_roles_and_records(grok, installed):
     assert _has(child, sessions[key]["pack_text"]) and f"{ACTIVE}{key}" in child.sent
     [record] = _runs(installed)
     assert record["id"] == f"run-{key}-1"
+
+
+def test_an_edit_in_the_first_reply_waits_too(grok, installed):
+    """Grok Build checks every call of a reply before it runs the first one."""
+    write = call("write", "write", file_path="new.py", content="x\n")
+    last = grok.run("Implement a file", lambda request: [text("done")] if request.result("look") else [LOOK, write]).requests[-1]
+    assert ACTIVE in last.sent and "Run list_dir" in last.result("write") and not (grok.project / "new.py").exists()
 
 
 def test_the_session_can_complete_its_task_and_change_role(grok, checkout, installed):

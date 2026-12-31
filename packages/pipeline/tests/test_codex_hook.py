@@ -237,6 +237,7 @@ def test_a_session_with_assigned_paths_cannot_go_around_them(fire):
     assert all("cannot be checked" in _refusal(fire, _shell(command)) for command in commands)
     assert _refusal(fire, _shell("pytest -q")) is None
     assert _refusal(fire, _shell(f"python -m pipeline.codex_hook new-task --session {SESSION} --task x"))
+    assert _refusal(fire, _shell(f"python -m pipeline.opencode_hook new-task --session {SESSION} --task x"))
 
 
 def test_a_handoff_ends_the_users_permissions(fire):

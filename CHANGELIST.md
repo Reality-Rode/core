@@ -1,26 +1,29 @@
 ## Summary
 
-OpenCode sessions now show their token use and get a warning when they grow too large. Closes [#188](https://github.com/Reality-Rode/core/issues/188). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
+Grok Build, xAI's coding command, can now use RealityRode. Each session gets a role and its rules, has its edits checked and is recorded. Refs [#162](https://github.com/Reality-Rode/core/issues/162).
 
 ## Changes
 
-- [`integrations/opencode/realityrode.js:L70`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/integrations/opencode/realityrode.js#L70) passes the token counts of each finished reply to the hook adapter, and tells it about a compaction.
-- [`packages/pipeline/src/pipeline/claude_usage.py:L125`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/packages/pipeline/src/pipeline/claude_usage.py#L125) saves them in the form it already uses for Claude Code, in a separate `opencode-usage` folder. The usage report and the watchdog then read both.
-- [`packages/pipeline/src/pipeline/opencode_hook.py:L31`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/packages/pipeline/src/pipeline/opencode_hook.py#L31) uses the shared size check.
-- [`docs/opencode.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/docs/opencode.md#L1) and [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-usage/docs/provider-parity.md#L1) are updated.
+- [`packages/pipeline/src/pipeline/grok_hook.py:L27`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/grok_hook.py#L27) reuses the Claude Code hook adapter and holds what differs in Grok Build.
+- [`packages/pipeline/src/pipeline/grok_plugin.py:L26`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/grok_plugin.py#L26) writes the plugin for this computer and adds the health check. The launcher and two skills are in `integrations/grok`.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L433`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/claude_hook.py#L433) splits two steps out of the session start, so that Grok Build can use them. A session with assigned paths now also asks before it changes its limits through the OpenCode adapter, which was missing from that check.
+- [`packages/pipeline/src/pipeline/redaction.py:L19`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/redaction.py#L19) removes xAI keys from saved text.
+- [`packages/pipeline/src/pipeline/records_move.py:L146`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/records_move.py#L146) moves Grok Build sessions with the other records.
+- [`.github/workflows/ci.yml:L288`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/.github/workflows/ci.yml#L288) runs the tests with the real program on Linux and Windows.
+- [`docs/grok-build.md:L1`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/docs/grok-build.md#L1) is the guide. [`docs/provider-parity.md`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/docs/provider-parity.md) lists what works and what is missing.
 
 ## Why
 
-OpenCode sessions showed token use as unavailable, and nothing warned about a large one.
+RealityRode worked with Claude Code, Codex and OpenCode, but not with Grok Build.
 
 ## Subsystem Impact
 
-- Only counts, the model, the provider and the time are saved. No message text is read.
-- The warning can come one call late, because OpenCode reports a reply's size after its calls.
-- Claude Code's files and rows are unchanged.
+- Grok Build drops text that a hook adds to a message. The role's rules therefore arrive with the first tool result, and edits are stopped until then. An answer without any tool call does not have the rules.
+- Grok Build also loads RealityRode's Claude Code plugin, which can't start there and stops every tool call. The new plugin replaces it. The guide says how to turn it off without the new plugin.
+- Nothing changes for people who do not install the plugin.
 
 ## Verification
 
-- OpenCode 1.19.6 with scripted replies and known counts: a session with an agent matched hand-worked totals with cached and reasoning tokens. Missing counts showed as unavailable. A large session got one warning, and a compaction cleared it.
-- Unit tests: a repeated reply counts once, and replies with missing counts are left out.
-- Not tested: a real model, an account or a Mac.
+- Grok Build 1.0.122 with scripted replies on Linux: admission, late role rules, a reviewer that cannot edit, agents, completion, a role change, a failing check, the size warning, a compaction and the knowledge server.
+- Unit tests cover the adapter. The Claude Code, Codex and OpenCode adapter tests still pass.
+- Not tested: a real model, an account, the full-screen terminal, the desktop app or a Mac. Token use and role agents are not built yet.

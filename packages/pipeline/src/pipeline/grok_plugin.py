@@ -40,10 +40,10 @@ def build(folder: Path, launcher: list[str]) -> None:
                                  **({"failClosed": True} if event == "PreToolUse" else {})}]}]
              for event in grok_hook.Adapter.events}
     _write(folder / "hooks" / "hooks.json", {"hooks": hooks})
-    doctor = " ".join(_quoted(part) for part in [*launcher, "doctor"])
+    # Forward slashes work in PowerShell and Bash.
+    doctor = " ".join(_quoted(part.replace("\\", "/") if os.name == "nt" else part) for part in [*launcher, "doctor"])
     for skill in (find_code_root() / "integrations" / "grok" / "skills").glob("*/SKILL.md"):
-        # PowerShell needs this before a quoted program.
-        text = skill.read_text(encoding="utf-8").replace("{doctor}", f"& {doctor}" if os.name == "nt" else doctor)
+        text = skill.read_text(encoding="utf-8").replace("{doctor}", doctor)
         _write(folder / "skills" / skill.parent.name / "SKILL.md", text)
 
 

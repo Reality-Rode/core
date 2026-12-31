@@ -94,6 +94,29 @@ def test_a_compaction_sends_the_role_pack_once_more(fire):
     assert _tool(fire, "PostToolUse", "list_dir")["additionalContext"].count(ACTIVE) == 1
 
 
+def test_a_compacted_agent_gets_its_role_pack_again(fire):
+    _start(fire)
+    fire("SubagentStart", agent_id=AGENT, agent_type="general-purpose")
+    own = {"session_id": AGENT, "agent_type": "general-purpose"}
+    assert _tool(fire, "PostToolUse", "list_dir", **own) == {}
+    assert fire("PostCompact", trigger="auto", **own) == {}
+    assert _decision(fire, "write", tool_input={"file_path": "a.py"}, **own) == "deny"
+    assert f"{ACTIVE}{SESSION}-{AGENT}" in _tool(fire, "PostToolUse", "list_dir", **own)["additionalContext"]
+
+
+@pytest.mark.parametrize("later", [("SessionStart", {"source": "load"}), ("UserPromptSubmit", {"prompt": "Go on"}), None])
+def test_a_hook_that_stopped_early_does_not_lose_the_role_pack(fire, monkeypatch, later):
+    with monkeypatch.context() as patch:
+        patch.setattr(claude_hook, "fit_pack", lambda *args: 1 / 0)
+        fire("UserPromptSubmit", prompt=IMPLEMENT)
+    if later:
+        fire(later[0], **later[1])
+    assert _decision(fire, "write", tool_input={"file_path": "a.py"}) == "deny"
+    assert _tool(fire, "PostToolUse", "list_dir")["additionalContext"].count(ACTIVE) == 1
+    assert _decision(fire, "write", tool_input={"file_path": "a.py"}) is None
+    assert _tool(fire, "PostToolUse", "list_dir") == {}
+
+
 def test_a_failed_admission_leaves_the_session_read_only(fire):
     reply = _tool(fire, "PreToolUse", "write", tool_input={"file_path": "a.py"})
     assert reply["permissionDecision"] == "deny" and "not admitted" in reply["permissionDecisionReason"]
@@ -111,16 +134,27 @@ def test_every_edit_tool_stays_in_the_assigned_paths(fire, tool, name):
         assert _decision(fire, tool, tool_input={name: path}) is None, path
     for path in (str(outside), "b.py", outside.as_uri(), "src/../b.py", "~/src/a.py"):
         assert _decision(fire, tool, tool_input={name: path}) == "deny", path
+    assert _decision(fire, tool, tool_input={name: "src/~$notes.md"}) is None
+    assert _decision(fire, tool, tool_input={name: "~$notes.md"}) == "deny"  # A file here, not somebody's home folder.
+    assert not list((fire.data / "grok-sessions" / "last-hooks").glob("*.txt"))
     assert _decision(fire, tool) == "deny"  # It names no file.
     assert _decision(fire, tool, cwd=str(fire.project / "src"), tool_input={name: "a.py"}) is None
 
 
 def test_a_reading_role_asks_unless_nobody_can_answer(fire, tmp_path):
     _start(fire, "Review the diff")
-    log = tmp_path / "updates.jsonl"
-    call = {"tool_input": {"command": "make test"}, "transcript_path": str(log)}
+    fire("SubagentStart", agent_id=AGENT, agent_type="general-purpose")
+    own = {"session_id": AGENT, "agent_type": "general-purpose"}
+    logs = tmp_path / "sessions" / "a project"
+    for name, kind in ((SESSION, "interactive"), (AGENT, "subagent")):
+        (logs / name).mkdir(parents=True)
+        (logs / name / "summary.json").write_text(json.dumps({"session_kind": kind}))
+    call = {"tool_input": {"command": "make test"}, "transcript_path": str(logs / SESSION / "updates.jsonl")}
+    agent_call = {**call, "transcript_path": str(logs / AGENT / "updates.jsonl"), **own}
+    assert _decision(fire, "run_terminal_command", **agent_call) == "ask"
     assert _decision(fire, "run_terminal_command", **call) == _decision(fire, "monitor", **call) == "ask"
-    (tmp_path / "summary.json").write_text('{"session_kind": "headless"}')
+    (logs / SESSION / "summary.json").write_text('{"session_kind": "headless"}')
+    assert _decision(fire, "run_terminal_command", **agent_call) == "deny"
     reply = _tool(fire, "PreToolUse", "run_terminal_command", **call)
     assert reply["permissionDecision"] == "deny" and len(reply["permissionDecisionReason"]) < 256
     for name in ("realityrode-knowledge__retrieve", "plugin_realityrode_realityrode-knowledge__search"):

@@ -67,7 +67,7 @@ POLICY_MATCHER = f"^(?!({'|'.join(_OTHER_TOOLS)})$)"
 POLICY_ON_FAILURE = "block"
 MIN_VERSION = (2, 1, 295)
 # The plugin starts this module through realityrode.py. Windows ignores the case of file names.
-_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|grok|session)_hook|realityrode\.py", re.IGNORECASE)
+_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|grok|opencode|session)_hook|realityrode\.py", re.IGNORECASE)
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
 
@@ -425,11 +425,19 @@ class Adapter:
             (self.folder(key) / "ended").unlink(missing_ok=True)
             if state := self.load(key):
                 if event.get("source") == "compact":
-                    self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
-                    self.new_warning(state, {"verdict": "ok"})
-                    state.update(watched=0, compacted=time.time())
+                    self.reset_size(state)
                 self.save(key, state)  # A resumed session is active again.
                 reply = _context_reply(event, self.context(key, state, self.show(key, state)))
+        return self.recover(key, reply)
+
+    def reset_size(self, state: dict[str, Any]) -> None:
+        """A compaction made the conversation small again."""
+        self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
+        self.new_warning(state, {"verdict": "ok"})
+        state.update(watched=0, compacted=time.time())
+
+    def recover(self, key: str, reply: dict[str, Any]) -> dict[str, Any]:
+        """Record what earlier sessions left behind, and tell the user about it."""
         retry, stopped = self.sweep(key)
         notices = []
         if retry:

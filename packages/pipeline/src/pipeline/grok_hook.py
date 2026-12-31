@@ -83,10 +83,10 @@ class Adapter(claude_hook.Adapter):
 
     # The role pack waits for a tool result
 
-    starting = False
+    waits = False  # Whether this event's reply cannot reach the model.
 
     def _keep(self, key: str, reply: dict[str, Any]) -> dict[str, Any]:
-        """Save the text that Grok Build would drop."""
+        """Save a notice that Grok Build would drop."""
         output = reply.pop("hookSpecificOutput", None) or {}
         if text := output.get("additionalContext"):
             with self.lock(key):
@@ -96,42 +96,55 @@ class Adapter(claude_hook.Adapter):
         return reply
 
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
-        text = super().context(key, state, reply)
-        if not self.starting and state.pop("waiting", None):  # A command such as `role` prints the new text itself.
-            self.save(key, state)
-        return text
+        """Return the role pack, or save it to wait. One write marks it as delivered, so a hook that stops cannot lose it."""
+        text = super().context(key, {**state, "delivered": True}, reply)
+        state.update(delivered=True, waiting=text if self.waits else None)
+        self.save(key, state)
+        return "" if self.waits else text
 
     def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
-        """Add nothing. A reopened conversation still holds the role pack, or it is still waiting.
-
-        This can run at the same time as the first prompt, so it must not touch the text that waits.
-        """
-        self.starting = True
-        reply = super().session_start(event)
-        reply.pop("hookSpecificOutput", None)
-        return reply
+        """Add nothing. A reopened conversation still holds the role pack, or it is still waiting."""
+        key = claude_hook._identifier(event, "session_id")
+        with self.lock(key):
+            (self.folder(key) / "ended").unlink(missing_ok=True)
+            if state := self.load(key):
+                self.save(key, state)  # A resumed session is active again.
+        return self.recover(key, {})
 
     def compacted(self, event: dict[str, Any]) -> dict[str, Any]:
         """The summary may have lost the role pack, so send it again."""
-        key = claude_hook._actor(event)
-        return self._keep(key, super().session_start({**event, "session_id": key, "source": "compact"}))
+        self.waits, key = True, claude_hook._actor(event)
+        with self.lock(key):
+            if state := self.load(key):
+                self.reset_size(state)
+                self.context(key, state, self.show(key, state))
+        return {}
 
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
         # An agent's instructions arrive as a prompt too. SubagentStart already admitted it.
         if self._is_agent(event):
             return {}
+        self.waits = True
         return self._keep(claude_hook._identifier(event, "session_id"), super().prompt(event))
+
+    @staticmethod
+    def _missing(state: dict[str, Any] | None) -> bool:
+        """Whether the model has not received its role pack. Delivery is not marked if the hook stopped early."""
+        return bool(state) and bool(state.get("waiting") or not state.get("delivered"))
 
     def tool(self, event: dict[str, Any]) -> dict[str, Any]:
         reply, key = super().tool(event), claude_hook._actor(event)
-        if not (self.load(key) or {}).get("waiting"):
+        if not self._missing(self.load(key)):
             return reply
         with self.lock(key):
-            state = self.load(key) or {}
-            text = state.pop("waiting", None)
-            if not text:
+            state = self.load(key)
+            if not self._missing(state):
                 return reply  # A parallel call brought it.
-            self.save(key, state)
+            if state.get("delivered"):
+                text = state.pop("waiting")
+                self.save(key, state)
+            else:
+                text = self.context(key, state, self.show(key, state))
         notice = (reply.get("hookSpecificOutput") or {}).get("additionalContext")
         return {**reply, **claude_hook._context_reply(event, "\n\n".join(filter(None, (text, notice))))}
 
@@ -142,7 +155,7 @@ class Adapter(claude_hook.Adapter):
         reads = (tool in self.other_tools or claude_hook._READING_MCP_TOOL.fullmatch(tool)
                  or tool == "Bash" and claude_hook._only_reads(command))
         # Grok Build shows the model only the first 256 characters of a refusal, so it cannot hold the role pack.
-        if not reads and (self.load(claude_hook._actor(event)) or {}).get("waiting"):
+        if not reads and self._missing(self.load(claude_hook._actor(event))):
             return claude_hook._decision("deny", (
                 "Your role instructions come with the next result. Run list_dir on the project first, read them, "
                 "then repeat this call if they allow it."))
@@ -150,10 +163,12 @@ class Adapter(claude_hook.Adapter):
 
     def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
         """Let the user decide. In a `grok -p` run nobody can, and Grok Build would end the run there."""
+        # An agent has its own log, which does not say this. The log of the session that owns it does.
+        folder = Path(str(event.get("transcript_path") or "")).parent
         try:
-            summary = json.loads(Path(event["transcript_path"]).with_name("summary.json").read_text(encoding="utf-8"))
-            headless = summary["session_kind"] == "headless"
-        except (KeyError, OSError, TypeError, ValueError):
+            summary = next(folder.parent.parent.glob(f"*/{claude_hook._identifier(event, 'session_id')}/summary.json"))
+            headless = json.loads(summary.read_text(encoding="utf-8"))["session_kind"] == "headless"
+        except (KeyError, OSError, StopIteration, TypeError, ValueError):
             headless = False
         if not headless:
             return super().ask(event, state, reason)
@@ -176,7 +191,8 @@ def _full(path: str, event: dict[str, Any]) -> str:
     """Return the file that Grok Build opens. It also accepts a file address and `~`."""
     if path.startswith("file://"):
         path = url2pathname(urlsplit(path).path)
-    return str(Path(str(event.get("cwd") or ".")) / Path(path).expanduser())
+    file = Path(path)
+    return str(Path(str(event.get("cwd") or ".")) / (file.expanduser() if file.parts[:1] == ("~",) else file))
 
 
 def _last_size(path: Path, after: float) -> int | None:

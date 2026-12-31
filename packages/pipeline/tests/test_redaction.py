@@ -27,6 +27,7 @@ def test_redact_bearer_and_provider_keys() -> None:
     sample = (
         "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig "
         "openai=sk-proj-1234567890abcdef123456 "
+        "xAI key xai-1234567890abcdef123456 "
         "gh=ghp_1234567890abcdefghij123456 "
         "pat=github_pat_1234567890_abcdefghij123456 "
         "aws=AKIAIOSFODNN7EXAMPLE"
@@ -35,6 +36,7 @@ def test_redact_bearer_and_provider_keys() -> None:
     assert "Bearer [REDACTED]" in out
     assert "eyJhbGci" not in out
     assert "sk-proj-" not in out
+    assert "xai-" not in out
     assert "ghp_" not in out
     assert "github_pat_" not in out
     assert "AKIAIOSFODNN7EXAMPLE" not in out
