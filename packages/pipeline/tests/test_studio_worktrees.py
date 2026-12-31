@@ -83,11 +83,12 @@ def test_a_reported_write_to_another_checkout_fails(trees):
     cli("admit", *ENGINEER, "--repo", str(one), session="first")
     cli("admit", *REVIEWER, "--repo", str(two), session="reader")
     write(project, "src/x.py")
-    for path in (project / "src/x.py", f"../{two.name}/src/x.py"):
+    for path in (project / "src/x.py", f"../{two.name}/src/x.py", f"src/a.py,{project / 'src/x.py'}"):
         result = record(cli, "first", f"edit_file {path}")
         assert not result["passed"] and result["git_check"]["violations"] == ["assigned-paths"]
     assert record(cli, "reader", f"write_file {project / 'src/x.py'}")["git_check"]["violations"] == ["edit-code"]
     assert record(cli, "first", f"edit_file {one / 'src/x.py'}")["passed"]
+    assert record(cli, "first", f"edit_file src/x.py based on {project / 'src/x.py'}")["passed"]
 
 
 def test_a_session_keeps_the_folder_it_started_in(trees):
@@ -247,14 +248,35 @@ def test_another_organizations_project_folder_stays_its_own(routed_tree, harness
     assert not (root / "orgs" / "example" / "data" / "role-sessions").exists()
 
 
-def test_a_session_from_before_the_team_applied_can_be_recorded(routed_tree, monkeypatch):
+@pytest.mark.parametrize("name", ("example", "default"))
+def test_a_session_from_before_the_team_applied_can_be_recorded(routed_tree, harness, monkeypatch, name):  # noqa: F811
     cli, _, one = routed_tree
+    if name == "default":
+        shutil.copytree(harness[0] / "orgs" / "example" / "knowledge", harness[0] / "knowledge", dirs_exist_ok=True)
     monkeypatch.chdir(one)
     with monkeypatch.context() as before:
         before.setattr(session_hook, "_session_route", lambda *_: None)
-        assert "team_id" not in cli("admit", "--session", "old", "--org", "example", "--task", "Dash brief")
-    result = cli("record", "--session", "old", "--org", "example", "--actions", "read_file a", "--outcome", "passed")
-    assert result["passed"]
+        reply = cli("admit", "--session", "old", "--org", name, "--workflow", "game-delivery", "--task", "Dash brief",
+                    *(("--repo", str(one)) if name == "default" else ()))
+        assert reply["org_id"] == name and "team_id" not in reply
+    named = (("--org", name),) if name == "example" else (("--org", name), ())
+    for choice in named:
+        where = ("--repo", str(one)) if name == "default" else ()
+        assert "error" not in cli("record", "--session", "old", *choice, "--actions", "read_file a", "--outcome", "passed", *where)
+
+
+def test_an_organization_that_shares_the_repository_without_a_team(routed_tree, harness, tmp_path, monkeypatch):  # noqa: F811
+    cli, project, one = routed_tree
+    root = harness[0]
+    shutil.copytree(root / "orgs" / "example" / "knowledge", root / "orgs" / "bee" / "knowledge")
+    manifest = yaml.safe_load((root / "orgs" / "example" / "org.yaml").read_text(encoding="utf-8"))
+    manifest.update(id="bee", name="Bee", target_repo={"path": str(one), "default_branch": "main"})
+    (root / "orgs" / "bee" / "org.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    third = tmp_path / "third"
+    git(project, "worktree", "add", "-q", str(third))
+    monkeypatch.chdir(tmp_path)
+    reply = cli("admit", "--session", "s", "--org", "bee", "--task", "Dash brief", "--repo", str(third))
+    assert reply["org_id"] == "bee" and reply["studio_worktree"] == str(third.resolve())
 
 
 def test_a_missing_folder_is_named(routed_tree, tmp_path):

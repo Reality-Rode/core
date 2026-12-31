@@ -22,7 +22,7 @@ Studio admission, records, handoffs, reviews and token use. Organizations that u
 
 - **Bringing work in still changes the shared project folder.** Other sessions open there can fail their next check. The guide says to keep only short sessions there.
 - A worktree under an assigned project folder, such as `.claude/worktrees`, used to be checked as the project folder without a warning. It is now checked itself. A session that was open there before the update must be started again.
-- A worktree outside the project folder used to have no team, and commands there went to the default organization. They now go to the project's organization and team. Naming a different organization with `--org` is refused, as it already is in the project folder. A session that started there without a team can still be recorded.
+- A worktree outside the project folder used to have no team, and commands there went to the default organization. They now go to the project's organization and team. Naming a different organization with `--org` is refused, as it already is in the project folder. A session that started there before the update stays in its organization and can still be recorded.
 - If a worktree is removed before its session is recorded, the session cannot be recorded until the worktree is back.
 
 This is stacked on [#179](https://github.com/Reality-Rode/core/pull/179) and stays a draft until that is merged.

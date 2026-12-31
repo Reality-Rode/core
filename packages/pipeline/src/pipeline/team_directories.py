@@ -302,6 +302,11 @@ def match_worktree_team(root: Path, directory: Path, org_id: str | None = None) 
         # A worktree can be another organization's own project folder. It is then not a copy of this project.
         if not found or project_owner(root, studio_worktrees.checkout_root(here)):
             return None
+        if org_id not in (None, "default", *(item[0] for item in found)):
+            # The requested organization may share the repository without having assigned folders.
+            _, manifest = _team_scope(root, org_id)
+            if manifest and manifest.target_repo and studio_worktrees.find(root / manifest.target_repo.path, here):
+                return None
         if len(found) > 1:
             found = [item for item in found if item[0] == org_id]
             if not found:
