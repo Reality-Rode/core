@@ -1,26 +1,36 @@
 ## Summary
 
-When an active role outside the selected workflow fits a task clearly better, the admission reply now names it and says which ticket or workflow offers it. The chosen role and all permissions stay the same. Fixes [#146](https://github.com/Reality-Rode/core/issues/146).
+When several sessions share a checkout, each one now answers only for its own changes. A change that another session recorded is credited to that session, for every role and in Studio. A change with no known author is reported as unknown, apart from a proven violation. Admission warns when other sessions use the same checkout. Fixes [#148](https://github.com/Reality-Rode/core/issues/148).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/session_hook.py:L1249-L1291`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/session_hook.py#L1249-L1291) matches the task a second time against every role that the organization and team may use, for Studio organizations and directory teams only. It adds `outside_role` when such a role scores at least 1.5 higher than every step of the workflow.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1689`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/session_hook.py#L1689) writes the note, with the options that start the role, or advice to ask the owner.
-- [`packages/pipeline/src/pipeline/claude_hook.py:L324`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/claude_hook.py#L324) tells the user in Claude Code and Codex. Their adapters can't select another workflow themselves.
-- [`packages/pipeline/tests/test_role_outside_workflow.py:L1`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/tests/test_role_outside_workflow.py#L1) uses disposable organizations: a matching task, unrelated tasks, and roles that are excluded, inactive or not in the team. It also follows the advice in the note.
+- [`docs/plans/shared-checkout-attribution.md:L1`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/docs/plans/shared-checkout-attribution.md#L1) is the short design: the rules, the warning and the limits.
+- [`packages/pipeline/src/pipeline/git_enforcement.py:L763-L806`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_enforcement.py#L763-L806) applies recorded evidence to sessions that may edit and to Studio, with Studio's passive Git commands.
+- [`packages/pipeline/src/pipeline/git_enforcement.py:L674-L694`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_enforcement.py#L674-L694) separates changes that the session reported (`declared`) from changes by an unknown author (`ambiguous`). Both still fail the record.
+- [`packages/pipeline/src/pipeline/git_attribution.py:L32`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_attribution.py#L32) lets every session with assigned paths leave evidence, not only the implementer.
+- [`packages/pipeline/src/pipeline/git_attribution.py:L122`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_attribution.py#L122) understands a reported path however it is written, so that a session can't be excused for a change it reported.
+- [`packages/pipeline/src/pipeline/git_attribution.py:L336`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_attribution.py#L336) remembers an overwrite of recorded work, so that the writer repeating its record does not hide it.
+- [`packages/pipeline/src/pipeline/session_hook.py:L3055`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/session_hook.py#L3055) still saves evidence when only unknown changes failed the record. Otherwise two unfinished sessions could never clear each other.
+- [`packages/pipeline/src/pipeline/session_hook.py:L408`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/session_hook.py#L408) finds other sessions in the same checkout, and [`packages/pipeline/src/pipeline/claude_hook.py:L309`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/claude_hook.py#L309) passes the warning on in Claude Code.
+- [`packages/pipeline/tests/test_shared_checkout.py:L1`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/tests/test_shared_checkout.py#L1) runs two and three sessions at once, in the default and a Studio organization. Two expectations in [`packages/pipeline/tests/test_git_attribution.py:L139`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/tests/test_git_attribution.py#L139) and the test of unproven edits changed, because unknown and reported changes are now separate.
 
 ## Why
 
-These organizations choose only among the steps of the workflow. A better role was left out without a sign that it exists.
+The Git check compares the whole checkout, so a session failed for files that others had changed.
 
 ## Subsystem Impact
 
-Role suggestion for Studio organizations and directory teams, for every provider. Matching runs twice there, which adds about 0.02 seconds for a short task.
+Git enforcement, records, handoffs and admission, for every provider and organization.
+
+- An unfinished session has left no evidence, so its changes stay unknown and other records fail until it records. Commits, deletions and sessions without assigned paths also leave no evidence. Separate worktrees are still the best protection.
+- Evidence rests on what sessions report. If a writer repeats its record right after another session overwrote the file, and that session has not recorded or tried to hand off yet, the overwrite is credited to the writer. The check can't tell this from a real second edit.
+
+This is stacked on [#173](https://github.com/Reality-Rode/core/pull/173) and stays a draft until that is merged.
 
 ## Verification
 
 On Linux with Python 3.13:
 
-- `pytest -n4` in `packages/pipeline`, on this branch together with the next one ([#179](https://github.com/Reality-Rode/core/pull/179)): 3,778 passed, 33 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change. On this branch alone, the 636 tests for roles, sessions and hooks passed.
+- `pytest -n4` in `packages/pipeline`, on this branch with the three below it: 3,346 passed, 20 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
 - `python -m pipeline.ci_gate`: passed.
-- An independent review compared 270 replies with the branch below this one and found no change to any role, confidence, refusal or permission. It found that the first version's advice left out options, which is fixed and tested.
+- An independent review ran its own scenarios three times. It found ways to excuse an overwrite or a reported write, and documentation sessions that could never clear each other. These are fixed and tested, and the last review found nothing blocking.
