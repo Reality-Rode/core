@@ -1,25 +1,22 @@
 ## Summary
 
-Study whether Claude Code can run managed workflow steps with the guarantees Codex gives today (CC-13). No product code changes.
+New users get one guide for RealityRode with Claude Code, from install to removal.
 
 ## Changes
 
-- [`docs/plans/claude-isolation.md:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/docs/plans/claude-isolation.md#L1) compares the options, marks each guarantee and recommends one.
-- [`packages/pipeline/tests/claude_code/isolation/test_print_mode.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/test_print_mode.py#L1) tests the installed program with planted files, plugins, commands and variables.
-- [`packages/pipeline/tests/claude_code/isolation/test_agent_sdk.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/test_agent_sdk.py#L1) and [`packages/pipeline/tests/claude_code/isolation/test_container.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/test_container.py#L1) test the Agent SDK and a locked-down container. Both skip unless set up.
-- [`packages/pipeline/tests/claude_code/isolation/isolation_kit.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/isolation_kit.py#L1) holds the strict flags and the check that runs before any text is sent.
-- [`packages/pipeline/tests/claude_code/claude_rig.py:L95`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/claude_rig.py#L95) also records text that is sent only to count tokens.
+- [`docs/claude-code.md`](https://github.com/Reality-Rode/core/blob/docs/claude-setup-guide-cc15/docs/claude-code.md) is new. It covers what you need, installing once, turning it on for a project, a first session, optional extras, updating and removing.
+- [`README.md`](https://github.com/Reality-Rode/core/blob/docs/claude-setup-guide-cc15/README.md) links to it from "Start here" and from the Claude Code section.
 
 ## Why
 
-CC-14 needed an option chosen from evidence. The owner chose option A, the installed program.
+Step 1 of CC-15 in the [Claude Code plan](https://github.com/Reality-Rode/core/blob/docs/claude-setup-guide-cc15/docs/plans/claude-code-compatibility.md). The steps were spread over three pages.
 
 ## Subsystem Impact
 
-Documentation and tests only. The Claude Code jobs in CI also run the new print mode tests.
+Documentation only.
 
 ## Verification
 
-- All 34 isolation tests pass offline on Windows with Claude Code 2.1.358, Agent SDK 0.2.205 and a Linux container.
-- No account was used and no request left the computer.
-- An independent review found two gaps in the first version. Both are closed and tested: messages from other sessions, and a check that sent the role instructions.
+- On Windows, a fresh copy from GitHub in a folder with a space in its name installed with the commands in the guide, and a first session was admitted.
+- In that copy, the plugin tests passed with the real Claude Code program and a stand-in for the model service. They cover install, use, update and removal.
+- Not done yet: following the guide with real sessions, and macOS.
