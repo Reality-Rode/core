@@ -1084,6 +1084,51 @@ _NEGATED_CLAUSE_RE = re.compile(
 )
 
 
+# File, path and branch names can contain "security" or "review" without asking for one.
+_NAME_RE = re.compile(r"\w[/\\]\w|_|\w\.\w")
+# The other patterns match normalized text, which has no punctuation.
+_SECURITY_RISK = (r"(?:security(?= (?:issues?|problems?|bugs?|flaws?|holes?|risks?|concerns?|gaps?|regressions?|weakness(?:es)?|"
+                  r"vulnerabilit(?:y|ies)|implications|impact|and|or|before|please|only|then|in|on|of)\b|$)|"
+                  r"vulnerabilit(?:y|ies)|exploits?|injection|xss|ssrf|csrf)")
+_CODE_RISK = r"(?:bugs|correctness|quality|code quality|style|performance|errors|logic)"
+_SECURITY_REVIEW_RE = re.compile(
+    # A finding, a result or a page about a security review does not ask for one, and neither does "after the security review".
+    r"(?<!from )(?<!from the )(?<!after )(?<!after the )(?<!since the )(?<!by the )(?<!in the )(?<!about the )(?<!per the )(?<!following the )"
+    r"\b(?:security(?: focused)?(?: and)?(?: code)?|secure code|code and security) (?:re ?)?review\b"
+    r"(?! (?:page|pages|screen|settings?|tab|form|feature|module|component|docs?|copy|text|feedback|findings?|fix|fixes|process|"
+    r"results?|comments?|checklist|report|template|role|roles|routing|tool|was|is|has|had|found|failed|passed|said|completed|finished|"
+    r"flagged|showed|reported|says)\b)|"
+    rf"\breview(?: \w+){{0,12}}? for (?:any |possible |potential |known )?(?:{_CODE_RISK} (?:and|or) )?{_SECURITY_RISK}\b|"
+    r"\breview (?:the )?security (?:of|in)\b|"
+    r"\breview(?: \w+){0,12}? (?:from a security (?:perspective|point|angle|standpoint)|with a (?:security focus|focus on security)|s security$)|"
+    r"\bboth reviews\b(?=.{0,80}\bsecurity\b)"
+)
+# Tasks that open like this are about other work.
+_OTHER_WORK_RE = re.compile(
+    r"(?:(?:hi|hey|hello|please|can|could|would|you|we|i|need|want|to|now|then|lets|let|s) )*(?:add|address|answer|apply|build|change|"
+    r"create|delete|describe|design|document|draft|explain|fix|implement|improve|merge|move|plan|refactor|remove|rename|replace|"
+    r"schedule|summari[sz]e|test|update|write|how|what|why|when|where|who|does|did|is|was|act as)\b"
+)
+_BOTH_REVIEWS_RE = re.compile(
+    rf"\bsecurity and code (?:re ?)?review\b|\bcode and security (?:re ?)?review\b|\bboth reviews\b|"
+    rf"\bfor {_CODE_RISK} (?:and|or) security\b|\bfor security (?:\w+ )?(?:and|or) {_CODE_RISK}\b"
+)
+_CODE_REVIEW_RE = re.compile(
+    r"^(?:please )?(?:re ?)?review\b|\bcode (?:re ?)?review\b|"
+    r"\b(?:and|plus|then|also)(?: do| run)?(?: an?| the)?(?: normal| ordinary| general| regular)? review\b"
+)
+
+
+def _requested_reviews(task: str) -> tuple[bool, bool]:
+    """Say whether the task asks for a security review, and whether it asks for a code review as well."""
+    text = re.sub(r"(?i)\b(code)/(security)\b|\b(security)/(code)\b", "code and security", task)
+    text = _norm_text(" ".join("x" if _NAME_RE.search(word) else word for word in text.split()))
+    if _OTHER_WORK_RE.match(text) or not _SECURITY_REVIEW_RE.search(text):
+        return False, False
+    rest = _SECURITY_REVIEW_RE.sub("x", text)
+    return True, bool(_BOTH_REVIEWS_RE.search(text) or _CODE_REVIEW_RE.search(rest))
+
+
 def _sanitize_task_for_routing(task: str) -> str:
     """Strip code blocks, comments, quoted data, and negated intent clauses."""
     raw = task or ""
@@ -1407,6 +1452,18 @@ def suggest_role(
             if "security" in _role_families(role) and not direct.get(c["role_id"]):
                 c["score"] = round(c["score"] * 0.35, 3)
 
+    wants_security, wants_both = _requested_reviews(active_task)
+    requested: list[str] = []
+    security = [c for c in scored if "security" in _role_families(next(r for r in roles if r["id"] == c["role_id"]))]
+    if wants_security and security and not direct:
+        # "Review" alone scores higher than "security", so the request decides.
+        chosen = max(security, key=lambda c: c["score"])
+        chosen["score"] = round(max(chosen["score"], max(c["score"] for c in scored) + 1.5), 3)
+        chosen["matched_signals"].insert(0, "request:security-review")
+        reviewers = [c for c in scored if "review" in _role_families(next(r for r in roles if r["id"] == c["role_id"]))]
+        if wants_both and reviewers:
+            requested = [chosen["role_id"], max(reviewers, key=lambda c: c["score"])["role_id"]]
+
     scored.sort(key=lambda c: (-c["score"], order.get(c["role_id"], len(order)), c["role_id"]))
     top = scored[0]
     second = scored[1]["score"] if len(scored) > 1 else 0.0
@@ -1476,6 +1533,7 @@ def suggest_role(
         "confidence": conf_for(top["score"], second),
         "matched_signals": top["matched_signals"],
         "candidates": candidates,
+        **({"requested_roles": requested} if requested else {}),
     }
 
 
@@ -1572,6 +1630,13 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
     resp["suggestion_confidence"] = suggestion.get("confidence")
     resp["suggestion_signals"] = list(suggestion.get("matched_signals") or [])
     note = _suggestion_note(suggestion, active_role)
+    if requested := suggestion.get("requested_roles"):
+        resp["requested_roles"] = requested
+        both = f"The task asks for a security review and a code review, which are separate roles: {' and '.join(requested)}."
+        others = [role for role in requested if role != active_role]
+        if len(others) == 1:
+            both += f" This session has the role {active_role}. Start another session for {others[0]}."
+        note = f"{note} {both}" if note else both
     if note:
         resp["role_suggestion_note"] = note
     return resp
