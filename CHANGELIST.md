@@ -5,7 +5,7 @@ When an active role outside the selected workflow fits a task clearly better, th
 ## Changes
 
 - [`packages/pipeline/src/pipeline/session_hook.py:L1249-L1291`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/session_hook.py#L1249-L1291) matches the task a second time against every role that the organization and team may use, for Studio organizations and directory teams only. It adds `outside_role` when such a role scores at least 1.5 higher than every step of the workflow.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1678`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/session_hook.py#L1678) writes the note, with the options that start the role, or advice to ask the owner.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1689`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/session_hook.py#L1689) writes the note, with the options that start the role, or advice to ask the owner.
 - [`packages/pipeline/src/pipeline/claude_hook.py:L309`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/src/pipeline/claude_hook.py#L309) tells the user in Claude Code, which can't select another workflow itself.
 - [`packages/pipeline/tests/test_role_outside_workflow.py:L1`](https://github.com/Reality-Rode/core/blob/fix/better-role-hint/packages/pipeline/tests/test_role_outside_workflow.py#L1) uses disposable organizations: a matching task, unrelated tasks, and roles that are excluded, inactive or not in the team. It also follows the advice in the note.
 
