@@ -85,7 +85,8 @@ class ClaudeCli:
     """The connection used by the Studio worker. The program owns the account."""
 
     def __init__(self, find: Callable[[], Path | None] | None = None,
-                 environment: Callable[[], dict[str, str]] = _environment):
+                 environment: Callable[[], dict[str, str]] = _environment, ask_seconds: float | None = None):
+        self.ask_seconds = ask_seconds
         self._find = find or find_executable
         self._environment = environment
         self._lock = threading.Lock()
@@ -144,7 +145,7 @@ class ClaudeCli:
             except OSError:
                 raise ValueError("REFUSE_LAUNCH") from None
             try:
-                return running.finish(b"", _ASK_SECONDS).decode("utf-8", "replace")
+                return running.finish(b"", self.ask_seconds or _ASK_SECONDS).decode("utf-8", "replace")
             finally:
                 running.end()
 

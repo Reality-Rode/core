@@ -18,7 +18,7 @@ RealityRode's core is mostly host neutral. Role selection, context packs, sessio
 | Model choice per role | No | Roles list xAI and OpenAI models only. |
 | Token use, cost and the watchdog's token limits | No | Usage is read from Codex logs only. |
 | Native delegation to child agents | No | Requires an active Codex turn. |
-| Managed workflows | Off by default | [Turn it on](../managed-claude.md) for your own account. |
+| Managed workflows | No | Accepts `mock` or `codex-local` only. |
 
 ### Is "Draft with AI" broken?
 

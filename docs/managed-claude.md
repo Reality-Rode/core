@@ -36,6 +36,7 @@ A step keeps the provider it was assigned, including on a retry. If a delivery f
 | `REFUSE_ROLLOUT` | Add `claude-local` to `live_providers`. |
 | `REFUSE_NOT_INSTALLED`, `REFUSE_CLI_VERSION` | Install Claude Code 2.1.358. |
 | `REFUSE_SIGNED_OUT`, `REFUSE_AUTH_EXPIRED` | Run `claude` and sign in. |
+| `REFUSE_TIMEOUT` | The computer or the service was too slow. Check what happened before you retry. |
 | `REFUSE_ACCOUNT_CHANGED` | The account changed during the step. Dispatch again with the account you want. |
 | `REFUSE_MANAGED_SETTINGS` | Your company manages Claude Code on this computer. These steps are not supported there. |
 | `REFUSE_TOOL_ISOLATION` | Something extra was loaded or used. Do not retry until you know what. |
@@ -45,5 +46,7 @@ A step keeps the provider it was assigned, including on a retry. If a delivery f
 
 - Use it for your own work with your own account. Ask Anthropic before offering it to customers.
 - The checks were tested against a local stand-in for the model service, not a real account.
+- Detecting company-managed settings was tested on Linux only.
+- Other programs on this computer can see the reply format in the list of running processes. It holds no task text.
 - The program runs as you. The empty folder and closed tools limit what the model can do, not what the program itself could do.
 - On Windows the empty folder is under `ProgramData` when possible, because Claude Code tells the model its folder and your profile path contains your user name.

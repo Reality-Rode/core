@@ -12,16 +12,20 @@ the host makes the independent checks.
 from __future__ import annotations
 
 import base64
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+from uuid import uuid4
 
 from .codex_provider import validate_managed_turn_inputs
 from .managed_providers import CLAUDE, live_provider
@@ -37,14 +41,30 @@ _LAUNCH = (
     "--setting-sources", "", "--tools", "", "--strict-mcp-config", "--safe-mode", "--disable-slash-commands",
     "--no-session-persistence", "--settings", json.dumps(SETTINGS), "--max-turns", str(claude_cli.MAX_TURNS),
 )
+_ASK_SECONDS = 30  # A busy computer can need longer than Studio allows for the sign-in question.
 _MAX_LINE = 4 * 1024 * 1024
 _REPLY_BLOCKS = {"text", "thinking", "redacted_thinking"}
 
 
-def _working_parent() -> str | None:
+@contextmanager
+def _empty_folder() -> Iterator[Path]:
     """Claude Code tells the model its working folder. Prefer one without the user's name."""
     shared = os.environ.get("PROGRAMDATA") if os.name == "nt" else None
-    return shared if shared and Path(shared).is_absolute() and os.access(shared, os.W_OK) else None
+    # Older versions of Python cannot make a private folder on Windows.
+    if shared and Path(shared).is_absolute() and sys.version_info >= (3, 12, 4):
+        folder = Path(shared, f"rr-{uuid4().hex}")
+        try:
+            folder.mkdir(mode=0o700)
+        except OSError:
+            pass  # Locked down. tempfile would retry there for a very long time.
+        else:
+            try:
+                yield folder
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+            return
+    with tempfile.TemporaryDirectory(prefix="rr-", ignore_cleanup_errors=True) as folder:
+        yield Path(folder)
 
 
 class _Session:
@@ -178,7 +198,9 @@ class ClaudeProvider:
             raise WorkflowContractError("REFUSE_PROVIDER")
         self._model = binding["requested_model"]
         self._environment = environment
-        self._cli = claude_cli.ClaudeCli(find=find, environment=environment)
+        self._cli = claude_cli.ClaudeCli(find=find, environment=environment, ask_seconds=_ASK_SECONDS)
+        self._lock = threading.Lock()
+        self._ended = False
         self._session: _Session | None = None
         self._revision = self._account = None
 
@@ -189,15 +211,25 @@ class ClaudeProvider:
         self.close()
 
     def close(self) -> None:
-        self._revision = self._account = None
-        session = self._session
+        """End the connection for good, from any thread and at any point in a step."""
+        with self._lock:
+            self._ended = True
+            self._revision = self._account = None
+            session = self._session
         if session is not None:
             session.cancel()
+
+    def _require_open(self) -> None:
+        if self._ended:
+            raise ValueError("REFUSE_CANCELLED")
+
+    def _exact_version(self) -> bool:
+        return next(iter(self._cli._versions.values())) == tuple(map(int, VERSION.split(".")))
 
     def _state(self) -> dict:
         found = self._cli.status()
         refusal = found["refusal"]
-        if refusal is None and next(iter(self._cli._versions.values())) != tuple(map(int, VERSION.split("."))):
+        if refusal is None and not self._exact_version():
             refusal = "REFUSE_CLI_VERSION"
         if refusal is None and self._model not in MODELS:
             refusal = "REFUSE_MODEL"
@@ -219,7 +251,8 @@ class ClaudeProvider:
         if not isinstance(synthetic_input, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", synthetic_input):
             raise WorkflowContractError("REFUSE_PROBE_INPUT")
         deadline = time.monotonic() + timeout_seconds
-        self._revision = self._account = None
+        with self._lock:
+            self._revision = self._account = None
         report = self._state()
         if report["refusal"] is not None:
             return report
@@ -234,10 +267,12 @@ class ClaudeProvider:
             )
             if result != {"echo": synthetic_input}:
                 raise ValueError("REFUSE_RESULT")
+            with self._lock:
+                self._require_open()
+                self._revision, self._account = revision, account
         except ValueError as exc:
             report["states"]["probe"] = "failed"
             return {**report, "refusal": str(exc)}
-        self._revision, self._account = revision, account
         report["states"].update(probe="passed", execution_permitted=True)
         return report
 
@@ -248,12 +283,14 @@ class ClaudeProvider:
     ) -> dict:
         validate_managed_turn_inputs(
             role_pack=role_pack, task_input=task_input, output_schema=output_schema, images=images)
-        if self._revision is None:
+        with self._lock:
+            revision, account = self._revision, self._account
+        if revision is None:
             raise WorkflowContractError("REFUSE_PROVIDER")
         try:
             result, usage, _ = self._turn(
-                role_pack, task_input, output_schema, self._revision, time.monotonic() + timeout_seconds,
-                account=self._account, images=images, before_send=before_send,
+                role_pack, task_input, output_schema, revision, time.monotonic() + timeout_seconds,
+                account=account, images=images, before_send=before_send,
             )
             try:
                 validated = validate_result(result)
@@ -273,37 +310,52 @@ class ClaudeProvider:
         self, instructions: str, task: str, schema: dict, revision: str, deadline: float, *,
         account: str | None = None, images: tuple[bytes, ...] = (), before_send: Callable[[], None] | None = None,
     ) -> tuple[dict, dict, str]:
-        executable = self._cli._check(revision)
-        with (
-            tempfile.TemporaryDirectory(prefix="rr-claude-", ignore_cleanup_errors=True) as private,
-            tempfile.TemporaryDirectory(prefix="rr-", dir=_working_parent(), ignore_cleanup_errors=True) as empty,
-        ):
-            pack = Path(private, "instructions.txt")
-            pack.write_text(instructions, encoding="utf-8", newline="\n")
-            command = [str(executable), *_LAUNCH, "--model", self._model, "--system-prompt-file", str(pack),
-                       "--json-schema", json.dumps(schema, separators=(",", ":"))]
-            if len(subprocess.list2cmdline(command)) > claude_cli._MAX_COMMAND:
-                raise ValueError("REFUSE_TURN_INPUT")
+        def check() -> Path:
+            # Keep to the deadline, but do not lose a finished step to a slow moment.
+            self._cli.ask_seconds = max(10, min(_ASK_SECONDS, deadline - time.monotonic()))
+            executable = self._cli._check(revision)
+            if not self._exact_version():
+                raise ValueError("REFUSE_CLI_VERSION")
+            self._require_open()
+            return executable
+
+        executable = check()
+        with ExitStack() as stack:
             try:
-                session = self._session = _Session(
-                    command, Path(empty), self._environment(), max(deadline - time.monotonic(), 0.1))
+                private = stack.enter_context(
+                    tempfile.TemporaryDirectory(prefix="rr-claude-", ignore_cleanup_errors=True))
+                empty = stack.enter_context(_empty_folder())
+                pack = Path(private, "instructions.txt")
+                pack.write_text(instructions, encoding="utf-8", newline="\n")
+                command = [str(executable), *_LAUNCH, "--model", self._model, "--system-prompt-file", str(pack),
+                           "--json-schema", json.dumps(schema, separators=(",", ":"))]
+                if len(subprocess.list2cmdline(command)) > claude_cli._MAX_COMMAND:
+                    raise ValueError("REFUSE_TURN_INPUT")
+                session = _Session(command, empty, self._environment(), max(deadline - time.monotonic(), 0.1))
             except OSError:
                 raise ValueError("REFUSE_LAUNCH") from None
             try:
+                with self._lock:
+                    self._require_open()
+                    self._session = session
                 current = _inspect(session)
+                # The program has read it. A forced stop from here on leaves no instructions behind.
+                pack.unlink(missing_ok=True)
                 if account is not None and current != account:
                     raise ValueError("REFUSE_ACCOUNT_CHANGED")
                 if before_send is not None:
                     before_send()
+                self._require_open()
                 session.send({"type": "user", "message": {"role": "user", "content": _content(task, images)}})
                 session.until(lambda event: event.get("type") == "result")
             finally:
+                with self._lock:
+                    self._session = None
                 session.close()
-                self._session = None
         claude_cli._check_isolation(
             session.events, self._cli._billing, direct="ANTHROPIC_BASE_URL" not in self._environment())
         _check_blocks(session.events)
         reply = claude_cli._reply(session.events, self._model)
         # Release nothing if the account changed while the step was running.
-        self._cli._check(revision)
+        check()
         return reply["structured_output"], claude_cli._usage(reply), current

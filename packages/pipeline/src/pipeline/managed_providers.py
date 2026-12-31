@@ -40,6 +40,7 @@ class ManagedProvider:
     approved_arguments: tuple[str, ...]
     pack_provider: str  # Selects the role pack's model hint.
     connect: Callable[[Record], AbstractContextManager[ManagedConnection]]
+    probe_seconds: int = 30
     opt_in: bool = False  # The operator must name it in the private access file first.
 
 
@@ -62,7 +63,7 @@ CODEX = ManagedProvider(
 CLAUDE = ManagedProvider(
     provider_id="claude-local", transport_kind="claude_stream_json", auth_mode="own_sign_in",
     executable_id="approved-claude-cli", approved_arguments=("-p", "--input-format", "stream-json"),
-    pack_provider="anthropic", connect=_claude, opt_in=True,
+    pack_provider="anthropic", connect=_claude, probe_seconds=90, opt_in=True,
 )
 PROVIDERS = {provider.provider_id: provider for provider in (CODEX, CLAUDE)}
 LIVE_TRANSPORTS = tuple(provider.transport_kind for provider in PROVIDERS.values())

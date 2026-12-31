@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import tempfile
 import threading
 
 import pytest
@@ -56,7 +57,7 @@ def connect(cli, space, url, model=MODEL, **changes):
 
 
 def checked(connection):
-    report = connection.probe(synthetic_input="rr_check", timeout_seconds=60)
+    report = connection.probe(synthetic_input="rr_check", timeout_seconds=90)
     assert report["refusal"] is None and connection.status()["states"]["execution_permitted"], report
     return connection
 
@@ -191,6 +192,67 @@ def test_a_slow_step_ends(cli, space, cancel):
     assert arrived.is_set()
 
 
+@pytest.mark.parametrize("moment", ["before the session", "before the text", "after the reply", "during the check"])
+def test_a_close_at_any_moment_stops_the_step(cli, space, monkeypatch, moment):
+    with FakeApi(answer()) as api, connect(cli, space, api.url) as connection:
+        if moment == "during the check":
+            original = connection._turn
+            monkeypatch.setattr(connection, "_turn", lambda *a, **k: (original(*a, **k), connection.close())[0])
+            assert connection.probe(synthetic_input="rr_check", timeout_seconds=90)["refusal"] == "REFUSE_CANCELLED"
+            assert connection.status()["states"]["execution_permitted"] is False
+            return
+        checked(connection)
+        check, calls = connection._cli._check, []
+
+        def closing(revision):
+            calls.append(revision)
+            if len(calls) == (1 if moment == "before the session" else 2):
+                connection.close()
+            return check(revision)
+
+        if moment != "before the text":
+            monkeypatch.setattr(connection._cli, "_check", closing)
+        with refuses("REFUSE_CANCELLED"):
+            step(connection, before_send=connection.close if moment == "before the text" else None)
+    assert ("PRIVATE-TASK" in sent(api)) == (moment == "after the reply")
+
+
+def test_a_new_version_gets_no_instructions(cli, space, monkeypatch):
+    with FakeApi(answer()) as api, connect(cli, space, api.url) as connection:
+        checked(connection)
+        key = next(iter(connection._cli._versions))
+        connection._cli._versions[key] = (2, 1, 359)
+        monkeypatch.setattr(claude_provider, "_Session", lambda *_: pytest.fail("started"))
+        with refuses("REFUSE_CLI_VERSION"):
+            step(connection)
+
+
+def test_a_locked_down_shared_folder_falls_back(space, monkeypatch):
+    make, tried = Path.mkdir, []
+
+    def locked(self, *args, **options):
+        if self.parent == space.root / "shared":
+            tried.append(self)
+            raise PermissionError("denied")
+        return make(self, *args, **options)
+
+    monkeypatch.setenv("PROGRAMDATA", str(space.root / "shared"))
+    monkeypatch.setattr(Path, "mkdir", locked)
+    with claude_provider._empty_folder() as folder:
+        assert folder.is_dir() and not list(folder.iterdir())
+    assert len(tried) == (sys.platform == "win32") and not folder.exists()
+
+
+def test_the_instructions_are_gone_before_the_text_is_sent(cli, space):
+    left = []
+    with FakeApi(answer()) as api, connect(cli, space, api.url) as connection:
+        checked(connection)
+        folders = Path(tempfile.gettempdir())
+        step(connection, before_send=lambda: left.extend(
+            path for path in folders.glob("rr-claude-*/instructions.txt") if path.read_text("utf-8") == "ROLE-PACK"))
+    assert not left and "ROLE-PACK" in sent(api)
+
+
 # A whole workflow. The stand-in model plays each role; the controller and the CLI are real.
 
 
@@ -235,6 +297,7 @@ def workflow(cli, space, install):  # noqa: F811
                 return checked(connect(cli, space, api.url, binding["requested_model"]))
 
             opened.codex_connection = connection
+            opened.authorize_delivery = lambda assignment: None
             return opened
 
         controller().start("run-1", TASK)
@@ -264,6 +327,16 @@ def test_a_workflow_with_a_rejection_completes_across_restarts(workflow):
     assert [names for names, _ in observed] == [("a1",), ("b1",), ("b2",), ("c1",)]
     # The engine kept the patch to itself. The project file has not changed.
     assert (controller().repository / "src" / "fixture.txt").read_bytes() == b"baseline\n"
+
+
+def test_a_controller_without_an_operator_refuses_claude(workflow):
+    start, _, _ = workflow
+    with FakeApi(answer(play)) as api:
+        controller = start(api)()
+        controller.authorize_delivery = None
+        with refuses("REFUSE_ROLLOUT"):
+            dispatch(controller)
+    assert not api.requests and controller.inspect("run-1")["assignment_ids"] == {}
 
 
 def test_a_claimed_pass_does_not_satisfy_the_host_check(workflow):
