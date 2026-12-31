@@ -590,6 +590,7 @@ def run_on_complete(
         pr_title,
         "--body-file",
         changelist_rel,
+        "--draft",
     ]
 
     if effective_mode == "dry_run":

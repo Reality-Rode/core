@@ -21,6 +21,7 @@ GATE_ROLES = {
     "review": {"role-reviewer"},
     "security-review": {"role-security-reviewer"},
 }
+_TEST_WORDS = {"qa", "tester", "playtester"}
 _NONPRODUCTION = {"drill", "synthetic", "control", "experiment"}
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
@@ -34,6 +35,19 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS review_event_request ON events (org, request);
 """
+
+
+def gate_for_role(role_id: Any) -> str | None:
+    """Built-in gate roles, then an organization's own testers and reviewers by name."""
+    if not isinstance(role_id, str):
+        return None
+    for gate, roles in GATE_ROLES.items():
+        if role_id in roles:
+            return gate
+    words = role_id.removeprefix("role-").split("-")
+    if words[-1] == "reviewer":
+        return "security-review" if "security" in words else "review"
+    return "test" if _TEST_WORDS.intersection(words) else None
 
 
 def _now() -> str:
@@ -167,8 +181,8 @@ def open_request(data_dir: Path, owner: dict, reviewer: dict, payload: dict, *, 
         if "request_id" in payload:
             raise ValueError("Review handoff assigns its own request ID")
         if "gate" not in payload:
-            gate = next((g for g, roles in GATE_ROLES.items() if reviewer.get("role_id") in roles), None)
-    if not isinstance(gate, str) or reviewer.get("role_id") not in GATE_ROLES.get(gate, set()):
+            gate = gate_for_role(reviewer.get("role_id"))
+    if not isinstance(gate, str) or gate_for_role(reviewer.get("role_id")) != gate:
         raise ValueError("Reviewer role does not match the requested gate")
     if any(s.get("completed") or s.get("cancelled") for s in (owner, reviewer)):
         raise ValueError("Review assignment requires active sessions")
@@ -488,8 +502,11 @@ def load_reviews(data_dir: Path, org_id: str) -> list[dict]:
                 **{k: row[k] for k in (
                     "request_id", "workflow_run_id", "team_id", "work_item_id", "gate",
                     "round", "requested_at", "source", "environment", "submission_id",
-                    "submission_digest", "parent_submission_id",
+                    "submission_digest", "parent_submission_id", "workflow_id",
                 )},
+                "author_session": row["author"]["session_id"],
+                "author_role": row["author"]["role_id"],
+                "reviewer_session": row["reviewer"]["session_id"],
                 "status": status,
                 "decision": primary["decision"] if primary else None,
                 "findings": primary["findings"] if primary else [],
@@ -503,11 +520,13 @@ def load_reviews(data_dir: Path, org_id: str) -> list[dict]:
 
 def triage(data_dir: Path, org_id: str, *, team_id: str | None = None) -> dict:
     """Read unclassified production decisions and legacy returns locally."""
+    reviews = load_reviews(data_dir, org_id)
+    linked = {row["reviewer_session"] for row in reviews}
     queue = {
         "ok": True,
         "org_id": org_id,
         "requests": [
-            row for row in load_reviews(data_dir, org_id)
+            row for row in reviews
             if (team_id is None or row["team_id"] == team_id)
             and (
                 row["status"] in ("open", "conflict", "invalid")
@@ -521,6 +540,7 @@ def triage(data_dir: Path, org_id: str, *, team_id: str | None = None) -> dict:
             )
         ],
         "legacy_unlinked": [],
+        "unlinked_reviews": [],
         "unreadable": 0,
     }
     for path in sorted((data_dir / "role-sessions").glob("*.json")):
@@ -535,6 +555,15 @@ def triage(data_dir: Path, org_id: str, *, team_id: str | None = None) -> dict:
             or state.get("experiment_id")
         ):
             continue
+        if (
+            state.get("studio_mode") == "ticket" and gate_for_role(state.get("role_id"))
+            and state.get("last_outcome") in ("passed", "failed") and not state.get("review_assignment")
+            and state.get("session_id") not in linked
+        ):
+            queue["unlinked_reviews"].append({
+                "session_id": state.get("session_id"), "role_id": state["role_id"],
+                "outcome": state["last_outcome"], "recorded_at": state.get("updated_at"),
+            })
         for row in state.get("rework_history") or []:
             if isinstance(row, dict) and not row.get("review_request_id"):
                 queue["legacy_unlinked"].append({
