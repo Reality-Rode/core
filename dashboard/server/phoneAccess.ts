@@ -36,6 +36,7 @@ const HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 const CHECK_MS = 30_000;
+const MAX_CONNECTIONS_EACH = 16;
 const homeNetwork = new net.BlockList();
 for (const [range, bits] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16], ["127.0.0.0", 8]] as const) {
   homeNetwork.addSubnet(range, bits);
@@ -160,6 +161,12 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     writeSaved(file, next);
     saved = next;
   };
+  /** Takes access away. That holds in this dashboard even if the settings can't be saved. */
+  const revoke = (next: Saved, end: () => void) => {
+    saved = next;
+    end();
+    save(next);
+  };
   const activePhones = () => saved.phones.filter(phone => phone.expires > now());
   const signedIn = (req: IncomingMessage) => {
     const cookie = (req.headers.cookie ?? "").split(";").map(part => part.trim()).find(part => part.startsWith(COOKIE + "="));
@@ -236,7 +243,7 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     const { proposal } = await backend.author(org, `proposals?id=${id}`) as AuthoringProposalDetail;
     if (proposal.updated_at !== updated) throw new Refusal(409, "The proposal changed after you opened it. Read it again first.");
     stillAllowed();
-    await backend.author(org, "discard", { id, reason: "Rejected from a phone", author: "studio-phone" });
+    await backend.author(org, "discard", { id, reason: "Rejected from a phone", author: "studio-phone", reviewed_updated_at: updated });
   };
 
   const pair = (req: IncomingMessage, res: ServerResponse, code: unknown) => {
@@ -350,6 +357,18 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
         headersTimeout: 10_000, requestTimeout: 20_000, maxHeaderSize: 16_384,
       }, (req, res) => void handler(req, res));
       next.maxConnections = 64;
+      // One device can't take every connection.
+      const connections = new Map<string, number>();
+      next.on("connection", (socket: net.Socket) => {
+        const from = socket.remoteAddress ?? "";
+        const count = (connections.get(from) ?? 0) + 1;
+        connections.set(from, count);
+        socket.once("close", () => {
+          const left = connections.get(from)! - 1;
+          if (left) connections.set(from, left); else connections.delete(from);
+        });
+        if (count > MAX_CONNECTIONS_EACH) socket.destroy();
+      });
       server = next;
       await new Promise<void>((resolve, reject) => {
         next.once("error", reject);
@@ -366,8 +385,9 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
   };
 
   function disconnect(id: unknown) {
-    save({ ...saved, phones: activePhones().filter(phone => phone.id !== id) });
-    for (const [res, phone] of answering) if (phone === id) res.destroy();
+    revoke({ ...saved, phones: activePhones().filter(phone => phone.id !== id) }, () => {
+      for (const [res, phone] of answering) if (phone === id) res.destroy();
+    });
   }
 
   const status = () => {
@@ -426,11 +446,8 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
         save({ ...saved, enabled: true, address });
         await open();
       } else if (request.action === "disable") {
-        // Closed even if the choice can't be saved.
-        saved = { ...saved, enabled: false };
         error = undefined;
-        close();
-        save(saved);
+        revoke({ ...saved, enabled: false }, close);
       } else if (request.action === "pair") {
         if (!server) return { ok: false, error: "Turn on phone approvals first." };
         if (activePhones().length >= MAX_PHONES) return { ok: false, error: "Disconnect a phone you no longer use first." };

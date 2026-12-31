@@ -38,7 +38,7 @@ Studio on the computer is also where you choose a team for a new workflow. For m
 - **A server of its own.** The dashboard stays on this computer only. The phone page is a separate server with three fixed files and six requests. A dashboard that is itself open to the network never starts it.
 - **Encrypted.** All traffic uses HTTPS, so others on the Wi-Fi can't read proposals or copy the sign-in. The certificate is self-made and lasts about 13 months. When it is replaced, your phone shows the warning again.
 - **Home network only.** It listens on one IPv4 address of this computer, the one shown in **Data and settings**, and refuses callers without a private address. Requests must use the numeric address and come from the page itself.
-- **Little is stored.** The certificate, its key and a hash of each phone's sign-in are in `.reality-rode/phone-access` in your user folder, one file for each checkout. They are not part of record backups.
+- **Little is stored.** The certificate, its key and a hash of each phone's sign-in are in `.reality-rode/phone-access` in your user folder, one file for each checkout. They are not part of record backups. On Windows they are as private as your user folder.
 
 Limits:
 

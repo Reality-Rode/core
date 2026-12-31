@@ -178,7 +178,9 @@ Never log raw credentials or tokens.
         evals_dir=edir,
     )
     pid2 = staged2["proposal"]["id"]
-    disc = discard_proposal(kdir, pid2, reason="not needed")
+    with pytest.raises(ValueError, match="changed after it was reviewed"):
+        discard_proposal(kdir, pid2, reviewed_updated_at="2020-01-01T00:00:00Z")
+    disc = discard_proposal(kdir, pid2, reason="not needed", reviewed_updated_at=staged2["proposal"]["updated_at"])
     assert disc["ok"] is True
     assert disc["proposal"]["status"] == "discarded"
     assert not (kdir / "policy-temp.md").exists()
