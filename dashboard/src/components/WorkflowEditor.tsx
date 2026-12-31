@@ -9,6 +9,7 @@ import {
   managedWorkflowErrors, sessionWorkflowErrors, summarizeEdits, summarizeSessionEdits, workflowModeError, workflowModes,
   type WorkflowDraft, type WorkflowDraftResult, type WorkflowMode,
 } from "@/lib/workflowDraft";
+import type { VisualDraft } from "@/lib/studioDrafts";
 
 type Props = {
   id: string;
@@ -19,6 +20,10 @@ type Props = {
   workflowTeamId?: string;
   createWorkflow?: true;
   allowedRoles?: string[];
+  // Edits kept from an earlier visit.
+  initialEdits?: VisualDraft;
+  // Called with undefined when the edits match the source again.
+  onEdits: (edits: VisualDraft | undefined) => void;
   onClose: () => void;
   onApply: (markdown: string, preview: AuthoringPreviewResponse) => void;
 };
@@ -30,7 +35,7 @@ const sections = [
 ] as const;
 const button = "rr-focus inline-flex items-center justify-center gap-1.5 rounded-control px-3 py-2 text-xs font-semibold disabled:opacity-50";
 
-export function WorkflowEditor({ id, path, markdown, evalYaml, expectedMode, workflowTeamId, createWorkflow, allowedRoles, onClose, onApply }: Props) {
+export function WorkflowEditor({ id, path, markdown, evalYaml, expectedMode, workflowTeamId, createWorkflow, allowedRoles, initialEdits, onEdits, onClose, onApply }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const [source, setSource] = useState<WorkflowDraftResult>();
@@ -40,6 +45,7 @@ export function WorkflowEditor({ id, path, markdown, evalYaml, expectedMode, wor
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<{ markdown: string; preview: AuthoringPreviewResponse }>();
   const [discard, setDiscard] = useState(false);
+  const keptEdits = useRef(initialEdits);
 
   useEffect(() => {
     const modal = dialog.current!;
@@ -52,7 +58,10 @@ export function WorkflowEditor({ id, path, markdown, evalYaml, expectedMode, wor
         return;
       }
       setSource(result);
-      setDraft(result);
+      const kept = keptEdits.current;
+      if (kept?.mode === "session" && result.mode === "session") setDraft({ ...result, draft: kept.draft });
+      else if (kept?.mode === "managed" && result.mode !== "session") setDraft({ ...result, draft: kept.draft });
+      else setDraft(result);
     }).catch(err => {
       if (!controller.signal.aborted) setError(err.message || "Unable to load this workflow.");
     });
@@ -106,6 +115,8 @@ export function WorkflowEditor({ id, path, markdown, evalYaml, expectedMode, wor
   };
   function change(next: WorkflowDraftResult) {
     setDraft(next);
+    onEdits(JSON.stringify(source?.draft) === JSON.stringify(next.draft) ? undefined
+      : next.mode === "session" ? { mode: "session", draft: next.draft } : { mode: "managed", draft: next.draft });
     setError("");
     setDiscard(false);
   }
@@ -152,7 +163,7 @@ export function WorkflowEditor({ id, path, markdown, evalYaml, expectedMode, wor
           <strong className="text-sm">Discard your edits?</strong>
           <div className="flex gap-2">
             <button type="button" className={button} onClick={() => setDiscard(false)}>Keep editing</button>
-            <button type="button" className={button + " border border-border text-fail"} onClick={onClose}>Discard changes</button>
+            <button type="button" className={button + " border border-border text-fail"} onClick={() => { onEdits(undefined); onClose(); }}>Discard changes</button>
           </div>
         </> : review ? <>
           <button type="button" className={button} onClick={() => setReview(undefined)}>Back to editing</button>
@@ -161,7 +172,7 @@ export function WorkflowEditor({ id, path, markdown, evalYaml, expectedMode, wor
           </button>
         </> : <>
           <button type="button" className={button + " text-secondary"} disabled={!changed || busy} onClick={() => {
-            setDraft(source); setError("");
+            if (source) change(source);
           }}>Reset edits</button>
           <button type="button" disabled={busy || !draft || invalid.length > 0} onClick={check} className={button + " bg-accent text-white"}>
             {busy ? "Checking…" : "Check changes"} <ArrowRight size={15} />
