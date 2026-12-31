@@ -119,6 +119,37 @@ def test_multi_request_usage_without_context_is_unknown(codex_test_home):
     assert watchdog.meter_telemetry(state)["context_tokens"] == 45000
 
 
+PARENT = "00000000-0000-0000-0000-0000000000aa"
+# As written by Codex 0.180.0 for spawn_agent, with IDs replaced.
+SPAWNED = {"parent_thread_id": PARENT, "thread_source": "subagent",
+           "source": {"subagent": {"thread_spawn": {"parent_thread_id": PARENT, "depth": 1}}}}
+
+
+@pytest.mark.parametrize("first,forked", [
+    ({"source": "exec"}, None),
+    (SPAWNED, None),
+    ({"source": "cli", "forked_from_id": PARENT}, True),
+    ({**SPAWNED, "forked_from_id": PARENT}, True),
+    ({**SPAWNED, "forked_from_id": 7}, "unknown"),
+    ({**SPAWNED, "id": None}, "unknown"),
+    ("not json", "unknown"),
+    (None, "unknown"),
+], ids=["main", "clean-sub-agent", "fork", "forked-sub-agent", "bad-origin", "no-id", "damaged", "no-metadata"])
+def test_only_recorded_codex_forks_warn_about_inherited_history(codex_test_home, first, forked):
+    if isinstance(first, dict):
+        first = json.dumps({"type": "session_meta", "payload": {"id": "child", **first}})
+    if first is not None:
+        codex_test_home.write_text(first + "\n" + codex_test_home.read_text())
+    found = watchdog.meter_telemetry({"meter": {"source": "codex", "id": "test-turn"}})
+    assert found == {"context_tokens": 10, **({"forked": forked} if forked else {})}
+    edit = {"tool": "edit", "path": "a.py", "content_hash": "a" * 64}
+    result = watchdog.update_watchdog({}, {**found, "events": [edit]})
+    assert result["verdict"] == ("warn" if forked is True else "ok")
+    assert result["reason"] == {
+        None: "within limits", True: "session contains forked or inherited history",
+        "unknown": "within limits; inherited history unknown"}[forked]
+
+
 def test_snapshot_motion_is_retryable_not_role_fault(org, monkeypatch):
     options = dict(knowledge_dir=org.knowledge_dir, data_dir=org.data_dir)
     assert hook.admit_session("job", "plan an asset", **options)["ok"]

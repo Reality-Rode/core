@@ -38,7 +38,7 @@ Saving or replacing an example now needs a permission record. Examples saved ear
 
 On Linux with Python 3.12, with synthetic records only:
 
-- Full pipeline test suite: 3,005 passed, 12 skipped.
+- Full pipeline test suite before the last review and updates from `main`: 3,005 passed, 12 skipped.
 - A separate code review then found that one permission could be reused for another pair, and that the list of waiting examples did not show whom to ask. After fixing both, the 64 tests for creative memory, its checks, its command and the dashboard check names passed. GitHub's checks run the full suite on the final code.
 - An earlier review found that the reader test missed indirect readers. It now also covers the operator command, integrations, scripts and the dashboard.
 
