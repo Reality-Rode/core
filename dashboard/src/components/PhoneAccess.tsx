@@ -42,9 +42,9 @@ export function PhoneAccess() {
 
   const open = Boolean(status?.addresses.length);
   return <section className="my-5 space-y-3 rounded-2xl border border-border bg-surface p-5 text-sm shadow-sm sm:p-6" aria-labelledby="phone-approvals">
-    <h2 id="phone-approvals" className="text-base font-semibold">Approve proposals from your phone</h2>
-    <p className="max-w-2xl text-secondary">Opens a separate page on your home network where a phone you connect can read, approve and reject proposals from
-      every organization. The rest of the dashboard stays on this computer.</p>
+    <h2 id="phone-approvals" className="text-base font-semibold">Use the dashboard on your phone</h2>
+    <p className="max-w-2xl text-secondary">Opens a separate page on your home network. A phone you connect can browse this dashboard for every organization, and
+      approve or reject proposals. It can’t change anything else.</p>
     {(error || status?.error) && <p role="alert" className="text-fail">{error || status?.error}</p>}
     {!status ? !error && <p role="status" className="text-secondary">Loading…</p> : <>
       {status.enabled && !open && !status.error && <p className="text-secondary">This computer has no address on a home network right now.</p>}

@@ -1,46 +1,32 @@
 ## Summary
 
-Benjamin can approve and reject Studio proposals from a phone on the home network, for every organization. It is off until they turn it on in **Data and settings**. The phone uses a small HTTPS page of its own and signs in with a one-time code. The dashboard itself stays on `127.0.0.1`.
+A phone that is signed in to the phone page (#204) can now browse the dashboard for every organization, read-only. The view without a sign-in is unchanged and stays limited to Default.
 
-This stays a draft until 0.2.0 (#190) is out.
+This builds on #204 and stays a draft until that is merged.
 
 ## Changes
 
-- [`docs/phone-approvals.md:L1`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/docs/phone-approvals.md#L1) is the guide: how to connect a phone, what it can do, how it is protected and the limits.
-- [`dashboard/server/phoneAccess.ts:L254`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L254) answers the phone: three fixed files and six requests. It checks the caller's address, `Host`, `Origin` and sign-in, then asks the existing authoring routes.
-- [`dashboard/server/phoneAccess.ts:L131`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L131) decides on the server what a phone may not approve, with the same rules as bulk approval.
-- [`dashboard/server/phoneAccess.ts:L231`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneAccess.ts#L231) exchanges the code (8 digits, one use, five minutes, five tries) for a 30-day sign-in. Only a hash is stored.
-- [`dashboard/server/phoneCertificate.ts:L21`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phoneCertificate.ts#L21) makes the self-signed certificate without a new dependency.
-- [`dashboard/server/phone/phone.js:L6`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/phone/phone.js#L6) is the page. It shows proposals as plain text only, with invisible characters as codes.
-- [`dashboard/server/authoringPlugin.ts:L401`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/server/authoringPlugin.ts#L401) connects it to the dashboard. A dashboard that is open to the network never starts it.
-- [`dashboard/src/components/PhoneAccess.tsx:L7`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/src/components/PhoneAccess.tsx#L7) is the settings section: turn on or off, connect and disconnect phones.
-- [`dashboard/src/lib/proposalReview.ts:L12`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/src/lib/proposalReview.ts#L12) is moved from `bulkProposals.ts` so that the server can use it without browser code. It now also holds back proposals with hidden text.
-- [`packages/pipeline/src/pipeline/authoring.py:L1146`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1146) gives every staged proposal a review revision. Promotion refuses if the draft, its checks or the live definition changed since.
-- [`packages/pipeline/src/pipeline/authoring.py:L1602`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L1602) says when redaction hid part of a proposal. Studio shows the warning too.
-- [`packages/pipeline/src/pipeline/authoring.py:L443`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/packages/pipeline/src/pipeline/authoring.py#L443) keeps a removed and an added line apart in a diff when the file has no final line break.
-- [`dashboard/scripts/phone-access.test.mjs:L27`](https://github.com/Reality-Rode/core/blob/feat/phone-approvals/dashboard/scripts/phone-access.test.mjs#L27) runs the real HTTPS server against a scripted authoring service.
+- [`dashboard/server/phoneAccess.ts:L305`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/server/phoneAccess.ts#L305) serves the built dashboard to a signed-in phone. Files are looked up by exact name in the build, so a request can't name another file.
+- [`dashboard/server/phoneAccess.ts:L318`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/server/phoneAccess.ts#L318) passes on one organization's exported data files, after checking the name and the organization.
+- [`dashboard/server/authoringPlugin.ts:L417`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/server/authoringPlugin.ts#L417) builds the pages into a temporary folder when phone access starts. The folder is removed when it stops.
+- [`dashboard/server/phone/phone.js:L99`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/server/phone/phone.js#L99) lists the organizations on the phone's first page.
+- [`dashboard/src/components/shell.tsx:L57`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/src/components/shell.tsx#L57) adds **Approve proposals** to the menu on the phone. Studio points there too.
+- [`docs/phone-approvals.md:L1`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/docs/phone-approvals.md#L1) explains what the phone can see and what a lost phone would expose.
 
 ## Why
 
-The phone view was read-only, showed one organization and had no sign-in. Approvals change live roles, so opening the full dashboard to the network was not an option. Plain HTTP would let others on the Wi-Fi copy the sign-in.
+On the phone, Benjamin saw only Default in the organization menu. Showing the others needs a sign-in, because they contain private activity, documents and costs.
 
 ## Subsystem Impact
 
-Dashboard and proposal authoring.
-
-- Approving on the phone publishes exactly the version that was read. Changes that remove a safeguard, contain hidden text or are still in use need Studio on the computer.
-- In Studio, a proposal whose text is partly redacted now shows a warning, and bulk approval holds it back. Before, a proposal could hide instructions behind an unfinished key block.
-- The certificate is self-signed, so the phone warns on the first visit. The guide explains the remaining risk.
-- The computer's firewall must allow Node on TCP port 5175. This change does not touch firewall rules.
+Dashboard only. The phone still can't change anything except by approving or rejecting a proposal. The Projects page keeps answering only on the computer.
 
 ## Verification
 
-On Linux with Node 22 and Python 3.13, level with `main` at 48c4189:
+On Linux with Node 22:
 
-- `npm test` in `dashboard`: 363 passed. `npm run build`: passed.
-- `pytest -n4` in `packages/pipeline`: 3,840 passed, 33 skipped, 8 failed. The same 8 fail on `main` in this environment without the change.
-- `python -m pipeline.ci_gate`: passed.
-- In Chrome at iPhone size, against the real dashboard and authoring service with two organizations: connect, approve, reject, both kinds of refusal, disconnect and turn off.
-- An independent security review found a way to hide text from the phone, a missing team notice, and decisions that outlived a disconnect. These are fixed and covered by tests or the browser run. It found no way past the sign-in.
+- `npm test` in `dashboard`: 365 passed. `npm run build`: passed.
+- In Chrome at iPhone size, against the real dashboard with two organizations: signed in, opened RTS Studio, visited ten pages, switched to Default and returned to the proposals. The only failed requests were the sign-in check and the Projects page's.
+- The tests cover access without a sign-in, after a disconnect, from other sites and with paths that point outside the build.
 
-Not tested: a real phone, Safari, and Windows with its firewall.
+Not tested: a real phone, Safari and Windows.

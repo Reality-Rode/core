@@ -5,6 +5,9 @@ import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream } from "node:stream/web";
 import type { AuthoringProposal, AuthoringProposalDetail } from "../src/lib/api.ts";
 import { holdReason, isOwnerReviewed, type Blockers } from "../src/lib/proposalReview.ts";
 import { proposalDefinitionName } from "../src/lib/displayNames.ts";
@@ -20,12 +23,17 @@ const MAX_BODY_BYTES = 2048;
 const COOKIE = "__Host-rr-phone";
 const ID = /^[a-z0-9][a-z0-9-]*$/;
 const REVISION = /^[a-f0-9]{64}$/;
-// The only files this server gives out. The dashboard's own pages and files are never served here.
+// The only files that need no sign-in.
 const PAGES = new Map([
   ["/", ["index.html", "text/html; charset=utf-8"]],
   ["/phone.js", ["phone.js", "text/javascript; charset=utf-8"]],
   ["/phone.css", ["phone.css", "text/css; charset=utf-8"]],
 ]);
+const DATA = /^\/data\/orgs\/([a-z0-9][a-z0-9-]*)\/[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*\.jsonl?$/;
+const FILE_TYPES: Record<string, string> = {
+  ".css": "text/css; charset=utf-8", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
+  ".png": "image/png", ".svg": "image/svg+xml", ".woff": "font/woff", ".woff2": "font/woff2",
+};
 const HEADERS = {
   "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; " +
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
@@ -35,6 +43,9 @@ const HEADERS = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
+// The dashboard's own pages also need their styles, fonts and logo.
+const DASHBOARD_CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; " +
+  "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const homeNetwork = new net.BlockList();
 for (const [range, bits] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16], ["127.0.0.0", 8]] as const) {
   homeNetwork.addSubnet(range, bits);
@@ -42,11 +53,15 @@ for (const [range, bits] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0"
 
 type Phone = { id: string; name: string; hash: string; connected: number; expires: number };
 type Saved = { enabled: boolean; phones: Phone[]; certificate?: { key: string; cert: string; expires: number } };
-type Reply = { status: number; payload: Record<string, unknown> };
+type Reply = { status: number; payload: Record<string, unknown> | unknown[] };
 export type PhoneBackend = {
   organizations: () => Promise<{ id: string; name: string }[]>;
   /** Calls the local authoring service. Rejects with the service's message when it refuses. */
   author: (org: string, target: string, body?: object) => Promise<unknown>;
+  /** Reads one of the dashboard's exported data files. */
+  data: (pathname: string) => Promise<Response>;
+  /** Builds the dashboard's pages into this empty folder. */
+  build: (folder: string) => Promise<void>;
 };
 
 class Refusal extends Error {
@@ -104,6 +119,17 @@ function writeSaved(file: string, saved: Saved) {
   }
 }
 
+/** Every built file by its exact address, so that a request can never name another file. */
+async function builtFiles(folder: string): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  for (const entry of await fs.promises.readdir(folder, { recursive: true, withFileTypes: true })) {
+    const file = path.join(entry.parentPath, entry.name);
+    if (entry.isFile()) files.set("/" + path.relative(folder, file).split(path.sep).join("/"), file);
+  }
+  if (!files.has("/index.html")) throw new Error("The dashboard was not built");
+  return files;
+}
+
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
   if (req.headers["content-type"]?.split(";")[0].trim().toLowerCase() !== "application/json") {
     throw new Refusal(415, "Expected application/json");
@@ -146,12 +172,17 @@ const summary = (proposal: AuthoringProposal) => ({
   name: proposalDefinitionName(proposal.kind, proposal.target_id), summary: proposal.summary, author: proposal.author,
 });
 
-/** A small HTTPS server for a phone on the home network. It can only list, read, approve and reject proposals. */
+/**
+ * A small HTTPS server for a phone on the home network. A connected phone can read the dashboard's pages and data
+ * for every organization. The only changes it can make are approving and rejecting proposals.
+ */
 export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, addresses = homeAddresses, now = Date.now }: {
   file: string; pages: string; backend: PhoneBackend; port?: number; addresses?: () => string[]; now?: () => number;
 }) {
   let saved = readSaved(file);
   let server: https.Server | undefined;
+  let dashboard: { folder: string; files: Promise<Map<string, string>> } | undefined;
+  const removeOnExit = () => { if (dashboard) fs.rmSync(dashboard.folder, { recursive: true, force: true }); };
   let error: string | undefined;
   let pairing: { code: string; expires: number; tries: number } | undefined;
 
@@ -251,6 +282,47 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     setCookie(res, token, SESSION_DAYS * DAY_MS / 1000);
   };
 
+  const openDashboard = () => {
+    if (dashboard) return dashboard.files;
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "rr-phone-"));
+    process.once("exit", removeOnExit);
+    const files = backend.build(folder).then(() => builtFiles(folder));
+    dashboard = { folder, files };
+    files.catch(() => { if (dashboard?.folder === folder) closeDashboard(); });
+    return files;
+  };
+  const closeDashboard = () => {
+    const previous = dashboard;
+    dashboard = undefined;
+    process.off("exit", removeOnExit);
+    // A build that is still writing would put the folder back.
+    if (!previous) return;
+    const remove = () => fs.rmSync(previous.folder, { recursive: true, force: true, maxRetries: 3 });
+    process.once("exit", remove);
+    void previous.files.catch(() => {}).then(remove).then(() => process.off("exit", remove)).catch(() => {});
+  };
+
+  const sendDashboard = async (pathname: string, res: ServerResponse) => {
+    const files = await openDashboard().catch(() => { throw new Refusal(503, "The dashboard pages could not be prepared. Try again."); });
+    const page = pathname.startsWith("/o/");
+    const file = files.get(page ? "/index.html" : pathname);
+    if (!file || (!page && file.endsWith(".html"))) throw new Refusal(404, "Not found");
+    const content = await fs.promises.readFile(file);
+    res.setHeader("Content-Security-Policy", DASHBOARD_CSP);
+    res.setHeader("Content-Type", FILE_TYPES[path.extname(file)] ?? "application/octet-stream");
+    // Names under assets change with their content.
+    if (pathname.startsWith("/assets/")) res.setHeader("Cache-Control", "private, max-age=86400");
+    res.end(page ? content.toString("utf8").replace("</head>", '<meta name="rr-phone-view" content="1"></head>') : content);
+  };
+
+  const sendData = async (pathname: string, res: ServerResponse) => {
+    const reply = await backend.data(pathname);
+    res.statusCode = reply.status;
+    res.setHeader("Content-Type", pathname.endsWith(".jsonl") ? "application/x-ndjson" : "application/json; charset=utf-8");
+    if (!reply.body) return void res.end();
+    await pipeline(Readable.fromWeb(reply.body as ReadableStream), res);
+  };
+
   const answer = async (req: IncomingMessage, res: ServerResponse): Promise<Reply> => {
     const host = req.headers.host ?? "";
     // A name could be pointed at this computer by another site, so only a plain address is accepted.
@@ -261,6 +333,11 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
       if (req.method !== "GET") throw new Refusal(405, "Not allowed");
       res.setHeader("Content-Type", page[1]);
       res.end(await fs.promises.readFile(path.join(pages, page[0])));
+      return { status: 200, payload: {} };
+    }
+    if (req.method === "GET" && pathname.startsWith("/o/")) {
+      if (signedIn(req)) await sendDashboard(pathname, res);
+      else res.writeHead(303, { Location: "/" }).end();
       return { status: 200, payload: {} };
     }
     const site = req.headers["sec-fetch-site"];
@@ -274,6 +351,16 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     const phone = signedIn(req);
     if (!phone) throw new Refusal(401, "Sign in first.");
     const target = pathname.match(/^\/api\/proposals\/([^/]+)\/([^/]+)(?:\/(approve|reject))?$/);
+    if (req.method === "GET" && pathname === "/api/orgs") {
+      return { status: 200, payload: (await backend.organizations()).map(({ id, name }) => ({ id, name })) };
+    }
+    if (req.method === "GET" && !pathname.startsWith("/api/")) {
+      const org = pathname.match(DATA)?.[1];
+      if (!org) await sendDashboard(pathname, res);
+      else if ((await backend.organizations()).some(item => item.id === org)) await sendData(pathname, res);
+      else throw new Refusal(404, "Not found");
+      return { status: 200, payload: {} };
+    }
     if (req.method === "GET" && pathname === "/api/proposals") return { status: 200, payload: await proposals() };
     if (req.method === "POST" && pathname === "/api/sign-out") {
       disconnect(phone.id);
@@ -306,6 +393,9 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
         : { status: 502, payload: { error: reason instanceof Error && signedIn(req) ? reason.message : "Something went wrong. Try again." } };
     }
     if (res.writableEnded || res.destroyed) return;
+    // Part of a file was already sent, so the phone must see that the rest is missing.
+    if (res.headersSent) return void res.destroy();
+    res.setHeader("Cache-Control", "no-store");
     res.statusCode = reply.status;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     // A refused body is never read to the end.
@@ -317,6 +407,7 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     pairing = undefined;
     const previous = server;
     server = undefined;
+    closeDashboard();
     previous?.close();
     previous?.closeAllConnections();
   };
@@ -342,6 +433,8 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
         next.listen({ port, host: "0.0.0.0", exclusive: true }, resolve);
       });
       next.on("error", () => { if (server === next) close(); });
+      // Ready before the phone asks. A failed build is tried again then.
+      openDashboard().catch(() => {});
     } catch (reason) {
       server = undefined;
       error = (reason as NodeJS.ErrnoException).code === "EADDRINUSE"
