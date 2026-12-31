@@ -1,8 +1,6 @@
 # Use RealityRode with OpenCode
 
-RealityRode gives each OpenCode session a role with rules and keeps a record of the work. You run no RealityRode commands for this.
-
-**It does not stop an edit that the role does not allow yet.** The record reports such an edit afterwards.
+RealityRode gives each OpenCode session a role with rules, stops edits that the role does not allow and keeps a record of the work. You run no RealityRode commands for this.
 
 It was tested offline with OpenCode 1.19.6 on Linux and Windows, with scripted replies instead of a real model. It has not been tested on a Mac.
 
@@ -32,6 +30,9 @@ The plugin also connects the RealityRode knowledge server. If your settings alre
 ## Work as usual
 
 - **Your first message chooses a role**, and the model is told its rules with every request. Later messages keep the role.
+- **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
+- **Other commands, including tests, need your permission** in these roles. The model shows you the command and a code. Reply with only `allow <code>` if you expected it. For a tool from another server, this allows every call to that tool. This lasts until the task or role changes.
+- **If a role has assigned paths**, edits to other files are stopped. Other shell commands can still write there, and the record reports it.
 - **A finished task** is recorded by the model with its outcome, or with `/realityrode-complete`. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask for it. The session notes hold the commands.
 - **Agents** that OpenCode starts get their own role and record.
@@ -49,6 +50,7 @@ Do this before you move or delete the RealityRode folder.
 
 ## Good to know
 
+- **If RealityRode fails, edits and commands are stopped** and the model is told why. To work without it, remove the plugin.
 - Token use is not read yet. It shows as unavailable in the usage report, and there is no warning about a large session.
 - Role instructions use some of your model usage in every request.
 - Records stay on your computer. They hold the actions taken and the names of changed files, not your messages.

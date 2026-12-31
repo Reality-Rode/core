@@ -94,7 +94,7 @@ def test_the_check_ignores_the_project_of_another_application(fire, capsys):
 
 @pytest.mark.parametrize(("tool", "values", "paths"), [
     ("Edit", {"file_path": "src/a.py"}, {"src/a.py"}),
-    ("apply_patch", {"command": "*** Begin Patch\n*** Add File: b.py\n+x\n*** Delete File: c.py\n*** End Patch"}, {"b.py", "c.py"}),
+    ("apply_patch", {"command": "*** Begin Patch\n*** Add File:b.py\n+x\n*** Delete File: c.py\n*** End Patch"}, {"b.py", "c.py"}),
 ])
 def test_edited_files_are_recorded(fire, tool, values, paths):
     fire("UserPromptSubmit", prompt=IMPLEMENT)
@@ -102,6 +102,61 @@ def test_edited_files_are_recorded(fire, tool, values, paths):
     fire("PostToolUse", tool_name=tool, tool_use_id="call-1", tool_input=values)
     files = (fire.data / "opencode-sessions" / SESSION / "actions").glob("*.json")
     assert {json.loads(path.read_text(encoding="utf-8")).get("path") for path in files} == paths
+
+
+def _refusal(fire, tool, **values):
+    reply = fire("PreToolUse", tool_name=tool, tool_input=values).get("hookSpecificOutput") or {}
+    assert reply.get("permissionDecision") in (None, "deny")  # The plugin knows no other answer.
+    return reply.get("permissionDecisionReason")
+
+
+def _patch(*lines):
+    return {"command": "\n".join(["*** Begin Patch", *lines, "*** End Patch"])}
+
+
+def _limit(fire, **values):
+    path = fire.data / "role-sessions" / f"{SESSION}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **values}), encoding="utf-8")
+
+
+def test_a_reviewer_cannot_edit(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    for call in (("Edit", {"file_path": "a.py"}), ("Write", {"file_path": "a.py"}), ("apply_patch", _patch("*** Add File:a.py", "+x"))):
+        assert "may not edit files" in _refusal(fire, call[0], **call[1])
+    assert _refusal(fire, "Bash", command="git status") is None
+    assert _refusal(fire, "realityrode-knowledge_search", command=None) is None
+    assert "does not know whether" in _refusal(fire, "other_write_it")
+
+
+def test_the_user_allows_a_command_in_a_message(fire):
+    path = fire("UserPromptSubmit", prompt="Review the login form")["context_file"]
+    reason = _refusal(fire, "Bash", command="make test")
+    code = reason.split("`allow ")[1][:8]
+    # `opencode run` puts the message in quotes.
+    reply = fire("UserPromptSubmit", prompt=f'"allow {code}"')
+    assert "gave that permission" in reply["hookSpecificOutput"]["additionalContext"] and reply["context_file"] == path
+    assert _refusal(fire, "Bash", command="make test") is None
+    assert _refusal(fire, "Bash", command="make other") and _refusal(fire, "Edit", file_path="a.py")
+    assert opencode_hook.main([*fire.options, "new-task", f"--session={SESSION}", "--task=Review the menu"]) == 0
+    assert _refusal(fire, "Bash", command="make test")
+
+
+def test_every_file_needs_an_assigned_path(fire):
+    fire("UserPromptSubmit", prompt=IMPLEMENT)
+    assert _refusal(fire, "Edit", file_path="anywhere.py") is None
+    _limit(fire, assigned_paths=["src/"])
+    inside = ("*** Add File:src/a.py", "+x")
+    assert _refusal(fire, "Edit", file_path=str(fire.project / "src" / "a.py")) is None
+    assert _refusal(fire, "apply_patch", **_patch(*inside)) is None
+    assert "may edit only" in _refusal(fire, "Write", file_path="b.py")
+    for line in ("*** Add File:b.py", "*** Add File: b.py", "  *** Delete File:\tb.py", "*** Update File: src/../b.py"):
+        assert "may edit only" in _refusal(fire, "apply_patch", **_patch(*inside, line, "+x")), line
+    assert "may edit only" in _refusal(fire, "apply_patch", **_patch("*** Update File: src/a.py", "*** Move to:b.py", "@@", "-x", "+y"))
+    assert "may edit only" in _refusal(fire, "apply_patch", **_patch("no file"))
+
+
+def test_an_unadmitted_session_cannot_edit(fire):
+    assert "not admitted" in _refusal(fire, "Edit", file_path="a.py")
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Only Windows has PowerShell as the default shell")

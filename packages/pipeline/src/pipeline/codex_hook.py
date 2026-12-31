@@ -31,7 +31,71 @@ _SHELL_PATCH = re.compile(r"\s*apply_?patch <<(['\"])(\w+)\1\n(.*\n)\2\s*", re.D
 _ALLOWED = re.compile(r"\s*`?allow ([0-9a-f]{8})`?\.?\s*", re.IGNORECASE)
 
 
-class Adapter(claude_hook.Adapter):
+class AskInChat(claude_hook.Adapter):
+    """For an application whose hooks can refuse a call, but cannot ask the user about it."""
+
+    def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
+        allowed = _ALLOWED.fullmatch(str(event.get("prompt") or ""))
+        key = claude_hook._identifier(event, "session_id")
+        if allowed:
+            with self.lock(key):
+                if state := self.load(key):
+                    state["allowed"] = [*state.get("allowed", []), allowed[1].lower()]
+                    self.save(key, state)
+        reply = super().prompt(event)
+        if not allowed or not state:
+            return reply
+        context = (reply.get("hookSpecificOutput") or {}).get("additionalContext")
+        return {**reply, **claude_hook._context_reply(event, "\n\n".join(filter(None, (
+            context, "The user gave that permission until the task or role changes. Make the same call again."))))}
+
+    def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
+        """Refuse the call until the user allows it in a message."""
+        if not state:
+            return claude_hook._decision("deny", f"{reason} Ask the user to send a new message, which admits the session.")
+        tool = event["tool_name"]
+        # A command is allowed word for word and in one folder. Another tool is allowed as a whole.
+        call = [tool, event["tool_input"].get("command"), event.get("call_folder")] if tool == "Bash" else [tool]
+        code = hashlib.sha256(json.dumps(call).encode()).hexdigest()[:8]
+        if any(code in (known or {}).get("allowed", ()) for known in (state, state["parent"] and self.load(state["parent"]))):
+            return {}
+        scope = "this call" if tool == "Bash" else f"every {tool} call"
+        return claude_hook._decision("deny", (
+            f"{reason} Show the user this call and stop. They can allow {scope} by sending only `allow {code}`."))
+
+    def _is_doctor(self, command: str) -> bool:
+        """The check that the user runs through the plugin."""
+        def plain(text: str) -> str:
+            return re.sub("[\"']", "", text.strip().removeprefix("& ")).replace("\\", "/")
+
+        if not self.launcher:
+            return False
+        rest = plain(command).removeprefix(plain(" ".join([*self.launcher[:-1], "doctor"])))
+        return rest != plain(command) and re.fullmatch(r"(?: --session [\w-]+)?", rest) is not None
+
+    # A permission ends with the task or role it was given for.
+
+    def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
+        state.pop("allowed", None)
+        return super().admit(key, state, label, text)
+
+    def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
+        state.pop("allowed", None)
+        return super().switch(key, state, role)
+
+    def handoff(self, args: argparse.Namespace) -> str:
+        with self.lock(args.session):
+            state = self._admitted(args.session)
+            if state.pop("allowed", None):
+                self.save(args.session, state)
+        return super().handoff(args)
+
+    def _clear(self, key: str, state: dict[str, Any], actions: list[Path], turn: int) -> None:
+        state.pop("allowed", None)
+        super()._clear(key, state, actions, turn)
+
+
+class Adapter(AskInChat):
     app = "Codex"
     provider = "openai"
     module = "pipeline.codex_hook"
@@ -92,19 +156,7 @@ class Adapter(claude_hook.Adapter):
         # An agent's instructions arrive as a prompt too. SubagentStart already admitted it.
         if event.get("agent_id"):
             return {}
-        allowed = _ALLOWED.fullmatch(str(event.get("prompt") or ""))
-        key = claude_hook._identifier(event, "session_id")
-        if allowed:
-            with self.lock(key):
-                if state := self.load(key):
-                    state["allowed"] = [*state.get("allowed", []), allowed[1].lower()]
-                    self.save(key, state)
-        reply = super().prompt(event)
-        if not allowed or not state:
-            return reply
-        context = (reply.get("hookSpecificOutput") or {}).get("additionalContext")
-        return {**reply, **claude_hook._context_reply(event, "\n\n".join(filter(None, (
-            context, "The user gave that permission until the task or role changes. Make the same call again."))))}
+        return super().prompt(event)
 
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         folder = self.folder(claude_hook._actor(event))
@@ -126,48 +178,6 @@ class Adapter(claude_hook.Adapter):
                     "This session may edit only its assigned paths, and this form of a patch cannot be checked. "
                     "Send it as `apply_patch <<'EOF'` with nothing before or after it."))
         return super().policy(event)
-
-    def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
-        """Codex runs a call that a hook wants to ask about. Refuse it until the user allows it in a message."""
-        if not state:
-            return claude_hook._decision("deny", f"{reason} Ask the user to send a new message, which admits the session.")
-        tool = event["tool_name"]
-        # A command is allowed word for word and in one folder. Another tool is allowed as a whole.
-        call = [tool, event["tool_input"].get("command"), event.get("call_folder")] if tool == "Bash" else [tool]
-        code = hashlib.sha256(json.dumps(call).encode()).hexdigest()[:8]
-        if any(code in (known or {}).get("allowed", ()) for known in (state, state["parent"] and self.load(state["parent"]))):
-            return {}
-        scope = "this call" if tool == "Bash" else f"every {tool} call"
-        return claude_hook._decision("deny", (
-            f"{reason} Show the user this call and stop. They can allow {scope} by sending only `allow {code}`."))
-
-    def _is_doctor(self, command: str) -> bool:
-        """The check that the user runs through the plugin's skill."""
-        def plain(text: str) -> str:
-            return re.sub("[\"']", "", text.strip().removeprefix("& ")).replace("\\", "/")
-
-        return bool(self.launcher) and plain(command) == plain(" ".join([*self.launcher[:-1], "doctor"]))
-
-    # A permission ends with the task or role it was given for.
-
-    def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
-        state.pop("allowed", None)
-        return super().admit(key, state, label, text)
-
-    def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
-        state.pop("allowed", None)
-        return super().switch(key, state, role)
-
-    def handoff(self, args: argparse.Namespace) -> str:
-        with self.lock(args.session):
-            state = self._admitted(args.session)
-            if state.pop("allowed", None):
-                self.save(args.session, state)
-        return super().handoff(args)
-
-    def _clear(self, key: str, state: dict[str, Any], actions: list[Path], turn: int) -> None:
-        state.pop("allowed", None)
-        super()._clear(key, state, actions, turn)
 
     def watch(self, event: dict[str, Any], key: str) -> dict[str, Any]:
         self._acknowledge(event, key)

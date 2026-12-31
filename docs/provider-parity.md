@@ -2,7 +2,7 @@
 
 Which RealityRode features and fixes work in each application, and what is missing. Checked on 31 December 2026 for [#162](https://github.com/Reality-Rode/core/issues/162).
 
-**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It also stops edits that a role does not allow and warns about large sessions. Each role can be a Codex agent. OpenCode has a plugin that admits and records sessions. It does not check edits or read token use yet.
+**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It also stops edits that a role does not allow and warns about large sessions. Each role can be a Codex agent. OpenCode has a plugin that admits and records sessions. It also stops edits that a role does not allow. It does not read token use yet.
 
 ## How it was checked
 
@@ -16,7 +16,7 @@ Which RealityRode features and fixes work in each application, and what is missi
 | Feature or fix | Claude Code | Codex | OpenCode |
 | --- | --- | --- | --- |
 | Sessions admitted, briefed and recorded without manual commands | **Works.** Run: `test_claude_hook_cli.py` | **Works** with the [plugin](codex.md). Run: `test_codex_plugin_cli.py` | **Works** with the [plugin](opencode.md). Run: `test_opencode_plugin_cli.py` |
-| Edits checked against the role before they happen | **Works.** Run: a reviewer's edits left the files unchanged | **Works** with the [plugin](codex.md). Run: `test_codex_plugin_cli.py`. Codex runs the call if the hook times out or can't start | **Missing.** Run: a reviewer's edit went through and was reported at `record`. [Gap 6](#gaps) |
+| Edits checked against the role before they happen | **Works.** Run: a reviewer's edits left the files unchanged | **Works** with the [plugin](codex.md). Run: `test_codex_plugin_cli.py`. Codex runs the call if the hook times out or can't start | **Works** with the [plugin](opencode.md). Run: `test_opencode_plugin_cli.py`. A failing check stops the call |
 | Forbidden edits reported afterwards | **Works.** Run | **Works.** Run: the Git check failed the session, and `apply_patch` counts as an edit | **Works.** Run: the Git check failed the session, and `edit` and `write` count as edits |
 | Shell use noted in the record | **Works.** Run | **Works.** Run: `exec_command` is recognized | **Works.** Run: `bash` is recognized |
 | A role chosen from the first message ([#161](https://github.com/Reality-Rode/core/issues/161)) | **Works** with pull request 167. Run | **Works** with pull request 167. Run: "Rename the total function" started as the implementer | **Works** with the plugin. Run |
@@ -51,12 +51,11 @@ Live drafts for every connection belong to [#97](https://github.com/Reality-Rode
 
 ## Gaps
 
-Each row has its own issue. Gaps 1 to 5 and 9 are fixed: the Codex plugin admits and records sessions, checks edits and warns about large sessions, each role can be a Codex agent, Codex's shell tool is recognized, and OpenCode has a plugin with a guide.
+Each row has its own issue. Gaps 1 to 6 and 9 are fixed: the Codex plugin admits and records sessions, checks edits and warns about large sessions, each role can be a Codex agent, Codex's shell tool is recognized, and OpenCode has a plugin with a guide and an edit check.
 
 | # | Issue | Priority | What the check showed |
 | --- | --- | --- | --- |
-| 6 | [Stop OpenCode edits that a role does not allow](https://github.com/Reality-Rode/core/issues/186) | P2 | An error thrown by the plugin blocked a file write and a shell write |
-| 7 | [Offer each role as an OpenCode agent](https://github.com/Reality-Rode/core/issues/187) | P3 | `edit: deny` removed the edit and write tools. The shell stayed, so gap 6 is still needed |
+| 7 | [Offer each role as an OpenCode agent](https://github.com/Reality-Rode/core/issues/187) | P3 | `edit: deny` removed the edit and write tools. The shell stayed, and the plugin checks it |
 | 8 | [Show OpenCode token use and warn about large sessions](https://github.com/Reality-Rode/core/issues/188) | P3 | The plugin received token counts with each reply, including an agent's |
 
 ### Gaps that stay for now

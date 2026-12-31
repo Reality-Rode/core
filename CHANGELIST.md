@@ -1,35 +1,26 @@
 ## Summary
 
-When a Studio session records its work, Reality Rode now traces the commits that arrived during its step to the sessions that made them, and names the commits that it can't trace to one. This is information only. It never fails a record.
+The OpenCode plugin now stops edits that the session's role does not allow. Closes [#186](https://github.com/Reality-Rode/core/issues/186). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
 
 ## Changes
 
-- `session_commits.py` reads the part of Git's own log that was added for the folder since the step began. Commits made there are remembered on the session. The others are looked up among the organization's sessions.
-- `session_hook.py` notes where that log ends when a step starts, and saves the result under `commits` in the run record. It adds a line to the reason when a commit can't be traced to a session, or when the log is incomplete.
-- `docs/studio-worktrees.md` explains what is linked and what is not.
+- [`integrations/opencode/realityrode.js:L128`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/integrations/opencode/realityrode.js#L128) asks the hook adapter before each call that could change files, and stops the call if the answer is no or if there is no answer.
+- [`packages/pipeline/src/pipeline/opencode_hook.py:L90`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/packages/pipeline/src/pipeline/opencode_hook.py#L90) reads the files that an OpenCode edit or patch names.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L34`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/packages/pipeline/src/pipeline/codex_hook.py#L34) now holds the `allow <code>` reply in a class that both adapters use. Codex behaves as before.
+- [`docs/opencode.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/docs/opencode.md#L1) explains the limits and the permission reply. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/docs/provider-parity.md#L1) is updated.
 
 ## Why
 
-A session could bring in finished commits and pass, and nothing showed whether any session had built them.
+A reviewer's edit went through in OpenCode and was only reported when the session was recorded.
 
 ## Subsystem Impact
 
-Studio records only. Other organizations and all pass or fail results are unchanged.
-
-- A cherry-picked commit, a patch applied with `git am`, or someone else's commit in a rebase, is named once and then counts as the session's that copied it. A squashed commit counts as the work of the session that commits it.
-- A commit made in a shared folder can be counted for more than one session that is open there.
-- Work recorded before this change can't be traced. A session that was already open says that the log is incomplete if it has new commits.
-- Reviews and tests are not linked to commits yet, and the dashboard has no view of its own for this.
-
-This builds on [#198](https://github.com/Reality-Rode/core/pull/198), which is merged.
+- Reading roles can no longer edit in OpenCode. Other commands need the user's `allow <code>` reply, as in Codex.
+- If RealityRode fails, calls that could change files are stopped. Codex lets them run in that case.
+- Each edit and shell command waits for one run of the Python program.
 
 ## Verification
 
-On Linux with Python 3.13:
-
-- The new tests in `test_session_commits.py` use real worktrees. They cover recorded and unrecorded imports, earlier commits, amending, reverting, merges, rebases, cherry-picks, applied patches, another text encoding, handoffs and an incomplete log.
-- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 3,911 passed and 43 skipped.
-- `python -m pipeline.ci_gate`: passed.
-- An independent review found that commits from before a session counted as its own, and that some kinds of commit were misjudged. A second look found a few more such cases. These are fixed and tested.
-
-**Not run:** the `workflow preview` step from `AGENTS.md` stopped with `REFUSE_ROLLOUT`, because it needs a local organization rollout. Nothing was tried on Windows or on Promethea's real project.
+- OpenCode 1.19.6 with scripted replies: a reviewer's write, edit and shell write were stopped, `git status` and the knowledge search ran, and an allowed command ran after the user's reply.
+- Unit tests: patches, assigned paths, permissions and a session that was not admitted.
+- Not tested: a real model, an account or a Mac.
