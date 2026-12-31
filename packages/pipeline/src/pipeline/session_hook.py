@@ -30,7 +30,7 @@ from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_p
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
-from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, studio_worktrees
+from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, session_commits, studio_worktrees
 from .pr_changelist_hook import run_on_complete
 from .records_location import orgs_root, record_root, superseded
 from .redaction import redact_obj, redact_text
@@ -2978,6 +2978,11 @@ def record_session(
         reasons.append("Token usage unavailable")
     if project is not None or outcome != "unknown":
         state["last_outcome"] = outcome
+    commits = None
+    if project is not None and not manager and git_check.get("active") and (candidate or {}).get("head_sha"):
+        commits = session_commits.inspect(ddir, state, project, candidate["head_sha"])
+        if commits_note := session_commits.note(commits):
+            reasons.append(commits_note)
     if project is not None and outcome == "unknown":
         reasons.append("Studio outcome verification was not recorded")
     if project is not None:
@@ -3081,6 +3086,8 @@ def record_session(
     }
     if used := methods.current(state):
         row["method"] = dict(used)
+    if commits:
+        row["commits"] = commits
     if decision is not None:
         row["watchdog"] = {**decision, "action": guidance(decision["verdict"])}
 

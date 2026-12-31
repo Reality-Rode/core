@@ -1,36 +1,34 @@
 ## Summary
 
-A Studio session can now work in its own Git worktree of the project, so parallel sessions no longer have to work without one. Each session is checked only against its own worktree, and its records go to the same organization as before. Separate clones are still refused.
+When a Studio session records its work, Reality Rode now traces the commits that arrived during its step to the sessions that made them, and names the commits that no session made. This is information only. It never fails a record.
 
 ## Changes
 
-- `studio_worktrees.py` recognizes a worktree by reading Git's own files. The worktree and the project's repository must name each other, so a clone, a copied folder or a forged pointer is refused.
-- `session_hook.py` accepts `--repo <worktree>` when a session starts and keeps that folder for the whole session, across handoffs and rework. The reply names the folder. A command run from a worktree without `--repo` still uses the project folder, and now says so.
-- `team_directories.py` gives a worktree the same organization and team as its project. A worktree that is another organization's project folder is refused.
-- `review_links.py` reads the files from the author's own worktree, wherever the reviewer works.
-- `claude_hook.py` checks edits against the session's worktree, for Claude Code and Codex. `usage.py` counts Codex tokens there, and `guide_session.py`, `showcase.py` and `project_runtime.py` accept it.
-- `docs/studio-worktrees.md` explains how to start, bring the work in, and the limits.
+- `session_commits.py` compares the commits since the step began with Git's log for that folder. Commits made there are remembered on the session. The others are looked up among the organization's sessions.
+- `session_hook.py` saves the result under `commits` in the run record. It adds a line to the reason when a commit has no session, or when Git keeps no log for the folder.
+- `docs/studio-worktrees.md` explains what is linked and what is not.
 
 ## Why
 
-Studio accepted only the project folder. Parallel threads therefore built in private copies with no session, or failed for each other's files in the shared folder.
+A session could bring in finished commits and pass, and nothing showed whether any session had built them.
 
 ## Subsystem Impact
 
-Studio admission, records, handoffs, reviews and token use. Other organizations behave as before.
+Studio records only. Other organizations and all pass or fail results are unchanged.
 
-- **Bringing work in still changes the shared project folder.** Other sessions open there can fail their next check. The guide says to keep only short sessions there.
-- A worktree under an assigned project folder, such as `.claude/worktrees`, used to be checked as the project folder without a warning. It is now checked itself. A session that was open there before the update must be started again.
-- If a worktree is removed before its session is recorded, the session cannot be recorded until the worktree is back.
+- Rebased and cherry-picked commits show as having no session. A squashed commit counts as the work of the session that commits it.
+- A commit made in a shared folder can be counted for more than one session that is open there.
+- Sessions recorded before this change have no commits saved, so their work shows as having no session.
+- Reviews and tests are not linked to commits yet, and the dashboard has no view of its own for this.
 
-This is stacked on [#173](https://github.com/Reality-Rode/core/pull/173) and [#179](https://github.com/Reality-Rode/core/pull/179) and stays a draft until both are merged.
+This is stacked on [#198](https://github.com/Reality-Rode/core/pull/198) and stays a draft until that is merged.
 
 ## Verification
 
 On Linux with Python 3.13:
 
-- The 15 new tests use real worktrees, a clone, a copied folder and a forged pointer. They cover records, limits, handoffs, reviews, teams, a removed worktree and Codex token use.
-- `pytest` in `packages/pipeline`: 3,818 passed, 33 skipped, 9 failed. The same 9 fail in this environment without the change.
-- Two test files and `python -m pipeline.ci_gate` did not run here because the `openai-agents` package is not installed. GitHub's checks run them.
+- The 5 new tests use real worktrees: a recorded import, commits with no session, merges, a cherry-pick, a folder with no Git log and a long list.
+- `pytest` in `packages/pipeline`: 3,830 passed, 33 skipped, 8 failed. The same 8 fail in this environment without the change.
+- `python -m pipeline.ci_gate`: passed.
 
 **Not run:** the `workflow preview` step from `AGENTS.md` stopped with `REFUSE_ROLLOUT`, because it needs a local organization rollout. Nothing was tried on Windows or on Promethea's real project.

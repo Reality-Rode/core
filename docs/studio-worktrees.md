@@ -22,6 +22,17 @@ A project's team assignment also covers its worktrees. If a session starts in th
 3. Start a new session in the project folder and merge the branch there. The first session's check does not cover the project folder.
 4. Record that session, then remove the worktree.
 
+### Commits with no session
+
+When a session records, Reality Rode looks at the commits that arrived during its step and traces each one to the session that made it. The reason names the commits that no session made, and the run record keeps the full counts under `commits`. This is information only and never fails a record.
+
+- Commit before you record. A commit made after the last record is not linked.
+- Squashing, rebasing and cherry-picking make new commits. A rebased or cherry-picked commit shows as having no session. A squashed one counts as the work of the session that commits it.
+- A commit counts as a session's if it was made in its folder during its step. In a shared folder, that can include another session's commit.
+- Reviews and tests are not linked to commits yet.
+
+### Other sessions in the project folder
+
 A merge changes the project folder for every session that is open there, and their next check can fail because of it. Keep only short sessions in the project folder.
 
 ## Limits
