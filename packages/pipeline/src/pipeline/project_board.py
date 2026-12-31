@@ -2,12 +2,13 @@
 
 Records are only read. The choices live in <data>/project-board/board.json, and
 index-cache.json beside it keeps the few facts needed from each record so large
-files are parsed once.
+files are parsed once. Saved images and video come from showcase.py's index.
 """
 from __future__ import annotations
 
 import argparse
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
@@ -38,6 +39,10 @@ from .session_management import _read_snapshot, _session_lock
 from .workflow_controller import STORE_FILENAME
 
 _FOLDER = "project-board"
+PREVIEWS = "previews"
+MEDIA_EXTENSIONS = {"png": "image", "jpg": "image", "webp": "image", "gif": "image",
+                    "mp4": "video", "mov": "video", "webm": "video"}
+_PREVIEWS_SHOWN = 60
 _MAX_FILE_BYTES = 32 * 1024 * 1024
 _MAX_LINE_BYTES = 4 * 1024 * 1024
 _REFRESH_SECONDS = 60
@@ -376,13 +381,24 @@ def _folder_project(root: str | None) -> tuple[str, str]:
 _BOARD_MAPS = ("names", "projects", "moves", "merged", "done")
 
 
-def _board_path(data: Path, name: str) -> Path:
-    folder = data / _FOLDER
+def _board_path(data: Path, name: str, inside: str = _FOLDER) -> Path:
+    folder = data / inside
     if os.path.lexists(folder):
         _stat(folder, directory=True)
-    if folder.resolve() != data.resolve() / _FOLDER:
+    if folder.resolve() != data.resolve() / inside:
         raise ValueError("Invalid project board location")
     return folder / name
+
+
+def _save_text(path: Path, text: str) -> None:
+    for attempt in range(20):
+        try:
+            return _atomic_write_text(path, text)
+        except PermissionError:
+            # Windows refuses the replacement while a reader has the file open.
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
 
 
 def _empty_board() -> dict:
@@ -442,6 +458,81 @@ def _feature_of_run(run: str) -> str:
     return _id("f-", "run:" + run)
 
 
+# Saved images and video
+
+
+_PREVIEW_FIELDS = {
+    "id": _TEXT, "session": _TEXT, "run": _OPTIONAL, "source": _TEXT, "name": _TEXT, "title": _OPTIONAL,
+    "kind": _TEXT, "pinned": (bool,), "versions": (list,),
+}
+_SIZE = (int, type(None))
+_VERSION_FIELDS = {
+    "sha": _TEXT, "ext": _TEXT, "size": (int,), "width": _SIZE, "height": _SIZE, "at": _TEXT, "thumb": (bool,),
+    "stored": (bool,), "reason": _OPTIONAL, "session": _TEXT, "run": _OPTIONAL, "also": (list,), "mtime": (int,),
+}
+
+
+def empty_previews() -> dict:
+    return {"schema": 1, "revision": 0, "id": "", "previous": "", "items": [], "settings": {"excluded_folders": []},
+            "removed": [], "more": {}}
+
+
+def parse_previews(payload: bytes) -> dict:
+    """The previews index, checked because names from it reach replies and file paths."""
+    def texts(values: object) -> bool:
+        return isinstance(values, list) and all(isinstance(value, str) for value in values)
+
+    index = json.loads(payload)
+    index.setdefault("id", "")
+    index.setdefault("previous", "")
+    if (index["schema"] != 1 or index.keys() != empty_previews().keys() or not texts(index["removed"])
+            or not texts(index["settings"]["excluded_folders"]) or not type(index["revision"]) is int
+            or not isinstance(index["id"], str) or not isinstance(index["previous"], str)
+            or not isinstance(index["items"], list) or not isinstance(index["more"], dict)
+            or any(type(count) is not int for count in index["more"].values())):
+        raise ValueError("Unknown previews format")
+    for item in index["items"]:
+        if (not _valid_fields(item, _PREVIEW_FIELDS) or not re.fullmatch(r"v-[0-9a-f]{20}", item["id"])
+                or item["source"] not in ("shared", "auto") or not item["versions"]):
+            raise ValueError("Invalid preview")
+        for version in item["versions"]:
+            if (not _valid_fields(version, _VERSION_FIELDS) or not re.fullmatch(r"[0-9a-f]{64}", version["sha"])
+                    or MEDIA_EXTENSIONS.get(version["ext"]) != item["kind"] or not _time(version["at"])
+                    or version["reason"] not in (None, "too_large", "no_space", "missing")
+                    or not texts(version["also"])):
+                raise ValueError("Invalid preview version")
+        item["name"], item["title"] = _exact(item["name"]) or "file", _text(item["title"], 300) or None
+    return index
+
+
+def media_names(version: dict) -> list[str]:
+    """The saved files of one version."""
+    return [f"{version['sha']}.{version['ext']}"] * version["stored"] + [
+        f"{version['sha']}.thumb.webp"] * version["thumb"]
+
+
+def _place_previews(items: list[dict], records: list[dict]) -> dict[str, list[tuple]]:
+    """Under each feature or project, the items its sessions made, with its newest version of each."""
+    homes = {r["sid"]: (r["feature"] or r["project"][0], r["title"]) for r in records if r["sid"]}
+    placed: dict[str, list[tuple]] = {}
+    for item in items:
+        newest = {}
+        for version in item["versions"]:
+            for sid in (version["session"], *version["also"]):
+                if sid in homes:
+                    newest[homes[sid][0]] = (item, version, homes[sid][1])
+        for home, entry in newest.items():
+            placed.setdefault(home, []).append(entry)
+    for entries in placed.values():
+        entries.sort(key=lambda e: (e[0]["pinned"], e[0]["source"] == "shared", e[1]["at"], e[0]["id"]), reverse=True)
+    return placed
+
+
+def _cover(entries: list[tuple]) -> dict | None:
+    return next(({"id": item["id"], "sha": version["sha"], "kind": item["kind"]}
+                 for item, version, _title in entries if version["thumb"]), None)
+
+
 # Index
 
 
@@ -469,6 +560,7 @@ class Board:
         self.unread: set[str] = set()
         self.own: set[str] = set()
         self.runs, self.proposals = run_source(), proposal_source()
+        self.saved: tuple[tuple, dict, str] = ((), empty_previews(), "")
 
     def data_dirs(self) -> list[Path]:
         if self.dirs and time.monotonic() - self.dirs[0] < _REFRESH_SECONDS:
@@ -750,6 +842,58 @@ class Board:
                 })
         return records
 
+    def _previews(self) -> tuple | None:
+        """Read the previews index if it changed. It only adds pictures, so a broken one counts as empty."""
+        folder = self.org.data_dir / PREVIEWS
+        try:
+            info = _stat(folder / "index.json")
+            # A restore can leave out every saved copy.
+            signature = (info.st_mtime_ns, info.st_size, (folder / "media").is_dir())
+            if self.saved[0] == signature:
+                return signature
+            snapshot = _read_snapshot(_board_path(self.org.data_dir, "index.json", PREVIEWS))
+        except FileNotFoundError:
+            self.saved = ((), empty_previews(), "")
+            return ()
+        except (OSError, ValueError):
+            return None  # Being replaced. The next poll looks again.
+        try:
+            index = parse_previews(snapshot[1])
+            digest = hashlib.sha256(json.dumps([index["items"], index["more"], index["settings"]]).encode()).hexdigest()
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            index, digest = empty_previews(), ""
+        if not signature[2]:
+            for item in index["items"]:
+                for version in item["versions"]:
+                    version["thumb"] = False
+        self.saved = (signature, index, digest)
+        return signature
+
+    def _preview_rows(self, entries: list[tuple]) -> dict:
+        """One feature's or project's previews. Only these look for their saved files."""
+        media = self.org.data_dir / PREVIEWS / "media"
+
+        def row(number: int, version: dict) -> dict:
+            there = {name: (media / name).is_file() for name in media_names(version)}
+            lost = version["stored"] and not there[f"{version['sha']}.{version['ext']}"]
+            return {
+                **{key: version[key] for key in ("sha", "at", "size", "width", "height")}, "number": number,
+                "thumb": version["thumb"] and all(there.values()), "stored": version["stored"] and not lost,
+                "reason": "missing" if lost else version["reason"],
+            }
+
+        rows = []
+        for item, own, title in entries[:_PREVIEWS_SHOWN]:
+            versions = [row(number, version) for number, version in enumerate(item["versions"], 1)][::-1]
+            versions.sort(key=lambda version: version["sha"] != own["sha"])
+            rows.append({
+                **{key: item[key] for key in ("id", "source", "name", "title", "kind", "pinned")}, "at": own["at"],
+                "session_title": title or None, "more": self.saved[1]["more"].get(own["session"], 0),
+                "versions": versions,
+            })
+        return {"previews": rows, "previews_total": len(entries),
+                "excluded_folders": self.saved[1]["settings"]["excluded_folders"]}
+
     def index(self, board: dict, budget: float | None = None) -> dict:
         """Return {reply, records} for the current files and choices.
 
@@ -759,7 +903,8 @@ class Board:
         until = None if budget is None else time.monotonic() + budget
         deadlines = (None if self.has_board else until, until)
         files, stores = self.scan()
-        signature = (tuple(sorted(files)), tuple(sorted(stores)), json.dumps(board, sort_keys=True))
+        signature = (tuple(sorted(files)), tuple(sorted(stores)), json.dumps(board, sort_keys=True),
+                     self._previews())
         if self.built and self.built[0] == signature and time.monotonic() - self.built[1] < _REFRESH_SECONDS:
             self._save_cache()
             return self.built[2]
@@ -785,7 +930,7 @@ class Board:
         complete = self.refresh(files, stores, *deadlines)
         records = self._records()
         self._projects_for(records)
-        return complete, _assemble(records, board)
+        return complete, _assemble(records, board, self.saved[1]["items"], self.saved[2])
 
     def _stops(self) -> tuple[list[dict], bool]:
         """Facts of stopped sessions in the organization's own folder, which is what Studio's shield shows."""
@@ -879,7 +1024,8 @@ class Board:
                 return {"notFound": True}
             chosen = [r for r in result["records"] if r["feature"] is None and r["project"][0] == wanted]
         chosen.sort(key=lambda r: (r["updated"] or "", r["key"]), reverse=True)
-        return {"version": version, "items": [_item(r) for r in chosen]}
+        return {"version": version, "items": [_item(r) for r in chosen],
+                **self._preview_rows(result["previews"].get(wanted, []))}
 
 
 def _item(record: dict) -> dict:
@@ -919,7 +1065,7 @@ def _default_name(records: list[dict]) -> str:
     return named[0]["title"] if named else "Unnamed feature"
 
 
-def _assemble(records: list[dict], board: dict) -> dict:
+def _assemble(records: list[dict], board: dict, saved: list[dict], saved_digest: str) -> dict:
     groups: dict[str, list[dict]] = {}
     direct: dict[str, list[dict]] = {}
     projects: dict[str, dict] = {}
@@ -930,6 +1076,7 @@ def _assemble(records: list[dict], board: dict) -> dict:
         name = _shown_name(board["projects"].get(pid))
         return projects.setdefault(pid, {
             "id": pid, "name": name or default, "named": bool(name), "unsorted": 0, "unsorted_last_activity": None,
+            "unsorted_previews": 0,
         })
 
     roots = _merge_roots(board["merged"])
@@ -951,6 +1098,9 @@ def _assemble(records: list[dict], board: dict) -> dict:
             direct.setdefault(own, []).append(record)
             groups.setdefault(record["feature"], []).append(record)
 
+    previews = _place_previews(saved, records)
+    for pid, row in projects.items():
+        row["unsorted_previews"] = len(previews.get(pid, ()))
     features = []
     for fid, members in groups.items():
         first = min(_not_moved(members), key=lambda r: (r["created"] or "~", r["key"]))
@@ -976,6 +1126,7 @@ def _assemble(records: list[dict], board: dict) -> dict:
                  or _default_name(direct.get(source, []))}
                 for source in sources.get(fid, ())
             ],
+            "previews": len(previews.get(fid, ())), "cover": _cover(previews.get(fid, [])),
         })
     features.sort(key=lambda row: (row["last_activity"] or "", row["id"]), reverse=True)
     reply = {
@@ -986,8 +1137,8 @@ def _assemble(records: list[dict], board: dict) -> dict:
     # Items are part of the version so an open feature notices a change to any of them.
     items = sorted((r["key"], r["feature"] or r["project"][0], json.dumps(_item(r), sort_keys=True))
                    for r in records)
-    version = hashlib.sha256(json.dumps([reply, items], sort_keys=True).encode()).hexdigest()[:32]
-    return {"reply": {"version": version, **reply}, "records": records}
+    version = hashlib.sha256(json.dumps([reply, items, saved_digest], sort_keys=True).encode()).hexdigest()[:32]
+    return {"reply": {"version": version, **reply}, "records": records, "previews": previews}
 
 
 # Saving choices
@@ -1106,16 +1257,7 @@ def save(org: OrgPaths, request: object, reader: Board | None = None) -> dict:
         fid = _apply(board, index, request)
         board["revision"] += 1
         text = json.dumps(board, indent=2, sort_keys=True)
-        path = _board_path(org.data_dir, "board.json")
-        for attempt in range(20):
-            try:
-                _atomic_write_text(path, text)
-                break
-            except PermissionError:
-                # Windows refuses the replacement while a reader has the file open.
-                if attempt == 19:
-                    raise
-                time.sleep(0.05)
+        _save_text(_board_path(org.data_dir, "board.json"), text)
     return {"ok": True, "revision": board["revision"], **({"feature_id": fid} if fid else {})}
 
 
@@ -1150,9 +1292,9 @@ def _request(root: Path, boards: dict[str, Board], request: object) -> dict:
         return {"error": "board_unreadable"}
 
 
-def serve(code_root: Path, source: BinaryIO, sink: BinaryIO) -> None:
+def serve(code_root: Path, source: BinaryIO, sink: BinaryIO, answer: Callable = _request) -> None:
     """Answer one JSON request per line with exactly one ASCII JSON line."""
-    boards: dict[str, Board] = {}
+    boards: dict[str, Any] = {}
     while line := source.readline(_REQUEST_LIMIT + 1):
         response = b'{"ok":false,"error":"unavailable"}'
         if len(line) > _REQUEST_LIMIT:
@@ -1160,7 +1302,7 @@ def serve(code_root: Path, source: BinaryIO, sink: BinaryIO) -> None:
                 line = source.readline(_REQUEST_LIMIT + 1)
         else:
             try:
-                data = _request(code_root, boards, json.loads(line))
+                data = answer(code_root, boards, json.loads(line))
                 response = json.dumps(
                     {"ok": True, "data": data}, ensure_ascii=True, allow_nan=False, separators=(",", ":"),
                 ).encode("ascii")

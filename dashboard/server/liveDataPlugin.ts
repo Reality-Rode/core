@@ -30,8 +30,8 @@ export function resolveRepoRoot(): string {
   return path.resolve(here, "..", "..");
 }
 
-// Python validates the setting. This only finds the folders to watch.
-function recordsDir(repoRoot: string, dir: string): string {
+// Python validates the setting. This only finds the folders to watch and to read previews from.
+export function recordsDir(repoRoot: string, dir: string): string {
   if (dir === "data" || dir === "orgs") {
     try {
       const { home } = JSON.parse(fs.readFileSync(path.join(repoRoot, RECORDS_POINTER), "utf-8"));
@@ -368,8 +368,8 @@ export default function liveDataPlugin(): Plugin {
         }
       };
       const onChange = (dir: string, filename: string, event = "rename") => {
-        // The owner's project board is not telemetry.
-        if (/(?:^|[\\/])data[\\/]project-board(?:[\\/]|$)/.test(`${dir}/${filename}`)) return;
+        // The owner's project board and saved previews are not telemetry.
+        if (/(?:^|[\\/])data[\\/](?:project-board|previews)(?:[\\/]|$)/.test(`${dir}/${filename}`)) return;
         // Windows also reports parent folders as changed. Their entries report themselves.
         if (dir === "orgs" && event === "change" && /^[^\\/]+(?:[\\/]data)?$/.test(filename)) return;
         // Numeric receipt files are exporter cache artifacts, not telemetry.

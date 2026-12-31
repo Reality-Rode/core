@@ -7,6 +7,7 @@ export type BoardProject = {
   id: string; name: string; named: boolean; unsorted: number; unsorted_last_activity: string | null;
   // Added here when two projects share a name.
   label?: string;
+  unsorted_previews?: number;
 };
 export type BoardFeature = {
   id: string; project_id: string; name: string; named: boolean; sessions: number; managed_runs: number;
@@ -15,6 +16,8 @@ export type BoardFeature = {
   merged: { id: string; name: string }[];
   // Added here: how many listed items in this feature wait for the owner.
   waiting?: number;
+  previews?: number;
+  cover?: { id: string; sha: string; kind: "image" | "video" } | null;
 };
 export type Board = { version: string; revision: number; projects: BoardProject[]; features: BoardFeature[] };
 export type WorkItem = {

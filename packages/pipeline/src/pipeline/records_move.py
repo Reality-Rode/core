@@ -298,8 +298,9 @@ def move(repo: Path, home: Path, confirm: str, *, now: datetime | None = None) -
                 if (control := org.data_dir / ".team-setup").is_dir():
                     locks.enter_context(_waiting(lambda path=control / "lock": _CreationLock(path)))
                 locks.enter_context(_waiting(lambda org=org: _authoring_lock(org)))
-                if (board := org.data_dir / "project-board").is_dir():
-                    locks.enter_context(_waiting(lambda path=board / ".lock": _CreationLock(path)))
+                for name in ("project-board", "previews"):
+                    if (folder := org.data_dir / name).is_dir():
+                        locks.enter_context(_waiting(lambda path=folder / ".lock": _CreationLock(path)))
             orgs, _ = _check(root, home, now)
             if confirm != _move_token(root, home, orgs) or _inventory(root) != copied:
                 raise MoveError("Records changed during the copy. Stop the dashboard and agents, then try again")

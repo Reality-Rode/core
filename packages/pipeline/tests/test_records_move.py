@@ -14,7 +14,7 @@ import pytest
 from knowledge import mcp_server
 from pipeline import (authoring, claude_receiver, dashboard_export, git_attribution, methods, organization_manager,
                       organization_pack, outcomes, project_board, project_onboarding, record_backup, records_move,
-                      review_cases, review_events, session_hook, team_setup)
+                      review_cases, review_events, showcase, session_hook, team_setup)
 from pipeline.authoring import _authoring_lock
 from pipeline.org_context import resolve_org
 from pipeline.orgs import _CreationLock, list_orgs
@@ -78,8 +78,8 @@ def home(tmp_path):
     return tmp_path / "live records" / "home"
 
 
-def contents(root: Path) -> dict[str, bytes]:
-    return {path.relative_to(root).as_posix(): path.read_bytes() for top in ("data", "orgs")
+def contents(root: Path, *tops: str) -> dict[str, bytes]:
+    return {path.relative_to(root).as_posix(): path.read_bytes() for top in tops or ("data", "orgs")
             for path in (root / top).rglob("*") if path.is_file() and not path.name.endswith(".lock")}
 
 
@@ -494,6 +494,58 @@ def test_a_pack_import_is_recovered_by_the_checkout_that_started_it(checkout, ho
     assert journal.exists()
     organization_pack._rollback(resolve_org(checkout))
     assert not journal.exists()
+
+
+@pytest.mark.parametrize("org_id", ["default", "alpha"])
+def test_previews_move_with_their_pins_and_versions(checkout, home, tmp_path, org_id):
+    project, name = tmp_path / "app", "clip.mp4"
+    project.mkdir()
+
+    def video(text):
+        (project / name).write_bytes(b"\0\0\0\x18ftypisom" + text)
+
+    def share(session="film"):
+        return showcase.share(resolve_org(checkout, org_id), session, name)
+
+    old = resolve_org(checkout, org_id)
+    for sid, root in (("film", project), ("wide", tmp_path)):
+        write(old.data_dir / "role-sessions" / f"{sid}.json", json.dumps({
+            "session_id": sid, "org_id": org_id, "updated_at": datetime.now(UTC).isoformat(), "git_baseline": {"worktree_root": str(root)}}))
+    video(b"one")
+    first = share()
+    video(b"two")
+    assert share()["version"] == 2
+    showcase.save(old, {"action": "pin", "id": first["id"], "pinned": True})
+    before, media = showcase._load(old), contents(old.data_dir / "previews" / "media", "")
+    assert len(media) == 2 and before["items"][0]["pinned"]
+
+    go(checkout, home)
+    new = resolve_org(checkout, org_id)
+    assert new.data_dir.is_relative_to(home)
+    assert showcase._load(new) == before and contents(new.data_dir / "previews" / "media", "") == media
+    # A program from before the move can't save to the original. New shares go to the new folder without a note.
+    with pytest.raises(ValueError, match="records moved"), showcase._locked(old):
+        pass
+    video(b"three")
+    reply = share()
+    assert reply["version"] == 3 and "note" not in reply
+    assert showcase._load(new)["items"][0]["pinned"] and showcase._load(old) == before
+    assert not remove_original(checkout)["not_in_records_folder"]
+    # Records stay private, also from a project whose folder holds them.
+    for path in (new.data_dir / "previews" / "media" / next(iter(media)), home / "orgs" / "beta" / "knowledge" / name):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\0\0\0\x18ftypisom")
+        with pytest.raises(showcase.BoardError):
+            showcase.share(new, "wide", path.relative_to(tmp_path).as_posix())
+
+
+def test_a_move_waits_for_a_preview_being_saved(checkout, home):
+    lock = checkout / "data" / "previews" / ".lock"
+    lock.parent.mkdir()
+    code = preview(checkout, home, now=LATER)["confirm"]
+    with _CreationLock(lock), pytest.raises(ValueError):
+        move(checkout, home, code, now=LATER)
+    assert not (checkout / POINTER).exists() and not home.exists()
 
 
 def test_a_running_knowledge_server_follows_the_records(checkout, home, monkeypatch):

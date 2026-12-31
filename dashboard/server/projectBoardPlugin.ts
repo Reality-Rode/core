@@ -1,5 +1,6 @@
 import type { Plugin, ViteDevServer } from "vite";
 import type { ServerResponse } from "node:http";
+import { isAuthoringEnabled, isLoopbackRemoteAddress, isResolvedServerHostLoopback } from "./authoringPlugin.ts";
 import { jsonWorker } from "./panelWorker.ts";
 import {
   buildPythonPath, extractHostname, isAllowedHost, liveOrganizationRegistries, resolvePythonExe, resolveRepoRoot,
@@ -16,14 +17,21 @@ type Reply = { notFound?: boolean; error?: string; unchanged?: boolean; version?
 export type SaveReply = { ok: boolean; error?: string; revision?: number; feature_id?: string };
 // The authoring plugin saves through the reader that already holds each organization's records.
 export const projectBoardSavers = new WeakMap<ViteDevServer, (org: string, request: object) => Promise<SaveReply>>();
+// Filled by the showcase plugin. Asking for a pickup returns at once.
+export const showcaseSavers = new WeakMap<ViteDevServer, (org: string, request: object) => Promise<SaveReply>>();
+export const showcasePickups = new WeakMap<ViteDevServer, (org: string) => void>();
 
 type Job = { payload: object; resolve: (value: unknown) => void; reject: (reason: unknown) => void };
 
 export default function projectBoardPlugin(): Plugin {
+  let hostIsLoopback = true;
   let stop: (() => void) | undefined;
   return {
     name: "rr-project-board",
     apply: "serve",
+    configResolved(config) {
+      hostIsLoopback = isResolvedServerHostLoopback(config.server?.host);
+    },
     closeBundle() {
       stop?.();
     },
@@ -81,6 +89,8 @@ export default function projectBoardPlugin(): Plugin {
         const route = rawPath.match(ROUTE);
         if (req.method !== "GET" || !route) return next();
         res.setHeader("Cache-Control", "no-store");
+        // A Host header can claim anything. The page reads this 404 as a copy without the service.
+        if (!hostIsLoopback || !isAuthoringEnabled() || !isLoopbackRemoteAddress(req.socket?.remoteAddress)) return send(res, 404);
         const host = typeof req.headers.host === "string" ? req.headers.host : "";
         let allowed = Boolean(host) && isAllowedHost(extractHostname(host));
         try {
@@ -113,6 +123,8 @@ export default function projectBoardPlugin(): Plugin {
             return unavailable(data.error,
               "The saved board file can't be read. Restore or remove project-board/board.json.");
           }
+          // An open board is what keeps new images and videos coming in.
+          if (!part && !data.reading) showcasePickups.get(server)?.(org);
           // A first read still under way has no version to remember yet.
           if (!items && !data.reading) res.setHeader("ETag", `"${data.unchanged ? version : data.version}"`);
           if (data.unchanged) return send(res, 304);

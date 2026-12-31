@@ -564,7 +564,7 @@ test("named catalogs validate scope, discard stale responses and recover from er
   assert.equal(app.exports("studio").length, 0);
 });
 
-test("project board writes are not telemetry, but records beside them still are", async t => {
+test("project board and preview writes are not telemetry, but records beside them still are", async t => {
   const app = setup(t);
   void app.request("/data/metrics.json");
   const [initial] = app.exports("default");
@@ -578,7 +578,8 @@ test("project board writes are not telemetry, but records beside them still are"
   named.finish();
   assert.equal(await revision(studio), "studio");
   for (const file of ["project-board", "project-board\\board.json", "project-board/index-cache.json",
-    "project-board\\.board.json.1.tmp"]) {
+    "project-board\\.board.json.1.tmp", "previews", "previews\\index.json", "previews/media",
+    "previews\\media\\0a.png"]) {
     app.event("data", file, "rename");
     app.event("data", file);
     app.event("orgs", `studio\\data\\${file}`, "rename");
@@ -593,6 +594,10 @@ test("project board writes are not telemetry, but records beside them still are"
   assert.equal(app.lists().length, 1);
   assert.equal(await revision(app.request("/data/orgs/studio/metrics.json")), "studio");
   assert.equal(await revision(app.request("/data/orgs/default/metrics.json")), "default");
+
+  // Saved previews have no address among the exported records.
+  assert.equal((await app.request("/data/orgs/studio/previews/index.json")).status, 404);
+  assert.equal((await app.request("/data/previews/index.json")).status, "next");
 
   app.event("data", "role-sessions\\a.json");
   app.event("orgs", "studio\\data\\role-sessions\\a.json");
