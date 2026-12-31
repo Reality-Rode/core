@@ -940,6 +940,7 @@ def _save_state(
 
 SUGGESTION_THRESHOLD = 0.5
 _OPENING = 200  # Characters
+_CLEARLY_HIGHER = 1.5
 
 _STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "into", "its", "are", "was",
@@ -1249,7 +1250,49 @@ def suggest_role(
     task: str, knowledge_dir: Path | None = None, workflow_id: str | None = None,
     *, team: _TeamAdmission | None = None,
 ) -> dict[str, Any]:
-    """Suggest the active role whose metadata best matches the task context."""
+    """Suggest the active role whose metadata best matches the task context.
+
+    Studio and directory teams choose only from the steps of the workflow. If another active role fits clearly better,
+    outside_role names it. That role is never chosen here.
+    """
+    suggestion = _best_role(task, knowledge_dir, workflow_id, team=team)
+    scores = suggestion.pop("scores", None)
+    kdir = Path(knowledge_dir) if knowledge_dir is not None else find_core_root() / "knowledge"
+    if scores and (team is not None or _studio_manifest(kdir)):
+        wide = _best_role(task, kdir, workflow_id, team=team, outside_steps=True)
+        found, all_scores = wide.get("suggested_role"), wide.get("scores") or {}
+        inside = max((all_scores.get(role, 0.0) for role in scores), default=0.0)
+        if (found in all_scores and found not in scores and wide["confidence"] >= SUGGESTION_THRESHOLD
+                and round(all_scores[found] - inside, 3) >= _CLEARLY_HIGHER):
+            suggestion["outside_role"] = _role_offer(kdir, workflow_id or _default_workflow(kdir), found, team)
+    return suggestion
+
+
+def _role_offer(knowledge_dir: Path, workflow_id: str, role: str, team: _TeamAdmission | None) -> dict[str, Any]:
+    """Say which ticket or local workflow offers a role that is not a step of the selected workflow."""
+    from .role_injection_export import discover_workflows
+
+    names = team.workflow_ids if team is not None else [doc["id"] for doc in discover_workflows(knowledge_dir)]
+    workflows = []
+    for name in names:
+        try:
+            if name != workflow_id and role in load_workflow_steps(knowledge_dir, name, team=team):
+                workflows.append(name)
+        except (ValueError, OSError):
+            continue  # This workflow can't be started either.
+    ticket = _ticket_allowed(knowledge_dir, workflow_id, role, team, [])
+    folders = []
+    if ticket:
+        path = _workflow_path(knowledge_dir, workflow_id)
+        folders = _parse_frontmatter(path.read_text(encoding="utf-8"))["ticket_roles"][role]
+    return {"role_id": role, "ticket_folders": folders, "workflows": workflows}
+
+
+def _best_role(
+    task: str, knowledge_dir: Path | None, workflow_id: str | None,
+    *, team: _TeamAdmission | None, outside_steps: bool = False,
+) -> dict[str, Any]:
+    """Match the task to a role. The scores are returned only when a role was matched by its metadata."""
     from .role_injection_export import discover_active_docs
 
     core_root = find_core_root()
@@ -1294,7 +1337,11 @@ def suggest_role(
                 "matched_signals": signals,
                 "candidates": [{"role_id": role, "score": 8.0, "confidence": 1.0, "matched_signals": signals}],
             }
-        roles = [role for role in roles if role["id"] in steps]
+        if outside_steps:
+            excluded = team.excluded_ids if team is not None else ()
+            roles = [role for role in roles if role["id"] not in excluded]
+        else:
+            roles = [role for role in roles if role["id"] in steps]
     norm_task = _norm_text(active_task)
     stuffed_tokens = _detect_stuffed_tokens(norm_task)
     task_tokens = _content_tokens(norm_task) - stuffed_tokens
@@ -1512,6 +1559,7 @@ def suggest_role(
             "confidence": 0.0,
             "matched_signals": [],
             "candidates": candidates,
+            "scores": {c["role_id"]: c["score"] for c in scored},
         }
 
     candidates = []
@@ -1534,6 +1582,7 @@ def suggest_role(
         "matched_signals": top["matched_signals"],
         "candidates": candidates,
         **({"requested_roles": requested} if requested else {}),
+        "scores": {c["role_id"]: c["score"] for c in scored},
     }
 
 
@@ -1637,6 +1686,19 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
         if len(others) == 1:
             both += f" This session has the role {active_role}. Start another session for {others[0]}."
         note = f"{note} {both}" if note else both
+    if outside := suggestion.get("outside_role"):
+        resp["outside_role"] = outside
+        role, offers = outside["role_id"], []
+        if outside["ticket_folders"]:
+            offers.append(f"a specialist ticket: start a new session with --auto-role and write {role} in the task. To edit "
+                          f"files, also give --assigned-paths inside {' or '.join(outside['ticket_folders'])}")
+        if outside["workflows"]:
+            offers.append("another workflow: start a new session with --auto-role and --workflow "
+                          f"{' or '.join(outside['workflows'])}")
+        better = (f"{role} fits this task better, but it is not a step of the selected workflow. "
+                  + (f"It is available through {'. It is also available through '.join(offers)}." if offers
+                     else "No ticket or other local workflow offers it here, so ask the owner about it."))
+        note = f"{note} {better}" if note else better
     if note:
         resp["role_suggestion_note"] = note
     return resp
