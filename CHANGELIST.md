@@ -23,7 +23,7 @@ Studio admission, records, handoffs, reviews and token use. Other organizations 
 - A worktree under an assigned project folder, such as `.claude/worktrees`, used to be checked as the project folder without a warning. It is now checked itself. A session that was open there before the update must be started again.
 - If a worktree is removed before its session is recorded, the session cannot be recorded until the worktree is back.
 
-This is stacked on [#173](https://github.com/Reality-Rode/core/pull/173) and [#179](https://github.com/Reality-Rode/core/pull/179) and stays a draft until both are merged.
+This is stacked on [#179](https://github.com/Reality-Rode/core/pull/179) and stays a draft until that is merged.
 
 ## Verification
 
@@ -31,6 +31,7 @@ On Linux with Python 3.13:
 
 - The 15 new tests use real worktrees, a clone, a copied folder and a forged pointer. They cover records, limits, handoffs, reviews, teams, a removed worktree and Codex token use.
 - `pytest` in `packages/pipeline`: 3,818 passed, 33 skipped, 9 failed. The same 9 fail in this environment without the change.
-- Two test files and `python -m pipeline.ci_gate` did not run here because the `openai-agents` package is not installed. GitHub's checks run them.
+- `python -m pipeline.ci_gate`: passed, together with the change stacked on this one.
+- After merging the latest `main`, the tests for sessions, worktrees and reviews passed again.
 
 **Not run:** the `workflow preview` step from `AGENTS.md` stopped with `REFUSE_ROLLOUT`, because it needs a local organization rollout. Nothing was tried on Windows or on Promethea's real project.
