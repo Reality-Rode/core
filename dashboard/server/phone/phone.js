@@ -104,8 +104,11 @@ async function list(message = "") {
 }
 
 function change(file, diff) {
-  const lines = visible(diff).split("\n").map(line => el("span", {
-    className: /^\+(?!\+\+ )/.test(line) ? "added" : /^-(?!-- )/.test(line) ? "removed" : "", textContent: line,
+  const text = visible(diff).split("\n");
+  // The file names above the first change also start with + and -.
+  const start = text.findIndex(line => line.startsWith("@@"));
+  const lines = text.map((line, index) => el("span", {
+    className: index < start ? "" : { "+": "added", "-": "removed" }[line[0]] ?? "", textContent: line,
   }));
   return el("section", { className: "card" }, el("h3", { text: file }), el("pre", {}, ...lines));
 }

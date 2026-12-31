@@ -294,6 +294,9 @@ test("disconnecting a phone or turning the page off stops a decision that is sti
     }
   }
   assert.deepEqual(writes, []);
+  const cookie = await connect();
+  state.onReview = async () => { state.onReview = undefined; await access.change({ action: "disconnect", id: access.status().phones[0].id }); };
+  await assert.rejects(ask(target, { cookie }), { code: "ECONNRESET" }, "a proposal being read is not sent either");
 });
 
 test("the phone is told what else approving does", async t => {
