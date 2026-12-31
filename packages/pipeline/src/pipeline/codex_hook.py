@@ -218,7 +218,10 @@ class Adapter(claude_hook.Adapter):
             failed = reply.get("ok") is not True
             if failed:
                 reply = {"verdict": "unknown", "reason": str(reply.get("error") or "it did not answer")}
-            new = self.new_warning(state, reply)
+            # Codex itself does not see this message. Leave the reason for the next check during the work.
+            seen = {"told": sorted({*state.get("told", []), *state.get("told_user", [])})}
+            new = self.new_warning(seen, reply)
+            state.update(warned=seen["warned"], told_user=seen["told"])
             self.save(key, state)
         if not new:
             return {}

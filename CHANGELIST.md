@@ -4,7 +4,7 @@ Codex and its user are now warned about a large session while the work goes on. 
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/codex_hook.py:L265`](https://github.com/Reality-Rode/core/blob/feat/codex-size-warning/packages/pipeline/src/pipeline/codex_hook.py#L265) reads the last size from the end of Codex's own log after each call.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L268`](https://github.com/Reality-Rode/core/blob/feat/codex-size-warning/packages/pipeline/src/pipeline/codex_hook.py#L268) reads the last size from the end of Codex's own log after each call.
 - [`packages/pipeline/src/pipeline/claude_hook.py:L409`](https://github.com/Reality-Rode/core/blob/feat/codex-size-warning/packages/pipeline/src/pipeline/claude_hook.py#L409) lets each adapter supply that size. Each reason for a warning is now told once, also in Claude Code. Before, a second reason of the same severity was not told.
 - [`docs/codex.md:L47`](https://github.com/Reality-Rode/core/blob/feat/codex-size-warning/docs/codex.md#L47) and [`docs/provider-parity.md:L27`](https://github.com/Reality-Rode/core/blob/feat/codex-size-warning/docs/provider-parity.md#L27) are updated.
 
