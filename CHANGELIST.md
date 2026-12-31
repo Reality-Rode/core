@@ -22,6 +22,6 @@ Legacy session admission and recording, Guide reads and the Claude Code hook. A 
 
 ## Verification
 
-- The pipeline test suite passes, including 15 new tests.
+- The pipeline test suite passes, including 17 new tests.
 - A method was created, chosen, recorded and dropped after completion through the command line in a disposable copy of the default organization.
 - Not yet tried by a live role. The new tests have not run on Windows.

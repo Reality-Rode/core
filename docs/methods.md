@@ -50,14 +50,14 @@ A step's result is `passed`, `failed` or `skipped`. A passed step needs evidence
 
 A method has up to 12 steps. A role can own up to 20 methods. `avoid_when`, `guides` and `traps` are optional. Guide links need a team directory and stay on the exact revision named, even after the Guide is republished. A trap can include `review_request`, the ID of a review that returned this role's work. See [the review ledger](review-ledger.md). Keep credentials and details of a single job out of the text.
 
-To change a method, send `revise` with the complete new `method`, the `expected_revision` you read and a `reason`. A revision must keep every existing `step_id`, because removing a step also removes its check. You can change, reorder and add steps. A session that already chose the earlier revision stays on it until it sends `use` again.
+To change a method, send `revise` with the complete new `method`, the `expected_revision` you read and a `reason`. A revision must keep every existing `step_id`, because removing a step also removes its check. You can change, reorder and add steps. The harness cannot tell whether a reworded check is weaker, so every earlier wording stays in the history. A session that already chose the earlier revision stays on it until it sends `use` again.
 
 ## What a session sees and records
 
 When a role has methods, its instructions gain a **Methods** section of at most 1,000 characters while it is choosing. After it chooses, the section shows the method in use and the next step. A role without methods sees no change.
 
-Each recorded turn includes the method, its revision and the ID of that use. A choice made after a turn was recorded is not added to that turn. The reply to `record` lists steps that have no passed or skipped result. This is a reminder and does not change the outcome. A rework by the same session and role continues with the same choice. A completed session that is admitted again starts without one.
+Each recorded turn includes the method, its revision and the ID of that use. A choice made after a turn was recorded is not added to that turn. The reply to `record` lists steps that have no passed or skipped result. This is a reminder and does not change the outcome. A rework by the same session and role continues with the same choice. A session admitted again after it completed, or for a different task, starts without one.
 
-Methods, uses and step results are kept in `<org data_dir>/methods.sqlite3` and are only ever added to. The file is private, is left out of Git, exports and organization packs, and is included in [record backups](record-backups.md).
+Methods, uses and step results are kept in `<org data_dir>/methods.sqlite3` and are only ever added to. The file is private, is left out of Git and organization packs, and is included in [record backups](record-backups.md).
 
 Managed runs and experiment sessions do not use methods yet. Methods have no score yet, and there is no Studio page for them.

@@ -11,7 +11,7 @@ import pytest
 from pipeline import claude_hook, methods, session_hook
 from pipeline.guide_library import GuideLibrary
 from test_review_links import BUILD, GAP, art  # noqa: F401
-from test_team_admission import harness  # noqa: F401
+from test_team_admission import ROOT, harness  # noqa: F401
 
 
 def step(step_id, **extra):
@@ -178,7 +178,7 @@ def test_records_are_permanent_and_a_damaged_file_does_not_block_admission(role)
     assert "## Methods" not in role.start("artist-2")["pack_text"]
 
 
-def test_a_reopened_session_and_an_experiment_do_not_carry_a_method(role):
+def test_experiments_completed_sessions_and_other_roles_do_not_carry_a_method(role):
     role.start("artist-1")
     create(role)
     state = session_hook._load_state(role.data, "artist-1")
@@ -188,6 +188,36 @@ def test_a_reopened_session_and_an_experiment_do_not_carry_a_method(role):
     role.send("artist-1", {"action": "use", "method_id": "character-build"})
     state = session_hook._load_state(role.data, "artist-1")
     assert methods.current(state) and methods.current({**state, "role_id": "role-reviewer"}) is None
+
+
+def test_a_new_job_in_the_same_session_drops_the_choice(tmp_path):
+    def admit(task):
+        return session_hook.admit_session("s", task, knowledge_dir=ROOT / "knowledge", data_dir=tmp_path, repo=ROOT)
+
+    def used():
+        return session_hook._load_state(tmp_path, "s").get("methods_used")
+
+    admit("Plan the harbor")
+    state = session_hook._load_state(tmp_path, "s")
+    methods.request(tmp_path, state, {"action": "create", "method_id": "plan", "method": BUILD_METHOD})
+    for task, kept in (("Plan the harbor", True), ("Plan the market", False)):
+        methods.request(tmp_path, state, {"action": "use", "method_id": "plan"})
+        session_hook._save_state(tmp_path, "s", state)
+        admit(task)
+        assert bool(used()) is kept
+    session_hook._save_state(tmp_path, "s", {**state, "completed": True})
+    session_hook.admit_session("s", "Plan the harbor", knowledge_dir=ROOT / "knowledge", data_dir=tmp_path,
+                               repo=ROOT, auto_role=True)
+    assert not used()
+
+
+def test_a_reviewers_verdict_also_names_its_method(role):
+    role.author("artist-1", "v1")
+    role.review("reader-1", "artist-1")
+    create(role, "reader-1", "side-check")
+    role.send("reader-1", {"action": "use", "method_id": "side-check"})
+    row = role.verdict("reader-1", {"decision": "accept"})
+    assert row["method"]["method_id"] == "side-check" and row["method_note"].endswith("for: body, face")
 
 
 def test_the_card_stays_short_and_can_move_out_of_a_full_claude_code_pack(role):

@@ -1658,9 +1658,11 @@ def admit_session(
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
         return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
 
+    if state.get("completed") or not refresh and state.get("task") != (label or task):
+        # A different job must not count toward the method chosen for the last one.
+        state.pop("methods_used", None)
     if state.get("completed"):
         state["completed"] = False
-        state.pop("methods_used", None)  # A reopened session starts a new job.
 
     step = int(state.get("step", 0))
     role_id = state.get("role_id") or (steps[step] if step < len(steps) else steps[0])
@@ -2826,7 +2828,8 @@ def record_session(
         return {"ok": False, "error": "Conflicting review decisions", "review_receipt": receipt}
     if write_error is not None:
         return {"ok": False, "error": write_error, "review_receipt": receipt}
-    return {**recorded, "review_receipt": receipt}
+    method_note = methods.note(ddir, state)
+    return {**recorded, **({"method_note": method_note} if method_note else {}), "review_receipt": receipt}
 
 
 def show_session(
