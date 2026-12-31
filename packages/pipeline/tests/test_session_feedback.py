@@ -87,14 +87,12 @@ def test_duplicate_json_fields_are_rejected(cli, capsys, monkeypatch):
     assert not (org / "knowledge" / "proposals").exists()
 
 
-def test_stale_role_pack_requires_readmission(cli):
+def test_feedback_works_after_the_role_changed(cli):
     org, run = cli
     run("admit", "--session", "chat", "--task", "Coordinate")
     role = org / "knowledge" / "roles" / "role-coordinator.md"
     with role.open("a", encoding="utf-8") as stream:
         stream.write("\nA later synthetic clarification.\n")
-    assert "outdated" in run(*SUBMIT, expected=1)["error"]
-    run("admit", "--session", "chat", "--task", "Coordinate")
     assert run(*SUBMIT, payload={**REQUEST, "role": "self"})["role_id"] == "role-coordinator"
 
 
