@@ -50,7 +50,7 @@ The command prints a reply with these fields:
 
 - `message` is the short text to send. It tells the assistant where to read the task file and where to save the result.
 - `last_line` is the end of the task file. A result that starts with the same line shows that the assistant read the whole file.
-- `role_id`, `model_hint` and `warnings` need a look before you send it. The model is only a suggestion, so choose it in the assistant yourself.
+- `org_id`, `role_id`, `model_hint` and `warnings` need a look before you send it. A folder that is assigned to a team uses that team's organization. The model is only a suggestion, so choose it in the assistant yourself.
 
 ## 3. Send it
 
