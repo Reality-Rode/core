@@ -1,27 +1,27 @@
 ## Summary
 
-Record every verdict on specialist work against the author's session, with what was wrong.
+Let each role keep its own methods, and record which one each session used.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/review_links.py`](https://github.com/Reality-Rode/core/blob/feat/record-every-return/packages/pipeline/src/pipeline/review_links.py) connects a reviewer to one author session, fingerprints the submitted files, continues returned work as the next round and fills in the ledger's identifiers.
-- [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/record-every-return/packages/pipeline/src/pipeline/session_hook.py) adds `--reviews`, `--work-item` and `--submission` to `admit`. A linked reviewer cannot record a passed or failed turn without a verdict.
-- [`packages/pipeline/src/pipeline/review_events.py`](https://github.com/Reality-Rode/core/blob/feat/record-every-return/packages/pipeline/src/pipeline/review_events.py) recognizes an organization's own testers and reviewers by role name, returns both sessions with each review and lists unlinked reviews in triage.
-- [`packages/pipeline/tests/test_review_links.py`](https://github.com/Reality-Rode/core/blob/feat/record-every-return/packages/pipeline/tests/test_review_links.py) covers returns, corrections, retries, lost reviewers, edited files and refused links. [`docs/review-ledger.md`](https://github.com/Reality-Rode/core/blob/feat/record-every-return/docs/review-ledger.md#review-a-specialist-ticket) explains the steps.
+- [`packages/pipeline/src/pipeline/methods.py`](https://github.com/Reality-Rode/core/blob/feat/role-methods/packages/pipeline/src/pipeline/methods.py) stores methods by team and role, with every revision, the session that wrote it, each use and each step result. Records can only be added.
+- [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/role-methods/packages/pipeline/src/pipeline/session_hook.py) adds the `method` command, shows a role its methods at admission and saves the chosen method and revision with each recorded turn.
+- [`packages/pipeline/src/pipeline/guide_library.py`](https://github.com/Reality-Rode/core/blob/feat/role-methods/packages/pipeline/src/pipeline/guide_library.py) can open the exact Guide revision that a method cites, unless it was withdrawn.
+- [`packages/pipeline/src/pipeline/claude_hook.py`](https://github.com/Reality-Rode/core/blob/feat/role-methods/packages/pipeline/src/pipeline/claude_hook.py) moves the Methods section to a file when a role's instructions are too long for Claude Code. Review instructions are no longer cut together with the last optional note.
+- [`packages/pipeline/tests/test_methods.py`](https://github.com/Reality-Rode/core/blob/feat/role-methods/packages/pipeline/tests/test_methods.py) covers ownership, revisions, permanent records and refused input. [`docs/methods.md`](https://github.com/Reality-Rode/core/blob/feat/role-methods/docs/methods.md) explains the commands.
 
 ## Why
 
-A failed review of a specialist ticket was saved without naming whose work came back or what was wrong. The ledger already held that information, but it required a shared run ID, one workflow and several hand-written identifiers, so specialist reviews never reached it. Scoring how well a role works depends on these records.
+Guides hold knowledge that a team shares. Nothing held a role's own way of doing a job, so what one session learned was lost to the next. Scoring a way of working also needs a record of which one was used. This is the second step after recording returned work.
 
-**Please check this choice.** If files change during a review, an acceptance is refused but a return is still recorded. A return describes the version that was read. An acceptance would cover files nobody reviewed.
+**Please check this choice.** A role creates and revises its methods without approval, but a revision cannot remove a step yet. Removing a check is meant to need a reviewer's agreement, and that agreement does not exist yet.
 
 ## Subsystem Impact
 
-Legacy session admission and recording, and the review ledger. Managed reviews, permissions and existing `review-request`, `handoff` and `rework` commands are unchanged. Earlier reviews are not linked after the fact. A reviewer admitted without `--reviews` can still record, and appears in triage as unlinked.
+Legacy session admission and recording, Guide reads and the Claude Code hook. A role without methods gets the same instructions as before. Methods grant no permissions. Managed runs and experiments do not use them. There is no score, introspection or Studio page yet.
 
 ## Verification
 
 - The pipeline test suite passes, including 15 new tests.
-- The new tests use an artist and a reviewer on separate tickets from different workflows with no run ID, which is the case that was being lost.
-- A full return was also run through the command line in a disposable copy of the default organization.
-- Not yet tried on a live review. The new tests have not run on Windows.
+- A method was created, chosen, recorded and dropped after completion through the command line in a disposable copy of the default organization.
+- Not yet tried by a live role. The new tests have not run on Windows.
