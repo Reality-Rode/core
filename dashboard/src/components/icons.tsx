@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import {
   Activity as LucideActivity,
+  AppWindow as LucideAppWindow,
   ArrowDown as LucideArrowDown,
   ArrowRight as LucideArrowRight,
   ArrowUpLeft as LucideArrowUpLeft,
@@ -104,6 +105,7 @@ export const ImageIcon = withDefaults(LucideImage);
 export const MessagesSquare = withDefaults(LucideMessagesSquare);
 export const Palette = withDefaults(LucidePalette);
 export const Play = withDefaults(LucidePlay);
+export const AppWindow = withDefaults(LucideAppWindow);
 export const Users = withDefaults(LucideUsers);
 export const BookMarked = withDefaults(LucideBookMarked);
 export const BookOpenText = withDefaults(LucideBookOpenText);

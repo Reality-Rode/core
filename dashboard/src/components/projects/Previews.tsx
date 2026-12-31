@@ -1,14 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ImageIcon, Play } from "@/components/icons";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { AppWindow, ImageIcon, Play } from "@/components/icons";
 import { isAuthoringAvailable } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { timeLabel } from "@/lib/displayNames";
 import { agoWords, type BoardFeature } from "@/lib/projectBoard";
 import {
   cardLabel, chosenVersion, excludedWords, excludingFolder, folderName, LATEST_LIMIT, notStoredWords, oldestFirst, previewTitle, previewUrl, previousVersion,
-  sizeWords, splitPreviews, versionWords, type Preview, type PreviewKind, type Previews, type PreviewVersion, type ShowcaseChange,
+  SAMPLE_WORDS, sizeWords, splitPreviews, versionWords, type Preview, type PreviewKind, type Previews, type PreviewVersion, type ShowcaseChange,
 } from "@/lib/showcase";
 import { studioRequest } from "@/lib/studioRequest";
+import { Sample, useSample } from "./Sample";
 import { buttonClass, fieldClass, primaryClass } from "./shared";
 
 const wrapButton = `${buttonClass} max-w-full text-left [overflow-wrap:anywhere]`;
@@ -16,7 +17,7 @@ const wrapButton = `${buttonClass} max-w-full text-left [overflow-wrap:anywhere]
 // The box keeps its size whether or not the picture arrives.
 function Thumb({ src, kind, alt, className }: { src: string | null; kind: PreviewKind; alt: string; className: string }) {
   const [failed, setFailed] = useState<string | null>(null);
-  const Icon = kind === "video" ? Play : ImageIcon;
+  const Icon = kind === "video" ? Play : kind === "sample" ? AppWindow : ImageIcon;
   const shown = src && failed !== src;
   return <span className={cn("relative grid shrink-0 place-items-center overflow-hidden bg-page text-muted", className)}>
     {shown && <img src={src} alt={alt} loading="lazy" decoding="async" onError={() => setFailed(src)}
@@ -45,6 +46,7 @@ function Card({ organization, preview, now, onOpen }: { organization: string; pr
         kind={preview.kind} alt={previewTitle(preview)} className="aspect-video w-full border-b border-border" />
       <span className="flex min-w-0 flex-col gap-1 p-3">
         <span className="line-clamp-3 text-sm font-medium [overflow-wrap:anywhere]">{previewTitle(preview)}</span>
+        {preview.kind === "sample" && <span className="text-xs text-secondary">{SAMPLE_WORDS}</span>}
         <span className="text-xs text-secondary">{agoWords(version.at, now)}{preview.pinned && " · Pinned"}</span>
         {versions && <span className="text-xs text-muted">{versions}</span>}
         {missing && <span className="text-xs text-secondary">{missing}</span>}
@@ -70,10 +72,12 @@ function Media({ organization, preview, version }: { organization: string; previ
     : <img {...shared} alt={previewTitle(preview)} />;
 }
 
-function Figure({ organization, preview, version, now }: { organization: string; preview: Preview; version: PreviewVersion; now: number }) {
+function Figure({ organization, preview, version, now, children }: {
+  organization: string; preview: Preview; version: PreviewVersion; now: number; children?: ReactNode;
+}) {
   const versions = versionWords(preview.versions, version.sha);
   return <figure className="min-w-0">
-    <Media key={version.sha} organization={organization} preview={preview} version={version} />
+    {children || <Media key={version.sha} organization={organization} preview={preview} version={version} />}
     <figcaption className="mt-1 text-xs text-secondary">
       {versions && `${versions}, `}<span title={timeLabel(version.at)}>{agoWords(version.at, now)}</span>
     </figcaption>
@@ -101,6 +105,8 @@ function PreviewDialog({ organization, preview, excludedFolders, now, onChanged,
   const [savedFolders, setSavedFolders] = useState<string[] | null>(null);
   const version = chosenVersion(preview.versions, sha);
   const previous = previousVersion(preview.versions, version.sha);
+  const isSample = preview.kind === "sample";
+  const sample = useSample(organization, preview, version);
   const folder = folderName(preview.name);
   const excluded = excludingFolder(folder, savedFolders ?? excludedFolders);
 
@@ -145,16 +151,21 @@ function PreviewDialog({ organization, preview, excludedFolders, now, onChanged,
     onClose={() => { if (!dialog.current?.open) onClose(); }}
     className="m-auto max-h-[calc(100dvh-2rem)] w-[min(60rem,calc(100vw-2rem))] overflow-y-auto rounded-control border border-border bg-surface p-4 text-fg shadow-float backdrop:bg-black/40">
     <div className="flex flex-col gap-4">
-      <div className="flex items-start justify-between gap-3">
-        <h2 id="preview-title" className="min-w-0 text-base font-semibold [overflow-wrap:anywhere]">{previewTitle(preview)}</h2>
-        <button type="button" className={`${buttonClass} shrink-0`} disabled={Boolean(busy)} onClick={() => onClose()}>Close</button>
+      <div className={cn("flex items-start justify-between gap-3", isSample && "sticky -top-4 z-10 -mx-4 -mt-4 border-b border-border bg-surface px-4 py-3")}>
+        <h2 id="preview-title" className={cn("min-w-0 text-base font-semibold [overflow-wrap:anywhere]", sample.active && "line-clamp-3")}>{previewTitle(preview)}</h2>
+        <div className="flex shrink-0 gap-2">
+          {sample.active && <button ref={sample.stopButton} type="button" className={primaryClass} onClick={() => sample.stop()}>Stop</button>}
+          <button type="button" className={buttonClass} disabled={Boolean(busy)} onClick={() => onClose()}>Close</button>
+        </div>
       </div>
       {comparing && previous
         ? <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2">
           <Figure organization={organization} preview={preview} version={previous} now={now} />
           <Figure organization={organization} preview={preview} version={version} now={now} />
         </div>
-        : <Figure organization={organization} preview={preview} version={version} now={now} />}
+        : <Figure organization={organization} preview={preview} version={version} now={now}>
+          {isSample && <Sample preview={preview} version={version} sample={sample} disabled={Boolean(busy)} />}
+        </Figure>}
       {preview.versions.length > 1 && <div className="flex flex-wrap items-end gap-2">
         <label className="flex min-w-0 max-w-xs flex-1 basis-48 flex-col gap-1 text-sm font-medium">Version
           <select className={fieldClass} value={version.sha} onChange={event => setSha(event.target.value)}>
@@ -163,8 +174,8 @@ function PreviewDialog({ organization, preview, excludedFolders, now, onChanged,
             </option>)}
           </select>
         </label>
-        <button type="button" className={buttonClass} disabled={!previous} onClick={() => setComparing(value => !value)}>
-          {comparing && previous ? "Show one version" : "Compare with previous version"}</button>
+        {!isSample && <button type="button" className={buttonClass} disabled={!previous} onClick={() => setComparing(value => !value)}>
+          {comparing && previous ? "Show one version" : "Compare with previous version"}</button>}
       </div>}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
         <dt className="text-muted">File</dt><dd className="[overflow-wrap:anywhere]">{preview.name}</dd>
@@ -179,7 +190,13 @@ function PreviewDialog({ organization, preview, excludedFolders, now, onChanged,
           <div className="flex flex-wrap gap-2">
             <button ref={keepButton} type="button" className={buttonClass} disabled={Boolean(busy)} onClick={() => ask(false)}>Keep it</button>
             <button type="button" className={primaryClass} disabled={Boolean(busy)}
-              onClick={() => void run("remove", { action: "remove", id: preview.id }, () => onClose(true))}>
+              onClick={() => {
+                if (isSample) sample.stop();
+                void run("remove", { action: "remove", id: preview.id }, () => {
+                  if (isSample) sample.removed();
+                  onClose(true);
+                });
+              }}>
               {busy === "remove" ? "Removing…" : "Remove"}</button>
           </div>
         </div> : <div className="flex flex-wrap gap-2">
@@ -264,11 +281,11 @@ export function PreviewSection({ organization, previews, now, onChanged }: {
   const grid = "grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-4";
   const cards = (items: Preview[]) => items.map(preview => <Card key={preview.id} organization={organization}
     preview={preview} now={now} onOpen={() => setOpen(preview)} />);
-  return <section aria-labelledby="images-and-video" className="min-w-0">
-    <h2 id="images-and-video" ref={heading} tabIndex={-1} className="mb-2 scroll-mt-24 text-sm font-semibold outline-none">Images and video</h2>
-    {!previews.list.length && <p className="text-sm text-muted">Nothing here yet. Agents can share images and video with the showcase command (docs/showcase.md).</p>}
+  return <section aria-labelledby="saved-previews" className="min-w-0">
+    <h2 id="saved-previews" ref={heading} tabIndex={-1} className="mb-2 scroll-mt-24 text-sm font-semibold outline-none">Images, video and samples</h2>
+    {!previews.list.length && <p className="text-sm text-muted">Nothing here yet. Agents can share images, video and samples with the showcase command (docs/showcase.md).</p>}
     {previews.list.length > 0 && !isAuthoringAvailable() && <p className="mb-3 text-sm text-secondary">
-      This copy can't show pictures or video. Open the dashboard on your computer to see them.</p>}
+      This copy can't show pictures or video, or run samples. Open the dashboard on your computer for that.</p>}
     <div className="flex flex-col gap-4">
       {shared.length > 0 && <div>
         <h3 className="mb-2 text-sm font-medium text-secondary">Shared by agents</h3>
