@@ -1,35 +1,30 @@
 ## Summary
 
-Compare a role or policy before and after a Shadowing interview on decisions the interview never used, and restore the earlier version through normal review. Refs [#103](https://github.com/Reality-Rode/core/issues/103).
+Show that refused approvals have no effect in the playtest and art review queues, and document how each queue returns to manual review. Refs [#107](https://github.com/Reality-Rode/core/issues/107).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/shadow_replay.py:L138-L169`](https://github.com/Reality-Rode/core/blob/feat/shadow-replay-103/packages/pipeline/src/pipeline/shadow_replay.py#L138-L169) seals the owner's expected choices, the current definition and a digest of every other definition in the organization. It refuses a decision that repeats a curated interview question or a saved example.
-- [`packages/pipeline/src/pipeline/shadow_replay.py:L221-L238`](https://github.com/Reality-Rode/core/blob/feat/shadow-replay-103/packages/pipeline/src/pipeline/shadow_replay.py#L221-L238) shows both versions as A and B, without the expected choices or which is newer.
-- [`packages/pipeline/src/pipeline/shadow_replay.py:L253-L305`](https://github.com/Reality-Rode/core/blob/feat/shadow-replay-103/packages/pipeline/src/pipeline/shadow_replay.py#L253-L305) reports regressions, rules that reach too far, uncertainty, unneeded escalations and forbidden choices. Answers count only for the text that was judged.
-- [`packages/pipeline/src/pipeline/shadow_replay.py:L308-L318`](https://github.com/Reality-Rode/core/blob/feat/shadow-replay-103/packages/pipeline/src/pipeline/shadow_replay.py#L308-L318) confirms whether the frozen version is live and names any other definition that changed.
-- [`packages/pipeline/src/pipeline/shadow_replay.py:L321-L338`](https://github.com/Reality-Rode/core/blob/feat/shadow-replay-103/packages/pipeline/src/pipeline/shadow_replay.py#L321-L338) stages the frozen text as a proposal for the owner to review.
-- [`packages/pipeline/src/pipeline/authoring.py:L1337-L1338`](https://github.com/Reality-Rode/core/blob/feat/shadow-replay-103/packages/pipeline/src/pipeline/authoring.py#L1337-L1338) refuses to promote a restore if someone edited the definition after it was staged.
-- [`packages/pipeline/tests/test_shadow_replay.py:L1-L281`](https://github.com/Reality-Rode/core/blob/feat/shadow-replay-103/packages/pipeline/tests/test_shadow_replay.py#L1-L281) covers the flow in disposable organizations.
-- [`docs/plans/shadowing.md`](https://github.com/Reality-Rode/core/blob/feat/shadow-replay-103/docs/plans/shadowing.md#test-a-revision-on-unseen-decisions) gives the steps and file formats.
+- [`packages/pipeline/tests/test_workflow_approvals.py:L321-L332`](https://github.com/Reality-Rode/core/blob/feat/approval-safety-107/packages/pipeline/tests/test_workflow_approvals.py#L321-L332) stands in for a review tool and performs one effect for each new inbox item in either queue.
+- [`packages/pipeline/tests/test_workflow_approvals.py:L347-L384`](https://github.com/Reality-Rode/core/blob/feat/approval-safety-107/packages/pipeline/tests/test_workflow_approvals.py#L347-L384) covers unapproved, denied, revoked, revised, expired, paused, restored and mode-changed requests, and one sent to the other queue.
+- [`packages/pipeline/tests/test_workflow_approvals.py:L388-L410`](https://github.com/Reality-Rode/core/blob/feat/approval-safety-107/packages/pipeline/tests/test_workflow_approvals.py#L388-L410) stops a delivery before and after the save. A retry gives one effect and spends one delivery.
+- [`packages/pipeline/tests/test_workflow_approvals.py:L413-L448`](https://github.com/Reality-Rode/core/blob/feat/approval-safety-107/packages/pipeline/tests/test_workflow_approvals.py#L413-L448) spends one queue's limit, returns it to assisted approval and delivers from the other queue.
+- [`docs/plans/action-approvals.md`](https://github.com/Reality-Rode/core/blob/feat/approval-safety-107/docs/plans/action-approvals.md#when-manual-review-resumes) lists what stops a queue and how the owner continues.
 
 ## Why
 
-An interview can fit the examples it asked about and make other decisions worse. The owner had no way to check that before promoting, and no direct way back afterwards.
+Existing tests checked most refusals one at a time, some only in memory. Nothing counted effects across both queues, tested an interrupted save, or told the owner when manual review resumes.
 
 ## Subsystem Impact
 
-This adds a local command, `python -m pipeline.shadow_replay`. It calls no model and changes no definition by itself. Other proposals are unaffected. Records stay in the organization's private data folder.
+Tests and documentation only. The approval code already behaved as the issue asks, so it is unchanged. External actions stay off.
 
 ## Verification
 
-On Linux with Python 3.12, with synthetic decisions only:
+On Linux with Python 3.12, with disposable credentials and synthetic runs:
 
-- The 14 new tests pass. One runs freeze, draft, review, promotion, replay and restore. The revision IDs match, the decisions repeat, and a neighboring organization and all other definitions are byte-for-byte unchanged.
-- In that run a broad example improved one decision and broke a similar one, and the report caught it. The narrower example held on all three.
-- 170 existing authoring and Shadowing tests pass.
-- A code review found six problems, including answers that could be credited to the wrong version and a restore that could overwrite a later edit. All six are fixed and tested.
+- The 12 new test cases pass, along with 37 existing approval tests.
+- A code review found one documentation error. Recovering from a changed policy needs a new managed run, and the guide now says so.
 
 ## Remaining work
 
-A fixed rule made the test decisions, so this shows that the comparison and restore work. It does not show that Shadowing improves a real role. Issue #103 stays open for a replay on decisions a studio director labels beforehand.
+Unattended use still depends on [#98](https://github.com/Reality-Rode/core/issues/98), which has draft PR [#165](https://github.com/Reality-Rode/core/pull/165), and on [#106](https://github.com/Reality-Rode/core/issues/106). Issue #107 stays open until those are settled.
