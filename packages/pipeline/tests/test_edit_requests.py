@@ -113,6 +113,9 @@ LIMITED = [
     "Fix the login bug. Log:\nTypeError\nYou can't edit files",
     "Fix the login bug, mode: read-only",
     "Fix the login bug. My rule: no edits.",
+    *(f"Fix the login bug. {limit}" for limit in (
+        "Please note: read-only", "Hard constraint: dry run", "The rule: read-only", "The mode: read-only", "Work mode: dry run")),
+    "Fix the login bug but please note: read-only",
     "Fix the login bug. Mode: read-only",
     "Fix the login bug. Important: dry run",
     "Fix the 5\" header. No edits. Use 6\" now",
@@ -217,6 +220,7 @@ def test_an_unclear_request_keeps_the_ordinary_suggestion(text):
     "Fix the mount error\nvolume data: read-only",
     "Add a new mode: read-only",
     "Add another mode: dry run",
+    "Please add a third mode: read-only",
     "Add a button with mode: read-only",
 ])
 def test_a_limit_on_part_of_the_work_still_allows_edits(admit, text):
