@@ -43,6 +43,8 @@ def _policy(identifier: str, rule: str, effective: str, metadata: dict | None = 
 def _default_title(rule: str) -> str:
     """Name an untitled rule after its opening words. The owner can change it before approval."""
     title = textwrap.shorten(rule, 80, placeholder="…").rstrip(".")
+    if title == "…":  # Text without spaces, such as Japanese, has no word to stop at.
+        title = rule[:79].rstrip() + "…"
     try:
         return validate_metadata({"title": title})["title"] or "Rule from chat"
     except ValueError:
@@ -309,6 +311,8 @@ def revise_metadata(org: OrgPaths, pid: str, revision: str, fields: dict, *, reu
                 raise
             return {"ok": True, "proposals": [shared]}
         scope["metadata"] = validate_metadata({**scope.get("metadata", {}), **fields})
+        if not scope["metadata"].get("title"):
+            scope["metadata"]["title"] = _default_title(meta["summary"])
         artifact = _policy(meta["target_id"], meta["summary"], scope["effective"], scope["metadata"])
         if artifact == bundle["artifact_markdown"]:
             raise ValueError("No metadata changes")

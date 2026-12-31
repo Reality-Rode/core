@@ -431,3 +431,15 @@ def test_title_only_edit_can_be_edited_again(org):
                                    reviewed_policy_revision=detail["policy_review_revision"])
     fm, _ = authoring._parse_doc(live(org)["policy-example.md"].decode())
     assert fm["title"] == "Second name" and fm["tags"] == fm["injection_tags"] == ["testing"]
+
+
+def test_chat_rule_keeps_a_readable_title(org):
+    long_rule = "確認" * 50
+    assert feedback_review._default_title(long_rule) == long_rule[:79] + "…"
+
+    staged = review(org, capture(org)["id"])
+    original = staged["feedback_metadata"]["title"]
+    edited = feedback_review.revise_metadata(
+        org, staged["proposal"]["id"], staged["feedback_review_revision"], {"title": "", "tags": ["testing"]})
+    assert edited["ok"]
+    assert review(org, staged["proposal"]["id"])["feedback_metadata"]["title"] == original
