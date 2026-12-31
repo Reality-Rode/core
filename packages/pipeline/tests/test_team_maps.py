@@ -213,3 +213,14 @@ def test_projection_skips_linked_documents_and_directories(tmp_path):
 
     assert [policy["id"] for policy in build_team_map(kdir)["policies"]] == ["policy-local"]
     assert build_team_map(kdir / "linked-dir") == {"roles": [], "policies": [], "workflows": []}
+
+
+def test_saved_titles_name_every_kind_of_definition(tmp_path):
+    common = "source: studio\nowner: team\nconfidence: 0.9\neffective_from: 2026-01-01\n"
+    for kind, extra in (("role", ""), ("policy", ""), ("workflow", "steps: [role-x]\n")):
+        for suffix, title in (("x", f"title: My {kind}\n"), ("y", "")):
+            (tmp_path / f"{kind}-{suffix}.md").write_text(
+                f"---\nid: {kind}-{suffix}\ntype: {kind}\n{title}{common}{extra}---\nText.\n", encoding="utf-8")
+    result = build_team_map(tmp_path)
+    for kind, key in (("role", "roles"), ("policy", "policies"), ("workflow", "workflows")):
+        assert {row["id"]: row.get("name") for row in result[key]} == {f"{kind}-x": f"My {kind}", f"{kind}-y": None}

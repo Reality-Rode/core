@@ -1,6 +1,7 @@
 ---
 id: policy-studio-authorization
 type: policy
+title: Studio Authorization
 source: internal
 owner: system
 confidence: 0.95

@@ -2,6 +2,10 @@
 
 Open **Studio â†’ Policies** to see the roles that use each policy. **Bulk edit metadata** stages up to 25 separate proposals. Select the policies, change the fields that need attention, then open **Proposals** to review each diff. Staging leaves the live instructions unchanged. A warning identifies policies with no descriptive tags or no required roles.
 
+## Names
+
+Every new role and policy needs a `title` in its frontmatter. Staging refuses one without it, and `python -m pipeline.new_doc` takes it as `--title`. The dashboard shows this title wherever the role or policy appears. Definitions saved before this rule still work and can still be edited. Until you add a title, the dashboard makes a name from the ID, such as "Level Designer" for `role-level-designer`.
+
 ## Suggest a rule from chat
 
 An admitted session can propose a lasting rule for an active role. Use the interpreter, working directory, organization and repository from admission. Send one JSON object through standard input.
@@ -13,7 +17,7 @@ An admitted session can propose a lasting rule for an active role. Use the inter
 
 Use an exact role ID or name. Use `self` for the admitted role. Keep the rule to one plain sentence of up to 600 characters. Reuse the request ID only when retrying the same submission. Keep private context and credentials out of the request. The optional title and description accept 120 and 320 characters respectively. Supply up to 20 unique lowercase tags of up to 48 letters, digits, underscores or hyphens each.
 
-The receipt links to local Studio. An owner can change suggested fields with **Save metadata for review** and inspect the updated diff before approving. The instruction stays in the Markdown body. The title lives in YAML so duplicate detection can compare the rule directly. Opening a proposal or saving metadata never approves it.
+The receipt links to local Studio. An owner can change suggested fields with **Save metadata for review** and inspect the updated diff before approving. The instruction stays in the Markdown body. The title lives in YAML so duplicate detection can compare the rule directly. Opening a proposal or saving metadata never approves it. A rule sent without a title is named after its opening words, so give it a clearer one before approving.
 
 ## Assign or share a policy
 

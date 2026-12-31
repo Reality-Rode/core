@@ -2,8 +2,6 @@
 
 A phone that is signed in to the phone page (#204) can now browse the dashboard for every organization, read-only. The view without a sign-in is unchanged and stays limited to Default.
 
-This builds on #204 and stays a draft until that is merged.
-
 ## Changes
 
 - [`dashboard/server/phoneAccess.ts:L355`](https://github.com/Reality-Rode/core/blob/feat/phone-organizations/dashboard/server/phoneAccess.ts#L355) serves the built dashboard to a signed-in phone. Files are looked up by exact name in the build, so a request can't name another file.
@@ -23,11 +21,11 @@ Dashboard only. The phone still can't change anything except by approving or rej
 
 ## Verification
 
-On Linux with Node 22:
+On Linux with Node 22, level with `main` at 0f7c2c6:
 
-- `npm test` in `dashboard`: 372 passed. `npm run build`: passed.
-- In Chrome at iPhone size, against the real dashboard with two organizations: signed in, opened RTS Studio, visited ten pages, switched to Default and returned to the proposals. The only failed requests were the sign-in check and the Projects page's.
+- `npm test` in `dashboard`: 374 passed. `npm run build`: passed.
+- In Chrome at iPhone size on this version: signed in, opened four pages of Default and returned to the proposals. On an earlier version, against the real dashboard with two organizations: signed in, opened RTS Studio, visited ten pages, switched to Default and returned to the proposals. The only failed requests were the sign-in check and the Projects page's.
 - The tests cover access without a sign-in, after a disconnect, from other sites and with paths that point outside the build.
-- An independent security review found nothing blocking. Its two low findings are fixed and tested: data already on its way when a phone is disconnected, and a page that stayed open when its temporary folder could not be made.
+- An independent security review found nothing blocking. Its two low findings are fixed and tested: data already on its way when a phone is disconnected, and a page that stayed open when its temporary folder could not be made. A second review found nothing blocking either. Its two main findings, about settings that could not be saved and a second dashboard, were fixed in #204.
 
 Not tested: a real phone, Safari and Windows.

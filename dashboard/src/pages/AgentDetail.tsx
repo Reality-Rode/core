@@ -1,3 +1,4 @@
+import { useSavedNames } from "@/lib/teamScope";
 import {entryName, entryCount, entryStatus} from "./Agents";
 import { RecordType, typeClass } from "@/components/RecordType";
 import {ResultDetails} from "@/components/ResultDetails";
@@ -21,6 +22,7 @@ import {
 type AgentTab = "evals" | "traces";
 
 export function AgentDetailPage() {
+  useSavedNames();
   const [selected,select]=useState<CheckView|null>(null);
   const { id } = useParams<{ id: string }>();
   const [searchParams, setSearchParams] = useSearchParams();

@@ -3,8 +3,10 @@
 The checkout's own packages are used, whether or not they are installed.
 Keep this file readable by old Python versions, so it can say that one is too old.
 """
+import io
 import json
 import os
+import re
 import runpy
 import sys
 
@@ -25,6 +27,27 @@ def failed(mode, arguments, reason):
             "permissionDecisionReason": reason + " The role's limits could not be checked. Tell the user."}
     print(json.dumps(reply))
     return 0
+
+
+def mark_end():
+    """Mark the session as ended without loading the adapter. Grok Build stops this hook after 1.5 seconds.
+
+    Return False if the adapter must handle the event, which then reads the same input.
+    """
+    text = sys.stdin.buffer.read()
+    try:
+        from pipeline import records_location, session_end
+
+        event = json.loads(text.decode("utf-8"))
+        # The end of an agent is not the end of the session that owns it.
+        if not event.get("agent_type") and re.match(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z", event["session_id"]):
+            root = records_location.record_root(records_location.Path(CHECKOUT))
+            session_end.mark(root / "data" / "grok-sessions" / event["session_id"])
+            return True
+    except Exception:  # The adapter reports what is wrong.
+        pass
+    sys.stdin = io.TextIOWrapper(io.BytesIO(text), encoding="utf-8")
+    return False
 
 
 def main(arguments):
@@ -48,6 +71,9 @@ def main(arguments):
             runpy.run_module("knowledge.mcp_server", run_name="__main__")
             return 0
         if mode == "hook":
+            if arguments == ["SessionEnd"] and mark_end():
+                print("{}")
+                return 0
             from pipeline import grok_hook
 
             return grok_hook.main(choice + arguments, launcher + ["hook"])

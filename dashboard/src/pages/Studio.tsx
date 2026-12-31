@@ -25,7 +25,7 @@ import { ShadowInterview } from "@/components/ShadowInterview";
 import { applyPreferences, type Preference } from "@/lib/shadowing";
 import { ChipList, Drawer, StatusBadge, SubTabs } from "@/components/ui";
 import { RecordType, typeClass } from "@/components/RecordType";
-import { definitionName, displayName, proposalDefinitionName } from "@/lib/displayNames";
+import { definitionName, displayName, nameFromId, proposalDefinitionName } from "@/lib/displayNames";
 import { RunCheckHeader, RunCheckStatus, RunControlCard, useRunControls } from "@/components/RunControls";
 import { canPromoteProposal, visibleRunControls } from "@/lib/runControls";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
@@ -132,6 +132,7 @@ function starterTemplate(kind: ArtifactKind, id: string, defaults: ReturnType<ty
       "---",
       `id: ${id}`,
       "type: role",
+      `title: ${JSON.stringify(nameFromId("role", id) ?? "")}`,
       "source: studio",
       "owner: team",
       "confidence: 0.9",
@@ -186,6 +187,7 @@ function starterTemplate(kind: ArtifactKind, id: string, defaults: ReturnType<ty
     "---",
     `id: ${id}`,
     "type: policy",
+    `title: ${JSON.stringify(nameFromId("policy", id) ?? "")}`,
     "source: studio",
     "owner: security-team",
     "confidence: 0.95",
@@ -1952,7 +1954,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                   setAttachRolesRaw(next.join(", "));
                 }}
                 availableRoles={scopedDefinitions(roles, activeRoles).map((r) => ({
-                  id: r.id, title: activeRoles?.find(role => role.id === r.id)?.name || displayName({ kind: "role", id: r.id }),
+                  id: r.id, title: definitionName("role", r.id),
                 }))}
                 scoped={Boolean(map)}
               />
