@@ -9,7 +9,7 @@ import threading
 from typing import Any, Callable
 
 from .claude_usage import PORT, save_events
-from .records_location import RecordsLocationError, superseded
+from .records_location import RecordsLocationError, refuse_superseded
 
 _MAX_BODY = 8 * 1024 * 1024
 
@@ -71,12 +71,14 @@ class Receiver(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), _Handler)
 
     def folder(self) -> Path:
-        """Return the data folder. The owner can move the records while this runs."""
-        if superseded(self.data):
-            if self.find is None:
-                raise RecordsLocationError("The records moved. Start the receiver again")
-            self.data = self.find()
-        return self.data
+        """Return the data folder. The owner can move the records, or go back, while this runs."""
+        if self.find is None:
+            refuse_superseded(self.data)
+            return self.data
+        try:
+            return self.find()
+        except (OSError, ValueError) as exc:
+            raise RecordsLocationError(str(exc)) from exc
 
     def handle_error(self, *args: Any) -> None:
         if not isinstance(sys.exc_info()[1], ConnectionError):  # Claude Code closes idle connections when it exits.

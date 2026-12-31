@@ -12,8 +12,9 @@ import tempfile
 import pytest
 
 from knowledge import mcp_server
-from pipeline import (claude_receiver, dashboard_export, git_attribution, organization_manager, project_board,
-                      project_onboarding, record_backup, records_move, session_hook, team_setup)
+from pipeline import (authoring, claude_receiver, dashboard_export, git_attribution, organization_manager,
+                      organization_pack, outcomes, project_board, project_onboarding, record_backup, records_move,
+                      review_cases, review_events, session_hook, team_setup)
 from pipeline.authoring import _authoring_lock
 from pipeline.org_context import resolve_org
 from pipeline.orgs import _CreationLock, list_orgs
@@ -275,8 +276,15 @@ def test_a_running_usage_receiver_follows_the_records(checkout, home):
         assert server.folder() == fixed.folder() == data
         go(checkout, home)
         assert server.folder() == home / "default" / "data"
-        with pytest.raises(RecordsLocationError, match="Start the receiver again"):
+        with pytest.raises(RecordsLocationError, match="records moved"):
             fixed.folder()
+        home.rename(home.with_name("unplugged"))
+        with pytest.raises(RecordsLocationError, match="missing"):
+            server.folder()
+        assert not home.exists()
+        home.with_name("unplugged").rename(home)
+        (checkout / POINTER).unlink()  # The owner goes back.
+        assert server.folder() == data
 
 
 def test_a_late_write_to_the_original_is_reported(checkout, home, monkeypatch):
@@ -299,6 +307,118 @@ def test_copies_are_on_disk_before_the_switch(checkout, home, monkeypatch):
     go(checkout, home)
     # Every regular file is synced before the setting exists. SQLite syncs its own copies.
     assert synced.count(False) >= sum(path.is_file() for path in home.rglob("*") if path.suffix != ".sqlite3")
+
+
+def test_other_writers_cannot_use_the_original_after_a_move(checkout, home):
+    default, alpha = resolve_org(checkout), resolve_org(checkout, "alpha")
+    go(checkout, home)
+    before = contents(checkout)
+    with pytest.raises(ValueError, match="records moved"), review_events._writer(default.data_dir, "default"):
+        pass
+    with pytest.raises(ValueError, match="records moved"), review_cases.store(default.data_dir, "default", write=True):
+        pass
+    with pytest.raises(ValueError, match="records moved"):
+        outcomes.append_receipt(default.data_dir, None, writer_id="w", key=b"k")
+    with pytest.raises(ValueError, match="records moved"):
+        authoring.stage_proposal(kind="policy", target_id="policy-x", artifact_markdown="x", knowledge_dir=alpha.knowledge_dir)
+    assert contents(checkout) == before
+
+
+def test_an_interrupted_return_keeps_the_new_folder(checkout, home, monkeypatch):
+    new = home / "default" / "data" / "new.json"
+
+    def interrupted(root, *_):
+        write(new, "{}")
+        (root / POINTER).unlink()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(records_move, "_confirm_switch", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        go(checkout, home)
+    assert new.exists()
+    with pytest.raises(MoveError, match="An earlier move stopped"):
+        preview(checkout, home, now=LATER)
+
+
+@pytest.mark.parametrize("damage", ["empty", "zeros", "short", "database", "broken database", "json"])
+def test_the_original_stays_if_its_copy_is_damaged(checkout, home, damage):
+    go(checkout, home)
+    data = home / "default" / "data"
+    log, session = data / "role-runs.jsonl", data / "role-sessions" / "one.json"
+    code = remove_original(checkout)["confirm"]
+    if damage == "zeros":
+        entry = log.stat()
+        log.write_bytes(bytes(entry.st_size))
+        os.utime(log, ns=(entry.st_atime_ns, entry.st_mtime_ns))
+    elif damage == "json":
+        session.write_text('{"owner": "def')
+    elif damage == "database":
+        (data / git_attribution._DATABASE).write_bytes(b"")
+    elif damage == "broken database":
+        raw = (data / git_attribution._DATABASE).read_bytes()
+        (data / git_attribution._DATABASE).write_bytes(raw[:4096] + b"\xff" * (len(raw) - 4096))
+    else:
+        log.write_text("" if damage == "empty" else "{}")
+    if damage != "zeros":  # A program rewrote it after the move.
+        for file in (log, session, data / git_attribution._DATABASE):
+            os.utime(file, (LATER.timestamp(), LATER.timestamp()))
+    before = contents(checkout)
+    for confirm in (None, code):
+        with pytest.raises(MoveError, match="look damaged"):
+            remove_original(checkout, confirm)
+    assert contents(checkout) == before
+
+
+def test_normal_changes_after_a_move_do_not_look_like_damage(checkout, home):
+    go(checkout, home)
+    data = home / "default" / "data"
+    for file, text in ((data / "role-runs.jsonl", '{"run": 1}\n{"run": 2}\n'), (data / "role-sessions" / "one.json", "{}")):
+        file.write_text(text)
+        os.utime(file, (LATER.timestamp(), LATER.timestamp()))
+    assert remove_original(checkout, remove_original(checkout)["confirm"])["removed"]
+
+
+def test_hidden_records_are_reported(checkout, home, tmp_path, monkeypatch, capsys):
+    go(checkout, home)
+    other = tmp_path / "other"
+    (other / "knowledge").mkdir(parents=True)
+    use(other, home)
+    write(other / "data" / "production" / "late.jsonl", "x")
+    assert status(other)["changed_in_original"] == ["data/production/late.jsonl"] and not status(other)["original_kept"]
+    monkeypatch.setattr(records_move, "default_home", lambda: home)
+    assert "not_in_use" not in status(checkout)
+    (checkout / POINTER).unlink()
+    assert status(checkout)["not_in_use"] == str(home)
+
+
+def test_use_steps_back_if_records_appear(checkout, home, tmp_path, monkeypatch):
+    go(checkout, home)
+    other, original = tmp_path / "other", records_move._write_json
+    (other / "knowledge").mkdir(parents=True)
+
+    def late(path, value):
+        write(other / "data" / "late.json", "{}")
+        return original(path, value)
+
+    monkeypatch.setattr(records_move, "_write_json", late)
+    with pytest.raises(MoveError, match="just now"):
+        use(other, home)
+    assert not (other / POINTER).exists() and (other / "data" / "late.json").exists()
+
+
+def test_a_pack_import_is_recovered_by_the_checkout_that_started_it(checkout, home, tmp_path):
+    go(checkout, home)
+    other = tmp_path / "other"
+    (other / "knowledge").mkdir(parents=True)
+    use(other, home)
+    journal = organization_pack._journal_path(resolve_org(checkout))
+    write(journal, json.dumps({"writes": [], "manifest": None, "teams": None, "new_roles_directory": False,
+                               "new_workflows_directory": False, "checkout": str(checkout)}))
+    with pytest.raises(ValueError, match="from the checkout that started it"):
+        organization_pack._rollback(resolve_org(other))
+    assert journal.exists()
+    organization_pack._rollback(resolve_org(checkout))
+    assert not journal.exists()
 
 
 def test_a_running_knowledge_server_follows_the_records(checkout, home, monkeypatch):

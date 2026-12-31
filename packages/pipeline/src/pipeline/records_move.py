@@ -40,10 +40,6 @@ class MoveError(ValueError):
     """Nothing was switched, and the original records are unchanged."""
 
 
-class _NotSwitched(MoveError):
-    """The copy was used briefly, so it can hold new records."""
-
-
 def default_home() -> Path:
     return Path.home() / ".reality-rode" / "records"
 
@@ -153,9 +149,23 @@ def _check_quiet(orgs: list[OrgPaths], now: datetime) -> int:
     return idle
 
 
+def _moved_from(home: Path, root: Path) -> dict | None:
+    """Return the file list of a move from this checkout to this folder."""
+    try:
+        listed = json.loads((home / ORIGINAL).read_bytes())
+        if listed["tool"] == TOOL and isinstance(listed["files"], dict) and _real(Path(listed["root"])) == _real(root):
+            return listed["files"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def _check(root: Path, home: Path, now: datetime) -> tuple[list[OrgPaths], int]:
     if os.path.lexists(root / POINTER):
         raise MoveError("This checkout already keeps its records outside")
+    if _moved_from(home, root):
+        raise MoveError(f"An earlier move stopped just before the switch. This checkout still uses its own records. "
+                        f"Check {home}, set it aside and try again")
     if os.path.lexists(home) and (not home.is_dir() or os.listdir(home)):
         raise MoveError("Choose a new or empty records folder")
     orgs = _organizations(root)
@@ -272,7 +282,7 @@ def move(repo: Path, home: Path, confirm: str, *, now: datetime | None = None) -
     _private(home.parent)
     if home.parent.resolve() != home.parent:
         raise MoveError("The records folder must not be a link")
-    stage, pointer, published = _io(home.parent) / f".moving-{home_id}", root / POINTER, False
+    stage, pointer, published, switched = _io(home.parent) / f".moving-{home_id}", root / POINTER, False, False
     try:
         stage.mkdir(mode=0o700)
         for place in _PLACES.values():
@@ -300,11 +310,12 @@ def move(repo: Path, home: Path, confirm: str, *, now: datetime | None = None) -
             published = True
             _sync_folders(home.parent)
             _write_json(pointer, {"tool": TOOL, "schema": 1, "id": home_id, "home": str(home)})
+            switched = True
             _sync_folders(root)
             _confirm_switch(root, home, orgs)
     except BaseException:
         # Once the setting exists, other programs can write to the new folder, so never delete it.
-        if not os.path.lexists(pointer) and not isinstance(sys.exception(), _NotSwitched):
+        if not switched and not os.path.lexists(pointer):
             _remove_tree(_io(home) if published else stage)
         raise
     try:
@@ -331,7 +342,7 @@ def _confirm_switch(root: Path, home: Path, before: list[OrgPaths]) -> None:
     except (OSError, ValueError) as exc:
         problem = _reason(exc)
     (root / POINTER).unlink(missing_ok=True)
-    raise _NotSwitched(f"The checkout uses its original records again, because {problem}. The copy is still in {home}")
+    raise MoveError(f"The checkout uses its original records again, because {problem}. The copy is still in {home}")
 
 
 def _remove_tree(folder: Path) -> None:
@@ -356,6 +367,9 @@ def use(repo: Path, home: Path) -> dict:
     if set(_inventory(root)) - _tracked(root):
         raise MoveError("This checkout has its own records, and they would be hidden. Back them up and set them aside first")
     _write_json(root / POINTER, {"tool": TOOL, "schema": 1, "id": marker["id"], "home": str(home)})
+    if set(_inventory(root)) - _tracked(root):
+        (root / POINTER).unlink()
+        raise MoveError("A program wrote records to this checkout just now. Stop it and try again")
     return {"using": str(home)}
 
 
@@ -364,18 +378,24 @@ def _original(root: Path) -> tuple[Path, dict, dict]:
     home = records_home(root)
     if home is None:
         raise MoveError("This checkout keeps its own records")
-    try:
-        listed = json.loads((home / ORIGINAL).read_bytes())
-        if listed["tool"] != TOOL or not isinstance(listed["files"], dict) or _real(Path(listed["root"])) != _real(root):
-            raise ValueError
-    except (OSError, ValueError, KeyError, TypeError):
-        raise MoveError("These records were not moved from this checkout") from None
+    listed = _moved_from(home, root)
+    if listed is None:
+        raise MoveError("These records were not moved from this checkout")
+    return home, listed, _own(root)
+
+
+def _own(root: Path) -> dict:
     tracked = _tracked(root)
-    return home, listed["files"], {label: item for label, item in _inventory(root).items() if label not in tracked}
+    return {label: item for label, item in _inventory(root).items() if label not in tracked}
 
 
 def _owner(label: str) -> str:
     return "/".join(label.split("/")[:2]) if label.startswith("orgs/") else "data"
+
+
+def _placed(home: Path, label: str) -> Path:
+    top, *rest = label.split("/")
+    return _io(home / _PLACES[top]).joinpath(*rest)
 
 
 def _absent(home: Path, labels: dict) -> tuple[list[str], list[str]]:
@@ -383,9 +403,39 @@ def _absent(home: Path, labels: dict) -> tuple[list[str], list[str]]:
     for label in labels:
         if label.endswith(_SQLITE_SIDECARS):
             continue  # The database copy already includes these pages.
-        top, *rest = label.split("/")
-        (kept if _io(home / _PLACES[top]).joinpath(*rest).is_file() else absent).append(label)
+        (kept if _placed(home, label).is_file() else absent).append(label)
     return absent, kept
+
+
+def _damaged(original: Path, copy: Path) -> bool:
+    """Return whether a moved file is no longer a good replacement for its original."""
+    with _open(original) as stream:
+        database = stream.read(len(_SQLITE)) == _SQLITE
+    before, after = original.stat(), copy.stat()
+    if database:
+        with _open(copy) as stream:
+            if stream.read(len(_SQLITE)) != _SQLITE:
+                return True
+        try:
+            with closing(sqlite3.connect(Path(str(copy).removeprefix("\\\\?\\")).as_uri() + "?mode=ro", uri=True)) as db:
+                return db.execute("PRAGMA quick_check").fetchall() != [("ok",)]
+        except sqlite3.DatabaseError:
+            return True
+    # The copy keeps the original's time, so an equal time means that nothing has rewritten it. Some drives round it.
+    if abs(before.st_mtime_ns - after.st_mtime_ns) < 2_000_000_000:
+        return _digest(original)[1] != _digest(copy)[1]
+    if before.st_size and not after.st_size or original.suffix == ".jsonl" and after.st_size < before.st_size:
+        return True
+    if original.suffix == ".json":
+        try:
+            json.loads(copy.read_bytes())
+        except ValueError:
+            try:
+                json.loads(original.read_bytes())
+            except ValueError:
+                return False  # It was not valid before either.
+            return True
+    return False
 
 
 def remove_original(repo: Path, confirm: str | None = None) -> dict:
@@ -399,6 +449,8 @@ def remove_original(repo: Path, confirm: str | None = None) -> dict:
     # Definitions and records can be removed after a move, but a whole organization should still be there.
     if gone := sorted({_owner(label) for label in absent} - {_owner(label) for label in kept}):
         raise MoveError(f"The records folder has nothing left from {gone[0]}, so nothing was removed. Check it first")
+    if damaged := sorted(label for label in kept if _damaged(_io(root / label), _placed(home, label))):
+        raise MoveError(f"{len(damaged)} files in the records folder look damaged, so nothing was removed. First: {damaged[0]}")
     token = _token("remove", _real(root), _real(home), len(present), len(absent))
     if confirm is None:
         return {"removed": False, "from": str(root), "files": len(present), "not_in_records_folder": len(absent),
@@ -423,13 +475,12 @@ def status(repo: Path) -> dict:
     root = _root(repo)
     home = records_home(root)
     if home is None:
-        return {"records": str(root), "outside": False}
-    try:
-        _, listed, present = _original(root)
-    except MoveError:
-        listed = present = {}
+        # Git's clean commands can remove the setting. The records are then safe but not in use.
+        moved = default_home() if _moved_from(default_home(), root) is not None else None
+        return {"records": str(root), "outside": False, **({"not_in_use": str(moved)} if moved else {})}
+    listed, present = _moved_from(home, root), _own(root)
     return {"records": str(record_root(root)), "home": str(home), "outside": True,
-            "original_kept": bool(present), "changed_in_original": _changed(listed, present)}
+            "original_kept": listed is not None and bool(present), "changed_in_original": _changed(listed or {}, present)}
 
 
 def main(argv: list[str] | None = None) -> int:

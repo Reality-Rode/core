@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .dashboard_export import _pearson_or_none, is_workflow_complete_run
 from .org_resolver import confined_path
+from .records_location import refuse_superseded
 
 
 Identifier = Annotated[str, Field(min_length=1, max_length=256, pattern=r"^\S+$")]
@@ -91,6 +92,7 @@ def seal(row: Job | Evidence | Decision, *, writer_id: str, key: bytes) -> dict[
 
 def append_receipt(data_dir: Path, row: Job | Evidence | Decision, *, writer_id: str, key: bytes) -> None:
     """Append only. A repeated job or attempt makes the corresponding result ambiguous."""
+    refuse_superseded(data_dir)
     receipt = seal(row, writer_id=writer_id, key=key)
     path = confined_path(data_dir, _FILES[type(row)])
     path.parent.mkdir(parents=True, exist_ok=True)

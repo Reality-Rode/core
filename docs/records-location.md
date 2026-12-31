@@ -13,7 +13,7 @@ The records folder is `.reality-rode/records` in your user folder unless you pas
 
 ## Move the records
 
-[Back up every organization](record-backups.md) first. Finish active sessions and managed runs, then stop the dashboard and any agent apps that use the RealityRode knowledge server. Use the same Python environment as the harness.
+[Back up every organization](record-backups.md) first. Finish active sessions and managed runs, then stop the dashboard, the Claude Code token use receiver and any agent apps that use the RealityRode knowledge server. Use the same Python environment as the harness.
 
 ```text
 python -B -m pipeline.records_move preview --repo /path/to/checkout
@@ -42,9 +42,13 @@ python -B -m pipeline.records_move remove-original --repo /path/to/checkout
 python -B -m pipeline.records_move remove-original --repo /path/to/checkout --confirm <code>
 ```
 
-The first command only shows how many files would go, and how many of those are no longer in the records folder because they were removed or renamed after the move. **The second deletes them permanently.** It refuses if any original file was changed or added after the move. It also refuses if an organization's records are gone from the new location. Files that Git tracks stay.
+The first command only shows how many files would go, and how many of those are no longer in the records folder because they were removed or renamed after the move. **The second deletes them permanently.** It refuses if any original file was changed or added after the move. It also refuses if an organization's records are gone from the new location, or if a file there looks damaged: it no longer matches an original that nothing has rewritten, it is empty or cut short, or its database fails a check. Files that Git tracks stay.
 
-To go back to the original instead, stop the dashboard and delete `.records-location.json` from the checkout. Records written after the move stay in the records folder.
+To go back to the original instead, stop the same programs as for the move and delete `.records-location.json` from the checkout. Records written after the move stay in the records folder.
+
+## Keep the setting
+
+`.records-location.json` tells the checkout where its records are. `git clean -x` deletes it, and so does plain `git clean` on a branch from before this feature. Such a branch also ignores the setting. The checkout then uses its own `data/` again, which can look like an empty history. The records are still safe in the records folder. `status` shows `not_in_use` if they are in the default place. Run `use` with that folder to connect them again. If the checkout has records of its own by then, back them up and set them aside first.
 
 ## Use the records from another checkout
 
@@ -63,4 +67,4 @@ The harness and dashboard stop with an error if the records folder is missing, s
 3. Restore the default organization to a separate folder, and copy its `data/` into the checkout.
 4. Preview and move again.
 
-If a move is killed, `preview` lists the copy it left under `unfinished_copies`. The checkout still uses its own records, so you can delete that folder. A named organization needs a new backup folder after a move, because its records come from a new place.
+If a move is killed, `preview` lists the copy it left under `unfinished_copies`. The checkout still uses its own records, so you can delete that folder. If it was killed just before the switch, `preview` says so and names the finished copy. A named organization needs a new backup folder after a move, because its records come from a new place.

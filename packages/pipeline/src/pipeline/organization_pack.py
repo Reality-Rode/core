@@ -833,6 +833,9 @@ def _rollback(org: OrgPaths) -> None:
     # Version-one role packs may have left an interrupted write before the upgrade.
     journal.setdefault("teams", None)
     journal.setdefault("new_workflows_directory", False)
+    # Checkouts can share these records, but each has its own default definitions.
+    if (started := journal.pop("checkout", None)) and Path(started) != org.org_root and Path(started).is_dir():
+        raise ValueError(f"Finish the interrupted pack import from the checkout that started it: {started}")
     _shape(journal, {"writes", "manifest", "teams", "new_roles_directory", "new_workflows_directory"})
     if journal["teams"] is not None:
         entry = _shape(journal["teams"], {"before", "after"})
@@ -933,6 +936,8 @@ def _apply(org: OrgPaths, preview: dict) -> None:
                "new_workflows_directory": any(i["kind"] == "workflow" for i in new_items)
                                           and not (org.knowledge_dir / "workflows").exists(),
                "new_roles_directory": bool(new_roles) and not (org.knowledge_dir / "roles").exists()}
+    if org.org_id == "default":
+        journal["checkout"] = str(org.org_root)
     authoring._atomic_write_bytes(path, _json(journal))
     try:
         for target, content in writes:

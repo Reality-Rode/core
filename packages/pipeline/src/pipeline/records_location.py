@@ -77,6 +77,12 @@ def superseded(path: Path) -> bool:
                and not os.path.lexists(parent / "org.yaml") for parent in path.parents)
 
 
+def refuse_superseded(path: Path) -> None:
+    """Stop a writer that found its folder before the records moved."""
+    if superseded(path):
+        raise RecordsLocationError("The records moved during this command. Try again")
+
+
 def overlaps_engine(code_root: Path, path: Path) -> bool:
     """Return whether a project folder contains, or is inside, the checkout or its records folder."""
     roots = (Path(code_root), records_home(code_root))

@@ -13,6 +13,7 @@ import sqlite3
 from typing import Any
 
 from .org_resolver import confined_path, validate_slug
+from .records_location import refuse_superseded
 from .redaction import redact_text
 
 GATE_ROLES = {
@@ -53,6 +54,7 @@ def _writer(data_dir: Path, org_id: str):
     # Resolve the ledger only after the directory exists. Concurrent first
     # writers can otherwise race Windows resolution of the missing parent.
     validate_slug(org_id)
+    refuse_superseded(data_dir)
     confined_path(data_dir, "production").mkdir(parents=True, exist_ok=True, mode=0o700)
     path = _path(data_dir, org_id)
     with closing(sqlite3.connect(path)) as connection:

@@ -7,6 +7,7 @@ import math
 import re
 import sqlite3
 import subprocess
+import sys
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -126,10 +127,11 @@ def discover_data_dirs(repo_root: Path | None, data_dir: Path | None = None) -> 
     for root in discover_worktree_roots(repo_root):
         try:
             records = record_root(root)
-        except RecordsLocationError:
+        except RecordsLocationError as exc:
             # The selected checkout must not report an empty history. Skip other worktrees.
             if repo_root is not None and root == Path(repo_root).resolve():
                 raise
+            print(f"Skipped the records of another checkout, {root}: {exc}", file=sys.stderr)
             continue
         _add(records / "data")
         _add(records / "data" / "experiments" / "sessions")

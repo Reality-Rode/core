@@ -12,6 +12,7 @@ import sqlite3
 from typing import Any
 
 from .org_resolver import confined_path, validate_slug
+from .records_location import refuse_superseded
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS candidates (
@@ -56,6 +57,7 @@ def store(data_dir: Path, org_id: str, *, write: bool = False) -> Iterator[sqlit
         if entry.is_symlink() or getattr(os.path, "isjunction", lambda _: False)(entry):
             raise ValueError("Review case storage must use local database files")
     if write:
+        refuse_superseded(data_dir)
         path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(path)
     elif path.is_file():
