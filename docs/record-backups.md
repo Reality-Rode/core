@@ -8,7 +8,7 @@ A backup covers one organization:
 
 | Included | Contents |
 | --- | --- |
-| `data/` | Everything in it, such as sessions, the run log, review decisions, owner choices and SQLite stores. Folders added later are included too. Saved images, video and samples are the exception, see below |
+| `data/` | Everything in it, such as sessions, the run log, review decisions, owner choices and SQLite stores. Folders added later are included too. Saved images, video and samples are an exception, see below. The other is `data/waiting`, which only says what chats wait for right now |
 | `traces/`, `research/` | Recorded traces and research |
 | `org.yaml`, `knowledge/`, `evals/` | The organization's definitions |
 

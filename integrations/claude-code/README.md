@@ -3,6 +3,7 @@
 This plugin runs RealityRode in Claude Code without manual commands. It works from your RealityRode checkout, so keep that folder.
 
 - **Hooks** admit each session, tell Claude its role, stop edits the role does not allow and record the result.
+- **Waiting chats** show on the dashboard's Projects page when Claude asks for permission or has a question for you.
 - **Knowledge server** gives Claude your organization's roles, policies and workflows.
 - **Agents** run one role each, on that role's Claude model.
 - **Skills** start a task, hand it to the next role, complete it and check the connection.
@@ -42,6 +43,20 @@ If you already set up the RealityRode knowledge server or hooks by hand, remove 
 | `/realityrode:workflow` | Preview and run a managed workflow |
 
 You do not need `start` for a normal task. The first message admits the session.
+
+### What the dashboard shows
+
+The plugin saves the chat's title and Git branch, and what the chat is waiting for, such as a permission prompt. It never saves the prompt or question itself. See [Needs you](../../docs/ui-spec.md#needs-you).
+
+At the start of a chat Claude also learns these commands. It runs them itself:
+
+| Command | Purpose |
+| --- | --- |
+| `complete ... --name fix-login-page` | Finish the task and call it "Fix login page" |
+| `waiting` | Show that a reply ends with a question for you |
+| `share` | Show a picture, video or HTML page on the [Projects page](../../docs/showcase.md) |
+
+RealityRode does not ask you before a read-only role runs `waiting` or `complete`. It does ask before `share`.
 
 ### Agents
 

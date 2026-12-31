@@ -38,9 +38,10 @@ from .org_resolver import _DEVICES, OrgPaths, find_code_root, select_org
 from .records_location import MARKER, RecordsLocationError, orgs_root, records_home
 from .operator_store import _stat
 from .project_board import (
-    MEDIA_EXTENSIONS, PREVIEWS, Board, BoardError, _board_path, _id, _network_path, _private, _raw, _save_text,
+    MEDIA_EXTENSIONS, PREVIEWS, Board, BoardError, _board_path, _id, _private, _raw, _save_text,
     _store_facts, _text, _time, empty_previews, media_names, parse_previews, serve,
 )
+from .local_paths import network_path as _network_path
 from .record_backup import _io, _is_link, _waiting
 from .redaction import _PROVIDER_KEY_RE
 from .session_hook import _safe_session_filename
@@ -781,17 +782,23 @@ def _hidden(state: dict, compared: set[str]) -> bool:
         value for value in (state["session_id"], state.get("workflow_run_id")) if isinstance(value, str))
 
 
-def share(org: OrgPaths, session: str, file: str, caption: str = "") -> dict:
-    """Show one file on the Projects page for a session."""
+def find_session(org: OrgPaths, session: str) -> tuple[Path, dict, bool]:
+    """Return a session's data folder and record, and whether the board leaves it out."""
     folders = sorted({org.data_dir, *Board(org).data_dirs()}, key=lambda data: (data != org.data_dir, str(data)))
     try:
-        state = next((state for data in folders if (state := _session(org, data, session))), None)
+        found = next(((data, state) for data in folders if (state := _session(org, data, session))), None)
         compared = _compared(folders, org)
     except Exception:
         raise BoardError("The session's record can't be read right now. Try again.") from None
-    if state is None:
+    if found is None:
         raise BoardError("No session with that ID was found in this organization.")
-    if _hidden(state, compared):
+    return *found, _hidden(found[1], compared)
+
+
+def share(org: OrgPaths, session: str, file: str, caption: str = "") -> dict:
+    """Show one file on the Projects page for a session."""
+    _data, state, hidden = find_session(org, session)
+    if hidden:
         raise BoardError("Sessions of experiments and managed runs can't share files.")
     accept = _accept_sample if PurePosixPath(file).suffix[1:].lower() in _PAGES else _accept
     media = accept(org, _project_root(org, state), file)

@@ -27,8 +27,10 @@ import uuid
 from typing import Any, BinaryIO
 
 from .authoring import _atomic_write_text
+from .chat_signals import APPS, CONFIRMED, KEEP_SECONDS, NAMES, entry_name, repository_id, words
 from .dashboard_export import _session_rank, discover_data_dirs, normalize_missing_usage_run, split_run_id
-from .needs_you import proposal_source, run_source, stop_row
+from .local_paths import PATHS as _PATHS, git_folders, private as _private, unprintable, visible
+from .needs_you import chat_source, proposal_source, run_source, stop_row
 from .operator_store import _stat
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, find_code_root
@@ -45,7 +47,10 @@ MEDIA_EXTENSIONS = {"png": "image", "jpg": "image", "webp": "image", "gif": "ima
 _PREVIEWS_SHOWN = 60
 _MAX_FILE_BYTES = 32 * 1024 * 1024
 _MAX_LINE_BYTES = 4 * 1024 * 1024
+_MAX_NAME_BYTES = 4096
 _REFRESH_SECONDS = 60
+_MAYBE_SECONDS = 24 * 3600
+_MAYBE_SHOWN = 20
 _CACHE_WRITE_SECONDS = 30
 # A first read can outlast the server's patience, so progress is saved along the way.
 _CHECKPOINT_SECONDS = 10
@@ -68,20 +73,6 @@ _SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _FEATURE_ID = re.compile(r"f-[0-9a-f]{20}")
 _PROJECT_ID = re.compile(r"p-[0-9a-f]{20}")
 _ITEM_ID = re.compile(r"i-[0-9a-f]{20}")
-# Task text and names can quote local files. Folder names may contain spaces.
-# A path starts at one of these prefixes and runs over its separators.
-_PATHS = re.compile(
-    r"(?:file:[\\/]+|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\|~[\\/]"
-    # POSIX system folders, including after a colon.
-    r"|(?<![\w./\\-])/(?=(?:home|Users|root|tmp|var|opt|mnt|srv|etc|usr|private|Volumes|workspace|workspaces"
-    r"|data|media|Applications|Library)/)"
-    # Git Bash drive letters, then network shares.
-    r"|(?<![\w.:/\\-])/(?=[A-Za-z]/[^\s/])"
-    r"|(?<![\w.:/\\-])//(?=[^\s/\\]+/[^\s/])"
-    # Windows folders named without a drive.
-    r"|(?<![\w.\\/-])\\(?=(?i:Users|Windows|ProgramData|Program Files|home|tmp)\\))"
-    r"(?:[^\s\\/\"'<>|]*(?: [^\s\\/\"'<>|]+){0,3}[\\/])*[^\s\\/\"'<>|]*"
-)
 
 
 class BoardError(ValueError):
@@ -107,7 +98,7 @@ def _id(prefix: str, value: str) -> str:
 def _text(value: object, limit: int = 160) -> str:
     if not isinstance(value, str):
         return ""
-    text = value[:4000].encode("utf-8", "replace").decode("utf-8")
+    text = visible(value[:4000].encode("utf-8", "replace").decode("utf-8"))
     text = _PATHS.sub("[path]", redact_text(text))
     text = " ".join("".join(c if unicodedata.category(c) != "Cc" else " " for c in text).split())
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "\u2026"
@@ -174,13 +165,11 @@ def _session_facts(raw: object, stem: str, org_id: str, mtime_ns: int) -> dict |
         return None
     baseline = raw.get("git_baseline") if isinstance(raw.get("git_baseline"), dict) else {}
     history = raw.get("rework_history") if isinstance(raw.get("rework_history"), list) else []
-    title = _text(raw.get("task"), 90)
-    if title.casefold() == "claude code session":
-        title = ""
     updated = _time(raw.get("updated_at")) or _time(mtime_ns / 1e9)
     sha = baseline.get("head_sha")
     return {
-        "sid": sid, "experiment": bool(raw.get("experiment_id")), "title": title,
+        "sid": sid, "experiment": bool(raw.get("experiment_id")), "title": _text(raw.get("task"), 90),
+        "ended": bool(raw.get("completed") or raw.get("cancelled")),
         "run": _raw(raw.get("workflow_run_id")), "role": _raw(raw.get("role_id")),
         "workflow": _raw(raw.get("workflow_id")), "provider": _raw(raw.get("provider")),
         "updated": updated, "created": _earliest(_time(raw.get("admitted_at")), updated),
@@ -195,7 +184,7 @@ def _session_facts(raw: object, stem: str, org_id: str, mtime_ns: int) -> dict |
 
 _TEXT, _OPTIONAL = (str,), (str, type(None))
 _SESSION_FIELDS = {
-    "sid": _TEXT, "experiment": (bool,), "title": _TEXT, "run": _OPTIONAL, "role": _OPTIONAL,
+    "sid": _TEXT, "experiment": (bool,), "ended": (bool,), "title": _TEXT, "run": _OPTIONAL, "role": _OPTIONAL,
     "workflow": _OPTIONAL, "provider": _OPTIONAL, "updated": _TEXT, "created": _OPTIONAL,
     "sent_back": _OPTIONAL, "root": _OPTIONAL, "sha": _OPTIONAL, "turn": (int,), "step": (int,),
     "stop": (dict, bool, type(None)),
@@ -205,6 +194,8 @@ _STOP_FIELDS = {
     "reason": _TEXT, "context_tokens": (int, type(None)), "token_warn": (int,), "token_limit": (int,),
     "since": _OPTIONAL,
 }
+_NAME_FIELDS = {"schema": (int,), "session": _TEXT, "app": _TEXT, "title": _OPTIONAL, "name": _OPTIONAL,
+                "branch": _OPTIONAL, "repository": _OPTIONAL}
 _RUN_FIELDS = {"passed": _OPTIONAL, "failed": _OPTIONAL, "first": _TEXT, "last": _TEXT}
 
 
@@ -220,6 +211,30 @@ def _valid_session_facts(facts: object) -> bool:
 
 def _valid_run_facts(runs: object) -> bool:
     return isinstance(runs, dict) and all(_valid_fields(seen, _RUN_FIELDS) for seen in runs.values())
+
+
+def _name_facts(payload: bytes, stem: str) -> dict | None:
+    """What a chat is called and the branch it works on. The file is not trusted to be clean."""
+    try:
+        entry = json.loads(payload)
+        if not _valid_fields(entry, _NAME_FIELDS) or entry["schema"] != 1 or entry_name(entry["session"]) != stem:
+            return None
+    except (ValueError, RecursionError):
+        return None
+    title, name = (None if _private(entry[key] or "") else _text(entry[key], 90) or None for key in ("title", "name"))
+    branch, repository = entry["branch"], entry["repository"]
+    known = _raw(branch) and not unprintable(branch) and not _private(branch) and _PROJECT_ID.fullmatch(repository or "")
+    return {"session": entry["session"], "title": title or name, "branch": (repository, branch) if known else None}
+
+
+def _chat_title(facts: dict, named: dict | None) -> tuple[str, bool]:
+    """A session's title, and whether it says nothing about the work."""
+    if named and named["title"]:
+        return named["title"], False
+    if facts["title"].casefold() == "claude code session":
+        role = _text(facts["role"]).removeprefix("role-").replace("-", " ")
+        return f"Claude Code chat ({role})" if role else "Claude Code chat", True
+    return facts["title"], facts["title"].startswith("Claude Code agent: ")
 
 
 def _run_log_facts(payload: bytes, org_id: str) -> dict:
@@ -306,36 +321,10 @@ def _snapshots(paths: list[str], stop=lambda started: False):
 # Git repositories
 
 
-def _network_path(path: str) -> bool:
-    # Opening a share named by a record would contact another machine.
-    # Windows accepts either separator, also mixed.
-    return path.replace("\\", "/").startswith("//")
-
-
 def _common_dir(root: str) -> Path | None:
     """Find a checkout's Git common directory by reading files only."""
-    if _network_path(root) or "\0" in root or not Path(root).is_absolute():
-        return None
-
-    def pointer(path: Path, prefix: str = "") -> str:
-        with path.open("rb") as source:
-            text = source.read(4096).decode("utf-8").strip()
-        if not text.startswith(prefix) or _network_path(target := text[len(prefix):].strip()):
-            raise ValueError("Unsupported Git pointer")
-        return target
-
-    try:
-        git = Path(root) / ".git"
-        if git.is_file():
-            git = Path(root) / pointer(git, "gitdir:")
-        if (git / "commondir").is_file():
-            git = git / pointer(git / "commondir")
-        common = git.resolve()
-        if _network_path(str(common)):
-            return None
-        return common if (common / "HEAD").is_file() and (common / "objects").is_dir() else None
-    except (OSError, ValueError, RuntimeError):
-        return None
+    found = git_folders(root)
+    return found and found[1]
 
 
 def _commits_in(common: Path, shas: list[str]) -> set[str] | None:
@@ -363,7 +352,7 @@ def _repository(common: Path) -> tuple[str, str]:
         name = common.parent.name
     else:
         name = common.name.removesuffix(".git")
-    return _id("p-", "git:" + os.path.normcase(str(common))), _text(name, 90) or "Unknown project"
+    return repository_id(common), _text(name, 90) or "Unknown project"
 
 
 def _folder_project(root: str | None) -> tuple[str, str]:
@@ -456,6 +445,32 @@ def _merge_roots(merged: dict) -> dict:
 
 def _feature_of_run(run: str) -> str:
     return _id("f-", "run:" + run)
+
+
+def _follow_branches(records: list[dict]) -> None:
+    """Give each session the branch it works on. One without its own follows its run's latest at that time."""
+    runs: dict[str, list[tuple]] = {}
+    for record in sorted(records, key=lambda r: (r["created"] or "", r["key"])):
+        if record["run"] and record["branch"]:
+            runs.setdefault(record["run"], []).append((record["created"] or "", record["branch"]))
+    for record in records:
+        if record["branch"] is None and (known := runs.get(record["run"])):
+            earlier = [branch for created, branch in known if created <= (record["created"] or "")]
+            record["branch"] = earlier[-1] if earlier else known[0][1]
+
+
+def _chosen(board: dict) -> set[str]:
+    """Every feature that a choice of the owner refers to."""
+    return {fid for fid in (*board["names"], *board["done"], *board["merged"], *board["merged"].values(),
+                            *board["moves"].values()) if fid}
+
+
+def _home(record: dict, chosen: set[str]) -> str | None:
+    """The feature a record belongs to by itself. A run the owner made a choice about stays where it was."""
+    own = _feature_of_run(record["run"]) if record["run"] else None
+    if record["branch"] is None or own in chosen:
+        return own
+    return _id("f-", "branch:" + ":".join(record["branch"]))
 
 
 # Saved images, video and samples
@@ -561,7 +576,8 @@ class Board:
         self.saved_at: float | None = None
         self.unread: set[str] = set()
         self.own: set[str] = set()
-        self.runs, self.proposals = run_source(), proposal_source()
+        self.runs, self.proposals, self.chats = run_source(), proposal_source(), chat_source(self.data_dirs)
+        self.named: dict[str, tuple[tuple, dict | None]] = {}
         self.saved: tuple[tuple, dict, str] = ((), empty_previews(), "")
 
     def data_dirs(self) -> list[Path]:
@@ -611,7 +627,7 @@ class Board:
         try:
             snapshot = _read_snapshot(_board_path(self.org.data_dir, "index-cache.json"))
             cache = json.loads(snapshot[1])
-            if cache["schema"] != 2 or cache["org"] != self.org.org_id:
+            if cache["schema"] != 3 or cache["org"] != self.org.org_id:
                 return {}
             files = {}
             for path, (mtime, size, facts) in cache["files"].items():
@@ -638,7 +654,7 @@ class Board:
     def _write_cache(self) -> None:
         try:
             _atomic_write_text(_board_path(self.org.data_dir, "index-cache.json"), json.dumps(
-                {"schema": 2, "org": self.org.org_id, "files": self.files}, separators=(",", ":")))
+                {"schema": 3, "org": self.org.org_id, "files": self.files}, separators=(",", ":")))
             self.unsaved = False
         except (OSError, ValueError):
             pass  # The cache only saves time.
@@ -825,13 +841,16 @@ class Board:
                 elif facts["sid"] not in sessions or rank(facts) >= rank(sessions[facts["sid"]]):
                     sessions[facts["sid"]] = facts
 
+        names = {named["session"]: named for _signature, named in self.named.values() if named}
         records = []
         for sid, facts in sessions.items():
             if sid in experiments or sid in compatibility or facts["run"] in compatibility:
                 continue
-            seen = runs.get(_safe_session_filename(sid), {})
+            seen, named = runs.get(_safe_session_filename(sid), {}), names.get(sid)
+            title, generic = _chat_title(facts, named)
             records.append({
-                **facts, "key": _id("i-", "session:" + sid), "kind": "session",
+                **facts, "title": title, "generic": generic, "branch": named["branch"] if named else None,
+                "key": _id("i-", "session:" + sid), "kind": "session",
                 "updated": _latest(facts["updated"], seen.get("last")),
                 "created": _earliest(facts["created"], seen.get("first")),
                 "passed": seen.get("passed"), "failed": seen.get("failed"),
@@ -840,9 +859,35 @@ class Board:
             if not run["experiment"]:
                 records.append({
                     **run, "key": _id("i-", "run:" + run_id), "kind": "managed_run", "sid": None, "sha": None,
-                    "title": _text(run["workflow"], 90), "role": None, "provider": None,
+                    "title": _text(run["workflow"], 90), "role": None, "provider": None, "generic": False, "branch": None,
                 })
+        _follow_branches(records)
         return records
+
+    def _names(self) -> tuple | None:
+        """Read the chat names that changed. None means that one could not be read yet."""
+        found = {}
+        for data in self.data_dirs():
+            try:
+                _stat(data / NAMES, directory=True)
+                with os.scandir(data / NAMES) as entries:
+                    for entry in entries:
+                        if re.fullmatch(r"[0-9a-f]{32}\.json", entry.name) and entry.is_file(follow_symlinks=False):
+                            info = entry.stat(follow_symlinks=False)
+                            if info.st_size <= _MAX_NAME_BYTES:
+                                found[entry.path] = (info.st_mtime_ns, info.st_size)
+            except (OSError, ValueError):
+                continue
+        named = {path: old for path, old in self.named.items() if path in found}
+        changed = [path for path, signature in found.items() if path not in named or named[path][0] != signature]
+        complete = True
+        for path, snapshot in zip(changed, _snapshots(changed)):
+            if isinstance(snapshot, Exception):
+                complete = False  # Being replaced. Keep what was known.
+            else:
+                named[path] = (found[path], _name_facts(snapshot[1], Path(path).stem) if snapshot else None)
+        self.named = named
+        return tuple(sorted(found.items())) if complete else None
 
     def _previews(self) -> tuple | None:
         """Read the previews index if it changed. It only adds pictures, so a broken one counts as empty."""
@@ -906,7 +951,7 @@ class Board:
         deadlines = (None if self.has_board else until, until)
         files, stores = self.scan()
         signature = (tuple(sorted(files)), tuple(sorted(stores)), json.dumps(board, sort_keys=True),
-                     self._previews())
+                     self._previews(), self._names())
         if self.built and self.built[0] == signature and time.monotonic() - self.built[1] < _REFRESH_SECONDS:
             self._save_cache()
             return self.built[2]
@@ -961,6 +1006,7 @@ class Board:
             board, board_read = _empty_board(), False
         result = self.index(board, _BUDGET_SECONDS)
         names = {row["id"]: row["name"] for row in result["reply"]["features"]}
+        titles = {record["sid"]: record["title"] for record in result["records"] if record["sid"]}
         # Without the owner's choices a feature link could be wrong, so none is given.
         placed = {record["key"]: record["feature"] for record in result["records"]} if board_read else {}
 
@@ -974,7 +1020,8 @@ class Board:
         for facts in stops:
             stop = facts["stop"]
             items.append({
-                "kind": "stop", "id": _id("n-", f"stop:{facts['sid']}"), "title": facts["title"] or "Unnamed session",
+                "kind": "stop", "id": _id("n-", f"stop:{facts['sid']}"),
+                "title": titles.get(facts["sid"], _chat_title(facts, None)[0]) or "Unnamed session",
                 "action": "Compact or reset the session so its agent can acknowledge the stop, or close it in Studio.",
                 # A session that only accompanies a managed run is on the board as that run.
                 "feature": feature(_id("i-", "session:" + facts["sid"]), _id("i-", f"run:{facts['run']}")),
@@ -1001,10 +1048,20 @@ class Board:
                 "since": _time(meta.get("created_at")), "feature": None,
                 "proposal_id": _exact(meta["id"]), "proposal_kind": kind, "target_id": target or None,
             })
+        waits, chats_read = self.chats.rows(self.org)
+        chats, maybe = _waiting_chats(waits, result["records"], time.time())
+        for row in (*chats, *maybe):
+            row["feature"] = feature(_id("i-", "session:" + row["session_id"]))
+            row["session_id"] = _exact(row["session_id"])
+        items += chats
+        # A chat whose record can't be read is not listed, because it could belong to an experiment.
+        unread = {Path(path).stem for path in self.unread}
+        if unread and any(_safe_session_filename(wait["session"]) in unread for wait in waits):
+            chats_read = False
         items.sort(key=lambda item: (item["since"] is None, item["since"] or "", item["id"]))
-        reply = {"items": items, "unavailable": [name for name, read in (
+        reply = {"items": items, "maybe": {"items": maybe[:_MAYBE_SHOWN], "total": len(maybe)}, "unavailable": [name for name, read in (
             ("stops", stops_read), ("runs", runs_read), ("proposals", proposals_read),
-            ("board", board_read)) if not read]}
+            ("chats", chats_read), ("board", board_read)) if not read]}
         version = hashlib.sha256(json.dumps(reply, sort_keys=True).encode()).hexdigest()[:32]
         return {"unchanged": True} if request.get("version") == version else {"ok": True, "version": version, **reply}
 
@@ -1016,7 +1073,8 @@ class Board:
         if request["kind"] == "index":
             return {"unchanged": True} if request.get("version") == version else result["reply"]
         if "feature" in request:
-            wanted = request["feature"]
+            wanted = next((row["id"] for row in result["reply"]["features"] if request["feature"] in row["former"]),
+                          request["feature"])
             if not any(row["id"] == wanted for row in result["reply"]["features"]):
                 return {"notFound": True}
             chosen = [r for r in result["records"] if r["feature"] == wanted]
@@ -1028,6 +1086,41 @@ class Board:
         chosen.sort(key=lambda r: (r["updated"] or "", r["key"]), reverse=True)
         return {"version": version, "items": [_item(r) for r in chosen],
                 **self._preview_rows(result["previews"].get(wanted, []))}
+
+
+_CHAT_WORDS = {
+    "permission": ("The chat asks for your permission to go on.", "Allow or deny it in the chat."),
+    "form": ("The chat shows a form for you.", "Fill in or close the form in the chat."),
+    "question": ("The chat asks you something or shows a plan to approve.", "Answer it in the chat."),
+    "idle": ("The last reply ended a while ago and nobody has written since.", ""),
+    "turn_ended": ("The last reply ended, but the task was not marked as finished.", ""),
+}
+_LATE = "The chat asked for you more than a day ago. It may have been closed since."
+_CHECK = "Look at the chat if you are not sure. It may need nothing from you."
+
+
+def _waiting_chats(waits: list[dict], records: list[dict], now: float) -> tuple[list[dict], list[dict]]:
+    """Chats that wait for the owner, and those that may, newest first. Unlisted sessions are left out."""
+    sessions = {record["sid"]: record for record in records if record["sid"]}
+    chats, maybe = [], []
+    for wait in waits:
+        record, since, age = sessions.get(wait["session"]), _time(wait["at"]), now - wait["at"]
+        # Newer work in the record means that the chat went on. Claude Code's hooks end a question themselves,
+        # and a chat can record its task between asking and ending the reply.
+        hooked = wait["app"] == "claude-code" and wait["reason"] == "question"
+        newer = not hooked and (record and record["updated"] or "") > (since or "")
+        if not record or record["ended"] or not since or newer or age > KEEP_SECONDS:
+            continue
+        sure, late = wait["reason"] in CONFIRMED, age > _MAYBE_SECONDS
+        if late and not sure:
+            continue
+        reason, action = _CHAT_WORDS[wait["reason"]]
+        (maybe if late or not sure else chats).append({
+            "kind": "chat", "id": _id("n-", "chat:" + wait["chat"]), "title": record["title"] or "Unnamed session",
+            "wait": wait["reason"], "app": APPS[wait["app"]], "session_id": wait["session"],
+            "reason": _LATE if late else reason, "action": action if sure and not late else _CHECK, "since": since,
+        })
+    return chats, sorted(maybe, key=lambda row: (row["since"], row["id"]), reverse=True)
 
 
 def _item(record: dict) -> dict:
@@ -1042,10 +1135,6 @@ def _item(record: dict) -> dict:
         "last_result": _result(record["passed"], record["failed"]),
         "sent_back_at": record["sent_back"], "moved": record["moved"],
     }
-
-
-def _private(name: str) -> bool:
-    return redact_text(name) != name or bool(_PATHS.search(name))
 
 
 def _shown_name(value: object) -> str:
@@ -1064,7 +1153,10 @@ def _default_name(records: list[dict]) -> str:
     records = _not_moved(records)
     named = sorted((r for r in records if r["title"]),
                    key=lambda r: (r["kind"] != "session", r["created"] or "", r["key"]))
-    return named[0]["title"] if named else "Unnamed feature"
+    title = next((r["title"] for r in named if not r["generic"]), None)
+    # The part before the last slash is a kind of work or a person.
+    branch = next((words(_text(r["branch"][1], 90).rsplit("/", 1)[-1]) for r in records if r["branch"]), None)
+    return title or branch or (named[0]["title"] if named else "Unnamed feature")
 
 
 def _assemble(records: list[dict], board: dict, saved: list[dict], saved_digest: str) -> dict:
@@ -1081,15 +1173,15 @@ def _assemble(records: list[dict], board: dict, saved: list[dict], saved_digest:
             "unsorted_previews": 0,
         })
 
-    roots = _merge_roots(board["merged"])
+    roots, chosen = _merge_roots(board["merged"]), _chosen(board)
     sources: dict[str, list[str]] = {}
     for source in sorted(board["merged"]):
         sources.setdefault(roots[source], []).append(source)
 
     for record in records:
-        key, run = record["key"], record["run"]
+        key = record["key"]
         record["moved"] = key in board["moves"]
-        own = board["moves"][key] if record["moved"] else _feature_of_run(run) if run else None
+        own = board["moves"][key] if record["moved"] else _home(record, chosen)
         record["feature"] = roots.get(own, own)
         if own is None:
             row = project(record)
@@ -1100,6 +1192,15 @@ def _assemble(records: list[dict], board: dict, saved: list[dict], saved_digest:
             direct.setdefault(own, []).append(record)
             groups.setdefault(record["feature"], []).append(record)
 
+    # A run's own feature gives way to its branch's, and open pages and links still name it.
+    former: dict[str, str] = {}
+    for record in sorted(records, key=lambda r: (r["created"] or "", r["key"])):
+        if record["run"] and record["branch"] and record["feature"] and not record["moved"]:
+            former.setdefault(_feature_of_run(record["run"]), record["feature"])
+    replaced: dict[str, list[str]] = {}
+    for old, now in sorted(former.items()):
+        if old not in groups and old not in board["merged"]:
+            replaced.setdefault(now, []).append(old)
     previews = _place_previews(saved, records)
     for pid, row in projects.items():
         row["unsorted_previews"] = len(previews.get(pid, ()))
@@ -1128,6 +1229,7 @@ def _assemble(records: list[dict], board: dict, saved: list[dict], saved_digest:
                  or _default_name(direct.get(source, []))}
                 for source in sources.get(fid, ())
             ],
+            "former": replaced.get(fid, []),
             "previews": len(previews.get(fid, ())), "cover": _cover(previews.get(fid, [])),
         })
     features.sort(key=lambda row: (row["last_activity"] or "", row["id"]), reverse=True)
@@ -1169,7 +1271,26 @@ def _name(value: object) -> str:
 
 
 def _apply(board: dict, index: dict, request: dict) -> str | None:
-    """Change the board in place and return the feature concerned."""
+    """Change the board in place and return the feature concerned.
+
+    A choice can be all that keeps a run out of its branch's feature. Undoing it, or moving something back,
+    must not move other work, so whatever would leave is kept where it was.
+    """
+    before = _chosen(board)
+    places = {record["key"]: home for record in index["records"]
+              if record["key"] not in board["moves"] and (home := _home(record, before)) in before}
+    fid = _change(board, index, request)
+    if request["action"] == "move":
+        places.update(dict.fromkeys(request["items"], request["feature_id"]))
+    after = _chosen(board)
+    for record in index["records"]:
+        key = record["key"]
+        if key in places and key not in board["moves"] and _home(record, after) != places[key]:
+            board["moves"][key] = places[key]
+    return fid
+
+
+def _change(board: dict, index: dict, request: dict) -> str | None:
     action = request["action"]
     features = {row["id"] for row in index["reply"]["features"]}
     records = {record["key"]: record for record in index["records"]}
@@ -1213,12 +1334,8 @@ def _apply(board: dict, index: dict, request: dict) -> str | None:
     if action == "move":
         target = None if request["feature_id"] is None else feature()
         for key in items():
-            run = records[key]["run"]
-            # Going back to where the record belongs by itself removes the override.
-            if target == (_feature_of_run(run) if run else None):
-                board["moves"].pop(key, None)
-            else:
-                board["moves"][key] = target
+            # Going back to where the record belongs by itself removes the override. _apply checks that it does.
+            board["moves"].pop(key, None)
         return target
     if action == "merge":
         source = feature()
