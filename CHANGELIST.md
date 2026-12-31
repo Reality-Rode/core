@@ -1,15 +1,27 @@
 ## Summary
 
-`/realityrode:repair` repairs the token setup of Claude Code and asks before each change.
+RealityRode now admits, briefs and records OpenCode sessions from a plugin. Closes [#185](https://github.com/Reality-Rode/core/issues/185). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
 
 ## Changes
 
-- `repair` lists missing telemetry settings, a stopped receiver and whether the receiver may start by itself. In a terminal it asks about each one. Anywhere else it changes nothing until `--apply` names a change.
-- Settings get only the missing lines, and the old file is kept. Telemetry that goes somewhere else and values the user already set are left alone.
-- The receiver can run in the background. If the owner agreed, admitting a Claude Code session starts it again when it is not running. This also works for sessions admitted by hand.
-- `repair --stop` stops the receiver and withdraws that permission.
-- The receiver accepts a local request to stop. Web pages are refused.
+- [`integrations/opencode/realityrode.js:L13`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/integrations/opencode/realityrode.js#L13) is the plugin. It passes OpenCode's events to the hook adapter, adds the role to each request, and adds two commands and the knowledge server.
+- [`packages/pipeline/src/pipeline/opencode_hook.py:L16`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/packages/pipeline/src/pipeline/opencode_hook.py#L16) holds what differs from the Claude Code adapter.
+- [`packages/pipeline/src/pipeline/opencode_plugin.py:L25`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/packages/pipeline/src/pipeline/opencode_plugin.py#L25) writes the plugin file for this computer and has the health check.
+- [`docs/opencode.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/docs/opencode.md#L1) is the setup guide. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/docs/provider-parity.md#L1) is updated.
+- [`.github/workflows/ci.yml:L251`](https://github.com/Reality-Rode/core/blob/feat/opencode-sessions/.github/workflows/ci.yml#L251) runs the new tests on Linux and Windows.
+
+## Why
+
+In OpenCode, a role and a record existed only if the agent ran the commands itself. A later message could also change the role.
+
+## Subsystem Impact
+
+- The user adds one line to their OpenCode settings. Nothing changes for people who don't.
+- The plugin does not stop edits yet. That is [#186](https://github.com/Reality-Rode/core/issues/186), and the guide says so.
+- Token use is not read yet. That is [#188](https://github.com/Reality-Rode/core/issues/188).
 
 ## Verification
 
-- Tests cover the list without changes, each agreed change, a refused change, kept settings, telemetry that goes elsewhere, another organization's receiver, a restart on admission and stopping. CI also runs them on Windows.
+- OpenCode 1.19.6 with scripted replies: setup, a first and a resumed session, an agent, completion, a role change, both failure messages and removal.
+- Unit tests: the provider, the context file, edited files and the setup file.
+- Not tested: a real model, an account or a Mac.

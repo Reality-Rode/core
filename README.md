@@ -8,6 +8,7 @@ RealityRode organizes agent work around versioned knowledge, roles, policies and
 
 - **[Use RealityRode with Claude Code](docs/claude-code.md)** takes you from install to a first session.
 - **[Use RealityRode with Codex](docs/codex.md)** does the same for Codex.
+- **[Use RealityRode with OpenCode](docs/opencode.md)** does the same for OpenCode.
 - **[Provider parity](docs/provider-parity.md)** shows what works in Claude Code, Codex and OpenCode, and what is missing.
 - **[Current roadmap](docs/roadmap.md)** lists the next assignments and their acceptance checks. [Claim an issue](docs/issue-ownership.md) before starting work in a separate chat.
 - **[Organization Manager](docs/organization-manager.md)** is built into Studio for existing and new organizations. Use it to draft a role, policy or workflow for review.
@@ -96,7 +97,11 @@ Replace `/path/to/reality-rode` with the RealityRode checkout and use `.venv/Scr
 
 If the interpreter is shared, point its executable at the shared environment, set the host’s `PYTHONPATH` to the same package sources as the CLI, and leave `--repo` pointing at the intended RealityRode checkout. The game project belongs in the organization manifest.
 
-#### OpenCode (`opencode.json`)
+#### OpenCode
+
+Follow the [setup guide](docs/opencode.md). Its plugin adds this server and records sessions.
+
+To connect only the server, use `opencode.json`:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",

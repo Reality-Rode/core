@@ -253,6 +253,43 @@ jobs:
           RR_REQUIRE_CODEX_CLI: "1"
         run: pytest -q --tb=short tests/codex_cli tests/test_codex_hook.py
 
+  test-opencode:
+    name: test-opencode (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/pipeline
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install packages
+        run: |
+          pip install -e ".[test]" -e ../knowledge -e ../harness -e ../metrics -e ../closedloop -e ../runtime
+      - name: Install OpenCode
+        run: |
+          npm install --global "opencode-ai@$(tr -d '[:space:]' < tests/opencode_cli/cli-version.txt)"
+          opencode --version
+      - name: Run offline OpenCode tests
+        env:
+          RR_REQUIRE_OPENCODE_CLI: "1"
+        run: pytest -q --tb=short tests/opencode_cli tests/test_opencode_hook.py
+
   test-dashboard:
     runs-on: ubuntu-latest
     defaults:
