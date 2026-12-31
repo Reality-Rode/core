@@ -1,11 +1,11 @@
 ## Summary
 
-In a Studio organization, a request to review something can now start as the specialist reviewer that the workflow offers for it, such as an art reviewer. Before, it started as the code reviewer unless the request named the specialist's role ID. This builds on [#207](https://github.com/Reality-Rode/core/pull/207), which does the same for requests to make something, and must merge after it.
+In a Studio organization, a request to review something can now start as the specialist reviewer that the workflow offers for it, such as an art reviewer. Before, it started as the code reviewer unless the request named the specialist's role ID. This builds on [#207](https://github.com/Reality-Rode/core/pull/207), which does the same for requests to make something.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/session_hook.py:L1382`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/src/pipeline/session_hook.py#L1382) accepts requests for a review. Reviews of code, changes, tests, plans or security keep a workflow role, and so do requests that also ask for changes or only mention a review.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1391`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/src/pipeline/session_hook.py#L1391) chooses a reviewer from the workflow's `ticket_roles` if it fits clearly better than every step and one of its `routing_keywords` matches. Its ID must end in `-reviewer`, because only such a role can record a review.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1462`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/src/pipeline/session_hook.py#L1462) accepts requests for a review. Reviews of code, changes, tests, plans or security keep a workflow role, and so do requests that also ask for changes or only mention a review.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1471`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/src/pipeline/session_hook.py#L1471) chooses a reviewer from the workflow's `ticket_roles` if it fits clearly better than every step and one of its `routing_keywords` matches. Its ID must end in `-reviewer`, because only such a role can record a review.
 - [`packages/pipeline/tests/test_role_outside_workflow.py:L196`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/tests/test_role_outside_workflow.py#L196) adds tests with a made-up reviewer, and [`docs/ui-spec.md:L188`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/docs/ui-spec.md#L188) describes the rule.
 
 ## Why
