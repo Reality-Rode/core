@@ -14,6 +14,7 @@ const CorrelationPage = lazy(() => import("@/pages/Correlation").then(m => ({ de
 const SettingsPage = lazy(() => import("@/pages/Settings").then(m => ({ default: m.SettingsPage })));
 const WorkflowPage = lazy(() => import("@/pages/Workflow").then(m => ({ default: m.WorkflowPage })));
 const ExperimentsPage = lazy(() => import("@/pages/Experiments").then(m => ({ default: m.ExperimentsPage })));
+const ProjectsPage = lazy(() => import("@/pages/Projects").then(m => ({ default: m.ProjectsPage })));
 const StudioPage = lazy(() => import("@/pages/Studio").then(m => ({ default: m.StudioPage })));
 const EconomicsPage = lazy(() => import("@/pages/Economics").then(m => ({ default: m.EconomicsPage })));
 
@@ -28,6 +29,7 @@ export function App() {
       <Routes>
         <Route element={<Shell />}>
           <Route path="/" element={<OverviewPage />} />
+          <Route path="/projects" element={<ProjectsPage />} />
           <Route path="/agents" element={<AgentsPage />} />
           <Route path="/agents/:id" element={<AgentDetailPage />} />
           <Route path="/traces" element={<TracesPage />} />
