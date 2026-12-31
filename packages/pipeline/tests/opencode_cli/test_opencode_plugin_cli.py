@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 from opencode_rig import OpenCode, VERSION, call, find_cli, shell, steps
-from pipeline import opencode_plugin
+from pipeline import opencode_plugin, usage
 import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -188,6 +188,68 @@ def test_the_agent_can_complete_its_task_and_change_its_role(opencode, installed
     saved = _sessions(installed)[run.session]
     assert saved["role_id"] == "role-reviewer" and _has(run.requests[-1], saved["pack_text"])
     assert run.requests[-1].system.count(ACTIVE) == 1
+
+
+def _rows(data):
+    return {row["sessions"][0]: row for row in usage.collect(data.parent, org_id="default", data_dir=data)["rows"]}
+
+
+def test_token_use_is_reported_for_the_session_and_its_agent(opencode, installed):
+    def script(request):
+        if "CHILD-TASK" in request.user:
+            return steps(shell("child", "echo child"))(request)
+        return steps(shell("first", "echo first"), call("task", "task", description="A part", prompt="CHILD-TASK", subagent_type="general"))(request)
+
+    # Requests 3 and 4 are the agent's.
+    counts = {number: {"prompt": 1_000 * number, "cached": 100 * number, "output": 10 * number, "reasoning": number} for number in range(1, 6)}
+    run = opencode.run("Implement a file", script, used=counts.get, provider="xai")
+    assert ["CHILD-TASK" in request.user for request in run.requests] == [False, False, True, True, False]
+    rows = _rows(installed)
+    main, child = rows.pop(run.session), rows.popitem()[1]
+    assert rows == {} and (main["provider"], main["model"], main["calls"]) == ("xai", "scripted", 3)
+    # 1 + 2 + 5 and 3 + 4.
+    assert {name: main["usage"][name] for name in ("input", "cached", "uncached", "output", "reasoning", "total")} == {
+        "input": 8_000, "cached": 800, "uncached": 7_200, "output": 80, "reasoning": 8, "total": 8_080}
+    assert child["usage"]["input"] == 7_000 and child["usage"]["output"] == 70 and child["calls"] == 2
+
+
+def test_missing_token_counts_are_not_zero(opencode, installed):
+    run = opencode.run("Implement the login form", steps(), used=lambda number: {})
+    row = _rows(installed)[run.session]
+    assert row["usage"] is None and row["status"] == "unavailable"
+
+
+def test_a_large_session_warns_once(opencode, installed):
+    sizes = [20_000, 105_000, 106_000, 107_000, 120_000, 121_000]
+    reads = [call(f"step{number}", "read", filePath=str(opencode.project / "old.py")) for number in range(5)]
+    run = opencode.run("Implement the login form", steps(*reads), used=lambda number: {"prompt": sizes[number - 1], "output": 7})
+    results = [run.requests[-1].result(f"step{number}") for number in range(5)]
+    # OpenCode counts a reply after its calls, so the warning comes with the next one.
+    assert ["RealityRode watchdog" in result for result in results] == [False, False, True, False, False]
+    assert "105,000 tokens" in results[2] and _problems(installed) == []
+
+
+def test_the_warning_also_reaches_the_model_after_a_tool_from_another_server(opencode, installed):
+    searches = [call(f"step{number}", "realityrode-knowledge_search", query="review") for number in range(2)]
+    run = opencode.run("Implement the login form", steps(*searches), used=lambda number: {"prompt": 105_000, "output": 7})
+    assert "105,000 tokens" in run.requests[-1].result("step1")
+
+
+def test_a_task_that_ends_soon_is_recorded_with_its_token_use(opencode, installed):
+    opencode.run("Implement the login form", lambda request: steps(
+        shell("work", "echo x > new.py"), shell("complete", _command(request, "complete", passed="passed")))(request))
+    [record] = _runs(installed)
+    assert record["meter"]["source"] == "opencode"
+
+
+def test_a_compaction_ends_the_warning(opencode, installed):
+    sizes = {1: 120_000, 2: 195_000}
+    run = opencode.run("Implement the login form", steps(*(shell(f"step{number}", f"echo {number}") for number in range(4))),
+                       used=lambda number: {"prompt": sizes.get(number, 20_000), "output": 7})
+    [state] = installed.glob(f"opencode-sessions/{run.session}/state.json")
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["compacted"] and saved["warned"] == "ok"
+    assert _sessions(installed)[run.session]["watchdog"]["verdict"] == "ok"
 
 
 def test_the_plugin_adds_its_commands_and_the_knowledge_server(opencode, installed):
