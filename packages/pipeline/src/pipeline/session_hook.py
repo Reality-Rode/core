@@ -787,16 +787,21 @@ def _record_before_role_change(
     """Record edits that the current role forbids, because the next role is checked by other rules.
 
     Return the record, or nothing if no rule was broken or a record of this step already says so.
+    Raise ValueError if the edits can't be checked or recorded, because the change would hide them.
     """
     saved = _load_state(data, session_id)
     if not saved or saved.get("completed") or not saved.get("role_id") or saved.get("git_baseline") is None:
         return None
     check, _ = _check_session_git(copy.deepcopy(saved), repo, studio=False, data=data)
+    if "worktree-mismatch" in check["violations"] or (
+            not check.get("active") and (saved["git_baseline"] or {}).get("head_sha")):
+        raise ValueError("; ".join(check.get("reasons") or ["git check: could not compare the work with its baseline"]))
     # Each step has its own baseline, so an earlier step's check says nothing about this one.
     step = saved.get("git_attribution_started_at")
     known = (saved.get("last_git_check") or {}) if step and saved.get("git_check_step") == step else {}
-    if not check.get("violations") or all(
-            set(check.get(key) or ()) <= set(known.get(key) or ()) for key in ("violations", "changed")):
+    if not check["violations"] or all(
+            set(check.get(key) or ()) <= set(known.get(key) or ()) for key in ("violations", "changed")
+    ) and _run_logged(data, saved.get("git_check_run")):
         return None
     row = record_session(session_id, [], data_dir=data, repo=repo, knowledge_dir=knowledge, team=team,
                          experiment_id=experiment_id)
@@ -2126,7 +2131,7 @@ def admit_session(
         state["assigned_paths"] = parsed_assigned
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     # Preserve an existing baseline so re-admit cannot launder edits made during this step.
-    # Reset happens only on step transitions (handoff and rework).
+    # A new role starts a new step, after the old role's violations were recorded above.
     if state.get("git_baseline") is None:
         state["git_baseline"] = (
             git_enforcement.snapshot(repo_root, passive=True) if project is not None
@@ -2135,7 +2140,11 @@ def admit_session(
         if project is None:
             git_attribution.start_step(state, parsed_assigned if new_session else None)
     elif previous_role != role_id:
-        state.pop("git_writer", None)
+        if was_open and project is None:
+            state["git_baseline"] = git_enforcement.snapshot(repo_root)
+            git_attribution.start_step(state)
+        else:
+            state.pop("git_writer", None)
     if project is not None and not (state.get("git_baseline") or {}).get("head_sha"):
         return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
     _remember_suggestion(state, suggestion)
@@ -2903,6 +2912,24 @@ def watchdog_session(
     }
 
 
+def _run_logged(data_dir: Path, run_id: str | None) -> bool:
+    """Tell whether a record reached the log. The session is saved first, so it can name one that did not."""
+    path = _runs_path(data_dir)
+    if not run_id or not path.is_file():
+        return False
+    with path.open(encoding="utf-8", errors="replace") as log:
+        for line in log:
+            if run_id not in line:
+                continue
+            try:
+                saved = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(saved, dict) and saved.get("id") == run_id:
+                return True
+    return False
+
+
 def _append_run(data_dir: Path, row: dict, *, once: bool = False) -> None:
     # Sessions can finish at the same moment, and Windows then loses one of the lines.
     with session_file_lock(data_dir, "role-runs-log"):
@@ -3130,11 +3157,12 @@ def record_session(
 
     turn = int(state.get("turn", 0)) + 1
     state["turn"] = turn
+    state["git_check_run"] = f"run-{_safe_session_filename(session_id)}-{turn}"
     state["last_alignment"] = alignment
     state["updated_at"] = _utc_now()
     role_id = state.get("role_id") or "workflow-complete"
     task_id = str(state.get("task") or "")[:80]
-    run_id = f"run-{_safe_session_filename(session_id)}-{turn}"
+    run_id = state["git_check_run"]
     ts = _utc_now()
 
     faults: list[str] = []

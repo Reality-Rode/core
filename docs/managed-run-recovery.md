@@ -25,7 +25,7 @@ definition.
   was forbidden before stays forbidden. The Git check still covers the earlier
   edits. A handoff or a new session lifts this.
 - A role change, handoff or rework outside Studio first records any edits that its old role
-  forbids. The reply names that record under `previous_role_record`.
+  forbids. The reply names that record under `previous_role_record`. If the edits can't be checked or recorded, the change is refused.
 - Each session record names the versions it used under `pack_versions`.
 - Permissions that the owner removes still end at once: a workflow, role or
   folder taken away from the team, and `docs_editors` or `ticket_roles` entries.
