@@ -321,6 +321,13 @@ class Adapter:
                 "- To hand off to the next role, run "
                 f"`{self.command('handoff', session, '--outcome <passed|unknown>', '--assigned-paths \"<paths>\"', '--text \"<notes>\"')}`."
             )
+        if not state["parent"] and reply.get("shared_checkout_note"):
+            notes += f"\n- Tell the user: {reply['shared_checkout_note']}"
+        if outside := reply.get("outside_role"):
+            notes += (f"\n- Tell the user that {outside['role_id']} fits this task better, but the selected workflow does not "
+                      "include it, so this session can't use it.")
+        elif reply.get("requested_roles"):
+            notes += f"\n- Tell the user: {reply['role_suggestion_note']}"
         if "assigned_paths" in reply:
             editable = reply["assigned_paths"] and ("edit-code" not in reply.get("forbidden", ()) or reply.get("docs_only"))
             notes += (f"\n- Edit only these assigned paths: {json.dumps(reply['assigned_paths'])}" if editable

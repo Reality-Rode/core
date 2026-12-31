@@ -35,6 +35,26 @@ async def test_list_tools_handler():
 
 
 @pytest.mark.asyncio
+async def test_bug_report_tool_is_listed_only_when_drafts_are_on(monkeypatch):
+    from pipeline import bug_report_draft
+
+    async def names():
+        return [tool.name for tool in (await on_list_tools(_dummy_ctx(), None)).tools]
+
+    monkeypatch.delenv(bug_report_draft.FLAG, raising=False)
+    assert "propose_bug_report" not in await names()
+    params = SimpleNamespace(name="propose_bug_report", arguments={"task": "run-1"})
+    assert (await on_call_tool(_dummy_ctx(), params)).is_error
+
+    monkeypatch.setenv(bug_report_draft.FLAG, "1")
+    assert "propose_bug_report" in await names()
+    calls = []
+    monkeypatch.setattr(bug_report_draft, "propose", lambda *args: calls.append(args) or {"saved": True, "message": "Noted"})
+    assert not (await on_call_tool(_dummy_ctx(), params)).is_error
+    assert calls == [("default", {"task": "run-1"})]
+
+
+@pytest.mark.asyncio
 async def test_retrieve_handler():
     params = SimpleNamespace(name="retrieve", arguments={"id": "policy-auth"})
     result = await on_call_tool(_dummy_ctx(), params)
