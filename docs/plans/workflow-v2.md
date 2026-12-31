@@ -117,7 +117,7 @@ if ($state.ok -and 'pause-expired' -in $state.recovery.next_actions.action) {
 
 For `reconcile`, supply the current `expected_version`, `effect_id`, an audit `reason`, a unique `event_id` and the observed `outcome`. Reuse the same event ID and identical request when replaying a lost response. Use `succeeded` only for verified delivery, `failed` for a known failure and `uncertain` for an unresolved result. Only `not_delivered` with positive proof permits a replacement within the remaining retry budget. A timeout alone is insufficient.
 
-Run `python -B -m pipeline.workflow_recovery_checks` to reopen isolated SQLite stores after simulated interruptions. The four controls cover pending work, a retry after confirmed non-delivery, a committed target effect before local acknowledgment, and rejection back to the original worker. The default dashboard reports these synthetic checks in Evals separately from production runs. They require no rollout or external service.
+Run `python -B -m pipeline.workflow_recovery_checks` to reopen isolated SQLite stores after simulated interruptions. The controls cover pending work, a retry after confirmed non-delivery, a committed target effect before local acknowledgment, and rejection back to the original worker. Four more [check a synthetic receiver](../managed-run-recovery.md#check-a-delivery-after-an-interruption) that stops before or after saving, gets changed work under a used operation ID, or cannot answer. The default dashboard reports these synthetic checks in Evals separately from production runs. They require no rollout or external service.
 
 
 ## Supervised project inputs

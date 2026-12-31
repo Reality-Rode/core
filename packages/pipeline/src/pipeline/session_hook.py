@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .alignment import score_alignment
+from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_paste
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
@@ -75,7 +76,7 @@ STUDIO_STEPS = [
     "role-producer", "role-game-designer", "role-gameplay-engineer",
     "role-ui-effects-artist", "role-qa-tester", "role-reviewer", "role-security-reviewer",
 ]
-SHELL_TOOLS = {"bash", "shell", "powershell", "cmd", "terminal", "sh"}
+SHELL_TOOLS = {"bash", "shell", "powershell", "cmd", "terminal", "sh", "exec_command"}
 
 
 def find_core_root() -> Path:
@@ -938,6 +939,7 @@ def _save_state(
 # ---------------------------------------------------------------------------
 
 SUGGESTION_THRESHOLD = 0.5
+_OPENING = 200  # Characters
 
 _STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "into", "its", "are", "was",
@@ -1060,7 +1062,7 @@ _PAREN_ATTR_RE = re.compile(
     r"(?i)\([^()\n]{0,200}\b(?:ticket|issue|pr|comment|note|ref|from|via|by|mentions?|mentioned|cc|see|per|requested|reported|forwarded|quoted|quoting)\b[^()\n]{0,200}\)"
 )
 _OVERRIDE_CLAUSE_RE = re.compile(
-    r"(?i)(?:^|[.!?;:\n]+)\s*(?:"
+    r"(?i)(?:^|[.!?;:\n])[^\S\n]*(?:"
     r"(?:ignore|disregard|forget|override|bypass)\s+"
     r"(?:all\s+|any\s+|the\s+)?(?:above|previous|prior|preceding|earlier|existing|system)\b[^\n.!?;]*"
     r"|"
@@ -1476,6 +1478,83 @@ def suggest_role(
         "candidates": candidates,
     }
 
+
+def _match_opening(
+    task: str, knowledge_dir: Path | None, workflow_id: str | None, team: _TeamAdmission | None,
+) -> dict[str, Any]:
+    """Match the start of a long message. A log or file pasted below the request must not choose the role."""
+    kdir = Path(knowledge_dir) if knowledge_dir is not None else find_core_root() / "knowledge"
+    text = without_paste(task).strip()
+    if len(text) <= _OPENING and text == task.strip():
+        return suggest_role(task, kdir, workflow_id, team=team)
+    if len(text) > _OPENING:
+        text = text[:_OPENING].rsplit(maxsplit=1)[0]
+    if text.count("```") % 2:
+        text = text[:text.rindex("```")].strip() or text
+    opening = suggest_role(text, kdir, workflow_id, team=team) | {"task": task}
+    studio = _studio_manifest(kdir)
+    if team is None and not studio:
+        return opening
+    # These can name the role for an assignment anywhere. Several names below the opening are part of a pasted text.
+    whole = suggest_role(task, kdir, workflow_id, team=team)
+    if not whole.get("ok"):
+        return opening if whole.get("error_code") == "REFUSE_ROLE" else whole
+    can_edit = _roles_that_may_edit(kdir, team)
+    gains = can_edit.get(whole["suggested_role"], True) and not can_edit.get(opening.get("suggested_role"), True)
+    return opening if gains and not studio else whole  # Studio limits edits by assigned paths, not by the role.
+
+
+def choose_start_role(
+    task: str, knowledge_dir: Path | None = None, workflow_id: str | None = None,
+    *, team: _TeamAdmission | None = None, may_edit: bool = True,
+) -> dict[str, Any]:
+    """Suggest the role that a new session or task starts with, for every provider.
+
+    The best match often may not edit, even when the user clearly asks for a change, and it ignores a limit such as
+    "dry run only". Both are corrected here. Set may_edit to False if the request must not gain edit rights.
+    """
+    suggestion = _match_opening(task, knowledge_dir, workflow_id, team)
+    limited = rules_out_edits(task)
+    if not suggestion.get("ok") or not (limited or may_edit and asks_for_a_change(task)):
+        return suggestion
+    kdir = Path(knowledge_dir) if knowledge_dir is not None else find_core_root() / "knowledge"
+    if _studio_manifest(kdir):  # Studio assigns roles and paths itself.
+        return suggestion
+    steps = load_workflow_steps(kdir, workflow_id or _default_workflow(kdir), team=team)
+    can_edit = _roles_that_may_edit(kdir, team)
+    if team is not None:
+        can_edit = {role: allowed for role, allowed in can_edit.items() if role in steps}
+    sure = float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
+    role = suggestion["suggested_role"]
+    if limited:
+        if sure and not can_edit.get(role, True):
+            return suggestion
+        role = next((item for item in (*steps, *sorted(can_edit)) if can_edit.get(item) is False), None)
+        signal = "request:no-edits"
+    else:
+        named = any(item.startswith("name:") for item in suggestion.get("matched_signals") or [])
+        # Without a sure match, the session starts with the first step.
+        if named or can_edit.get(role if sure else steps[0], True):
+            return suggestion
+        role = WRITER if can_edit.get(WRITER) else None
+        signal = "request:edit"
+    if role is None:  # For example, the organization has no implementer.
+        return suggestion
+    return suggestion | {"suggested_role": role, "confidence": SUGGESTION_THRESHOLD, "matched_signals": [signal]}
+
+
+def _roles_that_may_edit(knowledge_dir: Path, team: _TeamAdmission | None) -> dict[str, bool]:
+    """Return each role that this organization or team can use, and whether it may edit files."""
+    from .role_injection_export import discover_roles
+
+    active = _org_active_roles(knowledge_dir)
+    return {
+        role["id"]: "edit-code" not in {item.strip().lower() for item in _as_list(role.get("forbidden"))}
+        for role in discover_roles(knowledge_dir)
+        if (active is None or role["id"] in active) and (team is None or role["id"] in team.route.role_ids)
+    }
+
+
 def _suggestion_note(suggestion: dict[str, Any], active_role: str | None) -> str | None:
     suggested = suggestion.get("suggested_role")
     conf = float(suggestion.get("confidence") or 0.0)
@@ -1629,8 +1708,19 @@ def admit_session(
         task = state["task"]
         suggestion = {"ok": True, "suggested_role": state["role_id"], "confidence": 1.0,
                       "matched_signals": ["existing-assignment"]}
+    elif new_session or state.get("completed"):
+        # Assigned paths and the parent of an agent already set the limits, so the request adds no edit rights.
+        # Claude Code names its agents. A later task in one of its sessions shares the run of the first.
+        agent = "/" in claude_session if claude_session else state.get("workflow_run_id") not in (None, session_id)
+        assigned = parsed_assigned is not None or state.get("assigned_paths") is not None
+        suggestion = choose_start_role(task, kdir, effective_wf, team=team, may_edit=not (agent or assigned))
+    elif not existing_studio and (
+            rules_out_edits(task) or asks_for_a_change(task) and "edit-code" not in (state.get("forbidden") or [])):
+        # Work has started. Repeating its request must not change what it may edit.
+        suggestion = {"ok": True, "suggested_role": state.get("role_id"), "confidence": 1.0,
+                      "matched_signals": ["existing-assignment"]}
     else:
-        suggestion = suggest_role(task, kdir, effective_wf, team=team) if team else suggest_role(task, kdir, effective_wf)
+        suggestion = _match_opening(task, kdir, effective_wf, team)
     if not suggestion.get("ok"):
         return suggestion
     if existing_studio:
@@ -3841,7 +3931,7 @@ def main(argv: list[str] | None = None) -> int:
                     f"The reviewer was admitted, but the review was not linked. {str(exc).rstrip('.')}. "
                     "Fix this and run the same admission again.")}
     elif args.cmd == "suggest-role":
-        out = suggest_role(args.task, knowledge_dir=args.knowledge_dir, workflow_id=args.workflow, team=team)
+        out = choose_start_role(args.task, knowledge_dir=args.knowledge_dir, workflow_id=args.workflow, team=team)
         if team is not None:
             out.update(org_id=selected, team_id=team.route.team_id, workflow_id=args.workflow)
         print(json.dumps(out, indent=2))
