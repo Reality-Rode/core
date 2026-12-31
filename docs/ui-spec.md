@@ -19,7 +19,7 @@ The app selects data under `/o/<org-id>`. This route is a view selector, not an 
 | Changes tested | `/experiments` | What changes have been tried and what evidence is available? |
 | Instructions and policies | `/knowledge` | Which documents guide the organization and which updates are proposed? |
 | Studio | `/studio` | What would a proposed edit change? |
-| Data and settings | `/settings` | Which folders select this team for new chats? How do I show technical details? How do I [approve proposals from a phone](./phone-approvals.md)? |
+| Data and settings | `/settings` | Which folders select this team for new chats? How do I show technical details? How do I [use the dashboard on a phone](./phone-approvals.md)? |
 
 The interface loads JSON or JSONL snapshots from the selected organization data directory. Workflow, experiment and authoring views also call Vite development-server endpoints. Missing data is shown as unavailable or empty according to the view. The dashboard does not infer that an absent record is a failed run.
 

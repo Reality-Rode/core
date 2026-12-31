@@ -638,6 +638,11 @@ function getAuthorToken(): string | null {
   return meta?.getAttribute("content") || null;
 }
 
+/** The phone page serves this copy. Proposals are approved on its first page, not in Studio. */
+export function isPhoneView(): boolean {
+  return typeof document !== "undefined" && document.querySelector('meta[name="rr-phone-view"]') !== null;
+}
+
 export function isAuthoringAvailable(): boolean {
   return Boolean(getAuthorToken());
 }

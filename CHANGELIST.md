@@ -21,7 +21,7 @@ Existing notes are unchanged. An untitled one gets a name made from its ID, such
 
 On Linux with Python 3.13 and Node:
 
-- All 373 dashboard tests pass, and the dashboard builds.
+- All 376 dashboard tests pass, and the dashboard builds.
 - The proposal header safety test passes with a title that tries to add lines and end the header.
-- 76 catalog, export, page note and feedback tests pass.
+- 77 catalog, export, page note and feedback tests pass.
 - 24 knowledge package tests can't run in this container and fail the same way on main, so GitHub's checks cover them.

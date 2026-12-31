@@ -59,6 +59,7 @@ import {
   getAuthorProposal,
   hasPendingDraft,
   isAuthoringAvailable,
+  isPhoneView,
   listAuthorProposals,
   listDrafterProviders,
   previewAuthorProposal,
@@ -1307,10 +1308,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       {!authoringEnabled ? (
         <div className="mb-4 flex items-center gap-2 rounded-control border border-border bg-surface-subtle px-4 py-2.5 text-sm text-ink-2">
           <AlertTriangle size={16} className="shrink-0 text-warn" />
-          <span>
+          {isPhoneView() ? <span>Studio is read-only on your phone. To decide on staged changes, <a href="/" className="font-semibold underline">open Approve proposals</a>.</span>
+          : <span>
             Read-only preview mode — authoring actions (Edit, Preview, Stage, Draft with Agent) require the local Vite
             dev server on <code className="font-mono text-xs">localhost</code>.
-          </span>
+          </span>}
         </div>
       ) : null}
       {activeTab !== "guides" && authoringEnabled && canStartRun && organization &&
