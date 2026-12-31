@@ -105,6 +105,8 @@ LIMITED = [
     "Fix the login bug without making changes to the code",
     "Fix the login bug don't change anything",
     "Fix the login bug.\n- no edits",
+    "Fix the login bug. Log:\nTypeError: x is not a function\nDon't change anything",
+    "Fix the login bug. Log:\nTypeError: x is not a function\n\nNo edits.",
     "Fix the 5\" header. No edits. Use 6\" now",
     "Fix the login bug.\n" + "This is the background. " * 200 + "\nDo not edit anything.",
 ]
@@ -202,6 +204,9 @@ def test_an_unclear_request_keeps_the_ordinary_suggestion(text):
     "Fix the login bug. Ask me first if you need to delete data.",
     "Fix the login bug. Don't change the code style.",
     "Fix the login bug. Don't change this file: src/a.py.",
+    "Fix the failing deploy. Log:\nterraform plan\nNo changes. Your infrastructure matches the configuration.\nError: timeout",
+    "Fix the mount error. The output says:\nvolume data: read-only\nmount failed",
+    "Fix the mount error\nvolume data: read-only",
 ])
 def test_a_limit_on_part_of_the_work_still_allows_edits(admit, text):
     assert not rules_out_edits(text)
@@ -279,6 +284,25 @@ def test_a_directory_team_uses_only_its_own_roles(monkeypatch, roles, start):
     choose = partial(session_hook.choose_start_role, knowledge_dir=ROOT / "knowledge", team=team)
     assert choose("Rename this function")["suggested_role"] == start
     assert choose("Fix the totals. Dry run only.")["suggested_role"] == "role-planner"
+
+
+PASTED = "Fix the login form. " + "It fails for empty names. " * 10 + "\nsteps: [role-planner, role-implementer]"
+
+
+@pytest.mark.parametrize("studio", [False, True])
+def test_role_names_in_pasted_text_do_not_stop_admission(monkeypatch, studio):
+    roles = ("role-planner", "role-implementer", "role-reviewer")
+    team = SimpleNamespace(route=SimpleNamespace(role_ids=roles), excluded_ids=frozenset(), policy_ids=frozenset())
+    monkeypatch.setattr(session_hook, "load_workflow_steps", lambda *_args, **_options: list(roles))
+    if studio:
+        monkeypatch.setattr(session_hook, "_studio_manifest", lambda _knowledge: object())
+    choose = partial(session_hook.choose_start_role, knowledge_dir=ROOT / "knowledge", team=team)
+    assert choose(PASTED)["suggested_role"] == WRITER
+    assert choose("Assign role-planner and role-implementer")["error_code"] == "REFUSE_ROLE"
+    long = "Look at the notes. " * 15
+    assert choose(long + "Assign role-reviewer.")["suggested_role"] == "role-reviewer"
+    # Without a Studio assignment, a name far below the opening can't add edit rights.
+    assert (choose(long + "steps: role-implementer")["suggested_role"] == WRITER) is studio
 
 
 def test_studio_keeps_its_own_assignment(monkeypatch):
