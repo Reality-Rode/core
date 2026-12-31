@@ -16,6 +16,7 @@ from typing import Any
 
 from yaml import YAMLError
 
+from .managed_providers import live_provider
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, confined_path
 from .role_injection_export import discover_active_docs
@@ -130,6 +131,13 @@ class WorkflowAccess:
         if record.get("allow_mock") is not True:
             raise ValueError("REFUSE_ROLLOUT: offline mock workflows require explicit opt-in")
 
+    def require_live(self, provider: dict[str, Any]) -> None:
+        """Some live providers stay off until the operator names them in the private access file."""
+        known = live_provider(provider)
+        allowed = _rollout_record(self.org).get("live_providers", [])
+        if known is None or known.opt_in and (not isinstance(allowed, list) or known.provider_id not in allowed):
+            raise ValueError("REFUSE_ROLLOUT: this live provider requires explicit opt-in")
+
     def _organization(self) -> OrgPaths:
         try:
             current = resolve_org(self.org.code_root, self.org.org_id)
@@ -206,6 +214,8 @@ class WorkflowAccess:
         self.require_operator()
         if assignment["provider"]["transport_kind"] == "mock":
             self.require_mock()
+        else:
+            self.require_live(assignment["provider"])
 
     def resolve_team(self, workflow_id: str, team_id: str | None = None) -> str | None:
         """Resolve attribution against the installed teams of the authorized organization."""
