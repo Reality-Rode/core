@@ -1,5 +1,6 @@
 """A better role that the selected workflow leaves out is chosen as a ticket, or only named."""
 import shutil
+import time
 
 import pytest
 import yaml
@@ -106,6 +107,8 @@ def test_another_workflow_of_the_team_is_named(harness, tmp_path, monkeypatch): 
 
 @pytest.mark.parametrize("task", [
     ART, "Please create the harbour terrain", "Can you model the harbour terrain?", "Artist: build the harbour terrain",
+    "Now create the harbour terrain", "Let's create the harbour terrain", "We need to create the harbour terrain",
+    "- Create the harbour terrain",
 ])
 def test_ways_to_ask_for_art(studio, task):
     cli, _, _ = studio
@@ -144,6 +147,7 @@ def test_a_session_in_progress_keeps_its_role(studio):
     "Create the harbour terrain and scenery and test it", "Create a C# class that spawns the harbour terrain scenery",
     "Script the harbour terrain scenery", "Resolve the crash in the harbour terrain scenery", "Plan the harbour terrain scenery",
     "Do not edit anything, explain the harbour terrain scenery", "Create the harbour terrain scenery, but as a dry run",
+    "Build a harbour terrain loader", "Explain the harbour terrain, model and lighting", "Make a report about the harbour terrain",
 ])
 def test_other_work_on_the_same_subject_keeps_a_workflow_role(studio, task):
     cli, org, _ = studio
@@ -180,3 +184,9 @@ def test_the_dashboard_checks_route_as_sessions_do(studio, tmp_path):
     options = {"knowledge_dir": paths.knowledge_dir, "active_roles": paths.manifest.active_roles}
     assert run_benchmark(suite, **options, team=team)["cases"][0]["passed"]
     assert not run_benchmark(suite, **options)["cases"][0]["passed"]
+
+
+def test_a_long_task_is_quick():
+    started = time.monotonic()
+    assert not session_hook._asks_to_make("x" + "\n" * 50_000 + "y" + " " * 50_000 + "z")
+    assert time.monotonic() - started < 5

@@ -1095,15 +1095,17 @@ INTENT_BOOSTS: dict[str, list[str]] = {
     ],
 }
 
-# These ask for code. "Create", "build" and "add" can also ask for a specialist's work, such as a model.
+# These ask for code or an answer. "Create", "build" and "add" can also ask for a specialist's work, such as a model.
 _PROGRAMMING = (
     "implement", "implements", "implementing", "implementation", "code", "coding", "fix", "fixes", "fixing", "refactor",
     "refactoring", "patch", "patching", "bugfix", "hotfix", "debug", "wire up", "hook up", "integrate", "migrate", "bug", "bugs",
     "crash", "program", "script", "scripts", "class", "function", "logic", "api", "endpoint", "service", "database", "playtest",
+    "component", "loader", "spawner", "system", "report", "explain", "tell me",
 )
 _MAKES_RE = re.compile(
-    r"(?:^\s*|[:.;,!\n]\s*|\b(?:and|then)\s+)(?:please\s+|(?:can|could) you\s+(?:please\s+)?)?"
-    r"(?:add|animate|build|compose|create|draw|make|model|paint|prepare|produce|rig|sculpt|texture)\s", re.IGNORECASE)
+    r"(?:^|[:.;!\n]|\b(?:and|then) )[^\S\n]*(?:[-*] )?(?:please |now |let['\u2019]?s |(?:can|could) you (?:please )?|"
+    r"(?:we|i) (?:need|want)(?: you)? to )?"
+    r"(?:add|animate|build|compose|create|draw|make|model|paint|produce|rig|sculpt|texture) ", re.IGNORECASE)
 
 _FAMILY_ALIASES: dict[str, set[str]] = {
     "planning": {"planning", "planner"},
@@ -1347,7 +1349,7 @@ def suggest_role(
 
 def _asks_to_make(task: str) -> bool:
     """True if the task asks for something to be made, and mentions no code, plan, review, test or security work."""
-    text = _sanitize_task_for_routing(task)
+    text = _sanitize_task_for_routing(without_paste(task)).strip()
     if not _MAKES_RE.search(text) or "?" in text and not _MAKES_RE.match(text) or rules_out_edits(task):
         return False
     text = _norm_text(text)
