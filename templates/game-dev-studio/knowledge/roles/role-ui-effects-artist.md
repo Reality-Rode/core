@@ -1,6 +1,7 @@
 ---
 id: role-ui-effects-artist
 type: role
+title: UI Effects Artist
 source: internal
 owner: system
 confidence: 0.9

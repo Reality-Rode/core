@@ -1,6 +1,7 @@
 ---
 id: role-gameplay-engineer
 type: role
+title: Gameplay Engineer
 source: internal
 owner: system
 confidence: 0.9

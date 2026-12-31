@@ -35,6 +35,7 @@ button:disabled { opacity: .5; }
 #notice:empty { display: none; }
 #notice { background: var(--surface); border: 1px solid var(--line); border-radius: .6rem; padding: .75rem 1rem; }
 .item { display: block; width: 100%; text-align: left; margin: .5rem 0; padding: .9rem 1rem; }
+a.item { background: var(--surface); border: 1px solid var(--line); border-radius: .6rem; color: inherit; text-decoration: none; }
 .item strong, .item span { display: block; }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: .6rem; padding: 1rem; margin: .75rem 0; }
 .code { display: block; width: 100%; font-size: 1.5rem; letter-spacing: .2em; text-align: center; margin: .5rem 0 1rem; }

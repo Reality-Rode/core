@@ -1,5 +1,6 @@
+import { useSavedNames } from "@/lib/teamScope";
 import { RecordType } from "@/components/RecordType";
-import { displayName, timeLabel } from "@/lib/displayNames";
+import { definitionName, displayName, timeLabel } from "@/lib/displayNames";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Cog, Gavel, UserRound, type IconComponent } from "@/components/icons";
@@ -23,28 +24,34 @@ const CATEGORY_ICONS: Record<string, IconComponent> = {
 
 type StatusFilter = "all" | "passed" | "failed" | "no-live-run";
 
-export const entryName = (row:AgentRow) => displayName({kind:row.category ?? "system",id:row.id,title:row.display_title ?? row.name});
+export const entryName = (row:AgentRow) => row.category === "role" || row.category === "policy" ? definitionName(row.category, row.id)
+  : displayName({kind:row.category ?? "system",id:row.id,title:row.display_title ?? row.name});
 export const entryStatus = (row:AgentRow) => row.live_counts ? row.live_counts.total ? row.latest_live_status ?? "unknown" : "no-live-run" : row.status ?? "no-live-run";
 export const entryCount = (counts?: AgentRow["live_counts"]) => counts ? counts.total ? counts.passed + " of " + counts.total : "No records" : "Unavailable";
 
 export function AgentsPage() {
+  const names = useSavedNames();
   const [query,setQuery]=useState("");
   const [rows, setRows] = useState<AgentRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 
   useEffect(() => {
-    loadAgentsResult().then(({ data, error: err }) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadAgentsResult(signal).then(({ data, error: err }) => {
+      if (signal.aborted) return;
       setRows(data);
       setError(err);
     });
+    return () => controller.abort();
   }, []);
 
   const filteredRows = useMemo(() => {
     if (!rows) return [];
     return rows.filter(r=>(statusFilter==="all" || entryStatus(r)===statusFilter) &&
       (entryName(r)+" "+r.id).toLowerCase().includes(query.trim().toLowerCase()));
-  }, [rows, statusFilter,query]);
+  }, [rows, statusFilter,query,names]);
 
   const grouped = useMemo(() => {
     const buckets: Record<string, AgentRow[]> = Object.create(null);

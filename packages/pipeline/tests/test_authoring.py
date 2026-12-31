@@ -38,6 +38,7 @@ def _seed_kdir(tmp_path: Path) -> tuple[Path, Path]:
             f"""---
 id: {pid}
 type: policy
+title: Test definition
 source: internal
 owner: security
 confidence: 0.95
@@ -54,6 +55,7 @@ Policy text for {pid}.
         """---
 id: role-coordinator
 type: role
+title: Test definition
 source: internal
 owner: system
 confidence: 0.9
@@ -96,6 +98,7 @@ def test_path_traversal_and_bad_id_rejected(tmp_path: Path) -> None:
     good_md = """---
 id: policy-safe
 type: policy
+title: Test definition
 source: internal
 owner: team
 confidence: 0.9
@@ -132,6 +135,7 @@ def test_stage_preview_promote_discard_and_legacy_flat_md_coexistence(tmp_path: 
     policy_md = """---
 id: policy-logging
 type: policy
+title: Test definition
 source: internal
 owner: security
 confidence: 0.95
@@ -191,6 +195,7 @@ def test_anti_weakening_guard_blocks_and_allows_override(tmp_path: Path) -> None
     weakened_role_md = """---
 id: role-coordinator
 type: role
+title: Test definition
 source: internal
 owner: system
 confidence: 0.9
@@ -235,6 +240,7 @@ def test_cli_redacts_secrets_in_output(tmp_path: Path, monkeypatch, capsys) -> N
         "artifact_markdown": f"""---
 id: policy-redact-check
 type: policy
+title: Test definition
 source: internal
 owner: security
 confidence: 0.95
@@ -288,6 +294,7 @@ def test_get_live_doc_rejects_invalid_id_and_proposals(tmp_path: Path) -> None:
         """---
 id: policy-staged-only
 type: policy
+title: Test definition
 source: internal
 owner: team
 confidence: 0.9
@@ -308,6 +315,7 @@ def test_preview_rejects_proposals_target_relpath(tmp_path: Path) -> None:
     md = """---
 id: policy-auth
 type: policy
+title: Test definition
 source: internal
 owner: security
 confidence: 0.95
@@ -340,6 +348,7 @@ def test_get_doc_cli_preserves_secret_like_examples(tmp_path: Path, capsys) -> N
         """---
 id: role-example-secrets
 type: role
+title: Test definition
 source: internal
 owner: system
 confidence: 0.9
@@ -358,6 +367,7 @@ Role example.
         f"""---
 id: policy-example-secrets
 type: policy
+title: Test definition
 source: internal
 owner: security
 confidence: 0.95
@@ -597,6 +607,7 @@ def _stage_blank_org_role(org, role_id, *, eval_yaml=None):
     markdown = f"""---
 id: {role_id}
 type: role
+title: Test definition
 source: studio
 owner: team
 confidence: 0.9
@@ -898,7 +909,7 @@ def test_role_tag_promotion_stays_blocked_by_managed_run(tmp_path, monkeypatch, 
     kdir, edir = org.knowledge_dir, org.org_root / "evals" / "roles"
     live = kdir / "role-first.md"
     original = (
-        "---\nid: role-first\ntype: role\nsource: studio\nowner: team\nconfidence: 0.9\n"
+        "---\nid: role-first\ntype: role\ntitle: First\nsource: studio\nowner: team\nconfidence: 0.9\n"
         "effective_from: 2026-01-01\ntags: [coordination]\n---\nRole guidance.\n"
     )
     live.write_text(original, encoding="utf-8")
@@ -1088,6 +1099,25 @@ def test_preview_scans_each_snapshot_once(tmp_path: Path, monkeypatch) -> None:
     assert role.read_text(encoding="utf-8") == original
 
 
+def test_new_roles_and_policies_need_a_title_and_old_ones_stay_editable(tmp_path):
+    kdir, edir = _seed_kdir(tmp_path)
+    common = "source: studio\nowner: team\nconfidence: 0.9\neffective_from: 2026-01-01\n"
+    for kind in ("role", "policy"):
+        name = f"{kind}-untitled"
+        text = f"---\nid: {name}\ntype: {kind}\n{common}---\n\nText.\n"
+        fields = {"kind": kind, "target_id": name, "knowledge_dir": kdir, "evals_dir": edir}
+        assert any("Add a title" in w for w in preview_proposal(artifact_markdown=text, **fields)["warnings"])
+        with pytest.raises(ValueError, match="Add a title"):
+            stage_proposal(artifact_markdown=text, **fields)
+        with pytest.raises(ValueError, match="Add a title"):
+            stage_proposal(artifact_markdown=text.replace("type:", f"title: {name}\ntype:"), **fields)
+        assert stage_proposal(artifact_markdown=text.replace("type:", "title: Clear name\ntype:"), **fields)["ok"]
+
+        live = kdir / authoring.default_target_relpath(kind, name)
+        live.write_text(text, encoding="utf-8")
+        assert stage_proposal(artifact_markdown=text.replace("Text.", "New text."), **fields)["ok"]
+
+
 def test_a_reviewed_revision_publishes_only_what_was_reviewed(tmp_path: Path) -> None:
     kdir, edir = _seed_kdir(tmp_path)
     live = kdir / "roles" / "role-coordinator.md"
@@ -1156,7 +1186,7 @@ def test_a_review_says_when_approval_activates_a_role(tmp_path: Path) -> None:
     root.mkdir()
     create(root, "example", "Example", template="empty")
     org = resolve_org(root, "example")
-    markdown = "---\nid: role-new\ntype: role\nsource: internal\nowner: owner\nconfidence: 1\neffective_from: 2026-01-01\ntags: []\n---\n\nHelp.\n"
+    markdown = "---\nid: role-new\ntype: role\ntitle: New role\nsource: internal\nowner: owner\nconfidence: 1\neffective_from: 2026-01-01\ntags: []\n---\n\nHelp.\n"
     pid = stage_proposal(kind="role", target_id="role-new", artifact_markdown=markdown,
                          knowledge_dir=org.knowledge_dir, org=org)["proposal"]["id"]
     assert get_proposal(org.knowledge_dir, pid, include_preview=True, org=org)["activates_role"] is True

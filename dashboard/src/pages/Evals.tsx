@@ -1,3 +1,4 @@
+import { useSavedNames } from "@/lib/teamScope";
 import { useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { formatRunLabel, InjectionBenchmark, type HistoryPoint, type MatrixFilter } from "@/components/InjectionBenchmark";
@@ -13,7 +14,7 @@ import {
 import { benchmarkGroups, percentOrNull } from "@/lib/benchmarkSummary";
 import { checkSources, groupAttempts, groupSources, searchChecks } from "@/lib/checkLists";
 import { toCheckView } from "@/lib/checkView";
-import { displayName, timeLabel } from "@/lib/displayNames";
+import { definitionName, timeLabel } from "@/lib/displayNames";
 
 type EvalsTab = "overview" | "diagnostics" | "cases" | "matrix";
 type Source = keyof typeof checkSources;
@@ -67,6 +68,7 @@ function RecordButton({ item, onOpen, related }: { item: CheckView; onOpen: () =
 }
 
 export function EvalsPage() {
+  useSavedNames();
   const [evals, setEvals] = useState<LoadResult<EvalRow[]> | null>(null);
   const [report, setReport] = useState<InjectionBenchmarkReport | null>(null);
   const [benchError, setBenchError] = useState<string | null>(null);
@@ -91,21 +93,22 @@ export function EvalsPage() {
   const matrixFilter: MatrixFilter = expected && actual ? { expected, actual } : null;
 
   useEffect(() => {
-    let active = true;
-    void loadEvalsResult().then((value) => { if (active) setEvals(value); });
-    void loadInjectionBenchmarkResult().then(({ data, error }) => {
-      if (!active) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void loadEvalsResult(signal).then((value) => { if (!signal.aborted) setEvals(value); });
+    void loadInjectionBenchmarkResult(signal).then(({ data, error }) => {
+      if (signal.aborted) return;
       if (error) setBenchError(error);
       else if (isInjectionBenchmarkError(data)) setBenchError(data.error);
       else setReport(data);
       setBenchLoaded(true);
     });
-    void loadHistoryResult().then(({ data, error }) => {
-      if (!active) return;
+    void loadHistoryResult(signal).then(({ data, error }) => {
+      if (signal.aborted) return;
       setHistoryError(error);
       setHistory(historyPoints(data));
     });
-    return () => { active = false; };
+    return () => controller.abort();
   }, []);
 
   const records = useMemo(() => !evals?.error ? evals?.data ?? null : null, [evals]);
@@ -187,7 +190,7 @@ export function EvalsPage() {
     const role = row.agent_id?.startsWith("role-") ? "role"
       : row.agent_id?.startsWith("policy-") ? "policy" : undefined;
     return <li key={index}><RecordButton item={recordViews.get(row)!} onOpen={() => showRecord(row)}
-      related={role ? { kind: role, name: displayName({ kind: role, role: row.agent_id }) } : undefined} /></li>;
+      related={role ? { kind: role, name: definitionName(role, row.agent_id) } : undefined} /></li>;
   }
 
   const dataState = !evals

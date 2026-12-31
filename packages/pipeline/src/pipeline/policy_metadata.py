@@ -77,7 +77,8 @@ def _stage_updates(org, updates: list) -> dict:
             raise ValueError("Cannot safely revise this policy")
         if all(fm.get(k) == v for k, v in fields.items()):
             raise ValueError(f"No metadata changes for {key}")
-        fm.setdefault("injection_tags", injection_tags(fm))
+        # A shared list would be written as a YAML alias, which later edits refuse.
+        fm.setdefault("injection_tags", list(injection_tags(fm)))
         fm.update(fields)
         rendered = yaml.safe_dump(fm, sort_keys=False, allow_unicode=True).rstrip()
         drafts[key] = dict(kind="policy", target_id=key, target_relpath=doc["target_relpath"],

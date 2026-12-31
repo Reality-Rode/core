@@ -1,6 +1,6 @@
-# Approve proposals from your phone
+# Use the dashboard on your phone
 
-The dashboard can open a small page on your home network where a phone you connect can read, approve and reject staged proposals from every organization. It is off until you turn it on.
+The dashboard can open a page on your home network where a phone you connect can approve or reject staged proposals and browse every organization. It is off until you turn it on.
 
 ## Connect a phone
 
@@ -20,7 +20,13 @@ If the page doesn't load:
 
 ## What the phone can do
 
-The phone can only list staged proposals, open one, approve it and reject it. It has no access to the rest of the dashboard, its files or its other actions.
+The first page lists staged proposals, where you can approve or reject them, and your organizations. Open an organization to browse its dashboard: teams and workflows, activity, roles, checks, costs and instructions. Switch organizations at the top, as on the computer. **Approve proposals** in the menu leads back.
+
+Everything in the dashboard is read-only on the phone. Approving and rejecting proposals are the only changes a phone can make. The **Projects** page, with its images and samples, works only on the computer.
+
+The dashboard's pages are prepared when phone access starts. If you change the dashboard's files yourself, restart it to update the phone's copy.
+
+### Approve a proposal
 
 Opening a proposal shows the full diff, warnings and check results. Invisible characters are shown as codes, such as `[U+202E]`. Approving publishes exactly the version you read. If the proposal or the live definition has changed since, nothing is published and you read it again.
 
@@ -35,13 +41,13 @@ Studio on the computer is also where you choose a team for a new workflow. For m
 
 ## How it is protected
 
-- **A server of its own.** The dashboard stays on this computer only. The phone page is a separate server with three fixed files and six requests. A dashboard that is itself open to the network never starts it.
-- **Encrypted.** All traffic uses HTTPS, so others on the Wi-Fi can't read proposals or copy the sign-in. The certificate is self-made and lasts about 13 months. When it is replaced, your phone shows the warning again.
+- **A server of its own.** The dashboard stays on this computer only. The phone page is a separate server. Without signing in, it gives out only the three files of its sign-in page. A connected phone can read the built dashboard pages and the same data files that the dashboard's own pages use. The development server, the project's files and every other action stay out of reach. A dashboard that is itself open to the network never starts it.
+- **Encrypted.** All traffic uses HTTPS, so others on the Wi-Fi can't read your records or copy the sign-in. The certificate is self-made and lasts about 13 months. When it is replaced, your phone shows the warning again.
 - **Home network only.** It listens on one IPv4 address of this computer, the one shown in **Data and settings**, and refuses callers without a private address. Requests must use the numeric address and come from the page itself.
 - **Little is stored.** The certificate, its key and a hash of each phone's sign-in are in `.reality-rode/phone-access` in your user folder, one file for each checkout. They are not part of record backups. On Windows they are as private as your user folder.
 
 Limits:
 
 - The certificate can't prove to your phone that it reached your computer. Someone who controls the network during your first visit, or whose warning you accept later, could stand in between. If the warning comes back unexpectedly, don't continue. Check the address in **Data and settings** first.
-- Anyone who can use your unlocked phone can approve proposals. Disconnect a phone that is lost.
+- Anyone who can use your unlocked phone can approve proposals and read every organization's records, such as activity, documents and costs. Disconnect a phone that is lost.
 - When the computer joins another network, the page closes and comes back with its address. If the other network happens to give the computer the same address, the page opens there too. Without a code, others there can only load the sign-in page.
