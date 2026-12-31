@@ -33,7 +33,7 @@ from .injector import (
     _parse_frontmatter, build_pack, injection_tags, normalize_provider, resolve_model_hint_source, runtime_document,
     sanitize_handoff,
 )
-from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, studio_worktrees
+from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, session_commits, studio_worktrees
 from .pr_changelist_hook import run_on_complete
 from .records_location import orgs_root, record_root, superseded
 from .redaction import redact_obj, redact_text
@@ -2107,6 +2107,7 @@ def admit_session(
     if project is not None and not existing_studio:
         _assign_studio_docs(kdir, state, team, parsed_assigned)
         git_attribution.start_step(state, state.get("assigned_paths"))
+        session_commits.start(state, project)
     _mark_resumed(state)
     if feedback_scope and not state.get("role_feedback_scope"):
         state["role_feedback_scope"] = feedback_scope
@@ -2462,6 +2463,8 @@ def handoff_session(
     )
     _assign_studio_docs(kdir, state, team, parsed_assigned)
     git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
+    if project is not None:
+        session_commits.start(state, project)
     _keep_workflow(state, plan)
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
@@ -2660,6 +2663,8 @@ def rework_session(
 
     _assign_studio_docs(kdir, state, team, parsed_assigned)
     git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
+    if project is not None:
+        session_commits.start(state, project)
     _keep_workflow(state, plan)
     _remember_session_pack(state, team, pack)
     if review_request_id is None:
@@ -3032,6 +3037,11 @@ def record_session(
         reasons.append("Token usage unavailable")
     if project is not None or outcome != "unknown":
         state["last_outcome"] = outcome
+    commits = None
+    if project is not None and not manager and git_check.get("active") and (candidate or {}).get("head_sha"):
+        commits = session_commits.inspect(ddir, state, project, candidate["head_sha"])
+        if commits_note := session_commits.note(commits):
+            reasons.append(commits_note)
     if project is not None and outcome == "unknown":
         reasons.append("Studio outcome verification was not recorded")
     if project is not None:
@@ -3139,6 +3149,8 @@ def record_session(
         row["pack_versions"] = dict(versions)
     if used := methods.current(state):
         row["method"] = dict(used)
+    if commits:
+        row["commits"] = commits
     if decision is not None:
         row["watchdog"] = {**decision, "action": guidance(decision["verdict"])}
 

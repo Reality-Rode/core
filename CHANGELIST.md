@@ -1,15 +1,26 @@
 ## Summary
 
-`/realityrode:repair` repairs the token setup of Claude Code and asks before each change.
+The OpenCode plugin now stops edits that the session's role does not allow. Closes [#186](https://github.com/Reality-Rode/core/issues/186). Refs [#162](https://github.com/Reality-Rode/core/issues/162).
 
 ## Changes
 
-- `repair` lists missing telemetry settings, a stopped receiver and whether the receiver may start by itself. In a terminal it asks about each one. Anywhere else it changes nothing until `--apply` names a change.
-- Settings get only the missing lines, and the old file is kept. Telemetry that goes somewhere else and values the user already set are left alone.
-- The receiver can run in the background. If the owner agreed, admitting a Claude Code session starts it again when it is not running. This also works for sessions admitted by hand.
-- `repair --stop` stops the receiver and withdraws that permission.
-- The receiver accepts a local request to stop. Web pages are refused.
+- [`integrations/opencode/realityrode.js:L128`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/integrations/opencode/realityrode.js#L128) asks the hook adapter before each call that could change files, and stops the call if the answer is no or if there is no answer.
+- [`packages/pipeline/src/pipeline/opencode_hook.py:L90`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/packages/pipeline/src/pipeline/opencode_hook.py#L90) reads the files that an OpenCode edit or patch names.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L34`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/packages/pipeline/src/pipeline/codex_hook.py#L34) now holds the `allow <code>` reply in a class that both adapters use. Codex behaves as before.
+- [`docs/opencode.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/docs/opencode.md#L1) explains the limits and the permission reply. [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/feat/opencode-edit-checks/docs/provider-parity.md#L1) is updated.
+
+## Why
+
+A reviewer's edit went through in OpenCode and was only reported when the session was recorded.
+
+## Subsystem Impact
+
+- Reading roles can no longer edit in OpenCode. Other commands need the user's `allow <code>` reply, as in Codex.
+- If RealityRode fails, calls that could change files are stopped. Codex lets them run in that case.
+- Each edit and shell command waits for one run of the Python program.
 
 ## Verification
 
-- Tests cover the list without changes, each agreed change, a refused change, kept settings, telemetry that goes elsewhere, another organization's receiver, a restart on admission and stopping. CI also runs them on Windows.
+- OpenCode 1.19.6 with scripted replies: a reviewer's write, edit and shell write were stopped, `git status` and the knowledge search ran, and an allowed command ran after the user's reply.
+- Unit tests: patches, assigned paths, permissions and a session that was not admitted.
+- Not tested: a real model, an account or a Mac.
