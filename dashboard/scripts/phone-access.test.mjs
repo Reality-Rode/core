@@ -33,7 +33,7 @@ async function setup(t, { details = {}, blockers = { runs: [], sessions: [] }, b
   const state = { all, blockers, onReview: undefined, built: [], asked: [], failBuild: false };
   const backend = {
     organizations: async () => [{ id: "default", name: "Default" }, { id: "rts-studio", name: "RTS Studio" }],
-    data: async pathname => { state.asked.push(pathname); return new Response('{"private":true}'); },
+    data: async pathname => { state.asked.push(pathname); await state.onData?.(); return new Response('{"private":true}'); },
     build: async to => {
       state.built.push(to);
       if (state.failBuild) throw new Error("No build in " + to);
@@ -332,6 +332,9 @@ test("a connected phone can browse every organization, and nobody else can", asy
   assert.equal(state.asked.length, 1);
   await access.change({ action: "disconnect", id: access.status().phones[0].id });
   assert.equal((await ask("/data/orgs/rts-studio/catalog.json", { cookie })).status, 401);
+  const again = await connect();
+  state.onData = async () => { await access.change({ action: "disconnect", id: access.status().phones[0].id }); };
+  await assert.rejects(ask("/data/orgs/rts-studio/catalog.json", { cookie: again }), { code: "ECONNRESET" });
 });
 
 test("the built pages are made again after a failure and removed at the end", async t => {
@@ -343,12 +346,26 @@ test("the built pages are made again after a failure and removed at the end", as
   assert.equal(failed.text.includes("rr-phone-"), false);
   state.failBuild = false;
   assert.equal((await ask("/o/default/", { cookie })).status, 200);
+  // A cleaned temporary folder is noticed and built again.
+  fs.rmSync(state.built.at(-1), { recursive: true });
+  assert.equal((await ask("/o/default/", { cookie })).status, 503);
+  assert.equal((await ask("/o/default/", { cookie })).status, 200);
   const count = state.built.length;
   assert.equal((await ask("/o/default/", { cookie })).status, 200);
   assert.equal(state.built.length, count);
   await access.change({ action: "disable" });
   for (let tries = 0; tries < 50 && state.built.some(folder => fs.existsSync(folder)); tries += 1) await new Promise(resolve => setTimeout(resolve, 20));
   assert.deepEqual(state.built.filter(folder => fs.existsSync(folder)), []);
+});
+
+test("phone access can be turned off when no temporary folder can be made", async t => {
+  const { access, ask } = await setup(t);
+  t.mock.method(fs, "mkdtempSync", () => { throw new Error("Disk full"); });
+  const { error, addresses } = await access.change({ action: "enable" });
+  assert.deepEqual([error, addresses.length], [undefined, 1]);
+  assert.equal((await ask("/")).status, 200);
+  await access.change({ action: "disable" });
+  await assert.rejects(ask("/"), { code: "ECONNREFUSED" });
 });
 
 test("damaged settings let no phone in", async t => {

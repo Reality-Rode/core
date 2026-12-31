@@ -292,7 +292,7 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     setCookie(res, token, SESSION_DAYS * DAY_MS / 1000);
   };
 
-  const openDashboard = () => {
+  const openDashboard = async () => {
     if (dashboard) return dashboard.files;
     const folder = fs.mkdtempSync(path.join(os.tmpdir(), "rr-phone-"));
     process.once("exit", removeOnExit);
@@ -314,10 +314,15 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
 
   const sendDashboard = async (pathname: string, res: ServerResponse) => {
     const files = await openDashboard().catch(() => { throw new Refusal(503, "The dashboard pages could not be prepared. Try again."); });
+    const opened = dashboard?.files;
     const page = pathname.startsWith("/o/");
     const file = files.get(page ? "/index.html" : pathname);
     if (!file || (!page && file.endsWith(".html"))) throw new Refusal(404, "Not found");
-    const content = await fs.promises.readFile(file);
+    const content = await fs.promises.readFile(file).catch(() => {
+      // Something cleaned the temporary folder. The next request builds the pages again.
+      if (dashboard?.files === opened) closeDashboard();
+      throw new Refusal(503, "The dashboard pages could not be prepared. Try again.");
+    });
     res.setHeader("Content-Security-Policy", DASHBOARD_CSP);
     res.setHeader("Content-Type", FILE_TYPES[path.extname(file)] ?? "application/octet-stream");
     // Names under assets change with their content.
@@ -346,7 +351,7 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
       return { status: 200, payload: {} };
     }
     if (req.method === "GET" && pathname.startsWith("/o/")) {
-      if (signedIn(req)) await sendDashboard(pathname, res);
+      if (admit(req, res)) await sendDashboard(pathname, res);
       else res.writeHead(303, { Location: "/" }).end();
       return { status: 200, payload: {} };
     }
@@ -447,7 +452,7 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
       // Ready before the phone asks. A failed build is tried again then.
       openDashboard().catch(() => {});
     } catch (reason) {
-      server = undefined;
+      close();
       error = (reason as NodeJS.ErrnoException).code === "EADDRINUSE"
         ? `Port ${port} is used by another program. Close it, or set RR_PHONE_PORT to a free port and restart the dashboard.`
         : "Could not open the phone page. Restart the dashboard and try again.";
