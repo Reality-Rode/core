@@ -31,7 +31,7 @@ On Linux with Python 3.13:
 
 - Both faults were reproduced before the fix, and the new tests cover them on Linux.
 - Recovering a given-up session was tested on made-up records.
-- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 3,951 passed and 62 skipped.
+- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 4,005 passed and 62 skipped.
 - An independent review found that the first version of this fix let new sessions start in the default organization when their worktree was missing, and that it skipped the Git check of a folder that was only moved for a while. Both are fixed and tested.
 
 **Not run:** nothing was tried on a Windows PC.
