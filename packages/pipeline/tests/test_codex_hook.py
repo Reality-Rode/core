@@ -89,6 +89,17 @@ def test_the_user_hears_once_about_a_large_session(fire, monkeypatch):
     assert fire("Stop") == {}
 
 
+def test_each_reason_for_a_warning_is_told_once():
+    size, history, small = "context tokens reached warning threshold (100000)", "session contains forked or inherited history", "within limits"
+    state = {}
+
+    def told(verdict, reason):
+        return codex_hook.Adapter.new_warning(state, {"verdict": verdict, "reason": reason})
+    assert told("warn", history) and not told("ok", small) and not told("warn", history)
+    assert told("warn", size) and not told("warn", f"{size}; {history}")
+    assert not told("ok", small) and told("warn", size)
+
+
 def test_the_size_comes_from_the_last_request_of_the_right_log(fire, tmp_path):
     def count(size):
         return json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": size}}}})

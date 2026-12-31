@@ -389,12 +389,12 @@ class Adapter:
                 return {}  # A parallel call reported it first.
             reply = self.harness("watchdog", f"--session={state['harness_session']}", f"--repo={state['project']}",
                                  f"--telemetry-json={json.dumps({'context_tokens': size})}")
-            verdict, warned = reply.get("verdict", "ok"), state.get("warned", "ok")
-            state.update(watched=size, warned=verdict)
+            verdict, new = reply.get("verdict", "ok"), self.new_warning(state, reply)
+            state["watched"] = size
             self.save(key, state)  # Also after a refusal, so that it is not repeated for every tool call.
             if reply.get("ok") is not True:
                 raise HookError(str(reply.get("error") or "the watchdog refused the update"))
-        if verdict in ("ok", warned):
+        if not new:
             return {}
         if verdict != "reset_or_compact":
             advice = "You can continue. Save your progress and avoid reading large files again."
@@ -405,6 +405,18 @@ class Adapter:
         notice = f"RealityRode watchdog: {reply['reason']}. The conversation holds {size:,} tokens. {advice}"
         return {"systemMessage": notice, **_context_reply(event, notice)}
 
+    @staticmethod
+    def new_warning(state: dict[str, Any], reply: dict[str, Any]) -> bool:
+        """Remember what the user was told, and say whether this reply holds a warning they have not seen."""
+        verdict, told = reply.get("verdict", "ok"), set(state.get("told", []))
+        reasons = set() if verdict == "ok" else set(str(reply.get("reason")).split("; "))
+        if verdict == "ok":  # The size can be a problem again later. Inherited history does not change.
+            state["told"] = sorted(reason for reason in told if "inherited history" in reason)
+        else:
+            state["told"] = sorted(told | reasons)
+        state["warned"] = verdict
+        return bool(reasons - told)
+
     def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _identifier(event, "session_id")
         reply = {}
@@ -413,7 +425,8 @@ class Adapter:
             if state := self.load(key):
                 if event.get("source") == "compact":
                     self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
-                    state.update(watched=0, warned="ok", compacted=time.time())
+                    self.new_warning(state, {"verdict": "ok"})
+                    state.update(watched=0, compacted=time.time())
                 self.save(key, state)  # A resumed session is active again.
                 reply = _context_reply(event, self.context(key, state, self.show(key, state)))
         retry, stopped = self.sweep(key)
