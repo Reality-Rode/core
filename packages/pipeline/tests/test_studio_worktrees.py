@@ -1,12 +1,14 @@
 """Studio sessions that work in their own Git worktree of the project."""
+import io
 import json
-from pathlib import Path
 import shutil
 import subprocess
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
-from pipeline import claude_hook, orgs, session_hook, studio_worktrees, usage
+from pipeline import claude_hook, guide_cli, orgs, session_hook, studio_worktrees, usage
 from test_studio_docs import routed_studio  # noqa: F401
 from test_studio_handoff import studio  # noqa: F401
 from test_team_admission import harness  # noqa: F401
@@ -76,6 +78,18 @@ def test_limits_hold_in_a_worktree(trees):
     assert not claude_hook._assigned(str(two / "src/a.py"), {}, draft, limits)
 
 
+def test_a_reported_write_to_another_checkout_fails(trees):
+    cli, project, _, (one, two) = trees
+    cli("admit", *ENGINEER, "--repo", str(one), session="first")
+    cli("admit", *REVIEWER, "--repo", str(two), session="reader")
+    write(project, "src/x.py")
+    for path in (project / "src/x.py", f"../{two.name}/src/x.py"):
+        result = record(cli, "first", f"edit_file {path}")
+        assert not result["passed"] and result["git_check"]["violations"] == ["assigned-paths"]
+    assert record(cli, "reader", f"write_file {project / 'src/x.py'}")["git_check"]["violations"] == ["edit-code"]
+    assert record(cli, "first", f"edit_file {one / 'src/x.py'}")["passed"]
+
+
 def test_a_session_keeps_the_folder_it_started_in(trees):
     cli, project, _, (one, two) = trees
     cli("admit", *ENGINEER, "--repo", str(one), session="first")
@@ -104,6 +118,13 @@ def test_other_folders_are_refused(trees, tmp_path):
     # A pointer to the project's own Git folder does not make a worktree.
     write(tmp_path, "forged/.git", f"gitdir: {project / '.git'}\n")
     write(tmp_path, "plain/a.txt")
+    for name, target in (("linked", one / ".git"), ("borrowed", project / ".git")):
+        write(tmp_path, f"{name}/a.txt")
+        try:
+            (tmp_path / name / ".git").symlink_to(target)
+        except OSError:
+            continue  # Windows needs a permission for links.
+        assert studio_worktrees.find(project, tmp_path / name) is None, name
     for name in ("clone", "copied", "unrelated", "forged", "plain"):
         reply = cli("admit", *ENGINEER, "--repo", str(tmp_path / name), session=name, ok=False)
         assert "separate clone is not supported" in reply["error"], name
@@ -187,7 +208,7 @@ def test_a_worktree_belongs_to_the_projects_team(routed_tree, tmp_path, monkeypa
     assert result["passed"] and result["git_check"]["changed"] == ["docs/a.md"]
     assert not (project / "docs" / "a.md").exists()
     refused = cli("admit", "--session", "other", "--task", "Review", "--repo", str(one), "--org", "default", ok=False)
-    assert not refused["ok"]
+    assert refused["error"] == "Requested organization conflicts with the directory assignment"
 
 
 def test_a_worktree_inside_the_assigned_folder_is_checked_itself(routed_tree):
@@ -204,3 +225,52 @@ def test_starting_in_a_worktree_without_naming_it_is_explained(routed_tree, monk
     reply = cli("admit", "--session", "first", "--task", "Assign role-reviewer to review it", "--auto-role")
     assert reply["team_id"] == "crew" and "studio_worktree" not in reply
     assert str(project) in reply["worktree_note"] and f"--repo {one}" in reply["worktree_note"]
+
+
+@pytest.mark.parametrize("template", (orgs.GAME_STUDIO_TEMPLATE, None))
+def test_another_organizations_project_folder_stays_its_own(routed_tree, harness, tmp_path, monkeypatch, template):  # noqa: F811
+    cli, _, one = routed_tree
+    root, _ = harness
+    knowledge = root / "orgs" / "bee" / "knowledge"
+    shutil.copytree(root / "orgs" / "example" / "knowledge", knowledge)
+    manifest = yaml.safe_load((root / "orgs" / "example" / "org.yaml").read_text(encoding="utf-8"))
+    manifest.update(id="bee", name="Bee", target_repo={"path": str(one), "default_branch": "main"})
+    if template is None:
+        del manifest["template"]
+    (root / "orgs" / "bee" / "org.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    write(tmp_path / "home", ".reality-rode/active-org", "bee")
+    for number, where in enumerate(((), ("--repo", str(one)))):
+        monkeypatch.chdir(one if not where else tmp_path)
+        reply = cli("admit", "--session", f"s{number}", "--task", "Assign role-reviewer to review it", *where)
+        assert reply["org_id"] == "bee" and "team_id" not in reply
+        assert (root / "orgs" / "bee" / "data" / "role-sessions" / f"s{number}.json").is_file()
+    assert not (root / "orgs" / "example" / "data" / "role-sessions").exists()
+
+
+def test_a_session_from_before_the_team_applied_can_be_recorded(routed_tree, monkeypatch):
+    cli, _, one = routed_tree
+    monkeypatch.chdir(one)
+    with monkeypatch.context() as before:
+        before.setattr(session_hook, "_session_route", lambda *_: None)
+        assert "team_id" not in cli("admit", "--session", "old", "--org", "example", "--task", "Dash brief")
+    result = cli("record", "--session", "old", "--org", "example", "--actions", "read_file a", "--outcome", "passed")
+    assert result["passed"]
+
+
+def test_a_missing_folder_is_named(routed_tree, tmp_path):
+    cli, project, one = routed_tree
+    cli("admit", "--session", "first", "--task", "Assign role-reviewer to review it", "--auto-role", "--repo", str(one))
+    git(project, "worktree", "remove", "--force", str(one))
+    refused = cli("record", "--session", "first", "--actions", "read_file a", "--outcome", "passed", "--repo", str(one), ok=False)
+    assert "folder does not exist" in refused["error"] and str(one) in refused["error"]
+
+
+def test_guides_work_from_a_worktree(routed_tree, harness, monkeypatch):  # noqa: F811
+    _, _, one = routed_tree
+    monkeypatch.chdir(one)
+    monkeypatch.setattr(guide_cli, "find_code_root", lambda _: harness[0])
+    monkeypatch.setattr(guide_cli, "request_guide", lambda org, *_: {"org": org.org_id})
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(b"{}")))
+    monkeypatch.setattr("sys.stdout", SimpleNamespace(buffer=(sent := io.BytesIO())))
+    assert guide_cli.main(["--session", "s", "--assignment", "a"]) == 0
+    assert json.loads(sent.getvalue()) == {"org": "example"}

@@ -2928,6 +2928,9 @@ def record_session(
         git_check, candidate = _check_session_git(
             state, repo_root, studio=project is not None, data=ddir, reports_write=reports_write,
         )
+    if state.get("studio_worktree") and (stray := studio_worktrees.writes_elsewhere(project, write_resources)):
+        git_check["violations"].append("edit-code" if "edit-code" in forbidden else "assigned-paths")
+        git_check["reasons"].append("Reported writing outside this session's worktree: " + ", ".join(stray))
     if reports_write and git_check["changed"]:
         state["git_writer_attribution_blocked"] = True
         if "edit-code" not in git_check["violations"]:
@@ -3436,19 +3439,6 @@ def _session_route(root: Path, repo: Path | None, org_id: str | None = None) -> 
     return _directory_route(root, repo) or match_worktree_team(root, here, org_id)
 
 
-def _other_owner(root: Path, org_id: str, folder: Path) -> str | None:
-    """Name another organization whose project is this folder."""
-    from .org_context import resolve_org
-    from .orgs import list_orgs
-
-    for item in list_orgs(root):
-        if item["valid"] and item["id"] not in ("default", org_id):
-            other = resolve_org(root, item["id"])
-            if other.manifest.target_repo and other.target_repo_root == folder:
-                return other.org_id
-    return None
-
-
 def _team_workflow(
     team: _TeamAdmission, knowledge_dir: Path, explicit: str | None, state: dict[str, Any] | None,
 ) -> str:
@@ -3929,9 +3919,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         host_root = root = find_core_root()
         repo_arg = getattr(args, "repo", None)
-        # Managed runs work in the project folder, so a worktree does not lead to them.
-        route = (_directory_route(host_root, repo_arg) if args.cmd == "workflow"
-                 else _session_route(host_root, repo_arg, args.org or os.environ.get("RR_ORG")))
+        if repo_arg is not None and not repo_arg.exists():
+            raise ValueError(f"The folder does not exist: {repo_arg}. If it was this session's worktree, restore it or start "
+                             "a new session")
+        from .team_directories import project_owner
+
+        route = assigned_route = _directory_route(host_root, repo_arg)
+        if route is None and args.cmd != "workflow":  # Managed runs work in the project folder.
+            route = _session_route(host_root, repo_arg, args.org or os.environ.get("RR_ORG"))
         if Path(sys.prefix).parent.name == "project-runtimes":
             from .project_runtime import check_client
 
@@ -3964,7 +3959,7 @@ def main(argv: list[str] | None = None) -> int:
         copy = None
         if repo_arg is not None and org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE:
             copy = studio_worktrees.find(org.target_repo_root, repo_arg)
-            if copy is not None and args.cmd == "admit" and (other := _other_owner(host_root, org.org_id, copy)):
+            if copy is not None and args.cmd == "admit" and (other := project_owner(host_root, copy)):
                 raise ValueError(f"This worktree is the project folder of another organization: {other}")
         if route is not None:
             target = org.target_repo_root if org.manifest and org.manifest.target_repo else route.directory
@@ -4048,6 +4043,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("missing session in selected organization")
             if state is not None and state.get("org_id", "default") != selected:
                 raise ValueError("Session organization does not match selected organization")
+            if state is not None and assigned_route is None and not state.get("team_id"):
+                team = None  # The session started before its worktree had a team.
         manager_auto = (
             state is None and args.cmd in {"admit", "suggest-role"} and route is not None
             and route.org_id != "default" and requested_workflow is None

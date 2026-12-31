@@ -28,13 +28,15 @@ def _repository(root: Path) -> Path | None:
 def _registered(root: Path, repository: Path) -> bool:
     """A worktree and its repository name each other. A copied or moved folder fails this."""
     marker = root / ".git"
+    if marker.is_symlink() or marker.is_junction():
+        return False  # A copied folder could borrow another one's identity this way.
     if marker.is_dir():
         return marker.resolve() == repository
     git = _git_directory_pointer(marker, "gitdir: ")
     if git is None or git.resolve().parent != repository / "worktrees":
         return False
     back = _git_directory_pointer(git / "gitdir")
-    return back is not None and back.resolve() == marker.resolve()
+    return back is not None and back.name == ".git" and back.parent.resolve() == root
 
 
 def find(project: Path, folder: Path) -> Path | None:
@@ -52,3 +54,14 @@ def find(project: Path, folder: Path) -> Path | None:
         return root
     except (OSError, RuntimeError, ValueError):
         return None
+
+
+def writes_elsewhere(folder: Path, resources: list[str]) -> list[str]:
+    """Return reported writes to the project's other checkouts, which this folder's Git check can't see."""
+    found = set()
+    for resource in resources:
+        for name in {resource, *resource.split()}:
+            name = name.strip(" ,;`'\"").removeprefix("path=").removeprefix("file://")
+            if name and find(folder, folder / name) is not None:
+                found.add(name)
+    return sorted(found)
