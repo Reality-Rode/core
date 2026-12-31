@@ -417,3 +417,17 @@ def test_verifier_reserves_space_for_dispatch_pins(org):
 def test_untitled_chat_rule_is_named_after_its_opening_words(org):
     metadata = authoring.get_proposal(org.knowledge_dir, capture(org)["id"])["feedback_metadata"]
     assert metadata["title"] and RULE.startswith(metadata["title"].rstrip("…"))
+
+
+def test_title_only_edit_can_be_edited_again(org):
+    from pipeline.policy_metadata import edit_metadata
+
+    install_attached_policy(org, "Keep the original rule.", tags=["testing"])
+    for title in ("First name", "Second name"):
+        staged = edit_metadata(org, {"updates": [{"id": "policy-example", "title": title}]})["proposals"][0]
+        detail = review(org, staged["id"])
+        assert "&id" not in detail["artifact_markdown"]
+        authoring.promote_proposal(org.knowledge_dir, staged["id"], org=org,
+                                   reviewed_policy_revision=detail["policy_review_revision"])
+    fm, _ = authoring._parse_doc(live(org)["policy-example.md"].decode())
+    assert fm["title"] == "Second name" and fm["tags"] == fm["injection_tags"] == ["testing"]
