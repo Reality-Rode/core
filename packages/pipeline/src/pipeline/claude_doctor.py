@@ -158,6 +158,20 @@ def _telemetry() -> tuple[Path, dict[str, str]]:
     return path, {name: str(value) for name, value in {**os.environ, **saved}.items() if name in claude_usage.settings()}
 
 
+def local_port(endpoint: str) -> int | None:
+    """Return the port if this address can be the receiver's, or None if telemetry goes somewhere else."""
+    try:
+        address = urlsplit(endpoint)
+        ours = address.scheme == "http" and address.hostname in ("127.0.0.1", "localhost") and address.path == "/v1/logs"
+        return address.port or 80 if ours else None
+    except ValueError:
+        return None
+
+
+# The other settings only keep content and metrics out of the reports.
+NEEDED = ("CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
+
+
 def _token_use(adapter: claude_hook.Adapter, session: str | None) -> Check:
     """Say whether token use is measured, and name every missing part."""
     from .claude_receiver import folder_id, serving
@@ -172,22 +186,15 @@ def _token_use(adapter: claude_hook.Adapter, session: str | None) -> Check:
         return "WARN", name, "Your personal Claude Code settings cannot be read. Correct settings.json, then check again."
     port, problems = claude_usage.PORT, []
     if endpoint := found.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"):
-        try:
-            address = urlsplit(endpoint)
-            port = address.port or 80
-            ours = address.scheme == "http" and address.hostname in ("127.0.0.1", "localhost") and address.path == "/v1/logs"
-        except ValueError:
-            ours = False
-        if not ours:
+        port = local_port(endpoint)
+        if port is None:
             return "WARN", name, (
                 "Not measured, because Claude Code's telemetry is set to go somewhere else. Change it only if you own that setting.")
-    # The other settings only keep content and metrics out of the reports.
-    needed = ("CLAUDE_CODE_ENABLE_TELEMETRY", "OTEL_LOGS_EXPORTER", "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
     wanted = claude_usage.settings(port)
     if endpoint:
         wanted["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"] = endpoint  # It may say localhost.
     command, option = f"python -m pipeline.claude_usage --org {org}", "" if port == claude_usage.PORT else f" --port {port}"
-    if missing := [key for key in needed if found.get(key) != wanted[key]]:
+    if missing := [key for key in NEEDED if found.get(key) != wanted[key]]:
         problems.append(f"{path} lacks the right value for {', '.join(missing)}. Print the settings with "
                         f"`{command} settings{option}`, add them, then start a new Claude Code session.")
     start = f"`{command} receive{option}`"
@@ -200,7 +207,8 @@ def _token_use(adapter: claude_hook.Adapter, session: str | None) -> Check:
         problems.append(f"The receiver saves to another organization, so sessions of {org} are not measured. One receiver "
                         f"serves one organization. To change it, stop it and run {start}.")
     if problems:
-        return "WARN", name, f"Not fully set up. {' '.join(problems)} See docs/claude-usage.md."
+        return "WARN", name, (f"Not fully set up. {' '.join(problems)} `/realityrode:repair` can do this and asks before "
+                              "each change. See docs/claude-usage.md.")
     if session and claude_hook._ID.fullmatch(session):
         state = adapter.load(session)
         owner = adapter.owner(session, state)[0] if state else session
