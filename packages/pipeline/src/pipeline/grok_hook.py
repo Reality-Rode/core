@@ -105,10 +105,13 @@ class Adapter(claude_hook.Adapter):
     def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
         """Add nothing. A reopened conversation still holds the role pack, or it is still waiting."""
         key = claude_hook._identifier(event, "session_id")
+        if event.get("source") == "new":
+            return {}  # The first prompt does the rest. Grok Build does not wait for this hook, so a short run can end first.
         with self.lock(key):
             (self.folder(key) / "ended").unlink(missing_ok=True)
-            if state := self.load(key):
-                self.save(key, state)  # A resumed session is active again.
+            if not (state := self.load(key)):
+                return {}
+            self.save(key, state)  # A resumed session is active again.
         return self.recover(key, {})
 
     def compacted(self, event: dict[str, Any]) -> dict[str, Any]:
@@ -124,8 +127,15 @@ class Adapter(claude_hook.Adapter):
         # An agent's instructions arrive as a prompt too. SubagentStart already admitted it.
         if self._is_agent(event):
             return {}
-        self.waits = True
-        return self._keep(claude_hook._identifier(event, "session_id"), super().prompt(event))
+        self.waits, key = True, claude_hook._identifier(event, "session_id")
+        first = not (self.folder(key) / "state.json").is_file()
+        reply = self._keep(key, super().prompt(event))
+        if first:
+            try:
+                self.recover(key, reply)
+            except OSError:
+                pass  # This session is admitted. The next one tries again.
+        return reply
 
     @staticmethod
     def _missing(state: dict[str, Any] | None) -> bool:

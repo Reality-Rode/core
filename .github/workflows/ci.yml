@@ -32,4 +32,4 @@ jobs:
           npm install --global "@xai-official/grok@$(tr -d '[:space:]' < tests/grok_cli/cli-version.txt)"
       - env:
           RR_REQUIRE_GROK_CLI: "1"
-        run: pytest -q -rP --tb=line tests/grok_cli/test_zz_diag.py -k test_d
+        run: pytest -q -rP --tb=line tests/grok_cli/test_zz_diag.py tests/test_grok_hook.py -k "test_d or waiting or first_prompt"
