@@ -1,43 +1,66 @@
 ## Summary
 
-Let the owner keep live records in a folder outside every checkout, so that removing a worktree cannot delete them. Refs [#128](https://github.com/Reality-Rode/core/issues/128). This is off by default. Nothing moves until the owner previews and confirms a move for one checkout.
+Agents can now share a small web page as a **sample**, and you can run it on the Projects page. A sample is an HTML file plus everything in its folder. Nothing runs until you click **Run**, one sample runs at a time, and **Stop** or **Close** ends it.
+
+This builds on the images and video of #154 and the records location of #157.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/records_location.py:L46-L101`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_location.py#L46-L101) finds the records folder through an ignored settings file in the checkout. It stops with an error if that file or the folder is damaged, or if the folder is missing or incomplete.
-- [`packages/pipeline/src/pipeline/records_move.py:L118-L199`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L118-L199) refuses to move while sessions or managed runs are active, and previews a move.
-- [`packages/pipeline/src/pipeline/records_move.py:L202-L378`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L202-L378) copies and checks every organization, then switches the checkout as the last step. The original stays. `use` connects another checkout to the same records.
-- [`packages/pipeline/src/pipeline/records_move.py:L405-L497`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L405-L497) removes the original only after a separate confirmation. It refuses if an original file changed, or if a moved file is gone or looks damaged.
-- [`packages/pipeline/src/pipeline/records_move.py:L500-L514`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L500-L514) reports where the records are, late writes to the original, and moved records that are no longer in use.
-- [`packages/pipeline/src/pipeline/orgs.py:L122`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/orgs.py#L122), [`packages/pipeline/src/pipeline/session_hook.py:L903`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/session_hook.py#L903), [`packages/pipeline/src/pipeline/review_events.py:L71`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/review_events.py#L71), [`packages/pipeline/src/pipeline/review_cases.py:L60`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/review_cases.py#L60), [`packages/pipeline/src/pipeline/outcomes.py:L95`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/outcomes.py#L95) and [`packages/pipeline/src/pipeline/authoring.py:L855`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/authoring.py#L855) stop programs that started before a move from writing to the original.
-- [`packages/pipeline/src/pipeline/claude_receiver.py:L75`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/claude_receiver.py#L75) makes a running token use receiver look up the folder for each request.
-- [`packages/pipeline/src/pipeline/organization_pack.py:L837`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/organization_pack.py#L837) leaves an interrupted import to the checkout that started it, because checkouts can share records.
-- [`packages/pipeline/src/pipeline/record_backup.py:L128`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L128) refuses a backup folder inside the records folder.
-- [`dashboard/server/liveDataPlugin.ts:L430`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/liveDataPlugin.ts#L430) makes a running dashboard follow the setting.
-- [`packages/pipeline/src/pipeline/showcase.py:L186`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/showcase.py#L186), [`dashboard/server/showcasePlugin.ts:L192`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/showcasePlugin.ts#L192) and [`packages/pipeline/src/pipeline/records_move.py:L301`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L301) make saved images and video follow the records: pins and older versions move, the dashboard reads them at the new location, and a records folder's own files can't be shared.
-- [`packages/pipeline/src/pipeline/record_backup.py:L391`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L391) ends the wait for a held lock at its time limit on every system. On Linux and macOS, a move, backup or preview could wait without end.
-- [`packages/pipeline/tests/test_records_move.py:L1-L755`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_move.py#L1-L755) and [`packages/pipeline/tests/test_records_location.py:L1-L130`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_location.py#L1-L130) cover the cases below with synthetic records.
-- [`docs/records-location.md:L1-L70`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/docs/records-location.md#L1-L70) explains the move, keeping the setting, going back and recovery.
+- [`packages/pipeline/src/pipeline/showcase.py:L434-L571`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/packages/pipeline/src/pipeline/showcase.py#L434-L571) checks and packs the page and its folder into one saved file. It refuses links, paths outside the folder, files that look like passwords or keys, unknown file types, more than 500 files and more than 20 MB.
+- [`packages/pipeline/src/pipeline/project_board.py:L480-L507`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/packages/pipeline/src/pipeline/project_board.py#L480-L507) accepts samples in the list of previews, but only ones that were shared.
+- [`dashboard/server/samplePlugin.ts:L1-L302`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/dashboard/server/samplePlugin.ts#L1-L302) runs one sample on a server of its own, on this computer only, with an address that changes on every run.
+- [`dashboard/server/liveDataPlugin.ts:L35-L55`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/dashboard/server/liveDataPlugin.ts#L35-L55) finds the saved files where the records are. If that setting is damaged, it shows nothing instead of an outdated copy.
+- [`dashboard/src/components/projects/Sample.tsx:L1-L117`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/dashboard/src/components/projects/Sample.tsx#L1-L117) is the **Run** button, the frame and everything that ends a run.
+- [`dashboard/src/lib/showcase.ts:L87-L104`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/dashboard/src/lib/showcase.ts#L87-L104) holds the wording and the rules for when a run ends.
+- [`dashboard/scripts/sample-server.test.mjs:L1-L604`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/dashboard/scripts/sample-server.test.mjs#L1-L604) tests the server over real connections, including damaged files and a records move.
+- [`packages/pipeline/tests/test_showcase.py:L1-L1705`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/packages/pipeline/tests/test_showcase.py#L1-L1705) covers sharing, links, names, secrets and limits.
+- [`docs/showcase.md:L1-L128`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/docs/showcase.md#L1-L128) explains sharing, what does not work in a sample, and the known limits.
+- [`docs/ui-spec.md:L1-L245`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/docs/ui-spec.md#L1-L245), [`docs/records-location.md:L1-L72`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/docs/records-location.md#L1-L72) and [`docs/record-backups.md:L1-L81`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/docs/record-backups.md#L1-L81) describe the page, shared records and backups.
 
 ## Why
 
-Git ignores live records, and `git worktree remove` deletes them without a warning. [Backups](https://github.com/Reality-Rode/core/pull/131) make that recoverable. This prevents it.
+A picture of a menu, a small game or a layout does not show how it behaves. Until now you had to find the file and open it yourself.
+
+A sample is code, so it is kept away from everything else:
+
+- It runs in a sandboxed frame without `allow-same-origin`, on a different address than the dashboard.
+- The server sends a policy that allows only the sample's own files.
+- A second page around the sample keeps its frame from moving to an outside page. The plan expected that this might not be possible to block. It was blocked in every browser tested.
+- HTML that is only found in changed files is never picked up. An agent has to share it with the command.
 
 ## Subsystem Impact
 
-Every part that reads or writes live records now asks one function for the folder: the harness, Claude Code hooks, Studio, dashboard, knowledge server and backups. Without the settings file they use the same folders as before.
+One new server plugin, one new page component and an addition to the share command. No new dependency. Samples use the existing storage limit, versions, pins, removal and backups. Phones, the network view and exports cannot run them.
+
+**Update every checkout that shares the same records before sharing the first sample.** An older version cannot read a list that contains a sample. It shows no previews until it is updated, and its error suggests removing the previews folder. Nothing is lost, so do not remove the folder.
+
+Known limits, also in `docs/showcase.md`. Current Chrome or Edge is recommended:
+
+- **Firefox and older Chromium-based browsers:** a harmful sample can still contact outside addresses, for example through WebRTC, and send out its own files or what someone types into it. It cannot read the dashboard or the records.
+- **Firefox and Safari's engine:** a sample can send the dashboard page back in its history. Unsaved input on that page is lost.
+- **Safari's engine and older browsers:** an endless loop freezes the page until the tab is closed.
+- **All browsers:** a sample can take the keyboard focus, so use the mouse to click **Stop**. After a stuck sample, quitting the browser within about 20 seconds can leave a busy process behind.
+- The check for passwords and keys finds common names and formats only.
+- If the dashboard is opened as `[::1]`, **Run** asks you to use `localhost` or `127.0.0.1`.
 
 ## Verification
 
-On Windows with Python 3.13.11, with synthetic records only:
+On Windows, on the final code:
 
-- Full Python test suite: 3,162 passed, 12 skipped, 3 failed. One failure was a memory error on a busy computer, and that test file passed when run alone. Two tests that start Claude Code failed because the run's temporary folder was inside Claude Code's own temporary folder. They fail there on `main` too, and passed from an ordinary folder.
-- That run left out `test_showcase.py`, because Pillow was not installed. GitHub's checks run it.
-- After the last updates from `main`, the 388 tests for the move, the records location and the Claude Code hooks passed.
-- The full suite ran before the fix for waiting on locks. After that fix, the 179 tests for moves, backups, organizations and session locks passed. GitHub's checks run the full suite on the final code.
-- The move tests cover a failure at every step, sessions that write during the copy, writers that were waiting during the switch, saved previews, a missing or damaged folder, damaged copies, a lost setting, a second checkout, another drive, and a changed or missing original.
-- All 306 dashboard tests and the type check passed.
+- `pytest` for showcase, project board, needs you, record backups and location, organization isolation and transfer, packs, live catalog and exports: 738 passed, 4 skipped. The skipped tests cover things Windows cannot make or handles differently.
+- `pytest packages/pipeline/tests/test_records_move.py`: 71 passed.
+- `npm test` in `dashboard`: 328 passed. `npm run build` works.
 
-An independent review, repeated after each round of fixes, found three blocking problems and several smaller ones. All are fixed, and the last review found nothing blocking.
+In real browsers, on made-up data, with a sample written to do harm. It ran in Edge 159, Chromium 161, Firefox 159 and 150, and WebKit 26.4:
 
-Not run: a move of a real organization's records.
+- It could not read the Studio token, the dashboard page, its APIs or other samples in any of them. Pop-ups, downloads, forms and moving to an outside page were blocked too.
+- In Edge and Chromium 161 nothing reached the outside, including WebRTC. In Firefox 159 WebRTC did.
+- **Endless loop:** the dashboard stayed usable in Edge, Chromium 161 and Firefox, and the sample closed normally. In WebKit the page froze.
+- Run, Stop, Close, version changes, a second tab, 375 px width, and the light and dark themes work.
+- Samples also ran after a move of the records on made-up data. A run ends when the records move.
+
+An independent code review and a security review approved the change with fixes. The fixes are included, and the security reviewer checked them again and approved the final code.
+
+The browser tests ran before the last changes to the check for passwords and keys and to the docs. The dashboard code is the same since then.
+
+Not checked: macOS and Linux beyond the checks on GitHub, real Safari, a phone, a screen reader, and a real move of live records while a sample runs.
