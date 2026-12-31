@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from contextlib import ExitStack
 from functools import wraps
 import os
+import signal
 import sys
 import time
 from pathlib import Path
@@ -2971,10 +2972,10 @@ def _managed_feedback(controller: WorkflowController, org: Any, run_id: str, req
 @contextmanager
 def _cli_live_connection(binding: dict[str, Any]):
     from .codex_provider import CodexProviderError
-    from .managed_providers import connect
+    from .managed_providers import connect, live_provider
 
     with connect(binding) as connection:
-        report = connection.probe(synthetic_input="rr_managed_dispatch", timeout_seconds=30)
+        report = connection.probe(synthetic_input="rr_managed_dispatch", timeout_seconds=live_provider(binding).probe_seconds)
         if report["states"].get("execution_permitted") is not True:
             raise CodexProviderError(report["refusal"] or "REFUSE_TOOL_ISOLATION")
         yield connection
@@ -3002,11 +3003,22 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         return {"ok": True, "recovery": recovery_plan(
             path, run_id=args.run, organization_id=org.org_id, repository_id=str(org.target_repo_root),
         )}
-    from .managed_providers import PROVIDERS
+    from .managed_providers import CODEX, PROVIDERS, connect
 
     options = {}
-    if command in {"dispatch", "retry-dispatch"} and args.provider in PROVIDERS:
-        options["codex_connection"] = _cli_live_connection
+    if command in {"dispatch", "retry-dispatch"}:
+        def connection(binding: dict[str, Any]):
+            access.require_live(binding)
+            if args.provider not in PROVIDERS:
+                if binding["provider_id"] != CODEX.provider_id:
+                    raise ValueError(f"REFUSE_PROVIDER: retry this step with --provider {binding['provider_id']}")
+                return connect(binding)
+            if binding["provider_id"] != CODEX.provider_id:
+                # End normally, so the program and its folders do not outlive this command.
+                signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+            return _cli_live_connection(binding)
+
+        options["codex_connection"] = connection
     controller = access.controller(private_dispatch=command in {"dispatch", "retry-dispatch"}, **options)
     if command in ("preview", "start") and not args.task:
         raise ValueError("REFUSE_WORKFLOW: --task is required")
@@ -3552,7 +3564,7 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--task")
     p_workflow.add_argument("--workflow")
     p_workflow.add_argument("--team", help="Installed team for workflow preview or start")
-    p_workflow.add_argument("--provider", choices=["mock", "codex-local"])
+    p_workflow.add_argument("--provider", choices=["mock", "codex-local", "claude-local"])
     p_workflow.add_argument("--model")
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 
