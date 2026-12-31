@@ -68,8 +68,8 @@ _NO_EDITS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     rf"\bleave (?:{_FILES}|everything) (?:alone|untouched|unchanged|as is|as it is|as they are){_END}",
     rf"\b(?:hands off|stay out of) (?:{_FILES}|everything){_END}",
     rf"\b(?:skip|hold off on|hold) (?:the |any |all )?(?:{_CHANGES}|editing){_END}",
-    # "Add a dry-run option" and "Make the field read-only" are changes, so these must stand on their own.
-    rf"(?:^|[.;!?(\n] ?|\b(?:mode|important|note|constraints?|limits?|rules?|scope|reminder|warning): ?){_ALONE}(?= ?(?:$|[.,;:!?)\n]))",
+    # "Add a dry-run option", "Add a new mode: read-only" and "Make the field read-only" are changes, so these must stand on their own.
+    rf"(?:^|[.;!?(\n] ?|(?:^|[.,;!?(\n] ?)(?:(?:my|one|this is|very|important) )*(?:mode|important|note|constraints?|limits?|rules?|scope|reminder|warning): ?){_ALONE}(?= ?(?:$|[.,;:!?)\n]))",
     rf"(?:, ?|\bbut ){_ALONE}{_STOP}",
     rf"\b(?:only|just|as|do) a dry[- ]run{_END}",
     r"\bdry[- ]run only\b",
@@ -101,8 +101,8 @@ _PASTE = re.compile(
     r"says|shows|prints|printed|returns|returned|config|configuration)\b[^\n]{0,40}:[ \t]*\n)((?:[ \t]*\S[^\n]*(?:\n|$))+)",
     re.IGNORECASE | re.MULTILINE)
 _INSTRUCTION = re.compile(
-    r"\s*(?:[-*\u2022] )?(?:(?:please|but|and|also|important|note):? )*(?:(?:do not|don.t|dont|never|ask|wait|just|only|leave|"
-    r"hands off|this is|make no|without|you (?:may|must|can|should)(?: ?not|n.t))\b|"
+    r"\s*(?:[-*\u2022] )?(?:(?:please|but|and|also|important|note|mode|constraints?|limits?|rules?|scope|reminder):? )*(?:(?:do not|don.t|dont|never|ask|wait|just|only|leave|"
+    r"hands off|this is|make no|without|you (?:(?:may|must|can|should)(?: ?not|n.t)|can.t))\b|"
     r"no (?:edits|(?:code|file) (?:edits|changes))\b|(?:no changes|read[- ]only|dry[- ]run)(?: only| please| yet)?[.!]?\s*$)",
     re.IGNORECASE)
 # "About the config:" introduces the request itself.

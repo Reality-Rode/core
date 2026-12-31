@@ -108,7 +108,11 @@ LIMITED = [
     "Fix the login bug. Log:\nTypeError: x is not a function\nDon't change anything",
     "Fix the login bug. Log:\nTypeError: x is not a function\n\nNo edits.",
     *(f"Fix the login errors:\n- empty names fail\n{limit}" for limit in (
-        "- Do not change anything", "No edits.", "Make no changes", "No changes please", "- Read-only.", "You must not edit files.")),
+        "- Do not change anything", "No edits.", "Make no changes", "No changes please", "- Read-only.", "You must not edit files.",
+        "You can't edit files", "You can\u2019t edit files", "Mode: read-only", "Constraint: do not edit files")),
+    "Fix the login bug. Log:\nTypeError\nYou can't edit files",
+    "Fix the login bug, mode: read-only",
+    "Fix the login bug. My rule: no edits.",
     "Fix the login bug. Mode: read-only",
     "Fix the login bug. Important: dry run",
     "Fix the 5\" header. No edits. Use 6\" now",
@@ -211,6 +215,9 @@ def test_an_unclear_request_keeps_the_ordinary_suggestion(text):
     "Fix the failing deploy. Log:\nterraform plan\nNo changes. Your infrastructure matches the configuration.\nError: timeout",
     "Fix the mount error. The output says:\nvolume data: read-only\nmount failed",
     "Fix the mount error\nvolume data: read-only",
+    "Add a new mode: read-only",
+    "Add another mode: dry run",
+    "Add a button with mode: read-only",
 ])
 def test_a_limit_on_part_of_the_work_still_allows_edits(admit, text):
     assert not rules_out_edits(text)
