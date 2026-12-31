@@ -9,7 +9,7 @@ The dashboard can open a page on your home network where a phone you connect can
 3. Your phone warns that the connection isn't private, because your computer made the certificate itself. Continue only on your own Wi-Fi.
 4. Choose **Connect a phone** in the dashboard and enter the 8-digit code on your phone. The code works once, for five minutes and five tries.
 
-The phone stays signed in for 30 days. **Disconnect** in the dashboard ends that at once. **Sign out of this phone** does the same from the phone. The page is available while the dashboard runs, and comes back when the dashboard restarts. **Turn off phone approvals** closes it. Connected phones can use it again when you turn it back on, unless you disconnect them.
+The phone stays signed in for 30 days. **Disconnect** in the dashboard ends that at once. **Sign out of this phone** does the same from the phone. The page is available while the dashboard runs, and comes back when the dashboard restarts. **Turn off phone approvals** closes it. If the dashboard says that a change could not be saved, keep it running until the message is gone. Connected phones can use it again when you turn it back on, unless you disconnect them.
 
 If the page doesn't load:
 

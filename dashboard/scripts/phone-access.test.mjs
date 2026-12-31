@@ -139,7 +139,7 @@ test("nothing listens until the owner turns it on, and it stops when turned off"
 });
 
 test("the page is open on the chosen address only", async t => {
-  const { access, ask, create, file, network, port } = await setup(t);
+  const { access, ask, create, network, port } = await setup(t);
   const reach = host => new Promise((resolve, reject) => {
     https.get({ host, port, rejectUnauthorized: false, agent: false }, res => { res.resume(); resolve(res.statusCode); }).on("error", reject);
   });
@@ -174,9 +174,8 @@ test("the page is open on the chosen address only", async t => {
   Object.defineProperty(network, "addresses", { value: addresses });
   await access.check();
   assert.equal(await reach("127.0.0.2"), 200);
-  fs.rmSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(path.dirname(file), "");
-  await assert.rejects(access.change({ action: "disable" }));
+  t.mock.method(fs, "renameSync", () => { throw new Error("EPERM"); });
+  assert.equal((await access.change({ action: "disable" })).unsaved, true);
   await access.check();
   await assert.rejects(reach("127.0.0.2"), { code: "ECONNREFUSED" });
 });
@@ -279,13 +278,57 @@ test("one device can't take every connection", async t => {
   assert.equal((await ask("/")).status, 200);
 });
 
-test("a phone is disconnected even if that can't be saved", async t => {
+test("a disconnect that can't be saved holds, and is saved later", async t => {
+  const { access, ask, connect, create } = await setup(t);
+  const cookie = await connect();
+  const rename = t.mock.method(fs, "renameSync", () => { throw new Error("EPERM"); });
+  assert.equal((await access.change({ action: "disconnect", id: access.status().phones[0].id })).unsaved, true);
+  await access.check();
+  assert.equal((await ask("/api/proposals", { cookie })).status, 401);
+  rename.mock.restore();
+  await access.check();
+  assert.equal(access.status().unsaved, false);
+  await access.stop();
+  const restarted = create();
+  t.after(() => restarted.stop());
+  await restarted.start();
+  assert.equal((await ask("/api/proposals", { cookie })).status, 401);
+});
+
+test("a second dashboard of the same checkout respects what the first one took away", async t => {
+  const { access, ask, connect, create } = await setup(t);
+  const cookie = await connect();
+  const second = create();
+  t.after(() => second.stop());
+  await second.start();
+  // The second one can disconnect a phone that uses the first one's page.
+  await second.change({ action: "disconnect", id: second.status().phones[0].id });
+  assert.equal((await ask("/api/proposals", { cookie })).status, 401);
+  await access.change({ action: "disable" });
+  await second.check();
+  assert.deepEqual([second.status().enabled, second.status().url], [false, undefined]);
+  await assert.rejects(ask("/"), { code: "ECONNREFUSED" });
+  // Turning it on again there doesn't bring the phone back.
+  await second.change({ action: "enable" });
+  assert.equal((await ask("/api/proposals", { cookie })).status, 401);
+});
+
+test("nobody gets in while the settings can't be read", async t => {
   const { access, ask, connect, file } = await setup(t);
   const cookie = await connect();
-  fs.rmSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(path.dirname(file), "");
-  await assert.rejects(access.change({ action: "disconnect", id: access.status().phones[0].id }));
-  assert.equal((await ask("/api/proposals", { cookie })).status, 401);
+  const read = fs.readFileSync;
+  const mock = t.mock.method(fs, "readFileSync", (name, ...rest) => {
+    if (name === file) throw Object.assign(new Error("Busy"), { code: "EBUSY" });
+    return read(name, ...rest);
+  });
+  assert.equal((await ask("/api/proposals", { cookie })).status, 503);
+  await access.check();
+  await assert.rejects(ask("/"), { code: "ECONNREFUSED" });
+  // Nothing is lost.
+  mock.mock.restore();
+  await access.check();
+  const reply = await ask("/api/proposals", { cookie });
+  assert.deepEqual([reply.status, reply.headers["cache-control"]], [200, "no-store"]);
 });
 
 test("proposals from every organization are listed, and one failure hides nothing else", async t => {
@@ -408,6 +451,10 @@ test("a connected phone can browse every organization, and nobody else can", asy
     "/api/orgs/rts-studio/projects", "/api/orgs/rts-studio/author/proposals"]) assert.equal((await ask(wrong, { cookie })).status, 404, wrong);
   assert.equal((await ask("/data/orgs/rts-studio/catalog.json", { cookie, body: {} })).status, 404);
   assert.equal(state.asked.length, 1);
+  for (const name of ["/data/orgs/rts-studio/catalog.json", "/o/rts-studio/overview"]) {
+    const { status, headers } = await ask(name, { cookie });
+    assert.deepEqual([status, headers["cache-control"]], [200, "no-store"], name);
+  }
   await access.change({ action: "disconnect", id: access.status().phones[0].id });
   assert.equal((await ask("/data/orgs/rts-studio/catalog.json", { cookie })).status, 401);
   const again = await connect();
