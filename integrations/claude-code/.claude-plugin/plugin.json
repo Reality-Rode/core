@@ -1,6 +1,6 @@
 {
   "name": "realityrode",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Gives each Claude Code session a RealityRode role and its policies, checks edits against that role and records the work.",
   "author": {
     "name": "RealityRode"
