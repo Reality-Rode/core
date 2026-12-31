@@ -85,6 +85,29 @@ test("token use matches saved file names and managed runs", () => {
     { rows, missing: [] }), { recorded: 2, pieces: 2, partial: false, total: 12 });
 });
 
+test("token use counts Claude Code rows as the usage export writes them", () => {
+  // One row per session and model. Reasoning is unknown and cache writes are listed apart.
+  const claude = (session, model, input, output) => ({
+    id: `claude-code:${session}:anthropic:${model}`, stage: "direct", sessions: [session], workflow_run_ids: ["run-1"],
+    model, provider: "anthropic", tier: null, calls: 2, status: "final",
+    usage: {
+      input, cached: 10, cache_write: 30, cache_write_5m: 20, cache_write_1h: 10, output,
+      uncached: input - 10, reasoning: null, other_output: output, total: input + output,
+    },
+  });
+  const rows = [
+    claude("lead", "claude-opus", 1000, 50), claude("lead", "claude-haiku", 200, 5), claude("helper", "claude-opus", 300, 20),
+    { id: "session:quiet", sessions: ["quiet"], workflow_run_ids: ["run-1"], usage: null, status: "unavailable", usage_status: "unavailable" },
+  ];
+  const usage = { rows, missing: ["quiet"] };
+  assert.deepEqual(tokenUse([item("lead")], usage), { recorded: 1, pieces: 1, partial: false, total: 1255 });
+  assert.deepEqual(tokenUse([item("lead"), item("helper")], usage), { recorded: 2, pieces: 2, partial: false, total: 1575 });
+  // The page shows this as "Not recorded".
+  assert.deepEqual(tokenUse([item("quiet")], usage), { recorded: 0, pieces: 1 });
+  assert.deepEqual(tokenUse([item("lead"), item("helper"), item("quiet")], usage),
+    { recorded: 2, pieces: 3, partial: true, total: 1575 });
+});
+
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const boardBody = (version, revision = 1) => ({ version, revision, projects: [], features: [] });
 const json = (body, etag) => new Response(JSON.stringify(body), {
