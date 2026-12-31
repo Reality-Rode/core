@@ -223,7 +223,7 @@ def test_drafts_in_a_worktree_are_found_and_an_empty_review_is_refused(art, tree
     assert named["review_assignment"]["files"] == 1
 
 
-def test_other_peoples_changes_never_stand_in_for_the_draft(art, trees):
+def test_other_peoples_changes_never_stand_in_for_the_draft(art, trees, monkeypatch):
     project, (character, _), save, author = trees
     record = author("artist")
     save(".", "a peer's work", "Art/Other/peer.blend")
@@ -239,12 +239,20 @@ def test_other_peoples_changes_never_stand_in_for_the_draft(art, trees):
     assert linked["review_assignment"]["files"] == 1 and "also have files" in linked["pack_text"]
     workflow = {"studio_mode": "workflow", "assigned_paths": [BUILD],
                 "last_git_check": {"changed": ["Art/Other/peer.blend"]}}
-    assert review_links._submitted_paths(workflow) == [BUILD]
+    _, paths, caution = review_links._locate(project, workflow)
+    assert paths == [BUILD] and "also have files" in caution
+    monkeypatch.setattr(review_links, "_worktrees", lambda root: None)
+    assert "could not list" in review_links._locate(project, workflow)[2]
 
 
 def test_work_split_between_folders_needs_a_choice(art, trees):
     _, (character, _), save, author = trees
     author("artist", f"{BUILD},Art/Cast/Shared/")()
+    draft = save(character, "v1")
+    linked = art.review("reader-1", "artist")
+    assert linked["review_assignment"]["files"] == 1
+    assert "Nothing was found at Art/Cast/Shared/" in linked["pack_text"]
+    draft.unlink()
     save(".", "shared", "Art/Cast/Shared/cloth.blend")
     linked = art.review("reader", "artist")
     assert linked["review_assignment"]["files"] == 1 and f"Nothing was found at {BUILD}" in linked["pack_text"]

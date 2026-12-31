@@ -166,7 +166,7 @@ def _checkout(root: Path, author: dict) -> Path:
     if own == root or own in (_worktrees(root) or []):
         return own
     raise ValueError(f"The author worked in {own}, which is not a known worktree of {root}. "
-                     "If it still exists, admit the reviewer with --repo set to that folder")
+                     "If it still exists, start a new reviewer session with --repo set to that folder")
 
 
 def _locate(root: Path, author: dict) -> tuple[Path, list[str], str]:
@@ -194,7 +194,8 @@ def _locate(root: Path, author: dict) -> tuple[Path, list[str], str]:
     if len(holders) > 1:
         raise ValueError(f"Several worktrees hold these files: {_some(holders)}. {choose}")
     if holders:
-        return holders[0], claims, (
+        absent = [path for path in claims if not _holds(holders[0], path)]
+        return holders[0], claims, (f"Nothing was found at {_some(absent)}. " if absent else "") + (
             "These files are in a worktree, not the project folder. The harness can't tell who saved them, "
             "so confirm that they are this author's work before you judge them. ")
     if len(missing) == len(claims):
@@ -204,7 +205,11 @@ def _locate(root: Path, author: dict) -> tuple[Path, list[str], str]:
         raise ValueError(f"No submitted files were found in {root}" + (" or its worktrees" if worktrees else "")
                          + ". Save the work in the author's assigned paths, or name the files with --submission")
     caution = f"Nothing was found at {_some(missing)}. " if missing else ""
-    copies = [tree for tree in worktrees or [] if ticket and any(_holds(tree, path) for path in claims)]
+    # Git saw changed files in this checkout. A folder with no recorded change may hold an old copy.
+    by_folder = ticket or not _changed(author)
+    if by_folder and worktrees is None:
+        caution += "Git could not list the worktrees, so a newer copy may exist elsewhere. "
+    copies = [tree for tree in worktrees or [] if by_folder and any(_holds(tree, path) for path in claims)]
     if copies:
         caution += (f"These worktrees also have files at the same paths: {_some(copies)}. If the author saved there, "
                     "stop and start a new reviewer session with --submission. ")
