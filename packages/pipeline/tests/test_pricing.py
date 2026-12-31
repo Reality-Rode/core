@@ -60,6 +60,11 @@ def test_a_named_organization_uses_the_published_prices_but_not_another_ones_con
     assert load_prices(own, shared) == {"anthropic/claude-opus-5-6": {"input": 4, "cached": 1, "output": 1}}
     (own / "routing-prices.json").write_text(json.dumps({"claude-opus-5-6": {"input": 2, "cached": 0, "output": 2}}))
     assert load_prices(own, shared)["anthropic/claude-opus-5-6"]["input"] == 2  # Also without the provider.
+    listed = json.loads((shared / "experiments" / "pricing-anthropic.json").read_text())
+    listed["rates"]["claude-opus-5-6"] |= {"cache_write_5m": 5, "cache_write_1h": 8, "max_prompt": 100}
+    (shared / "experiments" / "pricing-anthropic.json").write_text(json.dumps(listed))
+    assert load_prices(own, shared)["anthropic/claude-opus-5-6"] == {
+        "input": 2, "cached": 0, "output": 2, "cache_write_5m": 5, "cache_write_1h": 8, "max_prompt": 100}
     (own / "routing-prices.json").unlink()
     save(own, 10, 3)  # An old copy does not hide the refreshed list, but keeps models that only it has.
     path = own / "experiments" / "pricing-anthropic.json"

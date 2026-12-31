@@ -59,8 +59,9 @@ def load_prices(root, shared=None):
             return public
         for key, rate in value.items():
             for provider in ("openai", "openrouter", "anthropic", "google"):
-                if "/" not in key and provider + "/" + key in public:
-                    public[provider + "/" + key] = rate
+                listed = public.get(provider + "/" + key) if "/" not in key else None
+                if isinstance(listed, dict) and isinstance(rate, dict):
+                    public[provider + "/" + key] = listed | rate  # Keeps, for example, published cache write prices.
         return {**public, **value}
     except (OSError, ValueError):
         return public
