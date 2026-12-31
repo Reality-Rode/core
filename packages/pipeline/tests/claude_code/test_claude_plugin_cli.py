@@ -95,7 +95,7 @@ def test_install_use_update_and_remove(cli, space, claude, checkout):
     assert not (space.project / "b.py").exists() and "may not edit" in run.api.requests[-1].result("write")
 
     manifest = checkout / PLUGIN / ".claude-plugin" / "plugin.json"
-    manifest.write_text(manifest.read_text(encoding="utf-8").replace('"version": "0.2.0"', '"version": "0.3.0"'), encoding="utf-8")
+    manifest.write_text(manifest.read_text(encoding="utf-8").replace('"version": "0.2.1"', '"version": "0.3.0"'), encoding="utf-8")
     claude("plugin", "update", NAME, "--scope", "local")
     run = _session(cli, space, "Implement the next form", "c.py")
     assert (space.project / "c.py").exists()
