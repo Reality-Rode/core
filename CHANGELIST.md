@@ -21,7 +21,7 @@ Studio records only. Other organizations and all pass or fail results are unchan
 - Work recorded before this change can't be traced. A session that was already open says that the log is incomplete if it has new commits.
 - Reviews and tests are not linked to commits yet, and the dashboard has no view of its own for this.
 
-This is stacked on [#198](https://github.com/Reality-Rode/core/pull/198) and stays a draft until that is merged.
+This builds on [#198](https://github.com/Reality-Rode/core/pull/198), which is merged.
 
 ## Verification
 
