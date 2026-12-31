@@ -35,13 +35,14 @@ const HEADERS = {
   "Referrer-Policy": "no-referrer",
   "X-Content-Type-Options": "nosniff",
 };
+const CHECK_MS = 30_000;
 const homeNetwork = new net.BlockList();
 for (const [range, bits] of [["10.0.0.0", 8], ["172.16.0.0", 12], ["192.168.0.0", 16], ["169.254.0.0", 16], ["127.0.0.0", 8]] as const) {
   homeNetwork.addSubnet(range, bits);
 }
 
 type Phone = { id: string; name: string; hash: string; connected: number; expires: number };
-type Saved = { enabled: boolean; phones: Phone[]; certificate?: { key: string; cert: string; expires: number } };
+type Saved = { enabled: boolean; address?: string; phones: Phone[]; certificate?: { key: string; cert: string; expires: number } };
 type Reply = { status: number; payload: Record<string, unknown> };
 export type PhoneBackend = {
   organizations: () => Promise<{ id: string; name: string }[]>;
@@ -83,10 +84,10 @@ function phoneName(agent = ""): string {
 
 function readSaved(file: string): Saved {
   try {
-    const { enabled, phones, certificate } = JSON.parse(fs.readFileSync(file, "utf8")) as Saved;
+    const { enabled, address, phones, certificate } = JSON.parse(fs.readFileSync(file, "utf8")) as Saved;
     if (typeof enabled !== "boolean" || !Array.isArray(phones) || phones.some(phone => typeof phone?.id !== "string" ||
         !REVISION.test(phone.hash) || !Number.isFinite(phone.expires))) throw new Error("Unusable phone settings");
-    return { enabled, phones, certificate };
+    return { enabled, address: net.isIPv4(address ?? "") ? address : undefined, phones, certificate };
   } catch {
     // Missing or damaged settings mean that phones are not allowed in.
     return { enabled: false, phones: [] };
@@ -335,10 +336,13 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
   const open = async () => {
     if (server) return;
     error = undefined;
+    // Only the network the owner chose. On any other, the page stays closed until the computer is back.
+    const { address } = saved;
+    if (!address || !addresses().includes(address)) return;
     try {
       let { certificate } = saved;
-      if (!certificate || certificate.expires - now() < 7 * DAY_MS) {
-        certificate = selfSignedCertificate(["127.0.0.1", ...addresses()], new Date(now()));
+      if (!certificate || certificate.expires - now() < 7 * DAY_MS || !new crypto.X509Certificate(certificate.cert).checkIP(address)) {
+        certificate = selfSignedCertificate([address], new Date(now()));
         save({ ...saved, certificate });
       }
       const next = https.createServer({
@@ -349,8 +353,8 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
       server = next;
       await new Promise<void>((resolve, reject) => {
         next.once("error", reject);
-        // IPv4 only: home routers often leave IPv6 addresses reachable from the internet.
-        next.listen({ port, host: "0.0.0.0", exclusive: true }, resolve);
+        // One IPv4 address: home routers often leave IPv6 addresses reachable from the internet.
+        next.listen({ port, host: address, exclusive: true }, resolve);
       });
       next.on("error", () => { if (server === next) close(); });
     } catch (reason) {
@@ -371,7 +375,8 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     const address = server?.address() as net.AddressInfo | null | undefined;
     return {
       ok: true, enabled: saved.enabled, error,
-      addresses: address ? addresses().map(item => `https://${item}:${address.port}`) : [],
+      url: address ? `https://${address.address}:${address.port}` : undefined,
+      address: saved.address, others: addresses().filter(item => item !== saved.address),
       phones: activePhones().map(({ id, name, connected, expires }) => ({ id, name, connected, expires })),
       pairing: pairing && { code: pairing.code, expires: pairing.expires },
     };
@@ -385,13 +390,32 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     return result;
   };
 
+  // The computer can join its network after the dashboard starts, leave it, and come back.
+  const check = () => inTurn(async () => {
+    if (server && !addresses().includes(saved.address!)) close();
+    if (saved.enabled) await open();
+  });
+  let timer: ReturnType<typeof setInterval> | undefined;
+
   return {
     status,
-    start: () => inTurn(async () => { if (saved.enabled) await open(); }),
-    stop: () => inTurn(async () => close()),
-    change: (request: { action?: unknown; id?: unknown }) => inTurn(async () => {
+    check,
+    start: () => {
+      timer ??= setInterval(() => void check(), CHECK_MS).unref();
+      return check();
+    },
+    stop: () => {
+      clearInterval(timer);
+      timer = undefined;
+      return inTurn(async () => close());
+    },
+    change: (request: { action?: unknown; id?: unknown; address?: unknown }) => inTurn(async () => {
       if (request.action === "enable") {
-        save({ ...saved, enabled: true });
+        const found = addresses();
+        const address = found.find(item => item === (request.address ?? saved.address)) ?? (request.address === undefined ? found[0] : undefined);
+        if (request.address !== undefined && !address) return { ok: false, error: "This computer no longer has that address." };
+        if (address && address !== saved.address) close();
+        save({ ...saved, enabled: true, address: address ?? saved.address });
         await open();
       } else if (request.action === "disable") {
         save({ ...saved, enabled: false });

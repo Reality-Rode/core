@@ -28,6 +28,7 @@ async function setup(t, { details = {}, blockers = { runs: [], sessions: [] }, b
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "rr-phone-"));
   const file = path.join(folder, "settings", "phone.json");
   const clock = { now: Date.now() };
+  const network = { addresses: ["127.0.0.1"] };
   const writes = [];
   const all = { one: reviewed(proposal("one"), { review_revision: REVISION }), ...details };
   const state = { all, blockers, onReview: undefined };
@@ -48,7 +49,7 @@ async function setup(t, { details = {}, blockers = { runs: [], sessions: [] }, b
   await new Promise(resolve => probe.once("listening", resolve));
   const { port } = probe.address();
   await new Promise(resolve => probe.close(resolve));
-  const create = () => phoneAccess({ file, pages, backend, port, addresses: () => ["127.0.0.1"], now: () => clock.now });
+  const create = () => phoneAccess({ file, pages, backend, port, addresses: () => network.addresses, now: () => clock.now });
   const access = create();
   t.after(async () => { await access.stop(); fs.rmSync(folder, { recursive: true, force: true }); });
   const origin = `https://127.0.0.1:${port}`;
@@ -77,7 +78,7 @@ async function setup(t, { details = {}, blockers = { runs: [], sessions: [] }, b
     assert.equal(reply.status, 200);
     return reply.headers["set-cookie"][0].split(";")[0];
   };
-  return { access, ask, clock, connect, create, file, state, writes, origin };
+  return { access, ask, clock, connect, create, file, network, port, state, writes, origin };
 }
 const target = "/api/proposals/rts-studio/one";
 
@@ -109,7 +110,7 @@ test("nothing listens until the owner turns it on, and it stops when turned off"
   await access.start();
   await assert.rejects(ask("/"), { code: "ECONNREFUSED" });
   assert.equal((await access.change({ action: "pair" })).ok, false);
-  assert.equal((await access.change({ action: "enable" })).addresses.length, 1);
+  assert.match((await access.change({ action: "enable" })).url, /^https:\/\/127\.0\.0\.1:\d+$/);
   assert.equal((await ask("/")).status, 200);
   if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   // A second dashboard reports the port instead of failing.
@@ -125,6 +126,37 @@ test("nothing listens until the owner turns it on, and it stops when turned off"
   t.after(() => again.stop());
   await again.start();
   assert.equal((await ask("/")).status, 200);
+});
+
+test("the page is open on the chosen address only", async t => {
+  const { access, ask, create, network, port } = await setup(t);
+  const reach = host => new Promise((resolve, reject) => {
+    https.get({ host, port, rejectUnauthorized: false, agent: false }, res => { res.resume(); resolve(res.statusCode); }).on("error", reject);
+  });
+  network.addresses = ["127.0.0.1", "127.0.0.2"];
+  assert.deepEqual((await access.change({ action: "enable" })).others, ["127.0.0.2"]);
+  assert.equal((await ask("/")).status, 200);
+  await assert.rejects(reach("127.0.0.2"), { code: "ECONNREFUSED" });
+  // On another network it closes, also after a restart, and comes back with the address.
+  network.addresses = ["127.0.0.2"];
+  await access.check();
+  assert.deepEqual([access.status().url, access.status().address], [undefined, "127.0.0.1"]);
+  for (const host of ["127.0.0.1", "127.0.0.2"]) await assert.rejects(reach(host), { code: "ECONNREFUSED" });
+  const restarted = create();
+  await restarted.start();
+  assert.equal(restarted.status().url, undefined);
+  await restarted.stop();
+  network.addresses = ["127.0.0.1", "127.0.0.2"];
+  await access.check();
+  assert.equal((await ask("/")).status, 200);
+  // The owner can move it, but only to an address this computer has.
+  assert.equal((await access.change({ action: "enable", address: "0.0.0.0" })).ok, false);
+  assert.equal((await access.change({ action: "enable", address: "127.0.0.2" })).address, "127.0.0.2");
+  assert.equal(await reach("127.0.0.2"), 200);
+  await assert.rejects(ask("/"), { code: "ECONNREFUSED" });
+  await access.change({ action: "disable" });
+  await access.check();
+  await assert.rejects(reach("127.0.0.2"), { code: "ECONNREFUSED" });
 });
 
 test("only the phone page's own files are served without signing in", async t => {
@@ -308,7 +340,7 @@ test("damaged settings let no phone in", async t => {
     fs.writeFileSync(file, text);
     const next = create();
     await next.start();
-    assert.deepEqual([next.status().enabled, next.status().addresses], [false, []]);
+    assert.deepEqual([next.status().enabled, next.status().url], [false, undefined]);
   }
 });
 
