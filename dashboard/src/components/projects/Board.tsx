@@ -66,6 +66,7 @@ function ProjectSection({ group, now, scopeQuery, expanded, onExpand, save }: {
 
 const filters: { value: StatusKey | "all"; label: string }[] = [
   { value: "all", label: "All statuses" },
+  { value: "needs", label: "Needs you" },
   { value: "attention", label: "Needs attention" },
   { value: "active", label: "Active" },
   { value: "quiet", label: "Quiet" },

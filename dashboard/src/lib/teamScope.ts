@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { TeamMap, TeamGroup } from "./teamMap";
+import type { NeedsYou } from "./needsYou";
 import type { useWorkflowSnapshot } from "./useWorkflowSnapshot";
 
 type TeamScope = {
@@ -13,6 +14,7 @@ type TeamScope = {
   organizationName: string;
   teamId?: string;
   preview: boolean;
+  needs: NeedsYou;
 };
 
 export const TeamScopeContext = createContext<TeamScope | null>(null);

@@ -25,20 +25,35 @@ The interface loads JSON or JSONL snapshots from the selected organization data 
 
 ## Projects and features
 
-**Projects** shows one section per Git repository, with linked worktrees counted as the same project. Separate clones are separate projects. Work from a removed worktree rejoins its project only when that project is the organization's own repository (its target repository, or the RealityRode checkout when none is set) and the recorded commit is there. Otherwise it is listed as a project named after the old folder. It covers all teams in the selected organization; the **Team** selector does not filter it. Projects with a feature needing attention come first, then the most recently active. Search by name or filter by status. Opening a feature or a project's **Unsorted** list changes the address, so reload, Back and saved links work.
+**Projects** shows one section per Git repository, with linked worktrees counted as the same project. Separate clones are separate projects. Work from a removed worktree rejoins its project only when that project is the organization's own repository (its target repository, or the RealityRode checkout when none is set) and the recorded commit is there. Otherwise it is listed as a project named after the old folder. It covers all teams in the selected organization; the **Team** selector does not filter it. Projects with a feature that needs you come first, then those needing attention, then the most recently active. Search by name or filter by status. Opening a feature or a project's **Unsorted** list changes the address, so reload, Back and saved links work.
 
 | Status | Rule |
 | --- | --- |
+| Needs you | Something in the feature is on the **Needs you** list. |
 | Needs attention | The last check failed, or a reviewer sent work back after the last passing check. |
 | Active | Work was recorded in the last 15 minutes. |
 | Quiet | Neither of the above. The page shows for how long. |
-| Done | You marked it done. It stays done, and the page says when new activity was recorded afterward. |
+| Done | You marked it done. It stays done, and the page says when something in it is waiting for you or when new activity was recorded afterward. |
 
 A feature gathers the sessions and managed runs that share a workflow run ID, plus anything you put in it. Everything else is listed under **Unsorted** for its project. A feature shows its status, working role, last check, recent sessions and runs, and recorded token use. A turn shared by several sessions counts once. Token use reads **Not recorded** when there is no measurement and is marked partial when some are missing.
 
 On the local dashboard you can rename projects and features, mark a feature done, merge features, undo a merge, and move selected work to another feature, a new feature or back to Unsorted. Other copies are read-only, and a static export cannot show this page. Your choices are saved in `project-board/board.json` inside the organization's data folder. Session and run records are never changed. Names can't contain passwords, keys or file paths. A name typed into the file by hand that breaks this rule is ignored. Items you move into a feature do not change its default name or its project while it has work of its own. If someone else changed the board first, the change is refused and the board reloads so you can try again. While a change is saving, the other change buttons are disabled, and a refused change keeps what you typed. If an open feature is missing from one check, the page keeps it and only reports it gone after a second check. Projects with the same name are numbered, for example "example-game (2)".
 
 While the page is visible it checks for changes every five seconds. A hidden tab does not ask. A first read that takes longer than a few seconds shows how many records have been read and continues until the whole board can be shown.
+
+### Needs you
+
+**Needs you** lists what is waiting for the owner in the selected organization, longest wait first.
+
+| Item | Listed when | Clears when |
+| --- | --- | --- |
+| Watchdog stop | A session in the organization's own data folder must compact or reset. Warnings are not listed. | The stop is acknowledged, the session ends or is closed, or the stop is dismissed in the shield. |
+| Managed run | An active run is paused, its workflow or permissions changed, an assignment expired or a delivery needs checking. A run whose worker still has time is not listed. | The run is resumed or cancelled, or the cause is resolved. |
+| Proposal | It is staged for review. | It is promoted or discarded. |
+
+The wait is counted from the recorded time of the stop, the pause, the expired deadline or the first staging. Without such a record the wait time is shown as not recorded, and the item comes last. Changed files show on the next check. Expired assignments and changed workflows show within 30 seconds. If stops, runs or proposals can't all be read, the reply names that part and still lists everything it could read. That includes a stopped session whose record is damaged and an active run whose record doesn't match the organization's repository. If the saved board file can't be read, items are listed without a feature. Ordinary chats waiting for an answer cannot be detected yet. Reading the list changes no record and needs no operator credential.
+
+Open the list from the top of **Projects** or at `/projects?view=needs`. It covers all teams. Each item says what is waiting, why, for how long and which feature it belongs to, with one link to where you act. A stop opens Studio with the Watchdog shield open (`/studio?watchdog=open`) and shows the session name to look for. A run opens on **Teams and workflows**. A proposal opens in Studio. Stops dismissed in the shield are hidden in that browser, both here and in feature statuses. The menu shows the count beside **Projects**. It checks every five seconds on the Projects page and at most every 30 seconds elsewhere, except during a first read, which it continues straight away, only while the page is visible. During a long first read the list shows the same progress as the board. If part of the list can't be checked, the page says so and never says that nothing is waiting. A copy without this service says it can't check.
 
 ## Organization and workflow maps
 
@@ -131,7 +146,7 @@ python -B -m pipeline.session_hook admit --session game-001 --task "Implement pl
 
 Check the returned organization, team, workflow, role and required policies. Keep using the same assignment for the session. A conflicting explicit organization, path override or unavailable team blocks admission. If several session workflows are assigned and none is the organization default, specify one with `--workflow`. Unassigned directories use the existing organization selection. A directory team needs at least one session workflow with a list of role IDs as its steps. Directory settings are excluded from dashboard exports.
 
-Game Delivery can assign individual specialist tickets without changing its seven review and delivery steps. The specialist must be active, belong to the directory team and have a list of approved directory roots under `ticket_roles` in the organization's `game-delivery` workflow. Each root ends in `/`. Use a fresh session, `--workflow game-delivery --auto-role` and exactly one role ID in the task. Supply only the producer-approved files or directories under those roots via `--assigned-paths`. A folder works with or without a final `/`. Omitting paths makes the ticket read-only, and the reply says so. Use a separate ticket for a different assignment.
+Game Delivery can assign individual specialist tickets without changing its seven review and delivery steps. The specialist must be active, belong to the directory team and have a list of approved directory roots under `ticket_roles` in the organization's `game-delivery` workflow. Each root ends in `/`. Use a fresh session, `--workflow game-delivery --auto-role` and exactly one role ID in the task. Supply only the producer-approved files or directories under those roots via `--assigned-paths`. A folder works with or without a final `/`. Omitting paths makes the ticket read-only, and the reply says so. Use a separate ticket for a different assignment. To review a ticket, admit the reviewer with [`--reviews`](review-ledger.md#review-a-specialist-ticket).
 
 If local admission returns `REFUSE_MANAGED`, check the execution mode in Studio. Continue existing managed assignments through Studio. A failed admission creates no local session to record. For a new run, an authorized operator with an enabled rollout can preview the team's managed workflow from its assigned folder inside the organization's target repository. Use the project's configured interpreter and supply the exact workflow ID.
 
