@@ -36,6 +36,23 @@ Which RealityRode features and fixes work in each application, and what is missi
 | Proof that a delegated agent ran | **Missing.** Run: `native_handoff` asks for a Codex turn. See [reasons](#gaps-that-stay-for-now) | **Not tested** in this check | **Missing.** Read: same refusal. See [reasons](#gaps-that-stay-for-now) |
 | Managed workflow steps | **Works.** Run: `test_managed_claude_cli.py` | **Not tested** in this check. It needs an account | **Missing.** Run: `--provider opencode` is refused. See [reasons](#gaps-that-stay-for-now) |
 
+### Grok Build
+
+Grok Build was added after this check. It was tested on its own, offline, with version 1.0.122 on Linux. No account or real model was used. Setup is in the [guide](grok-build.md).
+
+| Feature | Grok Build |
+| --- | --- |
+| Sessions admitted, briefed and recorded without manual commands | **Works** with the plugin. The role's rules arrive with the first tool result, because Grok Build drops text that a hook adds to a message. An answer without a tool call does not have them. Run: `test_grok_plugin_cli.py` |
+| Edits checked against the role before they happen | **Works.** A failing check stops the call. Run: `test_grok_plugin_cli.py` |
+| A role chosen from the first message and kept | **Works.** Run |
+| Agents get their own role and record | **Works.** Run |
+| Each role available as its own agent | **Missing** |
+| Token use | **Missing.** It shows as unavailable |
+| Large-session warning during the work | **Works.** Run |
+| Knowledge server | **Works.** Run |
+
+Grok Bot is a different application. It has no hooks, so none of this applies to it.
+
 ## Studio drafting
 
 OpenCode is not a Studio connection. [#101](https://github.com/Reality-Rode/core/issues/101) decides whether it becomes one, and [#100](https://github.com/Reality-Rode/core/issues/100) does the same for xAI.
