@@ -8,6 +8,8 @@ import sys
 import threading
 from typing import Any, Callable
 
+import yaml
+
 from .claude_usage import PORT, save_events
 from .records_location import RecordsLocationError, refuse_superseded
 
@@ -77,7 +79,7 @@ class Receiver(ThreadingHTTPServer):
             return self.data
         try:
             return self.find()
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, yaml.YAMLError) as exc:
             raise RecordsLocationError(str(exc)) from exc
 
     def handle_error(self, *args: Any) -> None:

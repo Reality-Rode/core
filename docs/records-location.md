@@ -42,7 +42,7 @@ python -B -m pipeline.records_move remove-original --repo /path/to/checkout
 python -B -m pipeline.records_move remove-original --repo /path/to/checkout --confirm <code>
 ```
 
-The first command only shows how many files would go, and how many of those are no longer in the records folder because they were removed or renamed after the move. **The second deletes them permanently.** It refuses if any original file was changed or added after the move. It also refuses if an organization's records are gone from the new location, or if a file there looks damaged: it no longer matches an original that nothing has rewritten, it is empty or cut short, or its database fails a check. Files that Git tracks stay.
+The first command only shows how many files would go, and how many of those are no longer in the records folder because they were removed or renamed after the move. **The second deletes them permanently.** It refuses if any original file was changed or added after the move. It also refuses if an organization's records are gone from the new location, or if a file there looks damaged: for example, a log no longer starts with the original's lines, a file is empty, or a database has lost most of a table. This cannot find every kind of damage, so keep a backup. Files that Git tracks stay.
 
 To go back to the original instead, stop the same programs as for the move and delete `.records-location.json` from the checkout. Records written after the move stay in the records folder.
 
@@ -67,4 +67,4 @@ The harness and dashboard stop with an error if the records folder is missing, s
 3. Restore the default organization to a separate folder, and copy its `data/` into the checkout.
 4. Preview and move again.
 
-If a move is killed, `preview` lists the copy it left under `unfinished_copies`. The checkout still uses its own records, so you can delete that folder. If it was killed just before the switch, `preview` says so and names the finished copy. A named organization needs a new backup folder after a move, because its records come from a new place.
+If a move is killed, `preview` lists the copy it left under `unfinished_copies`. The checkout still uses its own records, so you can delete that folder. Never delete the records folder itself because of a message from `preview`. It can hold the only history. A named organization needs a new backup folder after a move, because its records come from a new place.

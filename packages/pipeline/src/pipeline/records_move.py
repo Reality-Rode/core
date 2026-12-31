@@ -164,8 +164,8 @@ def _check(root: Path, home: Path, now: datetime) -> tuple[list[OrgPaths], int]:
     if os.path.lexists(root / POINTER):
         raise MoveError("This checkout already keeps its records outside")
     if _moved_from(home, root):
-        raise MoveError(f"An earlier move stopped just before the switch. This checkout still uses its own records. "
-                        f"Check {home}, set it aside and try again")
+        raise MoveError(f"{home} holds records that were moved from this checkout, and it can have newer ones. "
+                        "To use it again, run `use` with this folder. Do not delete it before you have checked it")
     if os.path.lexists(home) and (not home.is_dir() or os.listdir(home)):
         raise MoveError("Choose a new or empty records folder")
     orgs = _organizations(root)
@@ -364,12 +364,15 @@ def use(repo: Path, home: Path) -> dict:
     if os.path.lexists(root / POINTER):
         raise MoveError("This checkout already keeps its records outside")
     marker = read_marker(home)
-    if set(_inventory(root)) - _tracked(root):
+    if _own(root):
         raise MoveError("This checkout has its own records, and they would be hidden. Back them up and set them aside first")
     _write_json(root / POINTER, {"tool": TOOL, "schema": 1, "id": marker["id"], "home": str(home)})
-    if set(_inventory(root)) - _tracked(root):
-        (root / POINTER).unlink()
-        raise MoveError("A program wrote records to this checkout just now. Stop it and try again")
+    try:
+        if _own(root):
+            raise MoveError("A program wrote records to this checkout just now. Stop it and try again")
+    except BaseException:
+        (root / POINTER).unlink(missing_ok=True)
+        raise
     return {"using": str(home)}
 
 
@@ -407,35 +410,55 @@ def _absent(home: Path, labels: dict) -> tuple[list[str], list[str]]:
     return absent, kept
 
 
+def _tables(path: Path) -> dict[str, int]:
+    """Check a database and count the rows of each table."""
+    with closing(sqlite3.connect(Path(str(path).removeprefix("\\\\?\\")).as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+            raise sqlite3.DatabaseError("quick_check failed")
+        names = [name for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        return {name: db.execute('SELECT count(*) FROM "' + name.replace('"', '""') + '"').fetchone()[0] for name in names}
+
+
+def _starts_with(copy: Path, original: Path) -> bool:
+    with _open(copy) as new, _open(original) as old:
+        while block := old.read(1 << 20):
+            if new.read(len(block)) != block:
+                return False
+    return True
+
+
+def _is_json(path: Path) -> bool:
+    try:
+        json.loads(path.read_bytes())
+    except ValueError:
+        return False
+    return True
+
+
 def _damaged(original: Path, copy: Path) -> bool:
     """Return whether a moved file is no longer a good replacement for its original."""
     with _open(original) as stream:
         database = stream.read(len(_SQLITE)) == _SQLITE
-    before, after = original.stat(), copy.stat()
     if database:
         with _open(copy) as stream:
             if stream.read(len(_SQLITE)) != _SQLITE:
                 return True
         try:
-            with closing(sqlite3.connect(Path(str(copy).removeprefix("\\\\?\\")).as_uri() + "?mode=ro", uri=True)) as db:
-                return db.execute("PRAGMA quick_check").fetchall() != [("ok",)]
-        except sqlite3.DatabaseError:
+            before, after = _tables(original), _tables(copy)
+        except sqlite3.DatabaseError as exc:
+            if getattr(exc, "sqlite_errorcode", 0) & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise MoveError(f"{copy.name} is in use. Stop the program that uses it and try again") from None
             return True
+        # Work can remove rows. Losing most of a table means that something recreated it.
+        return any(after.get(name, -1) * 2 < count or name not in after for name, count in before.items())
+    if original.suffix == ".jsonl":  # Programs only add lines to these.
+        return not _starts_with(copy, original)
+    before, after = original.stat(), copy.stat()
     # The copy keeps the original's time, so an equal time means that nothing has rewritten it. Some drives round it.
-    if abs(before.st_mtime_ns - after.st_mtime_ns) < 2_000_000_000:
+    age = abs(before.st_mtime_ns - after.st_mtime_ns)
+    if not age or age < 2_000_000_000 and before.st_size == after.st_size:
         return _digest(original)[1] != _digest(copy)[1]
-    if before.st_size and not after.st_size or original.suffix == ".jsonl" and after.st_size < before.st_size:
-        return True
-    if original.suffix == ".json":
-        try:
-            json.loads(copy.read_bytes())
-        except ValueError:
-            try:
-                json.loads(original.read_bytes())
-            except ValueError:
-                return False  # It was not valid before either.
-            return True
-    return False
+    return bool(before.st_size and not after.st_size) or original.suffix == ".json" and not _is_json(copy) and _is_json(original)
 
 
 def remove_original(repo: Path, confirm: str | None = None) -> dict:
@@ -478,9 +501,14 @@ def status(repo: Path) -> dict:
         # Git's clean commands can remove the setting. The records are then safe but not in use.
         moved = default_home() if _moved_from(default_home(), root) is not None else None
         return {"records": str(root), "outside": False, **({"not_in_use": str(moved)} if moved else {})}
-    listed, present = _moved_from(home, root), _own(root)
-    return {"records": str(record_root(root)), "home": str(home), "outside": True,
-            "original_kept": listed is not None and bool(present), "changed_in_original": _changed(listed or {}, present)}
+    result = {"records": str(record_root(root)), "home": str(home), "outside": True}
+    listed = _moved_from(home, root)
+    try:
+        present = _own(root)
+    except (OSError, MoveError) as exc:
+        return {**result, "original_kept": None, "changed_in_original": None, "original_error": _reason(exc)}
+    return {**result, "original_kept": listed is not None and bool(present),
+            "changed_in_original": _changed(listed or {}, present)}
 
 
 def main(argv: list[str] | None = None) -> int:

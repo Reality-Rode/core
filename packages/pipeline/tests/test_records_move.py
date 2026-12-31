@@ -336,11 +336,11 @@ def test_an_interrupted_return_keeps_the_new_folder(checkout, home, monkeypatch)
     with pytest.raises(KeyboardInterrupt):
         go(checkout, home)
     assert new.exists()
-    with pytest.raises(MoveError, match="An earlier move stopped"):
+    with pytest.raises(MoveError, match="Do not delete it"):
         preview(checkout, home, now=LATER)
 
 
-@pytest.mark.parametrize("damage", ["empty", "zeros", "short", "database", "broken database", "json"])
+@pytest.mark.parametrize("damage", ["empty", "zeros", "short", "rewritten log", "database", "broken database", "new database", "json"])
 def test_the_original_stays_if_its_copy_is_damaged(checkout, home, damage):
     go(checkout, home)
     data = home / "default" / "data"
@@ -352,6 +352,11 @@ def test_the_original_stays_if_its_copy_is_damaged(checkout, home, damage):
         os.utime(log, ns=(entry.st_atime_ns, entry.st_mtime_ns))
     elif damage == "json":
         session.write_text('{"owner": "def')
+    elif damage == "rewritten log":
+        log.write_bytes(bytes(log.stat().st_size) + b'{"run": 2}\n')
+    elif damage == "new database":
+        (data / git_attribution._DATABASE).unlink()
+        database(data / git_attribution._DATABASE, ("CREATE TABLE path_writes (data_dir TEXT)",))
     elif damage == "database":
         (data / git_attribution._DATABASE).write_bytes(b"")
     elif damage == "broken database":
@@ -372,10 +377,64 @@ def test_the_original_stays_if_its_copy_is_damaged(checkout, home, damage):
 def test_normal_changes_after_a_move_do_not_look_like_damage(checkout, home):
     go(checkout, home)
     data = home / "default" / "data"
-    for file, text in ((data / "role-runs.jsonl", '{"run": 1}\n{"run": 2}\n'), (data / "role-sessions" / "one.json", "{}")):
-        file.write_text(text)
+    for file, mode, text in ((data / "role-runs.jsonl", "a", '{"run": 2}\n'), (data / "role-sessions" / "one.json", "w", "{}")):
+        with file.open(mode) as stream:
+            stream.write(text)
         os.utime(file, (LATER.timestamp(), LATER.timestamp()))
     assert remove_original(checkout, remove_original(checkout)["confirm"])["removed"]
+
+
+def test_a_log_can_grow_right_after_a_move(checkout, home):
+    go(checkout, home)
+    with (home / "default" / "data" / "role-runs.jsonl").open("a") as log:
+        log.write('{"run": 2}\n')
+    assert remove_original(checkout)["files"]
+
+
+def test_a_busy_database_is_not_called_damaged(checkout, home):
+    go(checkout, home)
+    with closing(sqlite3.connect(home / "default" / "data" / git_attribution._DATABASE)) as db:
+        db.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(MoveError, match="in use"):
+            remove_original(checkout)
+
+
+def test_a_lost_setting_never_calls_the_only_history_a_leftover(checkout, home):
+    go(checkout, home)
+    remove_original(checkout, remove_original(checkout)["confirm"])
+    (checkout / POINTER).unlink()
+    with pytest.raises(MoveError, match="can have newer ones.*run `use`.*Do not delete it"):
+        preview(checkout, home, now=LATER)
+    use(checkout, home)
+    assert resolve_org(checkout).data_dir == home / "default" / "data"
+
+
+def test_status_and_use_survive_an_unreadable_checkout(checkout, home, tmp_path, monkeypatch):
+    go(checkout, home)
+    other = tmp_path / "other"
+    (other / "knowledge").mkdir(parents=True)
+    calls, original = [], records_move._inventory
+
+    def second(root):
+        calls.append(root)
+        if len(calls) == 2:
+            raise MoveError("data/x is a link")
+        return original(root)
+
+    monkeypatch.setattr(records_move, "_inventory", second)
+    with pytest.raises(MoveError, match="is a link"):
+        use(other, home)
+    assert not (other / POINTER).exists()
+    monkeypatch.setattr(records_move, "_inventory", lambda root: (_ for _ in ()).throw(MoveError("data/x is a link")))
+    result = status(checkout)
+    assert result["home"] == str(home) and result["changed_in_original"] is None
+
+
+def test_the_receiver_survives_a_broken_organization(checkout, home):
+    with claude_receiver.Receiver(home, 0, lambda: resolve_org(checkout, "alpha").data_dir) as server:
+        write(checkout / "orgs" / "alpha" / "org.yaml", "id: [")
+        with pytest.raises(RecordsLocationError):
+            server.folder()
 
 
 def test_hidden_records_are_reported(checkout, home, tmp_path, monkeypatch, capsys):
