@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .alignment import score_alignment
-from .edit_requests import WRITER, asks_for_a_change, rules_out_edits
+from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_paste
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
@@ -1484,13 +1484,24 @@ def _match_opening(
 ) -> dict[str, Any]:
     """Match the start of a long message. A log or file pasted below the request must not choose the role."""
     kdir = Path(knowledge_dir) if knowledge_dir is not None else find_core_root() / "knowledge"
-    text = task.strip()
-    if len(text) > _OPENING and team is None and not _studio_manifest(kdir):  # Those can name a role anywhere.
+    text = without_paste(task).strip()
+    if len(text) <= _OPENING and text == task.strip():
+        return suggest_role(task, kdir, workflow_id, team=team)
+    if len(text) > _OPENING:
         text = text[:_OPENING].rsplit(maxsplit=1)[0]
-        if text.count("```") % 2:
-            text = text[:text.rindex("```")].strip() or text
-        return suggest_role(text, kdir, workflow_id, team=team) | {"task": task}
-    return suggest_role(task, kdir, workflow_id, team=team)
+    if text.count("```") % 2:
+        text = text[:text.rindex("```")].strip() or text
+    opening = suggest_role(text, kdir, workflow_id, team=team) | {"task": task}
+    studio = _studio_manifest(kdir)
+    if team is None and not studio:
+        return opening
+    # These can name the role for an assignment anywhere. Several names below the opening are part of a pasted text.
+    whole = suggest_role(task, kdir, workflow_id, team=team)
+    if not whole.get("ok"):
+        return opening if whole.get("error_code") == "REFUSE_ROLE" else whole
+    can_edit = _roles_that_may_edit(kdir, team)
+    gains = can_edit.get(whole["suggested_role"], True) and not can_edit.get(opening.get("suggested_role"), True)
+    return opening if gains and not studio else whole  # Studio limits edits by assigned paths, not by the role.
 
 
 def choose_start_role(

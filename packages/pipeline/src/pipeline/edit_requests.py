@@ -69,7 +69,7 @@ _NO_EDITS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     rf"\b(?:hands off|stay out of) (?:{_FILES}|everything){_END}",
     rf"\b(?:skip|hold off on|hold) (?:the |any |all )?(?:{_CHANGES}|editing){_END}",
     # "Add a dry-run option" and "Make the field read-only" are changes, so these must stand on their own.
-    rf"(?:^|[.;:!?(\n] ?){_ALONE}(?= ?(?:$|[.,;:!?)\n]))",
+    rf"(?:^|[.;!?(\n] ?){_ALONE}(?= ?(?:$|[.,;:!?)\n]))",
     rf"(?:, ?|\bbut ){_ALONE}{_STOP}",
     rf"\b(?:only|just|as|do) a dry[- ]run{_END}",
     r"\bdry[- ]run only\b",
@@ -95,6 +95,23 @@ _RESULT = re.compile(r"\b(?:so|it|that|which|when|where|if|because|they|users?)\
 # Text that the user quotes, such as an error message or a file header, sets no limit.
 _QUOTED = re.compile(r"```[\s\S]*?```|<!--[\s\S]*?-->|(?<!\w)\"[^\"\n]*\"(?!\w)|\u201c[^\u201d\n]*\u201d|(?<!\w)`[^`\n]+`(?!\w)")
 
+# Lines below "Log:" or "The output says:", up to an empty line. Only an instruction there still counts.
+_PASTE = re.compile(
+    r"^([^\n]*\b(?:logs?|output|errors?|trace|traceback|diff|results?|response|messages?|console|terminal|stderr|stdout|"
+    r"says|shows|prints|printed|returns|returned|config|configuration)\b[^\n]{0,40}:[ \t]*\n)((?:[ \t]*\S[^\n]*(?:\n|$))+)",
+    re.IGNORECASE | re.MULTILINE)
+_INSTRUCTION = re.compile(r"\s*(?:please |but |and |also )*(?:do not|don.t|dont|never|ask|wait|just|only|leave|hands off|this is)\b",
+                          re.IGNORECASE)
+
+
+def without_paste(text: str) -> str:
+    """Leave out a log or other output that the user pasted below a line such as "Log:"."""
+    return _PASTE.sub(r"\1", text)
+
+
+def _keep_instructions(found: re.Match[str]) -> str:
+    return found[1] + "\n".join(line for line in found[2].split("\n") if _INSTRUCTION.match(line)) + "\n"
+
 
 def _flat(text: str) -> str:
     return re.sub(r"[ \t\r\f\v]+", " ", re.sub("[\u2018\u2019\u00b4`]", "'", text)).strip()
@@ -111,7 +128,7 @@ def asks_for_a_change(text: str) -> bool:
 
 def rules_out_edits(text: str) -> bool:
     """True if the user says that nothing may be edited, or not before they agree."""
-    text = _flat(_QUOTED.sub(" x ", text))
+    text = _flat(_PASTE.sub(_keep_instructions, _QUOTED.sub(" x ", text)))
     text = re.sub(r" ?\n ?(?:[-*\u2022] )?", "\n", re.sub(r" ?(?:[\u2013\u2014]| -{1,2} ) ?", ". ", text)).replace("[", "(").replace("]", ")")
     text = re.sub(r"^[-*\u2022] ", "", text)
     opens_with_change = _CHANGE.match(text) is not None
