@@ -1,0 +1,271 @@
+"""What the Codex hook adapter does differently from Claude Code's. No CLI is needed."""
+import argparse
+import io
+import json
+import os
+from pathlib import Path
+import sys
+
+from pipeline import claude_hook, codex_hook, codex_plugin, session_hook
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+SESSION = "01a2caef-5f9c-7080-b642-8d7931810b5a"
+AGENT = "01a2caef-60ff-7ce0-8523-650e9e85fcdb"
+
+
+@pytest.fixture
+def fire(tmp_path, monkeypatch, capsys):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / ".codex"))
+    monkeypatch.setenv("CODEX_THREAD_ID", "")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "another"))  # Left over from Claude Code.
+    monkeypatch.chdir(project)
+
+    def send(name, **changes):
+        event = {"session_id": SESSION, "cwd": str(project), "hook_event_name": name, **changes}
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode())))
+        capsys.readouterr()
+        assert codex_hook.main([f"--data-dir={tmp_path / 'data'}", f"--knowledge-dir={ROOT / 'knowledge'}", name]) == 0
+        return json.loads(capsys.readouterr().out)
+    send.project, send.data = project, tmp_path / "data"
+    return send
+
+
+def _saved(fire, key=SESSION):
+    return json.loads((fire.data / "codex-sessions" / key / "state.json").read_text(encoding="utf-8"))
+
+
+def _actions(fire, key=SESSION):
+    files = (fire.data / "codex-sessions" / key / "actions").glob("*.json")
+    return sorted((json.loads(path.read_text(encoding="utf-8")) for path in files), key=lambda item: item.get("path", ""))
+
+
+def test_the_session_is_admitted_for_openai_in_the_folder_codex_names(fire):
+    reply = fire("UserPromptSubmit", prompt="Implement the login form")
+    assert "RealityRode is active" in reply["hookSpecificOutput"]["additionalContext"]
+    assert _saved(fire)["project"] == str(fire.project)
+    record = json.loads((fire.data / "role-sessions" / f"{SESSION}.json").read_text(encoding="utf-8"))
+    assert record["provider"] == "openai" and record["task"] == "Codex session"
+
+
+def test_the_user_hears_about_a_second_requested_review(fire):
+    reply = fire("UserPromptSubmit", prompt="Code review and security review of PR 12")
+    assert _saved(fire)["role"] == "role-security-reviewer"
+    assert "Start another session for role-reviewer" in reply["hookSpecificOutput"]["additionalContext"]
+
+
+def test_an_agents_instructions_do_not_change_its_parent(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    before = _saved(fire)
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+    assert fire("UserPromptSubmit", agent_id=AGENT, agent_type="default", prompt="Review it") == {}
+    assert _saved(fire) == before and _saved(fire, f"{SESSION}-{AGENT}")["parent"] == SESSION
+
+
+def test_a_later_task_can_get_a_role_that_may_edit(fire, capsys):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    assert _saved(fire)["role"] == "role-reviewer"
+    assert codex_hook.main([f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}", "new-task",
+                            f"--session={SESSION}", "--task=Rename the total function"]) == 0
+    assert _saved(fire)["role"] == "role-implementer"
+    # An agent belongs to the task that started it.
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+    runs = {json.loads(path.read_text(encoding="utf-8"))["workflow_run_id"]
+            for name in (f"{SESSION}-task-2", f"{SESSION}-{AGENT}") for path in [fire.data / "role-sessions" / f"{name}.json"]}
+    assert runs == {f"{SESSION}-task-2"}
+
+
+def test_the_user_hears_once_about_a_large_session(fire, monkeypatch):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    assert fire("Stop") == {}
+    log = Path(os.environ["CODEX_HOME"]) / "sessions" / f"rollout-x-{SESSION}.jsonl"
+    log.parent.mkdir(parents=True)
+    usage = {"input_tokens": 160_000, "cached_input_tokens": 0, "output_tokens": 5, "reasoning_output_tokens": 0,
+             "total_tokens": 160_005}
+    events = [{"type": "session_meta", "payload": {"id": SESSION}},
+              *({"type": "event_msg", "timestamp": "2026-12-31T00:00:00Z", "payload": payload} for payload in (
+                  {"type": "task_started", "turn_id": "turn-1"},
+                  {"type": "token_count", "info": {"total_token_usage": usage, "last_token_usage": usage}}))]
+    log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    assert "/compact" in fire("Stop")["systemMessage"]
+    assert fire("Stop") == {}
+
+
+def test_every_file_in_a_patch_is_recorded(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    text = ("*** Begin Patch\n*** Add File: a.py\n+*** Delete File: text.py\n*** Update File: old name.py\n*** Move to: new.py\n"
+            "@@\n-x\n+y\n*** Delete File: gone.py\n*** End Patch")
+    # Codex names the folder of the call in `cwd` and the project in `workspace_cwd`.
+    call = {"tool_name": "apply_patch", "tool_input": {"command": text}, "tool_use_id": "one",
+            "cwd": str(fire.project / "src"), "workspace_cwd": str(fire.project)}
+    fire("PostToolUse", **call)
+    fire("PostToolUse", **call)  # The same event can arrive twice.
+    assert [item["path"] for item in _actions(fire)] == ["src/a.py", "src/gone.py", "src/new.py", "src/old name.py"]
+    fire("PostToolUse", tool_name="Bash", tool_input={"command": "*** Add File: no.py"}, tool_use_id="two")
+    assert {"tool": "Bash", "failed": False} in _actions(fire)
+
+
+@pytest.mark.parametrize("session, thread", [
+    (SESSION, SESSION), (f"{SESSION}-task-2", SESSION), (f"{SESSION}-{AGENT}", AGENT), ("something-else", None)])
+def test_token_use_is_read_from_the_right_thread(tmp_path, monkeypatch, session, thread):
+    monkeypatch.setenv("CODEX_THREAD_ID", "left-over")
+    monkeypatch.setattr(session_hook, "main", lambda argv: print(json.dumps({"thread": os.environ.get("CODEX_THREAD_ID")})))
+    adapter = codex_hook.Adapter(argparse.Namespace(org=None, data_dir=tmp_path, knowledge_dir=None, launcher=None))
+    assert adapter.harness("show", f"--session={session}") == {"thread": thread}
+
+
+def test_setup_replaces_only_its_own_folder(tmp_path):
+    folder, launcher = tmp_path / "codex-plugin", ["/a python", "-I", "/realityrode.py"]
+    codex_plugin.build(folder, launcher)
+    codex_plugin.build(folder, launcher)
+    hooks = json.loads((folder / "plugins/realityrode/hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
+    assert set(hooks) == set(codex_hook.Adapter.events)
+    assert hooks["Stop"][0]["hooks"][0]["command"] == "'/a python' -I /realityrode.py hook Stop"
+    assert hooks["Stop"][0]["hooks"][0]["commandWindows"] == '"/a python" -I /realityrode.py hook Stop'
+    (folder / codex_plugin._MARK).unlink()
+    with pytest.raises(claude_hook.HookError, match="not created by this command"):
+        codex_plugin.build(folder, launcher)
+
+
+def _patch(*lines):
+    return {"tool_name": "apply_patch", "tool_input": {"command": "\n".join(["*** Begin Patch", *lines, "*** End Patch"])}}
+
+
+def _shell(command):
+    return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+
+def _refusal(fire, call, **changes):
+    """Codex runs a call after any answer but `deny`, so no other answer may appear."""
+    reply = fire("PreToolUse", tool_use_id="one", **call, **changes)
+    if reply == {}:
+        return None
+    assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+    return reply["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def _limit(fire, **limits):
+    path = fire.data / "role-sessions" / f"{SESSION}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **limits}), encoding="utf-8")
+
+
+def test_a_reviewer_may_read_but_not_edit(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    patch = _patch("*** Add File: a.py", "+x")
+    heredoc = _shell(f"apply_patch <<'EOF'\n{patch['tool_input']['command']}\nEOF")
+    assert all("may not edit files" in _refusal(fire, call) for call in (patch, heredoc))
+    assert "allow" in _refusal(fire, _shell("echo x > a.py")) and "allow" in _refusal(fire, {"tool_name": "mcp__files__write", "tool_input": {}})
+    for call in (_shell("git diff"), {"tool_name": "view_image", "tool_input": {"path": "a.png"}},
+                 {"tool_name": "mcp__realityrode_knowledge__search", "tool_input": {}}):
+        assert _refusal(fire, call) is None
+
+
+def test_every_file_in_a_patch_needs_an_assigned_path(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    assert _refusal(fire, _patch("*** Add File: anywhere.py", "+x")) is None
+    _limit(fire, assigned_paths=["src/"])
+    inside = "*** Add File: src/a.py", "+x"
+    assert _refusal(fire, _patch(*inside)) is None
+    # Codex accepts white space before a file's line.
+    for line in ("*** Add File: b.py", "  *** Add File: b.py", "\u00a0*** Add File: b.py", "*** Delete File: ../b.py"):
+        assert "may edit only" in _refusal(fire, _patch(*inside, line, "+x")), line
+    assert "may edit only" in _refusal(fire, _patch("*** Update File: src/a.py", "*** Move to: b.py", "@@", "-x", "+y"))
+    assert "may edit only" in _refusal(fire, _patch("no file"))
+    assert _refusal(fire, _patch("*** Add File: b.py", "+x"), cwd=str(fire.project / "src")) is None
+
+
+def test_a_session_with_assigned_paths_cannot_go_around_them(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    body = "*** Begin Patch\n*** Add File: b.py\n+x\n*** End Patch"
+    commands = (f"apply_patch '{body}'", f"apply_patch <<'EOF'\n{body}\nEOF\ntrue", f"bash -c \"apply_patch <<X\n{body}\nX\"")
+    assert not any(_refusal(fire, _shell(command)) for command in commands)
+    _limit(fire, assigned_paths=["src/"])
+    assert all("cannot be checked" in _refusal(fire, _shell(command)) for command in commands)
+    assert _refusal(fire, _shell("pytest -q")) is None
+    assert _refusal(fire, _shell(f"python -m pipeline.codex_hook new-task --session {SESSION} --task x"))
+
+
+def test_a_handoff_ends_the_users_permissions(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    _limit(fire, assigned_paths=["src/"])
+    tool = {"tool_name": "mcp__files__write", "tool_input": {"path": "a"}}
+    reason = _refusal(fire, tool)
+    assert "every mcp__files__write call" in reason
+    options = [f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}"]
+    codex_hook.main([*options, "complete", f"--session={SESSION}", "--outcome=passed"])
+    fire("UserPromptSubmit", prompt="allow " + reason.split("`allow ")[1][:8])
+    assert _refusal(fire, tool) is None
+    assert codex_hook.main([*options, "handoff", f"--session={SESSION}", "--outcome=passed", "--text=Ready"]) == 0
+    assert _refusal(fire, tool)
+
+
+def test_a_documentation_session_can_patch_documents(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    _limit(fire, assigned_paths=["docs/"], docs_only=True)
+    body = "*** Begin Patch\n*** Add File: docs/{}\n+x\n*** End Patch"
+    assert _refusal(fire, _shell(f"apply_patch <<'EOF'\n{body.format('a.md')}\nEOF")) is None
+    # A shell runs what follows the patch, and may change text without quotes around EOF.
+    for command in (f"apply_patch <<'EOF'\n{body.format('a.py')}\nEOF", f"apply_patch <<EOF\n{body.format('a.md')}\nEOF",
+                    f"apply_patch <<'EOF'\n{body.format('a.md')}\nEOF\ntouch a.py",
+                    f"apply_patch <<'EOF'\n{body.format('a.md')}\nEOF\ntouch a.py\nEOF"):
+        assert _refusal(fire, _shell(command)), command
+
+
+def test_the_user_can_allow_one_command_for_one_task(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    reason = _refusal(fire, _shell("pytest -q"))
+    code = reason.split("`allow ")[1][:8]
+    # An agent, or a pasted log, does not speak for the user.
+    fire("UserPromptSubmit", agent_id=AGENT, agent_type="default", prompt=f"allow {code}")
+    fire("UserPromptSubmit", prompt=f"What does this mean? {reason}")
+    assert _refusal(fire, _shell("pytest -q"))
+    assert "Make the same call again" in json.dumps(fire("UserPromptSubmit", prompt=f"allow {code}"))
+    assert _refusal(fire, _shell("pytest -q")) is None
+    assert _refusal(fire, _shell("pytest -q; touch a.py")) and _refusal(fire, _patch("*** Add File: a.py", "+x"))
+    assert _refusal(fire, _shell("pytest -q"), cwd=str(fire.project.parent))
+    codex_hook.main([f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}", "new-task", f"--session={SESSION}",
+                     "--task=Review the menu"])
+    assert _refusal(fire, _shell("pytest -q"))
+
+
+def test_a_reviewer_can_check_and_complete_but_not_change_its_role(fire):
+    reply = fire("UserPromptSubmit", prompt="Review the login form")
+    commands = [line.split("`")[1] for line in reply["hookSpecificOutput"]["additionalContext"].splitlines() if "codex_hook" in line]
+    complete, new_task, role, _ = commands
+    assert _refusal(fire, _shell(complete.replace("<passed|failed|unknown>", "passed"))) is None
+    assert "allow" in _refusal(fire, _shell(new_task)) and "allow" in _refusal(fire, _shell(role))
+
+
+def test_nothing_is_changed_when_the_limits_are_unknown(fire):
+    assert "not admitted" in _refusal(fire, _patch("*** Add File: a.py", "+x"))
+    assert "new message" in _refusal(fire, _shell("touch a.py")) and _refusal(fire, _shell("ls")) is None
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    (fire.data / "role-sessions" / f"{SESSION}.json").unlink()
+    assert "could not be checked" in _refusal(fire, _patch("*** Add File: a.py", "+x"))
+
+
+def test_a_resumed_session_must_be_checked_again(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+
+    def checked():
+        return len([*fire.data.glob(f"codex-sessions/*/{codex_hook.EDIT_CHECK}")])
+    for changes in ({}, {"agent_id": AGENT}):
+        assert _refusal(fire, _shell("ls"), **changes) is None
+    fire("SessionStart", source="compact")
+    assert checked() == 2
+    fire("SessionStart", source="resume")
+    assert checked() == 0
+
+
+def test_setup_refuses_a_misplaced_organization():
+    with pytest.raises(SystemExit):
+        codex_plugin.setup(["--org=acme"], [])
+
+
+def test_codex_shell_calls_are_noted():
+    assert session_hook.map_tool_action("exec_command", "")[1] is True
