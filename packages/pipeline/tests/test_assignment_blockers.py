@@ -5,7 +5,6 @@ import pytest
 
 from pipeline import authoring, run_management, session_hook
 from pipeline.org_context import resolve_org
-from pipeline.session_management import manage_sessions
 from pipeline.team_maps import installed_teams
 from pipeline.team_setup import add_team_workflow, create_team
 from pipeline.workflow_access import WorkflowAccess
@@ -65,6 +64,9 @@ def _blockers(org, proposal_id):
     return run_management.manage_runs(org, {"action": "list", "proposal_id": proposal_id})
 
 
+CLEAR = {"ok": True, "runs": [], "sessions": [], "open_sessions": 0}
+
+
 @pytest.mark.parametrize(("kind", "key"), [("workflow", "unused"), ("role", "role-unused")])
 def test_unrelated_work_permits_staged_assignment(assignment, kind, key):
     org, controller = assignment
@@ -75,7 +77,7 @@ def test_unrelated_work_permits_staged_assignment(assignment, kind, key):
     before_run = controller.inspect("other-run")
     session_path = org.data_dir / "role-sessions" / "other-session.json"
     before_session = session_path.read_bytes()
-    assert _blockers(org, proposal_id) == {"ok": True, "runs": [], "sessions": []}
+    assert _blockers(org, proposal_id) == CLEAR
     assert _promote(org, proposal_id)["proposal"]["status"] == "promoted"
     assert future.is_file()
     result = add_team_workflow(org.code_root, org.org_id, {"team_id": "alpha", "workflow_id": "unused"})
@@ -93,52 +95,45 @@ def test_unrelated_work_permits_staged_assignment(assignment, kind, key):
     ("workflow", "other", "workflows/other.md"),
     ("role", "role-first", "role-first.md"),
 ])
-def test_current_direct_session_blocks_only_its_definition_until_closed(assignment, kind, key, relpath):
+def test_only_a_managed_run_blocks_a_change_to_a_definition_in_use(assignment, kind, key, relpath):
     org, controller = assignment
     target = org.knowledge_dir / relpath
-    original = target.read_text(encoding="utf-8")
-    draft = original + "\nChanged active definition.\n"
+    draft = target.read_text(encoding="utf-8") + "\nChanged active definition.\n"
     proposal_id = _stage(org, kind, key, target, draft)
-    blockers = _blockers(org, proposal_id)
-    session, = blockers["sessions"]
-    assert session["session_id"] == "other-session"
-    assert session["block_reason"]
-    assert session["team_id"] is None and session["can_cancel"]
-    assert "task" not in session
     session_path = org.data_dir / "role-sessions" / "other-session.json"
-    original_session = json.loads(session_path.read_bytes())
-
-    with pytest.raises(run_management.RunRequestError, match="affected sessions"):
-        _promote(org, proposal_id)
-    assert target.read_text(encoding="utf-8") == original
-    assert manage_sessions(org, {
-        "action": "cancel_session", "reference": session["reference"], "expected_revision": session["revision"],
-        "team_id": session["team_id"], "confirmed": True,
-    }) == {"ok": True}
-    ended = json.loads(session_path.read_bytes())
-    assert ended["cancelled"] is True and ended["completed"] is True and ended["cancelled_at"]
-    for field in ("session_id", "turn", "task", "workflow_id", "role_id"):
-        assert ended[field] == original_session[field]
+    original_session = session_path.read_bytes()
+    blockers = _blockers(org, proposal_id)
+    assert blockers["sessions"] == [] and blockers["open_sessions"] == 1
 
     if kind == "role":
-        managed, = _blockers(org, proposal_id)["runs"]
+        managed, = blockers["runs"]
         assert managed["run_id"] == "other-run" and managed["block_reason"]
         with pytest.raises(run_management.RunRequestError, match="affected managed runs"):
             _promote(org, proposal_id)
         assert run_management.manage_runs(org, {
             "action": "cancel", "run_id": managed["run_id"], "expected_version": managed["version"],
         }) == {"ok": True}
-    assert _blockers(org, proposal_id) == {"ok": True, "runs": [], "sessions": []}
+    assert _blockers(org, proposal_id) == CLEAR | {"open_sessions": 1}
     assert _promote(org, proposal_id)["proposal"]["status"] == "promoted"
     assert target.read_text(encoding="utf-8") == draft
     assert controller.inspect("other-run")["status"] == ("cancelled" if kind == "role" else "ready")
+    assert session_path.read_bytes() == original_session
+
+    def readmit(session, task):
+        return session_hook.admit_session(
+            session, task, workflow_id="other", knowledge_dir=org.knowledge_dir, data_dir=org.data_dir,
+            repo=org.code_root, auto_role=True)["pack_text"]
+
+    if kind == "role":
+        assert "Changed active definition." not in readmit("other-session", "Review the fixture")
+        assert "Changed active definition." in readmit("next-session", "Review the fixture")
 
 
 def test_unchanged_workflow_does_not_block_assignment_with_open_session(assignment):
     org, _ = assignment
     target = org.knowledge_dir / "workflows/other.md"
     proposal_id = _stage(org, "workflow", "other", target, target.read_text(encoding="utf-8"))
-    assert _blockers(org, proposal_id) == {"ok": True, "runs": [], "sessions": []}
+    assert _blockers(org, proposal_id) == CLEAR
     assert _promote(org, proposal_id)["proposal"]["status"] == "promoted"
     assert add_team_workflow(org.code_root, org.org_id, {"team_id": "alpha", "workflow_id": "other"})["ok"]
 
@@ -158,7 +153,7 @@ def test_adding_workflow_membership_preserves_existing_managed_team_pin(assignme
     assert access.controller().inspect("other-run") == without_team
 
 
-def test_direct_blockers_ignore_completed_and_other_organization_sessions(assignment):
+def test_open_session_count_ignores_completed_and_other_organization_sessions(assignment):
     org, _ = assignment
     path = org.data_dir / "role-sessions" / "other-session.json"
     state = json.loads(path.read_bytes())
@@ -170,7 +165,7 @@ def test_direct_blockers_ignore_completed_and_other_organization_sessions(assign
 
     target = org.knowledge_dir / "workflows/other.md"
     proposal_id = _stage(org, "workflow", "other", target, target.read_text(encoding="utf-8") + "Edit.\n")
-    assert _blockers(org, proposal_id) == {"ok": True, "runs": [], "sessions": []}
+    assert _blockers(org, proposal_id) == CLEAR
     assert _promote(org, proposal_id)["proposal"]["status"] == "promoted"
     assert cross_org.read_bytes() == previous
 
@@ -180,7 +175,7 @@ def test_invalid_current_workflow_is_lookup_failure_for_role_impact(assignment):
     target = org.knowledge_dir / "roles/role-unused.md"
     proposal_id = _stage(org, "role", "role-unused", target, target.read_text(encoding="utf-8") + "Edit.\n")
     _write_definition(org, "workflow", "malformed", schema_version=9)
-    assert _blockers(org, proposal_id) == {"ok": True, "runs": [], "sessions": []}
+    assert _blockers(org, proposal_id) == CLEAR
 
     live_workflow = org.knowledge_dir / "workflows/managed.md"
     live_workflow.write_text(live_workflow.read_text(encoding="utf-8").replace('"schema_version": 2', '"schema_version": 9'),

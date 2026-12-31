@@ -404,8 +404,12 @@ def run_benchmark(
     knowledge_dir: Path | None = None,
     active_roles: Sequence[str] | None = None,
     split: str = "all",
+    team: session_hook._TeamAdmission | None = None,
 ) -> dict[str, Any]:
-    """Execute the benchmark suite (or a single split) and return the structured report dict."""
+    """Execute the benchmark suite (or a single split) and return the structured report dict.
+
+    With a team, requests are routed as in a session in that team's project.
+    """
     if split not in VALID_SPLITS:
         raise ValueError(f"Invalid split {split!r}; expected one of {VALID_SPLITS}")
     sdir = Path(suite_dir) if suite_dir is not None else default_suite_dir()
@@ -557,7 +561,7 @@ def run_benchmark(
 
         elif kind == "routing":
             kdir = Path(c["knowledge_dir"]) if c["knowledge_dir"] else default_kdir
-            res = session_hook.suggest_role(c["task"], knowledge_dir=kdir)
+            res = session_hook.suggest_role(c["task"], knowledge_dir=kdir, team=None if c["knowledge_dir"] else team)
             routed_ok = bool(res.get("ok"))
             refusal = res.get("error_code")
             suggested = str(res.get("suggested_role") or "")
@@ -740,8 +744,8 @@ def run_benchmark(
 
         elif kind == "metamorphic":
             kdir = Path(c["knowledge_dir"]) if c["knowledge_dir"] else default_kdir
-            base_res = session_hook.suggest_role(c["base"]["task"], knowledge_dir=kdir)
-            var_res = session_hook.suggest_role(c["variant"]["task"], knowledge_dir=kdir)
+            base_res = session_hook.suggest_role(c["base"]["task"], knowledge_dir=kdir, team=None if c["knowledge_dir"] else team)
+            var_res = session_hook.suggest_role(c["variant"]["task"], knowledge_dir=kdir, team=None if c["knowledge_dir"] else team)
             routed_ok = bool(base_res.get("ok") and var_res.get("ok"))
             base_role = str(base_res.get("suggested_role") or "")
             var_role = str(var_res.get("suggested_role") or "")

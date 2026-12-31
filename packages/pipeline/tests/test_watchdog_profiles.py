@@ -207,7 +207,7 @@ def test_confirming_snapshot_keeps_timeout_diagnostic(monkeypatch, tmp_path):
     assert check["diagnostic"] == "git-timeout" and check["reasons"] == ["Timed out"]
 
 
-def test_artist_ticket_recovers_with_files_and_new_policy(routed_studio, harness):
+def test_artist_ticket_recovers_with_files_after_a_policy_change(routed_studio, harness):
     cli, project, _ = routed_studio
     root, _ = harness
     org = resolve_org(root, "example")
@@ -228,11 +228,11 @@ def test_artist_ticket_recovers_with_files_and_new_policy(routed_studio, harness
     policy = next(org.knowledge_dir.rglob("policy-studio-authorization.md"))
     policy.write_text(policy.read_text(encoding="utf-8") + "\nUpdated requirement.\n", encoding="utf-8")
     stale = cli("record", *args, "--actions", "edit_file", "--outcome", "passed", ok=False)
-    assert "policy-studio-authorization" in stale["error"] and "ack-reset" in stale["error"]
+    assert "ack-reset" in stale["error"]
     assert cli("watchdog", *args, "--ack-reset")["checkpoint"]["remaining"] == "sleeve fold"
     refreshed = cli("admit", *args, "--task", "Resume the same ticket", "--auto-role")
     assert refreshed["watchdog_checkpoint"]["revision"] == "06"
-    assert "policy-studio-authorization" in refreshed["pack_changes"]["updated"]
+    assert "Updated requirement." not in refreshed["pack_text"]
     current = json.loads(session.read_bytes())
     for field in ("task", "role_id", "studio_mode", "assigned_paths", "admitted_at", "git_baseline"):
         assert current[field] == original[field]
