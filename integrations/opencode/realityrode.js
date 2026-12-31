@@ -1,6 +1,6 @@
 // The OpenCode side of RealityRode. It passes events to `pipeline.opencode_hook` and adds the role to each request.
 import { execFile } from "node:child_process"
-import { readFileSync, writeFileSync } from "node:fs"
+import { readFileSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 const TOOLS = { bash: "Bash", edit: "Edit", write: "Write" }
@@ -8,11 +8,12 @@ const TOOLS = { bash: "Bash", edit: "Edit", write: "Write" }
 const READING = new Set(["glob", "grep", "list", "list_mcp_resource_templates", "list_mcp_resources", "question", "read",
   "read_mcp_resource", "skill", "task", "todoread", "todowrite", "webfetch", "websearch"])
 const POSIX = /(^|[\\/])(ba|z)?sh(\.exe)?$/i
-const quoted = (part) => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", `'"'"'`)}'`
+const quoted = (part, posix) => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", posix ? `'"'"'` : "''")}'`
 
 export const create = (launcher) => async ({ client, directory }) => {
   const sessions = new Map()
   const running = new Set()
+  const commands = new Set()
   const env = { ...process.env }
 
   const hook = (name, event) => {
@@ -43,9 +44,16 @@ export const create = (launcher) => async ({ client, directory }) => {
   const owner = async (id) => {
     for (;;) {
       const { data } = await client.session.get({ path: { id } })
-      if (!data?.parentID) return id
+      if (!data) return
+      if (!data.parentID) return id
       id = data.parentID
     }
+  }
+
+  const written = (session) => {
+    try {
+      return statSync(session.file).mtimeMs
+    } catch {}
   }
 
   const named = (id, session) => session.owner === id ? { session_id: id } : { session_id: session.owner, agent_id: id }
@@ -53,9 +61,10 @@ export const create = (launcher) => async ({ client, directory }) => {
   return {
     config: async (config) => {
       if (config.shell) env.SHELL = config.shell // The session notes hold commands for this shell.
-      const doctor = [...launcher, "doctor"].map((part) => quoted(part.replaceAll("\\", "/"))).join(" ")
+      const posix = process.platform !== "win32" || POSIX.test(env.SHELL ?? "")
+      const doctor = [...launcher, "doctor"].map((part) => quoted(part.replaceAll("\\", "/"), posix)).join(" ")
       // PowerShell needs this before a quoted program.
-      const call = process.platform === "win32" && doctor.startsWith("'") && !POSIX.test(env.SHELL ?? "") ? "& " : ""
+      const call = !posix && doctor.startsWith("'") ? "& " : ""
       config.mcp = { "realityrode-knowledge": { type: "local", command: [...launcher, "knowledge"] }, ...config.mcp }
       config.command = { ...config.command }
       for (const name of ["check", "complete"]) {
@@ -67,21 +76,32 @@ export const create = (launcher) => async ({ client, directory }) => {
       }
     },
 
+    "command.execute.before": async ({ command, sessionID }) => {
+      if (command.startsWith("realityrode-")) commands.add(sessionID)
+    },
+
     "chat.message": async (_, { message, parts }) => {
       const id = message.sessionID
+      const command = commands.delete(id)
       let session = sessions.get(id)
-      const first = !session
+      const first = !session?.owner
       if (first) sessions.set(id, session = { owner: await owner(id) })
+      if (!session.owner) {
+        session.notice = "RealityRode is not active: OpenCode did not return this session. Tell the user, who can send the message again."
+        return show({ systemMessage: session.notice })
+      }
       const main = session.owner === id
       if (first && main) await show(await hook("SessionStart", { session_id: id, source: "startup" }))
       const reply = await hook(main ? "UserPromptSubmit" : "SubagentStart", {
         ...named(id, session),
         provider: message.model?.providerID,
-        ...(main ? { prompt: parts.filter((part) => part.type === "text" && !part.synthetic).map((part) => part.text).join("\n") }
+        // The text of RealityRode's own commands must not choose the role.
+        ...(main ? { prompt: command ? "" : parts.filter((part) => part.type === "text" && !part.synthetic).map((part) => part.text).join("\n") }
           : { agent_type: message.agent }),
       })
       session.file = reply.context_file ?? session.file
       session.notice = reply.hookSpecificOutput?.additionalContext ?? (reply.context_file ? undefined : reply.systemMessage)
+      session.noticed = written(session)
       await show(reply)
     },
 
@@ -95,12 +115,13 @@ export const create = (launcher) => async ({ client, directory }) => {
           system.push("RealityRode is not active: the role's instructions could not be read. Tell the user.")
         }
       }
-      if (session.notice) system.push(session.notice)
+      // The file is new after a change of task or role, so the notice is out of date.
+      if (session.notice && session.noticed === written(session)) system.push(session.notice)
     },
 
     "tool.execute.after": async ({ tool, sessionID, callID, args }) => {
       const session = sessions.get(sessionID)
-      if (!session || READING.has(tool)) return
+      if (!session?.owner || READING.has(tool)) return
       await show(await hook("PostToolUse", {
         ...named(sessionID, session), tool_name: TOOLS[tool] ?? tool, tool_use_id: callID,
         tool_input: { command: args?.command ?? args?.patchText, file_path: args?.filePath },
@@ -110,7 +131,7 @@ export const create = (launcher) => async ({ client, directory }) => {
     event: async ({ event }) => {
       const id = event.properties?.sessionID ?? event.properties?.info?.id
       const session = sessions.get(id)
-      if (!session) return
+      if (!session?.owner) return
       const main = session.owner === id
       if (event.type === "session.idle") await show(await hook(main ? "Stop" : "SubagentStop", named(id, session)))
       if (event.type === "session.deleted") {
@@ -123,7 +144,10 @@ export const create = (launcher) => async ({ client, directory }) => {
       await Promise.all(running)
       for (const [id, session] of sessions) {
         // The next session then records unfinished work. A resumed session removes this mark.
-        if (session.owner === id && session.file) writeFileSync(join(dirname(session.file), "ended"), "")
+        if (session.owner !== id || !session.file) continue
+        try {
+          writeFileSync(join(dirname(session.file), "ended"), "")
+        } catch {} // The folder may have been removed. The other sessions still need their mark.
       }
     },
   }

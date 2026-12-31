@@ -82,7 +82,7 @@ def _has(request, pack):
 
 def _command(request, name, **values):
     """Take one of RealityRode's own commands from the session notes."""
-    [line] = [line for line in request.system.splitlines() if f" {name} --session " in line]
+    line = next(line for line in request.system.splitlines() if f" {name} --session " in line)
     return re.sub(r"<([^>]*)>", lambda found: values[found[1].split("|")[0]], line.split("`")[1])
 
 
@@ -164,14 +164,32 @@ def test_the_plugin_adds_its_commands_and_the_knowledge_server(opencode, install
     assert "realityrode-knowledge_search" in names, names
 
 
+def test_a_command_does_not_choose_the_role(opencode, installed):
+    session = opencode.run("", steps(), "--command", "realityrode-check").session
+    assert _sessions(installed) == {}
+    opencode.run("Implement the login form", steps(), resume=session)
+    assert _sessions(installed)[session]["role_id"] == "role-implementer"
+
+
+def test_the_reminder_about_a_new_task_ends_with_the_new_task(opencode, installed):
+    session = opencode.run("Implement the login form", lambda request: steps(
+        shell("complete", _command(request, "complete", passed="passed")))(request)).session
+    run = opencode.run("Rename the total function", lambda request: steps(
+        shell("look", "echo look"), shell("new", _command(request, "new-task", **{"short summary": "Rename the total function"})),
+        shell("after", "echo after"))(request), resume=session)
+    seen = ["already recorded the previous task" in request.system for request in run.requests]
+    assert seen == [True, True, False, False], seen
+    assert _sessions(installed)[f"{session}-task-2"]["role_id"] == "role-implementer"
+
+
 def test_failed_admission_reaches_the_model(opencode, checkout, installed):
     shutil.rmtree(checkout / "knowledge" / "roles")
     run = opencode.run("Implement the login form", steps())
     assert "RealityRode is not active for this session" in run.requests[0].system
 
 
-def test_a_missing_python_program_reaches_the_model(opencode, installed):
-    plugin = installed / "opencode-plugin" / "realityrode.js"
+def test_a_missing_python_program_reaches_the_model(opencode, checkout, installed):
+    plugin = checkout / "integrations" / "opencode" / "local.js"
     text = plugin.read_text(encoding="utf-8")
     plugin.write_text(text.replace(json.dumps(sys.executable), '"/missing/python"'), encoding="utf-8")
     assert plugin.read_text(encoding="utf-8") != text

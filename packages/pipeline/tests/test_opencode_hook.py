@@ -77,6 +77,21 @@ def test_a_new_role_replaces_the_context_and_keeps_the_provider(fire):
     assert _saved(fire)["role"] == "role-reviewer" and _record(fire)["provider"] == "xai"
 
 
+def test_a_later_task_can_get_a_role_that_may_edit(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    assert _saved(fire)["role"] == "role-reviewer"
+    assert opencode_hook.main([*fire.options, "new-task", f"--session={SESSION}", "--task=Rename the total function"]) == 0
+    assert _saved(fire)["role"] == "role-implementer"
+
+
+def test_the_check_ignores_the_project_of_another_application(fire, capsys):
+    fire("SessionStart", source="startup")
+    fire.project.parent.joinpath("another").mkdir()
+    opencode_plugin.doctor([*fire.options, "--json"], [sys.executable, str(ROOT / "integrations" / "opencode" / "realityrode.py")])
+    [project] = [item for item in json.loads(capsys.readouterr().out)["checks"] if item["name"] == "Project"]
+    assert project["detail"] == str(fire.project)
+
+
 @pytest.mark.parametrize(("tool", "values", "paths"), [
     ("Edit", {"file_path": "src/a.py"}, {"src/a.py"}),
     ("apply_patch", {"command": "*** Begin Patch\n*** Add File: b.py\n+x\n*** Delete File: c.py\n*** End Patch"}, {"b.py", "c.py"}),
@@ -90,12 +105,13 @@ def test_edited_files_are_recorded(fire, tool, values, paths):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Only Windows has PowerShell as the default shell")
-@pytest.mark.parametrize(("shell", "start"), [("", "& '"), (r"C:\Program Files\Git\bin\bash.exe", "'")])
+@pytest.mark.parametrize(("shell", "start"), [
+    ("", "& 'C:/O''Brien x/"), (r"C:\Program Files\Git\bin\bash.exe", "'C:/O'\"'\"'Brien x/")])
 def test_commands_fit_the_users_shell_on_windows(fire, monkeypatch, shell, start):
     monkeypatch.setenv("SHELL", shell)
-    monkeypatch.setattr(sys, "executable", r"C:\a folder\python.exe")
+    monkeypatch.setattr(sys, "executable", r"C:\O'Brien x\python.exe")
     path = Path(fire("UserPromptSubmit", prompt=IMPLEMENT)["context_file"])
-    assert f"`{start}C:/a folder/python.exe' " in path.read_text(encoding="utf-8")
+    assert f"`{start}python.exe' " in path.read_text(encoding="utf-8")
 
 
 def test_setup_keeps_a_file_that_someone_else_wrote(tmp_path):

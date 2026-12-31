@@ -38,7 +38,13 @@ class Adapter(claude_hook.Adapter):
         command = super().command(*arguments)
         # OpenCode uses PowerShell on Windows unless the user chose another shell. PowerShell needs this before a quoted program.
         shell = os.environ.get("SHELL", "").replace("\\", "/").rpartition("/")[2].lower().removesuffix(".exe")
-        return f"& {command}" if os.name == "nt" and command.startswith("'") and shell not in ("bash", "sh", "zsh") else command
+        if os.name != "nt" or shell in ("bash", "sh", "zsh"):
+            return command
+        command = command.replace("'\"'\"'", "''")  # The apostrophe in a path such as O'Brien.
+        return f"& {command}" if command.startswith("'") else command
+
+    # Codex's harness sessions also have no Claude Code session to name.
+    run_id = codex_hook.Adapter.run_id
 
     def _admitted(self, key: str) -> dict[str, Any]:
         state = super()._admitted(key)
@@ -59,7 +65,10 @@ class Adapter(claude_hook.Adapter):
         return text
 
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
-        return self._with_file(claude_hook._identifier(event, "session_id"), super().prompt(event))
+        key = claude_hook._identifier(event, "session_id")
+        # The plugin sends no text for its own commands. They are not a new task.
+        reply = super().prompt(event) if str(event.get("prompt") or "").strip() else {}
+        return self._with_file(key, reply)
 
     def subagent_start(self, event: dict[str, Any]) -> dict[str, Any]:
         return self._with_file(claude_hook._actor(event), super().subagent_start(event))
@@ -77,9 +86,14 @@ class Adapter(claude_hook.Adapter):
         return claude_hook.Adapter.edited(event)
 
 
-def main(argv: list[str] | None = None, launcher: list[str] | None = None) -> int:
-    for name in ("CLAUDE_PROJECT_DIR", "AI_AGENT", "CODEX_THREAD_ID"):  # Set if another application started OpenCode.
+def forget_other_applications() -> None:
+    """Drop what another application set, if it started OpenCode."""
+    for name in ("CLAUDE_PROJECT_DIR", "AI_AGENT", "CODEX_THREAD_ID"):
         os.environ.pop(name, None)
+
+
+def main(argv: list[str] | None = None, launcher: list[str] | None = None) -> int:
+    forget_other_applications()
     return claude_hook.main(argv, launcher, Adapter)
 
 

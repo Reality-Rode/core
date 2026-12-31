@@ -9,7 +9,7 @@ It was tested offline with OpenCode 1.19.6 on Linux and Windows, with scripted r
 ## Install
 
 1. Follow sections 1 and 2 of the [Claude Code guide](claude-code.md#1-check-what-you-need), but install [OpenCode](https://opencode.ai/docs/) instead of Claude Code.
-2. Create the plugin file for your computer. This writes to RealityRode's `data` folder and changes nothing in OpenCode.
+2. Create the plugin file for your computer. This writes one file in the RealityRode folder and changes nothing in OpenCode.
 
    **Windows (PowerShell)**
 
@@ -43,7 +43,7 @@ Run `git pull` in the RealityRode folder, repeat the `pip install` command and r
 
 ## Remove
 
-Delete the entry from `plugin` in your OpenCode settings. Your session records stay in the `data` folder.
+Delete the entry from `plugin` in your OpenCode settings. Your session records stay in RealityRode's `data` folder.
 
 Do this before you move or delete the RealityRode folder.
 
