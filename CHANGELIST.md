@@ -1,34 +1,30 @@
 ## Summary
 
-Show that a delivery repeated after an interruption has one effect, and say plainly when a receiver cannot confirm what happened. Closes [#98](https://github.com/Reality-Rode/core/issues/98). External publication stays disabled.
+"Security review PR 12" and close variants now start the security reviewer instead of the code reviewer. A task that asks for both reviews starts with the security review, and the reply says that both were requested. Fixes [#145](https://github.com/Reality-Rode/core/issues/145).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/workflow_recovery.py:L31-L61`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/workflow_recovery.py#L31-L61) gives each delivery an identity: the operation ID that already survives restarts and retries, plus a digest of the work it carries.
-- [`packages/pipeline/src/pipeline/workflow_recovery.py:L64-L85`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/workflow_recovery.py#L64-L85) compares a receiver's saved receipt with that identity. The result is delivered, not delivered, conflict or unknown. It reads only, and an error or incomplete answer is unknown.
-- [`packages/pipeline/src/pipeline/workflow_recovery.py:L131`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/workflow_recovery.py#L131) adds the digest and `delivery_status: unknown` to the recovery report for a delivery that was sent but never confirmed.
-- [`packages/pipeline/src/pipeline/workflow_recovery_checks.py:L156-L202`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/workflow_recovery_checks.py#L156-L202) is a local receiver that saves its effect and receipt together. It keeps effects without a unique key, so a repeated effect would show.
-- [`packages/pipeline/src/pipeline/workflow_recovery_checks.py:L405-L500`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/workflow_recovery_checks.py#L405-L500) adds four checks: a stop before saving, a stop after saving, changed work under a used operation ID, and a receiver that cannot answer.
-- [`packages/pipeline/src/pipeline/dashboard_records.py:L88`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/src/pipeline/dashboard_records.py#L88) names the four new checks in the dashboard.
-- [`packages/pipeline/tests/test_workflow_recovery.py:L243-L312`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/packages/pipeline/tests/test_workflow_recovery.py#L243-L312) kills the sending process at both points, and sends one delivery from four processes at once.
-- [`docs/managed-run-recovery.md`](https://github.com/Reality-Rode/core/blob/fix/delivery-once-98/docs/managed-run-recovery.md#check-a-delivery-after-an-interruption) tells the operator what to record for each status.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1087-L1132`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/src/pipeline/session_hook.py#L1087-L1132) recognizes a request for a security review. A file, page or finding about security is not one, and neither is work that follows a review, such as "Fix the findings from the security review".
+- [`packages/pipeline/src/pipeline/session_hook.py:L1455-L1467`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/src/pipeline/session_hook.py#L1455-L1467) puts the security reviewer first for such a request, unless the task names another role.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1633`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/src/pipeline/session_hook.py#L1633) names both roles in the admission reply, and says to start another session for the second one.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L324`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/src/pipeline/claude_hook.py#L324) passes that on to the user in Claude Code and Codex.
+- [`evals/injection_suite/cases/routing.yaml:L212`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/evals/injection_suite/cases/routing.yaml#L212) adds eight routing cases, three of them negative. The copy for new organizations has them too, and [`packages/pipeline/src/pipeline/dashboard_case_titles.py:L138`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/src/pipeline/dashboard_case_titles.py#L138) gives them titles in the dashboard.
+- [`packages/pipeline/tests/test_security_review_routing.py:L1`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/tests/test_security_review_routing.py#L1) covers more phrases, both reviews in one task and the replies.
 
 ## Why
 
-The harness already refused to repeat an unconfirmed delivery, but nothing showed that a receiver would apply a repeat once, or refuse different work under the same ID. That had to be shown before external publication.
+"Review" scored slightly higher than "security", so most security reviews were done by the code reviewer, which has other instructions and policies.
 
 ## Subsystem Impact
 
-Recovery reports gain two fields on unconfirmed deliveries. Nothing is sent, retried or reconciled automatically, and no saved format changes. The workflow controller is unchanged.
+Role suggestion for every provider. Both reviewers are read-only, so no role gains edit rights.
 
 ## Verification
 
-On Linux with Python 3.12, with synthetic records only:
+On Linux with Python 3.13:
 
-- Full pipeline test suite: 2,999 passed, 12 skipped.
-- The eight recovery checks passed.
-- A separate code review found three problems: a lookup that could miss a delivery in progress, and two places where the guide claimed more than the digest covers. All three are fixed.
+- `pytest -n4` in `packages/pipeline`: 3,700 passed, 33 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
+- `python -m pipeline.ci_gate`: passed. No existing routing case changed its role.
+- An independent review tried about 170 phrasings of its own. It found common requests that still reached the code reviewer, and file and branch names that counted as a request. Both are fixed, and the second review found nothing blocking.
 
-## Remaining work
-
-Only a synthetic receiver was checked. Before connecting a real one, pass the payload digest to its handler and run the same checks against it.
+A few unusual wordings still reach the other reviewer, such as "Review PR 44 for auth bypasses" or "Review the fixes from the last security review".
