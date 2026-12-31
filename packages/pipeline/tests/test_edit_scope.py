@@ -145,9 +145,9 @@ def test_assignment_must_match_literal_document(project: Path, paths) -> None:
 def test_directory_assignment_is_bounded_to_literal_components(project: Path) -> None:
     baseline = snapshot(project, passive=True)
     _write(project, "docs/plans/new.txt")
-    for paths in (["docs/"], ["docs/plans/"], ["docs\\plans\\"]):
+    for paths in (["docs/"], ["docs/plans/"], ["docs\\plans\\"], ["docs"], ["docs/plans"]):
         assert _docs_check(project, baseline, paths)["violations"] == []
-    for paths in (["docs/plan/"], ["Docs/"], ["docs/plans"], ["docs/plans/**"]):
+    for paths in (["docs/plan/"], ["Docs/"], ["docs/plan"], ["Docs"], ["docs/plans/**"]):
         assert _docs_check(project, baseline, paths)["violations"] == ["edit-code"]
 
 

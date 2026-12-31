@@ -1,6 +1,7 @@
 import type { ComponentType } from "react";
 import {
   Activity as LucideActivity,
+  AppWindow as LucideAppWindow,
   ArrowDown as LucideArrowDown,
   ArrowRight as LucideArrowRight,
   ArrowUpLeft as LucideArrowUpLeft,
@@ -8,8 +9,10 @@ import {
   CodeXml as LucideCodeXml,
   CornerDownLeft as LucideCornerDownLeft,
   Gamepad2 as LucideGamepad2,
+  Image as LucideImage,
   MessagesSquare as LucideMessagesSquare,
   Palette as LucidePalette,
+  Play as LucidePlay,
   Users as LucideUsers,
   BookMarked as LucideBookMarked,
   BookOpenText as LucideBookOpenText,
@@ -46,6 +49,7 @@ import {
   FilePenLine as LucideFilePenLine,
   Filter as LucideFilter,
   FlaskConical as LucideFlaskConical,
+  FolderKanban as LucideFolderKanban,
   Gauge as LucideGauge,
   GitBranch as LucideGitBranch,
   Gavel as LucideGavel,
@@ -97,8 +101,11 @@ export const Check = withDefaults(LucideCheck);
 export const CodeXml = withDefaults(LucideCodeXml);
 export const CornerDownLeft = withDefaults(LucideCornerDownLeft);
 export const Gamepad2 = withDefaults(LucideGamepad2);
+export const ImageIcon = withDefaults(LucideImage);
 export const MessagesSquare = withDefaults(LucideMessagesSquare);
 export const Palette = withDefaults(LucidePalette);
+export const Play = withDefaults(LucidePlay);
+export const AppWindow = withDefaults(LucideAppWindow);
 export const Users = withDefaults(LucideUsers);
 export const BookMarked = withDefaults(LucideBookMarked);
 export const BookOpenText = withDefaults(LucideBookOpenText);
@@ -135,6 +142,7 @@ export const FileText = withDefaults(LucideFileText);
 export const FilePenLine = withDefaults(LucideFilePenLine);
 export const Filter = withDefaults(LucideFilter);
 export const FlaskConical = withDefaults(LucideFlaskConical);
+export const FolderKanban = withDefaults(LucideFolderKanban);
 export const Gauge = withDefaults(LucideGauge);
 export const GitBranch = withDefaults(LucideGitBranch);
 export const Gavel = withDefaults(LucideGavel);

@@ -11,6 +11,7 @@ from typing import NoReturn
 from uuid import uuid4
 
 from .git_enforcement import broker_relative_path
+from .managed_providers import LIVE_TRANSPORTS, check_live_binding
 from .org_resolver import validate_slug
 from .redaction import redact_obj, redact_text
 from .workflow_guard import validate_result_envelope
@@ -46,6 +47,7 @@ _FEATURE_GATES = {
     "review": ("review-v1", "trusted-review"),
     "security-review": ("security-review-v1", "trusted-security"),
 }
+_TRUSTED_CHECKS = {check for _, check in _FEATURE_GATES.values()}
 
 
 def _now() -> datetime:
@@ -304,27 +306,15 @@ def _provider(run: Record, binding: Mapping[str, object]) -> Record:
     }
     if set(binding) - fields:
         _fail("REFUSE_PROVIDER", "unexpected provider fields")
-    if transport == "app_server_stdio":
-        if auth != "managed_oauth":
-            _fail("REFUSE_AUTH_POLICY", "managed OAuth is required")
-        if (
-            provider_id != "codex-local" or binding.get("executable_id") != "approved-codex-cli"
-            or binding.get("approved_arguments") != ["app-server"]
-        ):
-            _fail("REFUSE_PROVIDER", "unapproved executable or arguments")
-        capabilities = binding.get("capabilities")
-        if not isinstance(capabilities, list) or not all(
-            capability in ("fresh_thread", "tool_denial", "structured_result")
-            for capability in capabilities
-        ) or len(set(capabilities)) != 3:
-            _fail("REFUSE_TOOL_ISOLATION", "fresh thread, tool denial, and a structured result are required")
+    details = {}
+    if transport in LIVE_TRANSPORTS:
+        details = check_live_binding(binding)
     elif transport != "mock" or auth != "offline":
         _fail("REFUSE_PROVIDER", "unsupported provider binding")
     return {
         "provider_id": provider_id, "transport_kind": transport, "requested_model": model,
         "auth_mode": auth, "organization_id": run["organization_id"],
-        **({field: binding[field] for field in ("executable_id", "approved_arguments", "capabilities")}
-           if transport == "app_server_stdio" else {}),
+        **details,
     }
 
 
@@ -540,7 +530,18 @@ def _checked_digest(value: object, code: str) -> str:
 
 
 def feature_gate(run: Record, step: Record) -> tuple[str, str] | None:
-    if run["workflow_id"] != "feature-delivery-v2" or step["step_id"] not in _FEATURE_GATES:
+    """Return a review gate's output contract and independent check.
+
+    Other workflows declare a gate by requiring a trusted check on a step.
+    """
+    if run["workflow_id"] != "feature-delivery-v2":
+        checks = _TRUSTED_CHECKS.intersection(step["required_checks"])
+        if not checks:
+            return None
+        if len(checks) > 1:
+            _fail("REFUSE_RESULT", f"{step['step_id']} must require a single independent check")
+        return step["output_contract"], checks.pop()
+    if step["step_id"] not in _FEATURE_GATES:
         return None
     contract, check = _FEATURE_GATES[step["step_id"]]
     contract_version = step["output_contract"]
@@ -551,6 +552,10 @@ def feature_gate(run: Record, step: Record) -> tuple[str, str] | None:
 
 def validate_feature_gates(spec: Record, *, plan_only: bool = False) -> None:
     if spec["workflow_id"] != "feature-delivery-v2":
+        for index, step in enumerate(spec["steps"]):
+            gate = feature_gate(spec, step)
+            if gate and (not index or gate[0] == "patch-v1"):
+                _fail("REFUSE_RESULT", f"{step['step_id']} must review work accepted from an earlier step")
         return
     if plan_only:
         if (
@@ -622,7 +627,7 @@ def _validate_submission(command: Record, run: Record, assignment: Record) -> Re
         result["gate_verdict"] = validate_feature_verdict(assignment, command.get("gate_verdict"))
     if "review_observations" in command:
         if not gate:
-            _fail("REFUSE_RESULT", "review observations require a feature-delivery gate")
+            _fail("REFUSE_RESULT", "review observations require a review gate")
         result["review_observations"] = validate_review_findings(
             command["review_observations"], code="REFUSE_RESULT", caused_return=False,
         )

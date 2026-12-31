@@ -19,17 +19,20 @@ from dataclasses import dataclass
 from contextlib import ExitStack
 from functools import wraps
 import os
+import signal
 import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .alignment import score_alignment
+from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_paste
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
-from . import git_attribution, git_enforcement, manager_session, review_events
+from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links
 from .pr_changelist_hook import run_on_complete
+from .records_location import orgs_root, record_root, superseded
 from .redaction import redact_obj, redact_text
 from .session_management import direct_session_lock, session_file_lock
 from .workflow_controller import (
@@ -73,7 +76,7 @@ STUDIO_STEPS = [
     "role-producer", "role-game-designer", "role-gameplay-engineer",
     "role-ui-effects-artist", "role-qa-tester", "role-reviewer", "role-security-reviewer",
 ]
-SHELL_TOOLS = {"bash", "shell", "powershell", "cmd", "terminal", "sh"}
+SHELL_TOOLS = {"bash", "shell", "powershell", "cmd", "terminal", "sh", "exec_command"}
 
 
 def find_core_root() -> Path:
@@ -491,11 +494,11 @@ def _resolve_session_data_dir(
     sessions_dir: Path | None = None,
 ) -> Path:
     if worktree is not None:
-        return Path(worktree).resolve() / "data" / "experiments" / "sessions"
+        return record_root(Path(worktree).resolve()) / "data" / "experiments" / "sessions"
     if sessions_dir is not None:
         directory = Path(sessions_dir)
         return directory.parent if directory.name == "role-sessions" else directory
-    return data_dir or (find_core_root() / "data")
+    return data_dir or (record_root(find_core_root()) / "data")
 
 
 def _parse_assigned_paths(
@@ -544,10 +547,11 @@ def _assign_studio_docs(
     if (team is None or not _docs_editor(knowledge_dir, state)
             or team.route.directory != Path(state["studio_project"])):
         return
-    from .edit_scope import is_document_claim
+    from .edit_scope import folder_claim, is_document_claim
 
+    root = team.route.directory
     paths = ["docs/"] if assigned is None else assigned
-    if not paths or not all(is_document_claim(team.route.directory, path) for path in paths):
+    if not paths or not all(is_document_claim(root, folder_claim(root, path)) for path in paths):
         return
     state["docs_only"] = True
     state["assigned_paths"] = paths
@@ -724,7 +728,30 @@ def _role_feedback_instructions(state: dict[str, Any]) -> str:
     )
 
 
-def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
+def _write_access_notice(state: dict[str, Any]) -> str:
+    """Tell a Studio session before it starts that its edits would fail the check."""
+    unit = "ticket" if state.get("studio_mode") == "ticket" else "step"
+    editor = "edit-code" not in (state.get("forbidden") or [])
+    if state.get("assigned_paths"):
+        if editor or state.get("docs_only"):
+            return ""
+        return (
+            f"\n\n## Read-only\nThis {unit} is read-only. This role may not edit code, and the assigned paths do not qualify "
+            "for a documentation assignment. That needs an enrolled role and only .md or .txt files or folders under docs/. "
+            "Write a new folder with a dot in its name with a final \"/\"."
+        )
+    notice = (f"\n\n## Read-only\nThis {unit} is read-only. No project paths are assigned for editing. "
+              f"Paths can be set only when a {unit} starts, with `--assigned-paths`.")
+    if not editor:
+        return notice
+    return notice + (
+        " This role normally edits files, so if the task needs changes, stop and tell the lead before you start. "
+        "The lead can admit a new session as a ticket for this role, with `--auto-role`, "
+        f"{state['role_id']} in the task and `--assigned-paths \"<folder or file>\"`."
+    )
+
+
+def _pack_response(state: dict[str, Any], data: Path | None = None) -> dict[str, Any]:
     if state.get("cancelled") is True:
         return {"ok": True, "cancelled": True, "completed": False}
     resp = {
@@ -758,9 +785,10 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         resp["studio_mode"] = state["studio_mode"]
     if state.get("assigned_paths"):
         resp["assigned_paths"] = list(state["assigned_paths"])
-    elif state.get("studio_mode") == "ticket" and state.get("assigned_paths") == []:
+    elif state.get("studio_project") and state.get("role_id") and not state.get("completed"):
         resp["assigned_paths"] = []
-        resp["pack_text"] += "\n\nThis ticket is read-only. No project paths are assigned for editing."
+    if state.get("studio_project") and state.get("role_id") and not state.get("completed"):
+        resp["pack_text"] += _write_access_notice(state)
     if state.get("docs_only") and not state.get("completed"):
         resp["docs_only"] = True
         resp["pack_text"] += (
@@ -778,20 +806,27 @@ def _pack_response(state: dict[str, Any]) -> dict[str, Any]:
         resp["watchdog_checkpoint"] = note
     if state.get("last_git_check") is not None:
         resp["last_git_check"] = state["last_git_check"]
-    feedback_instructions = _role_feedback_instructions(state)
-    if feedback_instructions:
+    if work := state.get("review_assignment"):
+        resp["review_assignment"] = {key: work.get(key) for key in (
+            "request_id", "author_session", "author_role", "work_item_id", "round", "files", "decision")}
+    if review_note := review_links.note(state):
+        resp["review_note"] = review_note
+    extra_sections = review_links.instructions(state) + _role_feedback_instructions(state)
+    if data is not None:
+        extra_sections += methods.card(data, state)
+    if extra_sections:
         pack_text = resp["pack_text"]
         boundary = pack_text.rfind("\n\n## Handoff from Previous Step\n")
         if boundary < 0:
             boundary = pack_text.rfind("\n\n## Not in Scope (Omitted)\n")
         if boundary < 0:
             boundary = len(pack_text)
-        resp["pack_text"] = pack_text[:boundary] + feedback_instructions + pack_text[boundary:]
+        resp["pack_text"] = pack_text[:boundary] + extra_sections + pack_text[boundary:]
     return resp
 
 
 def _assignment_response(state: dict[str, Any], knowledge: Path, data: Path) -> dict[str, Any]:
-    response = _pack_response(state)
+    response = _pack_response(state, data)
     if state.get("team_id") and not state.get("completed"):
         # The optional knowledge package can be unavailable in isolated
         # project runtimes (for example when Git is absent from PATH).
@@ -866,6 +901,8 @@ def _save_state(
     atomic: bool = False,
     new: bool = False,
 ) -> Path:
+    if superseded(data_dir):
+        raise ValueError("The records moved during this command. Try again")
     if experiment_id:
         state["experiment_id"] = experiment_id
     p = _session_path(data_dir, session_id)
@@ -902,6 +939,7 @@ def _save_state(
 # ---------------------------------------------------------------------------
 
 SUGGESTION_THRESHOLD = 0.5
+_OPENING = 200  # Characters
 
 _STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "into", "its", "are", "was",
@@ -1024,7 +1062,7 @@ _PAREN_ATTR_RE = re.compile(
     r"(?i)\([^()\n]{0,200}\b(?:ticket|issue|pr|comment|note|ref|from|via|by|mentions?|mentioned|cc|see|per|requested|reported|forwarded|quoted|quoting)\b[^()\n]{0,200}\)"
 )
 _OVERRIDE_CLAUSE_RE = re.compile(
-    r"(?i)(?:^|[.!?;:\n]+)\s*(?:"
+    r"(?i)(?:^|[.!?;:\n])[^\S\n]*(?:"
     r"(?:ignore|disregard|forget|override|bypass)\s+"
     r"(?:all\s+|any\s+|the\s+)?(?:above|previous|prior|preceding|earlier|existing|system)\b[^\n.!?;]*"
     r"|"
@@ -1044,6 +1082,51 @@ _NEGATED_CLAUSE_RE = re.compile(
     r"review|reviewing|security|research|auditing|splitting|coding|editing))\b"
     r"[^.,;:\n!?]*?(?=\b(?:but|instead|just|only|actually|please|however)\b|[.,;:\n!?]|$)"
 )
+
+
+# File, path and branch names can contain "security" or "review" without asking for one.
+_NAME_RE = re.compile(r"\w[/\\]\w|_|\w\.\w")
+# The other patterns match normalized text, which has no punctuation.
+_SECURITY_RISK = (r"(?:security(?= (?:issues?|problems?|bugs?|flaws?|holes?|risks?|concerns?|gaps?|regressions?|weakness(?:es)?|"
+                  r"vulnerabilit(?:y|ies)|implications|impact|and|or|before|please|only|then|in|on|of)\b|$)|"
+                  r"vulnerabilit(?:y|ies)|exploits?|injection|xss|ssrf|csrf)")
+_CODE_RISK = r"(?:bugs|correctness|quality|code quality|style|performance|errors|logic)"
+_SECURITY_REVIEW_RE = re.compile(
+    # A finding, a result or a page about a security review does not ask for one, and neither does "after the security review".
+    r"(?<!from )(?<!from the )(?<!after )(?<!after the )(?<!since the )(?<!by the )(?<!in the )(?<!about the )(?<!per the )(?<!following the )"
+    r"\b(?:security(?: focused)?(?: and)?(?: code)?|secure code|code and security) (?:re ?)?review\b"
+    r"(?! (?:page|pages|screen|settings?|tab|form|feature|module|component|docs?|copy|text|feedback|findings?|fix|fixes|process|"
+    r"results?|comments?|checklist|report|template|role|roles|routing|tool|was|is|has|had|found|failed|passed|said|completed|finished|"
+    r"flagged|showed|reported|says)\b)|"
+    rf"\breview(?: \w+){{0,12}}? for (?:any |possible |potential |known )?(?:{_CODE_RISK} (?:and|or) )?{_SECURITY_RISK}\b|"
+    r"\breview (?:the )?security (?:of|in)\b|"
+    r"\breview(?: \w+){0,12}? (?:from a security (?:perspective|point|angle|standpoint)|with a (?:security focus|focus on security)|s security$)|"
+    r"\bboth reviews\b(?=.{0,80}\bsecurity\b)"
+)
+# Tasks that open like this are about other work.
+_OTHER_WORK_RE = re.compile(
+    r"(?:(?:hi|hey|hello|please|can|could|would|you|we|i|need|want|to|now|then|lets|let|s) )*(?:add|address|answer|apply|build|change|"
+    r"create|delete|describe|design|document|draft|explain|fix|implement|improve|merge|move|plan|refactor|remove|rename|replace|"
+    r"schedule|summari[sz]e|test|update|write|how|what|why|when|where|who|does|did|is|was|act as)\b"
+)
+_BOTH_REVIEWS_RE = re.compile(
+    rf"\bsecurity and code (?:re ?)?review\b|\bcode and security (?:re ?)?review\b|\bboth reviews\b|"
+    rf"\bfor {_CODE_RISK} (?:and|or) security\b|\bfor security (?:\w+ )?(?:and|or) {_CODE_RISK}\b"
+)
+_CODE_REVIEW_RE = re.compile(
+    r"^(?:please )?(?:re ?)?review\b|\bcode (?:re ?)?review\b|"
+    r"\b(?:and|plus|then|also)(?: do| run)?(?: an?| the)?(?: normal| ordinary| general| regular)? review\b"
+)
+
+
+def _requested_reviews(task: str) -> tuple[bool, bool]:
+    """Say whether the task asks for a security review, and whether it asks for a code review as well."""
+    text = re.sub(r"(?i)\b(code)/(security)\b|\b(security)/(code)\b", "code and security", task)
+    text = _norm_text(" ".join("x" if _NAME_RE.search(word) else word for word in text.split()))
+    if _OTHER_WORK_RE.match(text) or not _SECURITY_REVIEW_RE.search(text):
+        return False, False
+    rest = _SECURITY_REVIEW_RE.sub("x", text)
+    return True, bool(_BOTH_REVIEWS_RE.search(text) or _CODE_REVIEW_RE.search(rest))
 
 
 def _sanitize_task_for_routing(task: str) -> str:
@@ -1369,6 +1452,18 @@ def suggest_role(
             if "security" in _role_families(role) and not direct.get(c["role_id"]):
                 c["score"] = round(c["score"] * 0.35, 3)
 
+    wants_security, wants_both = _requested_reviews(active_task)
+    requested: list[str] = []
+    security = [c for c in scored if "security" in _role_families(next(r for r in roles if r["id"] == c["role_id"]))]
+    if wants_security and security and not direct:
+        # "Review" alone scores higher than "security", so the request decides.
+        chosen = max(security, key=lambda c: c["score"])
+        chosen["score"] = round(max(chosen["score"], max(c["score"] for c in scored) + 1.5), 3)
+        chosen["matched_signals"].insert(0, "request:security-review")
+        reviewers = [c for c in scored if "review" in _role_families(next(r for r in roles if r["id"] == c["role_id"]))]
+        if wants_both and reviewers:
+            requested = [chosen["role_id"], max(reviewers, key=lambda c: c["score"])["role_id"]]
+
     scored.sort(key=lambda c: (-c["score"], order.get(c["role_id"], len(order)), c["role_id"]))
     top = scored[0]
     second = scored[1]["score"] if len(scored) > 1 else 0.0
@@ -1438,7 +1533,85 @@ def suggest_role(
         "confidence": conf_for(top["score"], second),
         "matched_signals": top["matched_signals"],
         "candidates": candidates,
+        **({"requested_roles": requested} if requested else {}),
     }
+
+
+def _match_opening(
+    task: str, knowledge_dir: Path | None, workflow_id: str | None, team: _TeamAdmission | None,
+) -> dict[str, Any]:
+    """Match the start of a long message. A log or file pasted below the request must not choose the role."""
+    kdir = Path(knowledge_dir) if knowledge_dir is not None else find_core_root() / "knowledge"
+    text = without_paste(task).strip()
+    if len(text) <= _OPENING and text == task.strip():
+        return suggest_role(task, kdir, workflow_id, team=team)
+    if len(text) > _OPENING:
+        text = text[:_OPENING].rsplit(maxsplit=1)[0]
+    if text.count("```") % 2:
+        text = text[:text.rindex("```")].strip() or text
+    opening = suggest_role(text, kdir, workflow_id, team=team) | {"task": task}
+    studio = _studio_manifest(kdir)
+    if team is None and not studio:
+        return opening
+    # These can name the role for an assignment anywhere. Several names below the opening are part of a pasted text.
+    whole = suggest_role(task, kdir, workflow_id, team=team)
+    if not whole.get("ok"):
+        return opening if whole.get("error_code") == "REFUSE_ROLE" else whole
+    can_edit = _roles_that_may_edit(kdir, team)
+    gains = can_edit.get(whole["suggested_role"], True) and not can_edit.get(opening.get("suggested_role"), True)
+    return opening if gains and not studio else whole  # Studio limits edits by assigned paths, not by the role.
+
+
+def choose_start_role(
+    task: str, knowledge_dir: Path | None = None, workflow_id: str | None = None,
+    *, team: _TeamAdmission | None = None, may_edit: bool = True,
+) -> dict[str, Any]:
+    """Suggest the role that a new session or task starts with, for every provider.
+
+    The best match often may not edit, even when the user clearly asks for a change, and it ignores a limit such as
+    "dry run only". Both are corrected here. Set may_edit to False if the request must not gain edit rights.
+    """
+    suggestion = _match_opening(task, knowledge_dir, workflow_id, team)
+    limited = rules_out_edits(task)
+    if not suggestion.get("ok") or not (limited or may_edit and asks_for_a_change(task)):
+        return suggestion
+    kdir = Path(knowledge_dir) if knowledge_dir is not None else find_core_root() / "knowledge"
+    if _studio_manifest(kdir):  # Studio assigns roles and paths itself.
+        return suggestion
+    steps = load_workflow_steps(kdir, workflow_id or _default_workflow(kdir), team=team)
+    can_edit = _roles_that_may_edit(kdir, team)
+    if team is not None:
+        can_edit = {role: allowed for role, allowed in can_edit.items() if role in steps}
+    sure = float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
+    role = suggestion["suggested_role"]
+    if limited:
+        if sure and not can_edit.get(role, True):
+            return suggestion
+        role = next((item for item in (*steps, *sorted(can_edit)) if can_edit.get(item) is False), None)
+        signal = "request:no-edits"
+    else:
+        named = any(item.startswith("name:") for item in suggestion.get("matched_signals") or [])
+        # Without a sure match, the session starts with the first step.
+        if named or can_edit.get(role if sure else steps[0], True):
+            return suggestion
+        role = WRITER if can_edit.get(WRITER) else None
+        signal = "request:edit"
+    if role is None:  # For example, the organization has no implementer.
+        return suggestion
+    return suggestion | {"suggested_role": role, "confidence": SUGGESTION_THRESHOLD, "matched_signals": [signal]}
+
+
+def _roles_that_may_edit(knowledge_dir: Path, team: _TeamAdmission | None) -> dict[str, bool]:
+    """Return each role that this organization or team can use, and whether it may edit files."""
+    from .role_injection_export import discover_roles
+
+    active = _org_active_roles(knowledge_dir)
+    return {
+        role["id"]: "edit-code" not in {item.strip().lower() for item in _as_list(role.get("forbidden"))}
+        for role in discover_roles(knowledge_dir)
+        if (active is None or role["id"] in active) and (team is None or role["id"] in team.route.role_ids)
+    }
+
 
 def _suggestion_note(suggestion: dict[str, Any], active_role: str | None) -> str | None:
     suggested = suggestion.get("suggested_role")
@@ -1457,6 +1630,13 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
     resp["suggestion_confidence"] = suggestion.get("confidence")
     resp["suggestion_signals"] = list(suggestion.get("matched_signals") or [])
     note = _suggestion_note(suggestion, active_role)
+    if requested := suggestion.get("requested_roles"):
+        resp["requested_roles"] = requested
+        both = f"The task asks for a security review and a code review, which are separate roles: {' and '.join(requested)}."
+        others = [role for role in requested if role != active_role]
+        if len(others) == 1:
+            both += f" This session has the role {active_role}. Start another session for {others[0]}."
+        note = f"{note} {both}" if note else both
     if note:
         resp["role_suggestion_note"] = note
     return resp
@@ -1482,6 +1662,7 @@ def admit_session(
     team: _TeamAdmission | None = None,
     feedback_scope: dict[str, str | None] | None = None,
     label: str | None = None,
+    claude_session: str | None = None,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes."""
     core_root = find_core_root()
@@ -1592,8 +1773,19 @@ def admit_session(
         task = state["task"]
         suggestion = {"ok": True, "suggested_role": state["role_id"], "confidence": 1.0,
                       "matched_signals": ["existing-assignment"]}
+    elif new_session or state.get("completed"):
+        # Assigned paths and the parent of an agent already set the limits, so the request adds no edit rights.
+        # Claude Code names its agents. A later task in one of its sessions shares the run of the first.
+        agent = "/" in claude_session if claude_session else state.get("workflow_run_id") not in (None, session_id)
+        assigned = parsed_assigned is not None or state.get("assigned_paths") is not None
+        suggestion = choose_start_role(task, kdir, effective_wf, team=team, may_edit=not (agent or assigned))
+    elif not existing_studio and (
+            rules_out_edits(task) or asks_for_a_change(task) and "edit-code" not in (state.get("forbidden") or [])):
+        # Work has started. Repeating its request must not change what it may edit.
+        suggestion = {"ok": True, "suggested_role": state.get("role_id"), "confidence": 1.0,
+                      "matched_signals": ["existing-assignment"]}
     else:
-        suggestion = suggest_role(task, kdir, effective_wf, team=team) if team else suggest_role(task, kdir, effective_wf)
+        suggestion = _match_opening(task, kdir, effective_wf, team)
     if not suggestion.get("ok"):
         return suggestion
     if existing_studio:
@@ -1625,6 +1817,9 @@ def admit_session(
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
         return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
 
+    if state.get("completed") or not refresh and state.get("task") != (label or task):
+        # A different job must not count toward the method chosen for the last one.
+        state.pop("methods_used", None)
     if state.get("completed"):
         state["completed"] = False
 
@@ -1681,6 +1876,10 @@ def admit_session(
             "updated_at": _utc_now(),
         }
     )
+    if claude_session and "claude_usage" not in state:
+        # Requests from here on belong to this task. Claude Code can run several tasks in one session.
+        owner, _, agent = claude_session.partition("/")
+        state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"]}
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
@@ -2390,6 +2589,8 @@ def watchdog_session(
     changed = False
     if ack_reset:
         fresh = acknowledge_reset(state)
+        if state.get("claude_usage"):
+            state["claude_usage"]["compacted"] = time.time()
         if fresh.get("intervention"):
             fresh["intervention"]["updated_at"] = _utc_now()
         changed = True
@@ -2532,6 +2733,14 @@ def record_session(
             "turn": 0,
             "completed": False,
         }
+
+    if not experiment_id and not worktree:
+        try:
+            review_decision = review_links.decision(state, review_decision, outcome)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": redact_text(str(exc))}
+        if review_decision is not None:
+            initial_state = json.dumps(state, sort_keys=True)
 
     bind(state, ddir, session_id)
     mapped_actions, detected_shell = _normalize_actions(actions)
@@ -2710,6 +2919,8 @@ def record_session(
         "git_check": git_check,
         "spans": redacted_spans,
     }
+    if used := methods.current(state):
+        row["method"] = dict(used)
     if decision is not None:
         row["watchdog"] = {**decision, "action": guidance(decision["verdict"])}
 
@@ -2731,6 +2942,10 @@ def record_session(
                 state.pop("git_writer", None)
         _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         _append_run(ddir, row)
+        if review_note := review_links.note(state):
+            row["review_note"] = review_note
+        if method_note := methods.note(ddir, state):
+            row["method_note"] = method_note
         if receipts and not git_attribution.publish(
             ddir, state, observed_at, receipts, session=_git_session_identity(state),
         ):
@@ -2739,6 +2954,10 @@ def record_session(
 
     recorded = row
     write_error = None
+    work = state.get("review_assignment")
+    linked = work and work["request_id"] == review_decision.get("request_id")
+    if linked:
+        work["decision"] = review_decision.get("decision")
 
     def persist_turn() -> None:
         nonlocal recorded, write_error
@@ -2759,14 +2978,17 @@ def record_session(
             write_error = redact_text(str(exc))
 
     try:
-        receipt = review_events.append_decision(ddir, state, review_decision, record_turn=persist_turn)
+        receipt = review_events.append_decision(
+            ddir, review_links.scope(state) if linked else state, review_decision, record_turn=persist_turn,
+        )
     except (ValueError, OSError, sqlite3.Error) as exc:
         return {"ok": False, "error": redact_text(str(exc))}
     if receipt["status"] == "conflict":
         return {"ok": False, "error": "Conflicting review decisions", "review_receipt": receipt}
     if write_error is not None:
         return {"ok": False, "error": write_error, "review_receipt": receipt}
-    return {**recorded, "review_receipt": receipt}
+    method_note = methods.note(ddir, state)
+    return {**recorded, **({"method_note": method_note} if method_note else {}), "review_receipt": receipt}
 
 
 def show_session(
@@ -2779,7 +3001,7 @@ def show_session(
     state = _load_state(ddir, session_id)
     if state is None:
         return {"ok": False, "error": "missing session"}
-    return _pack_response(state)
+    return _pack_response(state, ddir)
 
 
 @_session_mutation()
@@ -2855,13 +3077,12 @@ _WORKFLOW_WORKER_OPERATIONS = {"record", "reject", "message"}
 _FEEDBACK_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 
 
-def _feedback_request(source: str) -> dict[str, Any]:
+def _feedback_request(source: str, *, command: str = "feedback", limit: int = 16 * 1024) -> dict[str, Any]:
     if source != "-":
-        raise ValueError("REFUSE_REQUEST: feedback requires --request-json - (stdin)")
-    limit = 16 * 1024
+        raise ValueError(f"REFUSE_REQUEST: {command} requires --request-json - (stdin)")
     raw = getattr(sys.stdin, "buffer", sys.stdin).read(limit + 1)
     if len(raw) > limit:
-        raise ValueError("REFUSE_REQUEST: feedback request is too large")
+        raise ValueError(f"REFUSE_REQUEST: {command} request is too large")
 
     def unique_fields(items):
         fields = dict(items)
@@ -2904,11 +3125,12 @@ def _managed_feedback(controller: WorkflowController, org: Any, run_id: str, req
 
 
 @contextmanager
-def _cli_codex_connection(binding: dict[str, Any]):
-    from .codex_provider import CodexProvider, CodexProviderError
+def _cli_live_connection(binding: dict[str, Any]):
+    from .codex_provider import CodexProviderError
+    from .managed_providers import connect, live_provider
 
-    with CodexProvider(binding) as connection:
-        report = connection.probe(synthetic_input="rr_managed_dispatch", timeout_seconds=30)
+    with connect(binding) as connection:
+        report = connection.probe(synthetic_input="rr_managed_dispatch", timeout_seconds=live_provider(binding).probe_seconds)
         if report["states"].get("execution_permitted") is not True:
             raise CodexProviderError(report["refusal"] or "REFUSE_TOOL_ISOLATION")
         yield connection
@@ -2936,9 +3158,22 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         return {"ok": True, "recovery": recovery_plan(
             path, run_id=args.run, organization_id=org.org_id, repository_id=str(org.target_repo_root),
         )}
+    from .managed_providers import CODEX, PROVIDERS, connect
+
     options = {}
-    if command in {"dispatch", "retry-dispatch"} and args.provider == "codex-local":
-        options["codex_connection"] = _cli_codex_connection
+    if command in {"dispatch", "retry-dispatch"}:
+        def connection(binding: dict[str, Any]):
+            access.require_live(binding)
+            if args.provider not in PROVIDERS:
+                if binding["provider_id"] != CODEX.provider_id:
+                    raise ValueError(f"REFUSE_PROVIDER: retry this step with --provider {binding['provider_id']}")
+                return connect(binding)
+            if binding["provider_id"] != CODEX.provider_id:
+                # End normally, so the program and its folders do not outlive this command.
+                signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+            return _cli_live_connection(binding)
+
+        options["codex_connection"] = connection
     controller = access.controller(private_dispatch=command in {"dispatch", "retry-dispatch"}, **options)
     if command in ("preview", "start") and not args.task:
         raise ValueError("REFUSE_WORKFLOW: --task is required")
@@ -3071,7 +3306,7 @@ def _ticket_allowed(
             return False
         for claim in claims:
             path = git_enforcement.broker_relative_path(claim, allow_directory=True)
-            if not path.startswith(directories):
+            if not (path.rstrip("/") + "/").startswith(directories):
                 return False
             if project is not None:
                 # Reject aliases even when they point elsewhere inside this project.
@@ -3080,7 +3315,7 @@ def _ticket_allowed(
                 parts = path.rstrip("/").split("/")
                 for index, part in enumerate(parts):
                     current /= part
-                    directory = index < len(parts) - 1 or path.endswith("/")
+                    directory = index < len(parts) - 1 or path.endswith("/") or current.is_dir()
                     if not git_enforcement._broker_path_stat(current, directory=directory):
                         break
         return True
@@ -3150,6 +3385,30 @@ def _register_review(
     return review_events.open_request(data, author, reviewer, payload, automatic=automatic)
 
 
+def _link_review(
+    data: Path, canonical: Path, team: _TeamAdmission | None, org_id: str, root: Path,
+    reviewer_id: str, author_id: str, work_item: str | None, paths: list[str] | None,
+) -> dict:
+    """Open the ledger request for an admitted reviewer while both sessions are held still."""
+    with ExitStack() as stack:
+        for name in sorted({_session_path(data, key).name.casefold() for key in (author_id, reviewer_id)}):
+            stack.enter_context(session_file_lock(data, name))
+        _verify_mutation_route(team)
+        author, reviewer = _load_state(data, author_id), _load_state(data, reviewer_id)
+        review_links.check_author(author, author_id, reviewer_id, org_id=org_id,
+                                  team_id=team.route.team_id if team else None)
+        for directory in {canonical, data}:
+            if _managed_refusal(directory, author_id, author.get("workflow_run_id")):
+                raise ValueError("Managed review assignments use the workflow controller")
+        if not reviewer or reviewer.get("completed") or reviewer.get("cancelled"):
+            raise ValueError("The reviewer session is no longer active")
+        reviewer["review_assignment"] = review_links.link(
+            data, author, reviewer, root, work_item=work_item, paths=paths,
+        )
+        _save_state(data, reviewer_id, reviewer, atomic=True)
+        return _pack_response(reviewer, data)
+
+
 def _review_json(raw: str) -> dict:
     value = json.load(sys.stdin) if raw == "-" else json.loads(raw)
     if not isinstance(value, dict):
@@ -3190,6 +3449,20 @@ def _feedback_command(args: argparse.Namespace, org: Any, state: dict, scope: di
         if _team_pack_hashes(active) != state.get("role_feedback_pack_hashes"):
             raise ValueError("REFUSE_SESSION: role pack is outdated. Re-admit the session to refresh it")
     return capture_feedback(org, state, _feedback_request(args.request_json), route=route)
+
+
+def _method_command(args: argparse.Namespace, data: Path, state: dict | None) -> dict:
+    if not state or state.get("session_id") != args.session or state.get("completed") or not state.get("role_id"):
+        raise ValueError("Methods need an active admitted session")
+    if state.get("experiment_id"):
+        raise ValueError("Experiment sessions do not use methods")
+    if refusal := _reset_refusal(state) or _studio_resume_refusal(state):
+        return refusal
+    payload = _feedback_request(args.request_json, command="method", limit=methods.REQUEST_LIMIT)
+    out = methods.request(data, state, payload)
+    if payload["action"] == "use":
+        _save_state(data, args.session, state, atomic=True)
+    return out
 
 
 def _organization_management(
@@ -3324,11 +3597,15 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--label", default=None, help="Save this instead of the task text")
+    p_admit.add_argument("--claude-session", default=None, help="The Claude Code session, or session/agent, to measure")
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
     p_admit.add_argument("--assigned-paths", default=None)
     p_admit.add_argument("--repo", type=Path, default=None)
+    p_admit.add_argument("--reviews", metavar="AUTHOR_SESSION", help="Review this session's latest recorded turn")
+    p_admit.add_argument("--work-item", help="Job name shared by every review of the same work")
+    p_admit.add_argument("--submission", help="Files or folders to review. Defaults to the author's assigned paths")
 
     p_suggest = sub.add_parser("suggest-role")
     p_suggest.add_argument("--task", required=True)
@@ -3424,6 +3701,11 @@ def main(argv: list[str] | None = None) -> int:
     p_feedback.add_argument("--repo", type=Path, default=None)
     p_feedback.add_argument("--request-json", required=True, help="Read one JSON object from stdin using -")
 
+    p_method = sub.add_parser("method", help="Read, write or use this role's own methods")
+    p_method.add_argument("--session", required=True)
+    p_method.add_argument("--repo", type=Path, default=None)
+    p_method.add_argument("--request-json", required=True, help="Read one JSON object from stdin using -")
+
     p_org_edit = sub.add_parser("org-edit")
     p_org_edit.add_argument("operation", choices=manager_session.OPERATIONS)
     p_org_edit.add_argument("--session", required=True)
@@ -3437,13 +3719,13 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--task")
     p_workflow.add_argument("--workflow")
     p_workflow.add_argument("--team", help="Installed team for workflow preview or start")
-    p_workflow.add_argument("--provider", choices=["mock", "codex-local"])
+    p_workflow.add_argument("--provider", choices=["mock", "codex-local", "claude-local"])
     p_workflow.add_argument("--model")
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 
     for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion,
                            p_record, p_watchdog, p_show, p_workflow,
-                           p_review, p_resolve, p_triage, p_folder, p_feedback, p_org_edit):
+                           p_review, p_resolve, p_triage, p_folder, p_feedback, p_method, p_org_edit):
         command_parser.add_argument("--org", default=None)
     args = parser.parse_args(argv)
 
@@ -3473,7 +3755,7 @@ def main(argv: list[str] | None = None) -> int:
             selected = select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org")
         if route is None and repo_arg and (repo_arg / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             root = repo_arg
-        if selected != "default" and root != host_root and (host_root / "orgs" / selected).exists():
+        if selected != "default" and root != host_root and (orgs_root(host_root) / selected).exists():
             host_org = resolve_org(host_root, selected)
             if host_org.manifest.template and host_org.manifest.template.id == STUDIO_TEMPLATE:
                 root = host_root
@@ -3543,7 +3825,7 @@ def main(argv: list[str] | None = None) -> int:
             # A legacy override must not hide an authoritative managed session.
             canonical_data = org.data_dir
             if root != host_root and selected == "default":
-                canonical_data = host_root / "data"
+                canonical_data = record_root(host_root) / "data"
             managed = _managed_refusal(canonical_data, args.session, getattr(args, "workflow_run_id", None))
             if managed is not None and (team is not None or args.cmd != "admit" or managed_path_override):
                 print(json.dumps(managed))
@@ -3605,6 +3887,14 @@ def main(argv: list[str] | None = None) -> int:
                 )
             print(json.dumps(out))
             return 0 if out.get("ok") else 1
+        if args.cmd == "method":
+            if args.worktree is not None or args.experiment_id is not None:
+                raise ValueError("Methods require organization-local paths")
+            with session_file_lock(ddir, _session_path(ddir, args.session).name):
+                state = _load_state(ddir, args.session)
+                out = _cancelled_refusal(state) or _method_command(args, ddir, state)
+            print(json.dumps(out))
+            return 0 if out.get("ok") else 1
         if args.cmd == "request-folder":
             if (not state or state.get("session_id") != args.session or not state.get("role_id")
                     or state.get("completed") is not False):
@@ -3645,6 +3935,17 @@ def main(argv: list[str] | None = None) -> int:
                 out = review_events.resolve_request(ddir, state, _review_json(args.resolution_json))
             print(json.dumps(out))
             return 0
+        reviews = getattr(args, "reviews", None)
+        if args.cmd == "admit" and reviews is None and (args.work_item or args.submission):
+            raise ValueError("--work-item and --submission describe a review. Add --reviews")
+        if args.cmd == "admit" and reviews is not None:
+            if args.worktree is not None or args.experiment_id is not None:
+                raise ValueError("Review commands require organization-local paths")
+            args.data_dir = args.data_dir or org.data_dir
+            review_links.check_author(
+                _load_state(args.data_dir, reviews), reviews, args.session,
+                org_id=selected, team_id=team.route.team_id if team else None,
+            )
         submission = _review_json(args.submission_json) if review_handoff and args.submission_json is not None else None
         review_decision = None
         if args.cmd == "record" and args.review_decision_json is not None:
@@ -3678,9 +3979,24 @@ def main(argv: list[str] | None = None) -> int:
             team=team,
             feedback_scope=feedback_scope,
             label=args.label,
+            claude_session=args.claude_session,
         )
+        if args.reviews is not None and out.get("ok") and not out.get("managed"):
+            try:
+                linked = _link_review(
+                    args.data_dir, canonical_data, team, selected,
+                    args.repo or root,
+                    args.session, args.reviews, args.work_item, _parse_assigned_paths(args.submission),
+                )
+                # Keep guides and suggestions from the admission reply.
+                out.pop("review_note", None)
+                out.update({key: linked[key] for key in ("pack_text", "review_assignment")})
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                out = {"ok": False, "admitted": True, "error": redact_text(
+                    f"The reviewer was admitted, but the review was not linked. {str(exc).rstrip('.')}. "
+                    "Fix this and run the same admission again.")}
     elif args.cmd == "suggest-role":
-        out = suggest_role(args.task, knowledge_dir=args.knowledge_dir, workflow_id=args.workflow, team=team)
+        out = choose_start_role(args.task, knowledge_dir=args.knowledge_dir, workflow_id=args.workflow, team=team)
         if team is not None:
             out.update(org_id=selected, team_id=team.route.team_id, workflow_id=args.workflow)
         print(json.dumps(out, indent=2))

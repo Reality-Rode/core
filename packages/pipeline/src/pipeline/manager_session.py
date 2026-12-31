@@ -66,6 +66,7 @@ def validate_scope(org: OrgPaths, route: TeamRoute | None) -> Path:
     """Require an active named organization with an assigned external checkout."""
     from .operator_store import _canonical_org
     from .orgs import validate_git_checkout_root
+    from .records_location import overlaps_engine
 
     message = "Organization Manager requires an assigned external project directory"
     if route is None or route.org_id != org.org_id or org.org_id == "default":
@@ -75,7 +76,7 @@ def validate_scope(org: OrgPaths, route: TeamRoute | None) -> Path:
         target = validate_git_checkout_root(current.target_repo_root, local_only=True)
         if (current.data_dir != current.org_root / "data"
                 or current.knowledge_dir != current.org_root / "knowledge"
-                or target.is_relative_to(current.code_root) or current.code_root.is_relative_to(target)
+                or overlaps_engine(current.code_root, target)
                 or not route.directory.is_relative_to(target) or not Path.cwd().is_relative_to(route.directory)):
             raise ValueError
     except (ValueError, OSError):

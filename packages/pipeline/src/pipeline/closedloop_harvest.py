@@ -27,6 +27,7 @@ import yaml
 from .injection_benchmark import SuiteSchemaError, load_suite, validate_case
 from .org_context import resolve_org
 from .org_resolver import select_org
+from .records_location import record_root
 from .redaction import redact_text
 
 QUARANTINE_KEYS: frozenset[str] = frozenset(
@@ -307,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--data-dir",
         type=Path,
-        default=repo_root / "data",
+        default=record_root(repo_root) / "data",
         help="Directory containing role-sessions/ and role-runs.jsonl.",
     )
     parser.add_argument(

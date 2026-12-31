@@ -4,6 +4,7 @@ This plugin runs RealityRode in Claude Code without manual commands. It works fr
 
 - **Hooks** admit each session, tell Claude its role, stop edits the role does not allow and record the result.
 - **Knowledge server** gives Claude your organization's roles, policies and workflows.
+- **Agents** run one role each, on that role's Claude model.
 - **Skills** start a task, hand it to the next role, complete it and check the connection.
 
 The checks guide a cooperative agent. They are not a security sandbox. Review work as you normally would.
@@ -41,6 +42,20 @@ If you already set up the RealityRode knowledge server or hooks by hand, remove 
 | `/realityrode:workflow` | Preview and run a managed workflow |
 
 You do not need `start` for a normal task. The first message admits the session.
+
+### Agents
+
+Ask Claude to use an agent by name, such as `realityrode:rr-reviewer`. There is one for each default role. An agent starts with a fresh context, gets the current instructions for its role and leaves its own record in the same workflow. Agents of roles that may not edit do not have the editing tools.
+
+For your organization's roles, see what would be created, then add `--write`:
+
+```bash
+<python> <checkout>/integrations/claude-code/realityrode.py --org=<organization> agents --project .
+```
+
+The files go to `.claude/agents` in the project, and their names have no `realityrode:` in front. Each holds the role's first sentence and its output rules, so check that you may share those before you commit the files. Run the command again after a role changes. It replaces any edits you made to the generated files. Policy changes need no new files.
+
+These agents get their role when another session starts them. If you start one directly with `claude --agent`, RealityRode chooses the role from your first message instead.
 
 ## Fix problems
 

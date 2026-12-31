@@ -13,6 +13,7 @@ from typing import Any
 
 from .alignment import score_alignment
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_model_hints
+from .managed_providers import LIVE_TRANSPORTS
 from .org_resolver import confined_path
 from .redaction import redact_text
 
@@ -22,7 +23,7 @@ _PAUSE_CODES = {
     "REFUSE_BUDGET", "REFUSE_FINDINGS_OPEN", "REFUSE_GUIDE_LIMIT", "REFUSE_HOOK", "REFUSE_NO_PREDECESSOR",
     "REFUSE_NO_PROGRESS", "REFUSE_POLICY", "REFUSE_TIMEOUT", "REFUSE_TRANSPORT", "cancelled",
 }
-_PROVIDER_METHODS = {"mock", "app_server_stdio"}
+_PROVIDER_METHODS = {"mock", *LIVE_TRANSPORTS}
 _RUN_STATES = {"ready", "running", "paused", "completion_pending", "complete", "hook_failed", "cancelled"}
 
 

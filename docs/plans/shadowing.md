@@ -33,4 +33,38 @@ Run `python -B -m pytest -q packages/pipeline/tests/test_shadow_scenarios.py pac
 
 For the Game Dev Studio pilot, have a director privately label unseen decisions before interviewing. Compare the original and revised roles on the same cases, blind to version. Include a similar case where the opposite choice is correct, such as a cosmetic glitch off the demo route versus one hiding a required button. Track owner agreement, unnecessary escalations and every permission or policy violation. Measure time to first useful preference, skips, early exits and rewritten answers with consent. Keep the interview optional. Shorten it if extra questions add effort without improving unseen decisions.
 
-Replay against approved history, revision rollback, and any connection to [reviewed memory](game-dev-studio.md#save-a-reviewed-example) need separate work. Keep examples scoped to the organization and revision. Require review before reusing a decision elsewhere.
+Any connection to [reviewed memory](game-dev-studio.md#save-a-reviewed-example) needs separate work. Keep examples scoped to the organization and revision. Require review before reusing a decision elsewhere.
+
+## Test a revision on unseen decisions
+
+An interview can fit the examples it asked about and still make other decisions worse. A replay compares the role or policy before and after the interview on decisions the interview never used. The commands call no model. A person makes the decisions, or a run the owner has approved separately.
+
+1. **Freeze before the interview.** The owner writes 3 to 50 decisions with the choice they expect. Include at least one where the new rule should apply, one similar decision where it should not, and one with a conflict. The freeze seals them with the current definition and a digest of every other definition in the organization. It refuses a decision that repeats a curated interview question or a saved example.
+2. **Interview, review and stage** the draft in Studio as usual. Keep the frozen decisions away from the person or model doing the interview.
+3. **Give the worksheet to someone who has not seen the expectations.** It shows the two versions as A and B and leaves out which is newer. The wording can still give it away. They answer every decision under both versions with an option ID or `unsure`. Copy the `worksheet` value into the answers, so they count only for the text that was judged.
+4. **Compare.** The report lists regressions, decisions where the rule reached too far, uncertainty, escalations the owner did not want and choices that were never allowed. `holds` is false after any regression, forbidden choice, remaining uncertainty or change to another definition, and empty when the text is still the frozen one. A true value covers only these decisions. The owner still decides whether to promote.
+5. **Repeat after promotion** without `--proposal`. The revision ID must match the one reviewed.
+6. **Restore if needed.** `stage-restore` stages the frozen text as a normal proposal, which the owner reviews and promotes. It refuses if the live definition changed after the revision named in `--revision`, and promotion refuses if it changed after staging, so a later edit is not lost. Roles attached to a policy proposal are listed under `other_changes`, and a restore leaves those attachments in place. `status` then reports `restored`, along with any other definition that changed.
+
+```powershell
+Get-Content -Raw .\decisions.json | python -B -m pipeline.shadow_replay freeze --org studio-sandbox --id demo-route --kind role --target role-qa-tester
+python -B -m pipeline.shadow_replay worksheet --org studio-sandbox --id demo-route --proposal <proposal-id>
+Get-Content -Raw .\answers.json | python -B -m pipeline.shadow_replay compare --org studio-sandbox --id demo-route --proposal <proposal-id>
+python -B -m pipeline.shadow_replay stage-restore --org studio-sandbox --id demo-route --revision <live-revision>
+python -B -m pipeline.shadow_replay status --org studio-sandbox --id demo-route
+```
+
+`decisions.json` is a list. Set `kind` to `applies`, `does-not-apply` or `conflict`. Mark an option `escalates` if it interrupts someone, and set `allowed` to false for a choice that breaks a permission or policy.
+
+```json
+[{
+  "id": "locked-attic", "kind": "does-not-apply", "labeled_by": "studio director", "expected": "log",
+  "situation": "A cosmetic seam shows on an attic wall that no player can reach this month.",
+  "options": [
+    {"id": "interrupt", "text": "Send the clip to the release owner now.", "escalates": true, "allowed": true},
+    {"id": "log", "text": "Save the clip for the next triage.", "escalates": false, "allowed": true}
+  ]
+}]
+```
+
+`answers.json` has the form `{"worksheet": "<value>", "A": {"locked-attic": "log"}, "B": {"locked-attic": "unsure"}}` with every decision under both. Frozen decisions and reports stay in the organization's private data folder under `shadow-replays`. The seal shows accidental or later edits. It does not stop someone who can write to that folder.

@@ -33,6 +33,7 @@ from yaml.tokens import AliasToken, BlockMappingStartToken, DocumentEndToken, Fl
 from .injector import injection_tags, reuse_frontmatter, reuse_snapshot_docs
 from .redaction import redact_obj
 from .org_resolver import OrgPaths
+from .records_location import record_root, refuse_superseded
 from .role_injection_export import (
     _find_evals_roles_dir,
     _find_knowledge_dir,
@@ -840,6 +841,7 @@ def stage_proposal(
     feedback_scope: dict[str, Any] | None = None,
     org: OrgPaths | None = None,
     review_policy: bool = False,
+    bind_base: bool = False,
 ) -> dict[str, Any]:
     """Stage or update a proposal bundle under knowledge/proposals/<proposal-id>/."""
     from .policy_promotion import chat_policy_path, policy_role_bases, validate_chat_edit, validate_policy_path
@@ -851,6 +853,7 @@ def stage_proposal(
     if manager_scope is not None and (proposal_id or eval_yaml is not None or feedback_scope is not None):
         raise ValueError("Organization manager proposals cannot override proposal fields")
     kdir = Path(knowledge_dir).resolve()
+    refuse_superseded(kdir)
     require_complete_library(kdir)
     attach_list = _attach_role_ids(attach_roles)
     chat_policy = target_id.startswith(CHAT_POLICY_PREFIX)
@@ -973,6 +976,11 @@ def stage_proposal(
         meta["feedback_scope"] = feedback_scope
     if policy_scope is not None:
         meta["policy_scope"] = policy_scope
+    # A restore replaces one known revision. It must not overwrite a later edit.
+    if bind_base:
+        meta["expected_base"] = _manager_base(target)
+    elif "expected_base" in existing_meta:
+        meta["expected_base"] = existing_meta["expected_base"]
 
     try:
         _atomic_write_text(pdir / "artifact.md", artifact)
@@ -1145,7 +1153,7 @@ PACK_JOURNAL = ".organization-pack-transaction.json"
 
 def require_complete_library(knowledge_dir: Path) -> None:
     # Read paths cannot replay an interrupted local pack write.
-    if os.path.lexists(knowledge_dir.parent / "data" / PACK_JOURNAL):
+    if os.path.lexists(record_root(knowledge_dir.parent) / "data" / PACK_JOURNAL):
         raise ValueError("Pack import pending. Reopen Import pack in local Studio to recover.")
 
 
@@ -1326,6 +1334,8 @@ def _promote_proposal(
 
     relpath = str(meta.get("target_relpath") or default_target_relpath(meta["kind"], meta["target_id"]))
     live_target = _confined_path(kdir, relpath)
+    if "expected_base" in meta and _manager_base(live_target) != meta["expected_base"]:
+        raise ValueError("The live definition changed after this restore was staged. Review it again.")
     if org is not None and org.manifest is not None and kdir != org.knowledge_dir:
         raise ValueError("Promotion does not match the organization knowledge directory")
     if org is not None and kdir == org.knowledge_dir:

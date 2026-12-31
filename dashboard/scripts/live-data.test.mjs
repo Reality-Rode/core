@@ -70,7 +70,7 @@ function setup(t) {
   const watchMock = t.mock.method(fs, "watch", (dir, _options, listener) => {
     const watcher = new EventEmitter();
     watcher.close = () => { watcher.closed = true; };
-    watchers.set(path.basename(dir), { watcher, listener });
+    watchers.set(path.basename(dir), { watcher, listener, dir: path.resolve(dir) });
     return watcher;
   });
   const logMock = t.mock.method(console, "warn", (message) => diagnostics.push(message));
@@ -93,6 +93,7 @@ function setup(t) {
   return {
     calls,
     diagnostics,
+    folder: (dir) => watchers.get(dir).dir,
     watcher: (dir) => watchers.get(dir).watcher,
     event: (dir, file, event = "change") => watchers.get(dir).listener(event, file),
     tick: (elapsed) => t.mock.timers.tick(elapsed),
@@ -131,6 +132,29 @@ const revision = async (response) => {
   assert.equal(result.headers["Cache-Control"], "no-store");
   return JSON.parse(result.text).revision;
 };
+
+test("records outside the checkout are watched there, and a new setting takes effect at once", async (t) => {
+  const home = path.resolve("synthetic records", "home");
+  let outside = false;
+  const read = fs.readFileSync;
+  const readMock = t.mock.method(fs, "readFileSync", (file, ...rest) => {
+    if (!String(file).endsWith(".records-location.json")) return read(file, ...rest);
+    if (!outside) throw new Error("ENOENT");
+    return JSON.stringify({ home });
+  });
+  const app = setup(t);
+  t.after(() => readMock.mock.restore());
+  const root = path.dirname(app.folder("data"));
+  assert.equal(app.folder("orgs"), path.join(root, "orgs"));
+  const former = app.watcher("data");
+  outside = true;
+  app.event(path.basename(root), ".records-location.json", "rename");
+  assert.ok(former.closed);
+  assert.equal(app.folder("data"), path.join(home, "default", "data"));
+  assert.equal(app.folder("orgs"), path.join(home, "orgs"));
+  assert.equal(app.folder("knowledge"), path.join(root, "knowledge"));
+  await app.close();
+});
 
 test("the first default report serves legacy and scoped bursts while the shared org list runs", async (t) => {
   const app = setup(t);
@@ -538,4 +562,52 @@ test("named catalogs validate scope, discard stale responses and recover from er
   calls()[3].finish(null, '{"revision":"recovered"}');
   assert.equal(await revision(retry), "recovered");
   assert.equal(app.exports("studio").length, 0);
+});
+
+test("project board and preview writes are not telemetry, but records beside them still are", async t => {
+  const app = setup(t);
+  void app.request("/data/metrics.json");
+  const [initial] = app.exports("default");
+  writeFiles(initial, "default");
+  initial.finish();
+  const studio = app.request("/data/orgs/studio/metrics.json");
+  app.lists()[0].finish(null, JSON.stringify(currentOrgs));
+  await nextTurn();
+  const [named] = app.exports("studio");
+  writeFiles(named, "studio");
+  named.finish();
+  assert.equal(await revision(studio), "studio");
+  for (const file of ["project-board", "project-board\\board.json", "project-board/index-cache.json",
+    "project-board\\.board.json.1.tmp", "previews", "previews\\index.json", "previews/media",
+    "previews\\media\\0a.png"]) {
+    app.event("data", file, "rename");
+    app.event("data", file);
+    app.event("orgs", `studio\\data\\${file}`, "rename");
+    app.event("orgs", `studio/data/${file}`);
+  }
+  // Windows reports the parent folders when the board folder is created inside them.
+  app.event("orgs", "studio\\data");
+  app.event("orgs", "studio");
+  app.tick(1000);
+  assert.equal(app.exports("default").length, 1);
+  assert.equal(app.exports("studio").length, 1);
+  assert.equal(app.lists().length, 1);
+  assert.equal(await revision(app.request("/data/orgs/studio/metrics.json")), "studio");
+  assert.equal(await revision(app.request("/data/orgs/default/metrics.json")), "default");
+
+  // Saved previews have no address among the exported records.
+  assert.equal((await app.request("/data/orgs/studio/previews/index.json")).status, 404);
+  assert.equal((await app.request("/data/previews/index.json")).status, "next");
+
+  app.event("data", "role-sessions\\a.json");
+  app.event("orgs", "studio\\data\\role-sessions\\a.json");
+  app.tick(400);
+  assert.equal(app.exports("default").length, 2);
+  assert.equal(app.exports("studio").length, 2);
+  // A replaced data folder still discards what was read from the old one.
+  app.event("orgs", "studio\\data", "rename");
+  const replaced = app.request("/data/orgs/studio/metrics.json");
+  assert.equal(app.lists().length, 2);
+  app.lists()[1].finish(null, JSON.stringify(currentOrgs.slice(0, 1)));
+  assert.equal((await replaced).status, 404);
 });

@@ -7,6 +7,8 @@ import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable, Mapping
 
+from .records_location import records_home
+
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _DEVICES = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
@@ -77,8 +79,9 @@ def resolve_org(code_root: Path, org_id: str = "default", *, manifest_loader: Ca
     if org_id == "default":
         root = code_root
     else:
-        orgs = confined_path(code_root, "orgs")
-        if orgs != code_root / "orgs":
+        base = records_home(code_root) or code_root
+        orgs = confined_path(base, "orgs")
+        if orgs != base / "orgs":
             raise ValueError("Redirected orgs directory crosses the organization boundary")
         if not orgs.is_dir():
             raise ValueError(f"Unknown organization: {org_id}")
@@ -106,6 +109,9 @@ def resolve_org(code_root: Path, org_id: str = "default", *, manifest_loader: Ca
         target_path = Path(manifest.target_repo.path).expanduser()
         target = (target_path if target_path.is_absolute() else code_root / target_path).resolve()
     fields = {name + "_dir": confined_path(root, name) for name in ("knowledge", "evals", "data", "traces", "research")}
+    if org_id == "default" and (home := records_home(code_root)):
+        # Definitions stay in the checkout, where Git tracks them.
+        fields["data_dir"] = confined_path(home / "default", "data")
     # The default root also contains every named organization. Confinement to
     # the checkout alone would allow a link to expose a sibling's private tree.
     if org_id == "default" and any(

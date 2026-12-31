@@ -47,7 +47,11 @@ def anthropic_rates(page):
         amounts = re.findall(r"\$([0-9]+(?:\.[0-9]+)?)\s*/\s*MTok", text)
         if name and len(amounts) == 5:
             slug = "claude-" + name.group(1).lower() + "-" + name.group(2).replace(".", "-")
-            rates[slug] = dict(input=float(amounts[0]), output=float(amounts[1]), cached=float(amounts[4]))
+            rates[slug] = dict(input=float(amounts[0]), output=float(amounts[1]), cached=float(amounts[4]),
+                               cache_write_5m=float(amounts[2]), cache_write_1h=float(amounts[3]))
+            # Longer prompts have higher prices, which are not collected.
+            if limit := re.search(r"for prompts up to ([0-9,]+) tokens", text):
+                rates[slug]["max_prompt"] = int(limit.group(1).replace(",", ""))
     return rates
 
 
@@ -120,8 +124,10 @@ def refresh(root, force=False, provider="openai"):
         return old
 
 if __name__ == "__main__":
+    from .records_location import record_root
     from .session_hook import find_core_root
-    refresh(find_core_root() / "data")
-    refresh(find_core_root() / "data", provider="openrouter")
-    refresh(find_core_root() / "data", provider="anthropic")
-    refresh(find_core_root() / "data", provider="google")
+    data = record_root(find_core_root()) / "data"
+    refresh(data)
+    refresh(data, provider="openrouter")
+    refresh(data, provider="anthropic")
+    refresh(data, provider="google")

@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Collection, Mapping
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack
 from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -15,10 +15,10 @@ from types import MappingProxyType
 from . import workflow_engine as engine
 from . import workflow_references as references
 from .authoring import _authoring_data_lock, require_complete_library
-from .codex_provider import CodexProvider
 from .folder_access import folder_question
 from .git_enforcement import snapshot
 from .injector import _parse_frontmatter
+from .managed_providers import LIVE_TRANSPORTS, PROVIDERS, ManagedConnection, connect, live_provider, new_binding, pack_provider
 from .redaction import redact_obj, redact_text
 from .role_injection_export import discover_active_docs
 from .workflow_channels import deliver_message
@@ -156,14 +156,9 @@ def provider_binding(organization_id: str, provider: str, model: str | None = No
             "organization_id": organization_id, "provider_id": "mock", "transport_kind": "mock",
             "auth_mode": "offline", "requested_model": model or "offline",
         }
-    if provider != "codex-local" or not model:
-        _refuse("REFUSE_PROVIDER", "select mock explicitly or supply a Codex model")
-    return {
-        "organization_id": organization_id, "provider_id": "codex-local",
-        "transport_kind": "app_server_stdio", "auth_mode": "managed_oauth", "requested_model": model,
-        "executable_id": "approved-codex-cli", "approved_arguments": ["app-server"],
-        "capabilities": ["fresh_thread", "tool_denial", "structured_result"],
-    }
+    if provider not in PROVIDERS or not model:
+        _refuse("REFUSE_PROVIDER", "select mock explicitly or name a live provider and its model")
+    return new_binding(PROVIDERS[provider], organization_id, model)
 
 
 def _nonempty(artifacts: Mapping[str, bytes], inputs: Mapping[str, bytes]) -> int:
@@ -178,7 +173,7 @@ class WorkflowController:
         active_role_ids: Collection[str] | None = None, default_workflow_id: str | None = None,
         excluded_ids: Collection[str] = (), checks: Mapping[str, Check] | None = None,
         hooks: Mapping[str, Hook] | None = None,
-        codex_connection: Callable[[Record], CodexProvider] = CodexProvider,
+        codex_connection: Callable[[Record], AbstractContextManager[ManagedConnection]] = connect,
         authorization: Authorization | None = None,
         authorize_delivery: Callable[[Record], None] | None = None,
         team_resolver: Callable[[str, str | None], str | None] | None = None,
@@ -308,6 +303,12 @@ class WorkflowController:
             _refuse("REFUSE_TEAM", "installed teams are unavailable")
         return None
 
+    def _require_message_team(self, run: Record) -> None:
+        """Stop messages once the run's team no longer has this workflow. Assigned work can still finish."""
+        team_id = run.get("team_id")
+        if team_id is not None and self._resolve_team(run["workflow_id"], team_id) != team_id:
+            _refuse("REFUSE_TEAM", "the run's team no longer has this workflow")
+
     def start(
         self, run_id: str, task: str, workflow_id: str | None = None, *, team_id: str | None = None,
     ) -> Record:
@@ -434,30 +435,44 @@ class WorkflowController:
     def _gate_challenge(self, run: Record, step: Record) -> Record:
         gate = engine.feature_gate(run, step)
         if not gate or run["active_step_id"] != step["step_id"] or run["status"] not in {"ready", "running"}:
-            _refuse("REFUSE_EVIDENCE", "the run is not at a current feature-delivery gate")
+            _refuse("REFUSE_EVIDENCE", "the run is not at a current review gate")
         self._require_checks(step)
         from .workflow_patch import verify_patch_application
 
         _, check_id = gate
         index, _ = self._step(run, step["step_id"])
-        previous_id = run["spec"]["steps"][index - 1]["step_id"]
-        previous = list(run["accepted"].get(previous_id, {}).values())
-        implementations = list(run["accepted"].get("implement", {}).values())
-        if not previous or not implementations:
-            _refuse("REFUSE_EVIDENCE", "the gate has no accepted input and patch candidate")
+        steps = run["spec"]["steps"]
+        feature = run["workflow_id"] == "feature-delivery-v2"
+        previous = list(run["accepted"].get(steps[index - 1]["step_id"], {}).values())
+        # Verdicts from earlier gates are inputs. The candidate is the work those gates reviewed.
+        candidates = [
+            submission for earlier in steps[:index]
+            if (earlier["step_id"] == "implement" if feature else not engine.feature_gate(run, earlier))
+            for submission in run["accepted"].get(earlier["step_id"], {}).values()
+        ]
+        if not previous or not candidates:
+            _refuse("REFUSE_EVIDENCE", "the gate has no accepted input and candidate")
         bindings = []
         workspaces = []
-        for submission in implementations:
+        for submission in candidates:
             assignment_id = submission["assignment_id"]
             assignment = self.store.get_assignment(assignment_id)
-            if len(submission["artifacts"]) != 1 or self._contract_version(assignment["output_contract"]) != "patch-v1":
+            origin = {} if feature else {"step_id": submission["step_id"]}
+            if self._contract_version(assignment["output_contract"]) != "patch-v1":
+                if feature:
+                    _refuse("REFUSE_EVIDENCE", "implementation must produce a broker-verified patch")
+                for artifact in submission["artifacts"]:
+                    self._content(artifact["digest"])
+                    bindings.append({"submission_id": submission["submission_id"], "artifact": artifact, **origin})
+                continue
+            if len(submission["artifacts"]) != 1:
                 _refuse("REFUSE_EVIDENCE", "implementation must produce a broker-verified patch")
             artifact = submission["artifacts"][0]
             application = verify_patch_application(**self._patch_kwargs(run, assignment, self._content(artifact["digest"])))
             recorded = self._saved_patch(assignment_id, artifact["digest"])
             if recorded != self._patch_summary(application):
                 _refuse("REFUSE_EVIDENCE", "candidate does not match its sealed application receipt")
-            bindings.append({"submission_id": submission["submission_id"], "artifact": artifact, **recorded})
+            bindings.append({"submission_id": submission["submission_id"], "artifact": artifact, **origin, **recorded})
             workspaces.append(str(application.workspace))
         binding = {
             "organization_id": run["organization_id"], "repository_id": run["repository_id"],
@@ -475,7 +490,13 @@ class WorkflowController:
         run = self.inspect(run_id)
         self._policy(run)
         _, step = self._step(run, run["active_step_id"])
-        return self._gate_challenge(run, step)
+        challenge = self._gate_challenge(run, step)
+        documents = [
+            {**candidate, "content": self._content(candidate["artifact"]["digest"]).decode("utf-8")}
+            for candidate in challenge["binding"]["candidates"] if "application_digest" not in candidate
+        ]
+        # A patch is reviewed in its workspace. Other work has no file to open.
+        return {**challenge, "candidate_documents": documents} if documents else challenge
 
     def _gate_dispatch_context(self, run: Record, step: Record, *, live: bool) -> Record | None:
         if not engine.feature_gate(run, step):
@@ -511,7 +532,8 @@ class WorkflowController:
         pack = build_assignment_pack(
             self.knowledge_dir, assignment=assignment, role_id=role_id, task=task,
             restrictions=authorization["restrictions"],
-            max_pack_bytes=PACK_BYTES, budget_notes=0, handoff=handoff, provider="openai",
+            max_pack_bytes=PACK_BYTES, budget_notes=0, handoff=handoff,
+            provider=pack_provider(assignment.get("provider")),
             guide_hints=guide_hints if run and assignment.get("team_id") else None,
         )
         if self.excluded_ids.intersection(pack["injected_ids"]):
@@ -579,7 +601,7 @@ class WorkflowController:
         if binding["transport_kind"] == "mock" and binding["provider_id"] != "mock":
             _refuse("REFUSE_PROVIDER", "offline mock must be selected explicitly")
         self._require_checks(step)
-        live = binding["transport_kind"] == "app_server_stdio"
+        live = binding["transport_kind"] in LIVE_TRANSPORTS
         self._require_input_channel(authority, live=live)
         # Refuse before consuming an attempt. Check again at delivery against the issued assignment.
         self._reference_permission(run, {
@@ -603,14 +625,14 @@ class WorkflowController:
         )
         preview_pack = self._pack(
             {"allowed_actions": list(DISPATCH_ACTIONS),
-             "exclusive_paths": paths, "required_policy_ids": step["required_policy_ids"]},
+             "exclusive_paths": paths, "required_policy_ids": step["required_policy_ids"], "provider": binding},
             step["role_id"], task, handoff=handoff,
         )
         if "submit" not in preview_pack["permissions"]["allowed_actions"]:
             _refuse("REFUSE_POLICY", "the role cannot submit from this assignment")
         connection = None
         if live:
-            connection = stack.enter_context(self.codex_connection(binding))
+            connection = stack.enter_context(self._open_connection(binding))
             self._require_live(connection)
         self._policy(self.inspect(run_id))
         assignment = engine.create_assignment(
@@ -718,7 +740,8 @@ class WorkflowController:
                 "and evidence digest for a verified failure. Candidate content may be in inputs by artifact ID.",
                 "candidates": [
                     candidate if candidate["artifact"]["artifact_id"] in inputs else {
-                        **candidate, "patch": self._content(candidate["artifact"]["digest"]).decode("utf-8"),
+                        **candidate, "patch" if "application_digest" in candidate else "content":
+                        self._content(candidate["artifact"]["digest"]).decode("utf-8"),
                     }
                     for candidate in binding["candidates"]
                 ],
@@ -727,8 +750,14 @@ class WorkflowController:
                 dispatch["contract"]["independent_observation"] = challenge["observation"]
         return dispatch
 
+    def _open_connection(self, binding: Record) -> AbstractContextManager[ManagedConnection]:
+        provider = live_provider(binding)
+        if provider is not None and provider.opt_in and self.authorize_delivery is None:
+            _refuse("REFUSE_ROLLOUT", "this live provider requires an operator who can allow it")
+        return self.codex_connection(binding)
+
     @staticmethod
-    def _require_live(connection: CodexProvider) -> None:
+    def _require_live(connection: ManagedConnection) -> None:
         status = connection.status()
         if status["states"].get("execution_permitted") is not True:
             _refuse(status["refusal"] or "REFUSE_TOOL_ISOLATION", "managed live dispatch is unavailable")
@@ -744,7 +773,7 @@ class WorkflowController:
         return effect
 
     def _execute_live(
-        self, connection: CodexProvider, dispatch: Record, *,
+        self, connection: ManagedConnection, dispatch: Record, *,
         expected_version: int, effect: Record | None = None,
     ) -> Record:
         from .codex_provider import validate_managed_turn_inputs
@@ -972,7 +1001,7 @@ class WorkflowController:
         gate = engine.feature_gate(run, step)
         if "review_observations" in raw:
             if not gate:
-                _refuse("REFUSE_RESULT", "review observations require a feature-delivery gate")
+                _refuse("REFUSE_RESULT", "review observations require a review gate")
             draft["review_observations"] = engine.validate_review_findings(
                 redact_obj(raw["review_observations"]), code="REFUSE_RESULT", caused_return=False,
             )
@@ -1135,6 +1164,7 @@ class WorkflowController:
     ) -> Record:
         run = self.inspect(run_id)
         self._policy(run)
+        self._require_message_team(run)
         binding = engine._provider(run, provider)
         if binding["transport_kind"] != "mock" or binding["provider_id"] != "mock":
             _refuse("REFUSE_PROVIDER", "only explicit offline participants can be assigned")
@@ -1164,6 +1194,7 @@ class WorkflowController:
     ) -> Record:
         run = self.inspect(run_id)
         self._policy(run)
+        self._require_message_team(run)
         assignment = self._actor(run, assignment_id, session_id, "message", trusted_live=trusted_live)
         return deliver_message(
             self.store, assignment=assignment, recipient_step_id=recipient_step_id, message=message,
@@ -1216,7 +1247,7 @@ class WorkflowController:
         engine._current(run, assignment, "submit")
         _, step = self._step(run, assignment["step_id"])
         self._require_checks(step)
-        live = assignment["provider"]["transport_kind"] == "app_server_stdio"
+        live = assignment["provider"]["transport_kind"] in LIVE_TRANSPORTS
         self._require_input_channel(authority, live=live)
         challenge = self._gate_dispatch_context(run, step, live=live)
         predecessors = [run["submissions"][key] for key in assignment["predecessor_submission_ids"]]
@@ -1224,7 +1255,7 @@ class WorkflowController:
         handoff = canonical_json(redact_obj(payload)) if predecessors or payload["findings"] else None
         dispatch = self._dispatch_payload(run, assignment, task, handoff=handoff, challenge=challenge)
         if live:
-            with self.codex_connection(assignment["provider"]) as connection:
+            with self._open_connection(assignment["provider"]) as connection:
                 self._require_live(connection)
                 return self._execute_live(connection, dispatch, expected_version=expected_version, effect=effect)
         self._policy(self.inspect(run_id))

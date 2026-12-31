@@ -1,7 +1,8 @@
 import { jsonWorker } from "./panelWorker.ts";
 import { dashboardUpdater } from "./dashboardUpdate.ts";
 import { GENERATION, studioJobs, usesStudioWorker, type StudioReply } from "./studioJobs.ts";
-import { liveOrganizationRegistries } from "./liveDataPlugin.ts";
+import { liveOrganizationRegistries, recordsDir } from "./liveDataPlugin.ts";
+import { projectBoardSavers, sampleRunners, showcaseSavers } from "./projectBoardPlugin.ts";
 import type { Plugin } from "vite";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -34,6 +35,13 @@ const STUDIO_POST = new Set([
 function resolveRepoRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(here, "..", "..");
+}
+
+// Names the folders that hold Studio documents, for the default organization and then
+// the others, so that a browser never offers one checkout's drafts in another.
+export function draftScope(repoRoot: string): string {
+  return [repoRoot, recordsDir(repoRoot, "orgs")].map(folder =>
+    crypto.createHash("sha256").update(path.resolve(folder)).digest("hex").slice(0, 12)).join(" ");
 }
 
 function resolvePrimaryCheckout(repoRoot: string): string | null {
@@ -131,11 +139,12 @@ export function verifyBearerToken(authHeader: string | undefined, expectedToken:
   return crypto.timingSafeEqual(a, b);
 }
 
+export function isForwarded(req: IncomingMessage): boolean {
+  return Boolean(req.headers.forwarded) || Object.keys(req.headers).some((key) => key.startsWith("x-forwarded-"));
+}
+
 export function isLocalOrigin(req: IncomingMessage, host: string): boolean {
-  if (req.headers["sec-fetch-site"] === "cross-site" || req.headers.forwarded ||
-      Object.keys(req.headers).some((key) => key.startsWith("x-forwarded-"))) {
-    return false;
-  }
+  if (req.headers["sec-fetch-site"] === "cross-site" || isForwarded(req)) return false;
   if (req.headers.origin === undefined) return true;
   try {
     const encrypted = (req.socket as { encrypted?: boolean }).encrypted === true;
@@ -369,6 +378,7 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
             attrs: { name: "rr-author-token", content: bootToken },
             injectTo: "head",
           },
+          { tag: "meta", attrs: { name: "rr-draft-scope", content: draftScope(repoRoot) }, injectTo: "head" },
         ],
       };
     },
@@ -391,7 +401,10 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
         if (scoped) {
           rawUrl = `/api/author/${scoped[2]}`;
         }
-        const parsed = new URL(rawUrl, "http://127.0.0.1");
+        // Parsing other addresses can throw, for example on "//".
+        if (!rawUrl.startsWith("/api/author/")) return next();
+        let parsed: URL;
+        try { parsed = new URL(rawUrl, "http://127.0.0.1"); } catch { return next(); }
         const pathname = parsed.pathname;
 
         if (!pathname.startsWith("/api/author/")) {
@@ -441,6 +454,12 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
         if (command === "watchdog" && (!scoped || (method !== "GET" && method !== "POST"))) {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
+        const showcase = command === "showcase";
+        const sample = command === "sample";
+        const boardSave = command === "project-board" || showcase || sample;
+        if (boardSave && (!scoped || method !== "POST")) {
+          return sendJson(res, 404, { ok: false, error: "Not found" });
+        }
         const session = req.headers["x-studio-session"];
         const browser = typeof session === "string" && /^[0-9a-f-]{36}$/.test(session)
           ? crypto.createHash("sha256").update(session).digest("hex") : "";
@@ -457,6 +476,46 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
           return sendJson(res, 404, { ok: false, error: "Not found" });
         }
         if (!ID_RE.test(org)) return sendJson(res, 404, { ok: false, error: "Organization not found" });
+        if (boardSave) {
+          const contentType = req.headers["content-type"]?.split(";")[0].trim().toLowerCase();
+          if (contentType !== "application/json") {
+            return sendJson(res, 415, { ok: false, error: "Expected application/json" });
+          }
+          // Take the body before anything slow. Leaving the page then no longer loses the save.
+          const result = await readBody(req, (showcase || sample ? 16 : 64) * 1024);
+          if (!result.ok) return sendJson(res, result.status, { ok: false, error: result.error });
+          let payload: unknown;
+          try {
+            payload = JSON.parse(result.body);
+          } catch {
+            return sendJson(res, 400, { ok: false, error: "Invalid JSON" });
+          }
+          if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+            return sendJson(res, 400, { ok: false, error: "Expected a JSON object" });
+          }
+          try {
+            if (org !== "default") {
+              const orgs = await liveOrganizationRegistries.get(server)?.();
+              if (!orgs) return sendJson(res, 503, { ok: false, error: "Organization registry unavailable" });
+              if (!orgs.some(item => item.id === org)) {
+                return sendJson(res, 404, { ok: false, error: "Organization not found" });
+              }
+            }
+            if (sample) {
+              const run = sampleRunners.get(server);
+              if (!run) return sendJson(res, 503, { ok: false, error: "Samples can't run here." });
+              const reply = await run(org, payload, req.headers.origin ?? `http://${hostHeader}`);
+              return sendJson(res, reply.ok ? 200 : 400, reply);
+            }
+            const save = (showcase ? showcaseSavers : projectBoardSavers).get(server);
+            if (!save) return sendJson(res, 503, { ok: false, error: "Projects are unavailable" });
+            const reply = await save(org, payload);
+            return sendJson(res, reply.ok ? 200 : 400, reply);
+          } catch {
+            return sendJson(res, 503, { ok: false, error: sample ? "Could not run this sample. Try again." : showcase
+              ? "Could not save this change. Try again." : "Could not save the board. Refresh and try again." });
+          }
+        }
         // The default organization is built in. Named reads can reuse the live
         // registry, and the Python command still resolves the selected org.
         if (org !== "default") {

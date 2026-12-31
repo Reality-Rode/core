@@ -1,4 +1,4 @@
-"""Operator-authorized project reads for isolated live Codex turns."""
+"""Operator-authorized project reads for isolated live turns."""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from .managed_providers import live_provider
 from .workflow_inputs import _expiry, _read_snapshot
 from .workflow_project import HASH, MAX_CATALOG, MAX_FILE, MAX_FILES, REVISION, check_path, check_text, refuse
 
@@ -53,8 +54,7 @@ def select_grant(raw: object, run: dict, assignment: dict, root: Path, resolve_t
     expires = _expiry(item["expires_at"])
     if (run["run_id"] != assignment["run_id"] or run["organization_id"] != assignment["organization_id"]
             or item["workflow_id"] != run["workflow_id"] or item["snapshot_digest"] != run["snapshot_digest"]
-            or provider.get("provider_id") != "codex-local" or provider.get("transport_kind") != "app_server_stdio"
-            or provider.get("auth_mode") != "managed_oauth" or provider.get("requested_model") != item["model"]
+            or live_provider(provider) is None or provider.get("requested_model") != item["model"]
             or expires <= datetime.now(UTC)):
         refuse("live read permission does not match the current assignment")
     # A display-only inference is never a grant. For pre-team runs require

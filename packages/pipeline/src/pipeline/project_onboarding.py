@@ -16,6 +16,7 @@ from .operator_store import _canonical_org, _stat
 from .org_context import resolve_org
 from .org_resolver import OrgPaths
 from .orgs import validate_git_checkout_root
+from .records_location import overlaps_engine
 from .team_directories import directory_lock, ensure_project_team, match_team
 from .team_setup import _team_data_lock
 
@@ -28,6 +29,7 @@ _BODY = """## RealityRode project workflow
 From the assigned project directory, check `{hook} --help`.
 If Python cannot find pipeline, ask the owner to check Project instructions in Studio. Do not search other checkouts.
 For local sessions, run `{hook} admit --session <unique-id> --task "<short non-sensitive summary>" --auto-role --provider <name>`.
+The summary chooses the role. Start it with the user's own verb and keep any limit they set, such as "dry run only".
 Use the provider name for the application you are running in:
 - Codex: `openai`
 - Claude Code: `anthropic`
@@ -228,7 +230,7 @@ def _target(org: OrgPaths, name: str = "AGENTS.md") -> Path:
     try:
         current = _canonical_org(org)
         target = validate_git_checkout_root(current.target_repo_root, local_only=True)
-        if target.is_relative_to(current.code_root) or current.code_root.is_relative_to(target):
+        if overlaps_engine(current.code_root, target):
             raise ValueError
         return target / name
     except (OSError, ValueError):

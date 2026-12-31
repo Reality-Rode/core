@@ -7,7 +7,7 @@ name = "realityrode-pipeline"
 version = "0.1.0"
 description = "Wires knowledge, harness, and metrics into one offline flow"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2"]
+dependencies = ["pillow>=12.2", "pydantic>=2"]
 
 [project.optional-dependencies]
 test = ["pytest>=8.0"]

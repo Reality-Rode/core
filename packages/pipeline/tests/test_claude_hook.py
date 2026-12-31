@@ -369,6 +369,34 @@ def test_a_prompt_is_not_saved(host):
     assert {run["name"] for run in host.runs()} == {"Claude Code session", "Claude Code agent: general-purpose"}
 
 
+@pytest.mark.parametrize("text, role", [
+    ("Rename the discount function to apply_discount everywhere.", "role-implementer"),
+    ("Write tests for the total function.", "role-implementer"),
+    ("Run the tests and tell me if they pass.", "role-tester"),
+    ("Review the cart and add comments.", "role-reviewer"),
+    ("hi", "role-planner"),
+    # The limit comes after the part of the message that chooses the role.
+    ("Rename the discount function. " + "The shop sells many things. " * 12 + "Do not edit anything.", "role-planner"),
+])
+def test_a_request_for_a_change_starts_with_a_role_that_may_edit(host, text, role):
+    host.prompt(text)
+    assert host.session()["role_id"] == role
+    assert host.policy("Write", file_path="a.py")[0] == (None if role == "role-implementer" else "deny")
+    # A later task follows the same rule.
+    host.command("new-task", "--session", SESSION, "--task", text)
+    assert host.session(f"{SESSION}-task-2")["role_id"] == role
+
+
+def test_an_organization_without_an_implementer_keeps_its_own_role(host):
+    host.knowledge = host.project / "knowledge"
+    shutil.copytree(ROOT / "knowledge", host.knowledge)
+    (host.knowledge / "roles" / "role-implementer.md").unlink()
+    workflow = host.knowledge / "workflows" / "feature-delivery.md"
+    if workflow.exists():
+        workflow.write_text(workflow.read_text(encoding="utf-8").replace("role-implementer", "role-coordinator"), encoding="utf-8")
+    assert "Role: role-planner" in context(host.prompt("Rename the discount function."))
+
+
 def test_an_empty_prompt_does_not_choose_a_role(host):
     assert host.prompt("  ") == {}
     assert not (host.data / "role-sessions").exists()
@@ -578,6 +606,20 @@ def test_a_role_change_applies_to_the_next_call(host):
     assert host.policy("Edit", file_path="a.py")[0] is None
 
 
+def test_limits_follow_the_records_when_they_move(host, tmp_path):
+    host.prompt()
+    assert host.policy("Edit", file_path="a.py")[0] is None
+    old, new = host.data, tmp_path / "live records" / "default" / "data"
+    shutil.copytree(old, new)
+    (old.parent / ".records-location.json").write_text("{}")
+    host.data = new
+    path = new / "role-sessions" / f"{SESSION}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "forbidden": ["edit-code"]}))
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"
+    shutil.rmtree(old)
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"
+
+
 def test_an_agent_has_the_limits_of_its_own_role(host):
     host.prompt()
     host.fire("SubagentStart", agent_type="code-reviewer")
@@ -595,6 +637,11 @@ def agent(host):
                           tool_input={"file_path": path})
         return reply.get("hookSpecificOutput", {}).get("permissionDecision")
     return edit
+
+
+def test_an_agent_of_a_session_that_only_explains_may_not_edit(host, agent):
+    host.prompt("Explain what the cart does. Don't edit anything.")
+    assert agent() == "deny"
 
 
 def test_an_agent_follows_the_parents_role_after_a_handoff(host, agent):
@@ -757,6 +804,27 @@ def test_a_documentation_assignment_allows_only_documents(host, path, decision):
     assert host.policy("Write", file_path=path)[0] == decision
 
 
+def test_a_folder_assigned_without_a_final_slash_can_be_edited(host):
+    host.git("init", "-q")
+    host.assign("src/game,notes.md")
+    for path in ("src/game/a.py", "src/game/levels/one.py", "notes.md"):
+        assert host.policy("Write", file_path=path)[0] is None, path
+    for path in ("src/game2/a.py", "src/a.py", "notes.md.bak"):
+        assert host.policy("Write", file_path=path)[0] == "deny", path
+
+
+def test_a_read_only_session_is_told_so_in_its_notes(host):
+    host.prompt()
+    adapter = host.adapter()
+    state = adapter.load(SESSION)
+    reply = adapter.show(SESSION, state)
+    assert "read-only" not in adapter.context(SESSION, state, reply)
+    assert "This session is read-only" in adapter.context(SESSION, state, reply | {"assigned_paths": []})
+    paths = {"assigned_paths": ["docs/"], "forbidden": ["edit-code"]}
+    assert "This session is read-only" in adapter.context(SESSION, state, reply | paths)
+    assert "Edit only these" in adapter.context(SESSION, state, reply | paths | {"docs_only": True})
+
+
 def test_a_studio_step_without_paths_is_read_only(host):
     host.prompt()
     saved = host.data / "role-sessions" / f"{SESSION}.json"
@@ -907,3 +975,9 @@ def test_a_failure_is_forgotten_when_the_same_event_works_again(host, monkeypatc
     assert host.command("check")[0] == 1
     host.policy("Edit", file_path="a.py")
     assert host.command("check")[0] == 0
+
+
+def test_a_request_for_two_reviews_tells_the_user_about_the_second(host):
+    text = context(host.prompt("Code review and security review of PR 12"))
+    assert host.session()["role_id"] == "role-security-reviewer"
+    assert "Tell the user" in text and "Start another session for role-reviewer" in text

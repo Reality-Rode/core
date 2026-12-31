@@ -19,11 +19,14 @@ from .workflow_spec import WorkflowContractError
 
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _PROTECTED_FILES = {
+    "packages/pipeline/src/pipeline/claude_provider.py",
     "packages/pipeline/src/pipeline/codex_provider.py",
     "packages/pipeline/src/pipeline/injector.py",
     "packages/pipeline/src/pipeline/folder_access.py",
     "packages/pipeline/src/pipeline/git_enforcement.py",
+    "packages/pipeline/src/pipeline/managed_providers.py",
     "packages/pipeline/src/pipeline/session_hook.py",
+    "packages/pipeline/src/pipeline/studio_providers/claude_cli.py",
 }
 _CONTROLLER_PREFIX = "packages/pipeline/src/pipeline/workflow_"
 

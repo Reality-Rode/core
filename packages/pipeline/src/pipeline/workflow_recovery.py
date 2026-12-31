@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
 from . import workflow_engine
 from .workflow_spec import WorkflowContractError
-from .workflow_store import Record, WorkflowStore, read_assignment
+from .workflow_store import Record, WorkflowStore, digest, read_assignment, read_effect, read_run
 
 
 _PAUSE_REASONS = {
@@ -25,6 +26,63 @@ def _in_scope(record: Record | None, run_id: str, organization_id: str) -> bool:
         isinstance(record, dict) and record.get("run_id") == run_id
         and record.get("organization_id") == organization_id
     )
+
+
+def _delivery_identity(db: sqlite3.Connection, run: Record, effect: Record) -> Record:
+    """Bind the logical operation to its assignment or accepted submissions.
+
+    Every retry of one operation gives the same identity. The digest leaves out role
+    instructions and project files, which the controller reads and checks again when it sends.
+    """
+    if effect["kind"] == "dispatch":
+        content = read_assignment(db, effect["payload"]["assignment_id"])
+        if not _in_scope(content, run["run_id"], run["organization_id"]):
+            raise WorkflowContractError(_UNAVAILABLE)
+    else:
+        content = run["accepted"]
+    return {
+        "operation_id": workflow_engine.operation_id(db, effect),
+        "payload_digest": digest({
+            **{key: effect[key] for key in ("organization_id", "run_id", "kind", "revision", "payload")},
+            "content": content,
+        }),
+    }
+
+
+def delivery_identity(store: WorkflowStore, *, effect_id: str) -> Record:
+    """Read the identity that a receiver must commit together with its effect."""
+    with store.transaction(write=False) as db:
+        effect = read_effect(db, effect_id)
+        if effect is None or effect.get("effect_id") != effect_id:
+            raise WorkflowContractError("REFUSE_OUTBOX: unknown outbox effect")
+        run = read_run(db, effect["run_id"])
+        if run is None or not _in_scope(effect, run["run_id"], run["organization_id"]):
+            raise WorkflowContractError(_UNAVAILABLE)
+        return _delivery_identity(db, run, effect)
+
+
+def check_delivery(identity: Record, lookup: Callable[[str], Mapping[str, object] | None]) -> Record:
+    """Compare a receiver's durable receipt with the expected identity, without changing the run.
+
+    Stop the sender first. The lookup returns the receipt for an operation ID, or None only
+    when the receiver can prove that it has no receipt and no delivery in progress. Any error
+    or unusable answer leaves the status unknown.
+    """
+    status, outcome = "unknown", "uncertain"
+    try:
+        receipt = lookup(identity["operation_id"])
+    except Exception:
+        pass
+    else:
+        if receipt is None:
+            status, outcome = "not_delivered", "not_delivered"
+        elif isinstance(receipt, Mapping) and receipt.get("operation_id") == identity["operation_id"]:
+            received = receipt.get("payload_digest")
+            if received == identity["payload_digest"]:
+                status, outcome = "delivered", "succeeded"
+            elif isinstance(received, str) and received:
+                status = "conflict"
+    return {**identity, "delivery_status": status, "outcome": outcome}
 
 
 def _effect_action(db: sqlite3.Connection, effect: Record, action: str) -> Record:
@@ -70,9 +128,12 @@ def _next_actions(
         return ["REFUSE_OUTBOX", *reasons], [
             {
                 **_effect_action(db, effect, "reconcile"),
+                "payload_digest": _delivery_identity(db, run, effect)["payload_digest"],
+                "delivery_status": "unknown",
                 "instruction": (
                     "If delivery is still in progress, wait. After interruption, verify the outcome "
-                    "with the transport or receiver. Report not_delivered only with proof."
+                    "with the transport or receiver. Report not_delivered only with proof. "
+                    "If the receiver cannot confirm, keep the outcome uncertain."
                 ),
             }
             for effect in unresolved

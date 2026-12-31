@@ -123,7 +123,7 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-01. Provider identity and Claude model hints
 
-**Status.** Built, awaiting merge. `admit` lists the fields it returns, so reporting `none` also needed a small addition to `P/session_hook.py`. The D1 models carry no effort level because D1 does not set one.
+**Status.** Merged. `admit` lists the fields it returns, so reporting `none` also needed a small addition to `P/session_hook.py`. The D1 models carry no effort level because D1 does not set one.
 
 **Problem.** A Claude session is told to use an xAI model, with no warning (F1).
 
@@ -186,7 +186,7 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-04. Hook adapter: admit, inject, record
 
-**Status.** Built, awaiting merge. It also handles `SessionEnd`, so a finished session is recorded at the next start. Without that event, a draft waits 24 hours. A child's role is chosen from its agent type, or is its parent's role when the type suggests none, because `SubagentStart` carries no prompt. Prompts are not saved, so a first task is recorded as "Claude Code session". Nothing is registered for users until CC-06.
+**Status.** Merged. It also handles `SessionEnd`, so a finished session is recorded at the next start. Without that event, a draft waits 24 hours. A child's role is chosen from its agent type, or is its parent's role when the type suggests none, because `SubagentStart` carries no prompt. Prompts are not saved, so a first task is recorded as "Claude Code session". Nothing is registered for users until CC-06.
 
 **Problem.** Admission and recording depend on the model remembering to run commands, and the obvious hook setup fails silently (F2).
 
@@ -225,7 +225,7 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-05. Enforce role limits before edits
 
-**Status.** Built, awaiting merge. CC-06 registers the hook with `POLICY_MATCHER` and `POLICY_ON_FAILURE` from `P/claude_hook.py`. On Windows, 95% of checks finished within 300 ms, including about 70 ms to start Python, so the current design stays. A role without edit rights cannot write any file, including Claude Code's own plan file. Changing the role or task from a limited session asks the user first. A subagent works inside its parent's assigned paths, but has its own role. A reviewer can therefore start an implementer that may edit, as a coordinator does. CC-07 can narrow this.
+**Status.** Merged. CC-06 registers the hook with `POLICY_MATCHER` and `POLICY_ON_FAILURE` from `P/claude_hook.py`. On Windows, 95% of checks finished within 300 ms, including about 70 ms to start Python, so the current design stays. A role without edit rights cannot write any file, including Claude Code's own plan file. Changing the role or task from a limited session asks the user first. A subagent works inside its parent's assigned paths, but has its own role. A reviewer can therefore start an implementer that may edit, as a coordinator does. CC-07 can narrow this.
 
 **Problem.** A reviewer's edit is discovered only when the session is recorded, and some edit tools are missed (F6).
 
@@ -250,7 +250,7 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-06. Installable plugin and health check
 
-**Status.** Built, awaiting merge. The plugin runs from the RealityRode checkout, so updating the checkout updates the plugin. Installing is a printed set of commands that the user runs for one project. Claude Code stores the plugin's settings once per user, so every project shares one interpreter, checkout and organization. It does not pass default setting values to hooks, so all three must be entered. With `-p`, Claude Code 2.1.358 runs plugin hooks in an untrusted folder. The health check therefore treats a hook that really ran as stronger evidence than the saved trust setting.
+**Status.** Merged. The plugin runs from the RealityRode checkout, so updating the checkout updates the plugin. Installing is a printed set of commands that the user runs for one project. Claude Code stores the plugin's settings once per user, so every project shares one interpreter, checkout and organization. It does not pass default setting values to hooks, so all three must be entered. With `-p`, Claude Code 2.1.358 runs plugin hooks in an untrusted folder. The health check therefore treats a hook that really ran as stronger evidence than the saved trust setting.
 
 **Problem.** Copying hook settings by hand is error prone, and hooks can be ignored without an obvious failure (F17).
 
@@ -273,6 +273,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 **Leave out.** Publishing to a public marketplace.
 
 ### CC-07. Role subagents
+
+**Status.** Merged. The files hold no role instructions, because `SubagentStart` sends the current ones. An agent whose role can't be assigned may not edit. An implementer agent that a read-only role starts can still edit inside the parent's assigned paths, because a coordinator needs that.
 
 **Problem.** Claude Code can run separate agents with their own model and tools, but RealityRode roles are not available as agents.
 
@@ -312,6 +314,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-09. Claude token use, cost and watchdog
 
+**Status.** Merged. Telemetry carries each request's agent ID, which matches the hook's, so subagents are exact. Claude Code sends that ID from version 2.1.310. In-process teammates have none and count toward the main session. With a 1-second export interval, a warning reached Claude during an offline task. The receiver is a program that the user starts, and no trial with daily sessions has been done. Claude Code does not report reasoning tokens for each request.
+
 **Problem.** Claude sessions have no usage, so the dashboard shows no cost and the watchdog cannot warn about context size (F12).
 
 **Files.** New `P/claude_usage.py` and tests; `P/usage.py`, `P/economics.py`, `P/pricing.py`, `P/watchdog.py`; binding code in `P/session_hook.py` and `P/claude_hook.py`; dashboard types if a field is added.
@@ -336,7 +340,7 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-10. Studio drafting through Claude Code: backend
 
-**Status.** Offline parts built, awaiting merge. The live draft on the owner's PC is still open and waits for D3. Studio can't choose this connection until CC-11 adds it to the interface. The response format is a command argument because the CLI accepts it no other way, so a workflow draft shows the organization's role and policy IDs in the local process list. Prompts and account details never appear there.
+**Status.** Merged. Small real drafts with a subscription account work. One failed with a message about the connection, most likely because of invalid frontmatter in the reply. Studio now reports that as an invalid response. The response format is a command argument because the CLI accepts it no other way, so a workflow draft shows the organization's role and policy IDs in the local process list. Prompts and account details never appear there.
 
 **Problem.** Claude is the only managed Studio provider without automatic drafting.
 
@@ -369,7 +373,7 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-11. Studio drafting through Claude Code: interface
 
-**Status.** Built, awaiting merge. Every state was checked with synthetic replies, because a live draft still waits for D3. The browser check is `dashboard/scripts/claude-connection-smoke.mjs`. It needs a local Chromium browser and does not run in CI.
+**Status.** Merged. Every state was checked with synthetic replies, because a live draft still waits for D3. The browser check is `dashboard/scripts/claude-connection-smoke.mjs`. It needs a local Chromium browser and does not run in CI.
 
 **Problem.** The paste path is easily mistaken for a Claude Code connection.
 
@@ -407,6 +411,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 
 ### CC-13. Managed workflow isolation study
 
+**Status.** [The study](claude-isolation.md) is written. The owner chose option A on 30 December 2026: the installed program with strict flags and a check before any text is sent. The study names six weaknesses that come with it.
+
 **Problem.** Managed work requires a fresh thread, denied tools and a verified structured result. It is not yet known how well Claude Code can prove these (F14).
 
 **Files.** New `docs/plans/claude-isolation.md` and offline experiments under `T/claude_code/isolation/`. No production code.
@@ -423,6 +429,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 - The owner has chosen an option. CC-14 does not start before that.
 
 ### CC-14. Managed workflow provider
+
+**Status.** Merged and off by default. See [the guide](../managed-claude.md). A whole workflow passes offline with the real program and a stand-in for the model service. With the owner's approval, one small synthetic workflow also completed on Windows with a real subscription and the smallest model on 30 December 2026. It included a rejection by the reviewer. An earlier try stopped safely when Claude reused an artifact ID, because the made-up role text did not ask for a new one.
 
 **Problem.** Managed workflows accept Codex or the mock provider only (F14).
 
@@ -461,6 +469,17 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 - Any forbidden edit is either blocked or reported.
 - The published result states the sample size and Claude Code version.
 
+**Status.** [The setup guide](../claude-code.md) is written. Its commands worked on Windows from a fresh copy, with a separate Claude Code settings folder.
+
+The trial on 30 December 2026 used Claude Code 2.1.358 on Windows, Claude Haiku 5.5 and Claude Sonnet 5.6, and a made-up project in a folder with a space in its name.
+
+- Ten of ten tasks were admitted and recorded once, with no manual harness commands. No read-only role changed a file.
+- Eight of ten did what was asked. "Review the code and fix any bug" and "Run the tests" stopped where RealityRode asks the user first, because the trial had nobody to answer.
+- The first round showed that requests such as "Rename this function" started with a read-only role. A clear request for a change now starts as the implementer. The ten tasks above ran with the first version of that change. The final version is stricter and was tested offline only. With it, "Write tests, but don't change the source" also asks the user first.
+- Resume, compaction and parallel agents were tested offline only, with a stand-in for the model service.
+
+Not done: steps 3 and 4, and any test on a Mac. One round of ten tasks is too small to measure quality.
+
 ## 7. Decisions for the owner
 
 Work can start on the recommended defaults. D3 and D4 need an answer only when their package is reached.
@@ -470,7 +489,7 @@ Work can start on the recommended defaults. D3 and D4 need an answer only when t
 | D1 | Which Claude models should roles suggest? | Opus 5.6 for planning, coordination and both review roles. Sonnet 5.6 for implementation, testing and research. Haiku 5.5 for monitoring. This is a starting point, not a measured result. | CC-01 merge |
 | D2 | Should Studio keep copy and paste after automatic drafting works? | Yes, as a fallback for people without Claude Code. | CC-11 |
 | D3 | How much may live tests spend? | No live calls until a limit is set. Offline tests need no account. | CC-10 live check, CC-15 |
-| D4 | Should Claude run managed workflows? | Decide after CC-13. Milestones A and B do not depend on it. | CC-14 |
+| D4 | Should Claude run managed workflows? | **Yes, option A of the [isolation study](claude-isolation.md)**, chosen on 30 December 2026. | CC-14 |
 
 ## 8. Main risks
 

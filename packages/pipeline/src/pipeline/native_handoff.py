@@ -9,6 +9,7 @@ import sys
 import uuid
 
 from .routing import accepted, classify, compact_pack, digest, verify
+from .records_location import record_root
 from .redaction import redact_text
 from .session_hook import admit_session, find_core_root, record_session, switch_session
 from .usage import FIELDS, atomic, current, logs, turns
@@ -17,8 +18,8 @@ from .usage import FIELDS, atomic, current, logs, turns
 def locations(root, session):
     if not re.fullmatch(r"route-[a-f0-9]{12}", session):
         raise ValueError("Invalid run ID")
-    return (root / "data" / "experiments" / "routing" / (session + ".json"),
-            root / "data" / "experiments" / "native" / (session + ".json"))
+    experiments = record_root(root) / "data" / "experiments"
+    return experiments / "routing" / (session + ".json"), experiments / "native" / (session + ".json")
 
 
 def start(root, task, input_path, verifier):

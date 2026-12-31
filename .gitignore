@@ -46,6 +46,7 @@ node_modules/
 !/data/production/.gitkeep
 /dashboard/public/data/
 /orgs/
+/.records-location.json
 /output/
 .original-main-data/
 role-sessions/

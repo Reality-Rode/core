@@ -20,6 +20,7 @@ from . import orgs
 from .authoring import _atomic_write_text
 from .operator_store import _stat
 from .org_resolver import find_code_root
+from .records_location import orgs_root, overlaps_engine, record_root
 from .redaction import redact_text
 from .team_maps import TEAM_DIRECTORY_LIMIT, build_team_map, export_teams, local_team_directory
 
@@ -144,7 +145,7 @@ def _name(value: object) -> str:
 
 def _separate_new_project(root: Path, target_repo: str) -> Path:
     target = _new_project_path(target_repo)
-    if target.parent.resolve(strict=True).is_relative_to(root.resolve(strict=True)):
+    if overlaps_engine(root.resolve(strict=True), target.parent.resolve(strict=True) / target.name):
         raise SetupError("Choose a new project folder separate from the RealityRode installation")
     return target
 
@@ -241,7 +242,7 @@ def create_guided_project(root: Path, selected_org: str, request: dict) -> dict:
 def _team_scope(root: Path, org_id: str) -> tuple[Path, OrgManifest | None]:
     if org_id == "default":
         return root, None
-    directory = root / "orgs"
+    directory = orgs_root(root)
     _stat(directory, directory=True)
     if [path.name for path in directory.iterdir() if path.name.casefold() == org_id] != [org_id]:
         raise SetupError("Unknown or ambiguous organization")
@@ -258,7 +259,7 @@ def _team_scope(root: Path, org_id: str) -> tuple[Path, OrgManifest | None]:
 
 @contextmanager
 def _team_data_lock(root: Path, org_root: Path, *, create: bool = False) -> Iterator[Path]:
-    data = org_root / "data"
+    data = record_root(org_root) / "data"
     path = data / "teams.yaml"
     control = data / ".team-setup"
     orgs._require_untracked(root, path)

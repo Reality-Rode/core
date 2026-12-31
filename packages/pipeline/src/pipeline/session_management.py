@@ -15,6 +15,7 @@ import sys
 from threading import local
 
 from .org_resolver import OrgPaths, validate_slug
+from .records_location import record_root
 from .redaction import redact_obj, redact_text
 
 
@@ -73,7 +74,7 @@ def _valid_team(team_id) -> bool:
 def _session_directory(org: OrgPaths) -> Path:
     from .operator_store import _plain_directory
 
-    directory = org.org_root / "data" / "role-sessions"
+    directory = record_root(org.org_root) / "data" / "role-sessions"
     if org.data_dir != directory.parent:
         raise ValueError("Unexpected session directory")
     for entry in (org.org_root, org.data_dir, directory):
