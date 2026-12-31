@@ -69,6 +69,18 @@ def test_matching_scope_boundaries_multiple_directories_and_clear(harness, tmp_p
     assert str(project) not in json.dumps(json.loads(routing._registry_path(harness).read_text(encoding="utf8")))
 
 
+def test_a_deleted_folder_has_no_team_unless_it_was_assigned(harness, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    save(harness, project)
+    assert routing.match_team(harness, tmp_path / "deleted" / "src") is None
+    with pytest.raises(ValueError, match="Cannot safely resolve"):
+        routing.match_team(harness, project / "deleted")
+    project.rmdir()
+    with pytest.raises(ValueError, match="Cannot safely resolve"):
+        routing.match_team(harness, project)
+
+
 def test_reject_stale_writes_bad_paths_and_missing_members(harness, tmp_path):
     before = routing.list_directories(harness, "first")
     saved = save(harness, tmp_path)

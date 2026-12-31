@@ -23,9 +23,8 @@ Existing definitions without a title still load, run and can be edited. A script
 
 On Linux with Python 3.13 and Node:
 
-- All 350 dashboard tests pass, and the dashboard builds.
-- 3,840 pipeline tests pass. 8 fail in the same way on an unchanged copy of main, because this container runs as root and has limited network access. 24 knowledge package tests also fail there with and without this change.
-- After the last review fixes, the 40 role and chat rule tests pass. The full pipeline suite was run before them.
+- All 371 dashboard tests pass, and the dashboard builds.
+- 4,071 pipeline tests pass on the latest main. 8 fail in the same way without this change, because this container runs as root and has limited network access. 24 knowledge package tests also fail there with and without this change.
 - In a browser, a sample game studio showed saved titles for titled roles and policies, and names made from the ID for untitled ones, on the Agents and Instructions pages. Studio's role list was also checked.
 
 ## Remaining work
