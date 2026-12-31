@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Collection, Mapping
-from contextlib import ExitStack
+from contextlib import AbstractContextManager, ExitStack
 from datetime import UTC, date, datetime, timedelta
 from functools import cached_property
 from pathlib import Path
@@ -15,10 +15,10 @@ from types import MappingProxyType
 from . import workflow_engine as engine
 from . import workflow_references as references
 from .authoring import _authoring_data_lock, require_complete_library
-from .codex_provider import CodexProvider
 from .folder_access import folder_question
 from .git_enforcement import snapshot
 from .injector import _parse_frontmatter
+from .managed_providers import LIVE_TRANSPORTS, PROVIDERS, ManagedConnection, connect, new_binding, pack_provider
 from .redaction import redact_obj, redact_text
 from .role_injection_export import discover_active_docs
 from .workflow_channels import deliver_message
@@ -156,14 +156,9 @@ def provider_binding(organization_id: str, provider: str, model: str | None = No
             "organization_id": organization_id, "provider_id": "mock", "transport_kind": "mock",
             "auth_mode": "offline", "requested_model": model or "offline",
         }
-    if provider != "codex-local" or not model:
+    if provider not in PROVIDERS or not model:
         _refuse("REFUSE_PROVIDER", "select mock explicitly or supply a Codex model")
-    return {
-        "organization_id": organization_id, "provider_id": "codex-local",
-        "transport_kind": "app_server_stdio", "auth_mode": "managed_oauth", "requested_model": model,
-        "executable_id": "approved-codex-cli", "approved_arguments": ["app-server"],
-        "capabilities": ["fresh_thread", "tool_denial", "structured_result"],
-    }
+    return new_binding(PROVIDERS[provider], organization_id, model)
 
 
 def _nonempty(artifacts: Mapping[str, bytes], inputs: Mapping[str, bytes]) -> int:
@@ -178,7 +173,7 @@ class WorkflowController:
         active_role_ids: Collection[str] | None = None, default_workflow_id: str | None = None,
         excluded_ids: Collection[str] = (), checks: Mapping[str, Check] | None = None,
         hooks: Mapping[str, Hook] | None = None,
-        codex_connection: Callable[[Record], CodexProvider] = CodexProvider,
+        codex_connection: Callable[[Record], AbstractContextManager[ManagedConnection]] = connect,
         authorization: Authorization | None = None,
         authorize_delivery: Callable[[Record], None] | None = None,
         team_resolver: Callable[[str, str | None], str | None] | None = None,
@@ -511,7 +506,8 @@ class WorkflowController:
         pack = build_assignment_pack(
             self.knowledge_dir, assignment=assignment, role_id=role_id, task=task,
             restrictions=authorization["restrictions"],
-            max_pack_bytes=PACK_BYTES, budget_notes=0, handoff=handoff, provider="openai",
+            max_pack_bytes=PACK_BYTES, budget_notes=0, handoff=handoff,
+            provider=pack_provider(assignment.get("provider")),
             guide_hints=guide_hints if run and assignment.get("team_id") else None,
         )
         if self.excluded_ids.intersection(pack["injected_ids"]):
@@ -579,7 +575,7 @@ class WorkflowController:
         if binding["transport_kind"] == "mock" and binding["provider_id"] != "mock":
             _refuse("REFUSE_PROVIDER", "offline mock must be selected explicitly")
         self._require_checks(step)
-        live = binding["transport_kind"] == "app_server_stdio"
+        live = binding["transport_kind"] in LIVE_TRANSPORTS
         self._require_input_channel(authority, live=live)
         # Refuse before consuming an attempt. Check again at delivery against the issued assignment.
         self._reference_permission(run, {
@@ -603,7 +599,7 @@ class WorkflowController:
         )
         preview_pack = self._pack(
             {"allowed_actions": list(DISPATCH_ACTIONS),
-             "exclusive_paths": paths, "required_policy_ids": step["required_policy_ids"]},
+             "exclusive_paths": paths, "required_policy_ids": step["required_policy_ids"], "provider": binding},
             step["role_id"], task, handoff=handoff,
         )
         if "submit" not in preview_pack["permissions"]["allowed_actions"]:
@@ -728,7 +724,7 @@ class WorkflowController:
         return dispatch
 
     @staticmethod
-    def _require_live(connection: CodexProvider) -> None:
+    def _require_live(connection: ManagedConnection) -> None:
         status = connection.status()
         if status["states"].get("execution_permitted") is not True:
             _refuse(status["refusal"] or "REFUSE_TOOL_ISOLATION", "managed live dispatch is unavailable")
@@ -744,7 +740,7 @@ class WorkflowController:
         return effect
 
     def _execute_live(
-        self, connection: CodexProvider, dispatch: Record, *,
+        self, connection: ManagedConnection, dispatch: Record, *,
         expected_version: int, effect: Record | None = None,
     ) -> Record:
         from .codex_provider import validate_managed_turn_inputs
@@ -1216,7 +1212,7 @@ class WorkflowController:
         engine._current(run, assignment, "submit")
         _, step = self._step(run, assignment["step_id"])
         self._require_checks(step)
-        live = assignment["provider"]["transport_kind"] == "app_server_stdio"
+        live = assignment["provider"]["transport_kind"] in LIVE_TRANSPORTS
         self._require_input_channel(authority, live=live)
         challenge = self._gate_dispatch_context(run, step, live=live)
         predecessors = [run["submissions"][key] for key in assignment["predecessor_submission_ids"]]

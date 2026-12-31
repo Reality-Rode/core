@@ -11,6 +11,7 @@ from typing import NoReturn
 from uuid import uuid4
 
 from .git_enforcement import broker_relative_path
+from .managed_providers import LIVE_TRANSPORTS, check_live_binding
 from .org_resolver import validate_slug
 from .redaction import redact_obj, redact_text
 from .workflow_guard import validate_result_envelope
@@ -304,27 +305,15 @@ def _provider(run: Record, binding: Mapping[str, object]) -> Record:
     }
     if set(binding) - fields:
         _fail("REFUSE_PROVIDER", "unexpected provider fields")
-    if transport == "app_server_stdio":
-        if auth != "managed_oauth":
-            _fail("REFUSE_AUTH_POLICY", "managed OAuth is required")
-        if (
-            provider_id != "codex-local" or binding.get("executable_id") != "approved-codex-cli"
-            or binding.get("approved_arguments") != ["app-server"]
-        ):
-            _fail("REFUSE_PROVIDER", "unapproved executable or arguments")
-        capabilities = binding.get("capabilities")
-        if not isinstance(capabilities, list) or not all(
-            capability in ("fresh_thread", "tool_denial", "structured_result")
-            for capability in capabilities
-        ) or len(set(capabilities)) != 3:
-            _fail("REFUSE_TOOL_ISOLATION", "fresh thread, tool denial, and a structured result are required")
+    details = {}
+    if transport in LIVE_TRANSPORTS:
+        details = check_live_binding(binding)
     elif transport != "mock" or auth != "offline":
         _fail("REFUSE_PROVIDER", "unsupported provider binding")
     return {
         "provider_id": provider_id, "transport_kind": transport, "requested_model": model,
         "auth_mode": auth, "organization_id": run["organization_id"],
-        **({field: binding[field] for field in ("executable_id", "approved_arguments", "capabilities")}
-           if transport == "app_server_stdio" else {}),
+        **details,
     }
 
 

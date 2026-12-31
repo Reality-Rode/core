@@ -23,6 +23,7 @@ _PROTECTED_FILES = {
     "packages/pipeline/src/pipeline/injector.py",
     "packages/pipeline/src/pipeline/folder_access.py",
     "packages/pipeline/src/pipeline/git_enforcement.py",
+    "packages/pipeline/src/pipeline/managed_providers.py",
     "packages/pipeline/src/pipeline/session_hook.py",
 }
 _CONTROLLER_PREFIX = "packages/pipeline/src/pipeline/workflow_"
