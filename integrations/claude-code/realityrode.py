@@ -13,7 +13,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStart",
           "SubagentStop", "Stop", "SessionEnd")
-MODES = ("hook", "session", "knowledge", "doctor", "setup")
+MODES = ("hook", "session", "knowledge", "doctor", "agents", "setup")
 
 
 def problem(checkout):
@@ -92,6 +92,10 @@ def main(arguments):
         from pipeline import claude_doctor
 
         return claude_doctor.main([*choice, *arguments], launcher)
+    if mode == "agents":
+        from pipeline import claude_agents
+
+        return claude_agents.main([*choice, *arguments])
     try:
         from pipeline import claude_hook
 
