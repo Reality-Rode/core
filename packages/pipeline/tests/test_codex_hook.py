@@ -52,6 +52,12 @@ def test_the_session_is_admitted_for_openai_in_the_folder_codex_names(fire):
     assert record["provider"] == "openai" and record["task"] == "Codex session"
 
 
+def test_the_user_hears_about_a_second_requested_review(fire):
+    reply = fire("UserPromptSubmit", prompt="Code review and security review of PR 12")
+    assert _saved(fire)["role"] == "role-security-reviewer"
+    assert "Start another session for role-reviewer" in reply["hookSpecificOutput"]["additionalContext"]
+
+
 def test_an_agents_instructions_do_not_change_its_parent(fire):
     fire("UserPromptSubmit", prompt="Implement the login form")
     before = _saved(fire)

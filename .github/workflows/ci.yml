@@ -150,7 +150,12 @@ jobs:
           pip install -e "../metrics[test]"
           pip install -e "../closedloop[test]"
           pip install -e "../runtime[dev]"
+      - name: Get the worker boundary image
+        run: |
+          docker pull "$(python -c 'from pipeline.worker_boundary import IMAGE; print(IMAGE)')"
       - name: Run tests
+        env:
+          RR_REQUIRE_WORKER_BOUNDARY: "1"
         run: |
           PYTHONPATH=src:../knowledge/src:../harness/src:../metrics/src:../closedloop/src:../runtime/src pytest -q --tb=line
       - name: Policy case gate
@@ -208,7 +213,7 @@ jobs:
         env:
           RR_REQUIRE_CLAUDE_CLI: "1"
           RR_CLAUDE_CLI_ANY_VERSION: ${{ matrix.version == 'latest' && '1' || '0' }}
-        run: pytest -q --tb=short tests/claude_code
+        run: pytest -q --tb=short tests/claude_code tests/test_claude_repair.py
 
   # Offline: scripted replies from localhost, a dummy key and no account.
   test-codex:

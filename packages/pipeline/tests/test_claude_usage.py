@@ -254,6 +254,22 @@ def test_the_receiver_refuses_web_pages_and_bad_input(receiver):
     assert not folder.exists() or list(folder.iterdir()) == []
 
 
+def test_the_receiver_names_its_folder_only_to_local_programs(receiver, tmp_path):
+    port = receiver.address[1]
+    assert claude_receiver.serving(port) == claude_receiver.folder_id(receiver.data)
+    assert claude_receiver.folder_id(tmp_path / "other") != claude_receiver.folder_id(receiver.data)
+    for path, headers, status in (("/v1/realityrode", {"Host": "example.com"}, 403),
+                                  ("/v1/realityrode", {"Origin": "https://example.com"}, 403), ("/", {}, 404)):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        connection.request("GET", path, headers=headers)
+        reply = connection.getresponse()
+        assert reply.status == status and reply.read() == b"{}"
+        connection.close()
+    assert receiver({}, path="/v1/realityrode/stop", Origin="https://example.com") == 403
+    assert receiver({}, path="/v1/realityrode/stop", **{"Content-Type": "text/plain"}) == 415
+    assert claude_receiver.serving(port) and not receiver.data.exists()
+
+
 def test_the_printed_settings_turn_all_content_off(capsys):
     assert claude_usage.main(["settings", "--port", "5000"]) == 0
     env = json.loads(capsys.readouterr().out)["env"]
