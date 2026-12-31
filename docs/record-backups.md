@@ -6,7 +6,7 @@ A backup covers one organization:
 
 | Included | Contents |
 | --- | --- |
-| `data/` | Everything in it, such as sessions, the run log, review decisions, owner choices and SQLite stores. Folders added later are included too |
+| `data/` | Everything in it, such as sessions, the run log, review decisions, owner choices and SQLite stores. Folders added later are included too. Saved images and video are the exception, see below |
 | `traces/`, `research/` | Recorded traces and research |
 | `org.yaml`, `knowledge/`, `evals/` | The organization's definitions |
 
@@ -39,7 +39,13 @@ The tool checks every copied file against a SHA-256 manifest before the backup a
 
 ### Large folders
 
-Every backup is a full copy. It is not compressed, and it does not share files with earlier backups. Each file is copied and then read again to check it. Large files under `data/`, such as images, video or previews, add their full size to every backup and make it slower. With `--keep 7`, allow space for eight copies, because the new backup is finished before an old one is removed. The result of each backup shows its size in `bytes`.
+Every backup is a full copy. It is not compressed, and it does not share files with earlier backups. Each file is copied and then read again to check it. Large files under `data/` add their full size to every backup and make it slower. With `--keep 7`, allow space for eight copies, because the new backup is finished before an old one is removed. The result of each backup shows its size in `bytes`.
+
+### Saved images and video
+
+The Projects page keeps copies of images and video in `data/previews/media`, up to 500 MB. A backup leaves these copies out and says so. `previews_left_out` in the result shows how many files and bytes were left out. It also appears in `list`, `status` and the result of a restore. The list of previews itself is always included, so a restored page still names them and shows that the saved copies are missing.
+
+Add `--include-previews` to `backup` to include the copies. They never count as records, so they do not affect `kept_larger` or the check for empty checkouts.
 
 ## Schedule it
 

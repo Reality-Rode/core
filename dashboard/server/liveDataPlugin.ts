@@ -354,8 +354,8 @@ export default function liveDataPlugin(): Plugin {
         }
       };
       const onChange = (dir: string, filename: string, event = "rename") => {
-        // The owner's project board is not telemetry.
-        if (/(?:^|[\\/])data[\\/]project-board(?:[\\/]|$)/.test(`${dir}/${filename}`)) return;
+        // The owner's project board and saved previews are not telemetry.
+        if (/(?:^|[\\/])data[\\/](?:project-board|previews)(?:[\\/]|$)/.test(`${dir}/${filename}`)) return;
         // Windows also reports parent folders as changed. Their entries report themselves.
         if (dir === "orgs" && event === "change" && /^[^\\/]+(?:[\\/]data)?$/.test(filename)) return;
         // Numeric receipt files are exporter cache artifacts, not telemetry.

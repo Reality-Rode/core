@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { READING_MS, type Reading, type WorkItem } from "@/lib/projectBoard";
+import { noPreviews, readPreviews, type Previews } from "@/lib/showcase";
 
 // Reads one list when it is opened and again only when the board's version changes.
 export function useWorkItems(organization: string, query: string, version: string) {
-  const [state, setState] = useState<{ query: string; items: WorkItem[] | null; error: boolean }>(
-    { query, items: null, error: false });
+  const [state, setState] = useState<{ query: string; items: WorkItem[] | null; previews: Previews; error: boolean }>(
+    { query, items: null, previews: noPreviews, error: false });
   const [attempt, setAttempt] = useState(0);
   const [reading, setReading] = useState<Reading | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    setState(previous => previous.query === query ? { ...previous, error: false } : { query, items: null, error: false });
+    setState(previous => previous.query === query ? { ...previous, error: false } : { query, items: null, previews: noPreviews, error: false });
     let timer: ReturnType<typeof setTimeout> | undefined;
     setReading(null);
     const load = () => void fetch(`/api/orgs/${encodeURIComponent(organization)}/projects/items?${query}`, { cache: "no-store", signal: controller.signal })
@@ -25,7 +26,7 @@ export function useWorkItems(organization: string, query: string, version: strin
           return;
         }
         if (!Array.isArray(reply?.items)) throw new Error("Invalid list");
-        setState({ query, items: reply.items, error: false });
+        setState({ query, items: reply.items, previews: readPreviews(reply), error: false });
       })
       .catch(() => {
         if (!controller.signal.aborted) setState(previous => ({ ...previous, error: true }));
@@ -33,6 +34,6 @@ export function useWorkItems(organization: string, query: string, version: strin
     load();
     return () => { controller.abort(); clearTimeout(timer); };
   }, [organization, query, version, attempt]);
-  const current = state.query === query ? state : { items: null, error: false };
-  return { items: current.items, error: current.error, reading, retry: () => setAttempt(value => value + 1) };
+  const current = state.query === query ? state : { items: null, previews: noPreviews, error: false };
+  return { items: current.items, previews: current.previews, error: current.error, reading, retry: () => setAttempt(value => value + 1) };
 }

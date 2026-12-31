@@ -8,8 +8,10 @@ import {
   CodeXml as LucideCodeXml,
   CornerDownLeft as LucideCornerDownLeft,
   Gamepad2 as LucideGamepad2,
+  Image as LucideImage,
   MessagesSquare as LucideMessagesSquare,
   Palette as LucidePalette,
+  Play as LucidePlay,
   Users as LucideUsers,
   BookMarked as LucideBookMarked,
   BookOpenText as LucideBookOpenText,
@@ -98,8 +100,10 @@ export const Check = withDefaults(LucideCheck);
 export const CodeXml = withDefaults(LucideCodeXml);
 export const CornerDownLeft = withDefaults(LucideCornerDownLeft);
 export const Gamepad2 = withDefaults(LucideGamepad2);
+export const ImageIcon = withDefaults(LucideImage);
 export const MessagesSquare = withDefaults(LucideMessagesSquare);
 export const Palette = withDefaults(LucidePalette);
+export const Play = withDefaults(LucidePlay);
 export const Users = withDefaults(LucideUsers);
 export const BookMarked = withDefaults(LucideBookMarked);
 export const BookOpenText = withDefaults(LucideBookOpenText);
