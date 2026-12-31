@@ -1,28 +1,17 @@
 ## Summary
 
-Find an artist's drafts when they are saved in a Git worktree, and refuse a review that matches no files.
+Agents can offer a local draft about a possible Reality Rode defect, and the customer can edit or dismiss it in the dashboard. The feature is off by default and cannot send anything.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/review_links.py`](https://github.com/Reality-Rode/core/blob/fix/review-worktree-files/packages/pipeline/src/pipeline/review_links.py) looks in the repository's other worktrees when the project folder has none of the author's assigned folders. It uses the only worktree that has them, and asks the reviewer to confirm the author. If several have them, or the folders are split between checkouts, it refuses and asks for `--submission`.
-- It refuses a review with no files and any `--submission` path without files. Only a deletion that the author's last Git check recorded counts as an empty submission, and the reviewer is told.
-- For Studio authors, it ignores changes outside their assigned paths. Another person's edit in the shared folder no longer stands in for the draft.
-- Outside Studio, it reads the checkout that the author's session recorded, and refuses if that can't be found.
-- [`packages/pipeline/tests/test_review_links.py`](https://github.com/Reality-Rode/core/blob/fix/review-worktree-files/packages/pipeline/tests/test_review_links.py) covers these cases with real Git worktrees. [`docs/review-ledger.md`](https://github.com/Reality-Rode/core/blob/fix/review-worktree-files/docs/review-ledger.md#review-a-specialist-ticket) explains the rules.
-
-## Why
-
-Linked reviews only looked in the team's project folder. The first real reviews were of uncommitted drafts in a worktree, so the review opened with 0 files and nothing stopped it. A verdict there would not have been tied to any version of the work.
-
-**Please check this choice.** If the project folder has the author's folders, that copy is used even if a worktree has a newer one. The harness can't tell which is meant, so the reviewer's instructions name the folder it used. A review of assigned folders also lists the other worktrees that have them. `--submission` selects another copy.
-
-## Subsystem Impact
-
-Only `admit --reviews`. Some reviews that used to open are now refused, each with a reason and a next step. Work held only in memory, by an author with no assigned paths, can still be reviewed. Reviews that are already open don't change.
+- `propose_bug_report` appears on the knowledge server only when `RR_BUG_REPORT_DRAFTS=1`. It posts once to the dashboard on `127.0.0.1` and never reports a draft without confirmation.
+- The dashboard keeps drafts in memory, groups similar observations from one task, remembers dismissals and discards unanswered drafts after 24 hours.
+- Text that looks private is refused when an agent proposes it and again when the customer edits it.
+- A notice opens the review, with edit, cancel and dismiss. There is no send route, signing key or enrollment.
+- `docs/bug-report-drafts.md` explains setup and limits.
 
 ## Verification
 
-- Full pipeline test suite on Linux with Python 3.13: 3,338 passed, 12 skipped, 0 failed.
-- An independent review in three rounds found six blocking problems and several smaller ones. All six are fixed. The reviewer rechecked the final code and approved it.
-- Reviewing 1,000 deleted files took 0.3 seconds in the reviewer's test.
-- Not run against live records. GitHub's checks run only part of this on Windows.
+- Dashboard tests cover default off, access, grouping, dismissal, expiry, edits and private text. One runs the whole flow with connections, processes and file writes blocked.
+- Python tests cover the off state, local-only delivery, redirects and unconfirmed replies.
+- A browser run used the real agent tool with the real dashboard: propose, review, blocked edit, cancel, save, dismiss and repeat.

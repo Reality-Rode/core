@@ -17,6 +17,7 @@ import { saveTheme, type Theme } from "@/lib/theme";
 import { hasUnstoredDrafts } from "@/lib/studioDrafts";
 import { TeamLibrary } from "./TeamLibrary";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { BugReportNotice } from "./BugReportReview";
 
 const GROUPS = [
   { title: "Start", items: [
@@ -256,6 +257,7 @@ export function Shell() {
           <ThemeToggle besideSearch={showHeaderSearch} />
         </div>
         {authoring && <DashboardUpdate />}
+        <BugReportNotice organization={orgId} />
         {error && <div role="status" className="mx-auto max-w-screen-2xl pb-2 text-xs text-muted">{error}</div>}
       </header>
       <dialog ref={menu} id="navigation-menu" aria-label="Navigation menu"
