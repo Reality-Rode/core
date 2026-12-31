@@ -242,6 +242,20 @@ def test_nothing_is_changed_when_the_limits_are_unknown(fire):
     assert "could not be checked" in _refusal(fire, _patch("*** Add File: a.py", "+x"))
 
 
+def test_a_resumed_session_must_be_checked_again(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+
+    def checked():
+        return len([*fire.data.glob(f"codex-sessions/*/{codex_hook.EDIT_CHECK}")])
+    for changes in ({}, {"agent_id": AGENT}):
+        assert _refusal(fire, _shell("ls"), **changes) is None
+    fire("SessionStart", source="compact")
+    assert checked() == 2
+    fire("SessionStart", source="resume")
+    assert checked() == 0
+
+
 def test_setup_refuses_a_misplaced_organization():
     with pytest.raises(SystemExit):
         codex_plugin.setup(["--org=acme"], [])

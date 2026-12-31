@@ -83,7 +83,8 @@ class Adapter(claude_hook.Adapter):
 
     def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
         if event.get("source") != "compact":  # The user may have stopped trusting the hook since.
-            (self.folder(claude_hook._identifier(event, "session_id")) / EDIT_CHECK).unlink(missing_ok=True)
+            for mark in self.root.glob(f"{claude_hook._identifier(event, 'session_id')}*/{EDIT_CHECK}"):  # Agents' too.
+                mark.unlink(missing_ok=True)
         return super().session_start(event)
 
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
