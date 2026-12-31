@@ -169,6 +169,14 @@ def test_commands_fit_the_users_shell_on_windows(fire, monkeypatch, shell, start
     assert f"`{start}python.exe' " in path.read_text(encoding="utf-8")
 
 
+def test_each_role_has_an_agent():
+    agents = opencode_plugin.agents(None)
+    roles = opencode_plugin.claude_agents.active_roles(None)
+    assert {opencode_plugin.claude_agents.role_of(name) for name in agents} == set(roles)
+    assert agents["rr-reviewer"]["permission"] == {"edit": "deny"} and "permission" not in agents["rr-implementer"]
+    assert "`role-reviewer`" in agents["rr-reviewer"]["prompt"] and "model" not in agents["rr-reviewer"]
+
+
 def test_setup_keeps_a_file_that_someone_else_wrote(tmp_path):
     path = tmp_path / "realityrode.js"
     opencode_plugin.build(path, ["python", "a b.py"])

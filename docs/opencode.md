@@ -35,7 +35,7 @@ The plugin also connects the RealityRode knowledge server. If your settings alre
 - **If a role has assigned paths**, edits to other files are stopped. Other shell commands can still write there, and the record reports it.
 - **A finished task** is recorded by the model with its outcome, or with `/realityrode-complete`. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask for it. The session notes hold the commands.
-- **Agents** that OpenCode starts get their own role and record.
+- **Agents** that OpenCode starts get their own role and record. The plugin adds one agent for each role. Ask, for example, "Use rr-reviewer to check this change". They use the model of your session. To give one another model, set `agent.rr-reviewer.model` in your OpenCode settings.
 - **Any model provider works.** The record names the one that the session started with.
 
 ## Update
