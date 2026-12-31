@@ -1,26 +1,27 @@
 ## Summary
 
-Clear requests for a change in Claude Code, such as "Rename this function" or "Update the README", start with a role that may edit files.
+New users get one guide for RealityRode with Claude Code, from install to removal. The Claude Code plan now shows what is merged and what the first trial found.
 
 ## Changes
 
-- [`claude_hook.py`](https://github.com/Reality-Rode/core/blob/fix/claude-first-role/packages/pipeline/src/pipeline/claude_hook.py): when the chosen role may not edit, the session starts as the implementer if the first message or new task opens by asking for an edit.
-- Many words that suggest a limit, a question, a review or a plan keep a read-only role that was already chosen, even if the user did want an edit. The user can then change the role with one approval, as before.
-- A session with assigned paths and an organization without an implementer keep the role they had.
+- [`docs/claude-code.md`](https://github.com/Reality-Rode/core/blob/docs/claude-setup-guide-cc15/docs/claude-code.md) is new. It covers what you need, installing once, turning it on for a project, a first session, optional extras, updating and removing.
+- [`README.md`](https://github.com/Reality-Rode/core/blob/docs/claude-setup-guide-cc15/README.md) links to it from "Start here" and from the Claude Code section.
+- [`dashboard/README.md`](https://github.com/Reality-Rode/core/blob/docs/claude-setup-guide-cc15/dashboard/README.md) uses `npm ci`. `npm install` could change a tracked file and get in the way of a later update.
+- [`claude-code-compatibility.md`](https://github.com/Reality-Rode/core/blob/docs/claude-setup-guide-cc15/docs/plans/claude-code-compatibility.md) has the trial's results and corrected status lines.
 
 ## Why
 
-Found in the CC-15 trial. When a message named no role, the session started as the planner and refused the edit the user had just asked for.
+CC-15 in the Claude Code plan. The steps were spread over three pages.
 
-This gives such requests edit rights that they did not have before. An agent without its own role gets its parent's role, so it can edit too. Claude Code's own permission settings still apply to every edit.
+The guide describes how roles start since [pull request 160](https://github.com/Reality-Rode/core/pull/160), which is merged.
 
 ## Subsystem Impact
 
-Claude Code sessions only. Role suggestions for other providers are unchanged.
+Documentation only.
 
 ## Verification
 
-- An independent review, repeated for each version, found messages that gained edit rights although they ruled edits out. The rule is now a short list of opening verbs with many exceptions, and the review's examples are tests of that rule.
-- Not changed here: the shared role suggestion already picks the implementer for messages such as "Fix the totals. Dry run only."
-- With the owner's approval, ten small tasks ran in real Claude Code sessions with the first version. All ten were recorded once, and eight did what was asked. The final version was tested offline only.
-- Full pipeline suite on Windows, before the last small word changes: 2,743 passed, 3 skipped. After them, all 201 Claude hook tests passed.
+- On Windows, a fresh copy from GitHub in a folder with a space in its name installed with the guide's commands. Its install and removal steps for a project worked in PowerShell, with a separate Claude Code settings folder.
+- With the owner's approval, ten small tasks ran in real Claude Code 2.1.358 sessions with the first version of pull request 160. All ten were recorded once, and eight did what was asked. The other two needed an answer from a user, which the trial could not give.
+- The dashboard installed and opened from the same fresh copy, and listed the sessions from the trial.
+- Not tested: macOS, and the trust question and `/realityrode:check` typed by hand.

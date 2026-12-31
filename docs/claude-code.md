@@ -1,0 +1,97 @@
+# Use RealityRode with Claude Code
+
+RealityRode gives each Claude Code session a role with rules, stops edits that the role does not allow and keeps a record of the work. This guide takes you from nothing to a first session.
+
+Automated tests run on Windows and Linux. It has not been tested on a Mac.
+
+## 1. Check what you need
+
+- [Claude Code](https://code.claude.com/docs/en/setup) 2.1.295 or later, signed in with your own account. Check with `claude --version`.
+- [Git](https://git-scm.com/downloads).
+- [Python](https://www.python.org/downloads/) 3.12 or later.
+- For the dashboard only: [Node.js](https://nodejs.org) 22.
+
+## 2. Install RealityRode once
+
+Choose a folder to keep. The plugin runs from it, and your records are saved in it.
+
+**Windows (PowerShell)**
+
+```powershell
+git clone https://github.com/Reality-Rode/core.git "$HOME\reality-rode"
+cd "$HOME\reality-rode"
+python -m venv .venv
+.venv\Scripts\pip.exe install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
+```
+
+**macOS and Linux**
+
+```bash
+git clone https://github.com/Reality-Rode/core.git "$HOME/reality-rode"
+cd "$HOME/reality-rode"
+python3 -m venv .venv
+.venv/bin/pip install -e packages/knowledge -e packages/runtime -e packages/harness -e packages/metrics -e packages/closedloop -e packages/pipeline
+```
+
+The last command can take a few minutes.
+
+## 3. Turn it on for a project
+
+1. Open a terminal in your project's folder and print the install commands. This changes nothing yet.
+
+   **Windows (PowerShell)**
+
+   ```powershell
+   & "$HOME\reality-rode\.venv\Scripts\python.exe" "$HOME\reality-rode\integrations\claude-code\realityrode.py" setup
+   ```
+
+   **macOS and Linux**
+
+   ```bash
+   "$HOME/reality-rode/.venv/bin/python" "$HOME/reality-rode/integrations/claude-code/realityrode.py" setup
+   ```
+
+2. Run the two `claude plugin` commands it prints, in the same folder.
+3. Start `claude` there and accept the trust question.
+4. Type `/realityrode:check`. **It must end with "RealityRode is active".** If not, it names each problem and its fix.
+
+Repeat this section for each project.
+
+## 4. Work as usual
+
+Type your task. Your first message chooses a role, such as implementer or reviewer, and Claude is told its rules. You run no RealityRode commands for this.
+
+- **Roles that only read**, such as planner, reviewer and tester, cannot edit files. RealityRode asks you before they run a command that could change something, including tests. Allow it if you expected it.
+- **A refused edit** names the rule that stopped it. Ask Claude to change the role and allow the command, or use `/realityrode:start` to begin a new task.
+- **A finished task** is recorded by Claude with its outcome. To do it yourself, use `/realityrode:complete`. A task that is never completed is saved later with an unknown outcome.
+- **Another role** can take over with `/realityrode:handoff`, or ask Claude to use an agent such as `realityrode:rr-reviewer`.
+
+The [plugin guide](../integrations/claude-code/README.md) explains every command, agents for your own roles and common problems.
+
+## 5. Optional extras
+
+| Extra | Guide |
+| --- | --- |
+| See your sessions in the dashboard | [Dashboard](../dashboard/README.md) |
+| Measure token use and get a warning when a session grows large | [Token use](claude-usage.md) |
+| Draft roles, policies and workflows with Claude in Studio | [Studio connections](studio-connections.md) |
+
+## Update
+
+```bash
+git pull
+```
+
+Run this in the RealityRode folder, repeat the `pip install` command from section 2 and start a new Claude Code session.
+
+## Remove
+
+1. In each project, run `claude plugin uninstall realityrode@realityrode-local --scope local`.
+2. After the last project, run `claude plugin marketplace remove realityrode-local`.
+3. Delete the RealityRode folder. **This also deletes your session records**, which are in its `data` folder.
+
+## Good to know
+
+- The checks guide a cooperative agent. They are not a security sandbox, and shell commands that write files are only checked afterwards. Review the work as you normally would.
+- Role instructions use some of your Claude tokens in every session.
+- Records stay on your computer. They include a short task name, the actions taken and the names of changed files.

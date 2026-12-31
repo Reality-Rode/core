@@ -8,7 +8,7 @@ Use Node 22 and run these commands from the repository root.
 
 ```bash
 cd dashboard
-npm install
+npm ci
 npm run dev
 ```
 
