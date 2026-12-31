@@ -1,0 +1,299 @@
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import https from "node:https";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import authoringPlugin, { draftScope } from "../server/authoringPlugin.ts";
+import { homeAddresses, isHomeNetwork, phoneAccess } from "../server/phoneAccess.ts";
+import { selfSignedCertificate } from "../server/phoneCertificate.ts";
+
+const pages = fileURLToPath(new URL("../server/phone", import.meta.url));
+const REVISION = "a".repeat(64);
+const iPhone = "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X)";
+
+function proposal(id, extra = {}) {
+  return {
+    id, status: "staged", kind: "role", target_id: "role-" + id, target_relpath: `roles/role-${id}.md`, attach_roles: [], warnings: [],
+    created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-02T00:00:00Z", author: "agent", summary: "About " + id,
+    security_weakening_detected: false, ...extra,
+  };
+}
+const reviewed = (item, extra = {}) => ({ ok: true, proposal: item, artifact_markdown: "text", diffs: { "a.md": "+new" }, warnings: [], ...extra });
+
+async function setup(t, { details = {}, blockers = { runs: [], sessions: [] }, broken = [] } = {}) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "rr-phone-"));
+  const file = path.join(folder, "settings", "phone.json");
+  const clock = { now: Date.now() };
+  const writes = [];
+  const all = { one: reviewed(proposal("one"), { review_revision: REVISION }), ...details };
+  const state = { all, blockers };
+  const backend = {
+    organizations: async () => [{ id: "default", name: "Default" }, { id: "rts-studio", name: "RTS Studio" }],
+    author: async (org, target, body) => {
+      if (broken.includes(org)) throw new Error("Broken");
+      if (target === "proposals?status=staged") return { proposals: org === "rts-studio" ? Object.values(state.all).map(item => item.proposal) : [] };
+      if (target.startsWith("proposals?id=")) return state.all[new URLSearchParams(target.split("?")[1]).get("id")] ?? Promise.reject(new Error("Not there"));
+      if (target === "manage-runs") return state.blockers ?? Promise.reject(new Error("No answer"));
+      writes.push([org, target, body]);
+      return { ok: true };
+    },
+  };
+  // Port 0 would mean the default, so take a free one first.
+  const probe = https.createServer().listen(0, "127.0.0.1");
+  await new Promise(resolve => probe.once("listening", resolve));
+  const { port } = probe.address();
+  await new Promise(resolve => probe.close(resolve));
+  const create = () => phoneAccess({ file, pages, backend, port, addresses: () => ["127.0.0.1"], now: () => clock.now });
+  const access = create();
+  t.after(async () => { await access.stop(); fs.rmSync(folder, { recursive: true, force: true }); });
+  const origin = `https://127.0.0.1:${port}`;
+  const ask = (target, { body, cookie, method = body === undefined ? "GET" : "POST", headers = {} } = {}) => new Promise((resolve, reject) => {
+    const req = https.request(origin + target, {
+      method, rejectUnauthorized: false, agent: false,
+      headers: {
+        "User-Agent": iPhone, ...(cookie && { Cookie: cookie }),
+        ...(method === "POST" && { Origin: origin, "Content-Type": "application/json" }), ...headers,
+      },
+    }, res => {
+      const chunks = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString();
+        resolve({ status: res.statusCode, headers: res.headers, text, data: text.startsWith("{") ? JSON.parse(text) : undefined });
+      });
+    });
+    req.on("error", reject);
+    req.end(typeof body === "object" ? JSON.stringify(body) : body);
+  });
+  const connect = async () => {
+    await access.change({ action: "enable" });
+    const { pairing } = await access.change({ action: "pair" });
+    const reply = await ask("/api/pair", { body: { code: pairing.code } });
+    assert.equal(reply.status, 200);
+    return reply.headers["set-cookie"][0].split(";")[0];
+  };
+  return { access, ask, clock, connect, create, file, state, writes, origin };
+}
+const target = "/api/proposals/rts-studio/one";
+
+test("the certificate is valid for this computer only", () => {
+  const { key, cert, expires } = selfSignedCertificate(["192.168.1.20", "10.0.0.5"]);
+  const parsed = new crypto.X509Certificate(cert);
+  assert.equal(parsed.verify(parsed.publicKey), true);
+  assert.equal(parsed.checkPrivateKey(crypto.createPrivateKey(key)), true);
+  assert.equal(parsed.ca, false);
+  assert.equal(parsed.checkIP("192.168.1.20"), "192.168.1.20");
+  assert.equal(parsed.checkIP("192.168.1.21"), undefined);
+  assert.deepEqual(parsed.keyUsage, ["1.3.6.1.5.5.7.3.1"]);
+  assert.ok(Math.abs(Date.parse(parsed.validTo) - expires) < 1000);
+  assert.ok(expires - Date.now() < 398 * 86_400_000);
+});
+
+test("only home network addresses count", () => {
+  for (const address of ["192.168.1.5", "10.1.2.3", "172.20.0.1", "127.0.0.1", "::ffff:192.168.1.5"]) assert.equal(isHomeNetwork(address), true, address);
+  for (const address of ["8.8.8.8", "172.32.0.1", "100.64.0.1", "2001:db8::1", "::ffff:8.8.8.8", "", undefined]) assert.equal(isHomeNetwork(address), false, address);
+  const entry = (address, extra = {}) => ({ address, family: "IPv4", internal: false, ...extra });
+  assert.deepEqual(homeAddresses({
+    "vEthernet (WSL)": [entry("172.20.0.1")], Loopback: [entry("127.0.0.1", { internal: true })],
+    "Wi-Fi": [entry("fe80::1", { family: "IPv6" }), entry("192.168.1.199")], VPN: [entry("100.64.0.9")], Unplugged: [entry("169.254.3.3")],
+  }), ["192.168.1.199", "172.20.0.1"]);
+});
+
+test("nothing listens until the owner turns it on, and it stops when turned off", async t => {
+  const { access, ask, create, file } = await setup(t);
+  await access.start();
+  await assert.rejects(ask("/"), { code: "ECONNREFUSED" });
+  assert.equal((await access.change({ action: "pair" })).ok, false);
+  assert.equal((await access.change({ action: "enable" })).addresses.length, 1);
+  assert.equal((await ask("/")).status, 200);
+  if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  // A second dashboard reports the port instead of failing.
+  const second = create();
+  await second.start();
+  assert.match(second.status().error, /is used by another program/);
+  await access.change({ action: "disable" });
+  await assert.rejects(ask("/"), { code: "ECONNREFUSED" });
+  // The choice and the certificate outlive a restart.
+  await access.change({ action: "enable" });
+  await access.stop();
+  const again = create();
+  t.after(() => again.stop());
+  await again.start();
+  assert.equal((await ask("/")).status, 200);
+});
+
+test("only the phone page's own files are served without signing in", async t => {
+  const { access, ask } = await setup(t);
+  await access.change({ action: "enable" });
+  for (const name of ["/", "/phone.js", "/phone.css"]) {
+    const reply = await ask(name);
+    assert.equal(reply.status, 200);
+    assert.match(reply.headers["content-security-policy"], /default-src 'none'; script-src 'self'/);
+    assert.equal(reply.headers["cache-control"], "no-store");
+  }
+  for (const name of ["/index.html", "/../phoneAccess.ts", "/%2e%2e/phoneAccess.ts", "/@fs/etc/passwd", "/api/orgs", "/api/orgs/default/author/proposals",
+    "/api/proposals", target, "/data/orgs/default/catalog.json", "//"]) assert.equal((await ask(name)).status, 401, name);
+  for (const action of ["approve", "reject"]) {
+    assert.equal((await ask(`${target}/${action}`, { body: { revision: REVISION } })).status, 401);
+  }
+  assert.equal((await ask("/", { cookie: "__Host-rr-phone=" + "x".repeat(43) })).status, 200);
+  assert.equal((await ask("/api/proposals", { cookie: "__Host-rr-phone=" + "x".repeat(43) })).status, 401);
+});
+
+test("a code works once, for five minutes and five tries", async t => {
+  const { access, ask, clock, file } = await setup(t);
+  await access.change({ action: "enable" });
+  const pair = code => ask("/api/pair", { body: { code } });
+  assert.equal((await pair("")).status, 403);
+  let { pairing } = await access.change({ action: "pair" });
+  assert.match(pairing.code, /^\d{8}$/);
+  const wrong = pairing.code === "00000000" ? "11111111" : "00000000";
+  for (let count = 0; count < 5; count += 1) assert.equal((await pair(wrong)).status, 403);
+  assert.equal((await pair(pairing.code)).status, 403, "the right code no longer works after five wrong ones");
+  ({ pairing } = await access.change({ action: "pair" }));
+  clock.now += 5 * 60_000;
+  assert.equal((await pair(pairing.code)).status, 403, "expired");
+  ({ pairing } = await access.change({ action: "pair" }));
+  const reply = await pair(pairing.code.replace(/(....)/, "$1 "));
+  assert.equal(reply.status, 200);
+  const [cookie] = reply.headers["set-cookie"];
+  assert.match(cookie, /^__Host-rr-phone=[\w-]{43}; Path=\/; Max-Age=2592000; Secure; HttpOnly; SameSite=Strict$/);
+  assert.equal(fs.readFileSync(file, "utf8").includes(cookie.slice(16, 59)), false, "only a hash is saved");
+  assert.equal((await pair(pairing.code)).status, 403, "used");
+  const { phones } = access.status();
+  assert.deepEqual(phones.map(phone => phone.name), ["iPhone"]);
+  assert.equal(JSON.stringify(access.status()).includes("hash"), false);
+});
+
+test("signing in ends when it is disconnected, signed out or 30 days old", async t => {
+  const { access, ask, clock, connect } = await setup(t);
+  const status = async cookie => (await ask("/api/proposals", { cookie })).status;
+  const [first, second, third] = [await connect(), await connect(), await connect()];
+  assert.deepEqual([await status(first), await status(second)], [200, 200]);
+  await access.change({ action: "disconnect", id: access.status().phones[0].id });
+  assert.deepEqual([await status(first), await status(second)], [401, 200]);
+  assert.equal((await ask("/api/sign-out", { cookie: second, body: {} })).status, 200);
+  assert.deepEqual([await status(second), await status(third)], [401, 200]);
+  clock.now += 30 * 86_400_000;
+  assert.equal(await status(third), 401);
+});
+
+test("requests from other sites, names and formats are refused", async t => {
+  const { ask, connect, origin, writes } = await setup(t);
+  const cookie = await connect();
+  const send = (headers, body = { revision: REVISION }) => ask(`${target}/approve`, { cookie, body, headers });
+  for (const headers of [{ Origin: "https://evil.example" }, { Origin: origin.replace("https", "http") }, { Origin: "null" },
+    { "Sec-Fetch-Site": "cross-site" }, { "Sec-Fetch-Site": "same-site" }, { Host: "evil.example" }, { Host: "localhost" }]) {
+    assert.equal((await send(headers)).status, 403, JSON.stringify(headers));
+  }
+  assert.equal((await send({ "Content-Type": "text/plain" })).status, 415);
+  assert.equal((await send({}, "[]")).status, 400);
+  assert.equal((await send({}, JSON.stringify({ revision: "x".repeat(5000) }))).status, 413);
+  assert.equal((await ask(`${target}/approve`, { cookie })).status, 404);
+  for (const wrong of ["/api/proposals/unknown/one", "/api/proposals/rts-studio/one%26preview=1", "/api/proposals/rts-studio/one/promote", "/api/proposals/../default"]) {
+    assert.equal((await ask(wrong, { cookie })).status, 404, wrong);
+  }
+  assert.deepEqual(writes, []);
+});
+
+test("proposals from every organization are listed, and one failure hides nothing else", async t => {
+  const { ask, connect } = await setup(t, { broken: ["default"] });
+  const { data } = await ask("/api/proposals", { cookie: await connect() });
+  assert.match(data.organizations[0].error, /Could not load/);
+  assert.equal(data.organizations[1].name, "RTS Studio");
+  assert.deepEqual(data.organizations[1].proposals.map(item => item.summary), ["About one"]);
+});
+
+test("approving publishes exactly what was read", async t => {
+  const scope = { organization_id: "rts-studio" };
+  const id = letter => letter.repeat(32);
+  const { ask, connect, state, writes } = await setup(t, { details: {
+    ["feedback-" + id("b")]: reviewed(proposal("feedback-" + id("b"), { feedback_scope: scope }), { feedback_review_revision: REVISION }),
+    ["manager-" + id("c")]: reviewed(proposal("manager-" + id("c"), { manager_scope: scope }), { manager_review_revision: REVISION }),
+    ["policy-revision-1"]: reviewed(proposal("policy-revision-1"), { policy_review_revision: REVISION }),
+  } });
+  const cookie = await connect();
+  assert.equal((await ask(target, { cookie })).data.revision, REVISION);
+  const approve = (name, revision = REVISION) => ask(`/api/proposals/rts-studio/${name}/approve`, { cookie, body: { revision } });
+  for (const name of Object.keys(state.all)) assert.equal((await approve(name)).status, 200, name);
+  assert.deepEqual(writes, [
+    ["rts-studio", "promote", { id: "one", author: "studio-phone", reviewed_revision: REVISION }],
+    ["rts-studio", "approve-feedback", { id: "feedback-" + id("b"), revision: REVISION }],
+    ["rts-studio", "approve-manager", { id: "manager-" + id("c"), revision: REVISION }],
+    ["rts-studio", "promote", { id: "policy-revision-1", author: "studio-phone", reviewed_policy_revision: REVISION }],
+  ]);
+  writes.length = 0;
+  assert.equal((await approve("one", "b".repeat(64))).status, 409);
+  assert.equal((await approve("one", null)).status, 400);
+  assert.deepEqual(writes, []);
+});
+
+test("proposals that need the PC can't be approved, even by a direct request", async t => {
+  const { ask, connect, state, writes } = await setup(t);
+  const cookie = await connect();
+  const refused = async reason => {
+    const reply = await ask(`${target}/approve`, { cookie, body: { revision: REVISION } });
+    assert.equal(reply.status, 409);
+    assert.match(reply.data.error, reason);
+    assert.match((await ask(target, { cookie })).data.hold, reason);
+  };
+  const ready = state.all.one;
+  state.all.one = { ...ready, security_weakening_detected: true };
+  await refused(/removes a safeguard/);
+  state.all.one = { ...ready, policy_review_error: "The live definition changed." };
+  await refused(/live definition changed/);
+  state.all.one = { ...ready, review_revision: undefined };
+  await refused(/review is incomplete/);
+  state.all.one = { ...ready, proposal: { ...ready.proposal, status: "promoted" } };
+  await refused(/already promoted/);
+  state.all.one = ready;
+  state.blockers = { runs: [{}], sessions: [] };
+  await refused(/still uses it/);
+  state.blockers = null;
+  await refused(/Could not check/);
+  assert.deepEqual(writes, []);
+});
+
+test("rejecting discards the version that was read", async t => {
+  const { ask, connect, writes } = await setup(t);
+  const cookie = await connect();
+  const reject = updated => ask(`${target}/reject`, { cookie, body: { updated } });
+  assert.equal((await reject("2026-01-03T00:00:00Z")).status, 409);
+  assert.deepEqual(writes, []);
+  assert.equal((await reject("2026-01-02T00:00:00Z")).status, 200);
+  assert.deepEqual(writes, [["rts-studio", "discard", { id: "one", reason: "Rejected from a phone", author: "studio-phone" }]]);
+});
+
+test("damaged settings let no phone in", async t => {
+  const { access, connect, create, file } = await setup(t);
+  await connect();
+  await access.stop();
+  for (const text of ["", "{}", "null", '{"enabled":true,"phones":[{}]}']) {
+    fs.writeFileSync(file, text);
+    const next = create();
+    await next.start();
+    assert.deepEqual([next.status().enabled, next.status().addresses], [false, []]);
+  }
+});
+
+test("a dashboard that is open to the network never starts phone approvals", async t => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "rr-phone-"));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const file = path.join(folder, ".reality-rode", "phone-access", draftScope(folder).split(" ")[0] + ".json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ enabled: true, phones: [] }));
+  const plugin = authoringPlugin(folder, folder);
+  plugin.configResolved({ server: { host: "0.0.0.0" } });
+  const httpServer = new EventEmitter();
+  let handler;
+  plugin.configureServer({ httpServer, middlewares: { use: value => { handler = value; } } });
+  assert.equal(httpServer.listenerCount("listening"), 0);
+  const res = { setHeader() {}, end(body) { this.body = body; } };
+  await handler({ url: "/api/orgs/default/author/phone-access", headers: {}, socket: {} }, res, assert.fail);
+  assert.equal(res.statusCode, 403);
+  httpServer.emit("close");
+});

@@ -1084,3 +1084,38 @@ def test_preview_scans_each_snapshot_once(tmp_path: Path, monkeypatch) -> None:
     assert "New instruction." in reads[1]
     assert injector._snapshot_docs.get() is None
     assert role.read_text(encoding="utf-8") == original
+
+
+def test_a_reviewed_revision_publishes_only_what_was_reviewed(tmp_path: Path) -> None:
+    kdir, edir = _seed_kdir(tmp_path)
+    live = kdir / "roles" / "role-coordinator.md"
+    draft = live.read_text(encoding="utf-8").replace("Coordinate work.", "Coordinate work and report.")
+    fields = dict(kind="role", target_id="role-coordinator", knowledge_dir=kdir, evals_dir=edir,
+                  target_relpath="roles/role-coordinator.md")
+    pid = stage_proposal(**fields, artifact_markdown=draft)["proposal"]["id"]
+
+    def review() -> str:
+        return get_proposal(kdir, pid, evals_dir=edir, include_preview=True)["review_revision"]
+
+    def promote(revision: str) -> dict:
+        return promote_proposal(kdir, pid, evals_dir=edir, reviewed_revision=revision)
+
+    first = review()
+    assert first == review()
+    # The draft, its checks and the live file are all part of what was reviewed.
+    stage_proposal(**fields, artifact_markdown=draft + "\nMore.\n", proposal_id=pid)
+    second = review()
+    stage_proposal(**fields, artifact_markdown=draft + "\nMore.\n", proposal_id=pid, eval_yaml="cases: []\n")
+    third = review()
+    original = live.read_text(encoding="utf-8")
+    live.write_text(original.replace("Coordinate work.", "Coordinate all work."), encoding="utf-8")
+    fourth = review()
+    assert len({first, second, third, fourth}) == 4
+    before = live.read_bytes()
+    for stale in (first, second, third, ""):
+        with pytest.raises(ValueError, match="Review it again"):
+            promote(stale)
+    assert live.read_bytes() == before
+    assert promote(fourth)["ok"]
+    assert "Coordinate work and report." in live.read_text(encoding="utf-8")
+    assert "review_revision" not in get_proposal(kdir, pid, evals_dir=edir, include_preview=True)
