@@ -34,7 +34,7 @@ Some proposals need Studio on the computer. The phone shows why and does not off
 
 - The change removes a safeguard.
 - Part of its text looks like a password or key, so the dashboard hides it. You could not read all of what you approve.
-- A run or session in progress still uses the definition, or that could not be checked.
+- A managed run in progress still uses the definition, or that could not be checked.
 - The review is out of date or incomplete.
 
 Studio on the computer is also where you choose a team for a new workflow. For most proposals, the revision history names `studio-phone` as the author of a decision made on a phone. Approvals of chat rules and organization manager proposals don't record this.

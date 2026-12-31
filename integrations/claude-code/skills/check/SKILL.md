@@ -11,6 +11,6 @@ Run this command. In PowerShell, put `& ` in front of the command.
 "${user_config.python}" -I -B "${CLAUDE_PLUGIN_ROOT}/realityrode.py" "--checkout=${user_config.checkout}" "--org=${user_config.organization}" doctor --session "${CLAUDE_SESSION_ID}"
 ```
 
-Report each line that starts with `FAIL` and its fix. `NOTE` lines need no action. Say that RealityRode works only if the command printed "RealityRode is active". Settings that look right are not proof.
+Report each line that starts with `FAIL` or `WARN` and its fix. `WARN` means that RealityRode works but an optional part, such as measuring token use, does not. Do not change settings or start a program for it unless the user asks. For token use, they can run `/realityrode:repair`. `NOTE` lines need no action. Say that RealityRode works only if the command printed "RealityRode is active". Settings that look right are not proof.
 
 If the command could not start, the Python program in the plugin settings is wrong. The user can correct it with `/plugin configure realityrode`.

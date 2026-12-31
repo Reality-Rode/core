@@ -117,10 +117,9 @@ def _authorized(org, session, assignment):
     from . import session_hook as hook
     from .org_context import resolve_org
     from .project_runtime import check_client
-    from .team_directories import match_team
     from .workflow_access import WorkflowAccess
 
-    route = match_team(org.code_root, Path.cwd())
+    route = hook._session_route(org.code_root, None, org.org_id)
     if not route or route.org_id != org.org_id or not isinstance(session, str) or not session:
         raise ValueError("A team directory and active session are required")
     current = resolve_org(org.code_root, org.org_id)

@@ -153,7 +153,7 @@ def test_a_move_waits_for_active_sessions(checkout, home, folder):
     assert preview(checkout, home)["idle_sessions"] == 3
 
 
-@pytest.mark.parametrize("app, folder", [("Claude Code", "claude-sessions"), ("Codex", "codex-sessions")])
+@pytest.mark.parametrize("app, folder", [("Claude Code", "claude-sessions"), ("Codex", "codex-sessions"), ("OpenCode", "opencode-sessions")])
 @pytest.mark.parametrize("name", ["state.json", "actions/1.json"])
 def test_a_move_waits_for_sessions_in_other_applications(checkout, home, name, app, folder):
     for path in checkout.rglob("one.json"):
