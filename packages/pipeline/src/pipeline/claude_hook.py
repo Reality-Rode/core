@@ -31,6 +31,7 @@ import tempfile
 import time
 from typing import Any
 
+from .claude_agents import role_of
 from .claude_usage import context_tokens
 from .org_resolver import find_code_root
 from .records_location import record_root, superseded
@@ -223,11 +224,15 @@ class Adapter:
     # Admission
 
     def begin(self, event: dict[str, Any], key: str, parent: str | None, project: str, label: str,
-              text: str, fallback_role: str | None = None) -> dict[str, Any]:
-        """Admit a session that has no local draft yet. The fallback applies when the text suggests no role."""
+              text: str, fallback_role: str | None = None, own_role: str | None = None) -> dict[str, Any]:
+        """Admit a session that has no local draft yet. The fallback applies when the text suggests no role.
+
+        A role agent has its own role, whatever its text says. It is saved with the first draft, so that the agent
+        may not edit under another role after a failure or an interruption.
+        """
         _require_version()
         state = {"harness_session": key, "parent": parent, "project": project, "org": self.org, "tasks": 1,
-                 "turn": 0, "open": False}
+                 "turn": 0, "open": False, **({"own_role": own_role} if own_role else {})}
         # After an interruption the harness may already know this session. Keep its role.
         reply = self.harness("show", f"--session={key}", f"--repo={project}")
         if reply.get("ok") is True:
@@ -238,10 +243,15 @@ class Adapter:
             from .session_hook import SUGGESTION_THRESHOLD
 
             reply = self.admit(key, state, label, text)
-            if (fallback_role and fallback_role != reply["role_id"]
+            if (not own_role and fallback_role and fallback_role != reply["role_id"]
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 reply = self.switch(key, state, fallback_role)
-        return _context_reply(event, self.context(key, state, reply))
+        return _context_reply(event, self.context(key, state, self.own(key, state, reply)))
+
+    def own(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
+        """Give a role agent its role if it has another one."""
+        wanted = state.get("own_role")
+        return reply if wanted in (None, reply.get("role_id")) else self.switch(key, state, wanted)
 
     def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
         """Admit under a label. The text only chooses the role and notes, and is not saved."""
@@ -431,15 +441,16 @@ class Adapter:
         if state and state["parent"] and (owner := self.load(state["parent"])):
             scopes.append(self.limits(state["parent"], owner))
         role = limits.get("role_id")
+        lost = state and state.get("own_role") not in (None, role)
         assigned = [scope for scope in scopes if scope.get("assigned_paths")]
-        read_only = (not state or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
+        read_only = (not state or lost or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
                      or any(scope.get("cancelled") is True or scope.get("studio_project") and not scope.get("assigned_paths")
                             for scope in scopes)
                      # The last step was handed off.
                      or any(scope.get("completed") and not scope.get("role_id") for scope in scopes))
         if not read_only and not assigned:
             return {}
-        who = f"The role {role}" if role else "A session that RealityRode has not admitted"
+        who = f"An agent that did not get its role {state['own_role']}" if lost else f"The role {role}" if role else "A session that RealityRode has not admitted"
         if tool in _EDIT_TOOLS:
             if read_only and limits.get("docs_only") is not True:
                 instead = ("Describe the change in your reply, or ask the user whether to change the role." if role
@@ -499,12 +510,12 @@ class Adapter:
             if state := self.load(key):
                 state["open"] = True
                 self.save(key, state)
-                return _context_reply(event, self.context(key, state, self.show(key, state)))
+                return _context_reply(event, self.context(key, state, self.own(key, state, self.show(key, state))))
             owner = self.load(parent) or {}
             role = self.limits(parent, owner).get("role_id") if owner else None  # A handoff may have changed it.
             kind = str(event.get("agent_type") or "agent")
             return self.begin(event, key, parent, owner.get("project") or _project(event),
-                              _summary(f"Claude Code agent: {kind}"), kind, role)
+                              _summary(f"Claude Code agent: {kind}"), kind, role, role_of(kind))
 
     def subagent_stop(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _actor(event)
