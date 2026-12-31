@@ -48,6 +48,8 @@ _NOT = (r"(?:(?<!users )(?<!they )(?<!viewers )(?<!people )(?<!which )(?<!that )
         r"\b(?:do not|don't|dont|donot|never|not to)|"
         rf"{_START}(?:you |we |you(?='re ))?(?:do not|don't|dont|cannot|can't|cant|may not|must not|mustn't|should not|shouldn't|"
         r"(?:(?:are |'re )not |aren't |not )allowed to|are not to|no need to))(?: want you to)?(?: actually| yet| really| please)?")
+# "Add a new mode: read-only" names the mode to build. "The mode: read-only" sets a limit.
+_ADDS = r"add|allow|build|change|create|fix|implement|insert|introduce|make|need|offer|remove|rename|replace|set|support|update|use|with|write"
 _ALONE = r"(?:this is |only |just |as |do |make it |keep it |stay |strictly )?(?:a )?(?:dry[- ]run|read[- ]only)(?: only| please| for now| first| mode)?"
 _NO_EDITS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     rf"{_NOT} {_VERBS} {_ANYTHING}{_END}",
@@ -68,8 +70,9 @@ _NO_EDITS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
     rf"\bleave (?:{_FILES}|everything) (?:alone|untouched|unchanged|as is|as it is|as they are){_END}",
     rf"\b(?:hands off|stay out of) (?:{_FILES}|everything){_END}",
     rf"\b(?:skip|hold off on|hold) (?:the |any |all )?(?:{_CHANGES}|editing){_END}",
-    # "Add a dry-run option", "Add a new mode: read-only" and "Make the field read-only" are changes, so these must stand on their own.
-    rf"(?:^|[.;!?(\n] ?|(?:^|[.,;!?(\n] ?)(?:(?:my|one|this is|very|important) )*(?:mode|important|note|constraints?|limits?|rules?|scope|reminder|warning): ?){_ALONE}(?= ?(?:$|[.,;:!?)\n]))",
+    # "Add a dry-run option" and "Make the field read-only" are changes, so these must stand on their own.
+    rf"(?:^|[.;!?(\n] ?|\b(?:important|note|constraints?|limits?|rules?|reminder|warning): ?|"
+    rf"(?:^|[.,;!?(\n] ?|\b(?:but|and) )(?:(?!(?:{_ADDS})\b)[\w'-]+ ){{0,3}}(?:mode|scope): ?){_ALONE}(?= ?(?:$|[.,;:!?)\n]))",
     rf"(?:, ?|\bbut ){_ALONE}{_STOP}",
     rf"\b(?:only|just|as|do) a dry[- ]run{_END}",
     r"\bdry[- ]run only\b",
