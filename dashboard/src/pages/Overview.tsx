@@ -31,18 +31,19 @@ const labels: Record<keyof Reports, string> = {
 const names = Object.keys(labels) as (keyof Reports)[];
 const QUICK_DATA_WAIT_MS = 1500;
 
-// Hands over each report as it arrives. Costs come from a separate export, so they are asked for
-// early. The others are ready as soon as the metrics are.
+// Hands over each report as it arrives. The queue sends the first three at once. Metrics and results
+// are compared, so they are asked for together to come from the same export. Costs have an export of
+// their own. The others are ready as soon as the metrics are.
 function readReports(signal: AbortSignal, onReport: (report: Reports) => void) {
   const usable = <T,>(result: LoadResult<T>) => result.error ? null : result.data;
   return Promise.all([
     loadMetricsResult(signal).then(r=>onReport({metrics:usable(r)})),
+    loadEvalsResult(signal).then(r=>onReport({rows:usable(r)})),
     queueReport(async ()=>{
       const r = await fetch(orgDataUrl("/data/economics.json"), {cache:"no-store", signal});
       const data = r.ok ? await r.json() : null;
       return Array.isArray(data) ? data as ReviewedRun[] : null;
     }, signal).catch(()=>null).then(runs=>onReport({runs})),
-    loadEvalsResult(signal).then(r=>onReport({rows:usable(r)})),
     loadInjectionBenchmarkResult(signal).then(r=>{
       const suite = usable(r);
       onReport({benchmark:!suite || isInjectionBenchmarkError(suite) ? null : suite});

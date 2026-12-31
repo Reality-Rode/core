@@ -210,37 +210,52 @@ function slowFetch(t) {
 }
 const settled = () => new Promise(resolve => setImmediate(resolve));
 
-test("slow reports use two connections and leave the rest for pages, teams and Activity", async (t) => {
+test("slow reports use three connections and leave the rest for pages, teams and Activity", async (t) => {
   const { requests, names } = slowFetch(t);
-  const reports = [loadMetricsResult(), loadEvalsResult(), loadHistoryResult()];
+  const reports = [loadMetricsResult(), loadEvalsResult(), loadHistoryResult(), loadHistoryResult()];
   const activity = loadWorkflow();
   await settled();
-  assert.deepEqual(names().sort(), ["evals.json", "metrics.json", "workflow.json"]);
+  assert.deepEqual(names().sort(), ["evals.json", "history.jsonl", "metrics.json", "workflow.json"]);
 
-  for (const request of [...requests]) request.answer(request.name === "evals.json" ? "[]" : "{}");
+  const bodies = { "evals.json": "[]", "history.jsonl": "line" };
+  for (const request of [...requests]) request.answer(bodies[request.name] ?? "{}");
   await settled();
-  assert.equal(names().at(-1), "history.jsonl");
-  requests.at(-1).answer("line");
-  assert.deepEqual((await Promise.all(reports)).map(({ data }) => data), [{}, [], "line"]);
+  assert.equal(requests.length, 5);
+  requests.at(-1).answer("later");
+  assert.deepEqual((await Promise.all(reports)).map(({ data }) => data), [{}, [], "line", "later"]);
   assert.deepEqual((await activity).data, {});
 });
 
 test("leaving a page frees its connections and never sends the reports still waiting", async (t) => {
   const { requests, names } = slowFetch(t);
   const page = new AbortController();
-  const left = [loadMetricsResult(page.signal), loadEvalsResult(page.signal), loadHistoryResult(page.signal)];
+  const left = Array.from({ length: 4 }, () => loadMetricsResult(page.signal));
   await settled();
-  assert.equal(requests.length, 2);
+  assert.equal(requests.length, 3);
   page.abort();
   assert.ok((await Promise.all(left)).every(({ error }) => error));
 
-  const next = [loadHistoryResult(), loadEvalsResult(page.signal), loadMetricsResult()];
+  const next = [loadHistoryResult(), loadEvalsResult(page.signal), loadEvalsResult()];
   await settled();
-  assert.deepEqual(names().slice(2), ["history.jsonl", "metrics.json"]);
+  assert.deepEqual(names().slice(3), ["history.jsonl", "evals.json"]);
   requests.at(-2).answer("");
-  requests.at(-1).answer("null");
-  assert.ok((await next[1]).error);
-  assert.deepEqual([(await next[0]).error, (await next[2]).error], [null, null]);
+  requests.at(-1).answer("[]");
+  assert.deepEqual((await Promise.all(next)).map(({ error }) => Boolean(error)), [false, true, false]);
+});
+
+test("the page on screen goes before reports left over from an earlier page", async (t) => {
+  const { requests, names } = slowFetch(t);
+  const all = Array.from({ length: 5 }, () => loadMetricsResult());
+  window.location.pathname = "/o/studio/evals";
+  all.push(loadEvalsResult());
+  await settled();
+  for (const name of ["evals.json", "metrics.json", "metrics.json"]) {
+    requests.shift().answer("null");
+    await settled();
+    assert.equal(names().at(-1), name);
+  }
+  for (const request of requests) request.answer("null");
+  assert.ok((await Promise.all(all)).every(({ error }) => error === null));
 });
 
 test("a failed report frees its connection", async (t) => {
