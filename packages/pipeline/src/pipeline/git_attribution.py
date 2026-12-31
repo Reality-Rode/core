@@ -1,8 +1,9 @@
-"""Local, path-indexed evidence of writes recorded by scoped implementers."""
+"""Local, path-indexed evidence of writes recorded by sessions with assigned paths."""
 
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import sqlite3
 import time
@@ -16,7 +17,7 @@ from .git_enforcement import broker_relative_path, inspect_broker_path, path_all
 _DATABASE = "git-writer-receipts.sqlite3"
 _RECEIPT_LIMIT = 16
 _TOTAL_RECEIPT_LIMIT = 16_384
-_WRITE_ACTIONS = {"edit-code", "edit_file", "write_file"}
+_WRITE_ACTIONS = {"apply_patch", "create_file", "edit-code", "edit_file", "write_file"}
 _HASH = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _REGULAR_INDEX_ENTRY = re.compile(r"100(?:644|755) (?:[0-9a-f]{40}|[0-9a-f]{64}) 0")
 
@@ -33,15 +34,22 @@ def start_step(state: dict[str, Any], assigned: list[str] | None = None) -> None
     state["git_attribution_started_at"] = time.time()
     state.pop("git_writer", None)
     state.pop("git_writer_attribution_blocked", None)
+    state.pop("git_declared_writes", None)
+    state.pop("git_disputed", None)
     if (
-        state.get("role_id") != "role-implementer"
+        not state.get("role_id")
         or not state.get("org_id")
         or _snapshot_key(state.get("git_baseline")) is None
     ):
         return
     scope = [_path(path, allow_directory=True) for path in assigned or []]
-    if scope and all(scope) and "edit-code" not in (state.get("forbidden") or []):
+    if scope and all(scope) and ("edit-code" not in (state.get("forbidden") or []) or state.get("docs_only")):
         state["git_writer"] = {"paths": scope}
+
+
+def _index(snapshot: dict[str, Any]) -> object:
+    # Studio's passive snapshots name this field differently.
+    return snapshot.get("worktree_index", snapshot.get("index"))
 
 
 def _snapshot_key(snapshot: dict[str, Any] | None) -> tuple[str, str, str] | None:
@@ -51,14 +59,14 @@ def _snapshot_key(snapshot: dict[str, Any] | None) -> tuple[str, str, str] | Non
     if (
         isinstance(root, str) and root and isinstance(head, str) and _HASH.fullmatch(head)
         and (branch is None or isinstance(branch, str))
-        and isinstance(snapshot.get("dirty"), dict) and isinstance(snapshot.get("worktree_index"), dict)
+        and isinstance(snapshot.get("dirty"), dict) and isinstance(_index(snapshot), dict)
     ):
         return root, head, branch or ""
     return None
 
 
 def _file_state(snapshot: dict[str, Any], path: str) -> str | None:
-    return _checked_file_state(snapshot["dirty"].get(path), snapshot["worktree_index"].get(path))
+    return _checked_file_state(snapshot["dirty"].get(path), _index(snapshot).get(path))
 
 
 def _checked_file_state(digest: object, index: object) -> str | None:
@@ -108,6 +116,40 @@ def explicit_writes(actions: list[str]) -> list[str]:
     return resources
 
 
+_WHOLE_PROJECT = "*"
+
+
+def declared_paths(resources: list[str], root: object) -> list[str]:
+    """Return the project paths and folders that a session reports writing, however it writes them.
+
+    A path too many only keeps this session responsible for it. A path that can't be placed covers the whole project.
+    """
+    top = str(root or "").replace("\\", "/").rstrip("/")
+    found = set()
+    for resource in filter(None, (item.strip() for item in resources)):
+        names = {resource, *re.split(r"[,;]\s*", resource), *(part for part in resource.split() if re.search(r"[/\\.]", part))}
+        for name in names:
+            name = re.sub(r"^(?:file://|path=)|(?::\d+)+$", "", name.strip(" ,;`'\"")).replace("\\", "/")
+            if not name:
+                continue
+            absolute = name.startswith("/") or re.match(r"[A-Za-z]:", name) is not None
+            path = posixpath.normpath(name)
+            if path.startswith("../") and top:
+                absolute, path = True, posixpath.normpath(f"{top}/{name}")
+                name = path
+            if absolute:
+                if top and (path + "/").casefold().startswith(top.casefold() + "/"):
+                    path = path[len(top):].lstrip("/") or "."
+                elif name.startswith("/") == top.startswith("/"):
+                    continue  # Another folder on this computer.
+                else:
+                    path = "."
+            if path == ".." or path.startswith("../"):
+                continue
+            found.add(_WHOLE_PROJECT if path == "." else path)
+    return sorted(found)
+
+
 def _claimed_paths(resources: list[str], root: str, scope: list[str], changed: list[str]) -> set[str]:
     if not resources:
         return set()
@@ -142,15 +184,14 @@ def writer_receipts(
     if initial is None or latest is None or initial != latest:
         state.pop("git_writer", None)
         return []
-    if current != before:
+    if verified and current != before:
         writer["checkpoint"] = current
-    if not verified or state.get("completed") or state.get("role_id") != "role-implementer":
+    if not verified or state.get("completed") or not state.get("role_id"):
         return []
 
     root, head, branch = latest
     scope = writer["paths"]
-    if any(_path(path) != path or not path_allowed(path, scope, literal=True) for path in changed):
-        return []
+    changed = [path for path in changed if _path(path) == path and path_allowed(path, scope, literal=True)]
     claimed = _claimed_paths(resources, root, scope, changed)
     receipts = []
     for path in changed:
@@ -224,15 +265,23 @@ def publish(
         return False
 
 
+def _content(file_state: str) -> object:
+    """Return the content hash of a saved file state, without its Git index entry."""
+    try:
+        return json.loads(file_state)[0]
+    except (ValueError, TypeError, IndexError, KeyError):
+        return file_state
+
+
 def _matches_history(
     history: list[tuple[Any, ...]], scope: tuple[str, str, str], before: str, after: str, *,
-    session: str, started: float, now: float,
+    session: str, started: float, now: float, disputed: list[object],
 ) -> bool:
     previous_time = now
     for branch, before_head, after_head, before_file, after_file, writer, observed_at in history:
         if (
             (branch, before_head, after_head) != scope or after_file != after
-            or before_file == after_file or not _valid_receipt_state(before_file)
+            or _content(after_file) in disputed or before_file == after_file or not _valid_receipt_state(before_file)
             or not isinstance(writer, str) or not writer or writer == session
             or type(observed_at) not in (float, int) or not started < observed_at < previous_time
         ):
@@ -278,9 +327,17 @@ def attributed_paths(
                 """, (str(data), state["org_id"], root, path, _RECEIPT_LIMIT)).fetchall()
                 if _matches_history(
                     history, (branch, head, head), before_file, after_file,
-                    session=session, started=started, now=now,
+                    session=session, started=started, now=now, disputed=state.get("git_disputed", {}).get(path, []),
                 ) and _regular_path(root, path):
                     covered.add(path)
+                elif _content(after_file) not in (_content(history[0][4]) if history else after_file, _content(before_file)) and any(
+                    row[5] != session and (row[6] > started or _content(row[4]) == _content(before_file)) for row in history
+                ):
+                    # Someone changed the file after its writer recorded it. If the writer now only repeats its record,
+                    # that must not explain a change that this session has already been asked about.
+                    seen = state.setdefault("git_disputed", {}).setdefault(path, [])
+                    if _content(after_file) not in seen:
+                        seen.append(_content(after_file))
     except (OSError, RuntimeError, ValueError, sqlite3.Error):
         return set()
     return covered
