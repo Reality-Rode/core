@@ -590,6 +590,9 @@ export type AuthoringProposalDetail = {
   shared_policy?: { id: string; title: string };
   policy_review_revision?: string;
   policy_review_error?: string;
+  review_revision?: string;
+  hidden_text?: boolean;
+  activates_role?: boolean;
 };
 
 export type AuthoringPreviewResponse = {
@@ -669,6 +672,28 @@ async function authorFetch<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(data?.error || `Authoring request failed (HTTP ${res.status})`);
   }
   return data;
+}
+
+export type PhoneAccessStatus = {
+  enabled: boolean;
+  error?: string;
+  /** A phone was disconnected or the page turned off, but that is not saved yet. */
+  unsaved?: boolean;
+  /** Where the page is open now. */
+  url?: string;
+  /** The one address the owner chose, and this computer's other home network addresses. */
+  address?: string;
+  others: string[];
+  phones: { id: string; name: string; connected: number; expires: number }[];
+  pairing?: { code: string; expires: number };
+};
+
+export function loadPhoneAccess(signal?: AbortSignal) {
+  return authorFetch<PhoneAccessStatus>("/api/author/phone-access", { signal });
+}
+
+export function changePhoneAccess(change: { action: "enable"; address?: string } | { action: "disable" | "pair" } | { action: "disconnect"; id: string }) {
+  return authorFetch<PhoneAccessStatus>("/api/author/phone-access", { method: "POST", body: JSON.stringify(change) });
 }
 
 export function checkDashboardUpdate(signal: AbortSignal) {

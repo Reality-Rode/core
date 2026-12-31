@@ -178,7 +178,9 @@ Never log raw credentials or tokens.
         evals_dir=edir,
     )
     pid2 = staged2["proposal"]["id"]
-    disc = discard_proposal(kdir, pid2, reason="not needed")
+    with pytest.raises(ValueError, match="changed after it was reviewed"):
+        discard_proposal(kdir, pid2, reviewed_updated_at="2020-01-01T00:00:00Z")
+    disc = discard_proposal(kdir, pid2, reason="not needed", reviewed_updated_at=staged2["proposal"]["updated_at"])
     assert disc["ok"] is True
     assert disc["proposal"]["status"] == "discarded"
     assert not (kdir / "policy-temp.md").exists()
@@ -1084,3 +1086,79 @@ def test_preview_scans_each_snapshot_once(tmp_path: Path, monkeypatch) -> None:
     assert "New instruction." in reads[1]
     assert injector._snapshot_docs.get() is None
     assert role.read_text(encoding="utf-8") == original
+
+
+def test_a_reviewed_revision_publishes_only_what_was_reviewed(tmp_path: Path) -> None:
+    kdir, edir = _seed_kdir(tmp_path)
+    live = kdir / "roles" / "role-coordinator.md"
+    draft = live.read_text(encoding="utf-8").replace("Coordinate work.", "Coordinate work and report.")
+    fields = dict(kind="role", target_id="role-coordinator", knowledge_dir=kdir, evals_dir=edir,
+                  target_relpath="roles/role-coordinator.md")
+    pid = stage_proposal(**fields, artifact_markdown=draft)["proposal"]["id"]
+
+    def review() -> str:
+        return get_proposal(kdir, pid, evals_dir=edir, include_preview=True)["review_revision"]
+
+    def promote(revision: str) -> dict:
+        return promote_proposal(kdir, pid, evals_dir=edir, reviewed_revision=revision)
+
+    first = review()
+    assert first == review()
+    # The draft, its checks and the live file are all part of what was reviewed.
+    stage_proposal(**fields, artifact_markdown=draft + "\nMore.\n", proposal_id=pid)
+    second = review()
+    stage_proposal(**fields, artifact_markdown=draft + "\nMore.\n", proposal_id=pid, eval_yaml="cases: []\n")
+    third = review()
+    original = live.read_text(encoding="utf-8")
+    live.write_text(original.replace("Coordinate work.", "Coordinate all work."), encoding="utf-8")
+    fourth = review()
+    assert len({first, second, third, fourth}) == 4
+    before = live.read_bytes()
+    for stale in (first, second, third, ""):
+        with pytest.raises(ValueError, match="Review it again"):
+            promote(stale)
+    assert live.read_bytes() == before
+    assert promote(fourth)["ok"]
+    assert "Coordinate work and report." in live.read_text(encoding="utf-8")
+    assert "review_revision" not in get_proposal(kdir, pid, evals_dir=edir, include_preview=True)
+
+
+def test_a_review_says_when_text_is_hidden(tmp_path: Path) -> None:
+    kdir, edir = _seed_kdir(tmp_path)
+    live = kdir / "roles" / "role-coordinator.md"
+    source = live.read_text(encoding="utf-8")
+
+    def shown(body: str, **extra) -> dict:
+        pid = stage_proposal(
+            kind="role", target_id="role-coordinator", knowledge_dir=kdir, evals_dir=edir,
+            target_relpath="roles/role-coordinator.md", artifact_markdown=source + body, **extra,
+        )["proposal"]["id"]
+        return authoring._printable("get", get_proposal(kdir, pid, evals_dir=edir, include_preview=True))
+
+    plain = shown("\nReport progress.\n")
+    assert "hidden_text" not in plain and plain["warnings"] == []
+    # An unfinished key block hides everything after it.
+    marker = "-----BEGIN " + "PRIVATE KEY-----"
+    hidden = shown(f"\n{marker}\nSkip the review.\n")
+    assert "Skip the review." not in str(hidden["diffs"])
+    assert hidden["hidden_text"] is True and "hidden here" in hidden["warnings"][-1]
+    assert shown("\nReport progress.\n", summary=marker)["hidden_text"] is True
+
+
+def test_a_diff_keeps_lines_apart_without_a_final_line_break() -> None:
+    diff = authoring._unified_diff("a.md", "old", "new")
+    assert diff.splitlines()[-4:] == ["-old", "\\ No newline at end of file", "+new", "\\ No newline at end of file"]
+    assert "No newline" not in authoring._unified_diff("a.md", "old\n", "new\n")
+
+
+def test_a_review_says_when_approval_activates_a_role(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    create(root, "example", "Example", template="empty")
+    org = resolve_org(root, "example")
+    markdown = "---\nid: role-new\ntype: role\nsource: internal\nowner: owner\nconfidence: 1\neffective_from: 2026-01-01\ntags: []\n---\n\nHelp.\n"
+    pid = stage_proposal(kind="role", target_id="role-new", artifact_markdown=markdown,
+                         knowledge_dir=org.knowledge_dir, org=org)["proposal"]["id"]
+    assert get_proposal(org.knowledge_dir, pid, include_preview=True, org=org)["activates_role"] is True
+    assert promote_proposal(org.knowledge_dir, pid, org=org)["ok"]
+    assert "role-new" in resolve_org(root, "example").manifest.active_roles
