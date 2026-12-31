@@ -1,34 +1,32 @@
 ## Summary
 
-A clear request for a change, such as "Rename this function", now starts with a role that may edit files for every provider. A message that rules edits out, such as "Dry run only", never does. Before, only Claude Code had the first part. Fixes [#161](https://github.com/Reality-Rode/core/issues/161).
+"Security review PR 12" and close variants now start the security reviewer instead of the code reviewer. A task that asks for both reviews starts with the security review, and the reply says that both were requested. Fixes [#145](https://github.com/Reality-Rode/core/issues/145).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/edit_requests.py:L1`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/edit_requests.py#L1) holds the rule: one check for a clear request for a change, taken from the Claude Code hook, and a new check for messages that rule out every edit. A limit on part of the work, such as "don't change the tests", does not count.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1482-L1535`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/session_hook.py#L1482-L1535) applies the rule to the role suggestion. Studio, assigned paths, agents and organizations without an implementer gain no edit rights. A named role is kept, unless the message rules out edits and that role may edit.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1700`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/session_hook.py#L1700) uses it in admission. The first 200 characters choose the ordinary role, as in Claude Code, so a log pasted below a question does not. The whole message is checked for limits. Repeating the same request in a session keeps its role.
-- [`packages/pipeline/src/pipeline/session_hook.py:L1064`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/session_hook.py#L1064) no longer hangs on a message with thousands of blank lines.
-- [`packages/pipeline/src/pipeline/claude_hook.py:L227`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/claude_hook.py#L227) no longer has its own copy, and passes the whole message to admission. Prompts are still not saved.
-- [`packages/pipeline/src/pipeline/project_onboarding.py:L32`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/src/pipeline/project_onboarding.py#L32) tells agents to keep the user's verb and limits in the task summary, because the summary chooses the role. Installed project instructions will show an update.
-- [`packages/pipeline/tests/test_edit_requests.py:L1`](https://github.com/Reality-Rode/core/blob/fix/shared-first-role/packages/pipeline/tests/test_edit_requests.py#L1) runs the request lists from [#160](https://github.com/Reality-Rode/core/pull/160), and many new ones, for `openai`, `xai` and `anthropic`.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1087-L1132`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/src/pipeline/session_hook.py#L1087-L1132) recognizes a request for a security review. A file, page or finding about security is not one, and neither is work that follows a review, such as "Fix the findings from the security review".
+- [`packages/pipeline/src/pipeline/session_hook.py:L1455-L1467`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/src/pipeline/session_hook.py#L1455-L1467) puts the security reviewer first for such a request, unless the task names another role.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1622`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/src/pipeline/session_hook.py#L1622) names both roles in the admission reply, and says to start another session for the second one.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L309`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/src/pipeline/claude_hook.py#L309) passes that on to the user in Claude Code.
+- [`evals/injection_suite/cases/routing.yaml:L212`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/evals/injection_suite/cases/routing.yaml#L212) adds eight routing cases, three of them negative. The copy for new organizations has them too, and [`packages/pipeline/src/pipeline/dashboard_case_titles.py:L138`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/src/pipeline/dashboard_case_titles.py#L138) gives them titles in the dashboard.
+- [`packages/pipeline/tests/test_security_review_routing.py:L1`](https://github.com/Reality-Rode/core/blob/fix/security-review-routing/packages/pipeline/tests/test_security_review_routing.py#L1) covers more phrases, both reviews in one task and the replies.
 
 ## Why
 
-The role decides who may edit. Sessions from Codex and other hosts refused the edit the user had just asked for, and "Fix the totals. Dry run only." started as the implementer for everyone.
+"Review" scored slightly higher than "security", so most security reviews were done by the code reviewer, which has other instructions and policies.
 
 ## Subsystem Impact
 
-Session admission and the `suggest-role` command, for every provider. Role matching itself (`suggest_role`) and its routing cases are unchanged.
+Role suggestion for every provider. Both reviewers are read-only, so no role gains edit rights.
 
-- For messages over 200 characters, providers other than Claude Code now choose the ordinary role from the opening only. Studio and directory teams still use the whole message.
-- An unusual wording of a limit can still be missed, and some ambiguous messages, such as "Fix the crash in read-only mode", are treated as a limit. The user can change the role.
+This is stacked on [#167](https://github.com/Reality-Rode/core/pull/167) and stays a draft until that is merged.
 
 ## Verification
 
 On Linux with Python 3.13:
 
-- `pytest -n4` in `packages/pipeline`: 3,198 passed, 20 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
-- `python -m pipeline.ci_gate`: passed, with the routing cases unchanged.
-- An independent review, repeated twice after fixes, tried more than 400 messages of its own. It found requests that got edit rights although they ruled edits out, and long pasted text that chose the role. Those are fixed and are now tests. The last review found nothing blocking. A few wordings, such as "Run it by me first", are still missed.
+- `pytest -n4` in `packages/pipeline`: 3,253 passed, 20 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
+- `python -m pipeline.ci_gate`: passed. No existing routing case changed its role.
+- An independent review tried about 170 phrasings of its own. It found common requests that still reached the code reviewer, and file and branch names that counted as a request. Both are fixed, and the second review found nothing blocking.
 
-Not run: real Codex or Claude Code sessions, because they cost money.
+A few unusual wordings still reach the other reviewer, such as "Review PR 44 for auth bypasses" or "Review the fixes from the last security review".
