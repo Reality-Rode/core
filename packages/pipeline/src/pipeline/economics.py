@@ -11,7 +11,18 @@ def price(usage, rate):
     i, c, o = (usage.get(k) for k in ("input_tokens", "cached_input_tokens", "output_tokens"))
     if any(type(v) is not int or v < 0 for v in (i, c, o)) or c > i:
         return None
-    return ((i-c)*values[0] + c*values[1] + o*values[2])/1e6
+    written, short, long = (usage.get(k, 0) for k in ("cache_write_tokens", "cache_write_5m_tokens", "cache_write_1h_tokens"))
+    extra = 0
+    if written:
+        # Cache writes have their own prices. Without the price or the split, the cost is unknown.
+        if any(type(v) is not int or v < 0 for v in (written, short, long)) or short+long != written or c+written > i:
+            return None
+        for count, name in ((short, "cache_write_5m"), (long, "cache_write_1h")):
+            amount = rate.get(name)
+            if count and (type(amount) not in (int, float) or not math.isfinite(amount) or amount < 0):
+                return None
+            extra += count*amount if count else 0
+    return ((i-c-written)*values[0] + c*values[1] + extra + o*values[2])/1e6
 
 def load_prices(root):
     try:
