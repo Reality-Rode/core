@@ -2,6 +2,8 @@
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 
 from pipeline import claude_hook, grok_hook, grok_plugin
@@ -182,6 +184,30 @@ def test_an_agent_is_linked_to_the_session_that_owns_it(fire):
     [record] = [json.loads(line) for line in (fire.data / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()]
     assert record["id"] == f"run-{SESSION}-{AGENT}-1"
     assert not (fire.data / "grok-sessions" / SESSION / "ended").exists()
+
+
+def test_the_end_is_marked_without_loading_the_adapter(tmp_path):
+    """Grok Build stops this hook after 1.5 seconds, which a slow computer can need to load the adapter."""
+    for name in ("integrations/grok/realityrode.py", *(f"packages/pipeline/src/pipeline/{module}.py" for module in
+                                                       ("__init__", "records_location", "session_end"))):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / name, tmp_path / name)
+
+    def end(**event):
+        done = subprocess.run([sys.executable, "-I", "-B", str(tmp_path / "integrations/grok/realityrode.py"), "hook", "SessionEnd"],
+                              input=json.dumps({"hook_event_name": "SessionEnd", **event}), capture_output=True, text=True, timeout=60)
+        return json.loads(done.stdout)
+
+    drafts = tmp_path / "data" / "grok-sessions"
+    for key in (SESSION, AGENT):
+        (drafts / key).mkdir(parents=True)
+        (drafts / key / "state.json").write_text("{}")
+    assert end(session_id=SESSION) == {} and (drafts / SESSION / "ended").is_file()
+    assert end(session_id=NESTED) == {} and not (drafts / NESTED).exists()  # It was never admitted.
+    # The adapter handles these, and this copy has none.
+    for event in ({"session_id": AGENT, "agent_type": "general-purpose"}, {"session_id": "../" + AGENT}, {}):
+        assert "is not active" in end(**event)["systemMessage"]
+    assert not (drafts / AGENT / "ended").exists()
 
 
 def test_the_size_comes_from_the_end_of_the_log(tmp_path):

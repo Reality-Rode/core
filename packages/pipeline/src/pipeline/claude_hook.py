@@ -33,6 +33,7 @@ import tempfile
 import time
 from typing import Any
 
+from . import session_end
 from .claude_agents import role_of
 from .claude_usage import context_tokens
 from .org_resolver import find_code_root
@@ -610,9 +611,7 @@ class Adapter:
 
     def session_end(self, event: dict[str, Any]) -> dict[str, Any]:
         """Leave a mark. Claude Code allows too little time here to record."""
-        folder = self.folder(_identifier(event, "session_id"))
-        if (folder / "state.json").is_file():
-            (folder / "ended").touch()
+        session_end.mark(self.folder(_identifier(event, "session_id")))
         return {}
 
     def sweep(self, current: str) -> tuple[int, int]:
