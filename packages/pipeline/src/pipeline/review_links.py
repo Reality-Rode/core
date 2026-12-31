@@ -101,6 +101,37 @@ def fingerprint(work: dict) -> tuple[str, int]:
     return hashlib.sha256(body.encode()).hexdigest(), len(files)
 
 
+def _worktrees(root: Path) -> list[Path]:
+    """List the other checkouts of this repository. Artists often save drafts in one."""
+    listed = git_enforcement._run_git(root, ["worktree", "list", "--porcelain"], passive=True)
+    if listed is None or listed.returncode != 0:
+        return []
+    found = [Path(line.removeprefix("worktree ")).resolve()
+             for line in listed.stdout.splitlines() if line.startswith("worktree ")]
+    return [path for path in found if path != root and path.is_dir()]
+
+
+def _submission_root(root: Path, paths: list[str], changed: set[str]) -> Path:
+    """Use the project folder unless only another checkout holds the work."""
+    if not paths or changed.intersection(paths) or _files(root, paths):
+        return root
+    holders = [path for path in _worktrees(root) if _files(path, paths)]
+    if len(holders) > 1:
+        raise ValueError("Several worktrees hold these files: " + ", ".join(map(str, holders))
+                         + ". Name the reviewed files with --submission")
+    if not holders:
+        raise ValueError(f"No submitted files were found in {root} or its worktrees. "
+                         "Save the work in the author's assigned paths, or name the files with --submission")
+    return holders[0]
+
+
+def _check_named(root: Path, paths: list[str], changed: set[str]) -> None:
+    """A mistyped path must not silently shrink the review. A deleted file is still reviewable."""
+    for path in paths:
+        if path.replace("\\", "/") not in changed and not _files(root, [path]):
+            raise ValueError(f"No files were found at {path} in {root}. Check --submission")
+
+
 def _view(state: dict, work: dict) -> dict:
     """Specialists and reviewers can hold tickets from different workflows of one team."""
     return {**state, "workflow_run_id": work["workflow_run_id"], "workflow_id": work["workflow_id"]}
@@ -129,12 +160,17 @@ def link(data: Path, author: dict, reviewer: dict, root: Path, *,
             raise ValueError("Record a verdict on the current review before starting another")
         if same:
             raise ValueError("This session already reviewed that turn")
+    root = Path(root).resolve()
+    changed = set((author.get("last_git_check") or {}).get("changed") or [])
     if paths is None:
         paths = _submitted_paths(author)
+        root = _submission_root(root, paths, changed)
+    else:
+        _check_named(root, paths, changed)
     work = {
         "author_session": author_id, "author_role": author["role_id"], "author_turn": turn,
         "gate": gate, "work_item_id": work_item or author_id, "paths": paths,
-        "workflow_id": author["workflow_id"], "root": str(Path(root).resolve()),
+        "workflow_id": author["workflow_id"], "root": str(root),
     }
     digest, count = fingerprint(work)
     submission = f"{author_id}:{turn}"
@@ -218,7 +254,7 @@ def instructions(state: dict) -> str:
     return (
         "\n\n## Review assignment\n"
         f"You are reviewing {work['author_role']} session {work['author_session']}, round {work['round']}. "
-        f"The {work['files']} submitted files were fingerprinted when you were admitted. "
+        f"The submission in {work['root']} was fingerprinted when you were admitted. Files: {work['files']}. "
         "Finish with the usual record command and add `--review-decision-json -`. Send one JSON object on stdin. "
         'To accept, send `{"decision":"accept"}`. To send work back, send '
         '`{"decision":"return","findings":[{"severity":"high","expected":"Lids touch the eyes",'

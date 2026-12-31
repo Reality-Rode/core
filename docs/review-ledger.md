@@ -21,6 +21,8 @@ python -B -m pipeline.session_hook admit --session settler-reader --task "Assign
 ```
 
 - **Files.** For a specialist ticket, the fingerprint covers the assigned paths and changed files. Otherwise it covers the changed files, or the assigned folders if Git shows no change. The limits are 5,000 files and 8 GB. Choose different files with `--submission`. Folders that contain links are refused. Work held only in memory has no files, so the fingerprint covers just the author's session and turn.
+- **Drafts in a worktree.** The harness looks in the team's project folder first. If the files are not there, it looks in the repository's other worktrees and uses the one that holds them. Your instructions name the folder it used. If the project folder holds an older copy, or several worktrees hold the files, name the right one: `--submission ".worktrees/character/ArtSource/Settler/"`. Those paths start at the project folder, so a worktree outside it can't be named.
+- **No files.** A review is refused if the author's assigned paths hold no files, or if any path you named holds none. The reviewer can run the same admission again once the files are saved.
 - **Changes during review.** An acceptance is refused if the files changed after admission. A return is still recorded, because it describes the version that was read.
 - **Severity.** Use `high`, `medium`, `low` or `unknown`. Unknown ratings appear in triage.
 - **Lost reviewers.** Link a new reviewer session. The abandoned request stays open in triage.

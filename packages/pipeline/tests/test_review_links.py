@@ -1,6 +1,8 @@
 """Specialist returns reach the ledger with both sessions and what was wrong."""
 import json
 import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
 import yaml
@@ -161,6 +163,50 @@ def test_unusable_links_are_refused_before_admission(art, tmp_path):
     assert art.rows() == []
     (art.master.parent / "link").unlink()
     assert art.review("reader", "artist")["review_assignment"]["files"] == 1
+
+
+def test_drafts_in_a_worktree_are_found_and_an_empty_review_is_refused(art):
+    project = Path.cwd()
+    exclude = project / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text(".worktrees/\n", encoding="utf-8")
+    trees = [f".worktrees/{name}" for name in ("character", "spare")]
+    for tree in trees:
+        subprocess.run(["git", "worktree", "add", "-q", "--detach", tree], cwd=project, check=True)
+
+    def author(session, content):
+        art.cli("admit", session, "--task", "Assign role-character to build the settler", "--auto-role",
+                "--workflow", "game-delivery", "--assigned-paths", BUILD)
+        if content:
+            art.master.parent.mkdir(parents=True, exist_ok=True)
+            art.master.write_text(content, encoding="utf-8")
+        art.cli("record", session, "--actions", "Saved the draft", "--outcome", "unknown")
+
+    art.master = project / trees[0] / BUILD / "settler.blend"
+    author("artist", None)
+    assert "No submitted files" in art.review("reader", "artist", ok=False)["error"]
+    assert art.rows() == []
+
+    author("artist", "v1")
+    typo = f"{trees[0]}/{BUILD},{trees[0]}/Art/Cast/Setler/"
+    assert "Setler" in art.review("reader", "artist", "--submission", typo, ok=False)["error"]
+    # The same reviewer can continue once the files are found.
+    linked = art.review("reader", "artist", "--work-item", "settler")
+    assert linked["review_assignment"]["files"] == 1
+    assert str(project / trees[0]) in linked["pack_text"]
+    art.master.write_text("edited during review", encoding="utf-8")
+    assert "changed during the review" in art.verdict("reader", {"decision": "accept"}, ok=False)["error"]
+    art.verdict("reader", {"decision": "return", "findings": [GAP]})
+
+    author("artist-2", "v2")
+    second = art.review("reader-2", "artist-2", "--work-item", "settler")["review_assignment"]
+    assert (second["round"], second["files"]) == (2, 1)
+    art.verdict("reader-2", {"decision": "accept"})
+
+    shutil.copytree(project / trees[0] / "Art", project / trees[1] / "Art")
+    assert "Several worktrees" in art.review("reader-3", "artist-2", ok=False)["error"]
+    named = art.review("reader-3", "artist-2", "--submission", f"{trees[0]}/{BUILD}")
+    assert named["review_assignment"]["files"] == 1
 
 
 def test_unlinked_review_is_visible_and_still_recorded(art):
