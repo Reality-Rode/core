@@ -61,7 +61,8 @@ Repeat this section for each project.
 
 Type your task. Your first message chooses a role, such as implementer or reviewer, and Claude is told its rules. You run no RealityRode commands for this.
 
-- **A refused edit** names the rule that stopped it. For example, a reviewer cannot change files. Use `/realityrode:start` to begin a task with another role.
+- **Roles that only read**, such as planner, reviewer and tester, cannot edit files. RealityRode asks you before they run a command that could change something, including tests. Allow it if you expected it.
+- **A refused edit** names the rule that stopped it. Ask Claude to change the role and allow the command, or use `/realityrode:start` to begin a new task.
 - **A finished task** is recorded by Claude with its outcome. To do it yourself, use `/realityrode:complete`. A task that is never completed is saved later with an unknown outcome.
 - **Another role** can take over with `/realityrode:handoff`, or ask Claude to use an agent such as `realityrode:rr-reviewer`.
 
