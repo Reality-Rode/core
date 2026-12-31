@@ -40,6 +40,7 @@ class ManagedProvider:
     approved_arguments: tuple[str, ...]
     pack_provider: str  # Selects the role pack's model hint.
     connect: Callable[[Record], AbstractContextManager[ManagedConnection]]
+    opt_in: bool = False  # The operator must name it in the private access file first.
 
 
 def _codex(binding: Record) -> AbstractContextManager[ManagedConnection]:
@@ -48,11 +49,22 @@ def _codex(binding: Record) -> AbstractContextManager[ManagedConnection]:
     return CodexProvider(binding)
 
 
+def _claude(binding: Record) -> AbstractContextManager[ManagedConnection]:
+    from .claude_provider import ClaudeProvider
+
+    return ClaudeProvider(binding)
+
+
 CODEX = ManagedProvider(
     provider_id="codex-local", transport_kind="app_server_stdio", auth_mode="managed_oauth",
     executable_id="approved-codex-cli", approved_arguments=("app-server",), pack_provider="openai", connect=_codex,
 )
-PROVIDERS = {provider.provider_id: provider for provider in (CODEX,)}
+CLAUDE = ManagedProvider(
+    provider_id="claude-local", transport_kind="claude_stream_json", auth_mode="own_sign_in",
+    executable_id="approved-claude-cli", approved_arguments=("-p", "--input-format", "stream-json"),
+    pack_provider="anthropic", connect=_claude, opt_in=True,
+)
+PROVIDERS = {provider.provider_id: provider for provider in (CODEX, CLAUDE)}
 LIVE_TRANSPORTS = tuple(provider.transport_kind for provider in PROVIDERS.values())
 
 
@@ -80,7 +92,7 @@ def check_live_binding(binding: Mapping[str, object]) -> Record:
     """Refuse any program, argument or capability outside the list. Return the checked details."""
     provider = next(item for item in PROVIDERS.values() if item.transport_kind == binding["transport_kind"])
     if binding.get("auth_mode") != provider.auth_mode:
-        raise WorkflowContractError("REFUSE_AUTH_POLICY: managed OAuth is required")
+        raise WorkflowContractError(f"REFUSE_AUTH_POLICY: {provider.provider_id} requires {provider.auth_mode}")
     if (
         binding.get("provider_id") != provider.provider_id or binding.get("executable_id") != provider.executable_id
         or binding.get("approved_arguments") != list(provider.approved_arguments)

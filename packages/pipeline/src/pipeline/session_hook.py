@@ -2973,7 +2973,11 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
 
     options = {}
     if command in {"dispatch", "retry-dispatch"} and args.provider in PROVIDERS:
-        options["codex_connection"] = _cli_live_connection
+        def connection(binding: dict[str, Any]):
+            access.require_live(binding)
+            return _cli_live_connection(binding)
+
+        options["codex_connection"] = connection
     controller = access.controller(private_dispatch=command in {"dispatch", "retry-dispatch"}, **options)
     if command in ("preview", "start") and not args.task:
         raise ValueError("REFUSE_WORKFLOW: --task is required")
@@ -3473,7 +3477,7 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--task")
     p_workflow.add_argument("--workflow")
     p_workflow.add_argument("--team", help="Installed team for workflow preview or start")
-    p_workflow.add_argument("--provider", choices=["mock", "codex-local"])
+    p_workflow.add_argument("--provider", choices=["mock", "codex-local", "claude-local"])
     p_workflow.add_argument("--model")
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 

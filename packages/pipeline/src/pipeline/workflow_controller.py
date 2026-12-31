@@ -157,7 +157,7 @@ def provider_binding(organization_id: str, provider: str, model: str | None = No
             "auth_mode": "offline", "requested_model": model or "offline",
         }
     if provider not in PROVIDERS or not model:
-        _refuse("REFUSE_PROVIDER", "select mock explicitly or supply a Codex model")
+        _refuse("REFUSE_PROVIDER", "select mock explicitly or name a live provider and its model")
     return new_binding(PROVIDERS[provider], organization_id, model)
 
 

@@ -4,8 +4,11 @@ import json
 from pathlib import Path
 from shutil import copyfile
 
+import pytest
+
 from pipeline import session_hook, workflow_access
 from pipeline.org_context import resolve_org
+from pipeline.workflow_controller import provider_binding
 
 
 def enable_rollout(root, monkeypatch, *organizations):
@@ -129,3 +132,30 @@ def test_policy_or_rollout_drift_revokes_active_run(tmp_path, monkeypatch, capsy
     config.write_text(json.dumps(settings), encoding="utf-8")
     assert dispatch("before-rollout")["error"].startswith("REFUSE_POLICY")
     assert controller.inspect("before-rollout")["revoked"] is True
+
+
+def test_claude_steps_stay_off_until_the_operator_names_them(tmp_path, monkeypatch, capsys):
+    config = _fixture(tmp_path, monkeypatch)
+    access = workflow_access.WorkflowAccess(resolve_org(tmp_path, "default"))
+    codex, claude = (provider_binding("default", name, "claude-sonnet-5-6") for name in ("codex-local", "claude-local"))
+    access._authorize_delivery({"provider": codex})
+    opened = []
+    monkeypatch.setattr(session_hook, "_cli_live_connection", lambda binding: opened.append(binding) or pytest.fail("opened"))
+    access.controller().start("off", "Implement the fixture")
+
+    def allow(value):
+        settings = json.loads(config.read_text(encoding="utf-8"))
+        settings["organizations"][0]["live_providers"] = value
+        config.write_text(json.dumps(settings), encoding="utf-8")
+
+    for value in (None, [], "claude-local", {"claude-local": False}, ["codex-local"]):
+        if value is not None:
+            allow(value)
+        with pytest.raises(ValueError, match="REFUSE_ROLLOUT"):
+            access._authorize_delivery({"provider": claude})
+    session_hook.main(["workflow", "dispatch", "--org", "default", "--run", "off", "--provider", "claude-local",
+                       "--model", "claude-sonnet-5-6", "--request-json", '{"expected_version":1}'])
+    assert "REFUSE_ROLLOUT" in capsys.readouterr().out and not opened
+    assert access.controller().inspect("off")["assignment_ids"] == {}
+    allow(["claude-local"])
+    access._authorize_delivery({"provider": claude})

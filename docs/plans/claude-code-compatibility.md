@@ -18,7 +18,7 @@ RealityRode's core is mostly host neutral. Role selection, context packs, sessio
 | Model choice per role | No | Roles list xAI and OpenAI models only. |
 | Token use, cost and the watchdog's token limits | No | Usage is read from Codex logs only. |
 | Native delegation to child agents | No | Requires an active Codex turn. |
-| Managed workflows | No | Accepts `mock` or `codex-local` only. |
+| Managed workflows | Off by default | [Turn it on](../managed-claude.md) for your own account. |
 
 ### Is "Draft with AI" broken?
 
@@ -425,6 +425,8 @@ Paths below are relative to the repository root. `P/` means `packages/pipeline/s
 - The owner has chosen an option. CC-14 does not start before that.
 
 ### CC-14. Managed workflow provider
+
+**Status.** Built and off by default. See [the guide](../managed-claude.md). A whole workflow passes offline with the real program and a stand-in for the model service. Still to do, with the owner's approval: one small synthetic workflow with a real account on Windows.
 
 **Problem.** Managed workflows accept Codex or the mock provider only (F14).
 
