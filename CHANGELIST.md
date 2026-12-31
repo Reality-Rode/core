@@ -1,31 +1,25 @@
 ## Summary
 
-Make the **New project with AI** button on **Teams and workflows** readable in dark and light mode.
+Bring release [0.2.1](https://github.com/Reality-Rode/core/releases/tag/v0.2.1) into `main`. Refs [#222](https://github.com/Reality-Rode/core/issues/222).
+
+**Merge this with a merge commit, not a squash.**
 
 ## Changes
 
-- [`dashboard/src/components/TeamExplorer.tsx`](https://github.com/Reality-Rode/core/blob/fix/new-project-button/dashboard/src/components/TeamExplorer.tsx) gives the button its own style with one background. The other buttons in the row look the same as before.
+- The workspace, the six packages, and the Claude Code and Codex plugins say 0.2.1.
+- [`packages/pipeline/tests/claude_code/test_claude_plugin_cli.py:L98`](https://github.com/Reality-Rode/core/blob/fix/release-0.2.1/packages/pipeline/tests/claude_code/test_claude_plugin_cli.py#L98) updates the plugin from 0.2.1 to 0.3.0.
+- The release's fix for the **New project with AI** button is already here through [#223](https://github.com/Reality-Rode/core/pull/223).
 
 ## Why
 
-The button added the accent background to a shared style that already set the panel background. The panel background won, but the label kept the color meant for the accent. The result was near-black on dark grey in dark mode, and white on white in light mode.
+0.2.1 was released from its own branch, as 0.2.0 plus one fix. The Update button moves a local `main` only to a release that contains its current commit. A squash would leave the 0.2.1 commit out of `main`, and people who updated to it would not be offered the next release.
 
 ## Subsystem Impact
 
-Only this button changes, in the Default organization and in the link that other organizations show. On hover it now fades slightly, like the main button in the project wizard.
+Version numbers only. The Grok Build plugin is new since 0.2.0 and keeps its own version until the next release.
 
 ## Verification
 
-- In Chromium on Linux, with the repository's sample data, on the real page. The label's contrast was measured from the rendered colors:
-
-| Mode | At rest | Hover | Keyboard focus |
-| --- | ---: | ---: | ---: |
-| Dark | 14.7:1 | 12.0:1 | 14.7:1 |
-| Light | 6.1:1 | 4.9:1 | 6.1:1 |
-
-- The link version was checked by adding a link with the same classes to that page. It was not opened in a second organization.
-- The dashboard tests pass, and the dashboard builds.
-
-## Remaining work
-
-None.
+- All 14 checks passed on the release commit, `5db3836`.
+- The Update button's code moved a fresh copy of 0.2.0 to 0.2.1.
+- GitHub's checks run on this branch with `main` merged in.
