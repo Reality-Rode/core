@@ -2936,10 +2936,11 @@ def _managed_feedback(controller: WorkflowController, org: Any, run_id: str, req
 
 
 @contextmanager
-def _cli_codex_connection(binding: dict[str, Any]):
-    from .codex_provider import CodexProvider, CodexProviderError
+def _cli_live_connection(binding: dict[str, Any]):
+    from .codex_provider import CodexProviderError
+    from .managed_providers import connect
 
-    with CodexProvider(binding) as connection:
+    with connect(binding) as connection:
         report = connection.probe(synthetic_input="rr_managed_dispatch", timeout_seconds=30)
         if report["states"].get("execution_permitted") is not True:
             raise CodexProviderError(report["refusal"] or "REFUSE_TOOL_ISOLATION")
@@ -2968,9 +2969,11 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         return {"ok": True, "recovery": recovery_plan(
             path, run_id=args.run, organization_id=org.org_id, repository_id=str(org.target_repo_root),
         )}
+    from .managed_providers import PROVIDERS
+
     options = {}
-    if command in {"dispatch", "retry-dispatch"} and args.provider == "codex-local":
-        options["codex_connection"] = _cli_codex_connection
+    if command in {"dispatch", "retry-dispatch"} and args.provider in PROVIDERS:
+        options["codex_connection"] = _cli_live_connection
     controller = access.controller(private_dispatch=command in {"dispatch", "retry-dispatch"}, **options)
     if command in ("preview", "start") and not args.task:
         raise ValueError("REFUSE_WORKFLOW: --task is required")
