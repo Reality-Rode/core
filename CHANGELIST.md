@@ -29,9 +29,10 @@ Every part that reads or writes live records now asks one function for the folde
 
 On Windows with Python 3.13.11, with synthetic records only:
 
-- Move, location, backup, Claude Code hook, token use and project board tests pass. They cover a failure at every step of a move, sessions that write during the copy, writers that were waiting during the switch, a missing or damaged folder, a second checkout, another drive, and a changed or missing original.
+- Full Python test suite: 3,011 passed, 3 skipped. Three timing tests failed on a busy computer and passed when run alone.
+- The move tests cover a failure at every step, sessions that write during the copy, writers that were waiting during the switch, a missing or damaged folder, damaged copies, a lost setting, a second checkout, another drive, and a changed or missing original.
 - Dashboard server tests for live data and the project board: 27 passed.
 
-Two earlier independent reviews found problems, and this version fixes them. **The latest fixes are still being reviewed, so this stays a draft.**
+An independent review found two blocking problems and several smaller ones. They are fixed. The reviewer checked the fixes, found one more blocking problem in a message, and confirmed that nothing blocking is left. Two small false alarms were fixed after that check, with a test.
 
-Not run: Linux (CI covers it), or a move of a real organization's records.
+Not run: a move of a real organization's records.
