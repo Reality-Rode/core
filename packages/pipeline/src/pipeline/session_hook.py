@@ -1582,7 +1582,10 @@ def _best_role(
         "matched_signals": top["matched_signals"],
         "candidates": candidates,
         **({"requested_roles": requested} if requested else {}),
+<<<<<<< HEAD
         "scores": {c["role_id"]: c["score"] for c in scored},
+=======
+>>>>>>> origin/main
     }
 
 
@@ -1686,6 +1689,7 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
         if len(others) == 1:
             both += f" This session has the role {active_role}. Start another session for {others[0]}."
         note = f"{note} {both}" if note else both
+<<<<<<< HEAD
     if outside := suggestion.get("outside_role"):
         resp["outside_role"] = outside
         role, offers = outside["role_id"], []
@@ -1699,6 +1703,8 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
                   + (f"It is available through {'. It is also available through '.join(offers)}." if offers
                      else "No ticket or other local workflow offers it here, so ask the owner about it."))
         note = f"{note} {better}" if note else better
+=======
+>>>>>>> origin/main
     if note:
         resp["role_suggestion_note"] = note
     return resp
