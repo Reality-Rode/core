@@ -74,6 +74,16 @@ def test_records_are_reused_only_inside_one_export_and_never_shared(tmp_path):
     assert read_session_record(path) == {"tags": ["second"]}
 
 
+def test_a_file_caught_during_a_save_is_read_again(tmp_path):
+    path = tmp_path / "one.json"
+    path.write_text('{"tags": ', encoding="utf-8")
+    with reuse_session_records():
+        with pytest.raises(ValueError):
+            read_session_record(path)
+        path.write_text('{"tags": []}', encoding="utf-8")
+        assert read_session_record(path) == {"tags": []}
+
+
 def test_an_export_reads_each_session_file_once(tmp_path, monkeypatch):
     sessions = tmp_path / "data" / "role-sessions"
     sessions.mkdir(parents=True)

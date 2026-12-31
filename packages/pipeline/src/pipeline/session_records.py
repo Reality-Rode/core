@@ -58,9 +58,10 @@ def read_session_record(path: Path) -> Any:
     text = cache.get(str(path)) if cache is not None else None
     if text is None:
         text = _without_git_evidence(path.read_bytes())
-        if cache is not None:
-            cache[str(path)] = text
     record = json.loads(text.decode("utf-8"))
+    if cache is not None:
+        # Kept only once it parses. A file caught in the middle of a save is read again.
+        cache[str(path)] = text
     if isinstance(record, dict):
         for key in GIT_EVIDENCE:
             record.pop(key, None)
