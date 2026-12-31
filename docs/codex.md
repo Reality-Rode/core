@@ -1,0 +1,71 @@
+# Use RealityRode with Codex
+
+RealityRode gives each Codex session a role with rules, stops edits that the role does not allow and keeps a record of the work. You run no RealityRode commands for this.
+
+It was tested offline with Codex 0.180.0 on Linux and Windows, with scripted replies instead of a real model. It has not been tested on a Mac.
+
+## Install
+
+1. Follow sections 1 and 2 of the [Claude Code guide](claude-code.md#1-check-what-you-need), but install [Codex](https://github.com/openai/codex) instead of Claude Code.
+
+   **The Codex plugin is not in release 0.1.0.** Until a later release is out, skip the `git checkout` line and stay on `main`.
+2. Create the plugin for your computer. This writes files to RealityRode's `data` folder and changes nothing in Codex.
+
+   **Windows (PowerShell)**
+
+   ```powershell
+   & "$HOME\reality-rode\.venv\Scripts\python.exe" "$HOME\reality-rode\integrations\codex\realityrode.py" setup
+   ```
+
+   **macOS and Linux**
+
+   ```bash
+   "$HOME/reality-rode/.venv/bin/python" "$HOME/reality-rode/integrations/codex/realityrode.py" setup
+   ```
+
+   For another organization, put `--org=<organization>` before `setup`.
+3. Run the two `codex plugin` commands it prints.
+4. Start `codex` in your project. Run `/hooks`, review the RealityRode hooks and trust them. **Codex skips them until you do.**
+5. Send a message, then ask Codex to use `$realityrode:check`. It must end with "RealityRode is active". If not, it names each problem and its fix.
+
+Codex turns the plugin on for every project. To choose projects instead, set `enabled = false` under `[plugins."realityrode@realityrode-local"]` in `~/.codex/config.toml`. Then add this to `.codex/config.toml` in each project you want:
+
+```toml
+[plugins."realityrode@realityrode-local"]
+enabled = true
+```
+
+If you set up the RealityRode knowledge server by hand, remove that entry. The plugin has its own.
+
+## Work as usual
+
+- **Your first message chooses a role**, and Codex is told its rules. Later messages keep the role.
+- **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
+- **Other commands, including tests, need your permission** in these roles. Codex shows you the command and a code. Reply with only `allow <code>` if you expected it. For a tool from another server, this allows every call to that tool. This lasts until the task or role changes.
+- **If a role has assigned paths**, patches to other files are stopped. Other shell commands can still write there, and the record reports it.
+- **A finished task** is recorded by Codex with its outcome, or with `$realityrode:complete`. Codex may ask you to allow the command, because it saves outside your project. A task that is never completed is saved later with an unknown outcome.
+- **For a new task or another role**, ask Codex. Its session notes hold the commands.
+- **Agents** that Codex starts get their own role and record.
+- **A session that grows too large** shows you a notice once, with what to do.
+
+## Update
+
+Follow [the update steps](claude-code.md#update), then start a new Codex session. If the release notes mention the Codex plugin, also repeat steps 2 to 4. Codex keeps its own copy of the plugin's files.
+
+## Remove
+
+```bash
+codex plugin remove realityrode@realityrode-local
+codex plugin marketplace remove realityrode-local
+```
+
+Your session records stay in the `data` folder.
+
+Remove the plugin before you move or delete the RealityRode folder. Codex blocks messages and commands if it can't find the hook's file.
+
+## Good to know
+
+- **The check can miss an edit.** Codex runs a call if the hook takes longer than a minute or its Python program is gone. The record still reports changed files that the role does not allow.
+- Token use appears in the usage report only for sessions inside the RealityRode folder. For other projects it shows as unavailable.
+- Role instructions use some of your Codex usage in every session.
+- Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. The name of a new task is the short summary Codex gives it.

@@ -1,0 +1,227 @@
+"""Codex hook adapter: admit a session, add its role pack and record its work.
+
+Codex sends nearly the same hook events as Claude Code, so this reuses the adapter in
+`claude_hook` and holds only the differences.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+from typing import Any
+
+from . import claude_hook
+
+# Codex cuts the middle out of context above about 2,500 tokens, so the registered hooks raise that limit.
+# It counts four bytes as a token.
+CONTEXT_TOKENS = 6_000
+EDIT_CHECK = "edit-check"
+_THREAD = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_SESSION = re.compile(rf"--session=({_THREAD})(?:-({_THREAD}))?(?:-task-\d+)?")
+_PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.MULTILINE)
+# Codex also accepts spaces before a file's line. In a patch they can be ordinary text too, so only the check counts them.
+_POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
+# Codex applies this form itself. The quotes keep the shell from changing the text.
+_SHELL_PATCH = re.compile(r"\s*apply_?patch <<(['\"])(\w+)\1\n(.*\n)\2\s*", re.DOTALL)
+_ALLOWED = re.compile(r"\s*`?allow ([0-9a-f]{8})`?\.?\s*", re.IGNORECASE)
+
+
+class Adapter(claude_hook.Adapter):
+    app = "Codex"
+    provider = "openai"
+    module = "pipeline.codex_hook"
+    drafts = "codex-sessions"
+    context_limit = 16_000  # Leaves room for longer characters.
+    events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
+
+    # Tools that cannot change project files themselves. An agent they start has its own role.
+    other_tools = (
+        "create_goal", "get_goal", "list_agent_models", "list_mcp_resource_templates", "list_mcp_resources",
+        "read_mcp_resource", "request_user_input", "spawn_agent", "update_goal", "update_plan", "view_image", "web_search",
+        # Codex 0.180.0 puts the group in front of these names, but not of the others.
+        "multi_agent_v1close_agent", "multi_agent_v1resume_agent", "multi_agent_v1send_input", "multi_agent_v1wait_agent",
+    )
+
+    def harness(self, *command: str) -> dict[str, Any]:
+        """Name the thread, as Codex does for the commands it runs, so that the harness finds its token use."""
+        session = next(filter(None, map(_SESSION.fullmatch, command)), None)
+        if session:
+            os.environ["CODEX_THREAD_ID"] = session[2] or session[1]
+        else:
+            os.environ.pop("CODEX_THREAD_ID", None)
+        return super().harness(*command)
+
+    def run_id(self, key: str, state: dict[str, Any]) -> str:
+        # Under the run of another session, the harness would take a later task for an agent's and refuse it edit rights.
+        if not state["parent"]:
+            return state["harness_session"]
+        return (self.load(state["parent"]) or {}).get("harness_session", state["parent"])
+
+    def prepare(self, event: dict[str, Any]) -> dict[str, Any]:
+        """Codex reports the folder of one call as `cwd`. The project is where the session was admitted."""
+        for key in dict.fromkeys((claude_hook._actor(event), claude_hook._identifier(event, "session_id"))):
+            if state := self.load(key):
+                return {**event, "cwd": state["project"], "call_folder": event.get("cwd")}
+        return event
+
+    def measured(self, key: str, state: dict[str, Any]) -> list[str]:
+        return []  # The harness reads Codex's own log.
+
+    def command(self, *arguments: str) -> str:
+        command = super().command(*arguments)
+        # PowerShell needs this before a quoted program.
+        return f"& {command}" if os.name == "nt" and command.startswith("'") else command
+
+    def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
+        text = super().context(key, state, reply)
+        return text if state["parent"] else (
+            f"{text}\n- These commands save records outside the project. If the sandbox stops one, ask the user to allow it.")
+
+    def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
+        if event.get("source") != "compact":  # The user may have stopped trusting the hook since.
+            for mark in self.root.glob(f"{claude_hook._identifier(event, 'session_id')}*/{EDIT_CHECK}"):  # Agents' too.
+                mark.unlink(missing_ok=True)
+        return super().session_start(event)
+
+    def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
+        # An agent's instructions arrive as a prompt too. SubagentStart already admitted it.
+        if event.get("agent_id"):
+            return {}
+        allowed = _ALLOWED.fullmatch(str(event.get("prompt") or ""))
+        key = claude_hook._identifier(event, "session_id")
+        if allowed:
+            with self.lock(key):
+                if state := self.load(key):
+                    state["allowed"] = [*state.get("allowed", []), allowed[1].lower()]
+                    self.save(key, state)
+        reply = super().prompt(event)
+        if not allowed or not state:
+            return reply
+        context = (reply.get("hookSpecificOutput") or {}).get("additionalContext")
+        return {**reply, **claude_hook._context_reply(event, "\n\n".join(filter(None, (
+            context, "The user gave that permission until the task or role changes. Make the same call again."))))}
+
+    def policy(self, event: dict[str, Any]) -> dict[str, Any]:
+        folder = self.folder(claude_hook._actor(event))
+        if folder.is_dir():
+            (folder / EDIT_CHECK).touch()  # Shows the doctor that this session's calls are checked.
+        command = str((event.get("tool_input") or {}).get("command") or "")
+        if event.get("tool_name") == "Bash":
+            if self._is_doctor(command):
+                return {}
+            patch = _SHELL_PATCH.fullmatch(command)
+            if patch and f"\n{patch[2]}\n" not in f"\n{patch[3]}":
+                event = {**event, "tool_name": "apply_patch", "tool_input": {"command": patch[3]}}
+            elif re.search(r"apply_?patch", command) and "*** Begin Patch" in command:
+                # Codex reports some of these as a patch, and leaves others to the shell. No file fits assigned paths.
+                reply = super().policy(event)
+                if reply or not super().policy({**event, "tool_name": "apply_patch", "tool_input": {}}):
+                    return reply
+                return self.ask(event, self.load(claude_hook._actor(event)), (
+                    "This session may edit only its assigned paths, and this form of a patch cannot be checked. "
+                    "Send it as `apply_patch <<'EOF'` with nothing before or after it."))
+        return super().policy(event)
+
+    def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
+        """Codex runs a call that a hook wants to ask about. Refuse it until the user allows it in a message."""
+        if not state:
+            return claude_hook._decision("deny", f"{reason} Ask the user to send a new message, which admits the session.")
+        tool = event["tool_name"]
+        # A command is allowed word for word and in one folder. Another tool is allowed as a whole.
+        call = [tool, event["tool_input"].get("command"), event.get("call_folder")] if tool == "Bash" else [tool]
+        code = hashlib.sha256(json.dumps(call).encode()).hexdigest()[:8]
+        if any(code in (known or {}).get("allowed", ()) for known in (state, state["parent"] and self.load(state["parent"]))):
+            return {}
+        scope = "this call" if tool == "Bash" else f"every {tool} call"
+        return claude_hook._decision("deny", (
+            f"{reason} Show the user this call and stop. They can allow {scope} by sending only `allow {code}`."))
+
+    def _is_doctor(self, command: str) -> bool:
+        """The check that the user runs through the plugin's skill."""
+        def plain(text: str) -> str:
+            return re.sub("[\"']", "", text.strip().removeprefix("& ")).replace("\\", "/")
+
+        return bool(self.launcher) and plain(command) == plain(" ".join([*self.launcher[:-1], "doctor"]))
+
+    # A permission ends with the task or role it was given for.
+
+    def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
+        state.pop("allowed", None)
+        return super().admit(key, state, label, text)
+
+    def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
+        state.pop("allowed", None)
+        return super().switch(key, state, role)
+
+    def handoff(self, args: argparse.Namespace) -> str:
+        with self.lock(args.session):
+            state = self._admitted(args.session)
+            if state.pop("allowed", None):
+                self.save(args.session, state)
+        return super().handoff(args)
+
+    def _clear(self, key: str, state: dict[str, Any], actions: list[Path], turn: int) -> None:
+        state.pop("allowed", None)
+        super()._clear(key, state, actions, turn)
+
+    def watch(self, event: dict[str, Any], key: str) -> dict[str, Any]:
+        return {}
+
+    def subagent_stop(self, event: dict[str, Any]) -> dict[str, Any]:
+        notice = self._measure(claude_hook._actor(event))
+        return {**super().subagent_stop(event), **notice}
+
+    def stop(self, event: dict[str, Any]) -> dict[str, Any]:
+        notice = self._measure(claude_hook._identifier(event, "session_id"))
+        return {**super().stop(event), **notice}
+
+    def _measure(self, key: str) -> dict[str, Any]:
+        """Link this turn's token use to the session while Codex's log still shows the turn as running.
+
+        The harness checks the size at the same time, so tell the user about a new warning.
+        """
+        with self.lock(key):
+            if not (state := self.load(key)):
+                return {}
+            reply = self.harness("watchdog", f"--session={state['harness_session']}", "--telemetry-json={}",
+                                 f"--repo={state['project']}")
+            verdict = reply.get("verdict", "ok") if reply.get("ok") is True else str(reply.get("error") or "it did not answer")
+            if verdict == state.get("warned", "ok"):
+                return {}
+            state["warned"] = verdict
+            self.save(key, state)
+        if verdict == "ok":
+            return {}
+        if reply.get("ok") is not True:
+            return {"systemMessage": f"RealityRode could not check this session's size: {verdict}."}
+        advice = " Run /compact before more work." if verdict == "reset_or_compact" and not state["parent"] else ""
+        return {"systemMessage": f"RealityRode watchdog: {reply['reason']}.{advice}"}
+
+    def targets(self, event: dict[str, Any]) -> list[str]:
+        return self._paths(_POSSIBLE, event)
+
+    @staticmethod
+    def edited(event: dict[str, Any]) -> list[str]:
+        """A patch can change several files. Its paths start at the folder of the call."""
+        return Adapter._paths(_PATCHED, event)
+
+    @staticmethod
+    def _paths(pattern: re.Pattern[str], event: dict[str, Any]) -> list[str]:
+        if event.get("tool_name") != "apply_patch":
+            return []
+        folder = Path(str(event.get("call_folder") or "."))
+        return [str(folder / path) for path in pattern.findall(str((event.get("tool_input") or {}).get("command") or ""))]
+
+
+def main(argv: list[str] | None = None, launcher: list[str] | None = None) -> int:
+    for name in ("CLAUDE_PROJECT_DIR", "AI_AGENT"):  # Set if Claude Code started Codex.
+        os.environ.pop(name, None)
+    return claude_hook.main(argv, launcher, Adapter)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

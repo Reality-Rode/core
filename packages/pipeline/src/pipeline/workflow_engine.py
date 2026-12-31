@@ -47,6 +47,7 @@ _FEATURE_GATES = {
     "review": ("review-v1", "trusted-review"),
     "security-review": ("security-review-v1", "trusted-security"),
 }
+_TRUSTED_CHECKS = {check for _, check in _FEATURE_GATES.values()}
 
 
 def _now() -> datetime:
@@ -529,7 +530,18 @@ def _checked_digest(value: object, code: str) -> str:
 
 
 def feature_gate(run: Record, step: Record) -> tuple[str, str] | None:
-    if run["workflow_id"] != "feature-delivery-v2" or step["step_id"] not in _FEATURE_GATES:
+    """Return a review gate's output contract and independent check.
+
+    Other workflows declare a gate by requiring a trusted check on a step.
+    """
+    if run["workflow_id"] != "feature-delivery-v2":
+        checks = _TRUSTED_CHECKS.intersection(step["required_checks"])
+        if not checks:
+            return None
+        if len(checks) > 1:
+            _fail("REFUSE_RESULT", f"{step['step_id']} must require a single independent check")
+        return step["output_contract"], checks.pop()
+    if step["step_id"] not in _FEATURE_GATES:
         return None
     contract, check = _FEATURE_GATES[step["step_id"]]
     contract_version = step["output_contract"]
@@ -540,6 +552,10 @@ def feature_gate(run: Record, step: Record) -> tuple[str, str] | None:
 
 def validate_feature_gates(spec: Record, *, plan_only: bool = False) -> None:
     if spec["workflow_id"] != "feature-delivery-v2":
+        for index, step in enumerate(spec["steps"]):
+            gate = feature_gate(spec, step)
+            if gate and (not index or gate[0] == "patch-v1"):
+                _fail("REFUSE_RESULT", f"{step['step_id']} must review work accepted from an earlier step")
         return
     if plan_only:
         if (
@@ -611,7 +627,7 @@ def _validate_submission(command: Record, run: Record, assignment: Record) -> Re
         result["gate_verdict"] = validate_feature_verdict(assignment, command.get("gate_verdict"))
     if "review_observations" in command:
         if not gate:
-            _fail("REFUSE_RESULT", "review observations require a feature-delivery gate")
+            _fail("REFUSE_RESULT", "review observations require a review gate")
         result["review_observations"] = validate_review_findings(
             command["review_observations"], code="REFUSE_RESULT", caused_return=False,
         )

@@ -2,7 +2,7 @@
 
 Records are only read. The choices live in <data>/project-board/board.json, and
 index-cache.json beside it keeps the few facts needed from each record so large
-files are parsed once. Saved images and video come from showcase.py's index.
+files are parsed once. Saved images, video and samples come from showcase.py's index.
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ from .workflow_controller import STORE_FILENAME
 _FOLDER = "project-board"
 PREVIEWS = "previews"
 MEDIA_EXTENSIONS = {"png": "image", "jpg": "image", "webp": "image", "gif": "image",
-                    "mp4": "video", "mov": "video", "webm": "video"}
+                    "mp4": "video", "mov": "video", "webm": "video", "sample": "sample"}
 _PREVIEWS_SHOWN = 60
 _MAX_FILE_BYTES = 32 * 1024 * 1024
 _MAX_LINE_BYTES = 4 * 1024 * 1024
@@ -458,7 +458,7 @@ def _feature_of_run(run: str) -> str:
     return _id("f-", "run:" + run)
 
 
-# Saved images and video
+# Saved images, video and samples
 
 
 _PREVIEW_FIELDS = {
@@ -493,7 +493,9 @@ def parse_previews(payload: bytes) -> dict:
         raise ValueError("Unknown previews format")
     for item in index["items"]:
         if (not _valid_fields(item, _PREVIEW_FIELDS) or not re.fullmatch(r"v-[0-9a-f]{20}", item["id"])
-                or item["source"] not in ("shared", "auto") or not item["versions"]):
+                or item["source"] not in ("shared", "auto") or not item["versions"]
+                # Samples can run, so only a deliberate share may bring one.
+                or item["kind"] == "sample" and item["source"] != "shared"):
             raise ValueError("Invalid preview")
         for version in item["versions"]:
             if (not _valid_fields(version, _VERSION_FIELDS) or not re.fullmatch(r"[0-9a-f]{64}", version["sha"])

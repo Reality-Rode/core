@@ -16,6 +16,10 @@ def test_cli_runs_deterministic_controls(capsys):
         "workflow-recovery-undelivered-retry",
         "workflow-recovery-committed-restart",
         "workflow-recovery-rework-restart",
+        "workflow-recovery-crash-before-commit",
+        "workflow-recovery-crash-after-commit",
+        "workflow-recovery-conflicting-delivery",
+        "workflow-recovery-unknown-delivery",
     }
     for row in rows:
         assert EvalRow.model_validate(row).passed is True
@@ -36,6 +40,7 @@ def test_controls_fail_when_claimed_effect_is_reported_as_repeatable(monkeypatch
     rows = json.loads(capsys.readouterr().out)
     assert {row["task_id"] for row in rows if not row["passed"]} == {
         "workflow-recovery-undelivered-retry", "workflow-recovery-committed-restart",
+        "workflow-recovery-unknown-delivery",
     }
     assert all(row["score"] == 0 and row["faults"] for row in rows if not row["passed"])
 
@@ -76,4 +81,4 @@ def test_recovery_evals_export_only_to_default_organization_without_overrides(tm
         for name in ("agents.json", "metrics.json"):
             assert "workflow-recovery" not in (dest / name).read_text(encoding="utf-8")
     assert len(calls) == 1
-    assert len(calls[0]) == 4 and all(row["passed"] for row in calls[0])
+    assert len(calls[0]) == 8 and all(row["passed"] for row in calls[0])

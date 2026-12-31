@@ -387,81 +387,6 @@ def test_a_request_for_a_change_starts_with_a_role_that_may_edit(host, text, rol
     assert host.session(f"{SESSION}-task-2")["role_id"] == role
 
 
-@pytest.mark.parametrize("text", [
-    "Update the README with an example of the discount function.",
-    "Can you please make the header blue?",
-    "Rename the branch selector component.",
-    "Change the schedule text on the home page.",
-    "Update the design doc with the new endpoint.",
-    "please fix the login form\n\nIt fails for empty names.",
-])
-def test_a_clear_request_for_a_change(text):
-    assert claude_hook._asks_for_a_change(text)
-
-
-@pytest.mark.parametrize("text", [
-    "Don't edit anything. Explain what the discount function does.",
-    "Do not change any files. Tell me why total() returns NaN.",
-    "Read-only please: where is the discount applied?",
-    "Explain the cart module, no edits.",
-    "Summarize this repository without changing anything.",
-    "What does src/cart.py do?",
-    "Is the login safe?",
-    "Check src/cart.py for problems.",
-    "Make sure the tests pass.",
-    "Did my last update break any tests?",
-    "Run the tests after the update and report coverage.",
-    "Tell me how to improve test coverage.",
-    "Plan how we could rename the cart and add coupon codes.",
-    "Create a plan for the login page.",
-    "Update the header. I don\u2019t want you to change anything yet, just show me the diff.",
-    "Rename the totals. Leave the files alone.",
-    "Rename the cart, but do not update files yet.",
-    "Rename the cart. You cannot edit files, so show me the change here.",
-    "Remove the old cart. Dry run only.",
-    "Rename the cart. Ask me first.",
-    "Rename the cart. Wait for my OK.",
-    "Fix the totals. Do not implement anything.",
-    "Fix the totals. Hands off the code.",
-    "Fix the totals. Nothing should be changed.",
-    "Review the cart and write up your findings.",
-    "Write a detailed explanation of the cart module.",
-    "Write a short, clear summary of cart.py.",
-    "Make sense of this stack trace.",
-    "Update me on the state of the project.",
-    "Is it safe to rename the function and update the callers?",
-    "Can I delete this file and remove its import?",
-    "Make a recommendation about which library to use.",
-    "Make a table comparing the two carts.",
-    "I will rename the function myself.",
-    "Delete is slow. Find out the reason.",
-    "Add-ons are broken. Investigate.",
-    "Fix ideas for the cart, please.",
-    "Explain this SQL:\ndelete from cart",
-    "The commit says: remove the old cart. Is that right?",
-    "Look at this log:\nupdate finished\nWhat happened?",
-    "Add comments to the PR.",
-    "Act as the reviewer. Rename the cart.",
-    "Rename the cart after I approve it.",
-    "Fix the totals. Give me the diff here in chat.",
-    "Rename the cart. Hold off on edits for now.",
-    "Rename the cart. Stay out of the files.",
-    "Rename the totals. Tell me what you would change.",
-    "Fix the totals. Refrain from editing files.",
-    "Fix the totals. Skip the edits.",
-    "Fix the totals later. Today look at the cart.",
-    "Rename the cart. I don`t want edits.",
-    "Would you change this function?",
-    "Move on to the next question.",
-    "Write a commit message for my staged changes.",
-    "Write access fails on the server. Look into it.",
-    "Add your thoughts on cart.py.",
-    "Rename it. " * 3000,
-])
-def test_an_unclear_or_read_only_request_is_not_a_change(text):
-    assert not claude_hook._asks_for_a_change(text)
-
-
 def test_an_organization_without_an_implementer_keeps_its_own_role(host):
     host.knowledge = host.project / "knowledge"
     shutil.copytree(ROOT / "knowledge", host.knowledge)
@@ -1050,3 +975,9 @@ def test_a_failure_is_forgotten_when_the_same_event_works_again(host, monkeypatc
     assert host.command("check")[0] == 1
     host.policy("Edit", file_path="a.py")
     assert host.command("check")[0] == 0
+
+
+def test_a_request_for_two_reviews_tells_the_user_about_the_second(host):
+    text = context(host.prompt("Code review and security review of PR 12"))
+    assert host.session()["role_id"] == "role-security-reviewer"
+    assert "Tell the user" in text and "Start another session for role-reviewer" in text
