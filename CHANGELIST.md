@@ -5,7 +5,7 @@ One page shows which Claude Code features and fixes also work in Codex, OpenCode
 ## Changes
 
 - [`docs/provider-parity.md:L1`](https://github.com/Reality-Rode/core/blob/docs/provider-parity-162/docs/provider-parity.md#L1) has a table for working sessions and one for Studio. Each cell says works, missing, not possible or not tested, with evidence. Nine gaps are listed as proposed issues.
-- [`docs/issue-ownership.md:L36`](https://github.com/Reality-Rode/core/blob/docs/provider-parity-162/docs/issue-ownership.md#L36) asks for this check when a provider fault is fixed.
+- [`docs/issue-ownership.md:L40`](https://github.com/Reality-Rode/core/blob/docs/provider-parity-162/docs/issue-ownership.md#L40) asks for this check when a provider fault is fixed.
 - [`README.md:L10`](https://github.com/Reality-Rode/core/blob/docs/provider-parity-162/README.md#L10) links to the page.
 
 ## Why
