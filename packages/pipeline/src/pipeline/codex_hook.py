@@ -14,12 +14,13 @@ import re
 import sys
 from typing import Any
 
-from . import claude_hook
+from . import claude_hook, usage
 
 # Codex cuts the middle out of context above about 2,500 tokens, so the registered hooks raise that limit.
 # It counts four bytes as a token.
 CONTEXT_TOKENS = 6_000
 EDIT_CHECK = "edit-check"
+LOG_TAIL = 1_000_000  # Bytes. A long tool result can stand between two sizes.
 _THREAD = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 _SESSION = re.compile(rf"--session=({_THREAD})(?:-({_THREAD}))?(?:-task-\d+)?")
 _PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$", re.MULTILINE)
@@ -168,8 +169,12 @@ class Adapter(claude_hook.Adapter):
         state.pop("allowed", None)
         super()._clear(key, state, actions, turn)
 
-    def watch(self, event: dict[str, Any], key: str) -> dict[str, Any]:
-        return {}
+    def context_size(self, event: dict[str, Any], key: str, state: dict[str, Any]) -> int | None:
+        thread = event.get("agent_id") or event["session_id"]
+        path = Path(str(event.get("transcript_path") or ""))
+        if thread not in path.name:  # An agent has its own log.
+            path = next(usage.logs(thread), None)
+        return _last_size(path) if path and path.is_file() else None
 
     def subagent_stop(self, event: dict[str, Any]) -> dict[str, Any]:
         notice = self._measure(claude_hook._actor(event))
@@ -215,6 +220,28 @@ class Adapter(claude_hook.Adapter):
             return []
         folder = Path(str(event.get("call_folder") or "."))
         return [str(folder / path) for path in pattern.findall(str((event.get("tool_input") or {}).get("command") or ""))]
+
+
+def _last_size(path: Path) -> int | None:
+    """Read the end of Codex's log. A size from before a compaction no longer counts."""
+    with path.open("rb") as stream:
+        stream.seek(max(0, stream.seek(0, os.SEEK_END) - LOG_TAIL))
+        lines = stream.read().splitlines()
+    for line in reversed(lines):
+        if b'"token_count"' not in line and b'"compacted"' not in line:
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue  # The first line can be cut, and Codex may still be writing the last one.
+        if item.get("type") == "compacted":
+            return None
+        payload = item.get("payload") or {}
+        if item.get("type") == "event_msg" and payload.get("type") == "token_count":
+            size = ((payload.get("info") or {}).get("last_token_usage") or {}).get("input_tokens")
+            if type(size) is int and size > 0:
+                return size
+    return None
 
 
 def main(argv: list[str] | None = None, launcher: list[str] | None = None) -> int:

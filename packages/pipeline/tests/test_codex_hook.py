@@ -89,6 +89,29 @@ def test_the_user_hears_once_about_a_large_session(fire, monkeypatch):
     assert fire("Stop") == {}
 
 
+def test_the_size_comes_from_the_last_request_of_the_right_log(fire, tmp_path):
+    def count(size):
+        return json.dumps({"type": "event_msg", "payload": {"type": "token_count", "info": {"last_token_usage": {"input_tokens": size}}}})
+    own, agents = tmp_path / f"rollout-x-{SESSION}.jsonl", tmp_path / ".codex" / "sessions" / f"rollout-y-{AGENT}.jsonl"
+    agents.parent.mkdir(parents=True)
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+
+    def call(**changes):
+        return fire("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="one", transcript_path=str(own), **changes)
+    assert call() == {}  # No log.
+    own.write_text(count(170_000) + "\n" + json.dumps({"type": "compacted", "payload": {}}) + "\n", encoding="utf-8")
+    assert call() == {}  # The size from before the compaction.
+    agents.write_text(count(120_000) + "\n", encoding="utf-8")
+    assert "120,000 tokens" in call(agent_id=AGENT)["systemMessage"]
+    text = "x" * codex_hook.LOG_TAIL
+    own.write_text(count(170_000) + "\n" + json.dumps({"type": "other", "payload": text}) + "\n" + count(130_000) + "\n" + '{"type": "token_count"',
+                   encoding="utf-8")
+    reply = call()
+    assert "130,000 tokens" in reply["systemMessage"] and "130,000" in reply["hookSpecificOutput"]["additionalContext"]
+    assert call() == {}
+
+
 def test_every_file_in_a_patch_is_recorded(fire):
     fire("UserPromptSubmit", prompt="Implement the login form")
     text = ("*** Begin Patch\n*** Add File: a.py\n+*** Delete File: text.py\n*** Update File: old name.py\n*** Move to: new.py\n"

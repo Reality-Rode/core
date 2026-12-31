@@ -369,13 +369,17 @@ class Adapter:
 
         return resolve_org(find_code_root(), self.org).data_dir
 
+    def context_size(self, event: dict[str, Any], key: str, state: dict[str, Any]) -> int | None:
+        """Return how many tokens the conversation held at its last request, if that is known."""
+        session, agent = [*self.owner(key, state), None][:2]
+        return context_tokens(self.usage_data(), session, agent, state.get("compacted", 0))
+
     def watch(self, event: dict[str, Any], key: str) -> dict[str, Any]:
         """Pass the latest context size to the watchdog and report a new warning. Without telemetry this does nothing."""
         state = self.load(key)
         if not state:
             return {}
-        session, agent = [*self.owner(key, state), None][:2]
-        size = context_tokens(self.usage_data(), session, agent, state.get("compacted", 0))
+        size = self.context_size(event, key, state)
         # Most calls add little, and each check starts the harness.
         if size is None or abs(size - state.get("watched", 0)) < _WATCH_STEP:
             return {}
@@ -394,7 +398,7 @@ class Adapter:
             return {}
         if verdict != "reset_or_compact":
             advice = "You can continue. Save your progress and avoid reading large files again."
-        elif agent:
+        elif state["parent"]:
             advice = "Finish now and report what is left."
         else:
             advice = "Save your progress, then ask the user to run /compact before more work."

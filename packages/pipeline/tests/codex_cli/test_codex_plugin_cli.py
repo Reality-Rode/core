@@ -159,6 +159,28 @@ def test_the_role_is_still_in_context_after_compaction(codex, installed):
     assert any(request.result("one") is None for request in run.requests[2:])
 
 
+def test_a_large_conversation_warns_once_for_each_limit(codex, installed):
+    sizes = [50_000, 105_000, 118_000, 165_000, 178_000, 180_000]
+    steps = [call(f"step{number}", "exec_command", cmd=f"echo {number}") for number in range(5)]
+    run = codex.run("Implement the login form", _calls(*steps), used=lambda number: sizes[number - 1])
+    seen = [request.sent.count("RealityRode watchdog") for request in run.requests]
+    # Codex can start a call before it saves the size of the request that asked for it, so a warning can be one call late.
+    assert seen in ([0, 0, 1, 1, 2, 2], [0, 0, 0, 1, 1, 2]), seen
+    assert "105,000 tokens" in run.requests[-1].sent and "/compact" in run.requests[-1].sent
+    assert _problems(installed) == []
+
+
+def test_a_compaction_ends_the_warning(codex, installed):
+    sizes = {1: 105_000, 2: 165_000}
+    steps = [call(f"step{number}", "exec_command", cmd=f"echo {number}") for number in range(4)]
+    run = codex.run("Implement the login form", _calls(*steps), "-c", "model_auto_compact_token_limit=160000",
+                    used=lambda number: sizes.get(number, 20_000))
+    [state] = installed.glob(f"codex-sessions/{run.session}/state.json")
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["compacted"] and saved["warned"] == "ok"
+    assert _sessions(installed)[run.session]["watchdog"]["verdict"] == "ok"
+
+
 def test_a_long_handoff_reaches_the_model_uncut(codex, installed):
     session = codex.run("Implement the login form", _done).session
     note = "first line " + "word " * 2_000 + "last line"
