@@ -1,34 +1,30 @@
 ## Summary
 
-When several sessions share a checkout, each one now answers only for its own changes. A change that another session recorded is credited to that session, for every role and in Studio. A change with no known author is reported as unknown, apart from a proven violation. Admission warns when other sessions use the same checkout. Fixes [#148](https://github.com/Reality-Rode/core/issues/148).
+Give two studio owners a way to rehearse an organization pack transfer and compare how it behaves on each side, without sharing their own policies. Refs [#104](https://github.com/Reality-Rode/core/issues/104).
 
 ## Changes
 
-- [`docs/plans/shared-checkout-attribution.md:L1`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/docs/plans/shared-checkout-attribution.md#L1) is the short design: the rules, the warning and the limits.
-- [`packages/pipeline/src/pipeline/git_enforcement.py:L763-L806`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_enforcement.py#L763-L806) applies recorded evidence to sessions that may edit and to Studio, with Studio's passive Git commands.
-- [`packages/pipeline/src/pipeline/git_enforcement.py:L674-L694`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_enforcement.py#L674-L694) separates changes that the session reported (`declared`) from changes by an unknown author (`ambiguous`). Both still fail the record.
-- [`packages/pipeline/src/pipeline/git_attribution.py:L32`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_attribution.py#L32) lets every session with assigned paths leave evidence, not only the implementer.
-- [`packages/pipeline/src/pipeline/git_attribution.py:L122`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_attribution.py#L122) understands a reported path however it is written, so that a session can't be excused for a change it reported.
-- [`packages/pipeline/src/pipeline/git_attribution.py:L336`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_attribution.py#L336) remembers an overwrite of recorded work, so that the writer repeating its record does not hide it.
-- [`packages/pipeline/src/pipeline/session_hook.py:L3055`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/session_hook.py#L3055) still saves evidence when only unknown changes failed the record. Otherwise two unfinished sessions could never clear each other.
-- [`packages/pipeline/src/pipeline/session_hook.py:L408`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/session_hook.py#L408) finds other sessions in the same checkout, and [`packages/pipeline/src/pipeline/claude_hook.py:L324`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/claude_hook.py#L324) passes the warning on in Claude Code and Codex.
-- [`packages/pipeline/tests/test_shared_checkout.py:L1`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/tests/test_shared_checkout.py#L1) runs two and three sessions at once, in the default and a Studio organization. Two expectations in [`packages/pipeline/tests/test_git_attribution.py:L139`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/tests/test_git_attribution.py#L139) and the test of unproven edits changed, because unknown and reported changes are now separate.
+- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L69-L110`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L69-L110) describes how each installed pack item behaves on one installation. It uses the pack's original IDs and never names a local definition or completion hook.
+- [`packages/pipeline/src/pipeline/pack_rehearsal.py:L113-L143`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/src/pipeline/pack_rehearsal.py#L113-L143) lists items that are missing, not ready or behave differently for the recipient. Guidance from either owner's own library always prevents a match.
+- [`packages/pipeline/tests/test_pack_rehearsal.py:L1-L261`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/packages/pipeline/tests/test_pack_rehearsal.py#L1-L261) rehearses a transfer between two separate installations with synthetic content.
+- [`docs/organization-packs.md`](https://github.com/Reality-Rode/core/blob/feat/pack-rehearsal-104/docs/organization-packs.md#rehearse-a-transfer-with-another-owner) gives both owners the steps, and says that a completed import has no undo.
 
 ## Why
 
-The Git check compares the whole checkout, so a session failed for files that others had changed.
+An import can succeed and still behave differently, because the recipient renames definitions and has policies of their own. Owners had no way to see that without sharing private files.
 
 ## Subsystem Impact
 
-Git enforcement, records, handoffs and admission, for every provider and organization.
-
-- An unfinished session has left no evidence, so its changes stay unknown and other records fail until it records. Commits, deletions and sessions without assigned paths also leave no evidence. Separate worktrees are still the best protection.
-- Evidence rests on what sessions report. If a writer repeats its record right after another session overwrote the file, and that session has not recorded or tried to hand off yet, the overwrite is credited to the writer. The check can't tell this from a real second edit.
+This adds a local command, `python -m pipeline.pack_rehearsal`. It imports nothing, runs no workflow and calls no model. Export and import are unchanged.
 
 ## Verification
 
-On Linux with Python 3.13:
+On Linux with Python 3.12, with synthetic content only:
 
-- `pytest -n4` in `packages/pipeline`, on this branch, level with `main`: 3,810 passed, 33 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
-- `python -m pipeline.ci_gate`: passed.
-- An independent review ran its own scenarios three times. It found ways to excuse an overwrite or a reported write, and documentation sessions that could never clear each other. These are fixed and tested, and the last review found nothing blocking.
+- The 5 new tests pass. They cover preview, cancel, path approval, conflicting IDs, an unsupported pack version, a missing requirement, a local exclusion and rollback after a failed write. Refused and failed imports leave the recipient's files byte-for-byte unchanged.
+- 32 existing pack and transfer tests pass.
+- A code review reported six possible problems. Five are fixed and tested, including local policies that could hide behind equal counts and files saved by Windows PowerShell. The sixth needed no change, because a role's listed restrictions come only from its own card.
+
+## Remaining work
+
+One person wrote both sides of this rehearsal. Issue #104 stays open until a second owner repeats it on their own installation and both owners record their assessment.
