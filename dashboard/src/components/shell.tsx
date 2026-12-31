@@ -14,6 +14,7 @@ import { starters } from "@/lib/teamSetup";
 import { explorerView } from "@/lib/studioCatalog";
 import { useNeedsYou } from "@/lib/needsYou";
 import { saveTheme, type Theme } from "@/lib/theme";
+import { hasUnstoredDrafts } from "@/lib/studioDrafts";
 import { TeamLibrary } from "./TeamLibrary";
 import { ErrorBoundary } from "./ErrorBoundary";
 
@@ -88,7 +89,9 @@ function DashboardUpdate() {
   }, [pathname]);
 
   async function update() {
-    if (!window.confirm("This updates all RealityRode files from the main branch and reloads this page. Save any open drafts first. Continue?")) return;
+    if (!window.confirm("This updates all RealityRode files from the main branch and reloads this page. " + (hasUnstoredDrafts()
+      ? "This browser could not save your Studio edits, so the reload will lose them. Stage or copy them first. Continue anyway?"
+      : "Studio keeps your unsaved policy, role and workflow edits in this browser. Save any open Guide first. Continue?"))) return;
     setUpdating(true);
     setError("");
     try {

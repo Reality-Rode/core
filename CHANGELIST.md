@@ -1,66 +1,33 @@
 ## Summary
 
-Agents can now share a small web page as a **sample**, and you can run it on the Projects page. A sample is an HTML file plus everything in its folder. Nothing runs until you click **Run**, one sample runs at a time, and **Stop** or **Close** ends it.
-
-This builds on the images and video of #154 and the records location of #157.
+Keep unsaved Studio edits when the owner opens another document, changes team or organization, leaves Studio, reloads or updates the dashboard. Closes [#129](https://github.com/Reality-Rode/core/issues/129).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/showcase.py:L434-L571`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/packages/pipeline/src/pipeline/showcase.py#L434-L571) checks and packs the page and its folder into one saved file. It refuses links, paths outside the folder, files that look like passwords or keys, unknown file types, more than 500 files and more than 20 MB.
-- [`packages/pipeline/src/pipeline/project_board.py:L480-L507`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/packages/pipeline/src/pipeline/project_board.py#L480-L507) accepts samples in the list of previews, but only ones that were shared.
-- [`dashboard/server/samplePlugin.ts:L1-L302`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/dashboard/server/samplePlugin.ts#L1-L302) runs one sample on a server of its own, on this computer only, with an address that changes on every run.
-- [`dashboard/server/liveDataPlugin.ts:L35-L55`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/dashboard/server/liveDataPlugin.ts#L35-L55) finds the saved files where the records are. If that setting is damaged, it shows nothing instead of an outdated copy.
-- [`dashboard/src/components/projects/Sample.tsx:L1-L117`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/dashboard/src/components/projects/Sample.tsx#L1-L117) is the **Run** button, the frame and everything that ends a run.
-- [`dashboard/src/lib/showcase.ts:L87-L104`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/dashboard/src/lib/showcase.ts#L87-L104) holds the wording and the rules for when a run ends.
-- [`dashboard/scripts/sample-server.test.mjs:L1-L604`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/dashboard/scripts/sample-server.test.mjs#L1-L604) tests the server over real connections, including damaged files and a records move.
-- [`packages/pipeline/tests/test_showcase.py:L1-L1705`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/packages/pipeline/tests/test_showcase.py#L1-L1705) covers sharing, links, names, secrets and limits.
-- [`docs/showcase.md:L1-L128`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/docs/showcase.md#L1-L128) explains sharing, what does not work in a sample, and the known limits.
-- [`docs/ui-spec.md:L1-L245`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/docs/ui-spec.md#L1-L245), [`docs/records-location.md:L1-L72`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/docs/records-location.md#L1-L72) and [`docs/record-backups.md:L1-L81`](https://github.com/Reality-Rode/core/blob/feat/live-samples-vd5/docs/record-backups.md#L1-L81) describe the page, shared records and backups.
+- [`dashboard/src/lib/studioDrafts.ts:L1-L203`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/lib/studioDrafts.ts#L1-L203) stores each draft in this browser as the owner types, separately for each organization, document type, document and editing visit. Drafts expire 30 days after the last change. If the browser refuses to save, the draft stays in the page and the browser asks before the page unloads.
+- [`dashboard/src/components/StudioDrafts.tsx:L1-L117`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/StudioDrafts.tsx#L1-L117) lists unsaved edits and offers **Restore** or **Discard**. If the published document changed, it shows both versions before the choice.
+- [`dashboard/src/pages/Studio.tsx:L505-L520`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/pages/Studio.tsx#L505-L520) saves edits, and [`dashboard/src/pages/Studio.tsx:L883-L904`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/pages/Studio.tsx#L883-L904) restores or discards them. Nothing is restored silently. [`dashboard/src/pages/Studio.tsx:L1087-L1092`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/pages/Studio.tsx#L1087-L1092) clears the draft once it is staged.
+- [`dashboard/src/components/WorkflowEditor.tsx:L61`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/WorkflowEditor.tsx#L61) and [`dashboard/src/components/WorkflowSetup.tsx:L42`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/WorkflowSetup.tsx#L42) also keep edits still open in the visual editor and workflow settings that were typed but not applied.
+- [`dashboard/src/components/shell.tsx:L92`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/src/components/shell.tsx#L92) makes the **Update Dashboard** question say whether Studio edits are kept.
+- [`dashboard/scripts/studio-drafts-smoke.mjs:L1-L349`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-drafts-smoke.mjs#L1-L349) is a browser test in two disposable organizations. It shares its setup with the role tag test through [`dashboard/scripts/studio-smoke-host.mjs:L1-L201`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-smoke-host.mjs#L1-L201), which now also runs on Linux.
+- [`dashboard/scripts/studio-drafts.test.mjs:L1-L140`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/scripts/studio-drafts.test.mjs#L1-L140) tests the storage rules.
+- [`dashboard/server/authoringPlugin.ts:L42`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/dashboard/server/authoringPlugin.ts#L42) names the folders that hold the documents, so checkouts served from the same address do not mix their drafts.
+- [`docs/ui-spec.md:L150`](https://github.com/Reality-Rode/core/blob/feat/studio-unsaved-edits-129/docs/ui-spec.md#L150) describes the behavior and its limits.
 
 ## Why
 
-A picture of a menu, a small game or a layout does not show how it behaves. Until now you had to find the file and open it yourself.
-
-A sample is code, so it is kept away from everything else:
-
-- It runs in a sandboxed frame without `allow-same-origin`, on a different address than the dashboard.
-- The server sends a policy that allows only the sample's own files.
-- A second page around the sample keeps its frame from moving to an outside page. The plan expected that this might not be possible to block. It was blocked in every browser tested.
-- HTML that is only found in changed files is never picked up. An agent has to share it with the command.
+The editor kept drafts only in memory, so opening another document or leaving the page dropped them without a warning.
 
 ## Subsystem Impact
 
-One new server plugin, one new page component and an addition to the share command. No new dependency. Samples use the existing storage limit, versions, pins, removal and backups. Phones, the network view and exports cannot run them.
-
-**Update every checkout that shares the same records before sharing the first sample.** An older version cannot read a list that contains a sample. It shows no previews until it is updated, and its error suggests removing the previews folder. Nothing is lost, so do not remove the folder.
-
-Known limits, also in `docs/showcase.md`. Current Chrome or Edge is recommended:
-
-- **Firefox and older Chromium-based browsers:** a harmful sample can still contact outside addresses, for example through WebRTC, and send out its own files or what someone types into it. It cannot read the dashboard or the records.
-- **Firefox and Safari's engine:** a sample can send the dashboard page back in its history. Unsaved input on that page is lost.
-- **Safari's engine and older browsers:** an endless loop freezes the page until the tab is closed.
-- **All browsers:** a sample can take the keyboard focus, so use the mouse to click **Stop**. After a stuck sample, quitting the browser within about 20 seconds can leave a busy process behind.
-- The check for passwords and keys finds common names and formats only.
-- If the dashboard is opened as `[::1]`, **Run** asks you to use `localhost` or `127.0.0.1`.
+Dashboard only. The local server adds one tag to the page. No pipeline or stored record changes. Drafts are ordinary browser data, readable by anyone who uses the same browser profile. The read-only view stores nothing. Guides and Organization Manager prompts are not included.
 
 ## Verification
 
-On Windows, on the final code:
+- The new browser test failed on `main` at `4866f1e`, where the edits were gone, and passes with this change. It covers opening another document, leaving Studio, reloading, switching team and organization, **Update Dashboard** (with the update service replaced), restore, discard, staging, a changed published document, blocked storage, the read-only view, and policy, role, workflow, eval and summary edits.
+- It restores a draft by keyboard, and takes the version comparison through light and dark themes. Screenshots of both were checked by eye.
+- The existing role tag browser test passed.
+- All 335 dashboard tests, the type check and the build passed after the latest update from `main`, and so did both browser tests.
+- An automated code review found ten problems in the first version, including edits lost after a failed load, drafts shared between checkouts and a restored workflow that could not be edited. All ten are changed here. The browser test covers most of them. It does not cover the question about a different team, or leaving Studio while staging.
 
-- `pytest` for showcase, project board, needs you, record backups and location, organization isolation and transfer, packs, live catalog and exports: 738 passed, 4 skipped. The skipped tests cover things Windows cannot make or handles differently.
-- `pytest packages/pipeline/tests/test_records_move.py`: 71 passed.
-- `npm test` in `dashboard`: 328 passed. `npm run build` works.
-
-In real browsers, on made-up data, with a sample written to do harm. It ran in Edge 159, Chromium 161, Firefox 159 and 150, and WebKit 26.4:
-
-- It could not read the Studio token, the dashboard page, its APIs or other samples in any of them. Pop-ups, downloads, forms and moving to an outside page were blocked too.
-- In Edge and Chromium 161 nothing reached the outside, including WebRTC. In Firefox 159 WebRTC did.
-- **Endless loop:** the dashboard stayed usable in Edge, Chromium 161 and Firefox, and the sample closed normally. In WebKit the page froze.
-- Run, Stop, Close, version changes, a second tab, 375 px width, and the light and dark themes work.
-- Samples also ran after a move of the records on made-up data. A run ends when the records move.
-
-An independent code review and a security review approved the change with fixes. The fixes are included, and the security reviewer checked them again and approved the final code.
-
-The browser tests ran before the last changes to the check for passwords and keys and to the docs. The dashboard code is the same since then.
-
-Not checked: macOS and Linux beyond the checks on GitHub, real Safari, a phone, a screen reader, and a real move of live records while a sample runs.
+The browser tests ran in headless Chrome on Linux and are not part of GitHub's checks. Not run: Edge or Windows, and an agent-generated draft in the browser.
