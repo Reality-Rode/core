@@ -842,7 +842,7 @@ def _assigned(path: str, event: dict[str, Any], state: dict[str, Any], limits: d
         return False
     project = state["project"]
     root = Path(os.path.realpath(
-        limits.get("studio_project") or (limits.get("git_baseline") or {}).get("worktree_root") or project))
+        limits.get("studio_worktree") or limits.get("studio_project") or (limits.get("git_baseline") or {}).get("worktree_root") or project))
     try:
         relative = Path(os.path.realpath(Path(event.get("cwd") or project) / path)).relative_to(root).as_posix()
     except ValueError:

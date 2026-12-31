@@ -1,0 +1,54 @@
+"""Find the worktree of a Studio project that a session wants to work in.
+
+Only Git's own files are read, so nothing that a folder's Git settings name can run.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from .orgs import _git_directory_pointer
+
+
+def checkout_root(folder: Path) -> Path | None:
+    """Return the nearest folder at or above this one that Git treats as a checkout."""
+    here = Path(folder).resolve()
+    return next((path for path in (here, *here.parents) if os.path.lexists(path / ".git")), None)
+
+
+def _repository(root: Path) -> Path | None:
+    """Return the folder that every worktree of this checkout's repository shares."""
+    marker = root / ".git"
+    git = marker if marker.is_dir() else _git_directory_pointer(marker, "gitdir: ")
+    if git is None:
+        return None
+    return (_git_directory_pointer(git / "commondir") or git).resolve()
+
+
+def _registered(root: Path, repository: Path) -> bool:
+    """A worktree and its repository name each other. A copied or moved folder fails this."""
+    marker = root / ".git"
+    if marker.is_dir():
+        return marker.resolve() == repository
+    git = _git_directory_pointer(marker, "gitdir: ")
+    if git is None or git.resolve().parent != repository / "worktrees":
+        return False
+    back = _git_directory_pointer(git / "gitdir")
+    return back is not None and back.resolve() == marker.resolve()
+
+
+def find(project: Path, folder: Path) -> Path | None:
+    """Return the root of the project's other worktree that holds this folder.
+
+    A separate clone is not one, because nothing on disk ties it to the project.
+    """
+    try:
+        project, root = Path(project).resolve(), checkout_root(folder)
+        if root is None or root == project:
+            return None
+        repository = _repository(project)
+        if repository is None or _repository(root) != repository or not _registered(root, repository):
+            return None
+        return root
+    except (OSError, RuntimeError, ValueError):
+        return None

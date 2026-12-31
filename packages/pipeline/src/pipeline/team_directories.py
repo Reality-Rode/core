@@ -12,7 +12,7 @@ from pathlib import Path
 
 import yaml
 
-from . import operator_store as store, orgs, workflow_access
+from . import operator_store as store, orgs, studio_worktrees, workflow_access
 from .org_resolver import find_code_root
 from .team_maps import build_team_map, export_teams, local_team_directory
 from .team_setup import SetupError, _read_request, _slug, _team_scope
@@ -255,6 +255,43 @@ def match_team(root: Path, directory: Path) -> TeamRoute | None:
             raise SetupError("Directory alias is not supported")
         org_id, team_id = routes[assigned]
         return _team(root, org_id, team_id, [assigned])
+    except (OSError, ValueError, RuntimeError, yaml.YAMLError):
+        raise ValueError("Cannot safely resolve local team assignments. Check dashboard settings.") from None
+
+
+def match_worktree_team(root: Path, directory: Path, org_id: str | None = None) -> TeamRoute | None:
+    """Match a worktree of a Studio project as if it were the same folder in the project itself."""
+    try:
+        path = _registry_path(root)
+        if studio_worktrees.checkout_root(directory) is None or not _prepare(path):
+            return None
+        routes = _routes(store._load(path, _scope(root)))
+        here, found = directory.resolve(strict=True), []
+        for owner in sorted({owner for owner, _ in routes.values()}):
+            if org_id not in (None, owner):
+                continue
+            try:
+                _, manifest = _team_scope(root, owner)
+                if (not manifest or not manifest.template or manifest.template.id != orgs.GAME_STUDIO_TEMPLATE
+                        or not manifest.target_repo):
+                    continue
+                target = _local(str(root / manifest.target_repo.path))
+            except (OSError, ValueError, RuntimeError, yaml.YAMLError):
+                if org_id is not None:
+                    raise
+                continue  # Another organization's damaged settings say nothing about this folder.
+            if (copy := studio_worktrees.find(target, here)) is None:
+                continue
+            inside = target / here.relative_to(copy)
+            assigned = next((entry for entry in (inside, *inside.parents) if entry in routes), None)
+            if assigned is not None and routes[assigned][0] == owner:
+                found.append((owner, routes[assigned][1], assigned))
+        if not found:
+            return None
+        if len(found) > 1:
+            raise SetupError("Several organizations use this repository")
+        owner, team_id, assigned = found[0]
+        return _team(root, owner, team_id, [assigned])
     except (OSError, ValueError, RuntimeError, yaml.YAMLError):
         raise ValueError("Cannot safely resolve local team assignments. Check dashboard settings.") from None
 

@@ -30,7 +30,7 @@ from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_p
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
-from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links
+from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, studio_worktrees
 from .pr_changelist_hook import run_on_complete
 from .records_location import orgs_root, record_root, superseded
 from .redaction import redact_obj, redact_text
@@ -86,6 +86,12 @@ def find_core_root() -> Path:
 
 def _custom_org(knowledge_dir: Path) -> bool:
     return (Path(knowledge_dir).parent / "org.yaml").is_file()
+
+
+_NOT_THE_PROJECT = (
+    "Studio repository must match the organization's target repository or one of its Git worktrees. "
+    "A separate clone is not supported"
+)
 
 
 def _studio_manifest(knowledge_dir: Path):
@@ -586,12 +592,26 @@ def _assign_studio_docs(
         return
     from .edit_scope import folder_claim, is_document_claim
 
-    root = team.route.directory
+    root = _studio_folder(state)
     paths = ["docs/"] if assigned is None else assigned
     if not paths or not all(is_document_claim(root, folder_claim(root, path)) for path in paths):
         return
     state["docs_only"] = True
     state["assigned_paths"] = paths
+
+
+def _studio_target(manifest: Any) -> Path:
+    from .orgs import validate_git_checkout_root
+
+    if manifest.target_repo is None or not Path(manifest.target_repo.path).is_absolute():
+        raise ValueError("Studio requires an absolute target repository")
+    return validate_git_checkout_root(Path(manifest.target_repo.path))
+
+
+def _studio_folder(state: dict[str, Any]) -> Path | None:
+    """Return the folder that a Studio session works in: its own worktree, or the project folder."""
+    folder = state.get("studio_worktree") or state.get("studio_project")
+    return Path(folder) if folder else None
 
 
 def _studio_project(
@@ -600,6 +620,7 @@ def _studio_project(
     repo: Path | None,
     assigned: list[str] | None = None,
 ) -> Path | None:
+    """Return the folder that the session works in. It is chosen at admission and never changes."""
     if manager_session.is_manager_state(state):
         raise ValueError("Organization Manager sessions support admit, org-edit, record and show")
     manifest = _studio_manifest(knowledge_dir)
@@ -608,15 +629,23 @@ def _studio_project(
             raise ValueError("Studio session requires its studio organization")
         return None
     from .org_resolver import confined_path
-    from .orgs import validate_git_checkout_root
 
-    if manifest.target_repo is None or not Path(manifest.target_repo.path).is_absolute():
-        raise ValueError("Studio requires an absolute target repository")
-    project = validate_git_checkout_root(Path(manifest.target_repo.path))
-    if repo is not None and Path(repo).resolve() != project:
-        raise ValueError("Studio repository must match the organization's target repository")
-    if state and state.get("studio_project") != str(project):
+    project = target = _studio_target(manifest)
+    if state and state.get("studio_project") != str(target):
         raise ValueError("Studio target repository changed since admission")
+    own = (state or {}).get("studio_worktree")
+    if own:
+        project = Path(own)
+        if studio_worktrees.find(target, project) != project:
+            raise ValueError(f"This session's worktree is missing or no longer belongs to the project: {own}. "
+                             "Restore it, or start a new session")
+    if repo is not None and Path(repo).resolve() not in (target, project):
+        found = studio_worktrees.find(target, repo)
+        if found is None:
+            raise ValueError(_NOT_THE_PROJECT)
+        if state and found != project:
+            raise ValueError(f"This session works in {project}. Start a new session to work in {found}")
+        project = found
     if state and state.get("docs_only") and not _docs_editor(knowledge_dir, state):
         raise ValueError("Studio documentation permission was revoked. Start a new session.")
     for path in assigned or []:
@@ -833,6 +862,14 @@ def _pack_response(state: dict[str, Any], data: Path | None = None) -> dict[str,
         resp["team_id"] = state["team_id"]
     if state.get("studio_mode"):
         resp["studio_mode"] = state["studio_mode"]
+    if state.get("studio_worktree"):
+        resp["studio_worktree"] = state["studio_worktree"]
+        if state.get("role_id") and not state.get("completed"):
+            resp["pack_text"] += (
+                f"\n\n## Your worktree\nThis session works only in {state['studio_worktree']}. If you run `pipeline.session_hook` "
+                "yourself, add `--repo` with that folder. The Git check does not cover the project folder, so use another session there to "
+                "bring this work in. Record this session before you remove the worktree."
+            )
     if state.get("assigned_paths"):
         resp["assigned_paths"] = list(state["assigned_paths"])
     elif state.get("studio_project") and state.get("role_id") and not state.get("completed"):
@@ -904,7 +941,7 @@ def _cancelled_refusal(state: dict | None) -> dict[str, Any] | None:
 
 def _verify_mutation_route(team: _TeamAdmission | None) -> None:
     if team and team.route_root is not None:
-        if _directory_route(team.route_root, team.route_repo) != team.route:
+        if _session_route(team.route_root, team.route_repo, team.route.org_id) != team.route:
             raise ValueError("Directory team changed. Retry with the current team assignment.")
 
 
@@ -1922,7 +1959,10 @@ def admit_session(
             if not _ticket_allowed(kdir, effective_wf, specialist, team, parsed_assigned, project):
                 return {"ok": False, "error": "Assigned paths are outside the specialist ticket scope"}
         state["studio_mode"] = "ticket" if use_auto_role else "workflow"
-        state["studio_project"] = str(project)
+        target = _studio_target(_studio_manifest(kdir))
+        state["studio_project"] = str(target)
+        if project != target:
+            state["studio_worktree"] = str(project)
 
     if state.get("completed") and not (
         use_auto_role
@@ -3381,6 +3421,27 @@ def _directory_route(root: Path, repo: Path | None) -> TeamRoute | None:
     return cwd_route or repo_route
 
 
+def _session_route(root: Path, repo: Path | None, org_id: str | None = None) -> TeamRoute | None:
+    """Find the folder's team. A worktree of a Studio project belongs to the same team as the project."""
+    from .team_directories import match_worktree_team
+
+    here = Path.cwd() if repo is None or repo.absolute() == root.resolve() else repo
+    return _directory_route(root, repo) or match_worktree_team(root, here, org_id)
+
+
+def _other_owner(root: Path, org_id: str, folder: Path) -> str | None:
+    """Name another organization whose project is this folder."""
+    from .org_context import resolve_org
+    from .orgs import list_orgs
+
+    for item in list_orgs(root):
+        if item["valid"] and item["id"] not in ("default", org_id):
+            other = resolve_org(root, item["id"])
+            if other.manifest.target_repo and other.target_repo_root == folder:
+                return other.org_id
+    return None
+
+
 def _team_workflow(
     team: _TeamAdmission, knowledge_dir: Path, explicit: str | None, state: dict[str, Any] | None,
 ) -> str:
@@ -3449,10 +3510,9 @@ def _ticket_allowed(
 
 
 def _existing_ticket_allowed(kdir: Path, state: dict, team: _TeamAdmission) -> bool:
-    project = state.get("studio_project")
     return (state.get("studio_mode") == "ticket" and not state.get("completed")
             and _ticket_allowed(kdir, state.get("workflow_id"), state.get("role_id"), team,
-                                state.get("assigned_paths"), Path(project) if project else None))
+                                state.get("assigned_paths"), _studio_folder(state)))
 
 
 def _check_team_session(
@@ -3862,7 +3922,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         host_root = root = find_core_root()
         repo_arg = getattr(args, "repo", None)
-        route = _directory_route(host_root, repo_arg)
+        # Managed runs work in the project folder, so a worktree does not lead to them.
+        route = (_directory_route(host_root, repo_arg) if args.cmd == "workflow"
+                 else _session_route(host_root, repo_arg, args.org or os.environ.get("RR_ORG")))
         if Path(sys.prefix).parent.name == "project-runtimes":
             from .project_runtime import check_client
 
@@ -3892,6 +3954,11 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("REFUSE_REQUEST: feedback does not accept path or experiment overrides")
         org = resolve_org(host_root if args.cmd == "feedback" and selected == "default" else root, selected)
         access = WorkflowAccess(org)
+        copy = None
+        if repo_arg is not None and org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE:
+            copy = studio_worktrees.find(org.target_repo_root, repo_arg)
+            if copy is not None and args.cmd == "admit" and (other := _other_owner(host_root, org.org_id, copy)):
+                raise ValueError(f"This worktree is the project folder of another organization: {other}")
         if route is not None:
             target = org.target_repo_root if org.manifest and org.manifest.target_repo else route.directory
             if org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE:
@@ -3899,11 +3966,12 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError("Directory assignment is outside the studio's target repository")
             if repo_arg is not None:
                 repo_path = repo_arg.resolve()
-                if repo_path not in {host_root.resolve(), target} and not repo_path.is_relative_to(route.directory):
+                if (copy is None and repo_path not in {host_root.resolve(), target}
+                        and not repo_path.is_relative_to(route.directory)):
                     raise ValueError("--repo conflicts with the directory assignment")
             args.knowledge_dir, args.data_dir = org.knowledge_dir, org.data_dir
             if hasattr(args, "repo"):
-                args.repo = target
+                args.repo = copy or target
             team = _TeamAdmission(
                 route, tuple(access.shared_policies()), frozenset(org.manifest.excluded_ids if org.manifest else ()),
                 route_root=host_root, route_repo=repo_arg,
@@ -3915,9 +3983,9 @@ def main(argv: list[str] | None = None) -> int:
             args.knowledge_dir, args.data_dir = org.knowledge_dir, org.data_dir
             if hasattr(args, "repo"):
                 if org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE:
-                    if repo_arg is not None and repo_arg.resolve() != org.target_repo_root:
-                        raise ValueError("Studio repository must match the organization's target repository")
-                args.repo = org.target_repo_root
+                    if repo_arg is not None and copy is None and repo_arg.resolve() != org.target_repo_root:
+                        raise ValueError(_NOT_THE_PROJECT)
+                args.repo = copy or org.target_repo_root
         if args.cmd == "workflow":
             if managed_path_override:
                 raise ValueError("REFUSE_REQUEST: managed commands require canonical organization paths")
@@ -4108,11 +4176,16 @@ def main(argv: list[str] | None = None) -> int:
             label=args.label,
             claude_session=args.claude_session,
         )
+        if (repo_arg is None and out.get("ok") and out.get("studio_mode") and not out.get("studio_worktree")
+                and (here := studio_worktrees.find(org.target_repo_root, Path.cwd()))):
+            out["worktree_note"] = (
+                f"This session works in the project folder {org.target_repo_root}, not in the worktree you ran this from. "
+                f"To work in the worktree, start a new session with --repo {here}")
         if args.reviews is not None and out.get("ok") and not out.get("managed"):
             try:
                 linked = _link_review(
                     args.data_dir, canonical_data, team, selected,
-                    args.repo or root,
+                    (org.target_repo_root if copy else args.repo) or root,
                     args.session, args.reviews, args.work_item, _parse_assigned_paths(args.submission),
                 )
                 # Keep guides and suggestions from the admission reply.

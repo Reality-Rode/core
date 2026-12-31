@@ -1,36 +1,36 @@
 ## Summary
 
-When several sessions share a checkout, each one now answers only for its own changes. A change that another session recorded is credited to that session, for every role and in Studio. A change with no known author is reported as unknown, apart from a proven violation. Admission warns when other sessions use the same checkout. Fixes [#148](https://github.com/Reality-Rode/core/issues/148).
+A Studio session can now work in its own Git worktree of the project, so parallel sessions no longer have to work without one. Each session is checked only against its own worktree, and its records go to the same organization as before. Separate clones are still refused.
 
 ## Changes
 
-- [`docs/plans/shared-checkout-attribution.md:L1`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/docs/plans/shared-checkout-attribution.md#L1) is the short design: the rules, the warning and the limits.
-- [`packages/pipeline/src/pipeline/git_enforcement.py:L763-L806`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_enforcement.py#L763-L806) applies recorded evidence to sessions that may edit and to Studio, with Studio's passive Git commands.
-- [`packages/pipeline/src/pipeline/git_enforcement.py:L674-L694`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_enforcement.py#L674-L694) separates changes that the session reported (`declared`) from changes by an unknown author (`ambiguous`). Both still fail the record.
-- [`packages/pipeline/src/pipeline/git_attribution.py:L32`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_attribution.py#L32) lets every session with assigned paths leave evidence, not only the implementer.
-- [`packages/pipeline/src/pipeline/git_attribution.py:L122`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_attribution.py#L122) understands a reported path however it is written, so that a session can't be excused for a change it reported.
-- [`packages/pipeline/src/pipeline/git_attribution.py:L336`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/git_attribution.py#L336) remembers an overwrite of recorded work, so that the writer repeating its record does not hide it.
-- [`packages/pipeline/src/pipeline/session_hook.py:L3055`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/session_hook.py#L3055) still saves evidence when only unknown changes failed the record. Otherwise two unfinished sessions could never clear each other.
-- [`packages/pipeline/src/pipeline/session_hook.py:L408`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/session_hook.py#L408) finds other sessions in the same checkout, and [`packages/pipeline/src/pipeline/claude_hook.py:L309`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/src/pipeline/claude_hook.py#L309) passes the warning on in Claude Code.
-- [`packages/pipeline/tests/test_shared_checkout.py:L1`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/tests/test_shared_checkout.py#L1) runs two and three sessions at once, in the default and a Studio organization. Two expectations in [`packages/pipeline/tests/test_git_attribution.py:L139`](https://github.com/Reality-Rode/core/blob/fix/shared-checkout-blame/packages/pipeline/tests/test_git_attribution.py#L139) and the test of unproven edits changed, because unknown and reported changes are now separate.
+- `studio_worktrees.py` recognizes a worktree by reading Git's own files. The worktree and the project's repository must name each other, so a clone, a copied folder or a forged pointer is refused.
+- `session_hook.py` accepts `--repo <worktree>` when a session starts and keeps that folder for the whole session, across handoffs and rework. The reply names the folder. A command run from a worktree without `--repo` still uses the project folder, and now says so.
+- `team_directories.py` gives a worktree the same organization and team as its project. A worktree that is another organization's project folder is refused.
+- `review_links.py` reads the files from the author's own worktree, wherever the reviewer works.
+- `claude_hook.py` checks edits against the session's worktree, for Claude Code and Codex. `usage.py` counts Codex tokens there, and `guide_session.py`, `showcase.py` and `project_runtime.py` accept it.
+- `docs/studio-worktrees.md` explains how to start, bring the work in, and the limits.
 
 ## Why
 
-The Git check compares the whole checkout, so a session failed for files that others had changed.
+Studio accepted only the project folder. Parallel threads therefore built in private copies with no session, or failed for each other's files in the shared folder.
 
 ## Subsystem Impact
 
-Git enforcement, records, handoffs and admission, for every provider and organization.
+Studio admission, records, handoffs, reviews and token use. Other organizations behave as before.
 
-- An unfinished session has left no evidence, so its changes stay unknown and other records fail until it records. Commits, deletions and sessions without assigned paths also leave no evidence. Separate worktrees are still the best protection.
-- Evidence rests on what sessions report. If a writer repeats its record right after another session overwrote the file, and that session has not recorded or tried to hand off yet, the overwrite is credited to the writer. The check can't tell this from a real second edit.
+- **Bringing work in still changes the shared project folder.** Other sessions open there can fail their next check. The guide says to keep only short sessions there.
+- A worktree under an assigned project folder, such as `.claude/worktrees`, used to be checked as the project folder without a warning. It is now checked itself. A session that was open there before the update must be started again.
+- If a worktree is removed before its session is recorded, the session cannot be recorded until the worktree is back.
 
-This is stacked on [#173](https://github.com/Reality-Rode/core/pull/173) and stays a draft until that is merged.
+This is stacked on [#173](https://github.com/Reality-Rode/core/pull/173) and [#179](https://github.com/Reality-Rode/core/pull/179) and stays a draft until both are merged.
 
 ## Verification
 
 On Linux with Python 3.13:
 
-- `pytest -n4` in `packages/pipeline`, on this branch with the three below it: 3,346 passed, 20 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change.
-- `python -m pipeline.ci_gate`: passed.
-- An independent review ran its own scenarios three times. It found ways to excuse an overwrite or a reported write, and documentation sessions that could never clear each other. These are fixed and tested, and the last review found nothing blocking.
+- The 15 new tests use real worktrees, a clone, a copied folder and a forged pointer. They cover records, limits, handoffs, reviews, teams, a removed worktree and Codex token use.
+- `pytest` in `packages/pipeline`: 3,818 passed, 33 skipped, 9 failed. The same 9 fail in this environment without the change.
+- Two test files and `python -m pipeline.ci_gate` did not run here because the `openai-agents` package is not installed. GitHub's checks run them.
+
+**Not run:** the `workflow preview` step from `AGENTS.md` stopped with `REFUSE_ROLLOUT`, because it needs a local organization rollout. Nothing was tried on Windows or on Promethea's real project.
