@@ -21,9 +21,14 @@ definition.
   started with. Admitting the same task again does not change them.
 - New sessions and new tasks use the new version. A handoff or rework starts a
   new step, so it loads the current version of the next role.
+- A new task in the same open session uses the new version, but everything that
+  was forbidden before stays forbidden. The Git check still covers the earlier
+  edits. A handoff or a new session lifts this.
 - Each session record names the versions it used under `pack_versions`.
 - Permissions that the owner removes still end at once: a workflow, role or
   folder taken away from the team, and `docs_editors` or `ticket_roles` entries.
+  Excluding a policy does not end a session that already has it. The session
+  keeps the policy until its next step.
 - To apply a change to open work at once, close its session and start a new one.
 
 Sessions started before this version did not save the step order. They continue

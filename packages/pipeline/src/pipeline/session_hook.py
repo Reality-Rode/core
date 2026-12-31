@@ -29,7 +29,10 @@ from .alignment import score_alignment
 from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_paste
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
-from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_provider, runtime_document, sanitize_handoff
+from .injector import (
+    _parse_frontmatter, build_pack, injection_tags, normalize_provider, resolve_model_hint_source, runtime_document,
+    sanitize_handoff,
+)
 from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, studio_worktrees
 from .pr_changelist_hook import run_on_complete
 from .records_location import orgs_root, record_root, superseded
@@ -181,7 +184,7 @@ _PACK_FIELDS = ("model_hint", "model_hint_source", "model_hints", "output_contra
                 "forbidden", "required_ids", "handoff", "pack_text")
 
 
-def _started_pack(state: dict[str, Any] | None, role_id: str) -> dict[str, Any] | None:
+def _started_pack(state: dict[str, Any] | None, role_id: str, provider: str | None) -> dict[str, Any] | None:
     """The role pack that an open step started with.
 
     A role or policy can change while the step is open. The change applies from the next task or step. Loading it
@@ -189,19 +192,24 @@ def _started_pack(state: dict[str, Any] | None, role_id: str) -> dict[str, Any] 
     """
     if not state or state.get("completed") or state.get("role_id") != role_id or not state.get("pack_text"):
         return None
-    return {"ok": True, **{key: state.get(key) for key in _PACK_FIELDS}}
+    pack = {"ok": True, **{key: state.get(key) for key in _PACK_FIELDS}}
+    if provider != state.get("provider"):
+        # The rules stay, but another provider never gets this one's model.
+        pack["model_hint"], pack["model_hint_source"] = resolve_model_hint_source(pack, provider)
+    return pack
 
 
 def _session_workflow(
     knowledge_dir: Path, workflow_id: str, state: dict[str, Any] | None, *, team: _TeamAdmission | None = None,
+    new_task: bool = False,
 ) -> dict[str, Any]:
     """The workflow that an open session started with, or the current one for new work."""
     open_state = state if state and not state.get("completed") and state.get("workflow_id") == workflow_id else None
-    if open_state and (plan := open_state.get("workflow_plan")):
+    if open_state and not new_task and (plan := open_state.get("workflow_plan")):
         return {"workflow_id": workflow_id, **plan}
     config = load_workflow_config(knowledge_dir, workflow_id, team=team)
     if open_state and open_state.get("studio_mode") != "ticket":
-        # Older sessions saved only their position. Find it by role, in case the steps moved.
+        # The saved position belongs to other steps, or to steps that an older session did not save. Find it by role.
         role, steps = open_state.get("role_id"), config["steps"]
         if role in steps and steps[int(open_state.get("step", 0)):][:1] != [role]:
             open_state["step"] = steps.index(role)
@@ -1913,7 +1921,10 @@ def admit_session(
         return refusal
     try:
         effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else _default_workflow(kdir))
-        plan = _session_workflow(kdir, effective_wf, state, team=team)
+        was_open = state is not None and not state.get("completed")
+        # The same task continues. A different one is new work, which uses the current role and workflow.
+        continues = was_open and (refresh or state.get("task") == (label or task))
+        plan = _session_workflow(kdir, effective_wf, state, team=team, new_task=not continues)
         steps = plan["steps"]
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
@@ -1936,8 +1947,6 @@ def admit_session(
 
     existing_studio = project is not None and state is not None
     new_session = state is None
-    # The same task continues. A different one is new work, which uses the current role.
-    continues = state is not None and not state.get("completed") and (refresh or state.get("task") == (label or task))
     previous_role = state.get("role_id") if state else None
     if state is None:
         state = {
@@ -2031,10 +2040,13 @@ def admit_session(
     if allowed is not None and role_id not in allowed:
         return {"ok": False, "error": f"Organization role is not active: {role_id}"}
     active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
-    started = _started_pack(state, role_id) if continues else None
+    started = _started_pack(state, role_id, active_provider) if continues else None
     pack = started or _build_session_pack(kdir, role_id, task, handoff=handoff, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
+    if was_open and not started and previous_role == role_id:
+        # The Git check still covers edits from the previous task, so what was forbidden then stays forbidden.
+        pack["forbidden"] = list(dict.fromkeys([*pack.get("forbidden", []), *(state.get("forbidden") or [])]))
 
     sanitized_handoff = pack.get("handoff")
     pack_text = started["pack_text"] if started else build_pack_text(
@@ -2198,7 +2210,7 @@ def switch_session(
     handoff = state.get("handoff")
 
     active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
-    started = _started_pack(state, target)
+    started = _started_pack(state, target, active_provider)
     pack = started or _build_session_pack(kdir, target, task, handoff=handoff, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
@@ -3121,8 +3133,10 @@ def record_session(
         "git_check": git_check,
         "spans": redacted_spans,
     }
-    if state.get("pack_versions"):
-        row["pack_versions"] = dict(state["pack_versions"])
+    # Team sessions that started before pack_versions existed saved the full hashes.
+    if versions := state.get("pack_versions") or {
+            key: value[:12] for key, value in (state.get("team_pack_hashes") or {}).items()}:
+        row["pack_versions"] = dict(versions)
     if used := methods.current(state):
         row["method"] = dict(used)
     if decision is not None:

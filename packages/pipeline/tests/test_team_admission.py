@@ -7,6 +7,7 @@ import pytest
 import yaml
 
 from pipeline import session_hook, team_directories
+from test_git_enforcement import _init_git_repo
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -110,6 +111,9 @@ def test_game_roles_and_policies_follow_the_assigned_directory(harness, tmp_path
     after = json.loads(state_path.read_text(encoding="utf-8"))
     for key in ("git_baseline", "turn", "admitted_at", "step"):
         assert after[key] == before[key]
+    versions = after.pop("pack_versions")
+    state_path.write_text(json.dumps(after), encoding="utf-8")  # As saved by an older version.
+    assert cli("record", "--session", "game", "--actions", "read_file")["pack_versions"] == versions
     assert snapshots == [(project, True)] * 2
     assert not cli("admit", "--session", "outside", "--task", task, "--assigned-paths", "../outside", ok=False)["ok"]
     assert cli("show", "--session", "game")["team_id"] == "gameplay"
@@ -228,12 +232,55 @@ def test_open_session_keeps_its_role_limits_and_step_order_until_its_next_task(t
     assert session_hook.handoff_session("open", "Done", **paths)["role_id"] == "role-checker"
     assert session_hook.handoff_session("open", "Done", **paths)["completed"]
 
-    # A different task is new work.
+    # A different task is new work, with the current role and steps.
     admit("changed")
     session_hook.switch_session("changed", "role-writer", **paths)
     _document(knowledge, "role-writer", "role", forbidden=["push"])
+    _document(knowledge, "release", "workflow", steps=["role-writer", "role-checker"])
     assert admit("changed")["forbidden"] == []
     assert admit("changed", "Write the summary")["forbidden"] == ["push"]
+    assert session_hook.handoff_session("changed", "Done", **paths)["role_id"] == "role-checker"
+
+
+def test_a_new_task_cannot_allow_an_edit_made_while_it_was_forbidden(tmp_path):
+    knowledge, repo = tmp_path / "knowledge", _init_git_repo(tmp_path)
+    _document(knowledge, "role-writer", "role", forbidden=["edit-code"])
+    _document(knowledge, "role-editor", "role")
+    _document(knowledge, "release", "workflow", steps=["role-writer", "role-editor"])
+    paths = {"knowledge_dir": knowledge, "data_dir": tmp_path / "data", "repo": repo}
+
+    def admit(task, **options):
+        return session_hook.admit_session("open", task, workflow_id="release", **paths, **options)
+
+    def record():
+        return session_hook.record_session("open", [{"tool": "Edit", "path": "src/app.py"}], **paths)
+
+    assert admit("Review the notes")["forbidden"] == ["edit-code"]
+    (repo / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    _document(knowledge, "role-writer", "role", forbidden=["push"])
+    for task, options in (("Review the notes", {}), ("Review the notes", {"label": "Review"}), ("Fix the notes", {})):
+        assert "edit-code" in admit(task, **options)["forbidden"]
+        row = record()
+        assert not row["compliant"] and "edit-code" in row["git_check"]["violations"]
+    # A new session starts from the current files with the current rules.
+    fresh = session_hook.admit_session("fresh", "Fix the notes", workflow_id="release", **paths)
+    assert fresh["forbidden"] == ["push"]
+
+
+def test_kept_rules_name_a_model_for_the_provider_in_use(tmp_path):
+    knowledge = tmp_path / "knowledge"
+    _document(knowledge, "role-writer", "role", model_hints={"xai": "xai/m1", "openai": "openai/m2"})
+    _document(knowledge, "release", "workflow", steps=["role-writer"])
+
+    def admit(provider):
+        reply = session_hook.admit_session("open", "Write", workflow_id="release", provider=provider,
+                                           knowledge_dir=knowledge, data_dir=tmp_path / "data", repo=tmp_path)
+        return reply["model_hint"], reply["model_hint_source"]
+
+    assert admit("xai") == ("xai/m1", "exact")
+    assert admit("openai") == ("openai/m2", "exact")
+    assert admit("gemini") == (None, "none")
+    assert admit("xai") == ("xai/m1", "exact")
 
 
 def test_managed_workflow_keeps_its_authoritative_entry_point(harness, tmp_path, monkeypatch):
