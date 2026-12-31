@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -144,6 +147,72 @@ def _deliver(log: Path, effect: Record) -> None:
 
 def _deliveries(log: Path) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+
+
+class DeliveryConflict(Exception):
+    """The receiver already committed other work under this operation ID."""
+
+
+class SyntheticReceiver:
+    """A local receiver that commits its effect and receipt in one SQLite transaction."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        with closing(self._open()) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS receipts (operation_id TEXT PRIMARY KEY, payload_digest TEXT NOT NULL)")
+            # Effects have no unique key, so a repeated effect stays visible.
+            db.execute("CREATE TABLE IF NOT EXISTS effects (operation_id TEXT NOT NULL)")
+
+    def _open(self) -> sqlite3.Connection:
+        return sqlite3.connect(self.path, timeout=15, isolation_level=None)
+
+    def deliver(
+        self, identity: Record, *, before_commit: Callable[[], None] = lambda: None,
+        after_commit: Callable[[], None] = lambda: None,
+    ) -> Record:
+        """Apply a delivery once. The callbacks let a control interrupt either side of the commit."""
+        operation, payload = identity["operation_id"], identity["payload_digest"]
+        # Closing the connection without a commit rolls the transaction back.
+        with closing(self._open()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT payload_digest FROM receipts WHERE operation_id = ?", (operation,)).fetchone()
+            if row is None:
+                db.execute("INSERT INTO receipts VALUES (?, ?)", (operation, payload))
+                db.execute("INSERT INTO effects VALUES (?)", (operation,))
+            elif row[0] != payload:
+                raise DeliveryConflict("The operation ID already belongs to another payload.")
+            before_commit()
+            db.execute("COMMIT")
+        after_commit()
+        return {"operation_id": operation, "payload_digest": payload}
+
+    def lookup(self, operation_id: str) -> Record | None:
+        with closing(self._open()) as db:
+            # Wait for a delivery in progress. Reading past it would report a false non-delivery.
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(
+                "SELECT payload_digest FROM receipts WHERE operation_id = ?", (operation_id,),
+            ).fetchone()
+        return {"operation_id": operation_id, "payload_digest": row[0]} if row else None
+
+    def effect_count(self, operation_id: str | None = None) -> int:
+        with closing(self._open()) as db:
+            return db.execute(
+                "SELECT COUNT(*) FROM effects WHERE ? IS NULL OR operation_id = ?", (operation_id, operation_id),
+            ).fetchone()[0]
+
+
+def _identity(store: WorkflowStore, effect: Record) -> Record:
+    from .workflow_recovery import delivery_identity
+
+    return delivery_identity(store, effect_id=effect["effect_id"])
+
+
+def _check(identity: Record, lookup: Callable[[str], Record | None]) -> tuple[str, str]:
+    from .workflow_recovery import check_delivery
+
+    result = check_delivery(identity, lookup)
+    return result["delivery_status"], result["outcome"]
 
 
 def _pending_restart(directory: Path) -> None:
@@ -325,6 +394,112 @@ def _rework_restart(directory: Path) -> None:
     )
 
 
+class _Interrupted(Exception):
+    """Stands in for a process that stops during delivery."""
+
+
+def _interrupt() -> None:
+    raise _Interrupted
+
+
+def _claimed_completion(directory: Path) -> tuple[WorkflowStore, Record]:
+    store = _start(directory, _step("work"))
+    _submit(store, _assign(store, "work", "worker"), "finished-work")
+    return store, engine.claim_outbox(store, effect_id=_effect(store, kind="hook")["effect_id"])
+
+
+def _crash_before_commit(directory: Path) -> None:
+    store, effect = _claimed_completion(directory)
+    identity = _identity(store, effect)
+    receiver = SyntheticReceiver(directory / "receiver.sqlite3")
+    try:
+        receiver.deliver(identity, before_commit=_interrupt)
+    except _Interrupted:
+        pass
+
+    store, receiver = WorkflowStore(store.path), SyntheticReceiver(receiver.path)
+    _expect(_identity(store, effect) == identity, "The delivery identity changed after a restart.")
+    _expect(receiver.effect_count() == 0, "An interrupted receiver kept an uncommitted effect.")
+    status, outcome = _check(identity, receiver.lookup)
+    _expect(status == "not_delivered", "The receiver did not prove non-delivery.")
+    engine.reconcile_outbox(store, effect_id=effect["effect_id"], outcome=outcome)
+    retry = engine.claim_outbox(store, effect_id=_effect(store, kind="hook")["effect_id"])
+    _expect(
+        retry["effect_id"] != effect["effect_id"] and _identity(store, retry) == identity,
+        "The retry did not keep the original delivery identity.",
+    )
+    receiver.deliver(_identity(store, retry))
+    engine.reconcile_outbox(store, effect_id=retry["effect_id"], outcome=_check(identity, receiver.lookup)[1])
+    _expect(
+        receiver.effect_count() == 1 and _state(store)["status"] == "complete",
+        "The retry did not leave exactly one effect.",
+    )
+
+
+def _crash_after_commit(directory: Path) -> None:
+    store, effect = _claimed_completion(directory)
+    identity = _identity(store, effect)
+    receiver = SyntheticReceiver(directory / "receiver.sqlite3")
+    try:
+        receiver.deliver(identity, after_commit=_interrupt)
+    except _Interrupted:
+        pass
+
+    store, receiver = WorkflowStore(store.path), SyntheticReceiver(receiver.path)
+    _expect(_plan(store)["next_actions"][0]["delivery_status"] == "unknown", "A lost acknowledgment was hidden.")
+    # The sender may repeat the request before anyone reads the receipt.
+    _expect(
+        receiver.deliver(_identity(store, effect)) == identity and receiver.effect_count() == 1,
+        "Repeating a committed delivery created another effect.",
+    )
+    status, outcome = _check(identity, receiver.lookup)
+    _expect(status == "delivered", "The restored receipt did not confirm the delivery.")
+    engine.reconcile_outbox(store, effect_id=effect["effect_id"], outcome=outcome)
+    _expect(_state(store)["status"] == "complete", "A confirmed delivery did not complete the run.")
+
+
+def _conflicting_delivery(directory: Path) -> None:
+    store, effect = _claimed_completion(directory)
+    identity = _identity(store, effect)
+    receiver = SyntheticReceiver(directory / "receiver.sqlite3")
+    receiver.deliver(identity)
+    changed = {**identity, "payload_digest": "sha256:" + "0" * 64}
+    try:
+        receiver.deliver(changed)
+    except DeliveryConflict:
+        refused = True
+    else:
+        refused = False
+    _expect(
+        refused and receiver.effect_count() == 1 and receiver.lookup(identity["operation_id"]) == identity,
+        "Changed work reused or replaced the original effect.",
+    )
+    _expect(
+        _check(changed, receiver.lookup) == ("conflict", "uncertain"),
+        "A receipt for other work was accepted as proof of delivery.",
+    )
+
+
+def _unknown_delivery(directory: Path) -> None:
+    store, effect = _claimed_completion(directory)
+
+    def unavailable(_: str) -> None:
+        raise TimeoutError
+
+    status, outcome = _check(_identity(store, effect), unavailable)
+    _expect((status, outcome) == ("unknown", "uncertain"), "A silent receiver was treated as an answer.")
+    engine.reconcile_outbox(store, effect_id=effect["effect_id"], outcome=outcome)
+
+    store = WorkflowStore(store.path)
+    action = _plan(store)["next_actions"][0]
+    _expect(
+        action["action"] == "reconcile" and action["status"] == "uncertain"
+        and action["delivery_status"] == "unknown" and _state(store)["status"] == "completion_pending"
+        and _refused("REFUSE_STALE", engine.claim_outbox, store=store, effect_id=effect["effect_id"]),
+        "An unknown delivery could be repeated or was reported as finished.",
+    )
+
+
 def controls() -> list[Record]:
     """Run each control independently and return dashboard-safe evaluation rows."""
     probes = {
@@ -332,6 +507,10 @@ def controls() -> list[Record]:
         "workflow-recovery-undelivered-retry": _undelivered_retry,
         "workflow-recovery-committed-restart": _committed_restart,
         "workflow-recovery-rework-restart": _rework_restart,
+        "workflow-recovery-crash-before-commit": _crash_before_commit,
+        "workflow-recovery-crash-after-commit": _crash_after_commit,
+        "workflow-recovery-conflicting-delivery": _conflicting_delivery,
+        "workflow-recovery-unknown-delivery": _unknown_delivery,
     }
     rows = []
     for task_id, probe in probes.items():
