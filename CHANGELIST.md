@@ -21,13 +21,13 @@ The role decides who may edit. Sessions from Codex and other hosts refused the e
 Session admission and the `suggest-role` command, for every provider. Role matching itself (`suggest_role`) and its routing cases are unchanged.
 
 - For messages over 200 characters, providers other than Claude Code now choose the ordinary role from the opening only. In a directory team, text below the opening can't add edit rights.
-- An unusual wording of a limit can still be missed, and some ambiguous messages, such as "Fix the crash in read-only mode", are treated as a limit. The user can change the role.
+- An unusual wording of a limit can still be missed, and some ambiguous messages, such as "Fix the crash in read-only mode", are treated as a limit. So is a bare line such as "No changes." in pasted output. Output pasted below a line that starts with "On", "For" or "Re" can still choose the role. The user can change the role.
 
 ## Verification
 
 On Linux with Python 3.13:
 
-- `pytest -n4` in `packages/pipeline`: 3,205 passed, 20 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change. After the last small corrections, the 358 tests for role choice, sessions and the Claude Code hook passed.
+- `pytest -n4` in `packages/pipeline`: 3,205 passed, 20 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change. After the last small corrections, the 468 tests for role choice, sessions and the Claude Code hook passed.
 - `python -m pipeline.ci_gate`: passed, with the routing cases unchanged.
 - An independent review, repeated twice after fixes, tried more than 400 messages of its own. It found requests that got edit rights although they ruled edits out, and long pasted text that chose the role. Those are fixed and are now tests. The last review found nothing blocking. A later review of a branch built on this one found a few problems with pasted text, which are fixed and tested too. A few wordings, such as "Run it by me first", are still missed.
 
