@@ -128,7 +128,7 @@ test("saved files are served with fixed types and headers that keep them inert",
   for (const [name, value] of Object.entries({
     "content-type": "image/png", "content-length": String(png.length), "x-content-type-options": "nosniff",
     "content-security-policy": "sandbox; default-src 'none'", "cross-origin-resource-policy": "same-origin",
-    "content-disposition": "inline", "cache-control": "private, max-age=31536000, immutable", "accept-ranges": "bytes",
+    "content-disposition": "inline", "cache-control": "private, no-cache", etag: `"${IMAGE}"`, "accept-ranges": "bytes",
   })) assert.equal(image.headers[name], value, name);
   const thumb = await app.get(IMAGE, {}, "/thumb");
   assert.deepEqual([thumb.status, String(thumb.body), thumb.headers["content-type"]], [200, "thumb", "image/webp"]);
@@ -160,6 +160,21 @@ test("only listed and stored hashes of that organization are served", async t =>
   assert.equal((await app.get(IMAGE)).status, 404);
   fs.writeFileSync(index, text);
   assert.equal((await app.get(IMAGE)).status, 200);
+});
+
+test("a browser asks again each time, and a removed file is gone at once", async t => {
+  const { root, media } = store(t);
+  const app = await setup(t, { root });
+  const etag = `"${IMAGE}"`;
+  for (const value of [etag, `W/${etag}`, `"other", ${etag}`]) {
+    const same = await app.get(IMAGE, { "if-none-match": value, range: "bytes=0-1" });
+    assert.deepEqual([same.status, same.body.length, same.headers.etag, same.headers["cache-control"]], [304, 0, etag, "private, no-cache"]);
+  }
+  assert.equal((await app.get(IMAGE, { "if-none-match": `"${VIDEO}"` })).status, 200);
+  assert.equal((await app.get(IMAGE, { "if-none-match": etag }, "/thumb")).status, 200);
+  assert.equal((await app.get(IMAGE, { "if-none-match": etag, host: "other.invalid" })).status, 403);
+  writeStore(path.join(media, "..", ".."), []);
+  assert.equal((await app.get(IMAGE, { "if-none-match": etag })).status, 404);
 });
 
 test("links in the media folder, or in place of it, are refused", async t => {
@@ -206,6 +221,22 @@ test("the address is off when the dashboard or the browser is not on this comput
   process.env.RR_DASHBOARD_HOST = "192.0.2.1";
   assert.equal((await app.get(IMAGE)).status, 404);
   assert.equal((await app.get(IMAGE, { host: "192.0.2.1" })).status, 404);
+});
+
+test("the board, its lists and pickups are off for other computers, whatever Host they send", async t => {
+  for (const options of [{ host: "0.0.0.0" }, { host: true }, { remote: "192.0.2.1" }, { remote: "::ffff:192.0.2.1" }]) {
+    const app = await setup(t, options);
+    for (const part of ["", "/needs", "/items?feature=f-1"]) {
+      const reply = await app.call(`/api/orgs/default/projects${part}`, { headers: { host: "127.0.0.1:5173" } });
+      assert.deepEqual([reply.status, reply.body.length], [404, 0], JSON.stringify(options) + part);
+    }
+    assert.equal(app.requests.length, 0);
+  }
+  const app = await setup(t);
+  t.after(() => { delete process.env.RR_DASHBOARD_HOST; });
+  process.env.RR_DASHBOARD_HOST = "192.0.2.1";
+  assert.equal((await poll(app)).status, 404);
+  assert.equal(app.requests.length, 0);
 });
 
 test("video is sent in the parts the player asks for", async t => {

@@ -1,6 +1,7 @@
 """Images and video for the Projects page: shared by agents, or picked up from recorded changes.
 
-Copies live in <data>/previews with an index beside them. Both ways in use one function to
+Copies live in <data>/previews with an index beside them. pickup.json there remembers how far
+each run log was read. Both ways in use one function to
 accept a file (_accept) and one to save it (_put). Files are read and decoded before the lock
 is taken, and every write to the folder happens under it. Records are only read.
 """
@@ -17,6 +18,7 @@ import json
 import os
 from pathlib import Path, PureWindowsPath
 import re
+import shutil
 import stat
 import struct
 import sys
@@ -25,6 +27,7 @@ import unicodedata
 import warnings
 
 from .authoring import _atomic_write_bytes
+from .dashboard_export import discover_worktree_roots
 from .org_context import resolve_org
 from .org_resolver import _DEVICES, OrgPaths, find_code_root, select_org
 from .operator_store import _stat
@@ -42,6 +45,8 @@ MAX_ITEMS = 2000
 MAX_BYTES = 500 * 1024 * 1024
 MAX_FILE_BYTES = {"image": 20 * 1024 * 1024, "video": 100 * 1024 * 1024}
 MAX_PIXELS = 50_000_000
+# Each scan of a progressive JPEG goes over the whole image, so a small file could take minutes to decode.
+MAX_SCANS = 100
 THUMB_SIDE = 480
 FILES_PER_TURN = 12
 FIRST_LINES = 200
@@ -50,6 +55,9 @@ _LOG_CHUNK = 8 * 1024 * 1024
 _NEWER_SECONDS = 600
 _BUDGET_SECONDS = 5
 _READ_ATTEMPTS = 3
+# A busy file is tried again on later pickups, which are a few seconds apart.
+_TRIES = 5
+_PICKUP_LOCK_SECONDS = 15
 _HEAD = 4096
 _REMEMBERED = 5000
 
@@ -67,7 +75,12 @@ _UNREADABLE = "The saved previews can't be read. Restore or remove the previews 
 _OUTSIDE = "The file must be inside the session's project folder."
 _NO_PILLOW = "Pillow is not installed, so there is no thumbnail. Install it with: python -m pip install pillow"
 _REASONS = {"too_large": "The file is too large to keep a copy. It is only listed.",
-            "no_space": "There is no space left for a copy. Unpin or remove something on the Projects page."}
+            "no_space": "There is no space left for a copy. Unpin or remove something on the Projects page.",
+            "missing": "The copy could not be saved, so the file is only listed. Check the free disk space and share it again."}
+
+
+class _Busy(BoardError):
+    """A refusal that may pass, such as a file that is still being written."""
 
 
 @dataclass(frozen=True)
@@ -135,7 +148,9 @@ def _project_root(org: OrgPaths, state: dict) -> Path:
         if _network_path(root) or not Path(root).is_absolute():
             raise ValueError("Unsupported project folder")
         real = Path(os.path.realpath(root, strict=True))
-        if _network_path(str(real)) or not real.is_dir() or real == real.parent:
+        # A home folder holds far more than one project.
+        home = Path(os.path.realpath(os.path.expanduser("~")))
+        if _network_path(str(real)) or not real.is_dir() or real == real.parent or home.is_relative_to(real):
             raise ValueError("Unsupported project folder")
     except (OSError, ValueError):
         raise BoardError("The session's project folder is missing or can't be used.") from None
@@ -172,12 +187,13 @@ def _harness_private(org: OrgPaths, root: Path, path: Path) -> bool:
     if any(path.is_relative_to(os.path.realpath(folder)) for folder in (org.data_dir, org.traces_dir, org.research_dir)):
         return True
     code = Path(os.path.realpath(org.code_root))
+    own = org.org_id != "default" and root.is_relative_to(os.path.realpath(org.org_root))
     records = {"data", "traces", "research"}
     for parent in path.parents:
         if parent == code or (parent / "packages" / "pipeline" / "src" / "pipeline").is_dir():
             inside = [part.casefold() for part in path.relative_to(parent).parts]
             if inside[0] in records or inside[0] == "orgs" and (
-                    not root.is_relative_to(parent / "orgs") or inside[2:3] and inside[2] in records):
+                    not own or inside[2:3] and inside[2] in records):
                 return True
     return False
 
@@ -225,7 +241,7 @@ def _pillow():
     return Image, ImageOps
 
 
-def _picture(ext: str, payload: bytes) -> tuple[int | None, int | None, bytes | None]:
+def _picture(ext: str, payload: bytes, decode: bool = True) -> tuple[int | None, int | None, bytes | None]:
     """Check an image and return its shown size and thumbnail."""
     size = _header_size(ext, payload[:_HEAD])
     too_many = BoardError("The image has too many pixels.")
@@ -233,7 +249,7 @@ def _picture(ext: str, payload: bytes) -> tuple[int | None, int | None, bytes | 
         raise BoardError("The file can't be read as an image.")
     if size and size[0] * size[1] > MAX_PIXELS:
         raise too_many
-    if not (pillow := _pillow()):
+    if not decode or not (pillow := _pillow()):
         return *(size or (None, None)), None
     Image, ImageOps = pillow
     with warnings.catch_warnings():
@@ -247,9 +263,14 @@ def _picture(ext: str, payload: bytes) -> tuple[int | None, int | None, bytes | 
             raise BoardError("The file can't be read as an image.") from None
         if width * height > MAX_PIXELS:
             raise too_many
+        if ext == "jpg" and payload.count(b"\xff\xda") > MAX_SCANS:
+            return width, height, None
         try:
             if image.getexif().get(0x0112) in (5, 6, 7, 8):  # Shown on its side.
                 width, height = height, width
+            if image.mode.startswith("I"):  # 16-bit greyscale would be clipped to white.
+                image = image.point(lambda value: value * (1 / 256)).convert("L")
+                image.info.pop("transparency", None)
             image.thumbnail((THUMB_SIDE, THUMB_SIDE))
             image = ImageOps.exif_transpose(image)
             image = image.convert("RGBA" if image.has_transparency_data else "RGB")
@@ -260,7 +281,7 @@ def _picture(ext: str, payload: bytes) -> tuple[int | None, int | None, bytes | 
             return width, height, None  # For example a truncated image, which browsers show in part.
 
 
-def _accept(org: OrgPaths, root: Path, given: str) -> _Media:
+def _accept(org: OrgPaths, root: Path, given: str, decode: bool = True) -> _Media:
     """Read an image or video that is inside the project, or refuse it.
 
     Everything is checked on, and read from, one open file, so swapping the path changes nothing.
@@ -299,11 +320,11 @@ def _accept(org: OrgPaths, root: Path, given: str) -> _Media:
                 break
             time.sleep(0.1)
         else:
-            raise BoardError("The file kept changing while it was read. Try again when it is finished.")
-    except FileNotFoundError:
+            raise _Busy("The file kept changing while it was read. Try again when it is finished.")
+    except (FileNotFoundError, NotADirectoryError):
         raise BoardError("The file doesn't exist.") from None
     except OSError:
-        raise BoardError("The file can't be read.") from None
+        raise _Busy("The file can't be read.") from None
     name = path.relative_to(root).as_posix()
     if len(name) > 1024 or _private(name) or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in name):
         raise BoardError("The file's name contains something private or unusual. Rename it first.")
@@ -311,7 +332,7 @@ def _accept(org: OrgPaths, root: Path, given: str) -> _Media:
     if not large:
         files[f"{sha}.{ext}"] = payload
         if kind == "image":
-            width, height, thumb = _picture(ext, payload)
+            width, height, thumb = _picture(ext, payload, decode)
             if thumb:
                 files[f"{sha}.thumb.webp"] = thumb
     return _Media(_item_id(root, name), name, kind, sha, ext, before.st_size, before.st_mtime_ns, width, height, files)
@@ -336,13 +357,20 @@ def _load(org: OrgPaths) -> dict:
 
 
 def _write(org: OrgPaths, index: dict) -> None:
+    index["revision"] += 1
     _save_text(_board_path(org.data_dir, "index.json", PREVIEWS), json.dumps(index, separators=(",", ":")))
 
 
 @contextmanager
-def _locked(org: OrgPaths):
+def _lock(org: OrgPaths, seconds: float | None = None):
     _board_path(org.data_dir, "index.json", PREVIEWS)
-    with _waiting(lambda: _session_lock(org.data_dir.absolute() / PREVIEWS / ".lock")):
+    with _waiting(lambda: _session_lock(org.data_dir.absolute() / PREVIEWS / ".lock"), seconds):
+        yield
+
+
+@contextmanager
+def _locked(org: OrgPaths, seconds: float | None = None):
+    with _lock(org, seconds):
         yield _load(org)
 
 
@@ -352,37 +380,39 @@ def _sizes(folder: Path) -> dict[str, int]:
                 for entry in entries if entry.is_file(follow_symlinks=False)}
 
 
-def _make_room(index: dict, disk: dict[str, int], new: dict | None, files: dict[str, bytes], need: int) -> bool:
-    """Give up the copies that matter least until the new files fit. Change nothing if they never will."""
+def _make_room(index: dict, disk: dict[str, int], new: dict, keep: set[str], need: int, shared: bool) -> list | None:
+    """The copies to give up so that the new files fit, least important first. None if they never will."""
     stored = [(item, version) for item in index["items"] for version in item["versions"] if version["stored"]]
     uses = Counter(name for _item, version in stored for name in media_names(version))
-    used = sum(size for name, size in disk.items() if name in uses or name in files or not _OWN_FILE.fullmatch(name))
+    used = sum(size for name, size in disk.items() if name in uses or name in keep or not _OWN_FILE.fullmatch(name))
     victims = []
-    for item, version in sorted(stored, key=lambda pair: (pair[0]["source"] == "shared", pair[1]["at"])):
+    for item, version in sorted(stored, key=lambda pair: (pair[0]["source"] == "shared", _age(pair[1]))):
         if used + need <= MAX_BYTES:
             break
-        if item["pinned"] or new and version["sha"] == new["sha"]:
+        if item["pinned"] or version["sha"] == new["sha"]:
+            continue
+        # A picked up file only replaces older ones like it.
+        if not shared and (item["source"] == "shared" or _age(version) >= _age(new)):
             continue
         victims.append((item, version))
         for name in media_names(version):
             uses[name] -= 1
-            if not uses[name]:
+            if not uses[name] and name not in keep:
                 used -= disk.get(name, 0)
-    if used + need > MAX_BYTES:
-        return False
-    for item, version in victims:
-        if version is item["versions"][-1]:
-            version.update(stored=False, thumb=False, reason="no_space")
-        else:
-            item["versions"].remove(version)
-    return True
+    return victims if used + need <= MAX_BYTES else None
 
 
-def _commit(org: OrgPaths, index: dict, new: dict | None = None, files: dict[str, bytes] | None = None) -> None:
+def _age(version: dict) -> tuple:
+    return version["at"], version["mtime"]
+
+
+def _commit(org: OrgPaths, index: dict, new: dict | None = None, files: dict[str, bytes] | None = None,
+            shared: bool = True) -> None:
     """Save the index and make the media folder match it, adding one version's files if they fit.
 
     Room is made on disk before anything is written, so the limit holds at every moment. The index
-    never promises a file before it is there. Whatever a crash leaves behind is removed next time.
+    never promises a file before it is there. After a crash, copies that are there are used again,
+    a file that was about to be saved counts as missing, and anything else is removed.
     """
     files = files or {}
     folder = _board_path(org.data_dir, "media", PREVIEWS)
@@ -394,19 +424,31 @@ def _commit(org: OrgPaths, index: dict, new: dict | None = None, files: dict[str
         disk = {}
     for item in index["items"]:
         for version in item["versions"]:
-            if version["stored"] and f"{version['sha']}.{version['ext']}" not in disk:
-                version.update(stored=False, thumb=False, reason="missing")
-            version["thumb"] = version["thumb"] and f"{version['sha']}.thumb.webp" in disk
-    missing = {name: content for name, content in files.items() if disk.get(name) != len(content)}
-    if files:
-        copy, *thumb = files
-        there = copy not in missing
-        new.update(stored=there, thumb=there and bool(thumb) and thumb[0] not in missing,
-                   reason=None if there else "no_space")
-    need = sum(map(len, missing.values()))
-    fits = _make_room(index, disk, new, files, need)
+            there = disk.get(f"{version['sha']}.{version['ext']}") == version["size"] and version["reason"] != "too_large"
+            if there or version["stored"]:
+                version.update(stored=there, reason=None if there else "missing")
+            version["thumb"] = there and f"{version['sha']}.thumb.webp" in disk
+    missing = {name: content for name, content in files.items()
+               if disk.get(name) != len(content) and not (name.endswith(".thumb.webp") and name in disk)}
+    need, victims, keep = sum(map(len, missing.values())), [], set()
+    if missing:
+        keep = {f"{new['sha']}.{new['ext']}", f"{new['sha']}.thumb.webp"}
+        victims = _make_room(index, disk, new, keep, need, shared)
+        if victims is None:
+            keep = set()
+        else:
+            freed = sum(disk.get(name, 0) for _item, version in victims for name in media_names(version))
+            if shutil.disk_usage(folder).free + freed < need:
+                victims, missing = [], {}  # Giving up other copies would not help.
+        if not new["stored"]:
+            new["reason"] = "no_space" if victims is None else "missing"
+    for item, version in victims or ():
+        if version is item["versions"][-1]:
+            version.update(stored=False, thumb=False, reason="no_space")
+        else:
+            item["versions"].remove(version)
     wanted = {name for item in index["items"] for version in item["versions"] for name in media_names(version)}
-    stale = [name for name in disk.keys() - wanted - files.keys() if _OWN_FILE.fullmatch(name)]
+    stale = [name for name in disk.keys() - wanted - keep if _OWN_FILE.fullmatch(name)]
     if stale:
         _write(org, index)
         for name in stale:
@@ -414,12 +456,13 @@ def _commit(org: OrgPaths, index: dict, new: dict | None = None, files: dict[str
                 (folder / name).unlink()
             except OSError:
                 pass  # Still open somewhere. It keeps counting until it can be removed.
-    if missing and fits and sum(_sizes(folder).values()) + need <= MAX_BYTES:
+    if missing and victims is not None and sum(_sizes(folder).values()) + need <= MAX_BYTES:
         try:
             for name, content in missing.items():
                 _atomic_write_bytes(folder / name, content)
-            new.update(stored=True, thumb=bool(thumb), reason=None)
-        except OSError:  # The disk is full, for example.
+            new.update(stored=True, thumb=any(name.endswith(".thumb.webp") for name in files.keys() | disk.keys() & keep),
+                       reason=None)
+        except OSError:  # The disk is full, for example. Later attempts can still save it.
             for name in missing.keys() - wanted:
                 (folder / name).unlink(missing_ok=True)
     _write(org, index)
@@ -428,10 +471,10 @@ def _commit(org: OrgPaths, index: dict, new: dict | None = None, files: dict[str
 def _put(org: OrgPaths, index: dict, media: _Media, *, session: str, run: str | None, at: str,
          shared: bool = False, title: str | None = None) -> tuple[dict, bool] | None:
     """Record a file under the lock. Returns its item and whether this added a version."""
-    if media.sha in index["removed"]:
+    if (removed := f"{media.id}:{media.sha}") in index["removed"]:
         if not shared:
             return None
-        index["removed"].remove(media.sha)
+        index["removed"].remove(removed)
     items = index["items"]
     item = next((item for item in items if item["id"] == media.id), None)
     if item is None:
@@ -446,8 +489,9 @@ def _put(org: OrgPaths, index: dict, media: _Media, *, session: str, run: str | 
     added = version is None
     if added:
         version = {"sha": media.sha, "ext": media.ext, "size": media.size, "width": media.width, "height": media.height,
-                   "at": at, "thumb": False, "stored": False, "reason": "too_large", "session": session, "run": run,
-                   "also": [], "mtime": media.mtime}
+                   "at": at, "thumb": False, "stored": False, "reason": "no_space" if media.files else "too_large",
+                   "session": session, "run": run, "also": [],
+                   "mtime": media.mtime}
     elif version is not latest or shared:
         # The same content again. It stays one version, which every session that brought it keeps showing.
         version["also"] = [sid for sid in dict.fromkeys((*version["also"], version["session"])) if sid != session][-20:]
@@ -460,11 +504,13 @@ def _put(org: OrgPaths, index: dict, media: _Media, *, session: str, run: str | 
     item["versions"] = [*kept, version][-VERSIONS_PER_ITEM:]
     while len(items) > MAX_ITEMS:
         oldest = min((old for old in items if old is not item and not old["pinned"]),
-                     key=lambda old: (old["source"] == "shared", old["versions"][-1]["at"]), default=None)
+                     key=lambda old: (old["source"] == "shared", _age(old["versions"][-1])), default=None)
+        if not shared and (oldest is None or oldest["source"] == "shared" or _age(oldest["versions"][-1]) >= _age(version)):
+            return None
         if oldest is None:
             raise BoardError("Every place is taken by a pinned item. Unpin or remove something on the Projects page.")
         items.remove(oldest)
-    _commit(org, index, version, media.files)
+    _commit(org, index, version, media.files, shared)
     return item, added
 
 
@@ -517,9 +563,20 @@ def share(org: OrgPaths, session: str, file: str, caption: str = "") -> dict:
     version = item["versions"][-1]
     reply = {"ok": True, "id": item["id"], "name": item["name"], "title": item["title"], "kind": item["kind"],
              "version": len(item["versions"]), "stored": version["stored"], "thumbnail": version["thumb"]}
-    if note := _REASONS.get(version["reason"]) or (_NO_PILLOW if media.kind == "image" and not _pillow() else None):
-        reply["note"] = note
+    no_pillow = media.kind == "image" and version["stored"] and not version["thumb"] and not _pillow()
+    if notes := [note for note in (_REASONS.get(version["reason"]), no_pillow and _NO_PILLOW, _checkout_note(org)) if note]:
+        reply["note"] = " ".join(notes)
     return reply
+
+
+def _checkout_note(org: OrgPaths) -> str | None:
+    """Each checkout keeps its own previews, so a share can end up where no dashboard looks."""
+    index = org.data_dir.relative_to(org.code_root) / PREVIEWS / "index.json"
+    if not (org.code_root / ".git").is_file() and not any(
+            (root / index).is_file() for root in discover_worktree_roots(org.code_root) if root != org.code_root):
+        return None
+    return (f"This shows only in a dashboard that runs from this checkout ({org.code_root.name}). "
+            "If yours runs from another one, share the file again with --repo set to that checkout.")
 
 
 # Automatic pickup
@@ -527,6 +584,21 @@ def share(org: OrgPaths, session: str, file: str, caption: str = "") -> dict:
 
 def _in_folder(name: str, folder: str) -> bool:
     return name.casefold().startswith(folder.casefold() + "/")
+
+
+def _load_marks(org: OrgPaths) -> dict:
+    """How far each run log was read, and which images were being decoded. Losing this only costs a second look."""
+    try:
+        marks = json.loads(_read_snapshot(_board_path(org.data_dir, "pickup.json", PREVIEWS))[1])
+        if type(marks["revision"]) is int and isinstance(marks["logs"], dict) and isinstance(marks["trying"], list):
+            return marks
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        pass
+    return {"revision": 0, "logs": {}, "trying": []}
+
+
+def _save_marks(org: OrgPaths, marks: dict) -> None:
+    _save_text(_board_path(org.data_dir, "pickup.json", PREVIEWS), json.dumps(marks, separators=(",", ":")))
 
 
 class Pickup:
@@ -538,8 +610,10 @@ class Pickup:
 
     def __init__(self, org: OrgPaths):
         self.org, self.board = org, Board(org)
+        # Each entry starts with how often it was tried.
         self.turns: deque[tuple] = deque()
         self.files: deque[tuple] = deque()
+        self.later: list[tuple[deque, tuple]] = []
         self.seen: set[str] = set()
         self.marks: dict[str, dict] = {}
         self.more: dict[str, int] = {}
@@ -549,30 +623,42 @@ class Pickup:
     def run(self) -> dict:
         deadline = time.monotonic() + _BUDGET_SECONDS
         index, added = _load(self.org), 0
+        for queue, entry in self.later:
+            queue.append(entry)
+        self.later = []
         if not (self.turns or self.files or self.marks):
             self._read(index)
         if self.turns and self.compared is None:
             self.compared = _compared(self.board.data_dirs(), self.org)
-        while self.turns or self.files:
+        while queue := self.files or self.turns:
             if time.monotonic() >= deadline:
                 return {"more": True, "added": added}
+            tries, *entry = queue.popleft()
             try:
-                if self.files:
-                    added += self._take(*self.files.popleft())
+                if queue is self.files:
+                    added += self._take(*entry)
                 else:
-                    self._choose(index, *self.turns.popleft())
-            except (OSError, ValueError, RecursionError):
-                continue  # Gone, refused or unreadable. The rest can still be picked up.
-        if self.marks:
-            with _locked(self.org) as index:
+                    self._choose(index, *entry)
+            except (OSError, ValueError, RecursionError) as exc:
+                # A refusal is final. Anything else, such as a locked file, may pass.
+                if (not isinstance(exc, BoardError) or isinstance(exc, _Busy)) and tries + 1 < _TRIES:
+                    self.later.append((queue, (tries + 1, *entry)))
+        if self.marks and not self.later:
+            with _locked(self.org, _PICKUP_LOCK_SECONDS) as index:
+                more = {session: max(count, index["more"].get(session, 0)) for session, count in self.more.items()}
+                if not more.items() <= index["more"].items():
+                    kept = {session: count for session, count in index["more"].items() if session not in more}
+                    index["more"] = dict([*kept.items(), *more.items()][-_REMEMBERED:])
+                    _write(self.org, index)
                 known = {self._log_key(data) for data in self.board.data_dirs()}
-                index["logs"] = {key: mark for key, mark in {**index["logs"], **self.marks}.items() if key in known}
-                for session, count in self.more.items():
-                    index["more"][session] = max(count, index["more"].pop(session, 0))
-                index["more"] = dict(list(index["more"].items())[-_REMEMBERED:])
-                _write(self.org, index)
+                marks = _load_marks(self.org)
+                # The index comes first, so the marks never run ahead of it in a crash. If an older index
+                # is put back, its lower revision shows that these marks can't be trusted.
+                marks["revision"] = index["revision"]
+                marks["logs"] = {key: mark for key, mark in {**marks["logs"], **self.marks}.items() if key in known}
+                _save_marks(self.org, marks)
             self.marks, self.more = {}, {}
-        return {"more": self.unfinished, "added": added}
+        return {"more": self.unfinished and not self.later, "added": added}
 
     @staticmethod
     def _log_key(data: Path) -> str:
@@ -581,19 +667,21 @@ class Pickup:
     def _read(self, index: dict) -> None:
         """Queue the turns in new complete lines, newest first."""
         self.seen, self.compared, self.unfinished = set(), None, False
+        marks = _load_marks(self.org)
+        logs = marks["logs"] if marks["revision"] <= index["revision"] else {}
         found = []
         for data in self.board.data_dirs():
             path, key = data / "role-runs.jsonl", self._log_key(data)
             try:
                 _stat(path)
                 with open(_open_plain(path), "rb") as log:
-                    lines = self._new_lines(log, key, index["logs"].get(key))
+                    lines = self._new_lines(log, key, logs.get(key))
             except (OSError, ValueError):
                 continue
             for line in lines:
                 if turn := self._turn(data, line):
                     found.append(turn)
-        self.turns.extend(sorted(found, key=lambda turn: turn[0], reverse=True))
+        self.turns.extend((0, *turn) for turn in sorted(found, key=lambda turn: turn[0], reverse=True))
 
     def _new_lines(self, log, key: str, mark: object) -> list[bytes]:
         info = os.fstat(log.fileno())
@@ -628,8 +716,10 @@ class Pickup:
             if row.get("org_id", "default") != self.org.org_id or row.get("experiment_id"):
                 return None
             session = re.fullmatch(r"run-(.+)-\d+", row["id"])[1]
+            # Git showed that others made these changes.
+            others = {name for names in (row["git_check"].get("external") or {}).values() for name in names}
             names = [name for name in row["git_check"]["changed"]
-                     if isinstance(name, str) and name.rpartition(".")[2].lower() in _KINDS]
+                     if isinstance(name, str) and name not in others and name.rpartition(".")[2].lower() in _KINDS]
             at = _time(row["timestamp"])
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return None
@@ -676,15 +766,36 @@ class Pickup:
             version = known.get(item)
             # Turns keep listing files that are not committed yet.
             if not version or (version["mtime"], version["size"]) != (mtime, size) or version["reason"] == "missing":
-                self.files.append((root, name, state["session_id"], _raw(state.get("workflow_run_id")), at))
+                self.files.append((0, f"{item}:{mtime}:{size}", root, name, state["session_id"],
+                                   _raw(state.get("workflow_run_id")), at))
 
-    def _take(self, root: Path, name: str, session: str, run: str | None, at: str) -> bool:
-        media = _accept(self.org, root, name)
-        with _locked(self.org) as index:
-            if any(_in_folder(media.name, folder) for folder in index["settings"]["excluded_folders"]):
-                return False
-            placed = _put(self.org, index, media, session=session, run=run, at=at)
-            return bool(placed and placed[1])
+    def _trying(self, key: str, now: bool) -> bool:
+        """Note that an image is being decoded, or no longer is. Returns whether it was noted before."""
+        with _lock(self.org, _PICKUP_LOCK_SECONDS):
+            marks = _load_marks(self.org)
+            others = [other for other in marks["trying"] if other != key]
+            before = len(others) < len(marks["trying"])
+            marks["trying"] = [*others, key][-_REMEMBERED:] if now else others
+            _save_marks(self.org, marks)
+        return before
+
+    def _take(self, key: str, root: Path, name: str, session: str, run: str | None, at: str) -> bool:
+        # A note that is still there means that decoding this image stopped the whole process.
+        stopped = self._trying(key, True)
+        try:
+            media = _accept(self.org, root, name, decode=not stopped)
+            with _locked(self.org, _PICKUP_LOCK_SECONDS) as index:
+                if any(_in_folder(media.name, folder) for folder in index["settings"]["excluded_folders"]):
+                    placed = None
+                else:
+                    placed = _put(self.org, index, media, session=session, run=run, at=at)
+        except Exception:
+            self._trying(key, False)
+            raise
+        self._trying(key, False)
+        if placed and placed[0]["versions"][-1]["reason"] == "missing":
+            raise _Busy(_REASONS["missing"])
+        return bool(placed and placed[1])
 
 
 # The owner's choices
@@ -718,7 +829,7 @@ def save(org: OrgPaths, request: object) -> dict:
                 _write(org, index)
             else:
                 index["items"].remove(item)
-                shas = [version["sha"] for version in item["versions"]]
+                shas = [f"{item['id']}:{version['sha']}" for version in item["versions"]]
                 index["removed"] = list(dict.fromkeys((*index["removed"], *shas)))[-_REMEMBERED:]
                 _commit(org, index)
     return {"ok": True, "excluded_folders": excluded}

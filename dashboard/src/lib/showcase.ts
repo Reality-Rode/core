@@ -43,14 +43,15 @@ export const previewUrl = (organization: string, sha: string, thumb = false) =>
 
 export const fileName = (name: string) => name.slice(name.lastIndexOf("/") + 1);
 export const folderName = (name: string) => name.slice(0, Math.max(0, name.lastIndexOf("/")));
-// Excluding a folder covers the folders inside it.
+// Excluding a folder covers the folders inside it, in every project.
 export const excludingFolder = (folder: string, excluded: string[]) =>
   excluded.find(entry => `${folder}/`.toLowerCase().startsWith(`${entry}/`.toLowerCase())) ?? null;
 export const previewTitle = (preview: Pick<Preview, "title" | "name">) => preview.title?.trim() || fileName(preview.name);
 
 export const oldestFirst = (versions: PreviewVersion[]) => [...versions].sort((a, b) => a.number - b.number);
 
-export function versionWords(versions: PreviewVersion[], sha: string): string {
+export function versionWords(versions: PreviewVersion[], sha: string): string | null {
+  if (versions.length < 2) return null;
   return `Version ${oldestFirst(versions).findIndex(version => version.sha === sha) + 1} of ${versions.length}`;
 }
 
@@ -76,6 +77,10 @@ export function sizeWords(bytes: number): string {
   if (bytes < 999_500) return `${Math.round(bytes / 1000)} KB`;
   return `${(bytes / 1_000_000).toFixed(1).replace(/\.0$/, "")} MB`;
 }
+
+export const excludedWords = (excluded: boolean) => excluded
+  ? "New files from this folder will not be picked up in any project of this organization."
+  : "New files from this folder will be picked up again in every project of this organization.";
 
 export const mediaCount = (count: number) => count === 1 ? "1 image or video" : `${count} images and videos`;
 

@@ -20,6 +20,7 @@ from pipeline import project_board, showcase
 from pipeline.export_ui import export_ui
 from pipeline.org_context import resolve_org
 from pipeline.project_board import BoardError
+from pipeline.record_backup import BackupError
 
 NOW = "2026-01-02T10:00:00Z"
 MP4 = struct.pack(">I", 24) + b"ftypisom" + b"\0\0\2\0isommp42" + b"\0" * 200
@@ -467,8 +468,8 @@ def test_the_number_of_items_is_limited(place, monkeypatch):
     showcase.save(place.org, {"action": "pin", "id": ids[0], "pinned": True})
     write(place.app / "auto.png", picture((9, 9, 9)))
     place.turn("one", 1, "auto.png")
-    place.pickup()
-    assert set(place.items()) == {"0.png", "2.png", "auto.png"}
+    # A picked up file never takes the place of a shared one.
+    assert place.pickup() == 0 and set(place.items()) == {"0.png", "1.png", "2.png"}
     place.add("3.png", picture((3, 0, 0)))
     assert set(place.items()) == {"0.png", "2.png", "3.png"} and len(place.files()) == 6
     for item in place.items().values():
@@ -602,8 +603,9 @@ def test_pickup_takes_the_newest_files_that_people_may_want_to_see(place):
     assert {path: path.read_bytes() for path in records} == records
     rows = place.board(unsorted=place.board()["projects"][0]["id"])
     assert rows["previews_total"] == 12 and {row["more"] for row in rows["previews"]} == {4}
-    before = (place.previews / "index.json").stat().st_mtime_ns
-    assert place.pickup() == 0 and (place.previews / "index.json").stat().st_mtime_ns == before
+    saved = [(place.previews / name).read_bytes() for name in ("index.json", "pickup.json")]
+    assert place.pickup() == 0
+    assert [(place.previews / name).read_bytes() for name in ("index.json", "pickup.json")] == saved
 
 
 def test_files_changed_long_after_a_turn_are_left_for_a_later_one(place):
@@ -678,7 +680,7 @@ def test_pickup_stops_in_time_and_continues(place, monkeypatch):
     picker, clock = showcase.Pickup(place.org), [0.0]
     monkeypatch.setattr(showcase, "_BUDGET_SECONDS", 5)
     monkeypatch.setattr(showcase.time, "monotonic", lambda: clock.__setitem__(0, clock[0] + 2) or clock[0])
-    monkeypatch.setattr(showcase, "_waiting", lambda lock: lock())
+    monkeypatch.setattr(showcase, "_waiting", lambda lock, seconds: lock())
     replies = []
     while not replies or replies[-1]["more"]:
         replies.append(picker.run())
@@ -723,11 +725,11 @@ def test_removed_content_is_not_picked_up_again(place):
     assert place.files() == set()
     write(place.app / "copy.png", first)
     place.turn("one", 2, "a.png", "copy.png")
-    assert place.pickup() == 0 and place.items() == {}
+    assert place.pickup() == 1 and set(place.items()) == {"copy.png"}  # Only that file's content was removed.
     write(place.app / "a.png", second)
     place.turn("one", 3, "a.png")
     assert place.pickup() == 1
-    assert place.add("copy.png")["stored"]  # Sharing it is a choice.
+    assert place.add("a.png", first)["stored"]  # Sharing it is a choice.
 
 
 def test_excluded_folders_apply_to_later_pickups_only(place):
@@ -755,6 +757,274 @@ def test_excluded_folders_apply_to_later_pickups_only(place):
 def test_invalid_choices_are_refused(place, request_):
     with pytest.raises(BoardError):
         showcase.save(place.org, request_)
+
+
+# Repairs after two reviews
+
+
+def scans(count, side=200):
+    """A valid progressive JPEG whose scans after the first add nothing."""
+    part = lambda marker, body: b"\xff" + bytes([marker]) + struct.pack(">H", len(body) + 2) + body
+    blocks = ((side + 7) // 8) ** 2
+    codes = b"\x01" + b"\0" * 15
+    head = (b"\xff\xd8" + part(0xDB, b"\0" + b"\x01" * 64)
+            + part(0xC2, struct.pack(">BHHB", 8, side, side, 1) + b"\x01\x11\0")
+            + part(0xC4, b"\0" + codes + b"\0") + part(0xC4, b"\x10" + codes + b"\xe0"))
+    return (head + part(0xDA, b"\x01\x01\0\0\0\0") + b"\0" * (blocks // 8 + 1)
+            + (part(0xDA, b"\x01\x01\0\x01\x3f\0") + b"\0" * (-(-blocks // 16384) * 15 // 8 + 1)) * (count - 1) + b"\xff\xd9")
+
+
+def test_a_jpeg_with_very_many_scans_is_not_decoded(place, monkeypatch):
+    assert place.add("few.jpg", scans(20))["thumbnail"]
+    monkeypatch.setattr(Image.Image, "thumbnail", lambda *args, **kwargs: pytest.fail("decoded"))
+    reply = place.add("many.jpg", scans(3000))
+    assert reply["stored"] and not reply["thumbnail"]
+
+
+STOPPED = """
+import os, sys
+from pathlib import Path
+from pipeline import showcase
+from pipeline.org_context import resolve_org
+showcase._pillow = lambda: os._exit(7)
+showcase.Pickup(resolve_org(Path(sys.argv[1]))).run()
+"""
+
+
+def test_an_image_that_stops_the_worker_is_not_decoded_again(place):
+    now = time.time()
+    for number, name in enumerate(("later.png", "killer.png")):
+        os.utime(write(place.app / name, picture((number, 0, 0))), (now - 10 + number,) * 2)
+    place.turn("one", 1, "later.png", "killer.png")
+    done = subprocess.run([sys.executable, "-B", "-c", STOPPED, str(place.code)], env=environment())
+    assert done.returncode == 7 and place.items() == {}
+    assert place.pickup() == 2
+    versions = {name: item["versions"][0] for name, item in place.items().items()}
+    assert versions["killer.png"]["stored"] and not versions["killer.png"]["thumb"] and versions["later.png"]["thumb"]
+    assert showcase._load_marks(place.org)["trying"] == []
+
+
+def test_home_folders_and_those_above_are_no_projects(place, tmp_path, monkeypatch):
+    home = tmp_path / "users" / "me"
+    write(home / "Pictures" / "a.png", picture())
+    write(home / "work" / "app" / "a.png", picture())
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(home))
+    for root in (home, home.parent, tmp_path):
+        place.session("one", root=root)
+        refused(place, home / "Pictures" / "a.png", "project folder")
+        place.turn("one", 1, (home / "Pictures" / "a.png").relative_to(root).as_posix())
+    assert place.pickup() == 0
+    place.session("one", root=home / "work" / "app")
+    assert place.add("a.png")["stored"]
+
+
+def test_other_organizations_files_are_never_shown(tmp_path):
+    place = Place(tmp_path)
+    orgs = place.code / "orgs"
+    for name in ("knowledge/a.png", "data/a.png", "project/a.png"):
+        write(orgs / "other" / name, picture())
+        for root in (orgs, orgs / "other", (orgs / "other" / name).parent):
+            place.session("one", root=root)
+            refused(place, orgs / "other" / name, "inside")
+    studio = Place(tmp_path, "studio")
+    studio.session("one", root=orgs / "other")
+    refused(studio, orgs / "other" / "project" / "a.png", "inside")
+    # An organization's own project can be in its folder. Its records still can't.
+    for name in ("project/a.png", "data/b.png"):
+        write(orgs / "studio" / name, picture())
+    studio.session("one", root=orgs / "studio")
+    with pytest.raises(BoardError, match="inside"):
+        studio.add("data/b.png")
+    assert studio.add("project/a.png")["stored"]
+
+
+def test_a_share_from_a_linked_worktree_says_where_it_shows(place, tmp_path):
+    git = lambda *args: subprocess.run(["git", "-c", "user.name=x", "-c", "user.email=x@example.invalid", *args],
+                                       cwd=place.code, check=True, capture_output=True)
+    git("init", "-q")
+    write(place.code / "file.txt", b"x")
+    git("add", "file.txt")
+    git("commit", "-qm", "one")
+    linked = tmp_path / "linked"
+    git("worktree", "add", "-q", str(linked))
+    place.session("far", run="run-1", data=linked / "data")
+    # The dashboard's own checkout finds sessions recorded in any checkout.
+    reply = place.add("a.png", picture(), session="far")
+    assert reply["ok"] and "note" not in reply and place.board()["features"][0]["previews"] == 1
+    reply = showcase.share(resolve_org(linked), "far", "a.png")
+    assert "only in a dashboard that runs from this checkout (linked)" in reply["note"] and "--repo" in reply["note"]
+    assert str(tmp_path) not in reply["note"]
+    # The other way round, when the linked checkout is the one with previews.
+    assert "(code)" in place.add("a.png", session="far")["note"]
+
+
+def test_a_picked_up_file_never_takes_space_from_shared_or_newer_ones(place, small):
+    for number in range(3):
+        place.add(f"shared{number}.png", small[number])
+    write(place.app / "auto.png", small[3])
+    place.turn("one", 1, "auto.png")
+    place.pickup()
+    state = lambda: {name: item["versions"][-1]["reason"] for name, item in place.items().items()}
+    assert state() == {"shared0.png": None, "shared1.png": None, "shared2.png": None, "auto.png": "no_space"}
+
+
+def test_the_newest_picked_up_files_keep_their_copies(place, small):
+    now = time.time()
+    for number in range(8):  # Two turns with four files each. Higher numbers are newer.
+        os.utime(write(place.app / f"{number}.png", small[number]), (now - 100 + number,) * 2)
+    for turn in (0, 1):
+        place.turn("one", turn, *(f"{number}.png" for number in range(turn * 4, turn * 4 + 4)),
+                   at=showcase._time(now - 90 + turn))
+    kept = lambda: {name for name, item in place.items().items() if item["versions"][-1]["stored"]}
+    place.pickup()
+    assert kept() == {"5.png", "6.png", "7.png"}
+    write(place.app / "8.png", small[8])
+    place.turn("one", 3, "8.png")
+    place.pickup()
+    assert kept() == {"6.png", "7.png", "8.png"}
+
+
+@pytest.mark.parametrize("problem", ["locked", "changing", "lock", "disk"])
+def test_a_passing_problem_does_not_lose_a_file(place, monkeypatch, problem):
+    for number, name in enumerate(("a.png", "b.png")):
+        write(place.app / name, picture((number, 0, 0)))
+    place.turn("one", 1, "a.png", "b.png")
+    failing, picker = [True], showcase.Pickup(place.org)
+    function = {"locked": "_open_plain", "changing": "_accept", "lock": "_locked", "disk": "_atomic_write_bytes"}[problem]
+    real = getattr(showcase, function)
+    error = {"locked": PermissionError("in use"), "changing": showcase._Busy("changing"),
+             "lock": BackupError("kept locked"), "disk": OSError(28, "full")}[problem]
+
+    def sometimes(*args, **kwargs):
+        if failing[0] and not (problem == "locked" and args[0].name != "a.png"):
+            raise error
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(showcase, function, sometimes)
+    assert picker.run()["more"] is False and picker.run()["more"] is False
+    assert showcase._load_marks(place.org)["logs"] == {}
+    if problem == "locked":
+        assert set(place.items()) == {"b.png"}  # The others don't wait for it.
+    failing[0] = False
+    picker.run()
+    assert {name for name, item in place.items().items() if item["versions"][0]["stored"]} == {"a.png", "b.png"}
+    assert showcase._load_marks(place.org)["logs"]
+
+
+def test_a_lasting_problem_ends_after_a_few_tries(place, monkeypatch):
+    write(place.app / "a.png", picture())
+    place.turn("one", 1, "a.png")
+    picker, tries = showcase.Pickup(place.org), []
+    monkeypatch.setattr(showcase, "_accept", lambda *args, **kwargs: tries.append(1) or (_ for _ in ()).throw(
+        showcase._Busy("busy")))
+    for _ in range(9):
+        picker.run()
+    assert len(tries) == showcase._TRIES and showcase._load_marks(place.org)["logs"]
+
+
+class Killed(BaseException):
+    pass
+
+
+def test_a_stop_before_the_copy_is_written_is_repaired(place, small, monkeypatch):
+    now = time.time()
+    for number in range(4):
+        write(place.app / f"{number}.png", small[number])
+        place.turn("one", number, f"{number}.png", at=showcase._time(now - 10 + number))
+        if number < 3:
+            place.pickup()
+    real = showcase._atomic_write_bytes
+    monkeypatch.setattr(showcase, "_atomic_write_bytes", lambda *args: (_ for _ in ()).throw(Killed()))
+    with pytest.raises(Killed):
+        place.pickup()
+    assert place.items()["3.png"]["versions"][0]["reason"] == "missing"
+    monkeypatch.setattr(showcase, "_atomic_write_bytes", real)
+    place.pickup()
+    assert {name for name, item in place.items().items() if item["versions"][0]["stored"]} == {"1.png", "2.png", "3.png"}
+
+
+def test_a_stop_before_an_evicted_copy_is_deleted_brings_it_back(place, small, monkeypatch):
+    ids = [place.add(f"{number}.png", small[number])["id"] for number in range(3)]
+    monkeypatch.setattr(Path, "unlink", lambda *args, **kwargs: (_ for _ in ()).throw(Killed()))
+    with pytest.raises(Killed):
+        place.add("3.png", small[3])
+    monkeypatch.undo()
+    assert not place.items()["0.png"]["versions"][0]["stored"]
+    showcase.save(place.org, {"action": "remove", "id": ids[1]})
+    items = place.items()
+    assert items["0.png"]["versions"][0]["stored"] and items["2.png"]["versions"][0]["stored"]
+    assert items["3.png"]["versions"][0]["reason"] == "missing"
+
+
+def test_nothing_is_given_up_when_the_disk_is_full_anyway(place, small, monkeypatch):
+    for number in range(3):
+        place.add(f"{number}.png", small[number])
+    before = place.files()
+    monkeypatch.setattr(showcase, "MAX_BYTES", usage(place) + 4000)
+    write(place.app / "big.png", noise((55, 40), 9))
+    monkeypatch.setattr(showcase.shutil, "disk_usage", lambda folder: type("Usage", (), {"free": 0}))
+    reply = place.add("big.png")
+    assert not reply["stored"] and "could not be saved" in reply["note"] and place.files() == before
+    assert all(place.items()[f"{number}.png"]["versions"][0]["stored"] for number in range(3))
+
+
+def test_files_changed_by_others_are_not_credited_to_a_session(place):
+    place.session("review")
+    for number, name in enumerate(("mine.png", "other.png", "upstream.png")):
+        write(place.app / name, picture((number, 0, 0)))
+    names = ["mine.png", "other.png", "upstream.png"]
+    place.turn("review", 1, git_check={"changed": names, "external": {
+        "authorized_writer": ["other.png"], "upstream_fast_forward": ["upstream.png"]}})
+    assert place.pickup() == 1 and set(place.items()) == {"mine.png"}
+    place.turn("one", 1, "other.png")
+    assert place.pickup() == 1 and place.items()["other.png"]["session"] == "one"
+
+
+def test_16_bit_greyscale_thumbnails_keep_their_shades(place):
+    row = b"".join(struct.pack("<H", value) * 30 for value in (0, 32768, 65535))
+    image = Image.frombytes("I;16", (90, 30), row * 30)
+    image.save(out := io.BytesIO(), "PNG")
+    assert place.add("depth.png", out.getvalue())["thumbnail"]
+    thumb = Image.open(place.media / f"{place.items()['depth.png']['versions'][0]['sha']}.thumb.webp").convert("L")
+    shades = [thumb.getpixel((x, 15)) for x in (15, 45, 75)]
+    assert shades[0] < 10 and 118 < shades[1] < 138 and shades[2] > 245
+
+
+def test_a_turn_without_media_leaves_the_index_alone(place):
+    place.add("a.png", picture())
+    board = project_board.Board(place.org)
+    version, saved = board.reply({"kind": "index"})["version"], (place.previews / "index.json").stat().st_mtime_ns
+    write(place.data / "role-runs.jsonl", b'{"id": "run-elsewhere-1"}\n')
+    place.pickup()
+    assert showcase._load_marks(place.org)["logs"]
+    assert (place.previews / "index.json").stat().st_mtime_ns == saved
+    assert board.reply({"kind": "index", "version": version}) == {"unchanged": True}
+
+
+def test_log_marks_newer_than_the_index_are_not_trusted(place):
+    place.add("shared.png", picture((9, 0, 0)))
+    older = (place.previews / "index.json").read_bytes()
+    write(place.app / "a.png", picture())
+    place.turn("one", 1, "a.png")
+    assert place.pickup() == 1
+    (place.previews / "index.json").write_bytes(older)
+    assert place.pickup() == 1 and set(place.items()) == {"shared.png", "a.png"}
+    # The other way round, older or broken marks only mean a second look.
+    for marks in (b"{", b"[]", None):
+        write(place.previews / "pickup.json", marks) if marks else (place.previews / "pickup.json").unlink()
+        assert place.pickup() == 0 and len(place.items()) == 2
+        assert showcase._load_marks(place.org)["logs"]
+
+
+def test_sharing_without_pillow_keeps_an_existing_thumbnail(place, monkeypatch):
+    place.add("a.png", picture())
+    write(place.app / "b.png", picture())
+    monkeypatch.setattr(showcase, "_pillow", lambda: None)
+    for name in ("a.png", "b.png"):
+        reply = place.add(name)
+        assert reply["thumbnail"] and "note" not in reply
+    assert len(place.files()) == 2 and all(item["versions"][0]["thumb"] for item in place.items().values())
 
 
 # The index file

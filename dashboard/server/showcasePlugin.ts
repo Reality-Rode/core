@@ -194,6 +194,14 @@ export default function showcasePlugin(repoRoot = resolveRepoRoot()): Plugin {
           res.setHeader("Content-Security-Policy", "sandbox; default-src 'none'");
           res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
           res.setHeader("Accept-Ranges", "bytes");
+          // Asked for on every use, so a removed file is gone from the browser too.
+          res.setHeader("Cache-Control", "private, no-cache");
+          res.setHeader("ETag", etag);
+          if (req.headers["if-none-match"]?.split(",").some(tag => tag.trim().replace(/^W\//, "") === etag)) {
+            await handle.close();
+            res.statusCode = 304;
+            return res.end();
+          }
           if (range === "unsatisfiable") {
             await handle.close();
             res.setHeader("Content-Range", `bytes */${size}`);
@@ -201,8 +209,6 @@ export default function showcasePlugin(repoRoot = resolveRepoRoot()): Plugin {
           }
           res.setHeader("Content-Type", thumb ? "image/webp" : TYPES.get(saved.ext)!);
           res.setHeader("Content-Disposition", "inline");
-          res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
-          res.setHeader("ETag", etag);
           const { start, end } = range ?? { start: 0, end: size - 1 };
           res.setHeader("Content-Length", end - start + 1);
           if (range) {

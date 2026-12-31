@@ -5,7 +5,7 @@ import { cn } from "@/lib/cn";
 import { timeLabel } from "@/lib/displayNames";
 import { agoWords, type BoardFeature } from "@/lib/projectBoard";
 import {
-  cardLabel, chosenVersion, excludingFolder, folderName, LATEST_LIMIT, notStoredWords, oldestFirst, previewTitle, previewUrl, previousVersion,
+  cardLabel, chosenVersion, excludedWords, excludingFolder, folderName, LATEST_LIMIT, notStoredWords, oldestFirst, previewTitle, previewUrl, previousVersion,
   sizeWords, splitPreviews, versionWords, type Preview, type PreviewKind, type Previews, type PreviewVersion, type ShowcaseChange,
 } from "@/lib/showcase";
 import { studioRequest } from "@/lib/studioRequest";
@@ -37,6 +37,7 @@ export function Cover({ organization, cover }: { organization: string; cover: Bo
 function Card({ organization, preview, now, onOpen }: { organization: string; preview: Preview; now: number; onOpen: () => void }) {
   const version = preview.versions[0];
   const missing = notStoredWords(version);
+  const versions = versionWords(preview.versions, version.sha);
   return <li className="min-w-0">
     <button type="button" aria-haspopup="dialog" aria-label={cardLabel(preview, now)} onClick={onOpen}
       className="rr-focus flex h-full w-full flex-col overflow-hidden rounded-control border border-border bg-surface text-left hover:border-border-strong">
@@ -45,7 +46,7 @@ function Card({ organization, preview, now, onOpen }: { organization: string; pr
       <span className="flex min-w-0 flex-col gap-1 p-3">
         <span className="line-clamp-3 text-sm font-medium [overflow-wrap:anywhere]">{previewTitle(preview)}</span>
         <span className="text-xs text-secondary">{agoWords(version.at, now)}{preview.pinned && " · Pinned"}</span>
-        <span className="text-xs text-muted">{versionWords(preview.versions, version.sha)}</span>
+        {versions && <span className="text-xs text-muted">{versions}</span>}
         {missing && <span className="text-xs text-secondary">{missing}</span>}
       </span>
     </button>
@@ -70,10 +71,11 @@ function Media({ organization, preview, version }: { organization: string; previ
 }
 
 function Figure({ organization, preview, version, now }: { organization: string; preview: Preview; version: PreviewVersion; now: number }) {
+  const versions = versionWords(preview.versions, version.sha);
   return <figure className="min-w-0">
     <Media key={version.sha} organization={organization} preview={preview} version={version} />
     <figcaption className="mt-1 text-xs text-secondary">
-      {versionWords(preview.versions, version.sha)}, <span title={timeLabel(version.at)}>{agoWords(version.at, now)}</span>
+      {versions && `${versions}, `}<span title={timeLabel(version.at)}>{agoWords(version.at, now)}</span>
     </figcaption>
   </figure>;
 }
@@ -191,12 +193,54 @@ function PreviewDialog({ organization, preview, excludedFolders, now, onChanged,
             {busy === "exclude" ? "Saving…" : excluded ? `Pick up files from ${excluded} again` : `Stop picking up files from ${folder}`}</button>}
         </div>}
         <p role="status" className="text-sm text-secondary">
-          {savedFolders && (excluded ? "New files from this folder will not be picked up." : "New files from this folder will be picked up again.")}
+          {savedFolders && excludedWords(Boolean(excluded))}
         </p>
         {error && <p role="alert" className="text-sm text-fail">{error}</p>}
       </div>}
     </div>
   </dialog>;
+}
+
+// Also reachable when none of a folder's files are listed any more.
+function ExcludedFolders({ organization, folders, onChanged, onUndone }: {
+  organization: string;
+  folders: string[];
+  onChanged: () => void;
+  onUndone: () => void;
+}) {
+  const [busy, setBusy] = useState("");
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  async function undo(folder: string) {
+    setBusy(folder);
+    setStatus("");
+    setError("");
+    try {
+      await studioRequest(organization, "showcase", { action: "exclude", folder, excluded: false } satisfies ShowcaseChange);
+      setStatus(`${folder}: ${excludedWords(false)}`);
+      onUndone();
+      onChanged();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "The change was not saved.");
+    } finally {
+      setBusy("");
+    }
+  }
+  return <div className="mt-4 text-sm">
+    {folders.length > 0 && <>
+      <h3 className="font-medium text-secondary">Folders not picked up</h3>
+      <p className="text-xs text-muted">This applies to all projects in this organization.</p>
+      <ul className="mt-1 flex flex-col gap-2">
+        {folders.map(folder => <li key={folder} className="flex flex-wrap items-center gap-2">
+          <span className="min-w-0 [overflow-wrap:anywhere]">{folder}</span>
+          <button type="button" className={buttonClass} disabled={Boolean(busy)} aria-label={`Pick up files from ${folder} again`}
+            onClick={() => void undo(folder)}>{busy === folder ? "Saving…" : "Pick up again"}</button>
+        </li>)}
+      </ul>
+    </>}
+    <p role="status" className="text-secondary [overflow-wrap:anywhere]">{status}</p>
+    {error && <p role="alert" className="text-fail">{error}</p>}
+  </div>;
 }
 
 export function PreviewSection({ organization, previews, now, onChanged }: {
@@ -241,6 +285,8 @@ export function PreviewSection({ organization, previews, now, onChanged }: {
       </div>}
     </div>
     {previews.total > previews.list.length && <p className="mt-2 text-xs text-muted">Showing {previews.list.length} of {previews.total}.</p>}
+    {isAuthoringAvailable() && <ExcludedFolders organization={organization} folders={previews.excluded} onChanged={onChanged}
+      onUndone={() => heading.current?.focus()} />}
     {open && <PreviewDialog key={open.id} organization={organization} now={now} onChanged={onChanged}
       excludedFolders={previews.excluded} preview={previews.list.find(item => item.id === open.id) ?? open}
       onClose={(removed = false) => {

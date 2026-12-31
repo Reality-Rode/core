@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  cardLabel, chosenVersion, excludingFolder, fileName, folderName, mediaCount, noPreviews, notStoredWords, previewTitle,
+  cardLabel, chosenVersion, excludedWords, excludingFolder, fileName, folderName, mediaCount, noPreviews, notStoredWords, previewTitle,
   previewUrl, previousVersion, readPreviews, sizeWords, splitPreviews, versionWords,
 } from "../src/lib/showcase.ts";
 
@@ -30,6 +30,7 @@ test("a feature's own version is shown first while versions keep their numbers",
   assert.equal(chosenVersion(versions, "gone"), versions[0]);
   assert.equal(chosenVersion(versions, version(3).sha), versions[1]);
   assert.equal(versionWords(versions, version(2).sha), "Version 2 of 3");
+  assert.equal(versionWords([version(1)], version(1).sha), null, "a single version needs no number");
   assert.equal(previousVersion(versions, version(3).sha).number, 2);
   assert.equal(previousVersion(versions, version(1).sha), null);
   // Versions saved in the same second still follow their numbers.
@@ -57,7 +58,7 @@ test("titles, folders, addresses and sizes read plainly", () => {
   assert.deepEqual([12, 1500, 999_900, 12_340_000].map(sizeWords), ["12 bytes", "2 KB", "1 MB", "12.3 MB"]);
   assert.deepEqual([1, 4].map(mediaCount), ["1 image or video", "4 images and videos"]);
   assert.equal(cardLabel(preview("logo", { pinned: true, versions: [version(1, { at: ago(5), stored: false, reason: "missing" })] }), NOW),
-    "Open image: logo.png, pinned, 5 min ago, Version 1 of 1, The saved copy is missing");
+    "Open image: logo.png, pinned, 5 min ago, The saved copy is missing");
 });
 
 test("excluding a folder covers the folders inside it and nothing beside it", () => {
@@ -65,6 +66,7 @@ test("excluding a folder covers the folders inside it and nothing beside it", ()
   assert.equal(excludingFolder("Art/raw", ["art/Raw"]), "art/Raw");
   assert.equal(excludingFolder("art/rawer", ["art/raw"]), null);
   assert.equal(excludingFolder("", ["art"]), null);
+  for (const excluded of [true, false]) assert.match(excludedWords(excluded), /(any|every) project of this organization/);
 });
 
 test("replies without previews or with damaged entries stay readable", () => {

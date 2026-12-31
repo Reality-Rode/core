@@ -1,5 +1,6 @@
 import type { Plugin, ViteDevServer } from "vite";
 import type { ServerResponse } from "node:http";
+import { isAuthoringEnabled, isLoopbackRemoteAddress, isResolvedServerHostLoopback } from "./authoringPlugin.ts";
 import { jsonWorker } from "./panelWorker.ts";
 import {
   buildPythonPath, extractHostname, isAllowedHost, liveOrganizationRegistries, resolvePythonExe, resolveRepoRoot,
@@ -23,10 +24,14 @@ export const showcasePickups = new WeakMap<ViteDevServer, (org: string) => void>
 type Job = { payload: object; resolve: (value: unknown) => void; reject: (reason: unknown) => void };
 
 export default function projectBoardPlugin(): Plugin {
+  let hostIsLoopback = true;
   let stop: (() => void) | undefined;
   return {
     name: "rr-project-board",
     apply: "serve",
+    configResolved(config) {
+      hostIsLoopback = isResolvedServerHostLoopback(config.server?.host);
+    },
     closeBundle() {
       stop?.();
     },
@@ -84,6 +89,8 @@ export default function projectBoardPlugin(): Plugin {
         const route = rawPath.match(ROUTE);
         if (req.method !== "GET" || !route) return next();
         res.setHeader("Cache-Control", "no-store");
+        // A Host header can claim anything. The page reads this 404 as a copy without the service.
+        if (!hostIsLoopback || !isAuthoringEnabled() || !isLoopbackRemoteAddress(req.socket?.remoteAddress)) return send(res, 404);
         const host = typeof req.headers.host === "string" ? req.headers.host : "";
         let allowed = Boolean(host) && isAllowedHost(extractHostname(host));
         try {

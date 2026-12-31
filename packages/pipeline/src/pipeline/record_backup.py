@@ -377,9 +377,9 @@ def _store(path: Path, read: tuple[os.stat_result, bytes], target: Path, source:
 
 
 @contextmanager
-def _waiting(lock) -> Iterator[None]:
+def _waiting(lock, seconds: float | None = None) -> Iterator[None]:
     """Wait for a harness lock. Windows gives up after ten seconds, so ask again."""
-    deadline = time.monotonic() + _LOCK_SECONDS
+    deadline = time.monotonic() + (_LOCK_SECONDS if seconds is None else seconds)
     while True:
         try:
             lock_now = lock()

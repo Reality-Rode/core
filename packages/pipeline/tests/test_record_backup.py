@@ -1037,6 +1037,7 @@ def add_previews(data: Path) -> dict[str, bytes]:
             "kind": "image", "pinned": False, "versions": versions}
     write(data / "previews" / "index.json", json.dumps({**project_board.empty_previews(), "items": [item]}))
     write(data / "previews" / ".lock", "")
+    write(data / "previews" / "pickup.json", json.dumps({"revision": 0, "logs": {}, "trying": []}))
     for name, raw in files.items():
         (data / "previews" / "media").mkdir(exist_ok=True)
         (data / "previews" / "media" / name).write_bytes(raw)
@@ -1055,8 +1056,8 @@ def test_saved_previews_are_left_out_unless_asked(checkout, store, tmp_path, cap
     assert main(["backup", *common, "--repo", str(checkout), *["--include-previews"] * included]) == 0
     result = json.loads(capsys.readouterr().out)
     assert verify_backup(store, "alpha", result["id"]) == [] and result["skipped"] == []
-    # The index is one more record. The copies never count, so the other safeguards behave the same.
-    assert result["records"] == plain["records"] + 1
+    # The index and pickup marks are two more records. The copies never count, so the other safeguards behave the same.
+    assert result["records"] == plain["records"] + 2
     target = tmp_path / "fresh" / "orgs" / "alpha"
     replies = [result, list_backups(store, "alpha")[-1], status(store, "alpha"), restore_backup(store, "alpha", result["id"], target)]
     for reply in replies:
@@ -1068,7 +1069,8 @@ def test_saved_previews_are_left_out_unless_asked(checkout, store, tmp_path, cap
             assert "--include-previews" in left_out["note"]
     media = target / "data" / "previews" / "media"
     assert ({path.name: path.read_bytes() for path in media.iterdir()} if media.exists() else {}) == (files if included else {})
-    assert (target / "data/previews/index.json").read_bytes() == (org.data_dir / "previews/index.json").read_bytes()
+    for name in ("index.json", "pickup.json"):
+        assert (target / "data/previews" / name).read_bytes() == (org.data_dir / "previews" / name).read_bytes()
     board = project_board.Board(resolve_org(tmp_path / "fresh", "alpha"))
     [feature] = board.reply({"kind": "index"})["features"]
     [row] = board.reply({"kind": "items", "feature": feature["id"]})["previews"]

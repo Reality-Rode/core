@@ -1066,14 +1066,14 @@ def test_missing_copies_are_reported_and_an_empty_restore_has_no_covers(root):
     assert {v["reason"] for v in rows()[0]["versions"]} == {"missing"}
 
 
-def test_an_open_board_notices_previews_but_not_reading_marks(root):
+def test_an_open_board_notices_previews_but_not_rewrites(root):
     data = root / "data"
     _session(data, "one", workflow_run_id="run-1")
     board = project_board.Board(_org(root))
     first = board.reply({"kind": "index"})["version"]
     _save_previews(data, _preview(1, _version("a", "one", _day(1))))
     second = board.reply({"kind": "index"})["version"]
-    _save_previews(data, _preview(1, _version("a", "one", _day(1))), logs={"l-1": {"offset": 5}})
+    _save_previews(data, _preview(1, _version("a", "one", _day(1))), revision=5)
     assert first != second and board.reply({"kind": "index", "version": second}) == {"unchanged": True}
     _save_previews(data, _preview(1, _version("a", "one", _day(1)), title="New caption"))
     assert board.reply({"kind": "index"})["version"] != second
