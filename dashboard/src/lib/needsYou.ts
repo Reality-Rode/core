@@ -16,13 +16,22 @@ export type NeedsItem = ItemBase & (
   | { kind: "stop" } & WatchdogSession
   | { kind: "run"; run_id: string | null; workflow_id: string | null; status: string }
   | { kind: "proposal"; proposal_id: string | null }
+  | { kind: "chat"; wait: "permission" | "form" | "question" | "idle" | "turn_ended"; app: string; session_id: string }
 );
-export type NeedsSource = "stops" | "runs" | "proposals";
-type NeedsReply = { version: string; items: NeedsItem[]; unavailable: (NeedsSource | "board")[] };
+type ChatItem = Extract<NeedsItem, { kind: "chat" }>;
+export type NeedsSource = "stops" | "runs" | "proposals" | "chats";
+type MaybeWaiting = { items: ChatItem[]; total: number };
+type NeedsReply = {
+  version: string; items: NeedsItem[]; unavailable: (NeedsSource | "board")[];
+  // Missing from an older server.
+  maybe?: MaybeWaiting;
+};
 export type NeedsState = { reply: NeedsReply | null; error: string | null; missing: boolean; reading: Reading | null };
 export type NeedsYou = {
   // What still waits after the shield's dismissals, longest wait first.
   items: NeedsItem[];
+  // Chats that may be waiting, newest first. Never part of a count or a feature's status.
+  maybe: MaybeWaiting;
   // False until a first reply arrives.
   checked: boolean;
   // Sources that may hold items this list lacks.
@@ -40,6 +49,7 @@ export type NeedsYou = {
 // Off the Projects page only the menu's count needs the list.
 export const MENU_POLL_MS = 30_000;
 const NO_ITEMS: NeedsItem[] = [];
+export const NO_MAYBE: MaybeWaiting = { items: [], total: 0 };
 const emptyState: NeedsState = { reply: null, error: null, missing: false, reading: null };
 
 const startOf = (item: NeedsItem) => {
@@ -69,7 +79,20 @@ export function waitWords(item: NeedsItem, now: number): string {
   return start === Infinity ? "Wait time not recorded" : `Waiting for ${durationWords(now - start)}`;
 }
 
+export function quietWords(item: ChatItem, now: number): string {
+  const start = startOf(item);
+  return start === Infinity ? "Time not recorded" : `No activity seen for ${durationWords(now - start)}`;
+}
+
+export const moreWords = ({ items, total }: MaybeWaiting) =>
+  total > items.length ? `Showing the newest ${items.length} of ${total} chats.` : "";
+
 export function kindWords(item: NeedsItem): string {
+  if (item.kind === "chat") {
+    if (item.wait === "permission") return "Permission prompt";
+    if (item.wait === "form") return "Open form";
+    return item.wait === "question" ? "Question for you" : "May be waiting";
+  }
   if (item.kind === "stop") return "Session told to stop";
   if (item.kind === "proposal") return "Change to review";
   return item.status === "paused" ? "Run paused" : "Run needs attention";
@@ -84,8 +107,9 @@ export function reasonWords(item: NeedsItem): string {
   return limit ? `The conversation got too long. It passed the limit of ${Number(limit).toLocaleString("en-US")} tokens.` : item.reason;
 }
 
-// These pages open for all teams, because the list covers all teams.
-export function actionLink(item: NeedsItem): { to: string; label: string } {
+// These pages open for all teams, because the list covers all teams. A browser can't open a chat.
+export function actionLink(item: NeedsItem): { to: string; label: string } | null {
+  if (item.kind === "chat") return null;
   if (item.kind === "stop") return { to: "/studio?watchdog=open", label: "Open Watchdog in Studio" };
   if (item.kind === "run") {
     const params = new URLSearchParams({ view: "runs", ...(item.run_id ? { run: item.run_id } : {}) });
@@ -96,7 +120,7 @@ export function actionLink(item: NeedsItem): { to: string; label: string } {
 }
 
 const sourceWords: Record<NeedsSource, string> = {
-  stops: "sessions told to stop", runs: "managed runs", proposals: "proposed changes",
+  stops: "sessions told to stop", runs: "managed runs", proposals: "proposed changes", chats: "waiting chats",
 };
 export const FEATURES_UNKNOWN = "Could not read your saved project choices, so features are not shown here.";
 
@@ -132,6 +156,7 @@ export function createNeedsPoller(options: {
       if (reply === null) return state;
       const next = reply as NeedsReply;
       if (!Array.isArray(next?.items) || !Array.isArray(next.unavailable)) throw new Error("Invalid list");
+      if (next.maybe && !Array.isArray(next.maybe.items)) throw new Error("Invalid list");
       return next.version && next.version === state.reply?.version ? state : { ...state, reply: next };
     },
   });
@@ -179,5 +204,5 @@ export function useNeedsYou(organization: string, onProjects: boolean): NeedsYou
   const { reply, error, missing, reading } = state;
   const items = useMemo(() => reply ? waitingItems(reply.items, parseWatchdogDismissals(saved)) : NO_ITEMS, [reply, saved]);
   const reload = useCallback(() => poller.current?.refresh(true) ?? Promise.resolve(), []);
-  return { items, checked: Boolean(reply), ...splitUnavailable(reply?.unavailable ?? []), error, missing, reading, reload };
+  return { items, maybe: reply?.maybe ?? NO_MAYBE, checked: Boolean(reply), ...splitUnavailable(reply?.unavailable ?? []), error, missing, reading, reload };
 }

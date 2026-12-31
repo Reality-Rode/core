@@ -564,7 +564,7 @@ test("named catalogs validate scope, discard stale responses and recover from er
   assert.equal(app.exports("studio").length, 0);
 });
 
-test("project board and preview writes are not telemetry, but records beside them still are", async t => {
+test("project board, preview, waiting chat and chat name writes are not telemetry, but records beside them still are", async t => {
   const app = setup(t);
   void app.request("/data/metrics.json");
   const [initial] = app.exports("default");
@@ -579,7 +579,7 @@ test("project board and preview writes are not telemetry, but records beside the
   assert.equal(await revision(studio), "studio");
   for (const file of ["project-board", "project-board\\board.json", "project-board/index-cache.json",
     "project-board\\.board.json.1.tmp", "previews", "previews\\index.json", "previews/media",
-    "previews\\media\\0a.png"]) {
+    "previews\\media\\0a.png", "waiting", "waiting\\0a.json", "chat-names", "chat-names/0a.json"]) {
     app.event("data", file, "rename");
     app.event("data", file);
     app.event("orgs", `studio\\data\\${file}`, "rename");

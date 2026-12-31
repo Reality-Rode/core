@@ -37,6 +37,8 @@ RECORDS = ("data", "traces", "research")
 PLACEHOLDERS = {"data/.gitkeep", "data/production/.gitkeep", "data/sor.example.json"}
 # Copies of images, video and samples for the dashboard. They can be large, so a backup leaves them out unless asked.
 _MEDIA = "data/previews/media"
+# What chats wait for right now. It is out of date by the time a backup is restored.
+_WAITS = "data/waiting"
 _TOOL = "realityrode-record-backup"
 _ID = re.compile(r"\d{8}T\d{6}Z-[0-9a-f]{6}")
 _SQLITE = b"SQLite format 3\0"
@@ -255,6 +257,8 @@ def _walk(source: _Source, name: str, skipped: list[dict], left_out: dict | None
                     with suppress(FileNotFoundError):  # Copies can be replaced while the backup runs.
                         left_out["bytes"] += (path / child).lstat().st_size
                         left_out["files"] += 1
+            elif stat.S_ISDIR(entry.st_mode) and label == _WAITS:
+                continue
             elif stat.S_ISDIR(entry.st_mode):
                 pending.extend(path / child for child in os.listdir(path))
             elif not stat.S_ISREG(entry.st_mode):
