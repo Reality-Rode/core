@@ -206,6 +206,30 @@ def test_a_compaction_ends_the_warning(codex, installed):
     assert _sessions(installed)[run.session]["watchdog"]["verdict"] == "ok"
 
 
+def test_an_agents_compaction_ends_its_own_warning(codex, installed):
+    sizes = {}  # Of the agent's requests.
+
+    def script(request):
+        if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent:
+            sizes[len(sizes)] = (155_000, 156_000, 157_000, 185_000)[len(sizes)] if len(sizes) < 4 else 20_000
+            return _calls(*(call(f"step{number}", "exec_command", cmd=f"echo {number}") for number in range(6)))(request)
+        if not request.result("start"):
+            return [call("start", "spawn_agent", "multi_agent_v1", message="CHILD-TASK", agent_type="default")]
+        if not request.result("wait"):
+            agent = json.loads(json.loads(request.result("start")))["agent_id"]
+            return [call("wait", "wait_agent", "multi_agent_v1", targets=[agent], timeout_ms=60_000)]
+        return [text("done")]
+
+    # One agent's request is answered at a time, and its size was set just before.
+    run = codex.run("MAIN-TASK implement a file", script, "-c", "model_auto_compact_token_limit=180000",
+                    used=lambda number: sizes[max(sizes)] if sizes else 100)
+    sessions = _sessions(installed)
+    [child] = set(sessions) - {run.session}
+    warned = [request.sent.count("RealityRode watchdog") for request in run.requests if "CHILD-TASK" in request.sent]
+    assert max(warned) == 1 and "Finish now" in "".join(request.sent for request in run.requests)
+    assert sessions[child]["watchdog"]["verdict"] == "ok" and _problems(installed) == []
+
+
 def test_a_long_handoff_reaches_the_model_uncut(codex, installed):
     session = codex.run("Implement the login form", _done).session
     note = "first line " + "word " * 2_000 + "last line"
