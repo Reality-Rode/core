@@ -39,18 +39,28 @@ def check_author(author: dict | None, author_id: str, reviewer_id: str, *, org_i
         raise ValueError("Record the author's turn before starting its review")
 
 
-def _submitted_paths(author: dict) -> list[str]:
-    """Git can ignore large assets, so a ticket's own folders count as well as its changed files."""
-    changed = set((author.get("last_git_check") or {}).get("changed") or [])
-    if changed and author.get("studio_mode") != "ticket":
-        return sorted(changed)
+def _changed(author: dict) -> set[str]:
+    return set((author.get("last_git_check") or {}).get("changed") or [])
+
+
+def _assigned_folders(author: dict) -> set[str]:
     folders = set()
     for raw in author.get("assigned_paths") or []:
         path = raw.replace("\\", "/").removeprefix("./")
         path = path[:-2] if path.endswith("/**") else path
         if path not in ("", ".") and not any(char in path for char in "*?["):
             folders.add(path)
-    return sorted(changed | folders)
+    return folders
+
+
+def _submitted_paths(author: dict) -> list[str]:
+    """Git can ignore large assets, so a ticket's own folders count as well as its changed files."""
+    changed = _changed(author)
+    if author.get("studio_mode") == "ticket" and not author.get("assigned_paths"):
+        return []  # A read-only ticket shares the folder, so the changes are someone else's.
+    if changed and author.get("studio_mode") != "ticket":
+        return sorted(changed)
+    return sorted(changed | _assigned_folders(author))
 
 
 def _files(root: Path, paths: list[str]) -> list[Path]:
@@ -101,34 +111,81 @@ def fingerprint(work: dict) -> tuple[str, int]:
     return hashlib.sha256(body.encode()).hexdigest(), len(files)
 
 
-def _worktrees(root: Path) -> list[Path]:
-    """List the other checkouts of this repository. Artists often save drafts in one."""
+def _holds(root: Path, raw: str) -> bool:
+    """Check for any file without the full checks, which apply only to the chosen folder."""
+    path = root / git_enforcement.broker_relative_path(raw, allow_directory=True).rstrip("/")
+    if not path.is_dir():
+        return os.path.lexists(path)
+    return any(names for _, _, names in os.walk(path))
+
+
+def _deleted(root: Path, raw: str, author: dict) -> bool:
+    """Only a file that Git tracked when the author started can be reviewed as a deletion."""
+    commit = (author.get("git_baseline") or {}).get("head_sha")
+    if not commit or _holds(root, raw):
+        return False
+    path = git_enforcement.broker_relative_path(raw, allow_directory=True).rstrip("/")
+    listed = git_enforcement._run_git(root, ["ls-tree", "-r", "--name-only", commit, "--", path], passive=True)
+    return listed is not None and listed.returncode == 0 and bool(listed.stdout.strip())
+
+
+def _worktrees(root: Path) -> list[Path] | None:
+    """List the other checkouts of this repository, or None if Git can't. Artists often save drafts in one."""
     listed = git_enforcement._run_git(root, ["worktree", "list", "--porcelain"], passive=True)
     if listed is None or listed.returncode != 0:
-        return []
+        return None
     found = [Path(line.removeprefix("worktree ")).resolve()
              for line in listed.stdout.splitlines() if line.startswith("worktree ")]
     return [path for path in found if path != root and path.is_dir()]
 
 
-def _submission_root(root: Path, paths: list[str], changed: set[str]) -> Path:
-    """Use the project folder unless only another checkout holds the work."""
-    if not paths or changed.intersection(paths) or _files(root, paths):
-        return root
-    holders = [path for path in _worktrees(root) if _files(path, paths)]
+def _locate(root: Path, author: dict) -> tuple[Path, list[str], str]:
+    """Find the author's files. Return their folder, their paths and a caution for the reviewer."""
+    paths = _submitted_paths(author)
+    if not paths:
+        if author.get("assigned_paths"):
+            raise ValueError("The author's assigned paths don't name a folder to review. "
+                             "Name the files with --submission")
+        return root, [], ""
+    # A shared checkout can list other people's changes, so a ticket is found by its own folders.
+    ticket = author.get("studio_mode") == "ticket"
+    claims = sorted(_assigned_folders(author)) if ticket else []
+    claims = claims or paths
+    worktrees = _worktrees(root)
+    recorded = (author.get("git_baseline") or {}).get("worktree_root")
+    own = Path(recorded).resolve() if recorded and not author.get("studio_mode") else None
+    if own in (worktrees or []):
+        root, worktrees = own, []
+    elif own == root:
+        worktrees = []
+    missing = [path for path in claims if not _holds(root, path) and not _deleted(root, path, author)]
+    holders = [tree for tree in worktrees or [] if any(_holds(tree, path) for path in missing)]
+    names = ", ".join(map(str, holders))
+    choose = ("Name the right files with --submission. If their worktree is outside the project folder, "
+              "copy them into the project folder first")
+    if holders and len(missing) < len(claims):
+        raise ValueError(f"The project folder holds only some of the assigned paths. Others are in {names}. {choose}")
     if len(holders) > 1:
-        raise ValueError("Several worktrees hold these files: " + ", ".join(map(str, holders))
-                         + ". Name the reviewed files with --submission")
-    if not holders:
-        raise ValueError(f"No submitted files were found in {root} or its worktrees. "
-                         "Save the work in the author's assigned paths, or name the files with --submission")
-    return holders[0]
+        raise ValueError(f"Several worktrees hold these files: {names}. {choose}")
+    if holders:
+        return holders[0], claims, (
+            "These files are in a worktree, not the project folder. The harness can't tell who saved them, "
+            "so confirm that they are this author's work before you judge them. ")
+    if len(missing) == len(claims):
+        if worktrees is None:
+            raise ValueError(f"No submitted files were found in {root}, and Git could not list its worktrees. "
+                             "Check access to the repository, or name the files with --submission")
+        raise ValueError(f"No submitted files were found in {root}" + (" or its worktrees" if worktrees else "")
+                         + ". Save the work in the author's assigned paths, or name the files with --submission")
+    return root, paths, f"Nothing was found at {', '.join(missing)}. " if missing else ""
 
 
-def _check_named(root: Path, paths: list[str], changed: set[str]) -> None:
-    """A mistyped path must not silently shrink the review. A deleted file is still reviewable."""
+def _check_named(root: Path, paths: list[str], author: dict) -> None:
+    """A mistyped path must not silently shrink the review."""
+    if not paths:
+        raise ValueError("--submission names no files")
     for path in paths:
-        if path.replace("\\", "/") not in changed and not _files(root, [path]):
+        if not _holds(root, path) and not _deleted(root, path, author):
             raise ValueError(f"No files were found at {path} in {root}. Check --submission")
 
 
@@ -161,18 +218,20 @@ def link(data: Path, author: dict, reviewer: dict, root: Path, *,
         if same:
             raise ValueError("This session already reviewed that turn")
     root = Path(root).resolve()
-    changed = set((author.get("last_git_check") or {}).get("changed") or [])
+    caution = ""
     if paths is None:
-        paths = _submitted_paths(author)
-        root = _submission_root(root, paths, changed)
+        root, paths, caution = _locate(root, author)
     else:
-        _check_named(root, paths, changed)
+        _check_named(root, paths, author)
     work = {
         "author_session": author_id, "author_role": author["role_id"], "author_turn": turn,
         "gate": gate, "work_item_id": work_item or author_id, "paths": paths,
-        "workflow_id": author["workflow_id"], "root": str(root),
+        "workflow_id": author["workflow_id"], "root": str(root), "caution": caution,
     }
-    digest, count = fingerprint(work)
+    try:
+        digest, count = fingerprint(work)
+    except ValueError as exc:
+        raise ValueError(f"In {root}: {exc}") from exc
     submission = f"{author_id}:{turn}"
     run, parent = _round(data, author, reviewer, work, submission)
     work["workflow_run_id"] = run
@@ -255,6 +314,7 @@ def instructions(state: dict) -> str:
         "\n\n## Review assignment\n"
         f"You are reviewing {work['author_role']} session {work['author_session']}, round {work['round']}. "
         f"The submission in {work['root']} was fingerprinted when you were admitted. Files: {work['files']}. "
+        f"{work.get('caution', '')}"
         "Finish with the usual record command and add `--review-decision-json -`. Send one JSON object on stdin. "
         'To accept, send `{"decision":"accept"}`. To send work back, send '
         '`{"decision":"return","findings":[{"severity":"high","expected":"Lids touch the eyes",'
