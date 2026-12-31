@@ -1,37 +1,28 @@
 ## Summary
 
-Fixes two faults that came to light after [#198](https://github.com/Reality-Rode/core/pull/198). A session whose project folder was deleted is recorded again, and setting up a project's Python no longer needs Git on PATH.
+In a Studio organization, a request to review something can now start as the specialist reviewer that the workflow offers for it, such as an art reviewer. Before, it started as the code reviewer unless the request named the specialist's role ID. This builds on [#207](https://github.com/Reality-Rode/core/pull/207), which does the same for requests to make something.
 
 ## Changes
 
-- `team_directories.py` treats a deleted folder as having no team, unless it was in an assigned folder. Until now the lookup failed, and the record was refused.
-- `session_hook.py` goes on without a `--repo` folder only for a saved session that has no team. A new session, or one with a team, is refused with "The folder does not exist".
-- `claude_hook.py` waits a day before it records a finished session whose folder is missing, because the folder can come back and its files can then be checked. After that, the record says that the project folder no longer exists. Codex and OpenCode use the same code.
-- `knowledge/store.py` loads GitPython only to read a document's history. GitPython fails to load where Git is not on PATH.
-- `ci.yml` also runs `test_claude_hook.py` in the Claude Code jobs, which include Windows.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1462`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/src/pipeline/session_hook.py#L1462) accepts requests for a review. Reviews of code, changes, tests, plans or security keep a workflow role, and so do requests that also ask for changes or only mention a review.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1471`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/src/pipeline/session_hook.py#L1471) chooses a reviewer from the workflow's `ticket_roles` if it fits clearly better than every step and one of its `routing_keywords` matches. Its ID must end in `-reviewer`, because only such a role can record a review.
+- [`packages/pipeline/tests/test_role_outside_workflow.py:L196`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/packages/pipeline/tests/test_role_outside_workflow.py#L196) adds tests with a made-up reviewer, and [`docs/ui-spec.md:L188`](https://github.com/Reality-Rode/core/blob/feat/specialist-reviewer-choice/docs/ui-spec.md#L188) describes the rule.
 
 ## Why
 
-- **Deleted folder:** after three refused attempts Reality Rode gives up on a session, and it removes the kept draft after 30 days. #198 caused this for deleted folders inside a Git checkout. On installations with assigned team folders it already happened before #198, for any deleted folder.
-- **Git on PATH:** since #198, `session_hook` loads the knowledge package when it starts. The check of a new project's Python runs without PATH, so on Windows it failed and the project was not ready.
-
-GitHub's checks missed both. The pipeline tests run only on Linux, where Python finds Git in `/usr/bin` even without PATH. The deleted-folder test ran outside any Git checkout and with no saved team folders, so it never reached the failing code.
+A code reviewer has no criteria for a sculpt or an animation, so a workflow can offer a reviewer who does. Nothing chose that role.
 
 ## Subsystem Impact
 
-Session records and new project setup.
+Role choice in Studio organizations whose `game-delivery` workflow lists a reviewer in `ticket_roles`, for every provider. Everything else starts as before. The ticket is read-only without assigned paths, and with them the role's folders still apply.
 
-- A deleted folder inside an assigned project is still refused, because its team can't be checked.
-- A finished session whose folder was deleted is now recorded after a day, not at the next session start. `complete` still records it at once.
-- A session that was already given up is not retried by itself. While its draft exists, `complete --session <id> --outcome unknown` records it.
+A review request that mentions code words, such as "Review the changes to the sculpt", stays with the code reviewer.
 
 ## Verification
 
 On Linux with Python 3.13:
 
-- Both faults were reproduced before the fix, and the new tests cover them on Linux.
-- Recovering a given-up session was tested on made-up records.
-- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 4,005 passed and 62 skipped.
-- An independent review found that the first version of this fix let new sessions start in the default organization when their worktree was missing, and that it skipped the Git check of a folder that was only moved for a while. Both are fixed and tested.
-
-**Not run:** nothing was tried on a Windows PC.
+- `pytest` in `packages/pipeline`: 3,917 passed, 38 skipped, 8 failed. The same 8 tests fail on `main` in this environment without the change. After a last small correction to two patterns, only the 223 tests for roles and sessions ran again, and they passed.
+- `python -m pipeline.ci_gate`: passed.
+- With one organization's roles and checks, all 29 pass with and without a specialist reviewer added to a scratch copy.
+- An independent review found code reviews that reached the specialist, mentions that counted as requests, and a role that could not record its review. These are fixed and tested.

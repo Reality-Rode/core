@@ -1187,6 +1187,24 @@ _MAKES_RE = re.compile(
     r"(?:we|i) (?:need|want)(?: you)? to )?"
     r"(?:add|animate|build|compose|create|draw|make|model|paint|produce|rig|sculpt|texture) ", re.IGNORECASE)
 
+_REVIEWS_RE = re.compile(
+    r"(?:^|[:.;!\n])[^\S\n]*(?:[-*] )?(?:please |now |let['\u2019]?s |(?:can|could) you (?:please )?|"
+    r"(?:we|i) (?:need|want)(?: you)? to )?(?:(?:do|perform|run|give me) )?"
+    r"(?:(?:independently |carefully |now )?(?:re-?)?(?:review(?! of | for )|critique|look over|give feedback on) |"
+    r"(?:(?:an?|the|another|independent|second|third|final|fresh|full|quick|visual|peer|art|3d) ){0,5}review(?: of| for|:) "
+    r"(?![^.:;\n]{0,200}\b(?:is|was|has|had|found|finished|failed|passed|said|says|showed)\b))", re.IGNORECASE)
+# The task also asks for changes, which a reviewer must not make.
+_CHANGES_RE = re.compile(
+    r"(?:^|[.:;,!\n]|\b(?:and|then) )[^\S\n]*(?:[-*] )?(?:please |now |then )?"
+    r"(?:address|adjust|apply|change|close|correct|delete|edit|fix|improve|modify|move|remove|rename|replace|resolve|save|update) ", re.IGNORECASE)
+_CODE_FILE_RE = re.compile(r"\bC#|\w\.(?:cginc|compute|cpp|cs|css|go|h|hlsl|html|java|js|json|py|rs|shader|sql|ts|tsx|ya?ml)\b", re.IGNORECASE)
+# A review of these is a code review, or is not about finished work.
+_NOT_SPECIALIST_REVIEW = (
+    "diff", "pr", "prs", "pull request", "pull requests", "branch", "commit", "commits", "merge", "repo", "repository", "codebase",
+    "changelist", "change", "changes", "test", "tests", "plan", "plans", "spec", "proposal",
+    "shader", "shaders", "collision", "collisions", "controller", "importer", "exporter", "pipeline", "method", "module",
+)
+
 _FAMILY_ALIASES: dict[str, set[str]] = {
     "planning": {"planning", "planner"},
     "coordination": {"coordination", "coordinator"},
@@ -1398,8 +1416,8 @@ def suggest_role(
 ) -> dict[str, Any]:
     """Suggest the active role whose metadata best matches the task context.
 
-    Studio and directory teams choose from the steps of the workflow. A request to make something can also choose a
-    specialist that the workflow offers as a ticket, unless tickets is False. If any other active role fits clearly
+    Studio and directory teams choose from the steps of the workflow. A request to make or review something can also
+    choose a specialist that the workflow offers as a ticket, unless tickets is False. If any other active role fits clearly
     better, outside_role only names it.
     """
     suggestion = _best_role(task, knowledge_dir, workflow_id, team=team)
@@ -1410,7 +1428,11 @@ def suggest_role(
         found, all_scores = wide.get("suggested_role"), wide.get("scores") or {}
         inside = max((all_scores.get(role, 0.0) for role in scores), default=0.0)
         workflow = workflow_id or _default_workflow(kdir)
-        if tickets and _asks_to_make(task):
+        if tickets and _asks_for_specialist_review(task):
+            reviewer = _specialist_reviewer(task, kdir, workflow, team)
+            if reviewer:
+                return reviewer
+        elif tickets and _asks_to_make(task):
             offered = [role for role, score in all_scores.items()
                        if role not in scores and round(score - inside, 3) >= _CLEARLY_HIGHER
                        and _ticket_allowed(kdir, workflow, role, team, [])]
@@ -1437,6 +1459,37 @@ def _asks_to_make(task: str) -> bool:
     return not any(_phrase_in(text, phrase) for phrase in (*_PROGRAMMING, *other))
 
 
+def _asks_for_specialist_review(task: str) -> bool:
+    """True if the task asks for a review, and mentions no code, security, tests or plans."""
+    text = _sanitize_task_for_routing(without_paste(task)).strip()
+    if not _REVIEWS_RE.search(text) or _MAKES_RE.search(text) or _CHANGES_RE.search(text) or _CODE_FILE_RE.search(text):
+        return False
+    text = _norm_text(text)
+    return not any(_phrase_in(text, phrase) for phrase in (*_PROGRAMMING, *_NOT_SPECIALIST_REVIEW, *INTENT_BOOSTS["security"]))
+
+
+def _specialist_reviewer(task: str, knowledge_dir: Path, workflow_id: str, team: _TeamAdmission | None) -> dict[str, Any] | None:
+    """Return the ticket reviewer that fits clearly better than every step, or None.
+
+    Specialists who made the work often match it better than its reviewer does, so they are not compared.
+    """
+    from .role_injection_export import discover_roles
+
+    steps = load_workflow_steps(knowledge_dir, workflow_id, team=team)
+    reviewers = {role["id"] for role in discover_roles(knowledge_dir)
+                 if role["id"] not in steps and review_events.gate_for_role(role["id"]) == "review"
+                 and _ticket_allowed(knowledge_dir, workflow_id, role["id"], team, [])}
+    if not reviewers:
+        return None
+    match = _best_role(task, knowledge_dir, workflow_id, team=team, outside_steps=True, only={*steps, *reviewers})
+    scores = match.pop("scores", None) or {}
+    found = match.get("suggested_role")
+    clear = found in reviewers and round(
+        scores.get(found, 0.0) - max((scores.get(step, 0.0) for step in steps), default=0.0), 3) >= _CLEARLY_HIGHER
+    keyword = any(item.startswith("routing_keyword:") for item in match.get("matched_signals") or [])
+    return match if clear and keyword and match["confidence"] >= SUGGESTION_THRESHOLD else None
+
+
 def _role_offer(knowledge_dir: Path, workflow_id: str, role: str, team: _TeamAdmission | None) -> dict[str, Any]:
     """Say which ticket or local workflow offers a role that is not a step of the selected workflow."""
     from .role_injection_export import discover_workflows
@@ -1459,7 +1512,7 @@ def _role_offer(knowledge_dir: Path, workflow_id: str, role: str, team: _TeamAdm
 
 def _best_role(
     task: str, knowledge_dir: Path | None, workflow_id: str | None,
-    *, team: _TeamAdmission | None, outside_steps: bool = False,
+    *, team: _TeamAdmission | None, outside_steps: bool = False, only: set[str] | None = None,
 ) -> dict[str, Any]:
     """Match the task to a role. The scores are returned only when a role was matched by its metadata."""
     from .role_injection_export import discover_active_docs
@@ -1508,7 +1561,7 @@ def _best_role(
             }
         if outside_steps:
             excluded = team.excluded_ids if team is not None else ()
-            roles = [role for role in roles if role["id"] not in excluded]
+            roles = [role for role in roles if role["id"] not in excluded and (only is None or role["id"] in only)]
         else:
             roles = [role for role in roles if role["id"] in steps]
     norm_task = _norm_text(active_task)
