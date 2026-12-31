@@ -45,8 +45,16 @@ If you set up the RealityRode knowledge server by hand, remove that entry. The p
 - **If a role has assigned paths**, patches to other files are stopped. Other shell commands can still write there, and the record reports it.
 - **A finished task** is recorded by Codex with its outcome, or with `$realityrode:complete`. Codex may ask you to allow the command, because it saves outside your project. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask Codex. Its session notes hold the commands.
-- **Agents** that Codex starts get their own role and record.
+- **Agents** that Codex starts get their own role and record. See [role agents](#role-agents) to choose the role by name.
 - **A session that grows too large** gets a warning during the work, by default at 100,000 and 150,000 tokens. You and Codex both see it. Compacting clears it.
+
+## Role agents
+
+You can give a project one Codex agent for each role, such as `rr-reviewer`, with the role's suggested model. Run the command from step 2 of the install, but replace `setup` with `agents --project "<your project folder>"`. It shows what it would write. Add `--write` to save the files.
+
+The files go to `.codex/agents` in the project. Codex reads them only in a project you trust. Then ask, for example, "Use rr-reviewer to check this change". After a RealityRode update, run the command again.
+
+The plugin must be installed, because an agent file can't remove Codex's edit tools. The plugin gives the agent its role's rules and stops its edits.
 
 ## Update
 
