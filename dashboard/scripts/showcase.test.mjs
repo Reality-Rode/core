@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  cardLabel, chosenVersion, excludedWords, excludingFolder, fileName, folderName, mediaCount, noPreviews, notStoredWords, previewTitle,
-  previewUrl, previousVersion, readPreviews, sizeWords, splitPreviews, versionWords,
+  activeRun, cardLabel, chosenVersion, excludedWords, excludingFolder, fileName, folderName, mediaCount, noPreviews, notStoredWords, previewTitle,
+  previewUrl, previousVersion, readPreviews, SAMPLE_RULE, sampleNote, sizeWords, splitPreviews, stopsSample, versionWords,
 } from "../src/lib/showcase.ts";
 
 const NOW = Date.parse("2026-12-30T12:00:00Z");
@@ -56,9 +56,34 @@ test("titles, folders, addresses and sizes read plainly", () => {
   assert.equal(previewUrl("studio", sha), `/api/orgs/studio/previews/${sha}`);
   assert.equal(previewUrl("studio", sha, true), `/api/orgs/studio/previews/${sha}/thumb`);
   assert.deepEqual([12, 1500, 999_900, 12_340_000].map(sizeWords), ["12 bytes", "2 KB", "1 MB", "12.3 MB"]);
-  assert.deepEqual([1, 4].map(mediaCount), ["1 image or video", "4 images and videos"]);
+  assert.deepEqual([1, 4].map(mediaCount), ["1 image, video or sample", "4 images, videos and samples"]);
   assert.equal(cardLabel(preview("logo", { pinned: true, versions: [version(1, { at: ago(5), stored: false, reason: "missing" })] }), NOW),
     "Open image: logo.png, pinned, 5 min ago, The saved copy is missing");
+});
+
+test("a sample says that it waits for Run, and where it can't run", () => {
+  const sample = preview("demo", { source: "shared", name: "demo/index.html", kind: "sample", title: "Menu" });
+  assert.equal(cardLabel(sample, NOW), "Open sample: Menu, runs when you choose Run, 1 hour ago");
+  assert.doesNotMatch(cardLabel(preview("logo"), NOW), /Run/);
+  assert.match(SAMPLE_RULE, /no internet access and cannot see the dashboard/);
+  assert.equal(sampleNote(version(1), true), null);
+  assert.equal(sampleNote(version(1), false), "Open the dashboard on your computer to run this.");
+  for (const available of [true, false]) {
+    assert.equal(sampleNote(version(1, { stored: false, reason: "missing" }), available), "The saved copy is missing");
+  }
+});
+
+test("a run ends with its version, and with a run or a removal in another tab", () => {
+  const run = { run: "r-1", url: "http://localhost:1/t/", sha: version(1).sha };
+  assert.equal(activeRun(run, version(1)), run);
+  // A board refresh brings new objects for the same version and must not touch the frame.
+  assert.equal(activeRun(run, version(1, { number: 2 })), run);
+  assert.equal(activeRun(run, version(2)), null);
+  assert.equal(activeRun(run, version(1, { stored: false })), null);
+  assert.equal(activeRun(null, version(1)), null);
+  assert.equal(stopsSample({ type: "run" }, "v-1"), true);
+  assert.equal(stopsSample({ type: "removed", id: "v-1" }, "v-1"), true);
+  assert.equal(stopsSample({ type: "removed", id: "v-2" }, "v-1"), false);
 });
 
 test("excluding a folder covers the folders inside it and nothing beside it", () => {

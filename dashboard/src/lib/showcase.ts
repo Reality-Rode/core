@@ -1,8 +1,8 @@
-// Rules for the images and video on the Projects page. Imported by node tests, so
+// Rules for the images, video and samples on the Projects page. Imported by node tests, so
 // keep it free of "@/" paths and .tsx files.
 import { agoWords } from "./projectBoard.ts";
 
-export type PreviewKind = "image" | "video";
+export type PreviewKind = "image" | "video" | "sample";
 export type PreviewVersion = {
   sha: string; at: string; number: number; size: number; width: number | null; height: number | null;
   thumb: boolean; stored: boolean; reason?: string | null;
@@ -82,10 +82,29 @@ export const excludedWords = (excluded: boolean) => excluded
   ? "New files from this folder will not be picked up in any project of this organization."
   : "New files from this folder will be picked up again in every project of this organization.";
 
-export const mediaCount = (count: number) => count === 1 ? "1 image or video" : `${count} images and videos`;
+export const mediaCount = (count: number) => count === 1 ? "1 image, video or sample" : `${count} images, videos and samples`;
+
+export const SAMPLE_WORDS = "Sample, runs when you choose Run";
+export const SAMPLE_RULE = "Samples have no internet access and cannot see the dashboard.";
+export type SampleRun = { run: string; url: string; sha: string };
+// What one dashboard tab tells the others.
+export type SampleMessage = { type: "run" } | { type: "removed"; id: string };
+
+// Why there is no Run button.
+export function sampleNote(version: PreviewVersion, available: boolean): string | null {
+  return notStoredWords(version) ?? (available ? null : "Open the dashboard on your computer to run this.");
+}
+
+// A run belongs to the version it was started for, while that version still has a saved copy.
+export const activeRun = (run: SampleRun | null, version: PreviewVersion) =>
+  run && run.sha === version.sha && version.stored ? run : null;
+
+// Only one sample runs at a time, so a run in any tab ends the others.
+export const stopsSample = (message: SampleMessage, id: string) =>
+  message.type === "run" || (message.type === "removed" && message.id === id);
 
 export function cardLabel(preview: Preview, now: number): string {
   const version = preview.versions[0];
-  return [`Open ${preview.kind}: ${previewTitle(preview)}`, preview.pinned ? "pinned" : null, agoWords(version.at, now),
+  return [`Open ${preview.kind}: ${previewTitle(preview)}`, preview.kind === "sample" ? "runs when you choose Run" : null, preview.pinned ? "pinned" : null, agoWords(version.at, now),
     versionWords(preview.versions, version.sha), notStoredWords(version)].filter(Boolean).join(", ");
 }
