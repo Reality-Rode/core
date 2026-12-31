@@ -1,33 +1,35 @@
 ## Summary
 
-Back up one organization's live records and definitions to a folder outside every checkout, and restore them to a new folder. Refs [#128](https://github.com/Reality-Rode/core/issues/128). Keeping live records outside the checkout follows in a second pull request.
+Let the owner keep live records in a folder outside every checkout, so that removing a worktree cannot delete them. Refs [#128](https://github.com/Reality-Rode/core/issues/128). This is off by default. Nothing moves until the owner previews and confirms a move for one checkout.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/record_backup.py:L225-L491`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/packages/pipeline/src/pipeline/record_backup.py#L225-L491) copies files without following links, uses SQLite's backup API, and reads each kind of record under the harness lock that its writers use.
-- [`packages/pipeline/src/pipeline/record_backup.py:L492-L643`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/packages/pipeline/src/pipeline/record_backup.py#L492-L643) writes and checks the SHA-256 manifest, and lists complete backups only.
-- [`packages/pipeline/src/pipeline/record_backup.py:L644-L764`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/packages/pipeline/src/pipeline/record_backup.py#L644-L764) creates a backup, records failures and interruptions, skips a run when a recent backup exists, and applies retention.
-- [`packages/pipeline/src/pipeline/record_backup.py:L765-L850`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/packages/pipeline/src/pipeline/record_backup.py#L765-L850) restores to a new or empty folder and adds the `backup`, `list`, `status`, `verify` and `restore` commands.
-- [`packages/pipeline/tests/test_record_backup.py:L1-L1024`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/packages/pipeline/tests/test_record_backup.py#L1-L1024) covers the cases below with synthetic organizations.
-- [`docs/record-backups.md:L1-L73`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/docs/record-backups.md#L1-L73) explains backups, scheduling and restore.
-- [`docs/roadmap.md:L18`](https://github.com/Reality-Rode/core/blob/feat/record-backup-128/docs/roadmap.md#L18) adds the issue and what remains.
+- [`packages/pipeline/src/pipeline/records_location.py:L46-L95`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_location.py#L46-L95) finds the records folder through an ignored settings file in the checkout. It stops with an error if that file or the folder is missing, damaged or incomplete, and never starts an empty history.
+- [`packages/pipeline/src/pipeline/records_move.py:L122-L189`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L122-L189) refuses to move while sessions or managed runs are active, and previews a move.
+- [`packages/pipeline/src/pipeline/records_move.py:L192-L359`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L192-L359) copies and checks every organization, then switches the checkout as the last step. The original stays.
+- [`packages/pipeline/src/pipeline/records_move.py:L362-L432`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L362-L432) removes the original only after a separate confirmation, and refuses if any original file changed.
+- [`packages/pipeline/src/pipeline/orgs.py:L116`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/orgs.py#L116) and [`packages/pipeline/src/pipeline/session_hook.py:L895`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/session_hook.py#L895) stop programs that started before a move from writing to the original.
+- [`packages/pipeline/src/pipeline/claude_receiver.py:L73`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/claude_receiver.py#L73) makes a running token use receiver follow a move.
+- [`packages/pipeline/src/pipeline/record_backup.py:L75`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L75) backs up moved records from their new place.
+- [`dashboard/server/liveDataPlugin.ts:L431`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/liveDataPlugin.ts#L431) makes a running dashboard follow the setting.
+- [`packages/pipeline/tests/test_records_move.py:L1-L480`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_move.py#L1-L480) and [`packages/pipeline/tests/test_records_location.py:L1-L130`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_location.py#L1-L130) cover the cases below with synthetic records.
+- [`docs/records-location.md:L1-L66`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/docs/records-location.md#L1-L66) explains the move, going back and recovery.
 
 ## Why
 
-Git ignores live records, so `git worktree remove` deletes them without a warning. The repository had no way to back them up.
+Git ignores live records, and `git worktree remove` deletes them without a warning. [Backups](https://github.com/Reality-Rode/core/pull/131) make that recoverable. This prevents it.
 
 ## Subsystem Impact
 
-Pipeline records. This adds a separate command. Existing record locations and writers do not change, and nothing is scheduled.
+Every part that reads or writes live records now asks one function for the folder: the harness, Claude Code hooks, Studio, dashboard, knowledge server and backups. Without the settings file they use the same folders as before.
 
 ## Verification
 
-On Windows with Python 3.13.11:
+On Windows with Python 3.13.11, with synthetic records only:
 
-- `python -B -m pytest -q tests/test_record_backup.py`: 72 passed, 2 skipped (Linux-only cases). Covers separate organizations, backups during active writes, live edits that must not fail, interrupted and killed backups, a full disk, damaged files, restore after `git worktree remove`, refused overwrites, retention, link escapes, long paths, and new folders under `data/`.
-- Eleven safeguards were each removed in turn. The tests failed every time.
-- Full pipeline suite, run in six parallel parts: 2,435 passed, 28 skipped. Later changes ran against the backup tests only: two cases for owner choices and unknown folders, private folder permissions on Linux, reporting an interrupted backup that started in the same second as the last one, and the fixes from a final review. Later merges from `main` are checked by CI.
+- Move, location, backup, Claude Code hook, token use and project board tests pass. They cover a failure at every step of a move, sessions that write during the copy, writers that were waiting during the switch, a missing or damaged folder, a second checkout, another drive, and a changed or missing original.
+- Dashboard server tests for live data and the project board: 27 passed.
 
-An independent code review and a security review found problems, and this version fixes them. The largest were a command that could back up the wrong checkout, retention that could replace good backups with empty ones, and live writes that could fail on Windows during a backup. A final review found that Git's placeholder files hid a recreated checkout from the empty-records check, which is also fixed.
+Two earlier independent reviews found problems, and this version fixes them. **The latest fixes are still being reviewed, so this stays a draft.**
 
-Not run: Linux (CI covers it), a real organization's records, or a scheduled task.
+Not run: Linux (CI covers it), or a move of a real organization's records.

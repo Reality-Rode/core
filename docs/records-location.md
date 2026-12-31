@@ -29,7 +29,7 @@ python -B -m pipeline.records_move move --repo /path/to/checkout --confirm <code
 - an organization's project folder is inside the records
 - the new location already has files, or not enough space
 
-It also stops if records change during the copy. Start the dashboard again after the move, and check that the history looks right.
+It also stops if records change during the copy. `changed_in_original` lists files that a program still wrote to the original during the switch, and `status` checks again. The records folder does not have those changes, so compare them yourself. Start the dashboard again after the move, and check that the history looks right.
 
 Edit history names the folder it was recorded in, so the move updates those rows. `edit_records_from_elsewhere` counts rows that named another folder already. They are kept and do not count as evidence for this checkout.
 
