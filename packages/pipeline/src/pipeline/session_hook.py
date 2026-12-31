@@ -1974,7 +1974,7 @@ def admit_session(
                       "matched_signals": ["existing-assignment"]}
     elif new_session or state.get("completed"):
         # Assigned paths and the parent of an agent already set the limits, so the request adds no edit rights.
-        # Claude Code names its agents. A later task in one of its sessions shares the run of the first.
+        # Claude Code and OpenCode name their agents. A later task in one of its sessions shares the run of the first.
         agent = "/" in claude_session if claude_session else state.get("workflow_run_id") not in (None, session_id)
         assigned = parsed_assigned is not None or state.get("assigned_paths") is not None
         suggestion = choose_start_role(task, kdir, effective_wf, team=team, may_edit=not (agent or assigned))
@@ -2084,7 +2084,7 @@ def admit_session(
         }
     )
     if claude_session and "claude_usage" not in state:
-        # Requests from here on belong to this task. Claude Code can run several tasks in one session.
+        # Requests from here on belong to this task. One session can hold several tasks.
         owner, _, agent = claude_session.partition("/")
         state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"]}
     if parsed_assigned is not None:
@@ -3841,7 +3841,7 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--label", default=None, help="Save this instead of the task text")
-    p_admit.add_argument("--claude-session", default=None, help="The Claude Code session, or session/agent, to measure")
+    p_admit.add_argument("--claude-session", default=None, help="The Claude Code or OpenCode session, or session/agent, to measure")
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")

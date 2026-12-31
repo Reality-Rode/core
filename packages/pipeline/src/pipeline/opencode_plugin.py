@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 
-from . import claude_doctor, claude_hook, opencode_hook
+from . import claude_agents, claude_doctor, claude_hook, opencode_hook
 from .org_resolver import find_code_root
 from .records_location import RecordsLocationError
 
@@ -41,6 +41,33 @@ def setup(argv: list[str], launcher: list[str]) -> int:
           f"  \"plugin\": [{json.dumps(path.as_uri())}]\n\nThen start OpenCode in your project, send a message and run "
           "/realityrode-check.")
     return 0
+
+
+def agents(org_id: str | None) -> dict[str, dict]:
+    """Return OpenCode's settings for one agent per role. The plugin adds them at each start, so they are never out of date.
+
+    They name no model. An agent then uses the model of the session, which is sure to exist.
+    """
+    found = {}
+    for ident, path in claude_agents.active_roles(org_id).items():
+        _, description, text, may_edit = claude_agents.describe(path.read_text(encoding="utf-8").replace("\r\n", "\n"))
+        found[claude_agents.agent_name(ident)] = {
+            "description": description, "mode": "subagent", "prompt": text, **({} if may_edit else {"permission": {"edit": "deny"}})}
+    return found
+
+
+def print_agents(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="realityrode.py agents", description="Print the agents that the plugin adds")
+    parser.add_argument("--org")
+    print(json.dumps(agents(parser.parse_args(argv).org)))
+    return 0
+
+
+def _agents(org_id: str | None) -> claude_doctor.Check:
+    try:
+        return "OK", "Role agents", f"{len(agents(org_id))} available, such as rr-reviewer."
+    except (OSError, ValueError) as exc:
+        return "FAIL", "Role agents", f"None were added: {exc}."
 
 
 def _opencode() -> claude_doctor.Check:
@@ -79,6 +106,7 @@ def doctor(argv: list[str], launcher: list[str]) -> int:
         ("OK", "Interpreter", f"{sys.executable}, Python {sys.version.split()[0]}"),
         claude_doctor._harness(find_code_root()),
         claude_doctor._organization(adapter, project),
+        _agents(args.org),
         claude_doctor._knowledge(launcher),
         claude_doctor._last_hook(adapter, project, args.session),
     ], args.json)

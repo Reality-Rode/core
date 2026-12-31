@@ -80,8 +80,9 @@ class OpenCode:
             OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_DISABLE_LSP_DOWNLOAD="1")
         self.plugins: list[str] = []
 
-    def run(self, prompt: str, script: Script, *arguments: str, resume: str | None = None, provider: str = "offline") -> Run:
-        """Run one `opencode run`."""
+    def run(self, prompt: str, script: Script, *arguments: str, resume: str | None = None, provider: str = "offline",
+            used: Callable[[int], dict[str, int]] = lambda number: {"prompt": 100, "output": 7}) -> Run:
+        """Run one `opencode run`. `used` gives the token counts of each reply, or nothing."""
         requests: list[Request] = []
         errors: list[str] = []
         lock = threading.Lock()
@@ -103,15 +104,17 @@ class OpenCode:
             def do_POST(self) -> None:
                 request = Request(json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0))))
                 calls: list[dict[str, Any]] = []
+                counts = {"prompt": 100, "output": 7}
                 with lock:
-                    if request.body.get("tools"):  # Otherwise OpenCode asks for a title.
+                    if request.body.get("tools"):  # Otherwise OpenCode asks for a title or a summary.
                         requests.append(request)
+                        counts = used(len(requests))
                 if request.body.get("tools"):
                     try:
                         calls = script(request)
                     except Exception as exc:  # Reported below, not lost in a server thread.
                         errors.append(repr(exc))
-                body = _events(calls)
+                body = _events(calls, counts)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Content-Length", str(len(body)))
@@ -155,13 +158,17 @@ class Run:
         return self.events[0]["sessionID"]
 
 
-def _events(calls: list[dict[str, Any]]) -> bytes:
+def _events(calls: list[dict[str, Any]], used: dict[str, int]) -> bytes:
     delta = {"role": "assistant", "tool_calls": [{"index": index, **item} for index, item in enumerate(calls)]} if calls else {
         "role": "assistant", "content": "done"}
     chunk = {"id": "reply", "object": "chat.completion.chunk", "created": 1, "model": "scripted"}
     chunks = [{**chunk, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
-              {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if calls else "stop"}],
-               "usage": {"prompt_tokens": 100, "completion_tokens": 7, "total_tokens": 107}}]
+              {**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if calls else "stop"}]}]
+    if used:
+        chunks[1]["usage"] = {
+            "prompt_tokens": used["prompt"], "completion_tokens": used["output"], "total_tokens": used["prompt"] + used["output"],
+            "prompt_tokens_details": {"cached_tokens": used.get("cached", 0)},
+            "completion_tokens_details": {"reasoning_tokens": used.get("reasoning", 0)}}
     return ("".join(f"data: {json.dumps(item)}\n\n" for item in chunks) + "data: [DONE]\n\n").encode()
 
 

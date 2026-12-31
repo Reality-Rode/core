@@ -3,8 +3,9 @@ import io
 import json
 from pathlib import Path
 import sys
+import time
 
-from pipeline import opencode_hook, opencode_plugin
+from pipeline import claude_usage, opencode_hook, opencode_plugin
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -169,6 +170,40 @@ def test_commands_fit_the_users_shell_on_windows(fire, monkeypatch, shell, start
     assert f"`{start}python.exe' " in path.read_text(encoding="utf-8")
 
 
+def test_a_reply_counts_once_and_only_with_counts(fire):
+    def reply(ident, **tokens):
+        return {"id": ident, "at": 1.9e12, "model": "m", "provider": "xai",
+                "tokens": {"input": 60, "output": 4, "reasoning": 3, "cache": {"read": 40, "write": 0}, **tokens}}
+
+    fire("UserPromptSubmit", prompt=IMPLEMENT)
+    empty = reply("msg_3", input=0, output=0, reasoning=0, cache={"read": 0, "write": 0})
+    first = fire("Stop", usage=[reply("msg_1"), {**reply("msg_2"), "model": "@cf/a model+"}, empty, reply("msg_4", input=None), {"id": "msg_5"}])
+    path = fire.data / "opencode-usage" / f"{SESSION}.jsonl"
+    path.write_text(path.read_text(encoding="utf-8") + '{"at": 1', encoding="utf-8")  # A write was cut off.
+    assert first["usage_saved"] and fire("Stop", usage=[reply("msg_1"), reply("msg_6")])["usage_saved"]
+    saved = claude_usage.requests(fire.data, SESSION)
+    assert [(item["input"], item["cached"], item["output"], item["reasoning"]) for item in saved] == [(100, 40, 7, 3)] * 3
+    assert {item["model"] for item in saved} == {"m", "@cf/a model+"}
+
+
+def test_counts_that_cannot_be_saved_do_not_stop_the_event(fire):
+    fire("UserPromptSubmit", prompt=IMPLEMENT)
+    (fire.data / "opencode-usage").write_text("in the way", encoding="utf-8")
+    counts = {"id": "msg_1", "at": 1.9e12, "model": "m", "provider": "xai",
+              "tokens": {"input": 60, "output": 4, "reasoning": 3, "cache": {"read": 40, "write": 0}}}
+    reply = fire("PostToolUse", tool_name="Edit", tool_use_id="one", tool_input={"file_path": "a.py"}, usage=[counts])
+    assert "usage_saved" not in reply and "systemMessage" not in reply
+    assert len(list((fire.data / "opencode-sessions" / SESSION / "actions").glob("*.json"))) == 1
+
+
+def test_each_role_has_an_agent():
+    agents = opencode_plugin.agents(None)
+    roles = opencode_plugin.claude_agents.active_roles(None)
+    assert {opencode_plugin.claude_agents.role_of(name) for name in agents} == set(roles)
+    assert agents["rr-reviewer"]["permission"] == {"edit": "deny"} and "permission" not in agents["rr-implementer"]
+    assert "`role-reviewer`" in agents["rr-reviewer"]["prompt"] and "model" not in agents["rr-reviewer"]
+
+
 def test_setup_keeps_a_file_that_someone_else_wrote(tmp_path):
     path = tmp_path / "realityrode.js"
     opencode_plugin.build(path, ["python", "a b.py"])
@@ -178,3 +213,18 @@ def test_setup_keeps_a_file_that_someone_else_wrote(tmp_path):
     with pytest.raises(opencode_plugin.claude_hook.HookError, match="was not created"):
         opencode_plugin.build(path, ["python"])
     assert path.read_text(encoding="utf-8") == "mine"
+
+
+def test_a_compaction_ends_the_warning(fire):
+    def call(number, size, **changes):
+        reply = {"id": f"msg_{number}", "at": time.time() * 1000, "model": "m", "provider": "xai", **changes,
+                 "tokens": {"input": size, "output": 4, "reasoning": 0, "cache": {"read": 0, "write": 0}}}
+        return fire("PostToolUse", tool_name="Bash", tool_use_id=f"call-{number}", tool_input={"command": "ls"}, usage=[reply])
+
+    fire("UserPromptSubmit", prompt=IMPLEMENT)
+    assert "Save your progress" in call(1, 120_000)["systemMessage"]
+    assert "/compact" in call(2, 195_000)["systemMessage"]
+    fire("SessionStart", source="compact")
+    assert _record(fire)["watchdog"]["verdict"] == "ok"
+    assert "systemMessage" not in call(3, 20_000) and _saved(fire)["warned"] == "ok"
+    assert _record(fire)["watchdog"]["verdict"] == "ok"

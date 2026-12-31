@@ -1,4 +1,4 @@
-"""Write one agent file for each role, for Claude Code or Codex.
+"""Describe one agent for each role, and write the files for Claude Code or Codex.
 
 A file names the role, its model and, for Claude Code, the tools it must not have. Codex has no setting
 for that, so there only the edit check stops an agent. The role's instructions and
@@ -37,12 +37,10 @@ def role_of(agent_type: str) -> str | None:
     return f"role-{match.group(1)}" if match else None
 
 
-def render(path: Path, app: str = "claude-code") -> str:
-    """Return the agent file for one role definition."""
-    codex = app == "codex"
-    from .injector import _parse_frontmatter, resolve_model_hint  # Every hook imports this module.
+def describe(source: str) -> tuple[dict, str, str, bool]:
+    """Return a role definition with its agent's description and instructions, and whether it may edit."""
+    from .injector import _parse_frontmatter  # Every hook imports this module.
 
-    source = path.read_text(encoding="utf-8").replace("\r\n", "\n")
     role, body = _parse_frontmatter(source), source.split("---", 2)[2]
     ident = str(role["id"])
     if role_of(agent_name(ident)) != ident:
@@ -53,18 +51,6 @@ def render(path: Path, app: str = "claude-code") -> str:
     # The first sentence of a role says what it does, which is what Claude needs to choose it.
     plain = re.sub(r"^#.*$|[\x00-\x1f\x7f-\x9f]", " ", body, flags=re.M)
     summary = re.split(r"(?<=[.!?])\s", " ".join(plain.split()), maxsplit=1)[0]
-    model = effort = ""
-    if hint := str(resolve_model_hint(role, "openai" if codex else "anthropic") or ""):
-        model, _, effort = hint.rpartition("/")[2].partition("#")
-        if not _MODEL.fullmatch(model) or effort and effort not in (_CODEX_EFFORTS if codex else _EFFORTS):
-            raise ValueError(f"{APPS[app][0]} can't use the model hint of {ident}: {hint}")
-    # JSON strings are valid YAML and TOML, whatever the role's text contains.
-    description = json.dumps(f"RealityRode role {ident}. {summary}", ensure_ascii=False)
-    note = f"{_GENERATED}{path.name}. Do not edit. Source checksum: {hashlib.sha256(source.encode()).hexdigest()}"
-    lines = ["---", note, f"name: {agent_name(ident)}", f"description: {description}",
-             *([f"model: {model}"] if model else []), *([f"effort: {effort}"] if effort else [])]
-    if "edit-code" in forbidden:
-        lines.append(f"disallowedTools: {', '.join(EDIT_TOOLS)}")
     text = [
         f"You have the RealityRode role `{ident}`. RealityRode sends you the role's instructions, policies and limits when "
         "you start. Follow them within the task you were given.",
@@ -74,20 +60,55 @@ def render(path: Path, app: str = "claude-code") -> str:
     ]
     if contract := " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", str(role.get("output_contract") or "")).split()):
         text.append(f"Reply with: {contract}")
+    return role, f"RealityRode role {ident}. {summary}", "\n\n".join(text), "edit-code" not in forbidden
+
+
+def render(path: Path, app: str = "claude-code") -> str:
+    """Return the agent file for one role definition."""
+    from .injector import resolve_model_hint
+
+    codex = app == "codex"
+    source = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    role, description, text, may_edit = describe(source)
+    ident = str(role["id"])
+    model = effort = ""
+    if hint := str(resolve_model_hint(role, "openai" if codex else "anthropic") or ""):
+        model, _, effort = hint.rpartition("/")[2].partition("#")
+        if not _MODEL.fullmatch(model) or effort and effort not in (_CODEX_EFFORTS if codex else _EFFORTS):
+            raise ValueError(f"{APPS[app][0]} can't use the model hint of {ident}: {hint}")
+    # JSON strings are valid YAML and TOML, whatever the role's text contains.
+    description = json.dumps(description, ensure_ascii=False)
+    note = f"{_GENERATED}{path.name}. Do not edit. Source checksum: {hashlib.sha256(source.encode()).hexdigest()}"
+    lines = ["---", note, f"name: {agent_name(ident)}", f"description: {description}",
+             *([f"model: {model}"] if model else []), *([f"effort: {effort}"] if effort else [])]
+    if not may_edit:
+        lines.append(f"disallowedTools: {', '.join(EDIT_TOOLS)}")
     if codex:
         return "\n".join([
             note, f'name = "{agent_name(ident)}"', f"description = {description}", *([f'model = "{model}"'] if model else []),
             *([f'model_reasoning_effort = "{effort}"'] if effort else []),
-            f"developer_instructions = {json.dumps((chr(10) * 2).join(text), ensure_ascii=False)}", ""])
-    return "\n".join([*lines, "---", "", "\n\n".join(text), ""])
+            f"developer_instructions = {json.dumps(text, ensure_ascii=False)}", ""])
+    return "\n".join([*lines, "---", "", text, ""])
+
+
+def active_roles(org_id: str | None) -> dict[str, Path]:
+    """Return the ID and definition of each role that an organization uses."""
+    from .org_context import resolve_org
+
+    org = resolve_org(find_code_root(), org_id or "default")
+    return _roles(org.knowledge_dir, set(org.manifest.active_roles) if org.manifest else None)
+
+
+def _roles(knowledge_dir: Path, active: set[str] | None) -> dict[str, Path]:
+    from .role_injection_export import discover_roles
+
+    roles = {role["id"]: Path(role["path"]) for role in discover_roles(knowledge_dir)}
+    return {ident: path for ident, path in sorted(roles.items()) if active is None or ident in active}
 
 
 def generate(knowledge_dir: Path, active: set[str] | None = None, app: str = "claude-code") -> dict[str, str]:
     """Return the file name and content for each active role."""
-    from .role_injection_export import discover_roles
-
-    roles = {role["id"]: Path(role["path"]) for role in discover_roles(knowledge_dir)}
-    return {f"{agent_name(ident)}{APPS[app][2]}": render(path, app) for ident, path in sorted(roles.items()) if active is None or ident in active}
+    return {f"{agent_name(ident)}{APPS[app][2]}": render(path, app) for ident, path in _roles(knowledge_dir, active).items()}
 
 
 def _ours(content: str) -> bool:
