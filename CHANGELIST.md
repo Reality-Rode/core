@@ -1,25 +1,27 @@
 ## Summary
 
-Study whether Claude Code can run managed workflow steps with the guarantees Codex gives today (CC-13). No product code changes.
+Let each role keep its own methods, and record which one each session used.
 
 ## Changes
 
-- [`docs/plans/claude-isolation.md:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/docs/plans/claude-isolation.md#L1) compares the options, marks each guarantee and recommends one.
-- [`packages/pipeline/tests/claude_code/isolation/test_print_mode.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/test_print_mode.py#L1) tests the installed program with planted files, plugins, commands and variables.
-- [`packages/pipeline/tests/claude_code/isolation/test_agent_sdk.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/test_agent_sdk.py#L1) and [`packages/pipeline/tests/claude_code/isolation/test_container.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/test_container.py#L1) test the Agent SDK and a locked-down container. Both skip unless set up.
-- [`packages/pipeline/tests/claude_code/isolation/isolation_kit.py:L1`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/isolation/isolation_kit.py#L1) holds the strict flags and the check that runs before any text is sent.
-- [`packages/pipeline/tests/claude_code/claude_rig.py:L95`](https://github.com/Reality-Rode/core/blob/docs/claude-isolation-cc13/packages/pipeline/tests/claude_code/claude_rig.py#L95) also records text that is sent only to count tokens.
+- [`packages/pipeline/src/pipeline/methods.py`](https://github.com/Reality-Rode/core/blob/feat/role-methods/packages/pipeline/src/pipeline/methods.py) stores methods by team and role, with every revision, the session that wrote it, each use and each step result. Records can only be added.
+- [`packages/pipeline/src/pipeline/session_hook.py`](https://github.com/Reality-Rode/core/blob/feat/role-methods/packages/pipeline/src/pipeline/session_hook.py) adds the `method` command, shows a role its methods at admission and saves the chosen method and revision with each recorded turn.
+- [`packages/pipeline/src/pipeline/guide_library.py`](https://github.com/Reality-Rode/core/blob/feat/role-methods/packages/pipeline/src/pipeline/guide_library.py) can open the exact Guide revision that a method cites, unless it was withdrawn.
+- [`packages/pipeline/src/pipeline/claude_hook.py`](https://github.com/Reality-Rode/core/blob/feat/role-methods/packages/pipeline/src/pipeline/claude_hook.py) moves the Methods section to a file when a role's instructions are too long for Claude Code. Review instructions are no longer cut together with the last optional note.
+- [`packages/pipeline/tests/test_methods.py`](https://github.com/Reality-Rode/core/blob/feat/role-methods/packages/pipeline/tests/test_methods.py) covers ownership, revisions, permanent records and refused input. [`docs/methods.md`](https://github.com/Reality-Rode/core/blob/feat/role-methods/docs/methods.md) explains the commands.
 
 ## Why
 
-CC-14 needed an option chosen from evidence. The owner chose option A, the installed program.
+Guides hold knowledge that a team shares. Nothing held a role's own way of doing a job, so what one session learned was lost to the next. Scoring a way of working also needs a record of which one was used. This is the second step after recording returned work.
+
+**Please check this choice.** A role creates and revises its methods without approval, but a revision cannot remove a step yet. Removing a check is meant to need a reviewer's agreement, and that agreement does not exist yet.
 
 ## Subsystem Impact
 
-Documentation and tests only. The Claude Code jobs in CI also run the new print mode tests.
+Legacy session admission and recording, Guide reads and the Claude Code hook. A role without methods gets the same instructions as before. Methods grant no permissions. Managed runs and experiments do not use them. There is no score, introspection or Studio page yet.
 
 ## Verification
 
-- All 34 isolation tests pass offline on Windows with Claude Code 2.1.358, Agent SDK 0.2.205 and a Linux container.
-- No account was used and no request left the computer.
-- An independent review found two gaps in the first version. Both are closed and tested: messages from other sessions, and a check that sent the role instructions.
+- The pipeline test suite passes, including 17 new tests.
+- A method was created, chosen, recorded and dropped after completion through the command line in a disposable copy of the default organization.
+- Not yet tried by a live role. The new tests have not run on Windows.

@@ -705,6 +705,8 @@ def fit_pack(reply: dict[str, Any], room: int, file: Path) -> str:
     optional = [("## Not in Scope (Omitted)\n", omitted), ("## Handoff from Previous Step\n", handoff)]
     if feedback := re.search(r"(?<=\n)(## Reusable role feedback\n)(.+)", text):
         optional.append((feedback[1], feedback[2]))
+    if methods := re.search(r"(?<=\n)(## Methods\n)(These are your role's own recipes\. .+?)(?=\n\n?## |\Z)", text, re.S):
+        optional.append((methods[1], methods[2]))
     ids = list(reply.get("injected_ids") or [])
     kept = {reply.get("role_id"), *(reply.get("required_ids") or [])}
     position = text.find("## Injected Notes\n")
@@ -714,7 +716,10 @@ def fit_pack(reply: dict[str, Any], room: int, file: Path) -> str:
         if position < 0:
             break
         sections.append((item, position))
-    end = max(text.rfind("\n## Reusable role feedback\n"), 0) or text.rfind("\n## Not in Scope (Omitted)\n")
+    end = text.rfind("\n## Not in Scope (Omitted)\n")
+    # The harness adds these after the notes, so they are not part of the last note.
+    after = [text.rfind(f"\n## {name}\n") for name in ("Review assignment", "Reusable role feedback", "Methods")]
+    end = min([end, *(place for place in after if sections and place > sections[-1][1])])
     if handoff:
         end = min(end, text.find("\n## Handoff from Previous Step\n" + handoff))
     for index, (item, start) in enumerate(sections):
