@@ -1,29 +1,26 @@
 ## Summary
 
-Grok Build, xAI's coding command, can now use RealityRode. Each session gets a role and its rules, has its edits checked and is recorded. Refs [#162](https://github.com/Reality-Rode/core/issues/162).
+RealityRode now notices the end of a Grok Build session sooner. On a slow Windows computer it could miss it, and the session's work was then recorded up to a day late.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/grok_hook.py:L27`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/grok_hook.py#L27) reuses the Claude Code hook adapter and holds what differs in Grok Build.
-- [`packages/pipeline/src/pipeline/grok_plugin.py:L26`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/grok_plugin.py#L26) writes the plugin for this computer and adds the health check. The launcher and two skills are in `integrations/grok`.
-- [`packages/pipeline/src/pipeline/claude_hook.py:L433`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/claude_hook.py#L433) splits two steps out of the session start, so that Grok Build can use them. A session with assigned paths now also asks before it changes its limits through the OpenCode adapter, which was missing from that check.
-- [`packages/pipeline/src/pipeline/redaction.py:L19`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/redaction.py#L19) removes xAI keys from saved text.
-- [`packages/pipeline/src/pipeline/records_move.py:L146`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/packages/pipeline/src/pipeline/records_move.py#L146) moves Grok Build sessions with the other records.
-- [`.github/workflows/ci.yml:L288`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/.github/workflows/ci.yml#L288) runs the tests with the real program on Linux and Windows.
-- [`docs/grok-build.md:L1`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/docs/grok-build.md#L1) is the guide. [`docs/provider-parity.md`](https://github.com/Reality-Rode/core/blob/feat/grok-sessions/docs/provider-parity.md) lists what works and what is missing.
+- [`packages/pipeline/src/pipeline/session_end.py:L11`](https://github.com/Reality-Rode/core/blob/fix/grok-session-end/packages/pipeline/src/pipeline/session_end.py#L11) marks a session as ended and imports almost nothing. The Claude Code adapter uses it too, with no change in what it does.
+- [`integrations/grok/realityrode.py:L32`](https://github.com/Reality-Rode/core/blob/fix/grok-session-end/integrations/grok/realityrode.py#L32) sets that mark before it loads the adapter. If it can't, the adapter handles the event as before.
 
 ## Why
 
-RealityRode worked with Claude Code, Codex and OpenCode, but not with Grok Build.
+Grok Build stops a plugin's session-end hook after 1.5 seconds, whatever limit the plugin asks for. The hook loaded the whole adapter first. If that took too long, the session was never marked as ended, and the next session did not record its work. The work stayed saved and was recorded only after a day without activity.
+
+This most likely explains one failed run of the Grok Build tests on Windows. They run about ten times slower there than on Linux.
 
 ## Subsystem Impact
 
-- Grok Build drops text that a hook adds to a message. The role's rules therefore arrive with the first tool result, and edits are stopped until then. An answer without any tool call does not have the rules.
-- Grok Build also loads RealityRode's Claude Code plugin, which can't start there and stops every tool call. The new plugin replaces it. The guide says how to turn it off without the new plugin.
-- Nothing changes for people who do not install the plugin.
+- Only the end of a Grok Build session changes. Roles, edit checks and records stay the same.
+- A computer that needs more than 1.5 seconds just to start Python can still miss the end. The work is then recorded after a day, as before.
+- Existing plugins need no new setup.
 
 ## Verification
 
-- Grok Build 1.0.122 with scripted replies on Linux: admission, late role rules, a reviewer that cannot edit, agents, completion, a role change, a failing check, the size warning, a compaction and the knowledge server.
-- Unit tests cover the adapter. The Claude Code, Codex and OpenCode adapter tests still pass.
-- Not tested: a real model, an account, the full-screen terminal, the desktop app or a Mac. Token use and role agents are not built yet.
+- With Grok Build 1.0.122 on Linux and an adapter slowed by 1.6 seconds, the old hook left no mark and no record. The new one left both.
+- The hook takes about 30 ms instead of 90 ms on Linux.
+- A new test marks the end in a copy that has no adapter at all.
