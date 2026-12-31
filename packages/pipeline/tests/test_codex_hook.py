@@ -60,12 +60,37 @@ def test_an_agents_instructions_do_not_change_its_parent(fire):
     assert _saved(fire) == before and _saved(fire, f"{SESSION}-{AGENT}")["parent"] == SESSION
 
 
+def test_a_later_task_can_get_a_role_that_may_edit(fire, capsys):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    assert _saved(fire)["role"] == "role-reviewer"
+    assert codex_hook.main([f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}", "new-task",
+                            f"--session={SESSION}", "--task=Rename the total function"]) == 0
+    assert _saved(fire)["role"] == "role-implementer"
+
+
+def test_the_user_hears_once_about_a_large_session(fire, monkeypatch):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    assert fire("Stop") == {}
+    log = Path(os.environ["CODEX_HOME"]) / "sessions" / f"rollout-x-{SESSION}.jsonl"
+    log.parent.mkdir(parents=True)
+    usage = {"input_tokens": 160_000, "cached_input_tokens": 0, "output_tokens": 5, "reasoning_output_tokens": 0,
+             "total_tokens": 160_005}
+    events = [{"type": "session_meta", "payload": {"id": SESSION}},
+              *({"type": "event_msg", "timestamp": "2026-12-31T00:00:00Z", "payload": payload} for payload in (
+                  {"type": "task_started", "turn_id": "turn-1"},
+                  {"type": "token_count", "info": {"total_token_usage": usage, "last_token_usage": usage}}))]
+    log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    assert "/compact" in fire("Stop")["systemMessage"]
+    assert fire("Stop") == {}
+
+
 def test_every_file_in_a_patch_is_recorded(fire):
     fire("UserPromptSubmit", prompt="Implement the login form")
     text = ("*** Begin Patch\n*** Add File: a.py\n+*** Delete File: text.py\n*** Update File: old name.py\n*** Move to: new.py\n"
             "@@\n-x\n+y\n*** Delete File: gone.py\n*** End Patch")
+    # Codex names the folder of the call in `cwd` and the project in `workspace_cwd`.
     call = {"tool_name": "apply_patch", "tool_input": {"command": text}, "tool_use_id": "one",
-            "workspace_cwd": str(fire.project / "src")}
+            "cwd": str(fire.project / "src"), "workspace_cwd": str(fire.project)}
     fire("PostToolUse", **call)
     fire("PostToolUse", **call)  # The same event can arrive twice.
     assert [item["path"] for item in _actions(fire)] == ["src/a.py", "src/gone.py", "src/new.py", "src/old name.py"]
@@ -93,6 +118,11 @@ def test_setup_replaces_only_its_own_folder(tmp_path):
     (folder / codex_plugin._MARK).unlink()
     with pytest.raises(claude_hook.HookError, match="not created by this command"):
         codex_plugin.build(folder, launcher)
+
+
+def test_setup_refuses_a_misplaced_organization():
+    with pytest.raises(SystemExit):
+        codex_plugin.setup(["--org=acme"], [])
 
 
 def test_codex_shell_calls_are_noted():

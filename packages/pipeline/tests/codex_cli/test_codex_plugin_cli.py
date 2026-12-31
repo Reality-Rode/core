@@ -90,8 +90,10 @@ def test_the_tested_version_is_the_pinned_one():
 
 def test_a_session_is_admitted_and_recorded_without_manual_commands(codex, checkout, installed):
     def script(request):
-        return _done(request) if request.result("edit") else [
-            patch("edit", "*** Add File: src/a.py", "+x", "*** Update File: old.py", "@@", "-x = 1", "+x = 2")]
+        if not request.result("edit"):
+            return [patch("edit", "*** Add File: src/a.py", "+x", "*** Update File: old.py", "@@", "-x = 1", "+x = 2")]
+        return _done(request) if request.result("inside") else [
+            patch("inside", "*** Add File: b.py", "+x", workdir=str(codex.project / "src"))]
 
     active, checks = _doctor(codex, checkout)
     assert not active and "No hook has run" in checks["Last hook"][1] and "/hooks" in checks["Last hook"][1]
@@ -101,6 +103,9 @@ def test_a_session_is_admitted_and_recorded_without_manual_commands(codex, check
     assert session == first.session and saved["role_id"] == "role-implementer" and _problems(installed) == []
     assert _has(first.requests[0], saved["pack_text"])
     assert first.requests[0].sent.count(ACTIVE) == 1
+    saved_actions = (installed / "codex-sessions" / session / "actions").glob("*.json")
+    paths = {json.loads(path.read_text(encoding="utf-8")).get("path") for path in saved_actions}
+    assert paths - {None} == {"src/a.py", "src/b.py", "old.py"}
     active, checks = _doctor(codex, checkout, "--session", session)
     assert active, checks
     # Two more prompts, one of which reads like another role's work.
@@ -113,10 +118,10 @@ def test_a_session_is_admitted_and_recorded_without_manual_commands(codex, check
     codex.run("Implement something else", _done)
     [record] = _runs(installed)
     assert record["id"] == f"run-{session}-1" and record["outcome"] == "unknown"
-    assert "src/a.py" in json.dumps(record) and "old.py" in json.dumps(record)
+    assert record["git_check"]["changed"] == ["old.py", "src/a.py", "src/b.py"]
 
 
-def test_agents_have_their_own_records(codex, installed):
+def test_agents_have_their_own_records(codex, checkout, installed):
     def script(request):
         if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent:
             return [text("child done")] if request.result("child") else [patch("child", "*** Add File: child.txt", "+x")]
@@ -135,6 +140,8 @@ def test_agents_have_their_own_records(codex, installed):
     [record] = _runs(installed)
     assert record["id"] == f"run-{child}-1" and record["workflow_run_id"] == parent
     assert record["meter"]["source"] == "codex" and "child.txt" in json.dumps(record)
+    active, checks = _doctor(codex, checkout, "--session", child.removeprefix(f"{parent}-"))  # As an agent runs it.
+    assert active, checks
     # Each session is linked to its own turn.
     assert not set(sessions[child]["usage_turns"]) & set(sessions[parent]["usage_turns"])
 

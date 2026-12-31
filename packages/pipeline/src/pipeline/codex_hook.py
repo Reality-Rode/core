@@ -38,6 +38,17 @@ class Adapter(claude_hook.Adapter):
             os.environ.pop("CODEX_THREAD_ID", None)
         return super().harness(*command)
 
+    def run_id(self, key: str, state: dict[str, Any]) -> str:
+        # Under the run of another session, the harness would take a later task for an agent's and refuse it edit rights.
+        return state["harness_session"]
+
+    def prepare(self, event: dict[str, Any]) -> dict[str, Any]:
+        """Codex reports the folder of one call as `cwd`. The project is where the session was admitted."""
+        for key in dict.fromkeys((claude_hook._actor(event), claude_hook._identifier(event, "session_id"))):
+            if state := self.load(key):
+                return {**event, "cwd": state["project"], "call_folder": event.get("cwd")}
+        return event
+
     def measured(self, key: str, state: dict[str, Any]) -> list[str]:
         return []  # The harness reads Codex's own log.
 
@@ -59,26 +70,41 @@ class Adapter(claude_hook.Adapter):
         return {}
 
     def subagent_stop(self, event: dict[str, Any]) -> dict[str, Any]:
-        self._measure(claude_hook._actor(event))
-        return super().subagent_stop(event)
+        notice = self._measure(claude_hook._actor(event))
+        return {**super().subagent_stop(event), **notice}
 
     def stop(self, event: dict[str, Any]) -> dict[str, Any]:
-        self._measure(claude_hook._identifier(event, "session_id"))
-        return super().stop(event)
+        notice = self._measure(claude_hook._identifier(event, "session_id"))
+        return {**super().stop(event), **notice}
 
-    def _measure(self, key: str) -> None:
-        """Link this turn's token use to the session while Codex's log still shows the turn as running."""
+    def _measure(self, key: str) -> dict[str, Any]:
+        """Link this turn's token use to the session while Codex's log still shows the turn as running.
+
+        The harness checks the size at the same time, so tell the user about a new warning.
+        """
         with self.lock(key):
-            if state := self.load(key):
-                self.harness("watchdog", f"--session={state['harness_session']}", "--telemetry-json={}",
-                             f"--repo={state['project']}")
+            if not (state := self.load(key)):
+                return {}
+            reply = self.harness("watchdog", f"--session={state['harness_session']}", "--telemetry-json={}",
+                                 f"--repo={state['project']}")
+            verdict = reply.get("verdict", "ok") if reply.get("ok") is True else str(reply.get("error") or "it did not answer")
+            if verdict == state.get("warned", "ok"):
+                return {}
+            state["warned"] = verdict
+            self.save(key, state)
+        if verdict == "ok":
+            return {}
+        if reply.get("ok") is not True:
+            return {"systemMessage": f"RealityRode could not check this session's size: {verdict}."}
+        advice = " Run /compact before more work." if verdict == "reset_or_compact" and not state["parent"] else ""
+        return {"systemMessage": f"RealityRode watchdog: {reply['reason']}.{advice}"}
 
     @staticmethod
     def edited(event: dict[str, Any]) -> list[str]:
-        """A patch can change several files. Its paths start at the folder that the call ran in."""
+        """A patch can change several files. Its paths start at the folder of the call."""
         if event.get("tool_name") != "apply_patch":
             return []
-        folder = Path(str(event.get("workspace_cwd") or event.get("cwd") or "."))
+        folder = Path(str(event.get("call_folder") or "."))
         return [str(folder / path) for path in _PATCHED.findall(str((event.get("tool_input") or {}).get("command") or ""))]
 
 

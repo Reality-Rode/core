@@ -48,7 +48,7 @@ def main(arguments):
             return codex_hook.main(choice + arguments, launcher + ["hook"])
         from pipeline import codex_plugin
 
-        return codex_plugin.setup(launcher) if mode == "setup" else codex_plugin.doctor(choice + arguments, launcher)
+        return codex_plugin.setup(arguments, launcher) if mode == "setup" else codex_plugin.doctor(choice + arguments, launcher)
     except ImportError as error:
         return failed(mode, arguments, "this Python program lacks a RealityRode package ({})".format(error))
 

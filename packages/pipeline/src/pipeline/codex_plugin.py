@@ -71,7 +71,8 @@ def _quoted(part: str) -> str:
     return "'" + part.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(part)
 
 
-def setup(launcher: list[str]) -> int:
+def setup(argv: list[str], launcher: list[str]) -> int:
+    argparse.ArgumentParser(prog="realityrode.py [--org=ORG] setup", description="Write the Codex plugin").parse_args(argv)
     folder = record_root(find_code_root()) / "data" / "codex-plugin"
     try:
         build(folder, launcher)
@@ -126,11 +127,16 @@ def doctor(argv: list[str], launcher: list[str]) -> int:
         adapter = codex_hook.Adapter(args)
     except RecordsLocationError as exc:
         return claude_doctor._report([("FAIL", "Records folder", str(exc))], args.json)
-    state = adapter.load(args.session) if args.session and claude_hook._ID.fullmatch(args.session) else None
+    state = None
+    if args.session and claude_hook._ID.fullmatch(args.session):
+        # An agent has its own thread, and its draft is saved under its parent's name too.
+        saved = next(adapter.root.glob(f"*-{args.session}/state.json"), None)
+        args.session = saved.parent.name if saved else args.session
+        state = adapter.load(args.session)
     project = state["project"] if state else adapter.current_project()
     os.chdir(project)  # The harness finds the project's team from here.
     codex = shutil.which("codex")
-    last = claude_doctor._last_hook(adapter, project, args.session)
+    last = claude_doctor._last_hook(adapter, project, None if state else args.session)
     if last[0] == "FAIL":
         last = (*last[:2], f"{last[2]} Codex skips hooks until you trust them: run /hooks in Codex.")
     return claude_doctor._report([

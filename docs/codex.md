@@ -43,6 +43,7 @@ If you set up the RealityRode knowledge server by hand, remove that entry. The p
 - **A finished task** is recorded by Codex with its outcome, or with `$realityrode:complete`. Codex may ask you to allow the command, because it saves outside your project. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask Codex. Its session notes hold the commands.
 - **Agents** that Codex starts get their own role and record.
+- **A session that grows too large** shows you a notice once, with what to do.
 
 ## Update
 

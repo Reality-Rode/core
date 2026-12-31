@@ -27,10 +27,10 @@ def call(call_id: str, name: str, namespace: str | None = None, **arguments: Any
             **({"namespace": namespace} if namespace else {})}
 
 
-def patch(call_id: str, *lines: str) -> dict[str, Any]:
+def patch(call_id: str, *lines: str, **options: Any) -> dict[str, Any]:
     """Codex applies this form itself, in PowerShell too, instead of running a shell."""
     body = "\n".join(["*** Begin Patch", *lines, "*** End Patch"])
-    return call(call_id, "exec_command", cmd=f"apply_patch <<'EOF'\n{body}\nEOF")
+    return call(call_id, "exec_command", cmd=f"apply_patch <<'EOF'\n{body}\nEOF", **options)
 
 
 @dataclass

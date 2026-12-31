@@ -264,7 +264,7 @@ class Adapter:
         """Admit under a label. The text only chooses the role and notes, and is not saved."""
         reply = self.harness(
             "admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
-            f"--provider={self.provider}", f"--workflow-run-id={state['parent'] or key}", f"--repo={state['project']}",
+            f"--provider={self.provider}", f"--workflow-run-id={state['parent'] or self.run_id(key, state)}", f"--repo={state['project']}",
             *self.measured(key, state))
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
@@ -272,6 +272,10 @@ class Adapter:
         state.update(open=True, delivered=False, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
+
+    def run_id(self, key: str, state: dict[str, Any]) -> str:
+        """Name the run that a main session's task belongs to."""
+        return key
 
     def measured(self, key: str, state: dict[str, Any]) -> list[str]:
         """Name the session whose token use belongs to this record."""
@@ -351,6 +355,10 @@ class Adapter:
         return _when_free(lambda: json.loads(path.read_text(encoding="utf-8")), (PermissionError, ValueError))
 
     # Events
+
+    def prepare(self, event: dict[str, Any]) -> dict[str, Any]:
+        """Adjust the application's input to what the other methods expect."""
+        return event
 
     def usage_data(self) -> Path:
         """Return the folder that the receiver writes to, which belongs to the organization."""
@@ -942,6 +950,7 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
         if not isinstance(event, dict) or event.get("hook_event_name") != args.event:
             raise HookError(f"The input is not a {args.event} event")
+        event = adapter.prepare(event)
         adapter.note(event)
         project = _project(event)
         if Path(project).is_dir():
