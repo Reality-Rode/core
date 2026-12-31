@@ -166,6 +166,16 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     const hash = sha256(cookie.slice(COOKIE.length + 1));
     return activePhones().find(phone => sameText(phone.hash, hash));
   };
+  // Answers under way for each connected phone, so that disconnecting it also ends those.
+  const answering = new Map<ServerResponse, string>();
+  const admit = (req: IncomingMessage, res: ServerResponse) => {
+    const phone = signedIn(req);
+    if (phone) {
+      answering.set(res, phone.id);
+      res.once("close", () => answering.delete(res));
+    }
+    return phone;
+  };
   const setCookie = (res: ServerResponse, value: string, seconds: number) =>
     res.setHeader("Set-Cookie", `${COOKIE}=${value}; Path=/; Max-Age=${seconds}; Secure; HttpOnly; SameSite=Strict`);
 
@@ -271,11 +281,12 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
       pair(req, res, code);
       return { status: 200, payload: {} };
     }
-    const phone = signedIn(req);
+    const phone = admit(req, res);
     if (!phone) throw new Refusal(401, "Sign in first.");
     const target = pathname.match(/^\/api\/proposals\/([^/]+)\/([^/]+)(?:\/(approve|reject))?$/);
     if (req.method === "GET" && pathname === "/api/proposals") return { status: 200, payload: await proposals() };
     if (req.method === "POST" && pathname === "/api/sign-out") {
+      answering.delete(res);
       disconnect(phone.id);
       setCookie(res, "", 0);
       return { status: 200, payload: {} };
@@ -352,6 +363,7 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
 
   function disconnect(id: unknown) {
     save({ ...saved, phones: activePhones().filter(phone => phone.id !== id) });
+    for (const [res, phone] of answering) if (phone === id) res.destroy();
   }
 
   const status = () => {
