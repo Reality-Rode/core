@@ -6,8 +6,8 @@ import {
   FolderKanban, GitBranch, LayoutDashboard, Moon, Search, Settings, Sun, UserRound, Wallet, X,
 } from "@/components/icons";
 import { cn } from "@/lib/cn";
-import { checkDashboardUpdate, isAuthoringAvailable, updateDashboard } from "@/lib/api";
-import { TeamScopeContext, useTeamScope } from "@/lib/teamScope";
+import { checkDashboardUpdate, isAuthoringAvailable, isPhoneView, updateDashboard } from "@/lib/api";
+import { TeamScopeContext, useCatalogNames, useTeamScope } from "@/lib/teamScope";
 import { useWorkflowSnapshot } from "@/lib/useWorkflowSnapshot";
 import { teamSelectionFromQuery, type TeamGroup } from "@/lib/teamMap";
 import { starters } from "@/lib/teamSetup";
@@ -54,6 +54,8 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
     return value ? "?" + value : "";
   };
   return <nav aria-label="Main navigation" className="flex flex-col gap-5 px-3 py-4">
+    {isPhoneView() && <a href="/" className="rr-focus flex min-h-11 items-center gap-3 rounded-control bg-accent-mid px-3 py-2 text-sm font-semibold text-white">
+      <ClipboardList size={17} className="shrink-0" aria-hidden="true" />Approve proposals</a>}
     {GROUPS.map((group) => <section key={group.title} aria-label={group.title}>
       <h2 className="px-3 pb-1.5 text-[.6875rem] font-semibold uppercase tracking-[.12em] text-muted">{group.title}</h2>
       <div className="flex flex-col gap-0.5">{group.items.map((item) => <NavLink
@@ -166,8 +168,9 @@ export function Shell() {
   const examples = orgId === "default" ? starters.filter(item => maps[item.id]) : [];
   const selection = teamSelectionFromQuery(query, maps, groups, examples);
   const { scopeQuery, map, preview } = selection;
+  const names = useCatalogNames(maps.current, preview ? map : undefined);
   const organizationName = orgs.find(org => org.id === orgId)?.name ?? (orgId === "default" ? "Default" : orgId);
-  const scope = { ...selection, snapshot, groups, needs, organizationId: orgId, organizationName,
+  const scope = { ...selection, snapshot, groups, needs, names, organizationId: orgId, organizationName,
     addTeam: (team: TeamGroup) => setCreated(prev => [...prev.filter(item => item.id !== team.id), team]) };
   const authoring = isAuthoringAvailable();
   const catalog = ["/knowledge", "/studio", "/agents"].includes(location.pathname);

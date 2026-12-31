@@ -47,10 +47,9 @@ No role, policy or template is rewritten.
    from the original assigned directory with the project's Python interpreter.
    Keep the same session ID, organization, repository and assignment. The
    acknowledgment is the agent's attestation that compaction has occurred.
-3. Read the returned `watchdog_checkpoint` and current role pack. On a policy
-   refresh, review `pack_changes` and the updated requirements before proceeding.
-   Revalidate the work if a policy changed. An invalidated permission requires
-   reassessment by the team owner.
+3. Read the returned `watchdog_checkpoint` and role pack. The pack is the
+   one the ticket started with, even if a role or policy changed since. An
+   invalidated permission requires reassessment by the team owner.
 4. Retry `record` with the actual actions and validation result. An individual
    ticket stays with its owner. Workflow rework is reserved for workflow gates.
 

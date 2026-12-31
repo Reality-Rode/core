@@ -106,6 +106,18 @@ def test_task_match_deep_in_an_unlinked_appendix_is_not_an_instruction(scope):
     assert "phyllotaxis" in read["section"]["body"]
 
 
+def test_common_words_do_not_bring_in_an_unrelated_guide(scope):
+    _, args, lib = scope
+    doc = document(body="Use the brush for all of the changes.")
+    doc["steps"] = [{**doc["steps"][0], "title": "Review the sculpt layers",
+                     "action": "Look at the changes and save them for the next step."}]
+    publish(lib, doc)
+    task = "Review the seat connection code for all the recent changes"
+    assert "guide_context" not in hook.admit_session("code", task, **args)
+    match = hook.admit_session("art", "Review the changes to the sculpt layers", **args)["guide_context"]
+    assert match["step"]["title"] == "Review the sculpt layers"
+
+
 def test_section_only_hit_does_not_guess_first_action(scope):
     _, args, lib = scope
     doc = document(body="Use a phyllotaxis spacing template to inspect the bearing.")

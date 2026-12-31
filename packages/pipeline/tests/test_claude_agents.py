@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tomllib
 
 import pytest
 import yaml
@@ -82,6 +83,35 @@ def test_a_long_context_model_and_control_characters(role):
     role.write_text(ROLE.replace("claude-opus-5-6#high", "opus[1m]").replace("The checker", "The\x7f checker"), encoding="utf-8")
     found = fields(claude_agents.render(role))
     assert found["model"] == "opus[1m]" and "effort" not in found and "\x7f" not in found["description"]
+
+
+def test_a_role_becomes_a_codex_agent(role):
+    role.write_text(ROLE.replace("model_hints:", 'model_hints:\n  openai: openai/gpt-x#medium').replace("a list:", "a\\x7flist:"),
+                    encoding="utf-8")  # TOML does not allow this character.
+    content = claude_agents.render(role, "codex")
+    agent = tomllib.loads(content)
+    assert claude_agents._ours(content) and claude_agents.role_of(agent["name"]) == "role-checker"
+    assert (agent["model"], agent["model_reasoning_effort"]) == ("gpt-x", "medium")
+    assert agent["description"] == 'RealityRode role role-checker. The checker "reads" the change: nothing else.'
+    assert agent["developer_instructions"] in claude_agents.render(role) and "a list:" in agent["developer_instructions"]
+    role.write_text(role.read_text(encoding="utf-8").replace("gpt-x#medium", "gpt-x#max"), encoding="utf-8")
+    with pytest.raises(ValueError, match="Codex can't use"):
+        claude_agents.render(role, "codex")
+
+
+def test_every_role_has_a_codex_agent_with_a_preview(tmp_path, capsys):
+    command = ["--app=codex", "--project", str(tmp_path)]
+    folder = tmp_path / ".codex" / "agents"
+    assert claude_agents.main(command) == 0 and not folder.exists()
+    assert claude_agents.main([*command, "--write"]) == 0
+    agents = {path.stem: tomllib.loads(path.read_text(encoding="utf-8")) for path in folder.iterdir()}
+    assert len(agents) == 8 and all(agent["name"] == name and agent["model"] for name, agent in agents.items())
+    (folder / "rr-old.toml").write_text((folder / "rr-tester.toml").read_text(encoding="utf-8"), encoding="utf-8")
+    capsys.readouterr()
+    assert claude_agents.main(command) == 0
+    out = capsys.readouterr().out
+    assert out.count("current") == 8 and "role removed  rr-old.toml" in out
+    assert claude_agents.main(["--app=codex", "--plugin"]) == 1
 
 
 def test_a_role_that_may_edit_keeps_its_tools(role):

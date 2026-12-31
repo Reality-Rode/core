@@ -1,6 +1,7 @@
 ---
 id: role-producer
 type: role
+title: Producer
 source: internal
 owner: system
 confidence: 0.9

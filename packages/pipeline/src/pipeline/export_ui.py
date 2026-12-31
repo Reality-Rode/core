@@ -38,6 +38,7 @@ from .outcomes import WriterKeys, load_outcomes, outcome_evals, read_writer_keys
 from .records_location import record_root
 from .redaction import redact_obj, redact_text
 from .role_injection_export import records as role_injection_records, reuse_evaluations, traces as role_injection_traces
+from .session_records import reuse_session_records
 from .schema import AgentRow, EvalRow, KnowledgeRow, MetricsFile, TraceRow
 
 
@@ -75,7 +76,27 @@ def _dedupe_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _project_team(org: Any) -> Any:
+    """Return the team that sessions in the organization's project get, or None if there is no usable assignment."""
+    from .session_hook import _TeamAdmission
+    from .team_directories import match_team
+    from .workflow_access import WorkflowAccess
+
+    if org is None or org.manifest is None or org.manifest.target_repo is None:
+        return None
+    try:
+        route = match_team(org.code_root, org.target_repo_root)
+        if route is None or route.org_id != org.org_id:
+            return None
+        team = _TeamAdmission(route, tuple(WorkflowAccess(org).shared_policies()), frozenset(org.manifest.excluded_ids))
+        # The checks use the default workflow, so a team without it would get other results in its sessions.
+        return team if org.manifest.default_workflow in team.workflow_ids else None
+    except (OSError, ValueError):
+        return None
+
+
 @reuse_frontmatter()
+@reuse_session_records()
 def export_ui(
     dest: Path,
     *,
@@ -161,7 +182,9 @@ def export_ui(
     }
     try:
         suite_dir = confined_path(org.org_root, manifest.evals.injection_suite) if manifest else None
-        bench_report = run_injection_benchmark(suite_dir=suite_dir, knowledge_dir=kdir, active_roles=active_roles)
+        bench_report = run_injection_benchmark(
+            suite_dir=suite_dir, knowledge_dir=kdir, active_roles=active_roles, team=_project_team(org),
+        )
         write_injection_benchmark_report(bench_report, dest / "injection_benchmark.json")
         history_entry["injection_benchmark"] = {
             "gate_passed": bool(bench_report["gate"]["passed"]),

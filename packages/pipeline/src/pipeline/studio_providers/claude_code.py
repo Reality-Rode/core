@@ -202,9 +202,13 @@ def _prompt_sections(command: str, task: dict) -> tuple[str, str, str]:
         markdown = "Copy the original YAML frontmatter here, followed by the revised Markdown body."
     else:
         instructions += " Quote the id as a YAML string."
+        title = ""
+        if kind != "workflow":
+            instructions += " Add a title of a few plain words that people will recognize, not the id."
+            title = "title: A short readable name\n"
         quoted_id = json.dumps(target_id)
         markdown = (
-            f"---\nid: {quoted_id}\ntype: {kind}\nsource: studio\nowner: team\nconfidence: 0.9\n"
+            f"---\nid: {quoted_id}\ntype: {kind}\n{title}source: studio\nowner: team\nconfidence: 0.9\n"
             f"effective_from: {task['today']}\n---\n\nWrite the complete draft here."
         )
     example = {"artifact_markdown": markdown, "summary": "A one-sentence summary of the draft."}

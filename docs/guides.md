@@ -18,7 +18,7 @@ The importer works locally. It separates headings, ordered instructions, procedu
 
 ## How agents get the right context
 
-When the session's team has published Guides, RealityRode first considers unfinished work. Otherwise it uses the task's words to look for a matching title, step or reference page. It prefers team links for equally strong matches. If there is no clear task match, an exact workflow step, active policy or role link can suggest a starting point. The agent still has the option to search. Without a relevant match or link, no step or excerpt is sent.
+When the session's team has published Guides, RealityRode first considers unfinished work. Otherwise it uses the task's words to look for a matching title, step or reference page. Common words such as "the" and "changes" don't count. It prefers team links for equally strong matches. If there is no clear task match, an exact workflow step, active policy or role link can suggest a starting point. The agent still has the option to search. Without a relevant match or link, no step or excerpt is sent.
 
 The agent receives one optional `guide_context` object with the matching step or excerpt, Guide ID and revision. It can open a longer section using its ID and cursor. The text is limited to 8 KiB in addition to at most 1 KiB of suggestions. Seeing a match does not pin the revision or check off earlier steps. A shared section can be returned on its own when several actions use it.
 

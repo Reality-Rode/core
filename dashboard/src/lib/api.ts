@@ -132,6 +132,7 @@ export type TraceRow = {
 
 export type KnowledgeRow = {
   id: string;
+  title?: string;
   type: string;
   owner: string;
   confidence: number;
@@ -600,6 +601,9 @@ export type AuthoringProposalDetail = {
   shared_policy?: { id: string; title: string };
   policy_review_revision?: string;
   policy_review_error?: string;
+  review_revision?: string;
+  hidden_text?: boolean;
+  activates_role?: boolean;
 };
 
 export type AuthoringPreviewResponse = {
@@ -644,6 +648,11 @@ function getAuthorToken(): string | null {
   return meta?.getAttribute("content") || null;
 }
 
+/** The phone page serves this copy. Proposals are approved on its first page, not in Studio. */
+export function isPhoneView(): boolean {
+  return typeof document !== "undefined" && document.querySelector('meta[name="rr-phone-view"]') !== null;
+}
+
 export function isAuthoringAvailable(): boolean {
   return Boolean(getAuthorToken());
 }
@@ -679,6 +688,28 @@ async function authorFetch<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(data?.error || `Authoring request failed (HTTP ${res.status})`);
   }
   return data;
+}
+
+export type PhoneAccessStatus = {
+  enabled: boolean;
+  error?: string;
+  /** A phone was disconnected or the page turned off, but that is not saved yet. */
+  unsaved?: boolean;
+  /** Where the page is open now. */
+  url?: string;
+  /** The one address the owner chose, and this computer's other home network addresses. */
+  address?: string;
+  others: string[];
+  phones: { id: string; name: string; connected: number; expires: number }[];
+  pairing?: { code: string; expires: number };
+};
+
+export function loadPhoneAccess(signal?: AbortSignal) {
+  return authorFetch<PhoneAccessStatus>("/api/author/phone-access", { signal });
+}
+
+export function changePhoneAccess(change: { action: "enable"; address?: string } | { action: "disable" | "pair" } | { action: "disconnect"; id: string }) {
+  return authorFetch<PhoneAccessStatus>("/api/author/phone-access", { method: "POST", body: JSON.stringify(change) });
 }
 
 export function checkDashboardUpdate(signal: AbortSignal) {
@@ -887,7 +918,7 @@ function sessionControlList(value: unknown): SessionControl[] {
 }
 
 async function lookupRunControls(organization: string, filter: RunListFilter, signal?: AbortSignal) {
-  const result = await authorFetch<{ ok: true; runs: RunControl[]; sessions?: unknown }>(
+  const result = await authorFetch<{ ok: true; runs: RunControl[]; sessions?: unknown; open_sessions?: unknown }>(
     `/api/orgs/${encodeURIComponent(organization)}/author/manage-runs`,
     { method: "POST", body: JSON.stringify({ action: "list", ...filter }), signal },
   );
@@ -901,7 +932,8 @@ export async function listRunControls(organization: string, filter: RunListFilte
 
 export async function listProposalBlockers(organization: string, proposalId: string, signal?: AbortSignal) {
   const result = await lookupRunControls(organization, { proposal_id: proposalId }, signal);
-  return { runs: result.runs, sessions: sessionControlList(result.sessions) };
+  // Open sessions keep the version they started with, so they are only counted.
+  return { runs: result.runs, sessions: sessionControlList(result.sessions), openSessions: Number(result.open_sessions) || 0 };
 }
 
 export async function listSessionControls(organization: string, teamId?: string, signal?: AbortSignal) {

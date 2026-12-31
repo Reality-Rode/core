@@ -254,3 +254,14 @@ def test_bad_or_oversized_requests_get_one_generic_error_and_preserve_framing(or
     )
     assert responses[:-1] == [{"ok": False, "error": "unavailable"}] * 5
     assert responses[-1]["ok"] is True
+
+
+def test_saved_titles_are_listed_for_every_document_type(tmp_path):
+    from pipeline.live_catalog import project_knowledge
+
+    for kind in ("policy", "role", "procedure", "fact"):
+        (tmp_path / f"{kind}.md").write_text(
+            f"---\nid: sample-{kind}\ntype: {kind}\ntitle: My {kind}\nsource: studio\nowner: team\nconfidence: 0.9\n"
+            "effective_from: 2026-01-01\n---\nText.\n", encoding="utf-8")
+    assert {row["id"]: row["title"] for row in project_knowledge(tmp_path)} == {
+        f"sample-{kind}": f"My {kind}" for kind in ("policy", "role", "procedure", "fact")}

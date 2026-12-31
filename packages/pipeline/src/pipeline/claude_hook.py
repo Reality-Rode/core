@@ -14,7 +14,7 @@ check at the end of a task stays the final evidence.
 
 Tool events run on every call, so the harness is imported only when it is needed.
 
-`codex_hook` reuses this adapter for Codex and overrides what differs there.
+`codex_hook` and `grok_hook` reuse this adapter and override what differs there.
 """
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ import tempfile
 import time
 from typing import Any
 
+from . import session_end
 from .claude_agents import role_of
 from .claude_usage import context_tokens
 from .org_resolver import find_code_root
@@ -67,7 +68,7 @@ POLICY_MATCHER = f"^(?!({'|'.join(_OTHER_TOOLS)})$)"
 POLICY_ON_FAILURE = "block"
 MIN_VERSION = (2, 1, 295)
 # The plugin starts this module through realityrode.py. Windows ignores the case of file names.
-_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|session)_hook|realityrode\.py", re.IGNORECASE)
+_LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|grok|opencode|session)_hook|realityrode\.py", re.IGNORECASE)
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
 
@@ -93,6 +94,7 @@ class Adapter:
         self.root = self.data / self.drafts
         self.launcher = args.launcher
         self.damaged = 0
+        self.extra: dict[str, Any] = {}  # Added to the reply, also after a failure.
 
     # Harness
 
@@ -197,7 +199,10 @@ class Adapter:
         command = ["record", f"--session={state['harness_session']}", f"--actions={json.dumps(sent)}",
                    f"--outcome={outcome}", f"--repo={state['project']}"]
         skip = []
-        if late and (current := _snapshot(state["project"])) != state.get("snapshot"):
+        gone = not Path(state["project"]).is_dir()
+        if gone and (late or (self.folder(state["parent"] or key) / "ended").exists()):
+            skip = ["--no-git-check", "--git-check-note=Git check skipped: the project folder no longer exists"]
+        elif late and (current := _snapshot(state["project"])) != state.get("snapshot"):
             # Later changes in the project are not evidence about an abandoned task.
             reason = ("the session ended before its files could be checked" if current and not state.get("snapshot")
                       else "the project changed after the session's last reply")
@@ -376,13 +381,17 @@ class Adapter:
 
         return resolve_org(find_code_root(), self.org).data_dir
 
+    def context_size(self, event: dict[str, Any], key: str, state: dict[str, Any]) -> int | None:
+        """Return how many tokens the conversation held at its last request, if that is known."""
+        session, agent = [*self.owner(key, state), None][:2]
+        return context_tokens(self.usage_data(), session, agent, state.get("compacted", 0))
+
     def watch(self, event: dict[str, Any], key: str) -> dict[str, Any]:
         """Pass the latest context size to the watchdog and report a new warning. Without telemetry this does nothing."""
         state = self.load(key)
         if not state:
             return {}
-        session, agent = [*self.owner(key, state), None][:2]
-        size = context_tokens(self.usage_data(), session, agent, state.get("compacted", 0))
+        size = self.context_size(event, key, state)
         # Most calls add little, and each check starts the harness.
         if size is None or abs(size - state.get("watched", 0)) < _WATCH_STEP:
             return {}
@@ -392,21 +401,33 @@ class Adapter:
                 return {}  # A parallel call reported it first.
             reply = self.harness("watchdog", f"--session={state['harness_session']}", f"--repo={state['project']}",
                                  f"--telemetry-json={json.dumps({'context_tokens': size})}")
-            verdict, warned = reply.get("verdict", "ok"), state.get("warned", "ok")
-            state.update(watched=size, warned=verdict)
+            verdict, new = reply.get("verdict", "ok"), self.new_warning(state, reply)
+            state["watched"] = size
             self.save(key, state)  # Also after a refusal, so that it is not repeated for every tool call.
             if reply.get("ok") is not True:
                 raise HookError(str(reply.get("error") or "the watchdog refused the update"))
-        if verdict in ("ok", warned):
+        if not new:
             return {}
         if verdict != "reset_or_compact":
             advice = "You can continue. Save your progress and avoid reading large files again."
-        elif agent:
+        elif state["parent"]:
             advice = "Finish now and report what is left."
         else:
             advice = "Save your progress, then ask the user to run /compact before more work."
         notice = f"RealityRode watchdog: {reply['reason']}. The conversation holds {size:,} tokens. {advice}"
         return {"systemMessage": notice, **_context_reply(event, notice)}
+
+    @staticmethod
+    def new_warning(state: dict[str, Any], reply: dict[str, Any]) -> bool:
+        """Remember what the user was told, and say whether this reply holds a warning they have not seen."""
+        verdict, told = reply.get("verdict", "ok"), set(state.get("told", []))
+        reasons = set() if verdict == "ok" else set(str(reply.get("reason")).split("; "))
+        if verdict == "ok":  # The size can be a problem again later. Inherited history does not change.
+            state["told"] = sorted(reason for reason in told if "inherited history" in reason)
+        else:
+            state["told"] = sorted(told | reasons)
+        state["warned"] = verdict
+        return bool(reasons - told)
 
     def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _identifier(event, "session_id")
@@ -415,10 +436,19 @@ class Adapter:
             (self.folder(key) / "ended").unlink(missing_ok=True)
             if state := self.load(key):
                 if event.get("source") == "compact":
-                    self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
-                    state.update(watched=0, warned="ok", compacted=time.time())
+                    self.reset_size(state)
                 self.save(key, state)  # A resumed session is active again.
                 reply = _context_reply(event, self.context(key, state, self.show(key, state)))
+        return self.recover(key, reply)
+
+    def reset_size(self, state: dict[str, Any]) -> None:
+        """A compaction made the conversation small again."""
+        self.harness("watchdog", f"--session={state['harness_session']}", "--ack-reset", f"--repo={state['project']}")
+        self.new_warning(state, {"verdict": "ok"})
+        state.update(watched=0, compacted=time.time())
+
+    def recover(self, key: str, reply: dict[str, Any]) -> dict[str, Any]:
+        """Record what earlier sessions left behind, and tell the user about it."""
         retry, stopped = self.sweep(key)
         notices = []
         if retry:
@@ -575,11 +605,13 @@ class Adapter:
                 self.save(key, state)
         return {}
 
+    def compacted(self, event: dict[str, Any]) -> dict[str, Any]:
+        """Claude Code and Codex start the session again instead, with `compact` as its source."""
+        return {}
+
     def session_end(self, event: dict[str, Any]) -> dict[str, Any]:
         """Leave a mark. Claude Code allows too little time here to record."""
-        folder = self.folder(_identifier(event, "session_id"))
-        if (folder / "state.json").is_file():
-            (folder / "ended").touch()
+        session_end.mark(self.folder(_identifier(event, "session_id")))
         return {}
 
     def sweep(self, current: str) -> tuple[int, int]:
@@ -629,8 +661,8 @@ class Adapter:
         folder = self.folder(key)
         idle = time.time() - max(item.stat().st_mtime for item in (folder / "state.json", folder / "actions") if item.exists())
         ended = (self.folder(state["parent"] or key) / "ended").exists()
-        if not ended and idle < IDLE_SECONDS:
-            return None
+        if idle < IDLE_SECONDS and not (ended and Path(state["project"]).is_dir()):
+            return None  # A missing folder can come back, and only then can its files be checked.
         if state.get("failures", 0) < SWEEP_ATTEMPTS and self.has_work(key, state):
             return "record"
         return "remove" if idle > KEEP_SECONDS else None
@@ -842,7 +874,7 @@ def _assigned(path: str, event: dict[str, Any], state: dict[str, Any], limits: d
         return False
     project = state["project"]
     root = Path(os.path.realpath(
-        limits.get("studio_project") or (limits.get("git_baseline") or {}).get("worktree_root") or project))
+        limits.get("studio_worktree") or limits.get("studio_project") or (limits.get("git_baseline") or {}).get("worktree_root") or project))
     try:
         relative = Path(os.path.realpath(Path(event.get("cwd") or project) / path)).relative_to(root).as_posix()
     except ValueError:
@@ -975,11 +1007,13 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
             "SessionStart": adapter.session_start, "UserPromptSubmit": adapter.prompt,
             "PreToolUse": adapter.policy, "PostToolUse": adapter.tool, "PostToolUseFailure": adapter.tool,
             "SubagentStart": adapter.subagent_start, "SubagentStop": adapter.subagent_stop,
-            "Stop": adapter.stop, "SessionEnd": adapter.session_end,
+            "PostCompact": adapter.compacted, "Stop": adapter.stop, "SessionEnd": adapter.session_end,
         }[args.event](event)
         adapter.recovered(event)
     except Exception as exc:  # A silent failure would look like a working session.
         reply = _failure(adapter, args.event, exc, project)
+    if adapter:
+        reply.update(adapter.extra)
     if adapter and adapter.damaged:
         notice = f"RealityRode set aside {adapter.damaged} damaged session file(s). That work was not recorded."
         reply["systemMessage"] = " ".join(filter(None, (reply.get("systemMessage"), notice)))

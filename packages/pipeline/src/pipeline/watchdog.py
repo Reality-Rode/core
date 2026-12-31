@@ -165,7 +165,7 @@ def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict
     meter = state.get("meter") or {}
     source = meter.get("source")
     ident = meter.get("id")
-    if not ident or source not in {"codex", "routing", claude_usage.SOURCE}:
+    if not ident or source not in {"codex", "routing", claude_usage.SOURCE, claude_usage.OPENCODE}:
         return {}
     try:
         if source == "routing":
@@ -180,7 +180,7 @@ def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict
                         return {"context_tokens": normalize_tokens(counts["input"] or counts["total"])}
             return {}
 
-        if source == claude_usage.SOURCE:
+        if source in (claude_usage.SOURCE, claude_usage.OPENCODE):
             owner = state["claude_usage"]
             size = claude_usage.context_tokens(data_dir, owner["session"], owner["agent"], owner.get("compacted", 0)) if data_dir else None
             return {"context_tokens": normalize_tokens(size)}
