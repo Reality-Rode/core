@@ -105,8 +105,24 @@ Invoke-StudioApproval @{
 }
 ```
 
+### When manual review resumes
+
+Only the owner changes a queue's mode. Expiry, an exhausted limit or a refusal never raises or lowers it. The queue stops delivering and stays in its mode until the owner acts, and the other queue carries on.
+
+| Situation | What happens | How to continue |
+| --- | --- | --- |
+| Another workflow is proposed in `conditional` | The request waits for approval. | Approve or deny it. |
+| The delivery limit is spent | New proposals, approvals and deliveries are refused. | Configure `assisted` to review by hand. |
+| The configuration expired | The same requests are refused. | Configure `assisted`, or the current mode again if the outcomes still support it. |
+| The owner paused the queue | Proposals, approvals, deliveries and configuration are refused. | Restore an unexpired `assisted` version, or version zero if none remains. |
+| The run was revised | That request is refused. | Revoke it, then propose the run again once it is complete. |
+| The workflow, a policy or stored artifact bytes changed | Every request for that run is refused. | Revoke it, then complete and propose a new managed run. |
+| Saving a delivery was interrupted | The inbox holds the whole item or nothing. | Repeat the same `deliver` call. It adds the item once and spends one delivery. |
+
+Configuring or restoring makes earlier requests obsolete. Revoke each one that has not been delivered, then propose its run again. A new configuration also starts a new delivery limit, so treat it as a fresh decision.
+
 ## Verification and limits
 
-Run `python -B -m pipeline.action_checks` for synthetic checks. The default dashboard reports the results in Evals. The controls use no operator profile, real workflow or private request history. Tests also exercise the local adapter with disposable credentials and managed workflow data.
+Run `python -B -m pipeline.action_checks` for synthetic checks. The default dashboard reports the results in Evals. The controls use no operator profile, real workflow or private request history. Tests also exercise the local adapter with disposable credentials and managed workflow data. They count effects in a synthetic sink that reads both inboxes. Denied, revoked, revised, expired, paused and obsolete requests produce none, and an interrupted delivery produces one after a retry.
 
 The private ledger under the operator profile is scoped to the harness checkout, organization and project. Protect the profile, workflow data and backups. The local lock and atomic replacement cover only the private inbox. External actions would need their own authorization boundary, destination-specific confirmation, delivery reconciliation and independent readback. See [workflow recovery](./workflow-v2.md#recover-an-interrupted-run).
