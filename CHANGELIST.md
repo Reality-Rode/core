@@ -28,7 +28,7 @@ This builds on [#198](https://github.com/Reality-Rode/core/pull/198), which is m
 On Linux with Python 3.13:
 
 - The new tests in `test_session_commits.py` use real worktrees. They cover recorded and unrecorded imports, earlier commits, amending, reverting, merges, rebases, cherry-picks, applied patches, another text encoding, handoffs and an incomplete log.
-- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 3,880 passed and 34 skipped.
+- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 3,899 passed and 42 skipped.
 - `python -m pipeline.ci_gate`: passed.
 - An independent review found that commits from before a session counted as its own, and that some kinds of commit were misjudged. A second look found a few more such cases. These are fixed and tested.
 
