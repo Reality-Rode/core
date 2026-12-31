@@ -405,6 +405,43 @@ def _git_session_identity(state: dict[str, Any]) -> str:
     return os.path.normcase(_safe_session_filename(state["session_id"]))
 
 
+def _shared_checkout(data_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
+    """Name other sessions of this organization that are using the same checkout."""
+    root = (state.get("git_baseline") or {}).get("worktree_root")
+    if not root:
+        return {}
+    own = _session_path(data_dir, state["session_id"]).name
+    owner = (state.get("claude_usage") or {}).get("session")
+    now, found = time.time(), []
+    for path in (data_dir / "role-sessions").glob("*.json"):
+        try:
+            age = now - path.stat().st_mtime
+            if path.name == own or age > _UNRECORDED_SECONDS:
+                continue
+            other = json.loads(path.read_text(encoding="utf-8"))
+            if (other.get("completed") or other.get("cancelled") or not other.get("role_id")
+                    or age > _ACTIVE_SECONDS and other.get("turn")
+                    or (other.get("git_baseline") or {}).get("worktree_root") != root
+                    # Claude Code's own agents and earlier tasks.
+                    or owner and (other.get("claude_usage") or {}).get("session") == owner):
+                continue
+            found.append((age, str(other["session_id"]), other["role_id"]))
+        except (OSError, ValueError, KeyError, AttributeError):
+            continue  # Another process may be replacing the file.
+    if not found:
+        return {}
+    named = [{"session_id": session, "role_id": role} for _, session, role in sorted(found)[:_NAMED_SESSIONS]]
+    count = f"{len(found)} other active session{'s use' if len(found) > 1 else ' uses'} this checkout"
+    return {
+        "shared_checkout": named,
+        "shared_checkout_note": (
+            f"{count}: {', '.join(item['session_id'] for item in named)}{', ...' if len(found) > len(named) else ''}. "
+            "Changes that they have not recorded can make this session's Git check fail. "
+            "Give each session its own Git worktree to avoid this."
+        ),
+    }
+
+
 def _runs_path(data_dir: Path) -> Path:
     return data_dir / "role-runs.jsonl"
 
@@ -597,9 +634,13 @@ def _check_studio_assignment(state: dict[str, Any], assigned: list[str] | None) 
 def _check_session_git(
     state: dict[str, Any], repo: Path, *, studio: bool, data: Path | None = None, reports_write: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    # A record by another session never explains a path that this one reports writing.
+    declared = state.get("git_declared_writes") or []
+
     def attributed_paths(current: dict[str, Any], changed: list[str]) -> set[str]:
         if data is None:
             return set()
+        changed = [path for path in changed if not git_enforcement.is_declared(path, declared)]
         return git_attribution.attributed_paths(data, state, current, changed, session=_git_session_identity(state))
 
     git_check, checked = git_enforcement.check_turn_with_snapshot(
@@ -611,9 +652,10 @@ def _check_session_git(
         passive=studio,
         docs_only=studio and state.get("docs_only") is True,
         attributed_paths=(
-            None if studio or reports_write or state.get("completed") or state.get("git_writer_attribution_blocked")
+            None if reports_write or state.get("completed") or state.get("git_writer_attribution_blocked")
             else attributed_paths
         ),
+        declared=declared,
     )
     current = checked
     if studio:
@@ -638,9 +680,14 @@ def _check_session_git(
                     detail = "Files or the Git index changed during verification. Finish writes and retry record on the same session."
                 git_check.update(diagnostic=diagnostic)
                 git_check["reasons"].append(detail)
-        if not state.get("assigned_paths") and git_check.get("changed") and not git_check.get("violations"):
+        own = sorted(set(git_check.get("changed") or ()).difference(*(git_check.get("external") or {}).values()))
+        if not state.get("assigned_paths") and own and not git_check.get("violations"):
             git_check["violations"].append("assigned-paths")
             git_check["reasons"].append("Studio steps without assigned paths are read-only")
+            git_check["reasons"].extend(git_enforcement.split_by_author(
+                own, declared, git_check, "git check: this session reports changes to: ",
+                "git check: unknown author for changes to: ",
+            ))
     return git_check, current
 
 
@@ -649,6 +696,9 @@ def _check_transition_git(
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     git_check, current = _check_session_git(state, repo, studio=studio, data=data)
     if git_check.get("violations"):
+        # The refusal saves nothing else. Without this, the writer could repeat its record and hide the change.
+        if state.get("git_disputed") and (saved := _load_state(data, state["session_id"])) is not None:
+            _save_state(data, state["session_id"], saved | {"git_disputed": state["git_disputed"]}, atomic=True)
         return {
             "ok": False,
             "error": "; ".join(git_check.get("reasons") or ["git enforcement violation"]),
@@ -941,6 +991,9 @@ def _save_state(
 SUGGESTION_THRESHOLD = 0.5
 _OPENING = 200  # Characters
 _CLEARLY_HIGHER = 1.5
+_ACTIVE_SECONDS = 3600
+_UNRECORDED_SECONDS = 24 * 3600
+_NAMED_SESSIONS = 5
 
 _STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "into", "its", "are", "was",
@@ -1856,7 +1909,8 @@ def admit_session(
         if not refresh:
             if _mark_resumed(state):
                 _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-            return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
+            return (_attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
+                    | _shared_checkout(ddir, state))
     use_auto_role = not refresh and auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
     if project is not None and not existing_studio:
         specialist = suggestion.get("suggested_role")
@@ -1961,13 +2015,14 @@ def admit_session(
     _remember_suggestion(state, suggestion)
     if project is not None and not existing_studio:
         _assign_studio_docs(kdir, state, team, parsed_assigned)
+        git_attribution.start_step(state, state.get("assigned_paths"))
     _mark_resumed(state)
     prior = state.get("team_pack_hashes", {})
     if feedback_scope and not state.get("role_feedback_scope"):
         state["role_feedback_scope"] = feedback_scope
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-    response = _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id)
+    response = _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id) | _shared_checkout(ddir, state)
     if refresh and prior != state["team_pack_hashes"]:
         current = state["team_pack_hashes"]
         response["pack_changes"] = {
@@ -2317,8 +2372,7 @@ def handoff_session(
         }
     )
     _assign_studio_docs(kdir, state, team, parsed_assigned)
-    if project is None:
-        git_attribution.start_step(state, parsed_assigned)
+    git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _assignment_response(state, kdir, ddir)
@@ -2515,8 +2569,7 @@ def rework_session(
         state["assigned_paths"] = parsed_assigned
 
     _assign_studio_docs(kdir, state, team, parsed_assigned)
-    if project is None:
-        git_attribution.start_step(state, parsed_assigned)
+    git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
     _remember_session_pack(state, team, pack)
     if review_request_id is None:
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
@@ -2818,7 +2871,12 @@ def record_session(
     candidate = None
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     observed_at = time.time()
-    reports_write = project is None and "edit-code" in forbidden and bool(write_resources)
+    if declared := git_attribution.declared_paths(write_resources, (state.get("git_baseline") or {}).get("worktree_root")):
+        state["git_declared_writes"] = sorted({*state.get("git_declared_writes", ()), *declared})
+    read_only = "edit-code" in forbidden if project is None else (
+        not manager and not state.get("docs_only") and ("edit-code" in forbidden or not state.get("assigned_paths"))
+    )
+    reports_write = read_only and bool(write_resources)
     if no_git_check:
         git_check: dict[str, Any] = {
             "active": False,
@@ -2993,15 +3051,20 @@ def record_session(
         row["team_id"] = state["team_id"]
 
     if review_decision is None:
-        receipts = []
-        if project is None:
-            receipts = git_attribution.writer_receipts(
-                state, candidate, git_check["changed"], write_resources,
-                verified=outcome == "passed" and compliant and git_check["active"],
-            )
-            if receipts and git_enforcement.snapshot(repo_root) != candidate:
-                receipts = []
-                state.pop("git_writer", None)
+        others = set().union(*(git_check.get("external") or {}).values())
+        # Changes by an unknown author fail this record. They don't disprove what this session reports writing inside
+        # its own paths. Without a receipt, two unfinished sessions could never clear each other.
+        only_unknown = (
+            git_violations == alignment["violations"] == ["edit-code" if state.get("docs_only") else "assigned-paths"]
+            and bool(state.get("assigned_paths")) and "ambiguous" in git_check and "declared" not in git_check and not alignment.get("missing_required") and not pack_unavailable
+        )
+        receipts = git_attribution.writer_receipts(
+            state, candidate, [path for path in git_check["changed"] if path not in others], write_resources,
+            verified=outcome == "passed" and (compliant or only_unknown) and git_check["active"],
+        )
+        if receipts and git_enforcement.snapshot(repo_root, passive=project is not None) != candidate:
+            receipts = []
+            state.pop("git_writer", None)
         _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         _append_run(ddir, row)
         if review_note := review_links.note(state):
@@ -3595,7 +3658,9 @@ def _organization_management(
             or state.get("injected_ids") != [doc["id"] for doc in documents]
             or state.get("forbidden") != manager_session.FORBIDDEN or state.get("assigned_paths") != []):
         raise ValueError("Organization Manager policies changed. Start a new session")
-    if args.cmd == "admit" or args.cmd == "show":
+    if args.cmd == "admit":
+        return _pack_response(state) | _shared_checkout(org.data_dir, state)
+    if args.cmd == "show":
         return _pack_response(state)
     if args.cmd == "record":
         return _record_command(args)
