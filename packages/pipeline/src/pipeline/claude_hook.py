@@ -264,7 +264,7 @@ class Adapter:
         """Admit under a label. The text only chooses the role and notes, and is not saved."""
         reply = self.harness(
             "admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
-            f"--provider={self.provider}", f"--workflow-run-id={state['parent'] or self.run_id(key, state)}", f"--repo={state['project']}",
+            f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
             *self.measured(key, state))
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
@@ -274,8 +274,8 @@ class Adapter:
         return reply
 
     def run_id(self, key: str, state: dict[str, Any]) -> str:
-        """Name the run that a main session's task belongs to."""
-        return key
+        """Name the run of this task. An agent works in the run of the session that started it."""
+        return state["parent"] or key
 
     def measured(self, key: str, state: dict[str, Any]) -> list[str]:
         """Name the session whose token use belongs to this record."""

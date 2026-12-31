@@ -40,7 +40,9 @@ class Adapter(claude_hook.Adapter):
 
     def run_id(self, key: str, state: dict[str, Any]) -> str:
         # Under the run of another session, the harness would take a later task for an agent's and refuse it edit rights.
-        return state["harness_session"]
+        if not state["parent"]:
+            return state["harness_session"]
+        return (self.load(state["parent"]) or {}).get("harness_session", state["parent"])
 
     def prepare(self, event: dict[str, Any]) -> dict[str, Any]:
         """Codex reports the folder of one call as `cwd`. The project is where the session was admitted."""
