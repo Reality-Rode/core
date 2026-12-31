@@ -3,6 +3,10 @@ from datetime import UTC, datetime, timedelta
 import hashlib
 import json
 import os
+from pathlib import Path
+import re
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -310,3 +314,55 @@ def test_concurrent_withdraw_and_supersede_resolve_one_expected_version(project)
     assert "requested version" in refused
     recalled = project.store().recall("movement")
     assert len(recalled) == (1 if committed["status"] == "active" else 0)
+
+
+# Each call runs in its own process, so nothing survives in memory between steps.
+_STEP = """
+import json, sys
+from pathlib import Path
+from pipeline import workflow_access
+from pipeline.creative_memory import CreativeMemory
+from pipeline.org_context import resolve_org
+
+engine, profile, organization, method, *args = json.loads(sys.argv[1])
+workflow_access._profile_directory = lambda: Path(profile)
+print(json.dumps(getattr(CreativeMemory(resolve_org(Path(engine), organization)), method)(*args)))
+"""
+
+
+def test_two_projects_save_retrieve_withdraw_across_restarts(project):
+    other_project = project.base / "other-project"
+    other_project.mkdir()
+    project.manifest("other", project=other_project)
+    project.authorize("other", other_project)
+
+    def step(organization, method, *args):
+        request = json.dumps([str(project.engine), str(project.profile), organization, method, *args])
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", _STEP, request], capture_output=True, text=True, timeout=60, check=True,
+        )
+        return json.loads(done.stdout)
+
+    # The same pair and topic in both projects, with different text.
+    first = {**_example(), "brief": "First project brief"}
+    second = {**_example(), "brief": "Second project brief"}
+    receipt = step("studio", "remember", first)
+    step("other", "remember", second)
+    assert [row["brief"] for row in step("studio", "recall", "movement")] == ["First project brief"]
+    assert [row["brief"] for row in step("other", "recall", "movement")] == ["Second project brief"]
+
+    step("studio", "withdraw", receipt["memory_id"], receipt["version"])
+    for _ in range(2):
+        assert step("studio", "recall", "movement") == []
+    assert [row["brief"] for row in step("other", "recall", "movement")] == ["Second project brief"]
+
+
+def test_only_operator_commands_and_checks_can_read_examples():
+    # Automated use stays off until the owner accepts the retrieval results. A new
+    # reader must be added here on purpose.
+    source = Path(creative_memory.__file__).resolve().parents[3]
+    readers = {
+        path.name for path in source.glob("*/src/**/*.py")
+        if path.name != "creative_memory.py" and re.search(r"\bcreative_memory\b", path.read_text(encoding="utf-8"))
+    }
+    assert readers == {"studio_memory.py", "creative_memory_checks.py"}
