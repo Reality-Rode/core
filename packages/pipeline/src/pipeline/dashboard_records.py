@@ -73,6 +73,8 @@ _CONTROL_DESCRIPTIONS = {
     "memory": {
         "creative-memory-scope-isolation": ("Keeping preferences in scope", "Check that a saved preference is available only in its approved scope."),
         "creative-memory-withdrawal": ("Withdrawing a saved preference", "Check that a withdrawn preference is no longer applied."),
+        "creative-memory-retrieval": ("Finding saved preferences", "Check how many relevant and unrelated examples a topic returns."),
+        "creative-memory-permission": ("Requiring the owner's permission", "Check that a preference is saved only with its named owner's permission."),
     },
     "approval": {
         "action-approval-subject-binding": ("Approval stays with its subject", "Check that approval cannot authorize a different subject."),

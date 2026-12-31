@@ -35,6 +35,26 @@ An organization pack merges into the selected organization. To start with a sepa
 
 For example, a prop art team might have a modeling workflow and a separate review workflow. If the destination has its own scale policy, Studio preserves it and points both imported roles at the renamed policy. Try a low-poly crate brief and check the scale, pivot and review output. Importing a team does not start a run.
 
+A rollback covers an import that failed or was interrupted. A completed import has no undo. To try a pack first, import it into a new organization.
+
+## Rehearse a transfer with another owner
+
+Use this before relying on a pack between two studios. It needs two owners, each with their own installation, and synthetic content.
+
+1. The sender exports the organization or team and reads every row. Look for local paths, credentials, private examples and run notes in the text. Examples added under **Owner preferences** travel with a role or policy.
+2. The recipient previews the pack in a new organization, checks the IDs, warnings and path permissions, then closes it. Nothing should have changed. Preview again and apply.
+3. Each owner records how the pack behaves on their own installation and sends the other only that output.
+
+```powershell
+python -B -m pipeline.pack_rehearsal record --org studio-sandbox --pack .\studio.rrpack.json > recipient.json
+python -B -m pipeline.pack_rehearsal compare --sender .\sender.json --recipient .\recipient.json
+```
+
+The record lists the pack's own IDs, the policies each role receives, its restrictions, and each workflow's roles, checks and policies. It counts guidance from the local library without naming it, and shows `local` in place of any local ID. `matches` is true when every item is installed and behaves the same. `differences` names what to review. For example, `local_guidance` on a role means that one owner's own policies also reach it, and `local_hook` on a workflow means that a completion hook runs for only one of them. Definition text is not compared, because a changed copy counts as not installed.
+
+4. Try a pack with a changed `schema_version`, an import closed at the path approval, and an ID the recipient lists in `data/pack-exclusions.txt`. Each should leave the recipient's files as they were.
+5. Both owners write down whether the imported team did what they expected, and what they had to change.
+
 ## Local safeguards
 
 - Protected policies are requirements resolved locally. For organization, workflow and team imports into an empty named library, Studio can supply missing built-in safeguards from the installed distribution. Their source appears in the preview. An unavailable or inconsistent mandatory pin blocks import.

@@ -405,6 +405,43 @@ def _git_session_identity(state: dict[str, Any]) -> str:
     return os.path.normcase(_safe_session_filename(state["session_id"]))
 
 
+def _shared_checkout(data_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
+    """Name other sessions of this organization that are using the same checkout."""
+    root = (state.get("git_baseline") or {}).get("worktree_root")
+    if not root:
+        return {}
+    own = _session_path(data_dir, state["session_id"]).name
+    owner = (state.get("claude_usage") or {}).get("session")
+    now, found = time.time(), []
+    for path in (data_dir / "role-sessions").glob("*.json"):
+        try:
+            age = now - path.stat().st_mtime
+            if path.name == own or age > _UNRECORDED_SECONDS:
+                continue
+            other = json.loads(path.read_text(encoding="utf-8"))
+            if (other.get("completed") or other.get("cancelled") or not other.get("role_id")
+                    or age > _ACTIVE_SECONDS and other.get("turn")
+                    or (other.get("git_baseline") or {}).get("worktree_root") != root
+                    # Claude Code's own agents and earlier tasks.
+                    or owner and (other.get("claude_usage") or {}).get("session") == owner):
+                continue
+            found.append((age, str(other["session_id"]), other["role_id"]))
+        except (OSError, ValueError, KeyError, AttributeError):
+            continue  # Another process may be replacing the file.
+    if not found:
+        return {}
+    named = [{"session_id": session, "role_id": role} for _, session, role in sorted(found)[:_NAMED_SESSIONS]]
+    count = f"{len(found)} other active session{'s use' if len(found) > 1 else ' uses'} this checkout"
+    return {
+        "shared_checkout": named,
+        "shared_checkout_note": (
+            f"{count}: {', '.join(item['session_id'] for item in named)}{', ...' if len(found) > len(named) else ''}. "
+            "Changes that they have not recorded can make this session's Git check fail. "
+            "Give each session its own Git worktree to avoid this."
+        ),
+    }
+
+
 def _runs_path(data_dir: Path) -> Path:
     return data_dir / "role-runs.jsonl"
 
@@ -597,9 +634,13 @@ def _check_studio_assignment(state: dict[str, Any], assigned: list[str] | None) 
 def _check_session_git(
     state: dict[str, Any], repo: Path, *, studio: bool, data: Path | None = None, reports_write: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    # A record by another session never explains a path that this one reports writing.
+    declared = state.get("git_declared_writes") or []
+
     def attributed_paths(current: dict[str, Any], changed: list[str]) -> set[str]:
         if data is None:
             return set()
+        changed = [path for path in changed if not git_enforcement.is_declared(path, declared)]
         return git_attribution.attributed_paths(data, state, current, changed, session=_git_session_identity(state))
 
     git_check, checked = git_enforcement.check_turn_with_snapshot(
@@ -611,9 +652,10 @@ def _check_session_git(
         passive=studio,
         docs_only=studio and state.get("docs_only") is True,
         attributed_paths=(
-            None if studio or reports_write or state.get("completed") or state.get("git_writer_attribution_blocked")
+            None if reports_write or state.get("completed") or state.get("git_writer_attribution_blocked")
             else attributed_paths
         ),
+        declared=declared,
     )
     current = checked
     if studio:
@@ -638,9 +680,14 @@ def _check_session_git(
                     detail = "Files or the Git index changed during verification. Finish writes and retry record on the same session."
                 git_check.update(diagnostic=diagnostic)
                 git_check["reasons"].append(detail)
-        if not state.get("assigned_paths") and git_check.get("changed") and not git_check.get("violations"):
+        own = sorted(set(git_check.get("changed") or ()).difference(*(git_check.get("external") or {}).values()))
+        if not state.get("assigned_paths") and own and not git_check.get("violations"):
             git_check["violations"].append("assigned-paths")
             git_check["reasons"].append("Studio steps without assigned paths are read-only")
+            git_check["reasons"].extend(git_enforcement.split_by_author(
+                own, declared, git_check, "git check: this session reports changes to: ",
+                "git check: unknown author for changes to: ",
+            ))
     return git_check, current
 
 
@@ -649,6 +696,9 @@ def _check_transition_git(
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     git_check, current = _check_session_git(state, repo, studio=studio, data=data)
     if git_check.get("violations"):
+        # The refusal saves nothing else. Without this, the writer could repeat its record and hide the change.
+        if state.get("git_disputed") and (saved := _load_state(data, state["session_id"])) is not None:
+            _save_state(data, state["session_id"], saved | {"git_disputed": state["git_disputed"]}, atomic=True)
         return {
             "ok": False,
             "error": "; ".join(git_check.get("reasons") or ["git enforcement violation"]),
@@ -940,6 +990,10 @@ def _save_state(
 
 SUGGESTION_THRESHOLD = 0.5
 _OPENING = 200  # Characters
+_CLEARLY_HIGHER = 1.5
+_ACTIVE_SECONDS = 3600
+_UNRECORDED_SECONDS = 24 * 3600
+_NAMED_SESSIONS = 5
 
 _STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "into", "its", "are", "was",
@@ -1084,6 +1138,51 @@ _NEGATED_CLAUSE_RE = re.compile(
 )
 
 
+# File, path and branch names can contain "security" or "review" without asking for one.
+_NAME_RE = re.compile(r"\w[/\\]\w|_|\w\.\w")
+# The other patterns match normalized text, which has no punctuation.
+_SECURITY_RISK = (r"(?:security(?= (?:issues?|problems?|bugs?|flaws?|holes?|risks?|concerns?|gaps?|regressions?|weakness(?:es)?|"
+                  r"vulnerabilit(?:y|ies)|implications|impact|and|or|before|please|only|then|in|on|of)\b|$)|"
+                  r"vulnerabilit(?:y|ies)|exploits?|injection|xss|ssrf|csrf)")
+_CODE_RISK = r"(?:bugs|correctness|quality|code quality|style|performance|errors|logic)"
+_SECURITY_REVIEW_RE = re.compile(
+    # A finding, a result or a page about a security review does not ask for one, and neither does "after the security review".
+    r"(?<!from )(?<!from the )(?<!after )(?<!after the )(?<!since the )(?<!by the )(?<!in the )(?<!about the )(?<!per the )(?<!following the )"
+    r"\b(?:security(?: focused)?(?: and)?(?: code)?|secure code|code and security) (?:re ?)?review\b"
+    r"(?! (?:page|pages|screen|settings?|tab|form|feature|module|component|docs?|copy|text|feedback|findings?|fix|fixes|process|"
+    r"results?|comments?|checklist|report|template|role|roles|routing|tool|was|is|has|had|found|failed|passed|said|completed|finished|"
+    r"flagged|showed|reported|says)\b)|"
+    rf"\breview(?: \w+){{0,12}}? for (?:any |possible |potential |known )?(?:{_CODE_RISK} (?:and|or) )?{_SECURITY_RISK}\b|"
+    r"\breview (?:the )?security (?:of|in)\b|"
+    r"\breview(?: \w+){0,12}? (?:from a security (?:perspective|point|angle|standpoint)|with a (?:security focus|focus on security)|s security$)|"
+    r"\bboth reviews\b(?=.{0,80}\bsecurity\b)"
+)
+# Tasks that open like this are about other work.
+_OTHER_WORK_RE = re.compile(
+    r"(?:(?:hi|hey|hello|please|can|could|would|you|we|i|need|want|to|now|then|lets|let|s) )*(?:add|address|answer|apply|build|change|"
+    r"create|delete|describe|design|document|draft|explain|fix|implement|improve|merge|move|plan|refactor|remove|rename|replace|"
+    r"schedule|summari[sz]e|test|update|write|how|what|why|when|where|who|does|did|is|was|act as)\b"
+)
+_BOTH_REVIEWS_RE = re.compile(
+    rf"\bsecurity and code (?:re ?)?review\b|\bcode and security (?:re ?)?review\b|\bboth reviews\b|"
+    rf"\bfor {_CODE_RISK} (?:and|or) security\b|\bfor security (?:\w+ )?(?:and|or) {_CODE_RISK}\b"
+)
+_CODE_REVIEW_RE = re.compile(
+    r"^(?:please )?(?:re ?)?review\b|\bcode (?:re ?)?review\b|"
+    r"\b(?:and|plus|then|also)(?: do| run)?(?: an?| the)?(?: normal| ordinary| general| regular)? review\b"
+)
+
+
+def _requested_reviews(task: str) -> tuple[bool, bool]:
+    """Say whether the task asks for a security review, and whether it asks for a code review as well."""
+    text = re.sub(r"(?i)\b(code)/(security)\b|\b(security)/(code)\b", "code and security", task)
+    text = _norm_text(" ".join("x" if _NAME_RE.search(word) else word for word in text.split()))
+    if _OTHER_WORK_RE.match(text) or not _SECURITY_REVIEW_RE.search(text):
+        return False, False
+    rest = _SECURITY_REVIEW_RE.sub("x", text)
+    return True, bool(_BOTH_REVIEWS_RE.search(text) or _CODE_REVIEW_RE.search(rest))
+
+
 def _sanitize_task_for_routing(task: str) -> str:
     """Strip code blocks, comments, quoted data, and negated intent clauses."""
     raw = task or ""
@@ -1204,7 +1303,49 @@ def suggest_role(
     task: str, knowledge_dir: Path | None = None, workflow_id: str | None = None,
     *, team: _TeamAdmission | None = None,
 ) -> dict[str, Any]:
-    """Suggest the active role whose metadata best matches the task context."""
+    """Suggest the active role whose metadata best matches the task context.
+
+    Studio and directory teams choose only from the steps of the workflow. If another active role fits clearly better,
+    outside_role names it. That role is never chosen here.
+    """
+    suggestion = _best_role(task, knowledge_dir, workflow_id, team=team)
+    scores = suggestion.pop("scores", None)
+    kdir = Path(knowledge_dir) if knowledge_dir is not None else find_core_root() / "knowledge"
+    if scores and (team is not None or _studio_manifest(kdir)):
+        wide = _best_role(task, kdir, workflow_id, team=team, outside_steps=True)
+        found, all_scores = wide.get("suggested_role"), wide.get("scores") or {}
+        inside = max((all_scores.get(role, 0.0) for role in scores), default=0.0)
+        if (found in all_scores and found not in scores and wide["confidence"] >= SUGGESTION_THRESHOLD
+                and round(all_scores[found] - inside, 3) >= _CLEARLY_HIGHER):
+            suggestion["outside_role"] = _role_offer(kdir, workflow_id or _default_workflow(kdir), found, team)
+    return suggestion
+
+
+def _role_offer(knowledge_dir: Path, workflow_id: str, role: str, team: _TeamAdmission | None) -> dict[str, Any]:
+    """Say which ticket or local workflow offers a role that is not a step of the selected workflow."""
+    from .role_injection_export import discover_workflows
+
+    names = team.workflow_ids if team is not None else [doc["id"] for doc in discover_workflows(knowledge_dir)]
+    workflows = []
+    for name in names:
+        try:
+            if name != workflow_id and role in load_workflow_steps(knowledge_dir, name, team=team):
+                workflows.append(name)
+        except (ValueError, OSError):
+            continue  # This workflow can't be started either.
+    ticket = _ticket_allowed(knowledge_dir, workflow_id, role, team, [])
+    folders = []
+    if ticket:
+        path = _workflow_path(knowledge_dir, workflow_id)
+        folders = _parse_frontmatter(path.read_text(encoding="utf-8"))["ticket_roles"][role]
+    return {"role_id": role, "ticket_folders": folders, "workflows": workflows}
+
+
+def _best_role(
+    task: str, knowledge_dir: Path | None, workflow_id: str | None,
+    *, team: _TeamAdmission | None, outside_steps: bool = False,
+) -> dict[str, Any]:
+    """Match the task to a role. The scores are returned only when a role was matched by its metadata."""
     from .role_injection_export import discover_active_docs
 
     core_root = find_core_root()
@@ -1249,7 +1390,11 @@ def suggest_role(
                 "matched_signals": signals,
                 "candidates": [{"role_id": role, "score": 8.0, "confidence": 1.0, "matched_signals": signals}],
             }
-        roles = [role for role in roles if role["id"] in steps]
+        if outside_steps:
+            excluded = team.excluded_ids if team is not None else ()
+            roles = [role for role in roles if role["id"] not in excluded]
+        else:
+            roles = [role for role in roles if role["id"] in steps]
     norm_task = _norm_text(active_task)
     stuffed_tokens = _detect_stuffed_tokens(norm_task)
     task_tokens = _content_tokens(norm_task) - stuffed_tokens
@@ -1407,6 +1552,18 @@ def suggest_role(
             if "security" in _role_families(role) and not direct.get(c["role_id"]):
                 c["score"] = round(c["score"] * 0.35, 3)
 
+    wants_security, wants_both = _requested_reviews(active_task)
+    requested: list[str] = []
+    security = [c for c in scored if "security" in _role_families(next(r for r in roles if r["id"] == c["role_id"]))]
+    if wants_security and security and not direct:
+        # "Review" alone scores higher than "security", so the request decides.
+        chosen = max(security, key=lambda c: c["score"])
+        chosen["score"] = round(max(chosen["score"], max(c["score"] for c in scored) + 1.5), 3)
+        chosen["matched_signals"].insert(0, "request:security-review")
+        reviewers = [c for c in scored if "review" in _role_families(next(r for r in roles if r["id"] == c["role_id"]))]
+        if wants_both and reviewers:
+            requested = [chosen["role_id"], max(reviewers, key=lambda c: c["score"])["role_id"]]
+
     scored.sort(key=lambda c: (-c["score"], order.get(c["role_id"], len(order)), c["role_id"]))
     top = scored[0]
     second = scored[1]["score"] if len(scored) > 1 else 0.0
@@ -1455,6 +1612,7 @@ def suggest_role(
             "confidence": 0.0,
             "matched_signals": [],
             "candidates": candidates,
+            "scores": {c["role_id"]: c["score"] for c in scored},
         }
 
     candidates = []
@@ -1476,6 +1634,8 @@ def suggest_role(
         "confidence": conf_for(top["score"], second),
         "matched_signals": top["matched_signals"],
         "candidates": candidates,
+        **({"requested_roles": requested} if requested else {}),
+        "scores": {c["role_id"]: c["score"] for c in scored},
     }
 
 
@@ -1572,6 +1732,26 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
     resp["suggestion_confidence"] = suggestion.get("confidence")
     resp["suggestion_signals"] = list(suggestion.get("matched_signals") or [])
     note = _suggestion_note(suggestion, active_role)
+    if requested := suggestion.get("requested_roles"):
+        resp["requested_roles"] = requested
+        both = f"The task asks for a security review and a code review, which are separate roles: {' and '.join(requested)}."
+        others = [role for role in requested if role != active_role]
+        if len(others) == 1:
+            both += f" This session has the role {active_role}. Start another session for {others[0]}."
+        note = f"{note} {both}" if note else both
+    if outside := suggestion.get("outside_role"):
+        resp["outside_role"] = outside
+        role, offers = outside["role_id"], []
+        if outside["ticket_folders"]:
+            offers.append(f"a specialist ticket: start a new session with --auto-role and write {role} in the task. To edit "
+                          f"files, also give --assigned-paths inside {' or '.join(outside['ticket_folders'])}")
+        if outside["workflows"]:
+            offers.append("another workflow: start a new session with --auto-role and --workflow "
+                          f"{' or '.join(outside['workflows'])}")
+        better = (f"{role} fits this task better, but it is not a step of the selected workflow. "
+                  + (f"It is available through {'. It is also available through '.join(offers)}." if offers
+                     else "No ticket or other local workflow offers it here, so ask the owner about it."))
+        note = f"{note} {better}" if note else better
     if note:
         resp["role_suggestion_note"] = note
     return resp
@@ -1729,7 +1909,8 @@ def admit_session(
         if not refresh:
             if _mark_resumed(state):
                 _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-            return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
+            return (_attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
+                    | _shared_checkout(ddir, state))
     use_auto_role = not refresh and auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
     if project is not None and not existing_studio:
         specialist = suggestion.get("suggested_role")
@@ -1834,13 +2015,14 @@ def admit_session(
     _remember_suggestion(state, suggestion)
     if project is not None and not existing_studio:
         _assign_studio_docs(kdir, state, team, parsed_assigned)
+        git_attribution.start_step(state, state.get("assigned_paths"))
     _mark_resumed(state)
     prior = state.get("team_pack_hashes", {})
     if feedback_scope and not state.get("role_feedback_scope"):
         state["role_feedback_scope"] = feedback_scope
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-    response = _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id)
+    response = _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id) | _shared_checkout(ddir, state)
     if refresh and prior != state["team_pack_hashes"]:
         current = state["team_pack_hashes"]
         response["pack_changes"] = {
@@ -2190,8 +2372,7 @@ def handoff_session(
         }
     )
     _assign_studio_docs(kdir, state, team, parsed_assigned)
-    if project is None:
-        git_attribution.start_step(state, parsed_assigned)
+    git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _assignment_response(state, kdir, ddir)
@@ -2388,8 +2569,7 @@ def rework_session(
         state["assigned_paths"] = parsed_assigned
 
     _assign_studio_docs(kdir, state, team, parsed_assigned)
-    if project is None:
-        git_attribution.start_step(state, parsed_assigned)
+    git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
     _remember_session_pack(state, team, pack)
     if review_request_id is None:
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
@@ -2691,7 +2871,12 @@ def record_session(
     candidate = None
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     observed_at = time.time()
-    reports_write = project is None and "edit-code" in forbidden and bool(write_resources)
+    if declared := git_attribution.declared_paths(write_resources, (state.get("git_baseline") or {}).get("worktree_root")):
+        state["git_declared_writes"] = sorted({*state.get("git_declared_writes", ()), *declared})
+    read_only = "edit-code" in forbidden if project is None else (
+        not manager and not state.get("docs_only") and ("edit-code" in forbidden or not state.get("assigned_paths"))
+    )
+    reports_write = read_only and bool(write_resources)
     if no_git_check:
         git_check: dict[str, Any] = {
             "active": False,
@@ -2866,15 +3051,20 @@ def record_session(
         row["team_id"] = state["team_id"]
 
     if review_decision is None:
-        receipts = []
-        if project is None:
-            receipts = git_attribution.writer_receipts(
-                state, candidate, git_check["changed"], write_resources,
-                verified=outcome == "passed" and compliant and git_check["active"],
-            )
-            if receipts and git_enforcement.snapshot(repo_root) != candidate:
-                receipts = []
-                state.pop("git_writer", None)
+        others = set().union(*(git_check.get("external") or {}).values())
+        # Changes by an unknown author fail this record. They don't disprove what this session reports writing inside
+        # its own paths. Without a receipt, two unfinished sessions could never clear each other.
+        only_unknown = (
+            git_violations == alignment["violations"] == ["edit-code" if state.get("docs_only") else "assigned-paths"]
+            and bool(state.get("assigned_paths")) and "ambiguous" in git_check and "declared" not in git_check and not alignment.get("missing_required") and not pack_unavailable
+        )
+        receipts = git_attribution.writer_receipts(
+            state, candidate, [path for path in git_check["changed"] if path not in others], write_resources,
+            verified=outcome == "passed" and (compliant or only_unknown) and git_check["active"],
+        )
+        if receipts and git_enforcement.snapshot(repo_root, passive=project is not None) != candidate:
+            receipts = []
+            state.pop("git_writer", None)
         _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         _append_run(ddir, row)
         if review_note := review_links.note(state):
@@ -3468,7 +3658,9 @@ def _organization_management(
             or state.get("injected_ids") != [doc["id"] for doc in documents]
             or state.get("forbidden") != manager_session.FORBIDDEN or state.get("assigned_paths") != []):
         raise ValueError("Organization Manager policies changed. Start a new session")
-    if args.cmd == "admit" or args.cmd == "show":
+    if args.cmd == "admit":
+        return _pack_response(state) | _shared_checkout(org.data_dir, state)
+    if args.cmd == "show":
         return _pack_response(state)
     if args.cmd == "record":
         return _record_command(args)

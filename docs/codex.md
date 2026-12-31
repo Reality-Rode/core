@@ -7,6 +7,8 @@ It was tested offline with Codex 0.180.0 on Linux and Windows, with scripted rep
 ## Install
 
 1. Follow sections 1 and 2 of the [Claude Code guide](claude-code.md#1-check-what-you-need), but install [Codex](https://github.com/openai/codex) instead of Claude Code.
+
+   The Codex plugin needs RealityRode 0.2.0 or later.
 2. Create the plugin for your computer. This writes files to RealityRode's `data` folder and changes nothing in Codex.
 
    **Windows (PowerShell)**
@@ -56,7 +58,7 @@ The plugin must be installed, because an agent file can't remove Codex's edit to
 
 ## Update
 
-Run `git pull` in the RealityRode folder, repeat the `pip install` command and start a new Codex session. If the release notes mention the Codex plugin, also repeat steps 2 to 4. Codex keeps its own copy of the plugin's files.
+Follow [the update steps](claude-code.md#update), then start a new Codex session. If the release notes mention the Codex plugin, also repeat steps 2 to 4. Codex keeps its own copy of the plugin's files.
 
 ## Remove
 

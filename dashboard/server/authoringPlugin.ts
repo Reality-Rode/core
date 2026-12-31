@@ -126,7 +126,7 @@ export function isLoopbackRemoteAddress(remoteAddress: string | undefined): bool
   return norm === "127.0.0.1" || norm === "::1" || norm === "::ffff:127.0.0.1";
 }
 
-function verifyBearerToken(authHeader: string | undefined, expectedToken: string): boolean {
+export function verifyBearerToken(authHeader: string | undefined, expectedToken: string): boolean {
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
     return false;
   }
@@ -156,14 +156,14 @@ export function isLocalOrigin(req: IncomingMessage, host: string): boolean {
   }
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
+export function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.statusCode = status;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.setHeader("Cache-Control", "no-store");
   res.end(JSON.stringify(payload));
 }
 
-function readBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<{ ok: true; body: string } | { ok: false; status: number; error: string }> {
+export function readBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<{ ok: true; body: string } | { ok: false; status: number; error: string }> {
   return new Promise((resolve) => {
     const chunks: Buffer[] = [];
     let total = 0;
