@@ -359,10 +359,16 @@ def test_two_projects_save_retrieve_withdraw_across_restarts(project):
 
 def test_only_operator_commands_and_checks_can_read_examples():
     # Automated use stays off until the owner accepts the retrieval results. A new
-    # reader must be added here on purpose.
-    source = Path(creative_memory.__file__).resolve().parents[3]
+    # reader, direct or through the operator command, must be added here on purpose.
+    root = Path(creative_memory.__file__).resolve().parents[5]
+    names = re.compile(r"\b(?:creative_memory|studio_memory|CreativeMemory)\b")
+    folders = [*root.glob("packages/*/src"), *(root / name for name in (
+        "integrations", "scripts", "dashboard/server", "dashboard/src", "dashboard/scripts",
+    ))]
+    assert all(folder.is_dir() for folder in folders)
     readers = {
-        path.name for path in source.glob("*/src/**/*.py")
-        if path.name != "creative_memory.py" and re.search(r"\bcreative_memory\b", path.read_text(encoding="utf-8"))
+        path.name for folder in folders for path in folder.rglob("*")
+        if path.suffix in {".py", ".ts", ".tsx", ".js", ".mjs", ".json", ".sh", ".ps1"} and path.is_file()
+        and names.search(path.read_text(encoding="utf-8"))
     }
-    assert readers == {"studio_memory.py", "creative_memory_checks.py"}
+    assert readers == {"creative_memory.py", "studio_memory.py", "creative_memory_checks.py"}
