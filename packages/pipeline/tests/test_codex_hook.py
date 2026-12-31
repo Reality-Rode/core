@@ -89,6 +89,28 @@ def test_the_user_hears_once_about_a_large_session(fire, monkeypatch):
     assert fire("Stop") == {}
 
 
+def test_codex_also_hears_a_warning_that_the_user_got_at_the_end_of_a_turn(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    log = Path(os.environ["CODEX_HOME"]) / "sessions" / f"rollout-x-{SESSION}.jsonl"
+    log.parent.mkdir(parents=True)
+
+    def grow(size):
+        usage = {"input_tokens": size, "cached_input_tokens": 0, "output_tokens": 5, "reasoning_output_tokens": 0}
+        events = [{"type": "session_meta", "payload": {"id": SESSION}},
+                  *({"type": "event_msg", "timestamp": "2026-12-31T00:00:00Z", "payload": payload} for payload in (
+                      {"type": "task_started", "turn_id": "turn-1"},
+                      {"type": "token_count", "info": {"total_token_usage": usage, "last_token_usage": usage}}))]
+        log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+
+    def call():
+        return fire("PostToolUse", tool_name="Bash", tool_input={"command": "ls"}, tool_use_id="one")
+    grow(105_000)
+    assert "warning threshold" in fire("Stop")["systemMessage"] and fire("Stop") == {}
+    assert "105,000 tokens" in call()["hookSpecificOutput"]["additionalContext"]
+    grow(116_000)
+    assert call() == {} and fire("Stop") == {}
+
+
 def test_each_reason_for_a_warning_is_told_once():
     size, history, small = "context tokens reached warning threshold (100000)", "session contains forked or inherited history", "within limits"
     state = {}
