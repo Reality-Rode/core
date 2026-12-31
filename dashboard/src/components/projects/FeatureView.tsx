@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { readingWords, featureStatus, agoWords, projectName, type Board, type BoardFeature, type SaveChange } from "@/lib/projectBoard";
 import { FeatureOptions } from "./MoveDialog";
+import { PreviewSection } from "./Previews";
 import { buttonClass, fieldClass, linkClass, projectsLink, RenameForm, roleName, StatusMark } from "./shared";
 import { TokenUse } from "./TokenUse";
 import { useSaving } from "./useBoardActions";
@@ -86,7 +87,7 @@ export function FeatureView({ organization, board, feature, held, now, scopeQuer
 }) {
   const version = useRef(board.version);
   if (!held) version.current = board.version;
-  const { items, error, reading, retry } = useWorkItems(organization,
+  const { items, previews, error, reading, retry } = useWorkItems(organization,
     new URLSearchParams({ feature: feature.id }).toString(), version.current);
   const status = featureStatus(feature, now);
   const project = board.projects.find(item => item.id === feature.project_id);
@@ -105,6 +106,7 @@ export function FeatureView({ organization, board, feature, held, now, scopeQuer
     </section>
     {save && <FeatureEditing board={board} feature={feature} scopeQuery={scopeQuery} save={save} />}
     <TokenUse feature={feature.id} items={items} noItems={error && !items} />
+    {items && <PreviewSection organization={organization} previews={previews} now={now} onChanged={retry} />}
     <section aria-labelledby="recent-work">
       <h2 id="recent-work" className="mb-2 text-sm font-semibold">Recent work</h2>
       {error && <p role="alert" className="mb-2 text-sm text-secondary">The work list could not be read. <button type="button" className={linkClass} onClick={retry}>Retry</button></p>}

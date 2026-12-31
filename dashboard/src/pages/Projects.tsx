@@ -114,7 +114,7 @@ export function ProjectsPage() {
   return <Page title="Projects" lede={SCOPE}>
     {tabs}
     {notice}
-    <Board board={board} now={now} scopeQuery={scopeQuery} filter={filter} onFilter={setFilter} save={save}
+    <Board organization={organizationId} board={board} now={now} scopeQuery={scopeQuery} filter={filter} onFilter={setFilter} save={save}
       expanded={expanded} onExpand={project => setExpanded(current => new Set(current).add(project))} />
   </Page>;
 }
