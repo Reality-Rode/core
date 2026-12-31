@@ -24,6 +24,8 @@ definition.
 - A new task in the same open session uses the new version, but everything that
   was forbidden before stays forbidden. The Git check still covers the earlier
   edits. A handoff or a new session lifts this.
+- Changing the role of an open session first records any edits that its old role
+  forbids. The reply names that record under `previous_role_record`.
 - Each session record names the versions it used under `pack_versions`.
 - Permissions that the owner removes still end at once: a workflow, role or
   folder taken away from the team, and `docs_editors` or `ticket_roles` entries.

@@ -7,6 +7,7 @@ PYTHONPATH=<checkout>/packages/pipeline/src alone.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime
 import hashlib
 import json
@@ -777,6 +778,30 @@ def _check_transition_git(
             "git_check": git_check,
         }, current
     return None, current
+
+
+def _record_before_role_change(
+    session_id: str, state: dict[str, Any], repo: Path, *, data: Path, knowledge: Path,
+    team: _TeamAdmission | None, experiment_id: str | None,
+) -> dict[str, Any] | None:
+    """Record edits that the current role forbids, because the next role is checked by other rules.
+
+    Return the record, or nothing if no rule was broken or the last record already says so.
+    """
+    saved = _load_state(data, session_id)
+    if not saved or saved.get("completed") or not saved.get("role_id") or saved.get("git_baseline") is None:
+        return None
+    check, _ = _check_session_git(copy.deepcopy(saved), repo, studio=False, data=data)
+    known = saved.get("last_git_check") or {}
+    if not check.get("violations") or all(
+            set(check.get(key) or ()) <= set(known.get(key) or ()) for key in ("violations", "changed")):
+        return None
+    row = record_session(session_id, [], data_dir=data, repo=repo, knowledge_dir=knowledge, team=team,
+                         experiment_id=experiment_id)
+    if row.get("ok") is False:
+        raise ValueError(f"Could not record the work of {saved['role_id']} before the role change: {row.get('error')}")
+    state.update({key: value for key, value in (_load_state(data, session_id) or {}).items() if saved.get(key) != value})
+    return {key: row[key] for key in ("id", "role_id", "compliant", "reason")}
 
 
 def _managed_controller(
@@ -2044,6 +2069,14 @@ def admit_session(
     pack = started or _build_session_pack(kdir, role_id, task, handoff=handoff, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
+    earlier = None
+    if was_open and project is None and previous_role != role_id:
+        try:
+            earlier = _record_before_role_change(
+                session_id, state, _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir),
+                data=ddir, knowledge=kdir, team=team, experiment_id=experiment_id)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
     if was_open and not started and previous_role == role_id:
         # The Git check still covers edits from the previous task, so what was forbidden then stays forbidden.
         pack["forbidden"] = list(dict.fromkeys([*pack.get("forbidden", []), *(state.get("forbidden") or [])]))
@@ -2114,7 +2147,8 @@ def admit_session(
     if not started:
         _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-    return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id) | _shared_checkout(ddir, state)
+    return (_attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id) | _shared_checkout(ddir, state)
+            | ({"previous_role_record": earlier} if earlier else {}))
 
 
 def _remember_suggestion(state: dict[str, Any], suggestion: dict[str, Any]) -> None:
@@ -2230,6 +2264,13 @@ def switch_session(
     mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
+    earlier = None
+    if prev_role is not None and target != prev_role:
+        try:
+            earlier = _record_before_role_change(
+                session_id, state, repo_root, data=ddir, knowledge=kdir, team=team, experiment_id=experiment_id)
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "error": str(exc)}
     state.update(
         {
             "session_id": session_id,
@@ -2263,6 +2304,8 @@ def switch_session(
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     resp = _assignment_response(state, kdir, ddir)
     resp["switched_to"] = target
+    if earlier:
+        resp["previous_role_record"] = earlier
     return resp
 
 

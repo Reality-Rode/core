@@ -357,3 +357,38 @@ def test_reswitch_does_not_launder_out_of_scope_assigned_paths(tmp_path: Path) -
     assert rec["passed"] is False
     assert "assigned-paths" in rec["faults"]
     assert "src/other.py" in rec["reason"]
+
+
+@pytest.mark.parametrize("change", ["switch", "admit"])
+def test_a_role_change_first_records_what_the_old_role_forbids(tmp_path: Path, change: str) -> None:
+    repo, data = _init_git_repo(tmp_path), tmp_path / "data"
+    paths = {"knowledge_dir": KNOWLEDGE_DIR, "data_dir": data, "repo": repo}
+
+    def rows() -> list[dict[str, Any]]:
+        log = data / "role-runs.jsonl"
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+    def to_writer() -> dict[str, Any]:
+        reply = (session_hook.switch_session("open", "role-implementer", **paths) if change == "switch"
+                 else admit_session("open", "Assign role-implementer to fix the app", auto_role=True, **paths))
+        assert reply["ok"] and reply["role_id"] == "role-implementer"
+        return reply
+
+    admit_session("open", "Look at the app", **paths)
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    assert "previous_role_record" not in to_writer() and rows() == []  # Nothing changed.
+
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    (repo / "src" / "app.py").write_text("x = 5\n", encoding="utf-8")
+    earlier = to_writer()["previous_role_record"]
+    row, = rows()
+    assert earlier["id"] == row["id"] and row["role_id"] == "role-reviewer"
+    assert not row["compliant"] and row["git_check"]["violations"] == ["edit-code"]
+
+    # The record stays after a change back, and a violation that is already recorded is not recorded again.
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    assert rows() == [row]
+    (repo / "src" / "app.py").write_text("x = 6\n", encoding="utf-8")
+    assert not record_session("open", ["read_file"], **paths)["compliant"]
+    assert "previous_role_record" not in to_writer()
+    assert [found["role_id"] for found in rows()] == ["role-reviewer"] * 2
