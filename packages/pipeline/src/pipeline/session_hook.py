@@ -177,11 +177,46 @@ def _team_pack_hashes(documents: list[dict[str, Any]]) -> dict[str, str]:
     }
 
 
+_PACK_FIELDS = ("model_hint", "model_hint_source", "model_hints", "output_contract", "injected_ids", "omitted_ids",
+                "forbidden", "required_ids", "handoff", "pack_text")
+
+
+def _started_pack(state: dict[str, Any] | None, role_id: str) -> dict[str, Any] | None:
+    """The role pack that an open step started with.
+
+    A role or policy can change while the step is open. The change applies from the next task or step. Loading it
+    earlier could allow edits that the step made while they were forbidden.
+    """
+    if not state or state.get("completed") or state.get("role_id") != role_id or not state.get("pack_text"):
+        return None
+    return {"ok": True, **{key: state.get(key) for key in _PACK_FIELDS}}
+
+
+def _session_workflow(
+    knowledge_dir: Path, workflow_id: str, state: dict[str, Any] | None, *, team: _TeamAdmission | None = None,
+) -> dict[str, Any]:
+    """The workflow that an open session started with, or the current one for new work."""
+    open_state = state if state and not state.get("completed") and state.get("workflow_id") == workflow_id else None
+    if open_state and (plan := open_state.get("workflow_plan")):
+        return {"workflow_id": workflow_id, **plan}
+    config = load_workflow_config(knowledge_dir, workflow_id, team=team)
+    if open_state and open_state.get("studio_mode") != "ticket":
+        # Older sessions saved only their position. Find it by role, in case the steps moved.
+        role, steps = open_state.get("role_id"), config["steps"]
+        if role in steps and steps[int(open_state.get("step", 0)):][:1] != [role]:
+            open_state["step"] = steps.index(role)
+    return config
+
+
+def _keep_workflow(state: dict[str, Any], config: dict[str, Any]) -> None:
+    state["workflow_plan"] = {key: config[key] for key in ("steps", "rework_roles", "rework_target", "watchdog")}
+
+
 def _remember_session_pack(state: dict[str, Any], team: _TeamAdmission | None, pack: dict) -> None:
-    if state.get("role_feedback_scope") and team is None:
-        state["role_feedback_pack_hashes"] = _team_pack_hashes(pack["injected"])
+    hashes = _team_pack_hashes(pack["injected"])
+    # Records name these, because the live documents can be newer.
+    state["pack_versions"] = {key: value[:12] for key, value in hashes.items()}
     if team is not None:
-        hashes = _team_pack_hashes(pack["injected"])
         if hashes != state.get("team_pack_hashes"):
             state.pop("studio_passed_snapshot", None)
         state["team_pack_hashes"] = hashes
@@ -1878,7 +1913,8 @@ def admit_session(
         return refusal
     try:
         effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else _default_workflow(kdir))
-        steps = load_workflow_steps(kdir, effective_wf, team=team)
+        plan = _session_workflow(kdir, effective_wf, state, team=team)
+        steps = plan["steps"]
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
         if refresh:
@@ -1900,6 +1936,8 @@ def admit_session(
 
     existing_studio = project is not None and state is not None
     new_session = state is None
+    # The same task continues. A different one is new work, which uses the current role.
+    continues = state is not None and not state.get("completed") and (refresh or state.get("task") == (label or task))
     previous_role = state.get("role_id") if state else None
     if state is None:
         state = {
@@ -1993,12 +2031,13 @@ def admit_session(
     if allowed is not None and role_id not in allowed:
         return {"ok": False, "error": f"Organization role is not active: {role_id}"}
     active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
-    pack = _build_session_pack(kdir, role_id, task, handoff=handoff, provider=active_provider, team=team)
+    started = _started_pack(state, role_id) if continues else None
+    pack = started or _build_session_pack(kdir, role_id, task, handoff=handoff, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
     sanitized_handoff = pack.get("handoff")
-    pack_text = build_pack_text(
+    pack_text = started["pack_text"] if started else build_pack_text(
         workflow_id=state.get("workflow_id", effective_wf),
         step=step,
         role_id=role_id,
@@ -2057,20 +2096,13 @@ def admit_session(
         _assign_studio_docs(kdir, state, team, parsed_assigned)
         git_attribution.start_step(state, state.get("assigned_paths"))
     _mark_resumed(state)
-    prior = state.get("team_pack_hashes", {})
     if feedback_scope and not state.get("role_feedback_scope"):
         state["role_feedback_scope"] = feedback_scope
-    _remember_session_pack(state, team, pack)
+    _keep_workflow(state, plan)
+    if not started:
+        _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-    response = _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id) | _shared_checkout(ddir, state)
-    if refresh and prior != state["team_pack_hashes"]:
-        current = state["team_pack_hashes"]
-        response["pack_changes"] = {
-            "added": sorted(current.keys() - prior.keys()),
-            "removed": sorted(prior.keys() - current.keys()),
-            "updated": sorted(key for key in current.keys() & prior.keys() if current[key] != prior[key]),
-        }
-    return response
+    return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id) | _shared_checkout(ddir, state)
 
 
 def _remember_suggestion(state: dict[str, Any], suggestion: dict[str, Any]) -> None:
@@ -2118,7 +2150,8 @@ def switch_session(
         return {"ok": False, "error": "Session organization does not match selected organization"}
     try:
         effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else _default_workflow(kdir))
-        steps = load_workflow_steps(kdir, effective_wf, team=team)
+        plan = _session_workflow(kdir, effective_wf, state, team=team)
+        steps = plan["steps"]
         project = _studio_project(kdir, state, repo or worktree)
         if project is not None:
             if state is None:
@@ -2165,12 +2198,13 @@ def switch_session(
     handoff = state.get("handoff")
 
     active_provider = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
-    pack = _build_session_pack(kdir, target, task, handoff=handoff, provider=active_provider, team=team)
+    started = _started_pack(state, target)
+    pack = started or _build_session_pack(kdir, target, task, handoff=handoff, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
 
     sanitized_handoff = pack.get("handoff")
-    pack_text = build_pack_text(
+    pack_text = started["pack_text"] if started else build_pack_text(
         workflow_id=state.get("workflow_id", effective_wf),
         step=step,
         role_id=target,
@@ -2211,7 +2245,9 @@ def switch_session(
         git_attribution.start_step(state)
     if state.get("admitted_at") is None or is_cross_role:
         state["admitted_at"] = float(time.time())
-    _remember_session_pack(state, team, pack)
+    _keep_workflow(state, plan)
+    if not started:
+        _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     resp = _assignment_response(state, kdir, ddir)
     resp["switched_to"] = target
@@ -2258,7 +2294,8 @@ def handoff_session(
         return refusal
     try:
         resolved_workflow = str(state.get("workflow_id")) if state and state.get("workflow_id") else (_default_workflow(kdir) if workflow_id == DEFAULT_WORKFLOW_ID else workflow_id)
-        steps = load_workflow_steps(kdir, resolved_workflow, team=team)
+        plan = _session_workflow(kdir, resolved_workflow, state, team=team)
+        steps = plan["steps"]
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
         if project is not None:
@@ -2413,6 +2450,7 @@ def handoff_session(
     )
     _assign_studio_docs(kdir, state, team, parsed_assigned)
     git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
+    _keep_workflow(state, plan)
     _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     return _assignment_response(state, kdir, ddir)
@@ -2475,7 +2513,7 @@ def rework_session(
     initial_state = json.dumps(state, sort_keys=True) if review_request_id is not None else None
     wf_id = str(state.get("workflow_id") or workflow_id)
     try:
-        wf_cfg = load_workflow_config(kdir, wf_id, team=team)
+        plan = wf_cfg = _session_workflow(kdir, wf_id, state, team=team)
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
         if project is not None and state.get("studio_mode") == "ticket" and not state.get("completed"):
@@ -2610,6 +2648,7 @@ def rework_session(
 
     _assign_studio_docs(kdir, state, team, parsed_assigned)
     git_attribution.start_step(state, parsed_assigned if project is None else state["assigned_paths"])
+    _keep_workflow(state, plan)
     _remember_session_pack(state, team, pack)
     if review_request_id is None:
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
@@ -2659,7 +2698,7 @@ def _watchdog_knowledge_dir(knowledge_dir: Path | None, worktree: Path | None) -
 
 def _watchdog_config(kdir: Path, ddir: Path, state: dict, *, team: _TeamAdmission | None = None) -> dict:
     workflow = str(state.get("workflow_id") or DEFAULT_WORKFLOW_ID)
-    base = load_workflow_config(kdir, workflow, team=team).get("watchdog")
+    base = _session_workflow(kdir, workflow, state, team=team).get("watchdog")
     return effective_config(ddir, workflow, state.get("role_id") or "", base)
 
 
@@ -3082,6 +3121,8 @@ def record_session(
         "git_check": git_check,
         "spans": redacted_spans,
     }
+    if state.get("pack_versions"):
+        row["pack_versions"] = dict(state["pack_versions"])
     if used := methods.current(state):
         row["method"] = dict(used)
     if decision is not None:
@@ -3478,6 +3519,8 @@ def _team_workflow(
             raise ValueError("Directory team workflow is ambiguous. Select an approved workflow with --workflow")
     if workflow_id not in workflow_ids:
         raise ValueError("Workflow is unavailable for the directory team")
+    if state and not state.get("completed") and state.get("workflow_id") == workflow_id and state.get("workflow_plan"):
+        return workflow_id  # Checked when the session started.
     steps = load_workflow_steps(knowledge_dir, workflow_id, team=team)
     if not set(steps) <= set(team.route.role_ids):
         raise ValueError("Workflow contains a role outside the directory team")
@@ -3530,8 +3573,6 @@ def _existing_ticket_allowed(kdir: Path, state: dict, team: _TeamAdmission) -> b
 def _check_team_session(
     state: dict[str, Any], team: _TeamAdmission | None, knowledge_dir: Path, *, refresh: bool,
 ) -> None:
-    from .role_injection_export import discover_active_docs
-
     if state.get("team_id") != (team.route.team_id if team else None):
         raise ValueError("Session team does not match the directory team")
     if state.get("docs_only") and (
@@ -3542,26 +3583,10 @@ def _check_team_session(
     if team is None or refresh or not state.get("role_id"):
         return
     role_id = state["role_id"]
-    if (role_id not in load_workflow_steps(knowledge_dir, state["workflow_id"], team=team)
+    if role_id not in team.route.role_ids or (
+            role_id not in _session_workflow(knowledge_dir, state["workflow_id"], state, team=team)["steps"]
             and not _existing_ticket_allowed(knowledge_dir, state, team)):
         raise ValueError("Session role is unavailable for the current workflow")
-    pack = _build_session_pack(knowledge_dir, role_id, "", handoff=None, provider=None, team=team)
-    if not pack.get("ok"):
-        raise ValueError(pack["error"])
-    required = set(pack["required_ids"])
-    injected = set(state.get("injected_ids", ()))
-    allowed = ({role_id} | team.policy_ids | required) - team.excluded_ids
-    active = [doc for doc in discover_active_docs(knowledge_dir) if doc["id"] in injected]
-    if (required != set(state.get("required_ids", ())) or not required <= injected <= allowed
-            or _team_pack_hashes(active) != state.get("team_pack_hashes")):
-        changed = _team_pack_hashes(active)
-        previous = state.get("team_pack_hashes") or {}
-        affected = sorted((required ^ set(state.get("required_ids", ()))) | (injected - allowed)
-                          | {key for key in previous.keys() | changed.keys() if previous.get(key) != changed.get(key)})
-        action = guidance("reset_or_compact") if (state.get("watchdog") or {}).get("reset_required") else (
-            "Re-admit the same session to review the refreshed instructions, then retry."
-        )
-        raise ValueError(f"Session role pack is outdated ({', '.join(affected)}). {action}")
 
 
 def _register_review(
@@ -3623,7 +3648,6 @@ def _feedback_scope(org: Any, repo: Path | None, route: TeamRoute | None) -> dic
 
 def _feedback_command(args: argparse.Namespace, org: Any, state: dict, scope: dict, route: TeamRoute | None) -> dict:
     from .role_feedback import capture_feedback
-    from .role_injection_export import discover_active_docs
 
     if (
         state.get("session_id") != args.session
@@ -3640,11 +3664,6 @@ def _feedback_command(args: argparse.Namespace, org: Any, state: dict, scope: di
     managed = _managed_refusal(org.data_dir, args.session, state.get("workflow_run_id"))
     if managed is not None:
         return managed
-    if route is None:
-        injected = set(state.get("injected_ids", ()))
-        active = [doc for doc in discover_active_docs(org.knowledge_dir) if doc["id"] in injected]
-        if _team_pack_hashes(active) != state.get("role_feedback_pack_hashes"):
-            raise ValueError("REFUSE_SESSION: role pack is outdated. Re-admit the session to refresh it")
     return capture_feedback(org, state, _feedback_request(args.request_json), route=route)
 
 

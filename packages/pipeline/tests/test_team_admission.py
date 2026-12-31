@@ -101,16 +101,16 @@ def test_game_roles_and_policies_follow_the_assigned_directory(harness, tmp_path
     before = json.loads(state_path.read_text(encoding="utf-8"))
     policy = next(knowledge.rglob("policy-studio-authorization.md"))
     policy.write_text(policy.read_text(encoding="utf-8") + "\nRenewed policy language.\n", encoding="utf-8")
-    assert "outdated" in cli("show", "--session", "game", ok=False)["error"]
-    assert "outdated" in cli("record", "--session", "game", "--actions", "read_file", ok=False)["error"]
+    assert "Renewed policy language." not in cli("show", "--session", "game")["pack_text"]
     refreshed = cli("admit", "--session", "game", "--task", "Assign role-producer", "--auto-role")
     assert refreshed["role_id"] == "role-gameplay-engineer"
     assert refreshed["studio_mode"] == "ticket"
-    assert "Renewed policy language." in refreshed["pack_text"]
+    assert "Renewed policy language." not in refreshed["pack_text"]
+    assert "Renewed policy language." in cli("admit", "--session", "next", "--task", task, "--auto-role")["pack_text"]
     after = json.loads(state_path.read_text(encoding="utf-8"))
     for key in ("git_baseline", "turn", "admitted_at", "step"):
         assert after[key] == before[key]
-    assert snapshots == [(project, True)]
+    assert snapshots == [(project, True)] * 2
     assert not cli("admit", "--session", "outside", "--task", task, "--assigned-paths", "../outside", ok=False)["ok"]
     assert cli("show", "--session", "game")["team_id"] == "gameplay"
     assert "require Git checks" in cli(
@@ -176,13 +176,64 @@ def test_team_limits_default_workflow_roles_and_lifecycle(harness, tmp_path, mon
                    "--workflow", "docs-release", ok=False)["ok"]
     _document(knowledge, "policy-new-writing", "policy")
     _document(knowledge, "role-writer", "role", required_ids=["policy-new-writing"])
-    assert "outdated" in cli("show", "--session", "docs", ok=False)["error"]
-    updated = cli("admit", "--session", "docs", "--task", "write docs")
+    assert "policy-new-writing" not in cli("show", "--session", "docs")["required_ids"]
+    assert "policy-new-writing" not in cli("admit", "--session", "docs", "--task", "write docs")["required_ids"]
+    updated = cli("admit", "--session", "next", "--task", "write docs", "--workflow", "docs-release")
     assert "policy-new-writing" in updated["required_ids"]
     monkeypatch.chdir(root)
     out = cli("admit", "--session", "unmatched", "--task", "write docs")
     assert out["role_id"] == "role-outsider"
     assert "team_id" not in out
+
+
+def test_open_session_keeps_its_role_limits_and_step_order_until_its_next_task(tmp_path):
+    knowledge, data = tmp_path / "knowledge", tmp_path / "data"
+    roles = ["role-writer", "role-editor", "role-checker"]
+    for role in roles:
+        _document(knowledge, role, "role", forbidden=["edit-code"])
+    _document(knowledge, "release", "workflow", steps=roles)
+    paths = {"knowledge_dir": knowledge, "data_dir": data, "repo": tmp_path}
+
+    def admit(session, task="Write the notes"):
+        return session_hook.admit_session(session, task, workflow_id="release", **paths)
+
+    def saved(session, **changes):
+        path = data / "role-sessions" / f"{session}.json"
+        state = json.loads(path.read_text(encoding="utf-8")) | changes
+        path.write_text(json.dumps(state), encoding="utf-8")
+        return state
+
+    for session in ("open", "older"):
+        assert admit(session)["forbidden"] == ["edit-code"]
+    older = saved("older")
+    del older["workflow_plan"], older["pack_versions"]
+    (data / "role-sessions" / "older.json").write_text(json.dumps(older), encoding="utf-8")
+    started = saved("open")["pack_versions"]
+
+    _document(knowledge, "role-writer", "role", forbidden=[])
+    _document(knowledge, "release", "workflow", steps=["role-checker", "role-writer", "role-editor"])
+
+    # Neither a repeated admission nor a switch to the same role may allow edits that were made while forbidden.
+    assert admit("open")["forbidden"] == ["edit-code"]
+    assert session_hook.switch_session("open", "role-writer", **paths)["forbidden"] == ["edit-code"]
+    assert session_hook.record_session("open", [{"tool": "Edit", "path": "app.py"}], no_git_check=True, **paths)["compliant"] is False
+    row = session_hook.record_session("open", ["read_file"], no_git_check=True, **paths)
+    assert row["compliant"] and row["pack_versions"] == started
+    assert admit("next")["role_id"] == "role-checker"
+    assert saved("next")["pack_versions"].keys() == {"role-checker"}
+
+    # The next step follows the order that the session started with. One without a saved order is found by its role.
+    assert session_hook.handoff_session("open", "Done", **paths)["role_id"] == "role-editor"
+    assert session_hook.handoff_session("older", "Done", **paths)["role_id"] == "role-editor"
+    assert session_hook.handoff_session("open", "Done", **paths)["role_id"] == "role-checker"
+    assert session_hook.handoff_session("open", "Done", **paths)["completed"]
+
+    # A different task is new work.
+    admit("changed")
+    session_hook.switch_session("changed", "role-writer", **paths)
+    _document(knowledge, "role-writer", "role", forbidden=["push"])
+    assert admit("changed")["forbidden"] == []
+    assert admit("changed", "Write the summary")["forbidden"] == ["push"]
 
 
 def test_managed_workflow_keeps_its_authoritative_entry_point(harness, tmp_path, monkeypatch):

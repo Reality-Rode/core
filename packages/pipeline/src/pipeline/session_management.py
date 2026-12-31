@@ -165,7 +165,7 @@ def _read_session(org: OrgPaths, path: Path) -> _Session | None:
     return _Session(path, entry, payload, state, session_reference(org, session_id, team_id))
 
 
-def _sessions(org: OrgPaths, *, require_verified: bool = False):
+def _sessions(org: OrgPaths):
     from .run_management import RunRequestError
 
     directory = _session_directory(org)
@@ -181,8 +181,6 @@ def _sessions(org: OrgPaths, *, require_verified: bool = False):
         try:
             session = _read_session(org, path)
         except (OSError, ValueError, RecursionError):
-            if require_verified:
-                raise RunRequestError("Could not verify a direct session. Refresh and check the organization setup.") from None
             # Recovery must still be available for other well-formed sessions.
             continue
         if session is not None:
@@ -211,17 +209,17 @@ def _is_ended(state: dict) -> bool:
     return bool(state.get("cancelled") or state.get("completed"))
 
 
-def iter_direct_sessions(org: OrgPaths, *, require_verified: bool = True):
-    """Yield a safe summary and private state for live direct-session dependency checks."""
+def iter_direct_sessions(org: OrgPaths):
+    """Yield a safe summary and the private state of each open direct session."""
     managed_ids = _managed_ids(org)
-    for session in _sessions(org, require_verified=require_verified):
+    for session in _sessions(org):
         if not _is_ended(session.state) and not _is_managed(session.state, managed_ids):
             yield session.summary(), session.state
 
 
 def _list(org: OrgPaths, payload: dict) -> list[dict]:
     rows = [
-        row for row, _ in iter_direct_sessions(org, require_verified=False)
+        row for row, _ in iter_direct_sessions(org)
         if "team_id" not in payload or row["team_id"] == payload["team_id"]
     ]
     return sorted(rows, key=lambda row: (row["updated_at"] or "", row["reference"]), reverse=True)
