@@ -682,7 +682,11 @@ async function authorFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export type PhoneAccessStatus = {
   enabled: boolean;
   error?: string;
-  addresses: string[];
+  /** Where the page is open now. */
+  url?: string;
+  /** The one address the owner chose, and this computer's other home network addresses. */
+  address?: string;
+  others: string[];
   phones: { id: string; name: string; connected: number; expires: number }[];
   pairing?: { code: string; expires: number };
 };
@@ -691,7 +695,7 @@ export function loadPhoneAccess(signal?: AbortSignal) {
   return authorFetch<PhoneAccessStatus>("/api/author/phone-access", { signal });
 }
 
-export function changePhoneAccess(change: { action: "enable" | "disable" | "pair" } | { action: "disconnect"; id: string }) {
+export function changePhoneAccess(change: { action: "enable"; address?: string } | { action: "disable" | "pair" } | { action: "disconnect"; id: string }) {
   return authorFetch<PhoneAccessStatus>("/api/author/phone-access", { method: "POST", body: JSON.stringify(change) });
 }
 
