@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import sys
+import threading
 from typing import TYPE_CHECKING
 
 import yaml
@@ -86,6 +87,10 @@ def describe(root: Path, org_id: str) -> dict:
             "manifest": org.manifest.model_dump(mode="json") if org.manifest else None}
 
 
+# record_backup._waiting sets `once` to try a lock without blocking and keep its own time limit.
+_TRY = threading.local()
+
+
 class _CreationLock:
     """Serialize updates to local settings across processes."""
 
@@ -103,14 +108,15 @@ class _CreationLock:
         try:
             if not os.path.samestat(os.fstat(self.handle), _stat(self.path)):
                 raise ValueError("Creation lock changed while opening")
+            once = getattr(_TRY, "once", False)
             if os.name == "nt":
                 import msvcrt
 
-                msvcrt.locking(self.handle, msvcrt.LK_LOCK, 1)
+                msvcrt.locking(self.handle, msvcrt.LK_NBLCK if once else msvcrt.LK_LOCK, 1)
             else:
                 import fcntl
 
-                fcntl.flock(self.handle, fcntl.LOCK_EX)
+                fcntl.flock(self.handle, fcntl.LOCK_EX | (fcntl.LOCK_NB if once else 0))
             if not os.path.samestat(os.fstat(self.handle), _stat(self.path)):
                 raise ValueError("Creation lock changed while waiting")
             if superseded(self.path):

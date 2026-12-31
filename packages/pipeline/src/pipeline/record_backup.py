@@ -389,18 +389,24 @@ def _store(path: Path, read: tuple[os.stat_result, bytes], target: Path, source:
 
 @contextmanager
 def _waiting(lock, seconds: float | None = None) -> Iterator[None]:
-    """Wait for a harness lock. Windows gives up after ten seconds, so ask again."""
+    """Wait for a harness lock, but not forever. Other systems would block without a limit."""
+    from .orgs import _TRY
+
     deadline = time.monotonic() + (_LOCK_SECONDS if seconds is None else seconds)
     while True:
         try:
-            lock_now = lock()
-            lock_now.__enter__()
+            lock_now, _TRY.once = lock(), True
+            try:
+                lock_now.__enter__()
+            finally:
+                _TRY.once = False
             break
         except OSError as exc:
-            if exc.errno not in (errno.EDEADLK, errno.EACCES):
+            if exc.errno not in (errno.EDEADLK, errno.EACCES, errno.EAGAIN):
                 raise
             if time.monotonic() > deadline:
                 raise BackupError("Another program kept this record locked") from None
+            time.sleep(0.1)
     try:
         yield
     finally:

@@ -254,11 +254,12 @@ def test_a_move_waits_for_team_setup(checkout, home):
         pass
 
 
-def test_a_move_waits_for_a_projects_page_save(checkout, home):
+def test_a_move_waits_for_a_projects_page_save(checkout, home, monkeypatch):
+    monkeypatch.setattr(record_backup, "_LOCK_SECONDS", 1)
     lock = checkout / "data" / "project-board" / ".lock"
     lock.parent.mkdir()
     code = preview(checkout, home, now=LATER)["confirm"]
-    with _CreationLock(lock), pytest.raises(ValueError):
+    with _CreationLock(lock), pytest.raises(ValueError, match="kept this record locked"):
         move(checkout, home, code, now=LATER)
     assert not (checkout / POINTER).exists() and not home.exists()
 
@@ -565,11 +566,12 @@ def test_previews_find_a_studio_after_its_original_is_removed(checkout, home, tm
     assert showcase._resolve(other, "alpha").data_dir == home / "orgs" / "alpha" / "data"
 
 
-def test_a_move_waits_for_a_preview_being_saved(checkout, home):
+def test_a_move_waits_for_a_preview_being_saved(checkout, home, monkeypatch):
+    monkeypatch.setattr(record_backup, "_LOCK_SECONDS", 1)
     lock = checkout / "data" / "previews" / ".lock"
     lock.parent.mkdir()
     code = preview(checkout, home, now=LATER)["confirm"]
-    with _CreationLock(lock), pytest.raises(ValueError):
+    with _CreationLock(lock), pytest.raises(ValueError, match="kept this record locked"):
         move(checkout, home, code, now=LATER)
     assert not (checkout / POINTER).exists() and not home.exists()
 

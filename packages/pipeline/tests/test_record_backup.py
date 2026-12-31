@@ -730,6 +730,17 @@ def test_a_long_held_session_lock_is_waited_for(checkout, store, monkeypatch):
         create_backup(resolve_org(checkout), store)
 
 
+def test_a_lock_that_stays_held_ends_the_wait_and_then_works_again(tmp_path):
+    from pipeline.orgs import _CreationLock
+
+    path = tmp_path / ".lock"
+    with _CreationLock(path), pytest.raises(BackupError, match="kept this record locked"):
+        with record_backup._waiting(lambda: _CreationLock(path), 0.3):
+            pass
+    with record_backup._waiting(lambda: _CreationLock(path), 0.3):
+        pass
+
+
 def test_a_copy_that_does_not_match_is_never_published(checkout, store, monkeypatch):
     original = record_backup._write_manifest
 
