@@ -1,4 +1,5 @@
 import type { ModelSource } from "./modelSelection";
+import { queueReport } from "./reportQueue.ts";
 import { generation, pendingDraft } from "./studioJobs.ts";
 
 export function orgDataUrl(url: string): string {
@@ -329,42 +330,50 @@ export type ExperimentsPayload = {
   hypotheses: ExperimentHypothesis[];
 };
 
-async function fetchJson<T>(url: string, fallback: T, signal?: AbortSignal): Promise<LoadResult<T>> {
+async function readJson<T>(url: string, fallback: T, signal?: AbortSignal): Promise<LoadResult<T>> {
+  const res = await fetch(orgDataUrl(url), signal ? { signal } : undefined);
+  if (!res.ok) {
+    return { data: fallback, error: `Failed to load ${url} (HTTP ${res.status})` };
+  }
+  return { data: (await res.json()) as T, error: null };
+}
+
+async function fetchJson<T>(url: string, fallback: T, signal?: AbortSignal, queued = true): Promise<LoadResult<T>> {
   try {
-    const res = await fetch(orgDataUrl(url), signal ? { signal } : undefined);
-    if (!res.ok) {
-      return { data: fallback, error: `Failed to load ${url} (HTTP ${res.status})` };
-    }
-    return { data: (await res.json()) as T, error: null };
+    const read = () => readJson(url, fallback, signal);
+    return await (queued ? queueReport(read, signal) : read());
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { data: fallback, error: `Failed to load ${url}: ${msg}` };
   }
 }
 
-async function fetchText(url: string, fallback: string): Promise<LoadResult<string>> {
+async function fetchText(url: string, fallback: string, signal?: AbortSignal): Promise<LoadResult<string>> {
   try {
-    const res = await fetch(orgDataUrl(url));
-    if (!res.ok) {
-      return { data: fallback, error: `Failed to load ${url} (HTTP ${res.status})` };
-    }
-    return { data: await res.text(), error: null };
+    return await queueReport(async () => {
+      const res = await fetch(orgDataUrl(url), signal ? { signal } : undefined);
+      if (!res.ok) {
+        return { data: fallback, error: `Failed to load ${url} (HTTP ${res.status})` };
+      }
+      return { data: await res.text(), error: null };
+    }, signal);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { data: fallback, error: `Failed to load ${url}: ${msg}` };
   }
 }
 
-export const loadMetricsResult = () => fetchJson<MetricsFile | null>("/data/metrics.json", null);
-export const loadAgentsResult = () => fetchJson<AgentRow[]>("/data/agents.json", []);
-export const loadTracesResult = () => fetchJson<TraceRow[]>("/data/traces.json", []);
+export const loadMetricsResult = (signal?: AbortSignal) =>
+  fetchJson<MetricsFile | null>("/data/metrics.json", null, signal);
+export const loadAgentsResult = (signal?: AbortSignal) => fetchJson<AgentRow[]>("/data/agents.json", [], signal);
+export const loadTracesResult = (signal?: AbortSignal) => fetchJson<TraceRow[]>("/data/traces.json", [], signal);
 export const loadKnowledgeResult = (cacheBust?: number, signal?: AbortSignal) =>
   fetchJson<KnowledgeRow[]>(
     cacheBust ? `/data/knowledge.json?t=${cacheBust}` : "/data/knowledge.json",
     [], signal,
   );
-export const loadEvalsResult = () => fetchJson<EvalRow[]>("/data/evals.json", []);
-export const loadHistoryResult = () => fetchText("/data/history.jsonl", "");
+export const loadEvalsResult = (signal?: AbortSignal) => fetchJson<EvalRow[]>("/data/evals.json", [], signal);
+export const loadHistoryResult = (signal?: AbortSignal) => fetchText("/data/history.jsonl", "", signal);
 export const loadProposalsResult = (cacheBust?: number, signal?: AbortSignal) =>
   fetchJson<ProposalRow[]>(
     cacheBust ? `/data/proposals.json?t=${cacheBust}` : "/data/proposals.json",
@@ -375,9 +384,10 @@ export const loadWorkflow = (cacheBust?: number, signal?: AbortSignal) =>
     cacheBust ? `/data/workflow.json?t=${cacheBust}` : "/data/workflow.json",
     null,
     signal,
+    false, // Activity has its own reader and does not wait for the reports.
   );
-export const loadExperiments = () =>
-  fetchJson<ExperimentsPayload | null>("/data/experiments.json", null);
+export const loadExperiments = (signal?: AbortSignal) =>
+  fetchJson<ExperimentsPayload | null>("/data/experiments.json", null, signal);
 
 // Backward-compatible wrappers for unchanged callers
 export const loadMetrics = async () => (await loadMetricsResult()).data;
@@ -520,8 +530,8 @@ export function isInjectionBenchmarkError(
   return Boolean(payload && "ok" in payload && payload.ok === false);
 }
 
-export const loadInjectionBenchmarkResult = () =>
-  fetchJson<InjectionBenchmarkPayload | null>("/data/injection_benchmark.json", null);
+export const loadInjectionBenchmarkResult = (signal?: AbortSignal) =>
+  fetchJson<InjectionBenchmarkPayload | null>("/data/injection_benchmark.json", null, signal);
 
 export const loadInjectionBenchmark = async () =>
   (await loadInjectionBenchmarkResult()).data;

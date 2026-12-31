@@ -382,11 +382,15 @@ export function TraceInspectorPage() {
   if (workflowId) activityQuery.set("flow", workflowId);
 
   useEffect(() => {
-    loadTracesResult().then(({ data: rows, error: err }) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadTracesResult(signal).then(({ data: rows, error: err }) => {
+      if (signal.aborted) return;
       setAllTraces(rows);
       setError(err);
       setLoaded(true);
     });
+    return () => controller.abort();
   }, []);
 
   const handleCompareChange = (targetId: string) => {
