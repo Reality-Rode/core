@@ -1,6 +1,6 @@
 ## Summary
 
-Codex sessions get a role and a record without manual commands, as Claude Code sessions already do. Refs [#162](https://github.com/Reality-Rode/core/issues/162).
+Codex sessions get a role and a record without manual commands, as Claude Code sessions already do. Refs [#162](https://github.com/Reality-Rode/core/issues/162). Closes #181. Closes #189.
 
 ## Changes
 
@@ -21,7 +21,6 @@ A Codex session had a role and a record only if the agent remembered to run the 
 
 New for Codex. Edits are **not** stopped before they happen. That is the next pull request.
 
-- Contains [#167](https://github.com/Reality-Rode/core/pull/167) and [#169](https://github.com/Reality-Rode/core/pull/169). Merge those first.
 - The user must trust the hooks in Codex, or they do not run.
 - Token use is counted only for sessions inside the RealityRode folder, as before.
 
