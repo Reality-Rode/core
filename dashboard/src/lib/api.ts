@@ -877,7 +877,7 @@ function sessionControlList(value: unknown): SessionControl[] {
 }
 
 async function lookupRunControls(organization: string, filter: RunListFilter, signal?: AbortSignal) {
-  const result = await authorFetch<{ ok: true; runs: RunControl[]; sessions?: unknown }>(
+  const result = await authorFetch<{ ok: true; runs: RunControl[]; sessions?: unknown; open_sessions?: unknown }>(
     `/api/orgs/${encodeURIComponent(organization)}/author/manage-runs`,
     { method: "POST", body: JSON.stringify({ action: "list", ...filter }), signal },
   );
@@ -891,7 +891,8 @@ export async function listRunControls(organization: string, filter: RunListFilte
 
 export async function listProposalBlockers(organization: string, proposalId: string, signal?: AbortSignal) {
   const result = await lookupRunControls(organization, { proposal_id: proposalId }, signal);
-  return { runs: result.runs, sessions: sessionControlList(result.sessions) };
+  // Open sessions keep the version they started with, so they are only counted.
+  return { runs: result.runs, sessions: sessionControlList(result.sessions), openSessions: Number(result.open_sessions) || 0 };
 }
 
 export async function listSessionControls(organization: string, teamId?: string, signal?: AbortSignal) {

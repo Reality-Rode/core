@@ -142,7 +142,7 @@ def _check_quiet(orgs: list[OrgPaths], now: datetime) -> int:
                     raise MoveError(f"Sessions in {org.org_id} were active in the last hour. Finish them or wait")
                 idle += 1
         # These sessions keep a folder each, with a state file and pending actions.
-        for app, name in (("Claude Code", "claude-sessions"), ("Codex", "codex-sessions")):
+        for app, name in (("Claude Code", "claude-sessions"), ("Codex", "codex-sessions"), ("OpenCode", "opencode-sessions")):
             if any(now.timestamp() - path.stat().st_mtime < _RECENT.total_seconds()
                    for pattern in ("*/state.json", "*/actions/*") for path in _io(org.data_dir / name).glob(pattern)):
                 raise MoveError(f"{app} sessions in {org.org_id} were active in the last hour. Finish them or wait")

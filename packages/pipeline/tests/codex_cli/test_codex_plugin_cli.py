@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 
 from codex_rig import Codex, VERSION, call, find_cli, patch, text
 from pipeline import codex_plugin
@@ -147,6 +148,30 @@ def test_agents_have_their_own_records(codex, checkout, installed):
     assert not set(sessions[child]["usage_turns"]) & set(sessions[parent]["usage_turns"])
 
 
+def test_a_role_agent_has_its_model_and_cannot_edit(codex, checkout, installed):
+    done = _realityrode(codex, checkout, "agents", "--project", str(codex.project), "--write")
+    assert done.returncode == 0, done.stderr
+
+    def script(request):
+        if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent:
+            return _calls(patch("patch", "*** Add File: patch.txt", "+x"), _write("shell", "shell.txt"))(request)
+        if not request.result("start"):
+            return [call("start", "spawn_agent", "multi_agent_v1", message="CHILD-TASK implement it", agent_type="rr-reviewer")]
+        agent = json.loads(json.loads(request.result("start")))["agent_id"]
+        return _calls(call("wait", "wait_agent", "multi_agent_v1", targets=[agent], timeout_ms=60_000))(request)
+
+    # Codex reads a project's agents only after the user trusts the project.
+    with (codex.home / ".codex" / "config.toml").open("a", encoding="utf-8") as stream:
+        stream.write(f"\n[projects.{json.dumps(str(codex.project))}]\ntrust_level = \"trusted\"\n")
+    run = codex.run("MAIN-TASK implement a file", script)
+    child = [request for request in run.requests if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent]
+    agent = tomllib.loads((codex.project / ".codex" / "agents" / "rr-reviewer.toml").read_text(encoding="utf-8"))
+    assert child[-1].body["model"] == agent["model"] and agent["developer_instructions"] in child[-1].sent
+    [saved] = [saved for key, saved in _sessions(installed).items() if key != run.session]
+    assert saved["role_id"] == "role-reviewer" and _has(child[-1], saved["pack_text"])
+    assert "may not edit files" in child[-1].result("patch") and [*codex.project.glob("*.txt")] == []
+
+
 def test_the_role_is_still_in_context_after_compaction(codex, installed):
     def script(request):
         return _done(request) if request.result("one") else [call("one", "exec_command", cmd="git status")]
@@ -157,6 +182,52 @@ def test_the_role_is_still_in_context_after_compaction(codex, installed):
     assert run.requests[-1].sent.count(ACTIVE) == 1 and _has(run.requests[-1], pack)
     # The conversation really was replaced: the first call's result was gone from a later request.
     assert any(request.result("one") is None for request in run.requests[2:])
+
+
+def test_a_large_conversation_warns_once_for_each_limit(codex, installed):
+    sizes = [50_000, 105_000, 118_000, 165_000, 178_000, 180_000]
+    steps = [call(f"step{number}", "exec_command", cmd=f"echo {number}") for number in range(5)]
+    run = codex.run("Implement the login form", _calls(*steps), used=lambda number: sizes[number - 1])
+    seen = [request.sent.count("RealityRode watchdog") for request in run.requests]
+    # Codex can start a call before it saves the size of the request that asked for it, so a warning can be one call late.
+    assert seen in ([0, 0, 1, 1, 2, 2], [0, 0, 0, 1, 1, 2]), seen
+    assert "105,000 tokens" in run.requests[-1].sent and "/compact" in run.requests[-1].sent
+    assert _problems(installed) == []
+
+
+def test_a_compaction_ends_the_warning(codex, installed):
+    sizes = {1: 105_000, 2: 165_000}
+    steps = [call(f"step{number}", "exec_command", cmd=f"echo {number}") for number in range(4)]
+    run = codex.run("Implement the login form", _calls(*steps), "-c", "model_auto_compact_token_limit=160000",
+                    used=lambda number: sizes.get(number, 20_000))
+    [state] = installed.glob(f"codex-sessions/{run.session}/state.json")
+    saved = json.loads(state.read_text(encoding="utf-8"))
+    assert saved["compacted"] and saved["warned"] == "ok"
+    assert _sessions(installed)[run.session]["watchdog"]["verdict"] == "ok"
+
+
+def test_an_agents_compaction_ends_its_own_warning(codex, installed):
+    sizes = {}  # Of the agent's requests.
+
+    def script(request):
+        if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent:
+            sizes[len(sizes)] = (155_000, 156_000, 157_000, 185_000)[len(sizes)] if len(sizes) < 4 else 20_000
+            return _calls(*(call(f"step{number}", "exec_command", cmd=f"echo {number}") for number in range(6)))(request)
+        if not request.result("start"):
+            return [call("start", "spawn_agent", "multi_agent_v1", message="CHILD-TASK", agent_type="default")]
+        if not request.result("wait"):
+            agent = json.loads(json.loads(request.result("start")))["agent_id"]
+            return [call("wait", "wait_agent", "multi_agent_v1", targets=[agent], timeout_ms=60_000)]
+        return [text("done")]
+
+    # One agent's request is answered at a time, and its size was set just before.
+    run = codex.run("MAIN-TASK implement a file", script, "-c", "model_auto_compact_token_limit=180000",
+                    used=lambda number: sizes[max(sizes)] if sizes else 100)
+    sessions = _sessions(installed)
+    [child] = set(sessions) - {run.session}
+    warned = [request.sent.count("RealityRode watchdog") for request in run.requests if "CHILD-TASK" in request.sent]
+    assert max(warned) == 1 and "Finish now" in "".join(request.sent for request in run.requests)
+    assert sessions[child]["watchdog"]["verdict"] == "ok" and _problems(installed) == []
 
 
 def test_a_long_handoff_reaches_the_model_uncut(codex, installed):
