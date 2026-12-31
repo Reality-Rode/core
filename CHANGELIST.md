@@ -4,7 +4,7 @@ One command writes a ready-to-send task file for an assistant that has no Realit
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/task_file.py:L108`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/src/pipeline/task_file.py#L108) admits the job, writes the file and returns warnings, including one for a file longer than `--limit`.
+- [`packages/pipeline/src/pipeline/task_file.py:L115`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/src/pipeline/task_file.py#L115) admits the job, writes the file and returns warnings, including one for a file longer than `--limit`. It also returns a short message to send, which says where to read the file.
 - [`packages/pipeline/src/pipeline/task_file.py:L67`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/src/pipeline/task_file.py#L67) puts the task, commit, allowed folders and result path before the role instructions. The last line shows whether the file was cut off.
 - [`packages/pipeline/src/pipeline/task_file.py:L51`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/src/pipeline/task_file.py#L51) refuses a folder whose edits the organization would not check.
 - [`packages/pipeline/tests/test_task_file.py`](https://github.com/Reality-Rode/core/blob/feat/task-file/packages/pipeline/tests/test_task_file.py) covers the command with made-up projects.
@@ -22,4 +22,4 @@ This adds `python -m pipeline.task_file`. It sends nothing and calls no model. A
 
 - 21 new tests pass on Linux: a review, a coding job with an edit outside its folder, each warning, refused requests, existing files, standard input and organizations that check another folder.
 - A code review reported two problems. One was real and is fixed: a named organization checks edits only in its own repository. The other did not hold.
-- A real Grok Bot accepted one task file. No result has been seen yet, so its reviews are untested.
+- A real Grok Bot accepted one task file sent as a message, but returned no result. It reportedly arrived cut off. The short message is not tested with a real Grok Bot.

@@ -105,6 +105,13 @@ End of task file
 """
 
 
+def pointer(file: Path, result: Path) -> str:
+    """The message to send, short enough for an application that cuts off long ones."""
+    return (f'Read the whole file `{file}` on this computer and do the task in it. The file ends with the line "End of task file". '
+            "If you can't open it or that line is missing, stop and say so. "
+            f"When you finish, save your result as a new file: `{result}`")
+
+
 def write(args: argparse.Namespace) -> dict[str, Any]:
     task = args.task
     if task == "-":
@@ -164,7 +171,7 @@ def write(args: argparse.Namespace) -> dict[str, Any]:
     warnings = []
     if args.limit is not None and len(text) > args.limit:
         warnings.append(f"The file has {len(text)} characters, over your limit of {args.limit}. It may be cut off. "
-                        "Send it as a file, or send a short message that says where to read it.")
+                        "Send the short `message` instead of its text.")
     if _git(project, "status", "--porcelain"):
         warnings.append("The project has uncommitted changes. An assistant that uses its own copy will not see them.")
     if "edit-code" not in reply["forbidden"] and "assigned_paths" not in reply:
@@ -172,7 +179,7 @@ def write(args: argparse.Namespace) -> dict[str, Any]:
     if note := reply.get("shared_checkout_note"):
         warnings.append(note)
     return {"session": args.session, "role_id": reply["role_id"], "model_hint": reply.get("model_hint"),
-            "file": str(out), "characters": len(text), "result": str(result), "commit": commit, "warnings": warnings}
+            "message": pointer(out, result), "file": str(out), "characters": len(text), "result": str(result), "commit": commit, "warnings": warnings}
 
 
 def main(argv: list[str] | None = None) -> int:

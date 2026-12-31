@@ -55,6 +55,8 @@ def test_review_file_has_role_commit_and_result(job):
     assert "Forbidden actions: edit-code" in text and "### policy-test-integrity" in text
     assert "This job is read-only" in text and str(job.folder / "result.md") in text
     assert f"from commit `{commit}` to commit `{commit}`" in text
+    message = reply["message"]
+    assert len(message) < 1000 and str(job.file) in message and str(job.folder / "result.md") in message
     assert b"\r" not in job.file.read_bytes()
     assert job.record("read_file")["git_check"]["violations"] == []
 

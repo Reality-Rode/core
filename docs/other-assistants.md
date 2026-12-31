@@ -2,7 +2,7 @@
 
 Some assistants have no RealityRode plugin. You can still give them a role's instructions, limit what they may change and keep a record. One command admits the job and writes a task file that is ready to send.
 
-It sends nothing and calls no model. It was tested offline with made-up projects. One task file has also been sent to a real Grok Bot, which accepted it. **We have not seen a result from it yet.**
+It sends nothing and calls no model. It was tested offline with made-up projects. One task file has also been sent to a real Grok Bot, which accepted it but returned no result within 18 minutes.
 
 ## What to expect
 
@@ -46,15 +46,18 @@ python -B -m pipeline.task_file --session grok-review-1 --provider xai \
 | `--limit` | Warns when the file has more characters than the assistant accepts. The file is still written |
 | `--reviews` | Links the review to the RealityRode session that wrote the work |
 
-Read the `role_id`, `model_hint` and `warnings` in the reply. The model is only a suggestion, so choose it in the assistant yourself.
+The command prints a reply with these fields:
+
+- `message` is the short text to send. It tells the assistant where to read the task file and where to save the result.
+- `role_id`, `model_hint` and `warnings` need a look before you send it. The model is only a suggestion, so choose it in the assistant yourself.
 
 ## 3. Send it
 
-Attach the file if you can. If you can only send a short message, tell the assistant where to read the file. A [Grok Bot link](https://docs.grok.com/grok-bot/deep-links) holds at most 1,000 characters, which is too short for a task file.
+Send the `message`, not the text of the task file. **Long messages can arrive cut off.** This reportedly happened to our trial with Grok Bot. If the assistant can't read files on your computer, attach the task file instead.
 
 Grok Bot can't see your folders unless you allow it to run commands on your computer. Without that, name a repository that it can open in the task. It then returns the result in its last message, with a patch for a coding job.
 
-**The simplest setup is a folder that is already on your computer.** Make the worktree and write the task file there, and allow Grok Bot to run commands. The task file then names that folder and the result file. Keep the Grok Bot app open and look there for questions it asks. One user reported results within about 5 minutes this way. We have not checked this. Our own trial asked Grok Bot to get its own copy, and no result had arrived after 18 minutes.
+**The simplest setup is a folder that is already on your computer.** Make the worktree and write the task file there, and allow Grok Bot to run commands. The task file then names that folder and the result file. Keep the Grok Bot app open and look there for questions it asks. **We have not tested the short message with a real Grok Bot yet.**
 
 ## 4. Check and record the result
 
