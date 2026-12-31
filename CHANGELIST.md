@@ -25,14 +25,14 @@ Studio admission, records, handoffs, reviews and token use. Organizations that u
 - A worktree outside the project folder used to have no team, and commands there went to the default organization. They now go to the project's organization and team. Naming a different organization with `--org` is refused, as it already is in the project folder. A session that started there before the update stays in its organization and can still be recorded.
 - If a worktree is removed before its session is recorded, the session cannot be recorded until the worktree is back.
 
-This is stacked on [#179](https://github.com/Reality-Rode/core/pull/179) and stays a draft until that is merged.
+This builds on [#179](https://github.com/Reality-Rode/core/pull/179), which is merged.
 
 ## Verification
 
 On Linux with Python 3.13:
 
-- The 21 new tests use real worktrees, a clone, copied folders and forged pointers. They cover records, limits, handoffs, reviews, teams, a second organization, guides, a removed worktree and Codex token use.
-- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: @@RESULT@@
-- An independent review found that a worktree which is another organization's project folder was given to the wrong organization, and several smaller problems. All are fixed and tested.
+- The new tests in `test_studio_worktrees.py` use real worktrees, a clone, copied folders and forged pointers. They cover records, limits, handoffs, reviews, teams, a second organization, guides, a removed worktree and Codex token use.
+- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 3,880 passed and 34 skipped. That run was on [#201](https://github.com/Reality-Rode/core/pull/201), which contains this change. The tests for this change also pass on this branch alone.
+- An independent review found that a worktree which is another organization's project folder was given to the wrong organization, and several smaller problems. A second look found that two of the fixes stopped older sessions from being recorded. All of these are fixed and tested.
 
 **Not run:** the `workflow preview` step from `AGENTS.md` stopped with `REFUSE_ROLLOUT`, because it needs a local organization rollout. Nothing was tried on Windows or on Promethea's real project.
