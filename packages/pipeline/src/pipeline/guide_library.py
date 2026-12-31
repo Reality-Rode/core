@@ -573,6 +573,26 @@ class GuideLibrary:
                 result.pop("title")
             return result if json_size(result) <= READ_LIMIT else None
 
+    def cited_section(self, guide_id: str, revision: int, section_id: str, page: int = 0) -> dict:
+        """Read one exact revision, which can be older than the published one."""
+        _id(guide_id, "Guide ID")
+        _id(section_id, "Section ID")
+        _number(revision, "Revision")
+        if not self.path.is_file():
+            raise ValueError(_UNAVAILABLE)
+        with self._transaction() as db:
+            guide = self._guide(db, guide_id)
+            if guide is None or revision <= guide["withdrawn_through"]:
+                raise ValueError(_UNAVAILABLE)
+            rows = db.execute(
+                "SELECT title,body FROM section_page WHERE team=? AND guide=? AND revision=? AND id=? AND page>=? "
+                "ORDER BY page LIMIT 2", (self.team, guide_id, revision, section_id, page),
+            ).fetchall()
+        if not rows:
+            raise ValueError(_UNAVAILABLE)
+        return {"guide_id": guide_id, "revision": revision, "section_id": section_id, "title": rows[0]["title"],
+                "body": rows[0]["body"], "next_page": page + 1 if len(rows) > 1 else None}
+
     @staticmethod
     def _image_id(db, key: tuple, result: dict) -> str | None:
         candidates = list(result.get("step", {}).get("section_ids", []))
