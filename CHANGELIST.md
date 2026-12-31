@@ -39,10 +39,10 @@ Dashboard and proposal authoring.
 
 On Linux with Node 22 and Python 3.13, level with `main` at 48c4189:
 
-- `npm test` in `dashboard`: 367 passed. `npm run build`: passed.
+- `npm test` in `dashboard`: 369 passed. `npm run build`: passed.
 - `pytest -n4` in `packages/pipeline`: 3,840 passed, 33 skipped, 8 failed. The same 8 fail on `main` in this environment without the change.
 - `python -m pipeline.ci_gate`: passed.
 - In Chrome at iPhone size, against the real dashboard and authoring service with two organizations: connect, approve, reject, both kinds of refusal, disconnect and turn off.
-- An independent security review found a way to hide text from the phone, a missing team notice, and decisions that outlived a disconnect. These are fixed and covered by tests or the browser run. It found no way past the sign-in. A second review confirmed the fixes and found nothing blocking. Later reviews led to smaller fixes: one address instead of every network, access that ends even when the settings can't be saved, a limit on connections from one device, and tests for the address and host checks.
+- An independent security review found a way to hide text from the phone, a missing team notice, and decisions that outlived a disconnect. These are fixed and covered by tests or the browser run. It found no way past the sign-in. A second review confirmed the fixes and found nothing blocking. Later reviews led to smaller fixes: one address instead of every network, a disconnect or turn-off that holds when the settings can't be saved and across two dashboards of one checkout, a limit on connections from one device, and tests for the address and host checks.
 
 Not tested: a real phone, Safari, and Windows with its firewall.

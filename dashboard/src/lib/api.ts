@@ -677,6 +677,8 @@ async function authorFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export type PhoneAccessStatus = {
   enabled: boolean;
   error?: string;
+  /** A phone was disconnected or the page turned off, but that is not saved yet. */
+  unsaved?: boolean;
   /** Where the page is open now. */
   url?: string;
   /** The one address the owner chose, and this computer's other home network addresses. */

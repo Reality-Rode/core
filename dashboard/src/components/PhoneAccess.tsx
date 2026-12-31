@@ -47,6 +47,8 @@ export function PhoneAccess() {
     <p className="max-w-2xl text-secondary">Opens a separate page on your home network where a phone you connect can read, approve and reject proposals from
       every organization. The rest of the dashboard stays on this computer.</p>
     {(error || status?.error) && <p role="alert" className="text-fail">{error || status?.error}</p>}
+    {status?.unsaved && <p role="alert" className="max-w-2xl text-fail">Your last change works now but could not be saved. The dashboard keeps trying. If you
+      restart it before this message is gone, a phone you disconnected could get back in.</p>}
     {!status ? !error && <p role="status" className="text-secondary">Loading…</p> : <>
       {status.enabled && !open && !status.error && <p className="max-w-2xl text-secondary">{status.address
         ? `The page opens only where this computer has the address ${status.address}. It doesn’t have it right now. The page comes back when it does.`

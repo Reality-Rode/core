@@ -83,9 +83,16 @@ function phoneName(agent = ""): string {
   return ["iPhone", "iPad", "Android"].find(name => agent.includes(name)) ?? "Browser";
 }
 
+/** Throws only when the file is there but can't be read right now. */
 function readSaved(file: string): Saved {
+  let text = "";
   try {
-    const { enabled, address, phones, certificate } = JSON.parse(fs.readFileSync(file, "utf8")) as Saved;
+    text = fs.readFileSync(file, "utf8");
+  } catch (reason) {
+    if ((reason as NodeJS.ErrnoException).code !== "ENOENT") throw reason;
+  }
+  try {
+    const { enabled, address, phones, certificate } = JSON.parse(text) as Saved;
     if (typeof enabled !== "boolean" || !Array.isArray(phones) || phones.some(phone => typeof phone?.id !== "string" ||
         !REVISION.test(phone.hash) || !Number.isFinite(phone.expires))) throw new Error("Unusable phone settings");
     return { enabled, address: net.isIPv4(address ?? "") ? address : undefined, phones, certificate };
@@ -152,20 +159,37 @@ const summary = (proposal: AuthoringProposal) => ({
 export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, addresses = homeAddresses, now = Date.now }: {
   file: string; pages: string; backend: PhoneBackend; port?: number; addresses?: () => string[]; now?: () => number;
 }) {
-  let saved = readSaved(file);
+  let saved: Saved = { enabled: false, phones: [] };
   let server: https.Server | undefined;
   let error: string | undefined;
   let pairing: { code: string; expires: number; tries: number } | undefined;
 
-  const save = (next: Saved) => {
-    writeSaved(file, next);
+  // Changes that take access away and are not saved yet. They apply here at once, and to every later read.
+  let unsaved: ((saved: Saved) => Saved)[] = [];
+  let openAddress: string | undefined;
+  // Answers under way for each connected phone, so that disconnecting it also ends those.
+  const answering = new Map<ServerResponse, string>();
+
+  const use = (next: Saved) => {
     saved = next;
+    if (server && (!saved.enabled || saved.address !== openAddress)) close();
+    for (const [res, id] of answering) if (!saved.phones.some(phone => phone.id === id)) res.destroy();
   };
-  /** Takes access away. That holds in this dashboard even if the settings can't be saved. */
-  const revoke = (next: Saved, end: () => void) => {
-    saved = next;
-    end();
-    save(next);
+  /** Another dashboard of this checkout may have changed the settings, so they are read again before each use. */
+  const refresh = () => use(unsaved.reduce((next, change) => change(next), readSaved(file)));
+  const save = (change: (saved: Saved) => Saved) => {
+    refresh();
+    const next = change(saved);
+    writeSaved(file, next);
+    unsaved = [];
+    use(next);
+  };
+  const saveAgain = () => { if (unsaved.length) save(next => next); };
+  /** Takes access away. If that can't be saved, it still holds here, and each check tries to save it again. */
+  const revoke = (change: (saved: Saved) => Saved) => {
+    unsaved.push(change);
+    use(change(saved));
+    try { saveAgain(); } catch { /* The status says so. */ }
   };
   const activePhones = () => saved.phones.filter(phone => phone.expires > now());
   const signedIn = (req: IncomingMessage) => {
@@ -174,10 +198,16 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     const hash = sha256(cookie.slice(COOKIE.length + 1));
     return activePhones().find(phone => sameText(phone.hash, hash));
   };
-  // Answers under way for each connected phone, so that disconnecting it also ends those.
-  const answering = new Map<ServerResponse, string>();
+  const current = (req: IncomingMessage) => {
+    try {
+      refresh();
+    } catch {
+      throw new Refusal(503, "Your PC could not check the sign-in. Try again.");
+    }
+    return signedIn(req);
+  };
   const admit = (req: IncomingMessage, res: ServerResponse) => {
-    const phone = signedIn(req);
+    const phone = current(req);
     if (phone) {
       answering.set(res, phone.id);
       res.once("close", () => answering.delete(res));
@@ -257,14 +287,16 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
       pairing = undefined;
       throw new Refusal(403, "Too many wrong codes. Get a new one from the dashboard on your PC.");
     }
+    refresh();
+    if (!server) throw new Refusal(403, "Not allowed");
     const token = crypto.randomBytes(32).toString("base64url");
-    save({
-      ...saved,
-      phones: [...activePhones(), {
+    save(next => ({
+      ...next,
+      phones: [...next.phones.filter(phone => phone.expires > now()), {
         id: crypto.randomUUID(), name: phoneName(req.headers["user-agent"]), hash: sha256(token),
         connected: now(), expires: now() + SESSION_DAYS * DAY_MS,
       }],
-    });
+    }));
     pairing = undefined;
     setCookie(res, token, SESSION_DAYS * DAY_MS / 1000);
   };
@@ -305,9 +337,9 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     if (!action) return { status: 200, payload: await read(org, id) };
     const body = await readJson(req);
     // The checks take seconds. The owner may disconnect the phone or turn the page off meanwhile.
-    const current = server;
+    const opened = server;
     const stillAllowed = () => {
-      if (!current || server !== current || !signedIn(req)) throw new Refusal(401, "Sign in first.");
+      if (!current(req) || !opened || server !== opened) throw new Refusal(401, "Sign in first.");
     };
     if (action === "approve") await approve(org, id, body.revision, stillAllowed);
     else await reject(org, id, body.updated, stillAllowed);
@@ -350,7 +382,9 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
       let { certificate } = saved;
       if (!certificate || certificate.expires - now() < 7 * DAY_MS || !new crypto.X509Certificate(certificate.cert).checkIP(address)) {
         certificate = selfSignedCertificate([address], new Date(now()));
-        save({ ...saved, certificate });
+        const made = certificate;
+        save(next => ({ ...next, certificate: made }));
+        if (!saved.enabled || saved.address !== address) return;
       }
       const next = https.createServer({
         key: certificate.key, cert: certificate.cert, minVersion: "TLSv1.2", handshakeTimeout: 10_000,
@@ -370,6 +404,7 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
         if (count > MAX_CONNECTIONS_EACH) socket.destroy();
       });
       server = next;
+      openAddress = address;
       await new Promise<void>((resolve, reject) => {
         next.once("error", reject);
         // One IPv4 address: home routers often leave IPv6 addresses reachable from the internet.
@@ -385,16 +420,15 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
   };
 
   function disconnect(id: unknown) {
-    revoke({ ...saved, phones: activePhones().filter(phone => phone.id !== id) }, () => {
-      for (const [res, phone] of answering) if (phone === id) res.destroy();
-    });
+    revoke(next => ({ ...next, phones: next.phones.filter(phone => phone.id !== id) }));
   }
 
   const status = () => {
+    try { refresh(); } catch { /* What is known here still holds. */ }
     if (pairing && pairing.expires <= now()) pairing = undefined;
     const address = server?.address() as net.AddressInfo | null | undefined;
     return {
-      ok: true, enabled: saved.enabled, error,
+      ok: true, enabled: saved.enabled, error, unsaved: unsaved.length > 0,
       url: address ? `https://${address.address}:${address.port}` : undefined,
       address: saved.address, others: addresses().filter(item => item !== saved.address),
       phones: activePhones().map(({ id, name, connected, expires }) => ({ id, name, connected, expires })),
@@ -412,11 +446,13 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
 
   // The computer can join its network after the dashboard starts, leave it, and come back.
   const check = () => inTurn(async () => {
+    try { saveAgain(); } catch { /* Tried again at the next check. */ }
     try {
+      refresh();
       if (server && !addresses().includes(saved.address!)) close();
       if (saved.enabled) await open();
     } catch {
-      // The addresses could not be read. The next check tries again.
+      // The settings or the addresses could not be read. The next check tries again.
       close();
     }
   });
@@ -432,23 +468,27 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     stop: () => {
       clearInterval(timer);
       timer = undefined;
-      return inTurn(async () => close());
+      return inTurn(async () => {
+        close();
+        try { saveAgain(); } catch { /* The owner was told. */ }
+      });
     },
     change: (request: { action?: unknown; id?: unknown; address?: unknown }) => inTurn(async () => {
       if (request.action === "enable") {
+        refresh();
         const found = addresses();
         if (request.address !== undefined && !found.some(item => item === request.address)) {
           return { ok: false, error: "This computer no longer has that address." };
         }
         // Only the owner replaces an address that was chosen before.
         const address = found.find(item => item === request.address) ?? saved.address ?? found[0];
-        if (address !== saved.address) close();
-        save({ ...saved, enabled: true, address });
+        save(next => ({ ...next, enabled: true, address }));
         await open();
       } else if (request.action === "disable") {
         error = undefined;
-        revoke({ ...saved, enabled: false }, close);
+        revoke(next => ({ ...next, enabled: false }));
       } else if (request.action === "pair") {
+        refresh();
         if (!server) return { ok: false, error: "Turn on phone approvals first." };
         if (activePhones().length >= MAX_PHONES) return { ok: false, error: "Disconnect a phone you no longer use first." };
         pairing = { code: String(crypto.randomInt(100_000_000)).padStart(8, "0"), expires: now() + CODE_MS, tries: 0 };
