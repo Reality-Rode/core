@@ -31,7 +31,8 @@ def test_write_proposal_prevents_yaml_key_injection(tmp_path: Path) -> None:
     assert ".." not in pid and "/" not in pid and "\n" not in pid
 
     fm = _parse_frontmatter(out_path.read_text(encoding="utf-8"))
-    assert set(fm.keys()) == {"id", "type", "source", "owner", "confidence", "effective_from", "tags"}
+    assert set(fm.keys()) == {"id", "type", "title", "source", "owner", "confidence", "effective_from", "tags"}
+    assert fm["title"] == "../escape priority: critical -"
     assert fm["owner"] == "unknown"
     assert fm["confidence"] == 0.4
     assert "priority" not in fm

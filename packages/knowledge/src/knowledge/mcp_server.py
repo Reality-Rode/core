@@ -90,6 +90,11 @@ def _slugify(title: str) -> str:
     return (s[:64].strip("-")) or "untitled"
 
 
+def _one_line(title: str) -> str:
+    """Keep a caller's title from adding lines or ending the frontmatter early."""
+    return re.sub(r"-{3,}", "-", " ".join(title.split()))[:120].strip()
+
+
 def _write_proposal(title: str, body: str, model: str | None = None, task_id: str | None = None, dest: Path | None = None,
                     host: str = "unknown", provider: str | None = None) -> tuple[str, str]:
     if dest is None:
@@ -106,6 +111,7 @@ def _write_proposal(title: str, body: str, model: str | None = None, task_id: st
     frontmatter: dict[str, Any] = {
         "id": pid,
         "type": "procedure",
+        "title": _one_line(title),
         "source": f"{host}/{model_str}",
         "owner": host,
         "confidence": 0.4,

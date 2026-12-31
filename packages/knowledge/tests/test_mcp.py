@@ -72,6 +72,7 @@ async def test_search_handler():
 async def test_propose_and_status(tmp_path):
     from knowledge.mcp_server import _write_proposal
     p, pid = _write_proposal("Test Title!", "body here", task_id="T-123", dest=tmp_path)
+    assert "title: Test Title!" in Path(p).read_text(encoding="utf-8")
     assert pid.startswith("proposal-test-title-")
     assert (tmp_path / f"{pid}.md").exists()
     params = SimpleNamespace(name="status", arguments={})

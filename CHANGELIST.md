@@ -1,21 +1,27 @@
 ## Summary
 
-A session no longer gets an unrelated Guide because its task contains words such as "the" and "for".
+Name notes, facts and procedures on the Instructions and policies page. This follows [#205](https://github.com/Reality-Rode/core/pull/205).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/guide_library.py:L453`](https://github.com/Reality-Rode/core/blob/fix/guide-matching/packages/pipeline/src/pipeline/guide_library.py#L453) ignores more common words when it matches a task with published Guides.
-- [`packages/pipeline/tests/test_guide_session.py:L109`](https://github.com/Reality-Rode/core/blob/fix/guide-matching/packages/pipeline/tests/test_guide_session.py#L109) checks a code review that shares only common words with a sculpting Guide, and an art review that should still get it.
-- [`docs/guides.md:L21`](https://github.com/Reality-Rode/core/blob/fix/guide-matching/docs/guides.md#L21) says that common words don't count.
+- [`packages/knowledge/src/knowledge/mcp_server.py`](https://github.com/Reality-Rode/core/blob/fix/note-names/packages/knowledge/src/knowledge/mcp_server.py) saves the title of a suggested note. Before, it was only used to make the ID. Line breaks and `---` are removed, so a title cannot change the rest of the header.
+- [`packages/pipeline/src/pipeline/live_catalog.py`](https://github.com/Reality-Rode/core/blob/fix/note-names/packages/pipeline/src/pipeline/live_catalog.py) lists saved titles for every document type, not only policies.
+- [`dashboard/src/lib/displayNames.ts`](https://github.com/Reality-Rode/core/blob/fix/note-names/dashboard/src/lib/displayNames.ts) names a document from its title, or from its ID without the prefix and date.
+- The same file names an activity record after its role's ID when the record has no task text and the role has no title or was removed.
 
 ## Why
 
-The list of ignored words held none with three letters. Two shared words were enough for a match, so a code review received a guide on character sculpting.
+Notes and procedures showed "Name unavailable", even when the person who suggested the note had given it a title.
 
 ## Subsystem Impact
 
-Only the automatic suggestion at the start of a session or workflow step changes. Links from roles, policies and workflow steps, saved progress and an agent's own search stay the same. The list is English only.
+Existing notes are unchanged. An untitled one gets a name made from its ID, such as "Eval on dashboard" for `note-eval-on-dashboard`. IDs made only of random characters or digits still show "Name unavailable".
 
 ## Verification
 
-The new test fails without the change and passes with it. All 28 Guide library, session, image and workflow tests pass on Linux.
+On Linux with Python 3.13 and Node:
+
+- All 376 dashboard tests pass, and the dashboard builds.
+- The proposal header safety test passes with a title that tries to add lines and end the header.
+- 77 catalog, export, page note and feedback tests pass.
+- 24 knowledge package tests can't run in this container and fail the same way on main, so GitHub's checks cover them.
