@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "realityrode-pipeline"
-version = "0.1.0"
+version = "0.2.0"
 description = "Wires knowledge, harness, and metrics into one offline flow"
 requires-python = ">=3.12"
 dependencies = ["pillow>=12.2", "pydantic>=2"]
