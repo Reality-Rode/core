@@ -105,6 +105,16 @@ export function definitionName(kind: DefinitionKind, id?: string | null): string
   return knownName(id) || nameFromId(kind, id ?? "") || displayName({ kind });
 }
 
+/** Name any library document. Notes, facts and procedures drop the prefix and date that saving adds to the ID. */
+export function documentName({ id, type, title }: { id: string; type?: string | null; title?: string | null }): string {
+  if (type === "role" || type === "policy" || type === "workflow") return definitionName(type, id);
+  if (title && !unsafeTitle(title, id)) return title.trim();
+  const slug = id.trim().toLowerCase().replace(/^(?:note|fact|proposal)-/, "").replace(/-\d{8}$/, "");
+  const name = /[a-z]/.test(slug) ? nameFromId("workflow", slug) : undefined;
+  return name ? name[0] + name.slice(1).split(" ").map(word => word === word.toUpperCase() ? word : word.toLowerCase()).join(" ")
+    : displayName({ kind: type || "document" });
+}
+
 // A proposal can reference new definitions without a catalog title yet.
 export function proposalDefinitionName(kind: "workflow" | "role" | "policy", id: string, title?: string): string {
   if (title && !unsafeTitle(title, id)) return title.trim();

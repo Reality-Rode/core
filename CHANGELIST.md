@@ -1,32 +1,26 @@
 ## Summary
 
-Show the saved name of every role and policy in the dashboard, and make sure new ones have a name.
+Name notes, facts and procedures on the Instructions and policies page. This builds on [#205](https://github.com/Reality-Rode/core/pull/205) and includes its commits until that merges.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/team_maps.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/team_maps.py) reads `title` for roles and workflows. Before, only policies and definitions from guided setup had their names read.
-- [`dashboard/src/lib/displayNames.ts`](https://github.com/Reality-Rode/core/blob/fix/definition-names/dashboard/src/lib/displayNames.ts) looks up saved titles first, then the built-in names, then makes a name from the ID. The Agents, Traces, Checks, Economics, Correlation, Instructions and Studio pages all use it.
-- [`packages/pipeline/src/pipeline/authoring.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/authoring.py) refuses to stage a new role or policy without a title, and preview warns about it. `pipeline.new_doc` takes `--title`.
-- Studio's starter drafts, the AI drafting requests for every provider and the Organization Manager instructions include a title. A rule suggested in chat without a title is named after its opening words.
-- [`packages/pipeline/src/pipeline/policy_metadata.py`](https://github.com/Reality-Rode/core/blob/fix/definition-names/packages/pipeline/src/pipeline/policy_metadata.py) no longer writes a YAML alias when it edits the title of an older policy. Studio refused any later metadata edit to such a policy.
-- The game studio template's own roles and policies have titles.
+- [`packages/knowledge/src/knowledge/mcp_server.py`](https://github.com/Reality-Rode/core/blob/fix/note-names/packages/knowledge/src/knowledge/mcp_server.py) saves the title of a suggested note. Before, it was only used to make the ID. Line breaks and `---` are removed, so a title cannot change the rest of the header.
+- [`packages/pipeline/src/pipeline/live_catalog.py`](https://github.com/Reality-Rode/core/blob/fix/note-names/packages/pipeline/src/pipeline/live_catalog.py) lists saved titles for every document type, not only policies.
+- [`dashboard/src/lib/displayNames.ts`](https://github.com/Reality-Rode/core/blob/fix/note-names/dashboard/src/lib/displayNames.ts) names a document from its title, or from its ID without the prefix and date.
 
 ## Why
 
-Most custom roles and policies showed "Name unavailable". Role titles were ignored, several pages only knew a fixed list of names, and nothing asked for a title when a definition was created.
+Notes and procedures showed "Name unavailable", even when the person who suggested the note had given it a title.
 
 ## Subsystem Impact
 
-Existing definitions without a title still load, run and can be edited. A script that stages new roles or policies, or calls `pipeline.new_doc` for them, must now supply a title. Run, task and reference IDs are still never shown as names. Built-in definitions and mandatory shared policies are unchanged.
+Existing notes are unchanged. An untitled one gets a name made from its ID, such as "Eval on dashboard" for `note-eval-on-dashboard`. IDs made only of random characters or digits still show "Name unavailable".
 
 ## Verification
 
 On Linux with Python 3.13 and Node:
 
-- All 350 dashboard tests pass, and the dashboard builds.
-- 3,840 pipeline tests pass. 8 fail in the same way on an unchanged copy of main, because this container runs as root and has limited network access. 24 knowledge package tests also fail there with and without this change.
-- In a browser, a sample game studio showed saved titles for titled roles and policies, and names made from the ID for untitled ones, on the Agents and Instructions pages. Studio's role list was also checked.
-
-## Remaining work
-
-Notes and procedures without a title still show "Name unavailable" on the Instructions page.
+- All 351 dashboard tests pass, and the dashboard builds.
+- The proposal header safety test passes with a title that tries to add lines and end the header.
+- 76 catalog, export, page note and feedback tests pass.
+- 24 knowledge package tests can't run in this container and fail the same way on main, so GitHub's checks cover them.
