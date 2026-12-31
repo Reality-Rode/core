@@ -16,6 +16,7 @@ import sqlite3
 import uuid
 
 from .org_resolver import confined_path
+from .records_location import refuse_superseded
 from .redaction import redact_text
 
 FILENAME = "methods.sqlite3"
@@ -59,6 +60,7 @@ _OPTIONAL = {"revision", "evidence", "page"}
 def _open(data: Path, *, write: bool = False):
     path = confined_path(data, FILENAME)
     if write:
+        refuse_superseded(data)
         path.parent.mkdir(parents=True, exist_ok=True)
         db = sqlite3.connect(path, timeout=15)
     else:

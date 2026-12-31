@@ -12,7 +12,7 @@ import tempfile
 import pytest
 
 from knowledge import mcp_server
-from pipeline import (authoring, claude_receiver, dashboard_export, git_attribution, organization_manager,
+from pipeline import (authoring, claude_receiver, dashboard_export, git_attribution, methods, organization_manager,
                       organization_pack, outcomes, project_board, project_onboarding, record_backup, records_move,
                       review_cases, review_events, session_hook, team_setup)
 from pipeline.authoring import _authoring_lock
@@ -316,6 +316,8 @@ def test_other_writers_cannot_use_the_original_after_a_move(checkout, home):
     with pytest.raises(ValueError, match="records moved"), review_events._writer(default.data_dir, "default"):
         pass
     with pytest.raises(ValueError, match="records moved"), review_cases.store(default.data_dir, "default", write=True):
+        pass
+    with pytest.raises(ValueError, match="records moved"), methods._open(default.data_dir, write=True):
         pass
     with pytest.raises(ValueError, match="records moved"):
         outcomes.append_receipt(default.data_dir, None, writer_id="w", key=b"k")
