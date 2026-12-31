@@ -16,7 +16,7 @@ A session could bring in finished commits and pass, and nothing showed whether a
 
 Studio records only. Other organizations and all pass or fail results are unchanged.
 
-- A cherry-picked commit, or someone else's commit in a rebase, is named once and then counts as the session's that copied it. A squashed commit counts as the work of the session that commits it.
+- A cherry-picked commit, a patch applied with `git am`, or someone else's commit in a rebase, is named once and then counts as the session's that copied it. A squashed commit counts as the work of the session that commits it.
 - A commit made in a shared folder can be counted for more than one session that is open there.
 - Work recorded before this change can't be traced. A session that was already open says that the log is incomplete if it has new commits.
 - Reviews and tests are not linked to commits yet, and the dashboard has no view of its own for this.
@@ -27,9 +27,9 @@ This is stacked on [#198](https://github.com/Reality-Rode/core/pull/198) and sta
 
 On Linux with Python 3.13:
 
-- The 12 new tests use real worktrees. They cover recorded and unrecorded imports, earlier commits, amending, reverting, merges, rebases, cherry-picks, another text encoding, handoffs and an incomplete log.
-- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: @@RESULT@@
+- The new tests in `test_session_commits.py` use real worktrees. They cover recorded and unrecorded imports, earlier commits, amending, reverting, merges, rebases, cherry-picks, applied patches, another text encoding, handoffs and an incomplete log.
+- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 3,880 passed and 34 skipped.
 - `python -m pipeline.ci_gate`: passed.
-- An independent review found that commits from before a session counted as its own, and that some kinds of commit were misjudged. These are fixed and tested.
+- An independent review found that commits from before a session counted as its own, and that some kinds of commit were misjudged. A second look found a few more such cases. These are fixed and tested.
 
 **Not run:** the `workflow preview` step from `AGENTS.md` stopped with `REFUSE_ROLLOUT`, because it needs a local organization rollout. Nothing was tried on Windows or on Promethea's real project.
