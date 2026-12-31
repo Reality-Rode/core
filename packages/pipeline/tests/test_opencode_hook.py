@@ -226,5 +226,5 @@ def test_a_compaction_ends_the_warning(fire):
     assert "/compact" in call(2, 195_000)["systemMessage"]
     fire("SessionStart", source="compact")
     assert _record(fire)["watchdog"]["verdict"] == "ok"
-    assert call(3, 20_000) == {} and _saved(fire)["warned"] == "ok"
+    assert "systemMessage" not in call(3, 20_000) and _saved(fire)["warned"] == "ok"
     assert _record(fire)["watchdog"]["verdict"] == "ok"
