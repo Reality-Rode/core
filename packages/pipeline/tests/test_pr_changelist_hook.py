@@ -301,6 +301,7 @@ def test_dry_run_returns_planned_commands_without_invoking_gh(
     assert planned["create"][:6] == ["gh", "pr", "create", "--base", "main", "--head"]
     assert "--body-file" in planned["create"]
     assert "CHANGELIST.md" in planned["create"]
+    assert "--draft" in planned["create"]
 
 
 def test_auto_mode_uses_dry_run_under_pytest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -336,7 +337,9 @@ def test_live_mode_creates_pr_when_none_exists(tmp_path: Path, monkeypatch: pyte
     assert res["status"] == "created"
     assert res["action"] == "create"
     assert res["url"] == "https://github.com/Reality-Rode/core/pull/42"
-    assert any(c[:3] == ["gh", "pr", "create"] for c in gh_calls)
+    created = [c for c in gh_calls if c[:3] == ["gh", "pr", "create"]]
+    assert len(created) == 1
+    assert "--draft" in created[0]
     assert not any(c[:2] == ["git", "push"] for c in gh_calls)
 
 
@@ -366,6 +369,33 @@ def test_live_mode_edits_existing_pr(tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert res["action"] == "edit"
     assert res["url"] == "https://github.com/Reality-Rode/core/pull/7"
     assert any(c[:3] == ["gh", "pr", "edit"] and "--body-file" in c for c in gh_calls)
+    # An existing pull request keeps its draft or ready state.
+    assert not any("--draft" in c or c[:3] == ["gh", "pr", "ready"] for c in gh_calls)
+
+
+def test_live_mode_reports_unsupported_drafts_without_opening_a_ready_pr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("RR_PR_HOOK", raising=False)
+    repo = _init_repo(tmp_path, branch="feat/no-drafts")
+    creates: list[list[str]] = []
+    message = "Draft pull requests are not supported in this repository."
+
+    def fake_runner(cmd: list[str], **kwargs: Any) -> Any:
+        if cmd[0] == "gh":
+            if cmd[:3] == ["gh", "auth", "status"]:
+                return subprocess.CompletedProcess(cmd, 0, "Logged in", "")
+            if cmd[:3] == ["gh", "pr", "create"]:
+                creates.append(cmd)
+                return subprocess.CompletedProcess(cmd, 1, "", message)
+            return subprocess.CompletedProcess(cmd, 1, "", "no pull requests found")
+        return subprocess.run(cmd, **kwargs)
+
+    res = run_on_complete(BASE_CONFIG, repo=repo, mode="live", runner=fake_runner)
+    assert res["status"] == "error"
+    assert res["reason"] == message
+    assert len(creates) == 1
+    assert "--draft" in creates[0]
 
 
 def _doc_with_changes(changes: str) -> str:
