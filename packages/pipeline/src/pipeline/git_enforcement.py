@@ -640,14 +640,15 @@ def _document_changes_outside_scope(
 
 def _external_changes(
     root: Path, baseline: dict[str, Any], current: dict[str, Any], paths: list[str],
-    attributed_paths: Callable[[dict[str, Any], list[str]], set[str]] | None,
+    attributed_paths: Callable[[dict[str, Any], list[str]], set[str]] | None, *, passive: bool, upstream: bool,
 ) -> dict[str, list[str]]:
     """Explain observed changes without granting exemptions by path alone."""
-    if not paths or any(not isinstance(s.get("worktree_index"), dict) for s in (baseline, current)):
+    index = "index" if passive else "worktree_index"
+    if not paths or any(not isinstance(s.get(index), dict) for s in (baseline, current)):
         return {}
     external: dict[str, list[str]] = {}
     remaining = set(paths)
-    if _verified_fast_forward(root, baseline, current):
+    if upstream and _verified_fast_forward(root, baseline, current):
         # A local edit on top of an incoming change must still be checked.
         # Re-read the immutable commit pair, not the moving working tree.
         diff = _run_git(root, [
@@ -665,9 +666,29 @@ def _external_changes(
         if authorized:
             external["authorized_writer"] = sorted(authorized)
     # Do not explain away a later overwrite or a racing HEAD/index update.
-    if external and snapshot(root) != current:
+    if external and snapshot(root, passive=passive) != current:
         return {}
     return external
+
+
+def is_declared(path: str, declared: Iterable[str]) -> bool:
+    """Return True if a reported file, folder or pattern covers the path. Case does not matter."""
+    path = path.casefold()
+    return any(
+        path == claim or path.startswith(claim.rstrip("/") + "/") or fnmatch.fnmatchcase(path, claim)
+        for claim in (str(item).casefold() for item in declared)
+    )
+
+
+def split_by_author(
+    paths: list[str], declared: Iterable[str], evidence: dict[str, Any], proven_reason: str, unknown_reason: str,
+) -> list[str]:
+    """Separate changes that the session declared from changes whose author is unknown."""
+    declared = list(declared)
+    proven = [path for path in paths if is_declared(path, declared)]
+    unknown = [path for path in paths if path not in proven]
+    evidence.update({key: found for key, found in (("declared", proven), ("ambiguous", unknown)) if found})
+    return [reason + ", ".join(found) for reason, found in ((proven_reason, proven), (unknown_reason, unknown)) if found]
 
 
 def check_turn(
@@ -698,8 +719,12 @@ def check_turn_with_snapshot(
     passive: bool = False,
     docs_only: bool = False,
     attributed_paths: Callable[[dict[str, Any], list[str]], set[str]] | None = None,
+    declared: Iterable[str] = (),
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    """Return the evaluation and the actual snapshot it compared against the baseline."""
+    """Return the evaluation and the actual snapshot it compared against the baseline.
+
+    Declared paths are those the checked session reports writing. Other unexplained changes have an unknown author.
+    """
     if docs_only and not passive:
         raise ValueError("Docs-only edits require passive Git enforcement")
 
@@ -735,26 +760,28 @@ def check_turn_with_snapshot(
     reasons: list[str] = []
     evidence: dict[str, Any] = {}
 
+    def without_external(paths: list[str], *, upstream: bool = False) -> list[str]:
+        """Leave out changes that Git or another session's record explains."""
+        external = {} if current is None else _external_changes(
+            root, baseline, current, paths, attributed_paths, passive=passive, upstream=upstream,
+        )
+        if external:
+            evidence["external"] = external
+            if "upstream_fast_forward" in external:
+                reasons.append("Git verified an upstream fast-forward during this turn.")
+            if "authorized_writer" in external:
+                reasons.append("Another authorized session recorded matching file changes.")
+        return sorted(set(paths).difference(*external.values()))
+
     if "edit-code" in forb_set:
-        prohibited = checked_paths
-        if not passive and current is not None:
-            external = _external_changes(root, baseline, current, checked_paths, attributed_paths)
-            if external:
-                evidence["external"] = external
-                prohibited = sorted(set(checked_paths).difference(*external.values()))
-                if "upstream_fast_forward" in external:
-                    reasons.append("Git verified an upstream fast-forward during this turn.")
-                if "authorized_writer" in external:
-                    reasons.append("Another authorized session recorded matching file changes.")
-        if not passive and prohibited:
-            evidence["ambiguous"] = prohibited
+        prohibited = without_external(checked_paths, upstream=not passive)
         head_changed = False
         if docs_exception and current is not None and repo is not None:
             head_changed = current["head_sha"] != baseline["head_sha"]
             if not head_changed:
                 try:
                     prohibited = _document_changes_outside_scope(
-                        repo, root, checked_paths, assigned_paths or (), baseline, current,
+                        repo, root, prohibited, assigned_paths or (), baseline, current,
                     )
                 except _GitInspectionError as exc:
                     return {"active": False, "changed": [], "violations": [], **exc.diagnostic()}, None
@@ -762,22 +789,23 @@ def check_turn_with_snapshot(
             violations.append("edit-code")
         if head_changed:
             reasons.append("git check: docs-only edits require HEAD to stay at its baseline")
-        if prohibited:
-            message = (
-                "git check: forbidden action 'edit-code' violated by changes to: "
-                if passive else "git check: edit-code is restricted. Unknown author for changes to "
-            )
-            reasons.append(message + ", ".join(prohibited))
+        reasons.extend(split_by_author(
+            prohibited, declared, evidence, "git check: forbidden action 'edit-code' violated by changes to: ",
+            "git check: edit-code is restricted. Unknown author for changes to ",
+        ))
     else:
         allowed = [str(p).strip() for p in (assigned_paths or []) if str(p).strip()]
         if allowed:
-            outside = [p for p in checked_paths if not path_allowed(p, allowed, literal=True)]
+            outside = without_external([p for p in checked_paths if not path_allowed(p, allowed, literal=True)])
             if outside:
                 violations.append("assigned-paths")
-                reasons.append(
-                    "git check: modified files outside assigned_paths: "
-                    + ", ".join(outside)
-                )
+                reasons.extend(split_by_author(
+                    outside, declared, evidence, "git check: modified files outside assigned_paths: ",
+                    "git check: unknown author for changes outside assigned_paths: ",
+                ))
+        elif passive:
+            # Studio decides what a step without assigned paths may change.
+            without_external(checked_paths)
 
     return {
         "active": True,

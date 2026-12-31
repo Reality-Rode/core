@@ -14,8 +14,10 @@ import { starters } from "@/lib/teamSetup";
 import { explorerView } from "@/lib/studioCatalog";
 import { useNeedsYou } from "@/lib/needsYou";
 import { saveTheme, type Theme } from "@/lib/theme";
+import { hasUnstoredDrafts } from "@/lib/studioDrafts";
 import { TeamLibrary } from "./TeamLibrary";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { BugReportNotice } from "./BugReportReview";
 
 const GROUPS = [
   { title: "Start", items: [
@@ -88,7 +90,9 @@ function DashboardUpdate() {
   }, [pathname]);
 
   async function update() {
-    if (!window.confirm("This updates all RealityRode files from the main branch and reloads this page. Save any open drafts first. Continue?")) return;
+    if (!window.confirm("This updates all RealityRode files to the latest release and reloads this page. " + (hasUnstoredDrafts()
+      ? "This browser could not save your Studio edits, so the reload will lose them. Stage or copy them first. Continue anyway?"
+      : "Studio keeps your unsaved policy, role and workflow edits in this browser. Save any open Guide first. Continue?"))) return;
     setUpdating(true);
     setError("");
     try {
@@ -253,6 +257,7 @@ export function Shell() {
           <ThemeToggle besideSearch={showHeaderSearch} />
         </div>
         {authoring && <DashboardUpdate />}
+        <BugReportNotice organization={orgId} />
         {error && <div role="status" className="mx-auto max-w-screen-2xl pb-2 text-xs text-muted">{error}</div>}
       </header>
       <dialog ref={menu} id="navigation-menu" aria-label="Navigation menu"

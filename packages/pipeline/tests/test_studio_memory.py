@@ -107,6 +107,11 @@ def _study(folder, *, name="initial", count=2, pair_id="t1-r1"):
             "applicability": "Synthetic motion comparisons",
             "owner": "Synthetic operator",
             "expires_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+            "permission": {
+                "plan_id": plan["plan_id"], "pair_id": pair_id,
+                "granted_by": "Synthetic operator", "granted_at": "2026-01-02T03:04:05Z",
+                "use": "operator-reference",
+            },
             "summaries": {"A": "Synthetic alternative A", "B": "Synthetic alternative B"},
         }),
         "--confirm-reviewed",
@@ -163,6 +168,30 @@ def test_remember_recall_supersede_and_withdraw(operator, tmp_path, capsys):
     assert _call(capsys, 0, "recall", *ORG, "--topic", "movement")["examples"] == []
 
 
+def test_permission_can_be_added_to_an_earlier_example(operator, tmp_path, capsys):
+    _, _, _, arguments = _study(tmp_path / "inputs")
+    receipt = _call(capsys, 0, "remember", *ORG, *arguments)
+    (path,) = (operator / "creative-memory").glob("*/ledger.json")
+    ledger = _get(path)
+    permission = ledger["entries"][receipt["memory_id"]]["example"].pop("permission")
+    _put(path, ledger)
+    assert _call(capsys, 0, "recall", *ORG, "--topic", "movement")["examples"] == []
+    (waiting,) = _call(capsys, 0, "pending", *ORG)["examples"]
+    assert waiting["status"] == "needs_permission" and waiting["owner"] == "Synthetic operator"
+    assert {key: waiting[key] for key in ("plan_id", "pair_id")} == {
+        key: permission[key] for key in ("plan_id", "pair_id")
+    }
+    assert PRIVATE not in json.dumps(waiting)
+
+    target = ("--memory-id", receipt["memory_id"], "--expected-version", 1, "--permission")
+    other = _put(tmp_path / "other.json", {**permission, "granted_by": PRIVATE})
+    _call(capsys, 1, "permit", *ORG, *target, other)
+    assert _call(capsys, 0, "permit", *ORG, *target, _put(tmp_path / "permission.json", permission)) == receipt
+    (example,) = _call(capsys, 0, "recall", *ORG, "--topic", "movement")["examples"]
+    assert example["permission"] == permission
+    assert _call(capsys, 0, "pending", *ORG)["examples"] == []
+
+
 @pytest.mark.parametrize("pair_id", ["t5-r1", "t6-r3"])
 def test_holdouts_cannot_create_or_replace_memory(operator, tmp_path, capsys, pair_id):
     _, _, _, initial = _study(tmp_path / "development", pair_id="t4-r3")
@@ -188,6 +217,8 @@ def test_requires_authorization_before_any_private_input(operator, tmp_path, mon
         ("supersede", (*arguments, "--memory-id", "a" * 32, "--expected-version", 1)),
         ("withdraw", ("--memory-id", "a" * 32, "--expected-version", 1)),
         ("recall", ("--topic", "movement")),
+        ("pending", ()),
+        ("permit", ("--memory-id", "a" * 32, "--expected-version", 1, "--permission", tmp_path / PRIVATE)),
     ):
         assert "authorized operator" in _call(capsys, 1, command, *ORG, *additional)
     assert not (operator / "creative-memory").exists()
@@ -216,7 +247,7 @@ def test_requires_explicit_named_org_and_confirmation(operator, tmp_path, capsys
 
 @pytest.mark.parametrize("defect", [
     "single", "stale", "missing-judgment", "duplicate-judgment", "wrong-pair",
-    "forged-preference", "extra-summary", "duplicate-context-field", "hardlinked-context",
+    "missing-permission", "other-persons-permission", "forged-preference", "extra-summary", "duplicate-context-field", "hardlinked-context",
 ])
 def test_rejects_unbound_evidence_and_unsafe_context(operator, tmp_path, capsys, defect):
     folder = tmp_path / PRIVATE
@@ -235,6 +266,12 @@ def test_rejects_unbound_evidence_and_unsafe_context(operator, tmp_path, capsys,
     if defect == "wrong-pair":
         arguments = tuple("t1-r1" if value == pair_id else value for value in arguments)
     context_path = folder / "context.json"
+    if defect in ("missing-permission", "other-persons-permission"):
+        context = _get(context_path)
+        permission = context.pop("permission")
+        if defect == "other-persons-permission":
+            context["permission"] = {**permission, "granted_by": PRIVATE}
+        _put(context_path, context)
     if defect in ("forged-preference", "extra-summary"):
         context = _get(context_path)
         if defect == "forged-preference":
@@ -250,4 +287,4 @@ def test_rejects_unbound_evidence_and_unsafe_context(operator, tmp_path, capsys,
 
     error = _call(capsys, 1, "remember", *ORG, *arguments)
     assert "request refused" in error and str(folder) not in error
-    assert not (operator / "creative-memory").exists()
+    assert not list((operator / "creative-memory").glob("*/ledger.json"))
