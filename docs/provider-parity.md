@@ -2,7 +2,7 @@
 
 Which RealityRode features and fixes work in each application, and what is missing. Checked on 31 December 2026 for [#162](https://github.com/Reality-Rode/core/issues/162).
 
-**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It still lacks edit checks before an edit and role agents. OpenCode has no plugin yet. Both applications offer the hooks to build the rest.
+**In short.** The shared parts work everywhere: roles, records, the Git check, the knowledge server and the Studio fixes. Codex now has a plugin that admits and records sessions. It also stops edits that a role does not allow. It still lacks role agents. OpenCode has no plugin yet. Both applications offer the hooks to build the rest.
 
 ## How it was checked
 
@@ -16,7 +16,7 @@ Which RealityRode features and fixes work in each application, and what is missi
 | Feature or fix | Claude Code | Codex | OpenCode |
 | --- | --- | --- | --- |
 | Sessions admitted, briefed and recorded without manual commands | **Works.** Run: `test_claude_hook_cli.py` | **Works** with the [plugin](codex.md). Run: `test_codex_plugin_cli.py` | **Missing.** Run: works only if the agent runs the commands. [Gap 5](#gaps) |
-| Edits checked against the role before they happen | **Works.** Run: a reviewer's edits left the files unchanged | **Missing.** Run: a reviewer's edit went through and was reported at `record`. [Gap 2](#gaps) | **Missing.** Run: same as Codex. [Gap 6](#gaps) |
+| Edits checked against the role before they happen | **Works.** Run: a reviewer's edits left the files unchanged | **Works** with the [plugin](codex.md). Run: `test_codex_plugin_cli.py`. Codex runs the call if the hook times out or can't start | **Missing.** Run: a reviewer's edit went through and was reported at `record`. [Gap 6](#gaps) |
 | Forbidden edits reported afterwards | **Works.** Run | **Works.** Run: the Git check failed the session, and `apply_patch` counts as an edit | **Works.** Run: the Git check failed the session, and `edit` and `write` count as edits |
 | Shell use noted in the record | **Works.** Run | **Works.** Run: `exec_command` is recognized | **Works.** Run: `bash` is recognized |
 | A role chosen from the first message ([#161](https://github.com/Reality-Rode/core/issues/161)) | **Works** with pull request 167. Run | **Works** with pull request 167. Run: "Rename the total function" started as the implementer | **Works** with pull request 167. Run: `test_edit_requests.py` for `xai`, not inside OpenCode |
@@ -51,17 +51,16 @@ Live drafts for every connection belong to [#97](https://github.com/Reality-Rode
 
 ## Gaps
 
-Each row is one proposed issue. None has been opened yet. Gaps 1 and 9 are fixed: the Codex plugin admits and records sessions, and Codex's shell tool is recognized.
+Each row has its own issue. Gaps 1, 2 and 9 are fixed: the Codex plugin admits and records sessions and checks edits, and Codex's shell tool is recognized.
 
-| # | Proposed issue | Priority | What the check showed |
+| # | Issue | Priority | What the check showed |
 | --- | --- | --- | --- |
-| 2 | Stop Codex edits that a role does not allow | P1 | A hook's refusal blocked a patch and a shell write. **A hook that crashes, or answers "ask", lets the call run**, so the adapter must refuse in both cases |
-| 3 | Offer each role as a Codex agent | P2 | An agent file sets the model and instructions. The [Codex guide](https://learn.chatgpt.com/docs/agent-configuration/subagents.md) lists no setting that removes only the edit tools, so read-only roles depend on gap 2 |
-| 4 | Warn about a large Codex session during the work | P2 | The size is already in Codex's log. Only the timing is missing. Extends the Codex plugin |
-| 5 | Admit, brief and record OpenCode sessions from a plugin, with a setup guide | P2 | A plugin saw new sessions, prompts, tools and idle sessions, and added text to the system prompt |
-| 6 | Stop OpenCode edits that a role does not allow | P2 | An error thrown by the plugin blocked a file write and a shell write |
-| 7 | Offer each role as an OpenCode agent | P3 | `edit: deny` removed the edit and write tools. The shell stayed, so gap 6 is still needed |
-| 8 | Show OpenCode token use and warn about large sessions | P3 | The plugin received token counts with each reply, including an agent's |
+| 3 | [Offer each role as a Codex agent](https://github.com/Reality-Rode/core/issues/183) | P2 | An agent file sets the model and instructions. The [Codex guide](https://learn.chatgpt.com/docs/agent-configuration/subagents.md) lists no setting that removes only the edit tools, so read-only roles rely on the edit check |
+| 4 | [Warn about a large Codex session during the work](https://github.com/Reality-Rode/core/issues/184) | P2 | The size is already in Codex's log. Only the timing is missing. Extends the Codex plugin |
+| 5 | [Admit, brief and record OpenCode sessions from a plugin, with a setup guide](https://github.com/Reality-Rode/core/issues/185) | P2 | A plugin saw new sessions, prompts, tools and idle sessions, and added text to the system prompt |
+| 6 | [Stop OpenCode edits that a role does not allow](https://github.com/Reality-Rode/core/issues/186) | P2 | An error thrown by the plugin blocked a file write and a shell write |
+| 7 | [Offer each role as an OpenCode agent](https://github.com/Reality-Rode/core/issues/187) | P3 | `edit: deny` removed the edit and write tools. The shell stayed, so gap 6 is still needed |
+| 8 | [Show OpenCode token use and warn about large sessions](https://github.com/Reality-Rode/core/issues/188) | P3 | The plugin received token counts with each reply, including an agent's |
 
 ### Gaps that stay for now
 

@@ -13,12 +13,17 @@ MODES = ("setup", "hook", "knowledge", "doctor")
 
 
 def failed(mode, arguments, reason):
-    """A hook must answer in JSON. A failing exit code could block the user's prompt."""
+    """A hook must answer in JSON. A failing exit code could block the user's prompt, or let an edit through."""
     reason = "RealityRode is not active: {}.".format(reason)
     if mode != "hook":
         print(reason, file=sys.stderr)
         return 1
-    print(json.dumps({"systemMessage": reason}))
+    reply = {"systemMessage": reason}
+    if "PreToolUse" in arguments:
+        reply["hookSpecificOutput"] = {
+            "hookEventName": "PreToolUse", "permissionDecision": "deny",
+            "permissionDecisionReason": reason + " The role's limits could not be checked. Tell the user."}
+    print(json.dumps(reply))
     return 0
 
 
@@ -32,16 +37,16 @@ def main(arguments):
         return 1
     if sys.version_info < (3, 12):
         return failed(mode, arguments, "Python 3.12 or later is required, and this is {}.{}".format(*sys.version_info[:2]))
-    packages = os.path.join(CHECKOUT, "packages")
-    sys.path[:0] = [path for path in (os.path.join(packages, name, "src") for name in sorted(os.listdir(packages)))
-                    if os.path.isdir(path)]
     choice = ["--org=" + organization] if organization else []
+    packages = os.path.join(CHECKOUT, "packages")
     launcher = [sys.executable, "-I", "-B", os.path.abspath(__file__)] + choice
-    if mode == "knowledge":
-        sys.argv = ["knowledge"] + choice + ["--repo=" + CHECKOUT, "--host=codex", "--provider=openai"]
-        runpy.run_module("knowledge.mcp_server", run_name="__main__")
-        return 0
     try:
+        sys.path[:0] = [path for path in (os.path.join(packages, name, "src") for name in sorted(os.listdir(packages)))
+                        if os.path.isdir(path)]
+        if mode == "knowledge":
+            sys.argv = ["knowledge"] + choice + ["--repo=" + CHECKOUT, "--host=codex", "--provider=openai"]
+            runpy.run_module("knowledge.mcp_server", run_name="__main__")
+            return 0
         if mode == "hook":
             from pipeline import codex_hook
 
@@ -51,6 +56,10 @@ def main(arguments):
         return codex_plugin.setup(arguments, launcher) if mode == "setup" else codex_plugin.doctor(choice + arguments, launcher)
     except ImportError as error:
         return failed(mode, arguments, "this Python program lacks a RealityRode package ({})".format(error))
+    except Exception as error:
+        if mode != "hook":
+            raise
+        return failed(mode, arguments, "it stopped with {}".format(type(error).__name__))
 
 
 if __name__ == "__main__":
