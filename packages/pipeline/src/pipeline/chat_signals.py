@@ -227,6 +227,14 @@ def left_out(state: dict[str, Any]) -> bool:
     return bool(json.loads(_when_free(lambda: Path(state["session_file"]).read_text(encoding="utf-8"))).get("experiment_id"))
 
 
+def _asks_to_wait(command: str, chat: str) -> bool:
+    """Whether a shell command runs `waiting` for this chat, whatever surrounds it."""
+    session = re.compile(rf"--session[ =][\"']?{re.escape(chat)}\b")
+    # One look at each part, because a command can be very long.
+    return any((found := re.search(r"\bwaiting\b", part)) and session.search(part, found.end())
+               for part in re.split(r"[;&|\n]", command))
+
+
 def signal(folder: Path, event: dict[str, Any], started: float) -> None:
     """Save what one notification or question says that the chat waits for."""
     if not (found := _draft(folder)):
@@ -260,7 +268,7 @@ def after(adapter: Any, event: dict[str, Any]) -> None:
         command = str(arguments.get("command") or "")
         # RealityRode's own commands can record a question, so their result must not clear it.
         own = (agent and tool not in _QUESTION_TOOLS or adapter._own_call(command)
-               or re.search(rf"\bwaiting\b[^;&|\n]*--session[ =][\"']?{re.escape(folder.name)}\b", command))
+               or _asks_to_wait(command, folder.name))
         (folder / (_AGENT_WORKED if own else _ANSWERED)).touch()
         return clear_wait(data, folder.name, _PROMPTS if own else None)
     if name == "Stop":
@@ -302,10 +310,10 @@ def _by_hand(args: argparse.Namespace) -> dict[str, Any]:
         else:
             clear_wait(data, state["session_id"])
         return {"ok": True}
-    except ValueError as exc:
+    except BoardError as exc:
         return {"ok": False, "error": str(exc)}
-    except Exception as exc:
-        return {"ok": False, "error": getattr(exc, "strerror", None) or "The wait could not be saved. Try again."}
+    except Exception:  # Its message can name a local folder.
+        return {"ok": False, "error": "This could not be saved. Check --org and --repo, then try again."}
 
 
 def main(argv: list[str] | None = None) -> int:

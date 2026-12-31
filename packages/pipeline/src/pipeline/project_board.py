@@ -447,6 +447,10 @@ def _feature_of_run(run: str) -> str:
     return _id("f-", "run:" + run)
 
 
+def _feature_of_branch(branch: tuple[str, str]) -> str:
+    return _id("f-", "branch:" + ":".join(branch))
+
+
 def _follow_branches(records: list[dict]) -> None:
     """Give each session the branch it works on. One without its own follows its run's latest at that time."""
     runs: dict[str, list[tuple]] = {}
@@ -470,7 +474,7 @@ def _home(record: dict, chosen: set[str]) -> str | None:
     own = _feature_of_run(record["run"]) if record["run"] else None
     if record["branch"] is None or own in chosen:
         return own
-    return _id("f-", "branch:" + ":".join(record["branch"]))
+    return _feature_of_branch(record["branch"])
 
 
 # Saved images, video and samples
@@ -1144,9 +1148,15 @@ def _shown_name(value: object) -> str:
     return "" if any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp") for c in value) else value
 
 
+def _own_place(record: dict, feature: str | None) -> bool:
+    """Whether a feature is that of the record's own run or branch. _apply can pin a record there."""
+    return bool(record["run"] and feature == _feature_of_run(record["run"])
+                or record["branch"] and feature == _feature_of_branch(record["branch"]))
+
+
 def _not_moved(records: list[dict]) -> list[dict]:
     """Prefer records that belong to a feature by themselves over ones the owner moved in."""
-    return [r for r in records if not r["moved"]] or records
+    return [r for r in records if r["at_home"]] or records
 
 
 def _default_name(records: list[dict]) -> str:
@@ -1182,6 +1192,7 @@ def _assemble(records: list[dict], board: dict, saved: list[dict], saved_digest:
         key = record["key"]
         record["moved"] = key in board["moves"]
         own = board["moves"][key] if record["moved"] else _home(record, chosen)
+        record["at_home"] = not record["moved"] or _own_place(record, own)
         record["feature"] = roots.get(own, own)
         if own is None:
             row = project(record)

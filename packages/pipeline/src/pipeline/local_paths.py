@@ -26,9 +26,13 @@ PATHS = re.compile(
 )
 
 
+# Shown as nothing, although Unicode counts them as letters or marks: a joiner, Hangul fillers and variation selectors.
+_BLANK = re.compile("[\u034f\u115f\u1160\u3164\uffa0\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+
+
 def visible(text: str) -> str:
-    """Drop characters that only format text, such as zero-width ones, because they can hide a secret or path."""
-    return text if text.isascii() else "".join(c for c in text if unicodedata.category(c) != "Cf")
+    """Drop characters that can't be seen, such as zero-width ones, because they can hide a secret or path."""
+    return text if text.isascii() else "".join(c for c in _BLANK.sub("", text) if unicodedata.category(c) != "Cf")
 
 
 def private(name: str) -> bool:
@@ -37,7 +41,7 @@ def private(name: str) -> bool:
 
 
 def unprintable(text: str) -> bool:
-    return any(unicodedata.category(c) in ("Cc", "Cf") for c in text)
+    return visible(text) != text or any(unicodedata.category(c) == "Cc" for c in text)
 
 
 def network_path(path: str) -> bool:

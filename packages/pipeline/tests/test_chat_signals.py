@@ -314,6 +314,36 @@ def test_waiting_explains_a_missing_records_folder(chat, monkeypatch):
     assert code == 1 and "can't be found" in output.err
 
 
+def test_a_very_long_command_is_read_quickly():
+    for command in ("waiting " * 30_000, f"waiting --session {SESSION}x " * 5_000):
+        started = time.perf_counter()
+        assert not chat_signals._asks_to_wait(command, SESSION)
+        assert time.perf_counter() - started < 2
+        assert chat_signals._asks_to_wait(f"{command} --session={SESSION}", SESSION)
+
+
+@pytest.mark.parametrize("failure", [PermissionError(13, "Denied", "/home/someone/data"), ValueError("Bad: /home/someone/data")])
+def test_a_wait_that_can_not_be_saved_names_no_local_folder(chat, monkeypatch, capsys, failure):
+    def fail(*_given, **_options):
+        raise failure
+
+    chat.prompt()
+    with monkeypatch.context() as patch:
+        patch.setattr(chat_signals, "save_names", fail)
+        code, output = chat.command("waiting", "--session", SESSION, "--name", "fix-login")
+        assert code == 0 and "waits for the user" in output.out and "The name was not saved." in output.out
+    monkeypatch.setattr(chat_signals, "put_wait", fail)
+    code, output = chat.command("waiting", "--session", SESSION)
+    assert (code, output.err.strip()) == (1, "RealityRode: The wait could not be saved. Try again")
+    org = resolve_org(chat.root, "default")
+    for resolve in (lambda repo, requested: org, fail):  # Saving fails, then finding the records.
+        monkeypatch.setattr(showcase, "_resolve", resolve)
+        capsys.readouterr()
+        assert chat_signals.main(["waiting", "--session", SESSION]) == 1
+        reply = json.loads(capsys.readouterr().out)
+        assert reply == {"ok": False, "error": "This could not be saved. Check --org and --repo, then try again."}
+
+
 def test_a_read_only_role_can_run_waiting_but_not_share(chat):
     chat.prompt("Review the login diff")
     command = chat.adapter().command

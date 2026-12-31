@@ -1289,6 +1289,49 @@ def test_undoing_a_choice_does_not_merge_what_was_apart(root, choose, undo):
         assert _where(root) == {"a": a, "b": BRANCH, "c": c}
 
 
+def _show(root, feature):
+    """A feature's name and its project's."""
+    index = _index(root)
+    row = next(row for row in index["features"] if row["id"] == feature)
+    return row["name"], next(project["name"] for project in index["projects"] if project["id"] == row["project_id"])
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_undoing_a_choice_keeps_the_features_name_and_project(root, merged):
+    data, a, b = _two_chats(root)
+    folders = [root / "one", root / "two"]
+    for folder in folders:
+        folder.mkdir()
+    _chat(data, "a", admitted_at="2026-01-01T00:00:00Z", git_root=str(folders[0]))
+    _save(root, "done", feature_id=a, done=True)
+    _named(data, "a", title="Login work", branch="feat/one")
+    shown = _show(root, a)
+    assert shown[0] == "Login work"
+    _save(root, "done", feature_id=a, done=False)
+    assert project_board._load_board(data)["moves"] == {_key("a"): a} and _show(root, a) == shown
+    _chat(data, "a-agent", "a", admitted_at="2026-01-02T00:00:00Z", git_root=str(folders[1]))
+    assert _where(root)["a-agent"] == a and _show(root, a) == shown
+    if merged:
+        _save(root, "merge", feature_id=a, into=b)
+        [row] = _index(root)["features"]
+        assert (row["id"], row["name"]) == (b, "Task b")
+        assert row["merged"] == [{"id": a, "name": "Login work"}]
+        assert _show(root, b)[1] == shown[1]  # The oldest session decides, and it is the pinned one.
+
+
+def test_a_session_put_on_its_own_branch_can_name_it_but_a_strangers_can_not(root):
+    data, a, b = _two_chats(root)
+    for sid, hour in (("a", 1), ("b", 2), ("c", 0)):
+        _chat(data, sid, admitted_at=f"2026-01-01T0{hour}:00:00Z")
+    _named(data, "b", title="Later work", branch="feat/one")
+    _save(root, "rename", feature_id=a, name="Mine")
+    _named(data, "a", title="Login work", branch="feat/one")
+    _named(data, "c", title="Unrelated")
+    _save(root, "move", items=[_key("a"), _key("c")], feature_id=BRANCH)
+    assert project_board._load_board(data)["moves"] == {_key("a"): BRANCH, _key("c"): BRANCH}
+    assert _show(root, BRANCH)[0] == "Login work"
+
+
 def test_an_earlier_id_opens_the_branch_feature(root):
     data, a, b = _two_chats(root)
     _named(data, "a", branch="feat/one")
@@ -1312,6 +1355,24 @@ def test_a_hidden_path_or_branch_with_unseen_characters_is_not_shown(root):
     text = json.dumps(_index(root))
     assert "someone" not in text and "a1B2" not in text and "u200b" not in text and BRANCH not in text
     assert project_board._text("Plain\u200d name\u202e") == "Plain name"
+
+
+@pytest.mark.parametrize("unseen", ["\u034f", "\u115f", "\u1160", "\u3164", "\uffa0", "\ufe00", "\ufe0f", "\U000e0100", "\U000e01ef"])
+def test_characters_that_look_like_nothing_hide_nothing(root, unseen):
+    data = root / "data"
+    _chat(data, "a")
+    _named(data, "a", branch=f"feat/one{unseen}")
+    assert BRANCH not in _where(root).values()
+    for hidden in (f"C:{unseen}\\Users\\someone\\x", f"sk-{unseen}" + "a1B2" * 8):
+        assert chat_signals.clean_name(hidden) is None
+        assert "someone" not in project_board._text(hidden) and "a1B2" not in project_board._text(hidden)
+    assert chat_signals.clean_name(f"Login{unseen} work") == project_board._text(f"Login{unseen} work") == "Login work"
+
+
+def test_emoji_in_a_title_stay_readable():
+    for title, shown in (("\U0001f680 Launch", "\U0001f680 Launch"), ("\u2764\ufe0f Fixes", "\u2764 Fixes"),
+                         ("\U0001f44d\U0001f3fd Done", "\U0001f44d\U0001f3fd Done")):
+        assert chat_signals.clean_name(title) == project_board._text(title) == shown
 
 
 def test_an_open_board_notices_a_new_name(root):

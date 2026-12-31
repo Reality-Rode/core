@@ -692,17 +692,23 @@ class Adapter:
         """Show on the dashboard that the chat ends its reply with a question."""
         from . import chat_signals
 
-        state = self._admitted(args.session)
-        if not chat_signals.data_of(state):  # An older draft, or records that moved since.
-            with self.lock(args.session):
-                self.show(args.session, state)
-        data = chat_signals.data_of(state)
-        if not data or not data.is_dir():
-            raise HookError("The folder with this session's records can't be found")
-        if chat_signals.left_out(state):
-            raise HookError("Sessions of experiments are not listed on the dashboard")
-        chat_signals.put_wait(data, args.session, state["harness_session"], "claude-code", "question")
-        named = not args.name or chat_signals.save_names(data, state["harness_session"], "claude-code", name=args.name)
+        try:
+            state = self._admitted(args.session)
+            if not chat_signals.data_of(state):  # An older draft, or records that moved since.
+                with self.lock(args.session):
+                    self.show(args.session, state)
+            data = chat_signals.data_of(state)
+            if not data or not data.is_dir():
+                raise HookError("The folder with this session's records can't be found")
+            if chat_signals.left_out(state):
+                raise HookError("Sessions of experiments are not listed on the dashboard")
+            chat_signals.put_wait(data, args.session, state["harness_session"], "claude-code", "question")
+        except (OSError, ValueError):  # Its message can name a local folder.
+            raise HookError("The wait could not be saved. Try again") from None
+        try:
+            named = not args.name or chat_signals.save_names(data, state["harness_session"], "claude-code", name=args.name)
+        except (OSError, ValueError):
+            named = False
         return "The dashboard shows that this chat waits for the user." + ("" if named else " The name was not saved.")
 
     def share(self, args: argparse.Namespace) -> str:
