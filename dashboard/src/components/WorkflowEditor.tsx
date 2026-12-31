@@ -163,7 +163,7 @@ export function WorkflowEditor({ id, path, markdown, evalYaml, expectedMode, wor
           <strong className="text-sm">Discard your edits?</strong>
           <div className="flex gap-2">
             <button type="button" className={button} onClick={() => setDiscard(false)}>Keep editing</button>
-            <button type="button" className={button + " border border-border text-fail"} onClick={onClose}>Discard changes</button>
+            <button type="button" className={button + " border border-border text-fail"} onClick={() => { onEdits(undefined); onClose(); }}>Discard changes</button>
           </div>
         </> : review ? <>
           <button type="button" className={button} onClick={() => setReview(undefined)}>Back to editing</button>

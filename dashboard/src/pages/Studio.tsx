@@ -32,8 +32,8 @@ import { visibleSessionControls } from "@/lib/sessionControls";
 import { WorkflowEditor } from "@/components/WorkflowEditor";
 import { OpenDocumentDrafts, OtherDrafts } from "@/components/StudioDrafts";
 import {
-  draftDocument, listStudioDrafts, moveStudioDraft, newDraftId, removeStudioDraft, sameFields, saveStudioDraft, useStudioDrafts,
-  type DraftFields, type PublishedDocument, type StudioDraft, type VisualDraft,
+  draftDocument, listStudioDrafts, moveStudioDraft, newDraftId, onDraftRemoved, removeStudioDraft, sameFields, saveStudioDraft, useStudioDrafts,
+  type DraftFields, type PublishedDocument, type SectionEdits, type StudioDraft, type VisualDraft,
 } from "@/lib/studioDrafts";
 import { RoleTagEditor } from "@/components/RoleTagEditor";
 import { retargetTaggedStarter, roleMatches } from "@/lib/roleTags";
@@ -44,7 +44,7 @@ import { WatchdogPanel } from "@/components/WatchdogPanel";
 import { Guides } from "@/components/Guides";
 import { BulkProposalBar, BulkProposalDrawer, type BulkAction } from "@/components/BulkProposals";
 import { approveReviewedProposal } from "@/lib/bulkProposals";
-import { WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
+import { pendingSections, WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "@/lib/studioScope";
 import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
 import { useTeamScope } from "@/lib/teamScope";
@@ -459,7 +459,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [shadow, setShadow] = useState<{kind: "role" | "policy"; id: string; markdown: string} | null>(null);
   const [undoShadow, setUndoShadow] = useState<{before: string; after: string} | null>(null);
   const [evalYaml, setEvalYaml] = useState("");
-  const [workflowSections, setWorkflowSections] = useState<Record<string, string>>({});
+  const [typedSections, setWorkflowSections] = useState<SectionEdits>({});
+  const workflowSections = useMemo(() => pendingSections(artifactMd, typedSections), [artifactMd, typedSections]);
   const [visualEdits, setVisualEdits] = useState<VisualDraft>();
   const [session, setSession] = useState(() => startSession(newDocumentFields(initialKind, initialId)));
   const fields = useMemo<DraftFields>(() => ({
@@ -503,12 +504,20 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const authoringEnabled = isAuthoringAvailable();
   const savedDrafts = useStudioDrafts(organizationId, authoringEnabled, session.id);
   const [draftStored, setDraftStored] = useState(true);
+  const teamName = groups?.find(team => team.id === teamId)?.name ?? teamId;
+  const currentDraft = useCallback((from: EditSession): StudioDraft => ({
+    id: from.id, organization: organizationId, kind: editorKind, documentId: from.documentId, published: from.published,
+    team: teamId ? { id: teamId, name: teamName ?? teamId } : null, fields, savedAt: Date.now(),
+  }), [organizationId, editorKind, teamId, teamName, fields]);
   useEffect(() => {
     if (!authoringEnabled) return;
-    const draft = { id: session.id, organization: organizationId, kind: editorKind, documentId: session.documentId };
-    if (edited) setDraftStored(saveStudioDraft({ ...draft, published: session.published, fields, savedAt: Date.now() }));
-    else removeStudioDraft(draft);
-  }, [authoringEnabled, organizationId, editorKind, session, fields, edited]);
+    const draft = currentDraft(session);
+    if (!edited) return removeStudioDraft(draft);
+    const save = () => setDraftStored(saveStudioDraft(draft));
+    save();
+    return onDraftRemoved(draft, save);
+  }, [authoringEnabled, currentDraft, session, edited]);
+  const [failedDocument, setFailedDocument] = useState<{ kind: ArtifactKind; id: string }>();
   const documentOf = (draft: StudioDraft) => draftDocument(draft, (kind, id) =>
     (kind === "workflow" ? catalogWorkflows : knowledge.filter(row => row.type === kind)).some(row => row.id === id));
   const isOpenDocument = (draft: StudioDraft) => session.published !== null && draft.kind === editorKind &&
@@ -709,6 +718,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     try {
       const doc = await fetchAuthorDoc(kind, id);
       if (reqId !== docLoadReqRef.current) return;
+      setFailedDocument(undefined);
       setEditorKind(kind);
       setUndoShadow(null);
       setTargetId(id);
@@ -735,6 +745,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       setPreview(null);
     } catch (err) {
       if (reqId !== docLoadReqRef.current) return;
+      setFailedDocument({ kind, id });
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       if (reqId === docLoadReqRef.current) {
@@ -870,15 +881,19 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   };
 
   const restoreDraft = (draft: StudioDraft) => {
+    // A new workflow is staged for the selected team, and attached roles belong to one.
+    if (draft.team?.id !== teamId && (draft.fields.newWorkflow || draft.fields.attachRoles) &&
+        !window.confirm(`These edits were started in ${draft.team ? `the ${draft.team.name} team` : "the whole organization"}. ` +
+          `Restore them in ${teamId ? `the ${teamName} team` : "the whole organization"}?`)) return;
     const open = isOpenDocument(draft);
     const next = startSession(open ? session.clean : newDocumentFields(draft.kind, ""),
       open ? session.documentId : draft.documentId, open ? session.published : draft.published);
     moveStudioDraft(draft, { ...draft, id: next.id, documentId: next.documentId, published: next.published, savedAt: Date.now() });
     setSession(next);
-    loadFields(draft.kind, {
-      ...draft.fields,
-      definitionPath: draft.fields.definitionPath && open ? session.clean.definitionPath : draft.fields.definitionPath,
-    });
+    // The document may have been published after a new draft began, so it is no longer new.
+    const { newWorkflow, workflowMode, workflowIdLocked, definitionPath } = session.clean;
+    const opened = open && draft.fields.targetId.trim() === session.documentId;
+    loadFields(draft.kind, opened ? { ...draft.fields, newWorkflow, workflowMode, workflowIdLocked, definitionPath } : draft.fields);
     setTab(draft.kind === "policy" ? "policies" : draft.kind === "role" ? "roles" : "workflows");
   };
 
@@ -1069,9 +1084,11 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         eval_yaml: chatPolicy ? null : evalYaml.trim() || null,
         summary: summary.trim() || `Stage ${editorKind} ${targetId.trim()}`,
       });
-      removeStudioDraft({ id: session.id, organization: organizationId, kind: editorKind, documentId: session.documentId });
-      // Settings typed but not applied to the Markdown were not staged, so they stay unsaved edits.
-      setSession(current => current === session ? { ...session, id: newDraftId(), clean: { ...fields, sections: {} } } : current);
+      // Edits that were not applied to the Markdown were not staged, so they stay unsaved. The owner may have left Studio by now.
+      const next = { ...session, id: newDraftId(), clean: { ...fields, sections: {}, visual: undefined } };
+      if (sameFields(fields, next.clean)) removeStudioDraft(currentDraft(session));
+      else moveStudioDraft(currentDraft(session), currentDraft(next));
+      setSession(current => current === session ? next : current);
       setBanner(`Staged proposal ${res.proposal.id}`);
       setUndoShadow(null);
       setTab("proposals");
@@ -1358,7 +1375,6 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
         onEdits={setVisualEdits}
         onClose={() => {
           setVisualOpen(false);
-          setVisualEdits(undefined);
           if (requestedWorkflow) setTab("workflows", true);
         }}
         onApply={(markdown, checked) => {
@@ -1367,7 +1383,6 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
           if (requestedWorkflow) setTab("workflows", true);
           setArtifactMd(markdown);
           setVisualEdits(undefined);
-          setWorkflowSections({});
           setWorkflowIdLocked(true);
           setCheckedSource(JSON.stringify([scopedTarget, definitionPath, markdown, evalYaml.trim(), workflowMode, workflowTeamId, createWorkflow]));
           setPreview(checked);
@@ -1625,6 +1640,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       ) : (
         <>
         {catalogReady && <OtherDrafts drafts={savedDrafts.filter(draft => !isOpenDocument(draft))} documentOf={documentOf}
+          unavailable={draft => draft.kind === failedDocument?.kind && documentOf(draft) === failedDocument.id}
           disabled={busy} onRestore={restoreDraft} onDiscard={discardDraft}
           onOpen={(draft, id) => {
             setTab(draft.kind === "policy" ? "policies" : draft.kind === "role" ? "roles" : "workflows");
@@ -1809,7 +1825,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             {edited && authoringEnabled && <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               {draftStored
                 ? <p className="text-secondary">Unsaved edits are kept in this browser until you stage or discard them.
-                  {Object.keys(workflowSections).length > 0 && " Some advanced workflow settings are not applied to the Markdown yet."}</p>
+                  {Object.keys(workflowSections).length > 0 && " Some advanced workflow settings are not applied to the Markdown yet."}
+                  {visualEdits && !visualOpen && " Choose Edit visually to finish changes that are not in the Markdown yet."}</p>
                 : <p role="alert" className="font-semibold text-warn">This browser cannot save your edits. Stage or copy them before you reload, close this tab or switch organization.</p>}
               <button type="button" disabled={busy} onClick={discardEdits}
                 className="rr-focus min-h-10 font-semibold text-accent-mid hover:underline disabled:opacity-50">Discard edits</button>

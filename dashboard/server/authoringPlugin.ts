@@ -1,7 +1,7 @@
 import { jsonWorker } from "./panelWorker.ts";
 import { dashboardUpdater } from "./dashboardUpdate.ts";
 import { GENERATION, studioJobs, usesStudioWorker, type StudioReply } from "./studioJobs.ts";
-import { liveOrganizationRegistries } from "./liveDataPlugin.ts";
+import { liveOrganizationRegistries, recordsDir } from "./liveDataPlugin.ts";
 import { projectBoardSavers, showcaseSavers } from "./projectBoardPlugin.ts";
 import type { Plugin } from "vite";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -35,6 +35,13 @@ const STUDIO_POST = new Set([
 function resolveRepoRoot(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   return path.resolve(here, "..", "..");
+}
+
+// Names the folders that hold Studio documents, for the default organization and then
+// the others, so that a browser never offers one checkout's drafts in another.
+export function draftScope(repoRoot: string): string {
+  return [repoRoot, recordsDir(repoRoot, "orgs")].map(folder =>
+    crypto.createHash("sha256").update(path.resolve(folder)).digest("hex").slice(0, 12)).join(" ");
 }
 
 function resolvePrimaryCheckout(repoRoot: string): string | null {
@@ -370,6 +377,7 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot()): Plugin {
             attrs: { name: "rr-author-token", content: bootToken },
             injectTo: "head",
           },
+          { tag: "meta", attrs: { name: "rr-draft-scope", content: draftScope(repoRoot) }, injectTo: "head" },
         ],
       };
     },

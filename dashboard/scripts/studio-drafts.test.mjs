@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
+import { draftScope } from "../server/authoringPlugin.ts";
 import {
   DRAFT_DAYS, draftDocument, hasUnstoredDrafts, listStudioDrafts, moveStudioDraft, removeStudioDraft, sameFields, samePublished, saveStudioDraft,
 } from "../src/lib/studioDrafts.ts";
@@ -9,7 +13,7 @@ const fields = (extra = {}) => ({
   markdown: "mine", evalYaml: "", sections: {}, ...extra,
 });
 const draft = (extra = {}) => ({
-  id: "one", organization: "alpha", kind: "policy", documentId: "policy-a",
+  id: "one", organization: "alpha", kind: "policy", documentId: "policy-a", team: null,
   published: { markdown: "live", evalYaml: "" }, fields: fields(), savedAt: Date.now(), ...extra,
 });
 
@@ -43,6 +47,25 @@ test("drafts stay separate by organization, document type, document and visit", 
   removeStudioDraft(all[0]);
   assert.equal(listStudioDrafts("alpha").length, 3);
   assert.equal(listStudioDrafts("beta").length, 1);
+});
+
+test("checkouts share drafts only for the organizations they share", t => {
+  browser(t);
+  const show = scope => { globalThis.document = { querySelector: () => ({ getAttribute: () => scope }) }; };
+  t.after(() => { delete globalThis.document; });
+  const roots = ["a", "b"].map(name => mkdtempSync(path.join(tmpdir(), `rr-drafts-${name}-`)));
+  t.after(() => roots.forEach(root => rmSync(root, { recursive: true, force: true })));
+  const count = root => { show(draftScope(root)); return ["default", "alpha"].map(org => listStudioDrafts(org).length); };
+  show(draftScope(roots[0]));
+  for (const organization of ["default", "alpha"]) saveStudioDraft(draft({ organization }));
+  assert.deepEqual(count(roots[0]), [1, 1]);
+  assert.deepEqual(count(roots[1]), [0, 0]);
+  for (const root of roots) {
+    writeFileSync(path.join(root, ".records-location.json"), JSON.stringify({ home: path.resolve(tmpdir(), "rr-shared-records") }));
+  }
+  show(draftScope(roots[0]));
+  saveStudioDraft(draft());
+  assert.deepEqual(count(roots[1]), [0, 1]);
 });
 
 test("old drafts expire, and damaged entries are ignored", t => {
@@ -101,7 +124,7 @@ test("every editable field counts as an edit, but line endings do not", () => {
   const base = fields({ markdown: "a\r\nb" });
   assert.equal(sameFields(base, fields({ markdown: "a\nb" })), true);
   for (const change of [{ targetId: "x" }, { summary: "x" }, { evalYaml: "x" }, { attachRoles: "x" }, { markdown: "x" },
-    { workflowMode: "session" }, { sections: { budgets: "x" } }, { visual: { mode: "session", draft: { steps: [] } } }]) {
+    { workflowMode: "session" }, { sections: { budgets: { source: "a", text: "x" } } }, { visual: { mode: "session", draft: { steps: [] } } }]) {
     assert.equal(sameFields(base, { ...base, ...change }), false, JSON.stringify(change));
   }
   assert.equal(samePublished({ markdown: "a\r\n", evalYaml: "" }, { markdown: "a\n", evalYaml: "" }), true);

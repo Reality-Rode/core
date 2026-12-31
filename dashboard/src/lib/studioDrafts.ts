@@ -4,6 +4,10 @@ import type { WorkflowDraft, SessionWorkflowDraft, WorkflowMode } from "./workfl
 export type DraftKind = "policy" | "role" | "workflow";
 export type PublishedDocument = { markdown: string; evalYaml: string };
 export type VisualDraft = { mode: "session"; draft: SessionWorkflowDraft } | { mode: "managed"; draft: WorkflowDraft };
+// `source` is the section in the Markdown when the text was typed. The text no
+// longer applies once that section changes.
+export type SectionEdits = Record<string, { source: string; text: string }>;
+export type DraftTeam = { id: string; name: string };
 export type DraftFields = {
   targetId: string;
   definitionPath?: string;
@@ -16,7 +20,7 @@ export type DraftFields = {
   markdown?: string;
   evalYaml: string;
   // Text typed in the workflow settings fields but not yet applied to the Markdown.
-  sections: Record<string, string>;
+  sections: SectionEdits;
   // Edits still open in the visual workflow editor.
   visual?: VisualDraft;
 };
@@ -26,6 +30,8 @@ export type StudioDraft = {
   kind: DraftKind;
   // The document this draft was opened from. Null for a new document.
   documentId: string | null;
+  // The team selected when the draft was typed. Null for the whole organization.
+  team: DraftTeam | null;
   published: PublishedDocument | null;
   fields: DraftFields;
   savedAt: number;
@@ -54,10 +60,18 @@ function syncUnloadWarning() {
 
 export const newDraftId = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
 
+// Every checkout is served from the same address, so they all share this browser's
+// storage. The server names the folder that holds the organization's documents.
+function organizationPrefix(organization: string) {
+  const ids = typeof document === "undefined" ? "" : document.querySelector('meta[name="rr-draft-scope"]')?.getAttribute("content") ?? "";
+  const [checkout = "", organizations = ""] = ids.split(" ");
+  return PREFIX + [organization === "default" ? checkout : organizations, organization].map(encodeURIComponent).join(":") + ":";
+}
+
 // Each editing session has its own key, so two tabs or two attempts at the
 // same document never overwrite each other.
-function draftKey({ organization, kind, documentId, id }: Pick<StudioDraft, "organization" | "kind" | "documentId" | "id">) {
-  return PREFIX + [organization, kind, documentId ?? "", id].map(encodeURIComponent).join(":");
+export function draftKey({ organization, kind, documentId, id }: Pick<StudioDraft, "organization" | "kind" | "documentId" | "id">) {
+  return organizationPrefix(organization) + [kind, documentId ?? "", id].map(encodeURIComponent).join(":");
 }
 
 const text = (value: unknown) => typeof value === "string";
@@ -73,7 +87,9 @@ function parseDraft(raw: string | null): StudioDraft | null {
       [fields.targetId, fields.attachRoles, fields.summary, fields.evalYaml].every(text) &&
       [fields.markdown, fields.definitionPath].every(optionalText) &&
       [undefined, "session", "managed"].includes(fields.workflowMode) &&
-      fields.sections !== null && typeof fields.sections === "object" && Object.values(fields.sections).every(text) &&
+      fields.sections !== null && typeof fields.sections === "object" && 
+      Object.values<{ source: unknown; text: unknown }>(fields.sections).every(edit => text(edit?.source) && text(edit?.text)) &&
+      (draft.team === null || (text(draft.team.id) && text(draft.team.name))) &&
       (fields.visual === undefined || (["session", "managed"].includes(fields.visual.mode) && Array.isArray(fields.visual.draft.steps)));
     return valid ? draft : null;
   } catch {
@@ -118,7 +134,7 @@ export function removeStudioDraft(draft: Pick<StudioDraft, "organization" | "kin
 }
 
 export function listStudioDrafts(organization: string, now = Date.now()): StudioDraft[] {
-  const prefix = PREFIX + encodeURIComponent(organization) + ":";
+  const prefix = organizationPrefix(organization);
   const drafts = new Map<string, StudioDraft>();
   try {
     const keys = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i));
@@ -153,6 +169,16 @@ export function sameFields(a: DraftFields, b: DraftFields) {
 export function draftDocument(draft: StudioDraft, exists: (kind: DraftKind, id: string) => boolean): string | null {
   const target = draft.fields.targetId.trim();
   return [draft.documentId, target].find(id => id && exists(draft.kind, id)) ?? null;
+}
+
+/** Calls back when another tab removes this draft, so that the tab still editing it can save it again. */
+export function onDraftRemoved(draft: Parameters<typeof draftKey>[0], callback: () => void) {
+  const key = draftKey(draft);
+  const removed = (event: StorageEvent) => {
+    if (event.key === null || (event.key === key && event.newValue === null)) callback();
+  };
+  window.addEventListener("storage", removed);
+  return () => window.removeEventListener("storage", removed);
 }
 
 /** Every kept draft except the one being typed, which would otherwise be read again on each key press. */

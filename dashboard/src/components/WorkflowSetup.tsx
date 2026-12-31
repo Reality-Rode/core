@@ -4,6 +4,7 @@ import { ErrorBanner } from "@/components/shell";
 import { studioRequest, StudioRequestError, type WorkflowCandidate } from "@/components/CodexSetup";
 import { WorkflowDocuments } from "@/components/WorkflowDocuments";
 import type { WorkflowCatalogRow } from "@/lib/api";
+import type { SectionEdits } from "@/lib/studioDrafts";
 
 const controlClass = "rounded-control border border-border bg-page px-2.5 py-1.5 text-xs";
 
@@ -33,6 +34,16 @@ export function locateWorkflowSection(markdown: string, section: Section) {
   const source = content.slice(start, end).replace(/(?:\r?\n[ \t]*(?:#.*)?)+\r?\n?$/, "");
   const offset = frontmatter[0].indexOf("\n") + 1;
   return { source, start: offset + start, end: offset + start + source.length };
+}
+
+const sectionText = (source: string) => source.replaceAll("\r\n", "\n");
+
+/** Section text that still applies to this Markdown. The rest was applied or replaced by a later edit. */
+export function pendingSections(markdown: string, edits: SectionEdits): SectionEdits {
+  return Object.fromEntries(Object.entries(edits).filter(([section, edit]) => {
+    const range = locateWorkflowSection(markdown, section as Section);
+    return range && sectionText(range.source) === edit.source;
+  }));
 }
 
 const sectionDetails = {
@@ -101,9 +112,9 @@ export function WorkflowFields({
 }: {
   markdown: string;
   // Text typed here but not yet applied to the Markdown, by section.
-  edits: Record<string, string>;
+  edits: SectionEdits;
   disabled: boolean;
-  onEdit: (edits: Record<string, string>) => void;
+  onEdit: (edits: SectionEdits) => void;
   onChange: (markdown: string) => void;
 }) {
   const sections = (Object.keys(sectionDetails) as Section[]).flatMap((section) => {
@@ -111,9 +122,9 @@ export function WorkflowFields({
     return range ? [{ section, ...range }] : [];
   });
   if (!sections.length) return null;
-  const withEdit = (section: Section, source: string, value: string) => {
+  const edit = (section: Section, source: string, text: string) => {
     const { [section]: _, ...rest } = edits;
-    return value === source ? rest : { ...rest, [section]: value };
+    onEdit(text === source ? rest : { ...rest, [section]: { source, text } });
   };
 
   return (
@@ -122,13 +133,12 @@ export function WorkflowFields({
         <SectionEditor
           key={`${section}:${source}`}
           section={section}
-          source={source.replaceAll("\r\n", "\n")}
-          value={edits[section] ?? source.replaceAll("\r\n", "\n")}
+          source={sectionText(source)}
+          value={edits[section]?.text ?? sectionText(source)}
           disabled={disabled}
-          onChange={(value) => onEdit(withEdit(section, source.replaceAll("\r\n", "\n"), value))}
+          onChange={(value) => edit(section, sectionText(source), value)}
           onApply={(next) => {
             const replacement = source.includes("\r\n") ? next.replaceAll("\n", "\r\n") : next;
-            onEdit(withEdit(section, next, next));
             onChange(markdown.slice(0, start) + replacement + markdown.slice(end));
           }}
         />

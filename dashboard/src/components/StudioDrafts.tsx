@@ -5,6 +5,17 @@ const action = "rr-focus min-h-10 rounded-control border border-border bg-surfac
 const savedTime = (draft: StudioDraft) => new Date(draft.savedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const draftName = (draft: StudioDraft) => draft.documentId || draft.fields.targetId.trim() || `New ${draft.kind}`;
 
+// What the draft holds besides its Markdown and eval YAML.
+function otherEdits({ documentId, fields, team }: StudioDraft) {
+  return [
+    team && `Started in the ${team.name} team.`,
+    fields.visual && "Includes visual editor changes that are not in the Markdown yet. Restore opens them.",
+    documentId && fields.targetId.trim() !== documentId && `Target ID: ${fields.targetId.trim() || "empty"}`,
+    fields.attachRoles && `Attached roles: ${fields.attachRoles}`,
+    fields.summary && `Summary: ${fields.summary}`,
+  ].filter(line => typeof line === "string");
+}
+
 type Actions = {
   disabled: boolean;
   onRestore: (draft: StudioDraft) => void;
@@ -58,15 +69,24 @@ export function OpenDocumentDrafts({ ref, drafts, published, markdownOf, ...acti
             <Version title="Your unsaved edits" document={{ markdown: markdownOf(draft), evalYaml: draft.fields.evalYaml }} />
           </div>
         </>}
+        <ul className="space-y-1 break-words text-xs text-secondary">
+          {otherEdits(draft).map(line => <li key={line}>{line}</li>)}
+          {Object.entries(draft.fields.sections).map(([section, edit]) => <li key={section}>
+            Typed in advanced settings, not in the Markdown yet:
+            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded-control border border-border bg-page p-2 font-mono text-[11px]">{edit.text}</pre>
+          </li>)}
+        </ul>
       </div>;
     })}
   </section>;
 }
 
 /** Saved edits for every other document in this organization. */
-export function OtherDrafts({ drafts, documentOf, onOpen, ...actions }: Actions & {
+export function OtherDrafts({ drafts, documentOf, unavailable, onOpen, ...actions }: Actions & {
   drafts: StudioDraft[];
   documentOf: (draft: StudioDraft) => string | null;
+  // The published document exists but could not be opened.
+  unavailable: (draft: StudioDraft) => boolean;
   onOpen: (draft: StudioDraft, id: string) => void;
 }) {
   if (!drafts.length) return null;
@@ -76,15 +96,17 @@ export function OtherDrafts({ drafts, documentOf, onOpen, ...actions }: Actions 
     <ul className="mt-2 divide-y divide-border">
       {drafts.map(draft => {
         const id = documentOf(draft);
+        const failed = unavailable(draft);
         return <li key={draft.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
           <div className="min-w-0 break-words">
             <span className="font-medium">{draftName(draft)}</span>
             <span className="block text-xs text-secondary">
-              {draft.documentId ? "Edits to a" : "New"} {draft.kind} · {savedTime(draft)}
+              {draft.documentId ? "Edits to a" : "New"} {draft.kind}{draft.team && ` · ${draft.team.name} team`} · {savedTime(draft)}
               {draft.documentId && !id && " · The published document is no longer available"}
+              {failed && " · The published document could not be opened, so it can't be compared"}
             </span>
           </div>
-          {id
+          {id && !failed
             ? <button type="button" className={action} disabled={actions.disabled}
                 aria-label={`Review edits to ${draftName(draft)}`} onClick={() => onOpen(draft, id)}>Review</button>
             : <Choices draft={draft} {...actions} />}

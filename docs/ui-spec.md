@@ -132,9 +132,9 @@ The visual editor handles version 2 workflows with block-style frontmatter. Chan
 
 ### Unsaved edits in Studio
 
-Studio keeps policy, role and workflow edits in this browser as you type, for 30 days after the last change. This covers the Markdown, eval YAML, summary, target ID, attached roles, advanced workflow settings and edits inside the visual editor. Each organization, document and editing visit has its own copy, so two tabs never overwrite each other.
+Studio keeps policy, role and workflow edits in this browser as you type, for 30 days after the last change. This covers the Markdown, eval YAML, summary, target ID, attached roles, advanced workflow settings and edits inside the visual editor. Each organization, document and editing visit has its own copy, so two tabs never overwrite each other. Checkouts see each other's edits only for organizations whose records they share. Moving an organization's records or the checkout to another folder leaves earlier kept edits behind, so stage them first.
 
-**Unsaved edits** lists what you left behind in the current organization. Choose **Review** to open the published document beside your edits, then **Restore** or **Discard**. If the published document changed after you started, Studio shows both versions first. New documents can be restored from the list. Staging clears the kept copy.
+**Unsaved edits** lists what you left behind in the current organization. Choose **Review** to open the published document beside your edits, then **Restore** or **Discard**. If the published document changed after you started, Studio shows both versions first. Studio asks before it restores a new workflow or attached roles in a different team. New documents can be restored from the list. Staging clears the kept copy.
 
 If the browser refuses to save, Studio says so and asks before the page reloads or closes. The read-only view stores nothing. Kept edits are ordinary browser data: other people who use the same browser profile can read them, and they do not follow you to another device. Organization Manager prompts and Guides are not included.
 

@@ -182,11 +182,35 @@ async function check(root, origin, cdp, evaluate) {
   assert.equal(await stored(), 0);
   await holds(markdownSelector, "Published again.");
 
-  // Discarding from the editor returns to the opened document.
+  // Another tab removes the kept copy while this tab is still editing it.
   await input(markdownSelector, "scrap");
   await until("a stored draft", async () => await stored() === 1);
+  assert.match(await evaluate(() => Object.keys(localStorage).find(key => key.startsWith("rr.studio.draft."))),
+    /^rr\.studio\.draft\.v1:[0-9a-f]{12}:alpha:policy:policy-one:/);
+  await evaluate(() => {
+    const key = Object.keys(localStorage).find(name => name.startsWith("rr.studio.draft."));
+    localStorage.removeItem(key);
+    window.dispatchEvent(new StorageEvent("storage", { key, newValue: null }));
+  });
+  assert.equal(await stored(), 1, "The editing tab saves its draft again");
+
+  // Discarding from the editor returns to the opened document.
   await click("Discard edits");
   await holds(markdownSelector, "Published again.");
+  await until("no stored draft", async () => await stored() === 0);
+
+  // A published document that fails to open must not trap its draft.
+  await input(markdownSelector, "Trapped edit");
+  await go("alpha", "policies");
+  await evaluate(() => {
+    const send = window.fetch;
+    window.fetch = (url, init) => String(url).includes("/author/doc?") ? Promise.reject(new Error("Damaged document")) : send(url, init);
+  });
+  await click("Review edits to policy-one");
+  await visible("The published document could not be opened");
+  await click("Restore edits to policy-one");
+  await holds(markdownSelector, "Trapped edit");
+  await click("Discard edits");
   await until("no stored draft", async () => await stored() === 0);
 
   // Role, and a new document that has never been published.
@@ -220,6 +244,10 @@ async function check(root, origin, cdp, evaluate) {
   await click("Review edits to workflow-one");
   await click("Restore edits to workflow-one");
   await holds(budgetsSelector, "max_rejection_events: 9");
+  // Editing the same section in the Markdown replaces the text that was never applied.
+  await input(markdownSelector, (await value(markdownSelector)).replace(/^budgets:.*$/m,
+    'budgets: {"max_corrective_retries_per_edge": 2, "max_rejection_events": 7, "max_transport_retries": 2}'));
+  await holds(budgetsSelector, '"max_rejection_events": 7');
   await click("Discard edits");
   await click("Edit visually");
   await click("Retry limits");
@@ -236,6 +264,55 @@ async function check(root, origin, cdp, evaluate) {
   await until("restored retry limit", async () => await value(retries) === next);
   await click("Close editor");
   await click("Discard changes");
+  await until("no stored draft", async () => await stored() === 0);
+
+  // Closing a visual editor that failed to load keeps its edits.
+  await click("Edit visually");
+  await click("Retry limits");
+  await until("retry field", () => value(retries));
+  await input(retries, next);
+  await until("a stored visual draft", async () => await stored() === 1);
+  await go("alpha", "workflows");
+  await click("Review edits to workflow-one");
+  await visible("Includes visual editor changes");
+  await evaluate(() => {
+    const send = window.fetch;
+    window.fetch = (url, init) => init?.method === "POST" ? Promise.reject(new Error("Server restarting")) : send(url, init);
+    window.allowPosts = () => { window.fetch = send; };
+  });
+  await click("Restore edits to workflow-one");
+  await visible("Server restarting");
+  await click("Close editor");
+  await visible("Choose Edit visually to finish changes");
+  await evaluate(() => window.allowPosts());
+  await click("Edit visually");
+  await click("Retry limits");
+  await until("kept retry limit", async () => await value(retries) === next);
+  await click("Close editor");
+  await click("Discard changes");
+  await until("no stored draft", async () => await stored() === 0);
+
+  // A new workflow that was published after its draft began can still be edited.
+  await click("+ New workflow");
+  await input("input[aria-describedby='studio-workflow-id-help']", "workflow-new");
+  await until("managed mode", () => evaluate(() => {
+    const mode = document.querySelector("input[name='workflow-mode'][value='managed']");
+    mode?.click();
+    return mode?.checked;
+  }));
+  await holds(markdownSelector, "workflow-new");
+  await input(markdownSelector, (await value(markdownSelector)) + "Mine new workflow.\n");
+  const workflows = path.join(root, "orgs", "alpha", "knowledge", "workflows");
+  await writeFile(path.join(workflows, "workflow-new.md"),
+    (await readFile(path.join(workflows, "workflow-one.md"), "utf8")).replaceAll("workflow-one", "workflow-new"));
+  await go("alpha", "workflows");
+  await click("Review edits to workflow-new");
+  await visible("These edits did not start from the published document.");
+  await click("Restore edits to workflow-new");
+  await holds(markdownSelector, "Mine new workflow.");
+  assert.equal(await evaluate(query => document.querySelector(query).disabled, markdownSelector), false);
+  await hidden("That ID is already in use.");
+  await click("Discard edits");
   await until("no stored draft", async () => await stored() === 0);
 
   // Blocked storage: warn, keep the edits while the page lives, and ask before it unloads.
