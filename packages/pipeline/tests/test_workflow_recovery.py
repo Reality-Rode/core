@@ -1,11 +1,15 @@
 from datetime import UTC, datetime, timedelta
 import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 
 import pytest
 
 from pipeline import session_hook, workflow_engine as engine
 from pipeline.workflow_controller import STORE_FILENAME, provider_binding
-from pipeline.workflow_recovery import recovery_plan
+from pipeline.workflow_recovery import check_delivery, delivery_identity, recovery_plan
+from pipeline.workflow_recovery_checks import DeliveryConflict, SyntheticReceiver
 from pipeline.workflow_spec import WorkflowContractError
 from pipeline.workflow_store import WorkflowStore, canonical_json
 from test_workflow_access import _fixture
@@ -225,3 +229,143 @@ def test_completion_hook_recovery_and_terminal_outcomes(tmp_path, outcome, statu
     terminal = _plan(store)
     assert terminal["status"] == status
     assert terminal["next_actions"] == [{"action": "none"}]
+
+
+def _claimed_hook(store):
+    submit(store, assign(store, "implement"), "implemented")
+    submit(store, assign(store, "test", artifacts=["art-implemented"]), "tested")
+    submit(store, assign(store, "review", artifacts=["art-tested"]), "reviewed")
+    hook = next(effect for effect in store.list_outbox(RUN) if effect["kind"] == "hook")
+    return engine.claim_outbox(store, effect_id=hook["effect_id"])
+
+
+# Runs in its own process, so an exit skips every handler, as a real crash would.
+_SENDER = """
+import json, os, sys
+from pathlib import Path
+from pipeline.workflow_recovery import delivery_identity
+from pipeline.workflow_recovery_checks import SyntheticReceiver
+from pipeline.workflow_store import WorkflowStore
+
+store, receiver, effect_id, stop = sys.argv[1:]
+identity = delivery_identity(WorkflowStore(store), effect_id=effect_id)
+hooks = {stop: lambda: os._exit(9)} if stop != "none" else {}
+print(json.dumps(SyntheticReceiver(Path(receiver)).deliver(identity, **hooks)))
+"""
+
+
+def _send(store, receiver, effect_id, stop="none"):
+    return subprocess.Popen(
+        [sys.executable, "-B", "-c", _SENDER, str(store.path), str(receiver.path), effect_id, stop],
+        stdout=subprocess.PIPE, text=True,
+    )
+
+
+@pytest.mark.parametrize(("stop", "status", "committed"), [
+    ("before_commit", "not_delivered", 0), ("after_commit", "delivered", 1),
+])
+def test_killed_sender_leaves_one_effect_after_retry(tmp_path, stop, status, committed):
+    store = new_run(tmp_path)
+    effect = _claimed_hook(store)
+    identity = delivery_identity(store, effect_id=effect["effect_id"])
+    receiver = SyntheticReceiver(tmp_path / "receiver.sqlite3")
+    crashed = _send(store, receiver, effect["effect_id"], stop)
+    assert crashed.communicate(timeout=60)[0] == "" and crashed.returncode == 9
+
+    store, receiver = WorkflowStore(store.path), SyntheticReceiver(receiver.path)
+    assert receiver.effect_count() == committed
+    checked = check_delivery(delivery_identity(store, effect_id=effect["effect_id"]), receiver.lookup)
+    assert checked["delivery_status"] == status
+    engine.reconcile_outbox(store, effect_id=effect["effect_id"], outcome=checked["outcome"])
+    if status == "not_delivered":
+        effect = next(entry for entry in store.list_outbox(RUN)
+                      if entry["kind"] == "hook" and entry["status"] == "pending")
+        engine.claim_outbox(store, effect_id=effect["effect_id"])
+    # Send again in both cases. The receiver must recognize a delivery it already holds.
+    retry = _send(store, receiver, effect["effect_id"])
+    assert json.loads(retry.communicate(timeout=60)[0]) == identity
+    assert receiver.effect_count() == 1 and receiver.lookup(identity["operation_id"]) == identity
+
+
+def test_concurrent_retries_have_one_effect(tmp_path):
+    store = new_run(tmp_path)
+    effect = _claimed_hook(store)
+    identity = delivery_identity(store, effect_id=effect["effect_id"])
+    receiver = SyntheticReceiver(tmp_path / "receiver.sqlite3")
+    senders = [_send(store, receiver, effect["effect_id"]) for _ in range(4)]
+    assert [json.loads(sender.communicate(timeout=60)[0]) for sender in senders] == [identity] * 4
+    assert receiver.effect_count() == 1
+
+
+def test_lookup_waits_for_a_delivery_in_progress(tmp_path):
+    receiver = SyntheticReceiver(tmp_path / "receiver.sqlite3")
+    identity = {"operation_id": "operation", "payload_digest": "expected"}
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        lookups = []
+
+        def look_up_early():
+            lookups.append(executor.submit(receiver.lookup, "operation"))
+            with pytest.raises(FutureTimeout):
+                lookups[0].result(timeout=0.5)
+
+        receiver.deliver(identity, before_commit=look_up_early)
+        assert lookups[0].result(timeout=30) == identity
+
+
+def test_changed_submission_cannot_reuse_the_original_effect(tmp_path):
+    store = new_run(tmp_path)
+    effect = _claimed_hook(store)
+    receiver = SyntheticReceiver(tmp_path / "receiver.sqlite3")
+    original = receiver.deliver(delivery_identity(store, effect_id=effect["effect_id"]))
+    run = store.get_run(RUN)
+    submission = next(iter(run["accepted"]["implement"].values()))
+    submission["artifacts"][0]["digest"] = "sha256:" + "f" * 64
+    with store.transaction() as db:
+        db.execute("UPDATE runs SET state = ? WHERE run_id = ?", (canonical_json(run), RUN))
+
+    changed = delivery_identity(store, effect_id=effect["effect_id"])
+    assert changed["operation_id"] == original["operation_id"]
+    assert changed["payload_digest"] != original["payload_digest"]
+    with pytest.raises(DeliveryConflict):
+        receiver.deliver(changed)
+    assert check_delivery(changed, receiver.lookup)["delivery_status"] == "conflict"
+    assert receiver.effect_count() == 1 and receiver.lookup(original["operation_id"]) == original
+
+
+def test_rework_gets_its_own_delivery_identity(tmp_path):
+    store = new_run(tmp_path)
+    submit(store, assign(store, "implement"), "implemented")
+    first = delivery_identity(store, effect_id=store.list_outbox(RUN)[0]["effect_id"])
+    reviewer = assign(store, "test", artifacts=["art-implemented"])
+    reject(store, reviewer, "implemented", "reject")
+    assign(store, "implement")
+    second = delivery_identity(store, effect_id=store.list_outbox(RUN)[-1]["effect_id"])
+    assert first["operation_id"] != second["operation_id"]
+    assert first["payload_digest"] != second["payload_digest"]
+
+
+@pytest.mark.parametrize("receipt", [
+    {}, "yes", False, {"operation_id": "other", "payload_digest": "expected"},
+    {"operation_id": "operation"}, {"operation_id": "operation", "payload_digest": None},
+])
+def test_unusable_receipts_leave_delivery_unknown(receipt):
+    identity = {"operation_id": "operation", "payload_digest": "expected"}
+    checked = check_delivery(identity, lambda _: receipt)
+    assert (checked["delivery_status"], checked["outcome"]) == ("unknown", "uncertain")
+
+
+def test_unknown_delivery_stays_visible_and_blocks_a_repeat(tmp_path):
+    store = new_run(tmp_path)
+    effect = _claimed_hook(store)
+
+    def silent(_):
+        raise TimeoutError("Private receiver address")
+
+    checked = check_delivery(delivery_identity(store, effect_id=effect["effect_id"]), silent)
+    assert "Private receiver address" not in json.dumps(checked)
+    engine.reconcile_outbox(store, effect_id=effect["effect_id"], outcome=checked["outcome"])
+    action, = _plan(WorkflowStore(store.path))["next_actions"]
+    assert (action["action"], action["status"], action["delivery_status"]) == ("reconcile", "uncertain", "unknown")
+    assert action["payload_digest"] == checked["payload_digest"]
+    with pytest.raises(WorkflowContractError, match="REFUSE_STALE"):
+        engine.claim_outbox(store, effect_id=effect["effect_id"])
