@@ -365,8 +365,8 @@ async function fetchText(url: string, fallback: string, signal?: AbortSignal): P
 
 export const loadMetricsResult = (signal?: AbortSignal) =>
   fetchJson<MetricsFile | null>("/data/metrics.json", null, signal);
-export const loadAgentsResult = () => fetchJson<AgentRow[]>("/data/agents.json", []);
-export const loadTracesResult = () => fetchJson<TraceRow[]>("/data/traces.json", []);
+export const loadAgentsResult = (signal?: AbortSignal) => fetchJson<AgentRow[]>("/data/agents.json", [], signal);
+export const loadTracesResult = (signal?: AbortSignal) => fetchJson<TraceRow[]>("/data/traces.json", [], signal);
 export const loadKnowledgeResult = (cacheBust?: number, signal?: AbortSignal) =>
   fetchJson<KnowledgeRow[]>(
     cacheBust ? `/data/knowledge.json?t=${cacheBust}` : "/data/knowledge.json",
@@ -386,8 +386,8 @@ export const loadWorkflow = (cacheBust?: number, signal?: AbortSignal) =>
     signal,
     false, // Activity has its own reader and does not wait for the reports.
   );
-export const loadExperiments = () =>
-  fetchJson<ExperimentsPayload | null>("/data/experiments.json", null);
+export const loadExperiments = (signal?: AbortSignal) =>
+  fetchJson<ExperimentsPayload | null>("/data/experiments.json", null, signal);
 
 // Backward-compatible wrappers for unchanged callers
 export const loadMetrics = async () => (await loadMetricsResult()).data;

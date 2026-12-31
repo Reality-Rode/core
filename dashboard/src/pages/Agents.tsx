@@ -37,10 +37,14 @@ export function AgentsPage() {
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 
   useEffect(() => {
-    loadAgentsResult().then(({ data, error: err }) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadAgentsResult(signal).then(({ data, error: err }) => {
+      if (signal.aborted) return;
       setRows(data);
       setError(err);
     });
+    return () => controller.abort();
   }, []);
 
   const filteredRows = useMemo(() => {
