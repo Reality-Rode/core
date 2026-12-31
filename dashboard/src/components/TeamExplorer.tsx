@@ -18,7 +18,10 @@ import { starters, teamWorkflowOptions } from "@/lib/teamSetup";
 import { explorerView } from "@/lib/studioCatalog";
 export { explorerView };
 
-const action = "rr-focus inline-flex min-h-10 items-center justify-center gap-1.5 rounded-control border border-border bg-surface px-3 py-2 text-sm font-semibold text-fg hover:bg-page";
+const actionBase = "rr-focus inline-flex min-h-10 items-center justify-center gap-1.5 rounded-control border px-3 py-2 text-sm font-semibold";
+const action = actionBase + " border-border bg-surface text-fg hover:bg-page";
+// Kept apart from action: two background classes on one element are decided by stylesheet order, not class order.
+const primaryAction = actionBase + " border-accent bg-accent text-white hover:opacity-90";
 const guide = [["policies", "Create a policy"], ["roles", "Create a role"], ["workflows", "Create a workflow"]] as const;
 const views = [
   ["team", "Team", Users, "role"],
@@ -219,9 +222,9 @@ export function TeamExplorer({ maps, groups = [], sessions, runs, generatedAt, r
               </div>
             </div>
             {authoring && <div className="flex flex-wrap gap-2">
-              {isDefault ? <button type="button" className={action + " border-accent bg-accent text-white hover:bg-accent"} aria-haspopup="dialog"
+              {isDefault ? <button type="button" className={primaryAction} aria-haspopup="dialog"
                 onClick={() => toggleSetup("project")}>New project with AI <ArrowRight /></button>
-                : <a className={action + " border-accent bg-accent text-white hover:bg-accent"} href="/o/default/workflow?setup=project">New project with AI <ArrowRight /></a>}
+                : <a className={primaryAction} href="/o/default/workflow?setup=project">New project with AI <ArrowRight /></a>}
               <button type="button" className={action} aria-haspopup="dialog"
                 onClick={() => toggleSetup("team")}><Users />New team</button>
               {isDefault ? <button type="button" className={action} aria-haspopup="dialog"
