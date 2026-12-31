@@ -1,43 +1,24 @@
 ## Summary
 
-Let the owner keep live records in a folder outside every checkout, so that removing a worktree cannot delete them. Refs [#128](https://github.com/Reality-Rode/core/issues/128). This is off by default. Nothing moves until the owner previews and confirms a move for one checkout.
+Codex sub-agents that start with a clean context no longer get an inherited-history warning. Real forks, including forked sub-agents, are still flagged. Closes [#147](https://github.com/Reality-Rode/core/issues/147).
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/records_location.py:L46-L101`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_location.py#L46-L101) finds the records folder through an ignored settings file in the checkout. It stops with an error if that file or the folder is damaged, or if the folder is missing or incomplete.
-- [`packages/pipeline/src/pipeline/records_move.py:L118-L199`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L118-L199) refuses to move while sessions or managed runs are active, and previews a move.
-- [`packages/pipeline/src/pipeline/records_move.py:L202-L378`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L202-L378) copies and checks every organization, then switches the checkout as the last step. The original stays. `use` connects another checkout to the same records.
-- [`packages/pipeline/src/pipeline/records_move.py:L405-L497`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L405-L497) removes the original only after a separate confirmation. It refuses if an original file changed, or if a moved file is gone or looks damaged.
-- [`packages/pipeline/src/pipeline/records_move.py:L500-L514`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L500-L514) reports where the records are, late writes to the original, and moved records that are no longer in use.
-- [`packages/pipeline/src/pipeline/orgs.py:L122`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/orgs.py#L122), [`packages/pipeline/src/pipeline/session_hook.py:L903`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/session_hook.py#L903), [`packages/pipeline/src/pipeline/review_events.py:L71`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/review_events.py#L71), [`packages/pipeline/src/pipeline/review_cases.py:L60`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/review_cases.py#L60), [`packages/pipeline/src/pipeline/outcomes.py:L95`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/outcomes.py#L95) and [`packages/pipeline/src/pipeline/authoring.py:L855`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/authoring.py#L855) stop programs that started before a move from writing to the original.
-- [`packages/pipeline/src/pipeline/claude_receiver.py:L75`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/claude_receiver.py#L75) makes a running token use receiver look up the folder for each request.
-- [`packages/pipeline/src/pipeline/organization_pack.py:L837`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/organization_pack.py#L837) leaves an interrupted import to the checkout that started it, because checkouts can share records.
-- [`packages/pipeline/src/pipeline/record_backup.py:L128`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L128) refuses a backup folder inside the records folder.
-- [`dashboard/server/liveDataPlugin.ts:L430`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/liveDataPlugin.ts#L430) makes a running dashboard follow the setting.
-- [`packages/pipeline/src/pipeline/showcase.py:L186`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/showcase.py#L186), [`dashboard/server/showcasePlugin.ts:L192`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/dashboard/server/showcasePlugin.ts#L192) and [`packages/pipeline/src/pipeline/records_move.py:L301`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/records_move.py#L301) make saved images and video follow the records: pins and older versions move, the dashboard reads them at the new location, and a records folder's own files can't be shared.
-- [`packages/pipeline/src/pipeline/record_backup.py:L391`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/src/pipeline/record_backup.py#L391) ends the wait for a held lock at its time limit on every system. On Linux and macOS, a move, backup or preview could wait without end.
-- [`packages/pipeline/tests/test_records_move.py:L1-L755`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_move.py#L1-L755) and [`packages/pipeline/tests/test_records_location.py:L1-L130`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/packages/pipeline/tests/test_records_location.py#L1-L130) cover the cases below with synthetic records.
-- [`docs/records-location.md:L1-L70`](https://github.com/Reality-Rode/core/blob/feat/records-location-128/docs/records-location.md#L1-L70) explains the move, keeping the setting, going back and recovery.
+- [`packages/pipeline/src/pipeline/watchdog.py:L142-L158`](https://github.com/Reality-Rode/core/blob/fix/inherited-history-147/packages/pipeline/src/pipeline/watchdog.py#L142-L158) decides from the log's own `forked_from_id`. Being a sub-agent no longer counts as inherited history.
+- [`packages/pipeline/src/pipeline/watchdog.py:L318-L323`](https://github.com/Reality-Rode/core/blob/fix/inherited-history-147/packages/pipeline/src/pipeline/watchdog.py#L318-L323) gives no warning when the log's metadata is missing or damaged. If nothing else is wrong, the reason reads "within limits; inherited history unknown". If there is another warning, its reason is left as it was, because the dashboard compares that text exactly.
+- [`packages/pipeline/tests/test_watchdog_profiles.py`](https://github.com/Reality-Rode/core/blob/fix/inherited-history-147/packages/pipeline/tests/test_watchdog_profiles.py) covers a main session, a clean sub-agent, a fork, a forked sub-agent and four unreadable records.
 
 ## Why
 
-Git ignores live records, and `git worktree remove` deletes them without a warning. [Backups](https://github.com/Reality-Rode/core/pull/131) make that recoverable. This prevents it.
+Every Codex sub-agent was warned about, so the warning said nothing about the ones that really carried a parent's history.
 
 ## Subsystem Impact
 
-Every part that reads or writes live records now asks one function for the folder: the harness, Claude Code hooks, Studio, dashboard, knowledge server and backups. Without the settings file they use the same folders as before.
+Watchdog verdicts for Codex sessions only. Damaged metadata on a log's first line no longer discards that log's token count.
 
 ## Verification
 
-On Windows with Python 3.13.11, with synthetic records only:
-
-- Full Python test suite: 3,162 passed, 12 skipped, 3 failed. One failure was a memory error on a busy computer, and that test file passed when run alone. Two tests that start Claude Code failed because the run's temporary folder was inside Claude Code's own temporary folder. They fail there on `main` too, and passed from an ordinary folder.
-- That run left out `test_showcase.py`, because Pillow was not installed. GitHub's checks run it.
-- After the last updates from `main`, the 388 tests for the move, the records location and the Claude Code hooks passed.
-- The full suite ran before the fix for waiting on locks. After that fix, the 179 tests for moves, backups, organizations and session locks passed. GitHub's checks run the full suite on the final code.
-- The move tests cover a failure at every step, sessions that write during the copy, writers that were waiting during the switch, saved previews, a missing or damaged folder, damaged copies, a lost setting, a second checkout, another drive, and a changed or missing original.
-- All 306 dashboard tests and the type check passed.
-
-An independent review, repeated after each round of fixes, found three blocking problems and several smaller ones. All are fixed, and the last review found nothing blocking.
-
-Not run: a move of a real organization's records.
+- Codex 0.115.0, 0.125.0 and 0.180.0 were run offline against a scripted local model, once with a clean sub-agent and once with one that inherited history. In 0.180.0 both versions of its sub-agent tool were tried. Only the sub-agents that inherited history had `forked_from_id`, and only their logs contained the parent's text.
+- Full pipeline suite on Linux with Python 3.13: 3,093 passed, 21 skipped, 2 failed. Both failures are Claude Code tests that cannot run as root, which this container uses.
+- The policy case gate passed.
+- Not checked: logs from the owner's own computer.

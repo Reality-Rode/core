@@ -139,6 +139,25 @@ def _ensure(state: dict[str, Any]) -> dict[str, Any]:
     return wd
 
 
+def _codex_forked(first_line: bytes) -> bool | str:
+    """Tell whether a Codex log's own metadata says it began with another session's history.
+
+    Codex sets forked_from_id on every session that starts from a copy, sub-agents
+    included. A sub-agent source or a parent_thread_id only says who started it.
+    """
+    try:
+        record = json.loads(first_line)
+    except ValueError:
+        return UNKNOWN
+    meta = record.get("payload") if isinstance(record, dict) and record.get("type") == "session_meta" else None
+    if not isinstance(meta, dict) or not meta.get("id"):
+        return UNKNOWN
+    origin = meta.get("forked_from_id")
+    if origin is None:
+        return False
+    return True if isinstance(origin, str) and origin else UNKNOWN
+
+
 def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict[str, Any]:
     """Read the bound usage meter without writing caches; return only numeric metadata."""
     from . import claude_usage, usage
@@ -172,8 +191,6 @@ def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict
         for path in usage.logs(thread):
             with path.open("rb") as fh:
                 lines = fh.readlines()
-                first_event = json.loads(lines[0]) if lines else {}
-                meta = first_event.get("payload") or {}
             found = None
             for turn in usage.turns(lines):
                 if turn.get("turn") == ident:
@@ -205,9 +222,9 @@ def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict
             if context == UNKNOWN and found.get("calls") == 1:
                 context = normalize_tokens(counts.get("input"))
             result: dict[str, Any] = {"context_tokens": context}
-            meta_source = meta.get("source")
-            if meta.get("forked_from_id") or (isinstance(meta_source, dict) and "subagent" in meta_source):
-                result["forked"] = True
+            forked = _codex_forked(lines[0])
+            if forked:
+                result["forked"] = forked
             return result
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
@@ -298,11 +315,11 @@ def update_watchdog(
             flag("token-jump", "warn", f"context tokens increased by at least {JUMP_WARN} in one turn")
         wd["last_known_tokens"] = context
 
-    forked = any(
-        bool(data.get(key))
+    history = [
+        data.get(key)
         for key in ("forked", "inherited", "forked_history", "inherited_history", "forked_from_id")
-    )
-    if forked:
+    ]
+    if any(value and value != UNKNOWN for value in history):
         flag("inherited-history", "warn", "session contains forked or inherited history")
 
     events = data.get("events")
@@ -484,6 +501,8 @@ def update_watchdog(
             highest[finding[0]] = finding
     ordered = sorted(highest.values(), key=lambda f: -SEVERITY[f[1]])
     reason = "; ".join(f[2] for f in ordered) if ordered else "within limits"
+    if not ordered and UNKNOWN in history:
+        reason += "; inherited history unknown"
 
     if severity == "reset_or_compact" and not wd.get("reset_required"):
         wd["reset_required"] = True
