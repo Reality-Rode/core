@@ -86,13 +86,14 @@ def test_a_long_context_model_and_control_characters(role):
 
 
 def test_a_role_becomes_a_codex_agent(role):
-    role.write_text(ROLE.replace("model_hints:", 'model_hints:\n  openai: openai/gpt-x#medium'), encoding="utf-8")
+    role.write_text(ROLE.replace("model_hints:", 'model_hints:\n  openai: openai/gpt-x#medium').replace("a list:", "a\\x7flist:"),
+                    encoding="utf-8")  # TOML does not allow this character.
     content = claude_agents.render(role, "codex")
     agent = tomllib.loads(content)
     assert claude_agents._ours(content) and claude_agents.role_of(agent["name"]) == "role-checker"
     assert (agent["model"], agent["model_reasoning_effort"]) == ("gpt-x", "medium")
     assert agent["description"] == 'RealityRode role role-checker. The checker "reads" the change: nothing else.'
-    assert agent["developer_instructions"] in claude_agents.render(role)
+    assert agent["developer_instructions"] in claude_agents.render(role) and "a list:" in agent["developer_instructions"]
     role.write_text(role.read_text(encoding="utf-8").replace("gpt-x#medium", "gpt-x#max"), encoding="utf-8")
     with pytest.raises(ValueError, match="Codex can't use"):
         claude_agents.render(role, "codex")
