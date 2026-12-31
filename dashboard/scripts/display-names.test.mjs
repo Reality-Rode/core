@@ -21,6 +21,11 @@ test("uses contextual time and attempt without exposing identifiers", () => {
   assert.equal(timeLabel(null), "Time unavailable");
 });
 
+test("names an old run after its role even when the role has no title or was removed", () => {
+  assert.equal(displayName({ kind: "run", role: "role-sound-editor", title: "" }), "Sound Editor");
+  assert.equal(displayName({ kind: "run", role: "role-" + "a1".repeat(16) }), "Run · Name unavailable");
+});
+
 test("keeps unknown fault reasons neutral", () => {
   assert.equal(faultLabel("role-injection"), "Role check failed. Reason unavailable.");
   assert.equal(faultLabel("unexpected_code"), "Reason unavailable");

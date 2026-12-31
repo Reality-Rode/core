@@ -69,7 +69,7 @@ function titleCase(value: string): string {
 
 export function displayName({ title, id, kind, role, timestamp, attempt, ordinal }: DisplayNameInput): string {
   if (title && !unsafeTitle(title, id)) return title.trim();
-  const known = knownName(role) || knownName(id);
+  const known = knownName(role) || (role && nameFromId(definitionKind(role), role)) || knownName(id);
   if (known) {
     const details = [timestamp ? timeLabel(timestamp) : "", Number.isInteger(attempt) && attempt! > 0 ? `Attempt ${attempt}` : ""].filter(Boolean);
     return details.length ? `${known} · ${details.join(" · ")}` : known;
