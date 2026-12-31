@@ -14,7 +14,7 @@ import sysconfig
 import tempfile
 import venv
 
-from . import operator_store as store, workflow_access
+from . import operator_store as store, studio_worktrees, workflow_access
 from .org_resolver import OrgPaths, find_code_root, validate_slug
 
 
@@ -85,7 +85,8 @@ def check_client(org: OrgPaths | None) -> None:
     # The client has its own sys.prefix and site paths. Compare only the project
     # portion of the key, which is identical in the host and the client.
     if (org is None or not prefix.name.startswith(_project_key(org))
-            or not Path.cwd().resolve().is_relative_to(org.target_repo_root)):
+            or not Path.cwd().resolve().is_relative_to(org.target_repo_root)
+            and studio_worktrees.find(org.target_repo_root, Path.cwd()) is None):
         raise ValueError("Project Python no longer matches this folder. Check Team directories in Studio.")
 
 
