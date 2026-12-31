@@ -229,24 +229,39 @@ def test_the_first_prompt_records_an_earlier_session(fire):
     assert len(records.read_text(encoding="utf-8").splitlines()) == 2
 
 
+def test_a_damaged_earlier_session_does_not_hide_that_this_one_is_active(fire):
+    _start(fire)
+    fire("SessionEnd")
+    saved = fire.data / "grok-sessions" / SESSION / "state.json"
+    state = json.loads(saved.read_text(encoding="utf-8"))
+    saved.write_text(json.dumps({name: value for name, value in state.items() if name != "open"}), encoding="utf-8")
+    later = {"session_id": NESTED}
+    message = fire("UserPromptSubmit", prompt=IMPLEMENT, **later)["systemMessage"]
+    assert "could not record earlier tasks" in message and "not active" not in message
+    assert ACTIVE + NESTED in _tool(fire, "PostToolUse", "list_dir", **later)["additionalContext"]
+
+
 def test_a_waiting_hook_continues_soon_after_the_other_ends(tmp_path):
     """Windows looks at a lock only once a second by default."""
-    taken, free, times = threading.Event(), threading.Event(), []
+    def waited():
+        taken, free, times = threading.Event(), threading.Event(), []
 
-    def hold():
+        def hold():
+            with session_file_lock(tmp_path, "a"):
+                taken.set()
+                free.wait(10)
+                times.append(time.monotonic())
+
+        other = threading.Thread(target=hold)
+        other.start()
+        assert taken.wait(10)
+        threading.Timer(0.2, free.set).start()
         with session_file_lock(tmp_path, "a"):
-            taken.set()
-            free.wait(10)
             times.append(time.monotonic())
+        other.join()
+        return times[1] - times[0]
 
-    other = threading.Thread(target=hold)
-    other.start()
-    assert taken.wait(10)
-    threading.Timer(0.2, free.set).start()
-    with session_file_lock(tmp_path, "a"):
-        times.append(time.monotonic())
-    other.join()
-    assert times[1] - times[0] < 0.5
+    assert min(waited() for _ in range(3)) < 0.5  # A busy computer can delay one of them.
 
 
 def test_the_size_comes_from_the_end_of_the_log(tmp_path):

@@ -133,8 +133,9 @@ class Adapter(claude_hook.Adapter):
         if first:
             try:
                 self.recover(key, reply)
-            except OSError:
-                pass  # This session is admitted. The next one tries again.
+            except Exception as exc:  # It is about other sessions. This one is admitted.
+                reply["systemMessage"] = (f"RealityRode could not record earlier tasks: {type(exc).__name__}. "
+                                          "The next new session tries again.")
         return reply
 
     @staticmethod

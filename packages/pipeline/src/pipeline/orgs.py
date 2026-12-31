@@ -119,7 +119,7 @@ class _CreationLock:
                     try:
                         msvcrt.locking(self.handle, msvcrt.LK_NBLCK, 1)
                         break
-                    except OSError:
+                    except PermissionError:  # Another process holds it.
                         if time.monotonic() >= deadline:
                             raise
                         time.sleep(0.02)
