@@ -5,6 +5,7 @@ Only Git's own files are read, so nothing that a folder's Git settings name can 
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from .orgs import _git_directory_pointer
@@ -59,8 +60,9 @@ def find(project: Path, folder: Path) -> Path | None:
 def writes_elsewhere(folder: Path, resources: list[str]) -> list[str]:
     """Return reported writes to the project's other checkouts, which this folder's Git check can't see."""
     found = set()
-    for resource in resources:
-        for name in {resource, *resource.split()}:
+    for part in (part for resource in resources for part in re.split(r"[,;]\s*", resource) if part.strip()):
+        # Words after the path can mention another file that was only read.
+        for name in {part, part.split()[0]}:
             name = name.strip(" ,;`'\"").removeprefix("path=").removeprefix("file://")
             if name and find(folder, folder / name) is not None:
                 found.add(name)

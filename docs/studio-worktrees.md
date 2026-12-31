@@ -44,5 +44,6 @@ A merge changes the project folder for every session that is open there, and the
 - The worktree must be registered with the project's repository, which `git worktree add` does. After moving one by hand, run `git worktree repair`.
 - A separate clone is refused. Nothing on disk ties it to the project.
 - A worktree that is another organization's project folder is refused.
+- A record fails if a session in a worktree reports writing to the project folder or another worktree. Writes there that it does not report are not noticed, and neither are writes that a session in the project folder makes to a worktree.
 - If the worktree is removed before the session is recorded, the session cannot be recorded until the worktree is back.
 - Managed workflows and the Organization Manager still use the project folder.

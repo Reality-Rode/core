@@ -3444,6 +3444,28 @@ def _session_route(root: Path, repo: Path | None, org_id: str | None = None) -> 
     return _directory_route(root, repo) or match_worktree_team(root, here, org_id)
 
 
+def _started_without_team(root: Path, args: argparse.Namespace) -> bool:
+    """Whether this session began in a worktree before worktrees had a team. It stays in its organization."""
+    from .org_context import resolve_org
+    from .org_resolver import select_org
+
+    if not getattr(args, "session", None):
+        return False
+    try:
+        org = resolve_org(root, select_org(args.org, pointer=Path.home() / ".reality-rode" / "active-org"))
+        data = _resolve_session_data_dir(args.data_dir or org.data_dir, args.worktree)
+        state = _load_state(data, args.session)
+        return state is not None and state.get("org_id", "default") == org.org_id and not state.get("team_id")
+    except (OSError, ValueError):
+        return False
+
+
+def _check_folder_exists(folder: Path | None) -> None:
+    if folder is not None and not folder.exists():
+        raise ValueError(f"The folder does not exist: {folder}. If it was this session's worktree, restore it or start "
+                         "a new session")
+
+
 def _team_workflow(
     team: _TeamAdmission, knowledge_dir: Path, explicit: str | None, state: dict[str, Any] | None,
 ) -> str:
@@ -3924,14 +3946,17 @@ def main(argv: list[str] | None = None) -> int:
     try:
         host_root = root = find_core_root()
         repo_arg = getattr(args, "repo", None)
-        if repo_arg is not None and not repo_arg.exists():
-            raise ValueError(f"The folder does not exist: {repo_arg}. If it was this session's worktree, restore it or start "
-                             "a new session")
         from .team_directories import project_owner
 
-        route = assigned_route = _directory_route(host_root, repo_arg)
-        if route is None and args.cmd != "workflow":  # Managed runs work in the project folder.
-            route = _session_route(host_root, repo_arg, args.org or os.environ.get("RR_ORG"))
+        try:
+            route = _directory_route(host_root, repo_arg)
+            if route is None and args.cmd != "workflow":  # Managed runs work in the project folder.
+                route = _session_route(host_root, repo_arg, args.org or os.environ.get("RR_ORG"))
+                if route is not None and _started_without_team(host_root, args):
+                    route = None
+        except ValueError:
+            _check_folder_exists(repo_arg)
+            raise
         if Path(sys.prefix).parent.name == "project-runtimes":
             from .project_runtime import check_client
 
@@ -3991,6 +4016,7 @@ def main(argv: list[str] | None = None) -> int:
             if hasattr(args, "repo"):
                 if org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE:
                     if repo_arg is not None and copy is None and repo_arg.resolve() != org.target_repo_root:
+                        _check_folder_exists(repo_arg)
                         raise ValueError(_NOT_THE_PROJECT)
                 args.repo = copy or org.target_repo_root
         if args.cmd == "workflow":
@@ -4048,8 +4074,6 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError("missing session in selected organization")
             if state is not None and state.get("org_id", "default") != selected:
                 raise ValueError("Session organization does not match selected organization")
-            if state is not None and assigned_route is None and not state.get("team_id"):
-                team = None  # The session started before its worktree had a team.
         manager_auto = (
             state is None and args.cmd in {"admit", "suggest-role"} and route is not None
             and route.org_id != "default" and requested_workflow is None
