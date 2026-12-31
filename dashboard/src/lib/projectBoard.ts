@@ -13,6 +13,8 @@ export type BoardFeature = {
   last_activity: string | null; last_result: CheckResult | null; attention: "failed" | "sent_back" | null;
   sent_back_at: string | null; role_id: string | null; done_at: string | null;
   merged: { id: string; name: string }[];
+  // Added here: how many listed items in this feature wait for the owner.
+  waiting?: number;
 };
 export type Board = { version: string; revision: number; projects: BoardProject[]; features: BoardFeature[] };
 export type WorkItem = {
@@ -55,18 +57,24 @@ export function agoWords(value: string | null, now: number): string {
 
 export const countWords = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
-export type StatusKey = "attention" | "active" | "quiet" | "done";
+export type StatusKey = "needs" | "attention" | "active" | "quiet" | "done";
 export type FeatureStatus = { key: StatusKey; label: string; time: string; note: string | null };
 
 export function featureStatus(feature: BoardFeature, now: number): FeatureStatus {
   const last = time(feature.last_activity);
+  const waiting = feature.waiting ? `${countWords(feature.waiting, "item")} waiting for you` : null;
   if (feature.done_at) {
     return {
       key: "done", label: "Done", time: `Marked done ${agoWords(feature.done_at, now)}`,
-      note: last > time(feature.done_at) ? "New activity since you marked it done" : null,
+      note: [waiting, last > time(feature.done_at) ? "New activity since you marked it done" : null]
+        .filter(Boolean).join(". ") || null,
     };
   }
-  // A future "Needs you" status belongs here, ahead of "Needs attention".
+  if (waiting) {
+    return {
+      key: "needs", label: "Needs you", time: `Last activity ${agoWords(feature.last_activity, now)}`, note: waiting,
+    };
+  }
   if (feature.attention) {
     return {
       key: "attention", label: "Needs attention", time: `Last activity ${agoWords(feature.last_activity, now)}`,
@@ -85,7 +93,7 @@ export function featureStatus(feature: BoardFeature, now: number): FeatureStatus
 export const resultWords = (result: CheckResult | null) =>
   result ? (result.outcome === "passed" ? "Last check passed" : "Last check failed") : "No check recorded";
 
-const RANK: Record<StatusKey, number> = { attention: 0, active: 1, quiet: 2, done: 3 };
+const RANK: Record<StatusKey, number> = { needs: 0, attention: 1, active: 2, quiet: 3, done: 4 };
 
 export function sortFeatures(features: BoardFeature[], now: number): BoardFeature[] {
   return [...features].sort((a, b) => RANK[featureStatus(a, now).key] - RANK[featureStatus(b, now).key]
@@ -108,7 +116,7 @@ export function labelProjects(projects: BoardProject[]): BoardProject[] {
 }
 
 export type ProjectGroup = {
-  project: BoardProject; features: BoardFeature[]; showUnsorted: boolean; attention: boolean; lastActivity: number;
+  project: BoardProject; features: BoardFeature[]; showUnsorted: boolean; rank: number; lastActivity: number;
 };
 export type BoardFilter = { query: string; status: StatusKey | "all" };
 
@@ -132,12 +140,13 @@ export function groupBoard(board: Board, now: number, { query, status }: BoardFi
     if (!features.length && !showUnsorted) continue;
     groups.push({
       project, features, showUnsorted,
-      attention: all.some(feature => featureStatus(feature, now).key === "attention"),
+      // Projects that need you lead, then those needing attention. The rest go by activity.
+      rank: Math.min(RANK.active, ...all.map(feature => RANK[featureStatus(feature, now).key])),
       lastActivity: all.reduce((latest, feature) => Math.max(latest, time(feature.last_activity)),
         time(project.unsorted_last_activity)),
     });
   }
-  return groups.sort((a, b) => Number(b.attention) - Number(a.attention)
+  return groups.sort((a, b) => a.rank - b.rank
     || b.lastActivity - a.lastActivity || projectName(a.project).localeCompare(projectName(b.project)));
 }
 
@@ -207,35 +216,39 @@ export type BoardState = {
 const NOTHING_HELD: BoardFeature[] = [];
 export const emptyBoardState: BoardState = { board: null, error: null, missing: false, held: NOTHING_HELD, reading: null };
 
-export function createBoardPoller({ url, isVisible, onChange, request = (input, init) => fetch(input, init) }: {
+type PollState = { error: string | null; missing: boolean; reading: Reading | null };
+type Request = (input: string, init: RequestInit) => Promise<Response>;
+
+// Reads one address again and again while the page is visible. "accept" turns a reply into
+// the next state, throws when the reply is not valid and gets null when nothing changed.
+export function createPoller<State extends PollState>({
+  url, isVisible, onChange, empty, accept, interval = POLL_MS, request = (input, init) => fetch(input, init),
+}: {
   url: string;
   isVisible: () => boolean;
-  onChange: (state: BoardState) => void;
-  request?: (input: string, init: RequestInit) => Promise<Response>;
+  onChange: (state: State) => void;
+  empty: State;
+  accept: (reply: unknown, state: State) => State;
+  interval?: number;
+  request?: Request;
 }) {
-  let state = emptyBoardState;
+  let state = empty;
+  let received = false;
   let etag: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let startedAt = -Infinity;
   let running: Promise<void> | null = null;
   let again = false;
   let stopped = false;
-  let seen: Board | null = null;
   const controller = new AbortController();
 
-  const emit = (next: BoardState) => {
-    if (stopped) return;
-    if (next.board === state.board && next.error === state.error && next.missing === state.missing
-      && next.held === state.held && next.reading === state.reading) return;
+  const emit = (next: State) => {
+    if (stopped || (Object.keys(next) as (keyof State)[]).every(key => next[key] === state[key])) return;
     state = next;
     onChange(state);
   };
-
-  function succeeded(board: Board | null) {
-    const present = new Set(board?.features.map(feature => feature.id));
-    const lost = seen && seen !== board ? seen.features.filter(feature => !present.has(feature.id)) : [];
-    seen = board;
-    emit({ board, error: null, missing: false, held: lost.length ? lost : NOTHING_HELD, reading: null });
-  }
+  const succeeded = (reply: unknown) => emit({ ...accept(reply, state), error: null, missing: false, reading: null });
+  const pause = () => state.reading ? READING_MS : interval;
 
   async function load(conditional: boolean) {
     try {
@@ -244,19 +257,20 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
         signal: controller.signal,
         headers: conditional && etag ? { "If-None-Match": etag } : {},
       });
-      if (response.status === 304) return succeeded(state.board);
+      if (response.status === 304) return succeeded(null);
       const json = response.headers.get("Content-Type")?.includes("json") ?? false;
       if (response.ok && json) {
-        const board = await response.json() as Board & { reading?: Reading };
-        // Progress is not a board, so whatever is on screen stays.
-        if (board?.reading) return emit({ ...state, error: null, missing: false, reading: board.reading });
-        if (!Array.isArray(board?.projects) || !Array.isArray(board.features)) throw new Error("Invalid board");
-        etag = response.headers.get("ETag") ?? `"${board.version}"`;
-        const unchanged = state.board?.version === board.version && state.board.revision === board.revision;
-        return succeeded(unchanged ? state.board : { ...board, projects: labelProjects(board.projects) });
+        const reply = await response.json();
+        // Progress is not a result, so whatever is on screen stays.
+        if (reply?.reading) emit({ ...state, error: null, missing: false, reading: reply.reading });
+        else succeeded(reply);
+        received = true;
+        if (reply.reading) return;
+        etag = response.headers.get("ETag") ?? `"${reply.version}"`;
+        return;
       }
       // A static copy answers with a page or a plain 404 instead of the service.
-      if (!state.board && (response.ok || response.status === 404)) return emit({ ...state, error: null, missing: true });
+      if (!received && (response.ok || response.status === 404)) return emit({ ...state, error: null, missing: true });
       // The service explains some failures itself, such as a saved board it cannot read.
       const reason = json ? (await response.json().catch(() => null))?.error : null;
       emit({ ...state, error: typeof reason === "string" ? reason : `The records could not be read (HTTP ${response.status}).`, missing: false, reading: null });
@@ -273,6 +287,7 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
       if (fresh) again = true;
       return running;
     }
+    startedAt = Date.now();
     running = (async () => {
       let conditional = !fresh;
       do {
@@ -282,17 +297,31 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
       } while (again && !stopped);
     })().finally(() => {
       running = null;
-      if (!stopped && !state.missing && isVisible()) timer = setTimeout(() => void refresh(), state.reading ? READING_MS : POLL_MS);
+      if (!stopped && !state.missing && isVisible()) timer = setTimeout(() => void refresh(), pause());
     });
     return running;
   }
 
+  // Asks now, or once the pause since the last request has passed.
+  function resume() {
+    if (stopped || running || state.missing || !isVisible()) return;
+    clearTimeout(timer);
+    const wait = Math.min(pause(), pause() - (Date.now() - startedAt));
+    if (wait > 0) timer = setTimeout(() => void refresh(), wait);
+    else void refresh();
+  }
+
   return {
     refresh,
-    start: () => { if (isVisible()) void refresh(); },
+    start: resume,
     visibilityChanged: () => {
-      if (isVisible()) void refresh();
+      if (isVisible()) resume();
       else clearTimeout(timer);
+    },
+    setInterval: (value: number) => {
+      if (value === interval) return;
+      interval = value;
+      resume();
     },
     stop: () => {
       stopped = true;
@@ -300,6 +329,33 @@ export function createBoardPoller({ url, isVisible, onChange, request = (input, 
       controller.abort();
     },
   };
+}
+
+export function createBoardPoller(options: {
+  url: string;
+  isVisible: () => boolean;
+  onChange: (state: BoardState) => void;
+  request?: Request;
+}) {
+  let seen: Board | null = null;
+  return createPoller<BoardState>({
+    ...options,
+    empty: emptyBoardState,
+    accept: (reply, state) => {
+      let board = state.board;
+      if (reply !== null) {
+        const next = reply as Board;
+        if (!Array.isArray(next?.projects) || !Array.isArray(next.features)) throw new Error("Invalid board");
+        if (board?.version !== next.version || board.revision !== next.revision) {
+          board = { ...next, projects: labelProjects(next.projects) };
+        }
+      }
+      const present = new Set(board?.features.map(feature => feature.id));
+      const lost = seen && seen !== board ? seen.features.filter(feature => !present.has(feature.id)) : [];
+      seen = board;
+      return { ...state, board, held: lost.length ? lost : NOTHING_HELD };
+    },
+  });
 }
 
 export function useProjectBoard(organization: string) {

@@ -12,6 +12,7 @@ import { useWorkflowSnapshot } from "@/lib/useWorkflowSnapshot";
 import { teamSelectionFromQuery, type TeamGroup } from "@/lib/teamMap";
 import { starters } from "@/lib/teamSetup";
 import { explorerView } from "@/lib/studioCatalog";
+import { useNeedsYou } from "@/lib/needsYou";
 import { saveTheme, type Theme } from "@/lib/theme";
 import { TeamLibrary } from "./TeamLibrary";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -40,7 +41,8 @@ const GROUPS = [
 ];
 
 function Navigation({ onNavigate }: { onNavigate?: () => void }) {
-  const {scopeQuery} = useTeamScope();
+  const {scopeQuery, needs} = useTeamScope();
+  const waiting = needs.items.length;
   const location = useLocation();
   const flow = ["/workflow", "/traces"].includes(location.pathname) ? new URLSearchParams(location.search).get("flow") : null;
   const activityQuery = new URLSearchParams(scopeQuery);
@@ -54,6 +56,7 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
       <h2 className="px-3 pb-1.5 text-[.6875rem] font-semibold uppercase tracking-[.12em] text-muted">{group.title}</h2>
       <div className="flex flex-col gap-0.5">{group.items.map((item) => <NavLink
         key={item.to} to={item.to + search(item.to)} end={"end" in item ? item.end : false} onClick={onNavigate}
+        aria-label={item.to === "/projects" && waiting ? `Projects, ${waiting} ${waiting === 1 ? "needs" : "need"} you` : undefined}
         className={({ isActive }) => cn(
           "rr-nav-link rr-focus flex min-h-10 items-center gap-3 rounded-control border-l-[3px] px-3 py-2 text-[.8125rem] transition-colors",
           isActive ? "border-accent-mid bg-white font-semibold text-fg shadow-sm" : "border-transparent text-secondary hover:bg-white/80 hover:text-fg",
@@ -61,6 +64,8 @@ function Navigation({ onNavigate }: { onNavigate?: () => void }) {
       >
         <item.icon size={17} className="shrink-0" aria-hidden="true" />
         <span>{item.label}</span>
+        {item.to === "/projects" && waiting > 0 && <span aria-hidden="true"
+          className="ml-auto grid h-5 min-w-5 place-items-center rounded-full bg-accent-mid px-1.5 text-xs font-semibold text-white tabular-nums">{waiting}</span>}
       </NavLink>)}</div>
     </section>)}
   </nav>;
@@ -149,6 +154,7 @@ export function Shell() {
     waitForHistory: onActivity || onTrace || (needsHistory && explorerView(query) === "runs"),
     follow: (onWorkflow || onActivity) && !starterPreview,
   });
+  const needs = useNeedsYou(orgId, location.pathname === "/projects");
   const [created, setCreated] = useState<TeamGroup[]>([]);
   const stored = snapshot.payload?.teams ?? [];
   const groups = [...stored, ...created.filter(team => !stored.some(item => item.id === team.id))];
@@ -157,7 +163,7 @@ export function Shell() {
   const selection = teamSelectionFromQuery(query, maps, groups, examples);
   const { scopeQuery, map, preview } = selection;
   const organizationName = orgs.find(org => org.id === orgId)?.name ?? (orgId === "default" ? "Default" : orgId);
-  const scope = { ...selection, snapshot, groups, organizationId: orgId, organizationName,
+  const scope = { ...selection, snapshot, groups, needs, organizationId: orgId, organizationName,
     addTeam: (team: TeamGroup) => setCreated(prev => [...prev.filter(item => item.id !== team.id), team]) };
   const authoring = isAuthoringAvailable();
   const catalog = ["/knowledge", "/studio", "/agents"].includes(location.pathname);
@@ -165,7 +171,7 @@ export function Shell() {
     if (value === "new") return navigate("/workflow?setup=team");
     const params = new URLSearchParams(value);
     if (location.pathname === "/studio" && query.has("tab")) params.set("tab", query.get("tab")!);
-    if (onWorkflow && query.has("view")) params.set("view", query.get("view")!);
+    if ((onWorkflow || location.pathname === "/projects") && query.has("view")) params.set("view", query.get("view")!);
     const keepPage = catalog || ((onActivity || ["/projects", "/settings"].includes(location.pathname)) && !params.has("example"));
     navigate({ pathname: keepPage ? location.pathname : "/workflow", search: params.toString() });
   };

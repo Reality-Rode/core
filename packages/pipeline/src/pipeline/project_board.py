@@ -27,6 +27,7 @@ from typing import Any, BinaryIO
 
 from .authoring import _atomic_write_text
 from .dashboard_export import _session_rank, discover_data_dirs, normalize_missing_usage_run, split_run_id
+from .needs_you import proposal_source, run_source, stop_row
 from .operator_store import _stat
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, find_code_root
@@ -143,6 +144,23 @@ def _result(passed: str | None, failed: str | None) -> dict | None:
 # Record facts
 
 
+def _exact(value: object) -> str | None:
+    """An identifier as recorded, which links and shield dismissals need, unless it holds something private."""
+    return value if _raw(value) and not _private(value) else _text(value) or None
+
+
+def _stop_facts(row: dict | bool | None) -> dict | bool | None:
+    if not row:
+        return row  # False marks a stop that can't be made out.
+    limits = {key: row[key] if type(row[key]) is int else 0 for key in ("token_warn", "token_limit")}
+    return {
+        "session_id": _exact(row["session_id"]) or "", "workflow_id": _exact(row["workflow_id"]) or "",
+        "role_id": _exact(row["role_id"]) or "", "team_id": _exact(row["team_id"]),
+        "updated_at": _exact(row["updated_at"]) or "", "reason": _text(row["reason"], 300),
+        "context_tokens": row["context_tokens"], **limits, "since": _time(row["since"]),
+    }
+
+
 def _session_facts(raw: object, stem: str, org_id: str, mtime_ns: int) -> dict | None:
     if not isinstance(raw, dict) or raw.get("org_id", "default") != org_id:
         return None
@@ -166,6 +184,7 @@ def _session_facts(raw: object, stem: str, org_id: str, mtime_ns: int) -> dict |
         "sha": sha if isinstance(sha, str) and _SHA.fullmatch(sha) else None,
         "turn": raw.get("turn") if type(raw.get("turn")) is int else 0,
         "step": raw.get("step") if type(raw.get("step")) is int else -1,
+        "stop": _stop_facts(stop_row(raw)),
     }
 
 
@@ -174,6 +193,12 @@ _SESSION_FIELDS = {
     "sid": _TEXT, "experiment": (bool,), "title": _TEXT, "run": _OPTIONAL, "role": _OPTIONAL,
     "workflow": _OPTIONAL, "provider": _OPTIONAL, "updated": _TEXT, "created": _OPTIONAL,
     "sent_back": _OPTIONAL, "root": _OPTIONAL, "sha": _OPTIONAL, "turn": (int,), "step": (int,),
+    "stop": (dict, bool, type(None)),
+}
+_STOP_FIELDS = {
+    "session_id": _TEXT, "workflow_id": _TEXT, "role_id": _TEXT, "team_id": _OPTIONAL, "updated_at": _TEXT,
+    "reason": _TEXT, "context_tokens": (int, type(None)), "token_warn": (int,), "token_limit": (int,),
+    "since": _OPTIONAL,
 }
 _RUN_FIELDS = {"passed": _OPTIONAL, "failed": _OPTIONAL, "first": _TEXT, "last": _TEXT}
 
@@ -184,7 +209,8 @@ def _valid_fields(value: object, fields: dict) -> bool:
 
 
 def _valid_session_facts(facts: object) -> bool:
-    return _valid_fields(facts, _SESSION_FIELDS) and (facts["sha"] is None or bool(_SHA.fullmatch(facts["sha"])))
+    return (_valid_fields(facts, _SESSION_FIELDS) and (facts["sha"] is None or bool(_SHA.fullmatch(facts["sha"])))
+            and (not facts["stop"] or _valid_fields(facts["stop"], _STOP_FIELDS)))
 
 
 def _valid_run_facts(runs: object) -> bool:
@@ -359,11 +385,15 @@ def _board_path(data: Path, name: str) -> Path:
     return folder / name
 
 
+def _empty_board() -> dict:
+    return {"schema": 1, "revision": 0, **{key: {} for key in _BOARD_MAPS}}
+
+
 def _load_board(data: Path) -> dict:
     try:
         path = _board_path(data, "board.json")
         if not os.path.lexists(path):
-            return {"schema": 1, "revision": 0, **{key: {} for key in _BOARD_MAPS}}
+            return _empty_board()
         snapshot = _read_snapshot(path)
         if snapshot is None:
             raise ValueError("Not a regular file")
@@ -436,6 +466,9 @@ class Board:
         self.checkpoint_at: float | None = None
         self.unsaved = False
         self.saved_at: float | None = None
+        self.unread: set[str] = set()
+        self.own: set[str] = set()
+        self.runs, self.proposals = run_source(), proposal_source()
 
     def data_dirs(self) -> list[Path]:
         if self.dirs and time.monotonic() - self.dirs[0] < _REFRESH_SECONDS:
@@ -447,6 +480,8 @@ class Board:
             found = [d for d in discover_data_dirs(self.org.code_root)
                      if d.parts[-2:] != ("experiments", "sessions") and not d.resolve().is_relative_to(named)]
         self.dirs = (time.monotonic(), found)
+        data = self.org.data_dir.resolve()
+        self.own = {str(d / "role-sessions") for d in found if d.resolve() == data}
         return found
 
     def scan(self) -> tuple[list[tuple[str, str, int, int]], list[tuple[str, tuple]]]:
@@ -482,16 +517,17 @@ class Board:
         try:
             snapshot = _read_snapshot(_board_path(self.org.data_dir, "index-cache.json"))
             cache = json.loads(snapshot[1])
-            if cache["schema"] != 1 or cache["org"] != self.org.org_id:
+            if cache["schema"] != 2 or cache["org"] != self.org.org_id:
                 return {}
             files = {}
             for path, (mtime, size, facts) in cache["files"].items():
                 valid = (_valid_run_facts(facts) if path.endswith(".jsonl")
-                         else facts is None or _valid_session_facts(facts))
+                         else facts is None or facts is False or _valid_session_facts(facts))
                 if type(mtime) is not int or type(size) is not int or not valid:
                     return {}
                 if facts and not path.endswith(".jsonl"):
                     facts["title"] = _text(facts["title"], 90)  # The cache file is not trusted to be clean.
+                    facts["stop"] = _stop_facts(facts["stop"])
                 files[path] = (mtime, size, facts)
             return files
         except Exception:
@@ -508,7 +544,7 @@ class Board:
     def _write_cache(self) -> None:
         try:
             _atomic_write_text(_board_path(self.org.data_dir, "index-cache.json"), json.dumps(
-                {"schema": 1, "org": self.org.org_id, "files": self.files}, separators=(",", ":")))
+                {"schema": 2, "org": self.org.org_id, "files": self.files}, separators=(",", ":")))
             self.unsaved = False
         except (OSError, ValueError):
             pass  # The cache only saves time.
@@ -565,7 +601,8 @@ class Board:
                 if old:
                     current[path] = old
                 continue
-            facts: Any = {} if kind == "runs" else None
+            # False marks a session that can't be read. None is one that belongs elsewhere.
+            facts: Any = {} if kind == "runs" else False
             if snapshot is not None:
                 if kind == "runs":
                     facts = _run_log_facts(snapshot[1], self.org.org_id)
@@ -578,7 +615,7 @@ class Board:
                         seen = self.unparsed.get(path)
                         attempts = seen[2] + 1 if seen and seen[:2] == (mtime, size) else 1
                         self.unparsed[path] = (mtime, size, attempts)
-                        facts = old[2] if old else None
+                        facts = old[2] if old else False
                         if attempts < _PARSE_ATTEMPTS:
                             complete = False
                             self._put_off(path, mtime, size)
@@ -603,6 +640,9 @@ class Board:
         self.tried, self.checkpoint_at = set(), None
         self.unsaved = self.unsaved or current.keys() != self.files.keys()
         self.files = current
+        # What is put off may have stopped since it was last read.
+        self.unread = {path for kind, path, *_ in files
+                       if kind == "session" and (path in self.pending or current[path][2] is False)}
         managed = {}
         for path, signature in stores:
             old = self.stores.get(path)
@@ -747,7 +787,83 @@ class Board:
         self._projects_for(records)
         return complete, _assemble(records, board)
 
+    def _stops(self) -> tuple[list[dict], bool]:
+        """Facts of stopped sessions in the organization's own folder, which is what Studio's shield shows."""
+        folder = self.org.data_dir / "role-sessions"
+        if not os.path.lexists(folder):
+            return [], True
+        try:
+            _stat(folder, directory=True)
+            with os.scandir(folder):
+                pass
+        except (OSError, ValueError):
+            return [], False
+        found = [facts for path, (_mtime, _size, facts) in self.files.items()
+                 if os.path.dirname(path) in self.own and facts]
+        return ([facts for facts in found if facts["stop"]],
+                bool(self.own) and not any(facts["stop"] is False for facts in found)
+                and not any(os.path.dirname(path) in self.own for path in self.unread))
+
+    def needs(self, request: dict) -> dict:
+        """Everything waiting for the owner, longest wait first."""
+        if not self.own and os.path.lexists(self.org.data_dir / "role-sessions"):
+            self.dirs = None  # The data folder appeared after the folders were listed.
+        try:
+            board, board_read = _load_board(self.org.data_dir), True
+        except BoardUnreadable:
+            board, board_read = _empty_board(), False
+        result = self.index(board, _BUDGET_SECONDS)
+        names = {row["id"]: row["name"] for row in result["reply"]["features"]}
+        # Without the owner's choices a feature link could be wrong, so none is given.
+        placed = {record["key"]: record["feature"] for record in result["records"]} if board_read else {}
+
+        def feature(*keys: str) -> dict | None:
+            fid = next((placed[key] for key in keys if key in placed), None)
+            return {"id": fid, "name": names[fid]} if fid in names else None
+
+        (stops, stops_read), (runs, runs_read) = self._stops(), self.runs.rows(self.org)
+        proposals, proposals_read = self.proposals.rows(self.org)
+        items = []
+        for facts in stops:
+            stop = facts["stop"]
+            items.append({
+                "kind": "stop", "id": _id("n-", f"stop:{facts['sid']}"), "title": facts["title"] or "Unnamed session",
+                "action": "Compact or reset the session so its agent can acknowledge the stop, or close it in Studio.",
+                # A session that only accompanies a managed run is on the board as that run.
+                "feature": feature(_id("i-", "session:" + facts["sid"]), _id("i-", f"run:{facts['run']}")),
+                **stop, "verdict": "reset_or_compact", "completed": False, "acknowledged": False,
+            })
+        for run in runs:
+            paused = "The run is paused. " if run["status"] == "paused" else ""
+            items.append({
+                "kind": "run", "id": _id("n-", "run:" + run["run_id"]),
+                "title": _text(run["workflow_id"], 90) or "Managed run",
+                "reason": paused + _text(run["reason"], 300),
+                "action": "Open the run on Teams and workflows. Check its recovery, then resume or cancel it.",
+                "since": _time(run["since"]), "feature": feature(_id("i-", "run:" + run["run_id"])),
+                "run_id": _exact(run["run_id"]), "reference": run.get("reference") or run["run_id"],
+                "workflow_id": _exact(run["workflow_id"]), "team_id": _exact(run["team_id"]), "status": run["status"],
+            })
+        for meta in proposals:
+            kind, target = _text(meta.get("kind"), 40) or "definition", _text(meta.get("target_id"))
+            items.append({
+                "kind": "proposal", "id": _id("n-", f"proposal:{meta['id']}"),
+                "title": _text(meta.get("summary")) or target or "Proposal",
+                "reason": f"A proposed {kind} change is staged for your review.",
+                "action": "Open the proposal in Studio, then promote or discard it.",
+                "since": _time(meta.get("created_at")), "feature": None,
+                "proposal_id": _exact(meta["id"]), "proposal_kind": kind, "target_id": target or None,
+            })
+        items.sort(key=lambda item: (item["since"] is None, item["since"] or "", item["id"]))
+        reply = {"items": items, "unavailable": [name for name, read in (
+            ("stops", stops_read), ("runs", runs_read), ("proposals", proposals_read),
+            ("board", board_read)) if not read]}
+        version = hashlib.sha256(json.dumps(reply, sort_keys=True).encode()).hexdigest()[:32]
+        return {"unchanged": True} if request.get("version") == version else {"ok": True, "version": version, **reply}
+
     def reply(self, request: dict) -> dict:
+        if request["kind"] == "needs":
+            return self.needs(request)
         result = self.index(_load_board(self.org.data_dir), _BUDGET_SECONDS)
         version = result["reply"]["version"]
         if request["kind"] == "index":
@@ -1011,7 +1127,7 @@ def _request(root: Path, boards: dict[str, Board], request: object) -> dict:
         raise ValueError("Invalid request")
     kind = request.get("kind")
     selectors = request.keys() - {"kind", "org"}
-    if not (kind == "index" and selectors <= {"version"}
+    if not (kind in ("index", "needs") and selectors <= {"version"}
             or kind == "items" and selectors in ({"feature"}, {"unsorted"})
             or kind == "save" and selectors == {"request"}):
         raise ValueError("Invalid request")
