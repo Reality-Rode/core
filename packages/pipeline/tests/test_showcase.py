@@ -1334,7 +1334,8 @@ def test_dot_names_and_other_types_refuse_the_whole_sample(place, name):
     "credentials", "credentials.json", "js/aws-credentials.js", "secrets.txt", "client_secret_12.json", "clientSecret.json",
     "id_rsa", "id_rsa.txt", "id_ed25519", "service-account.json", "serviceAccountKey.json", "private-key.txt", "api_keys.json",
     "secrets/list.txt", "password.txt", "passwd.txt", "passwords.csv", "token.json", "tokens.txt", "access_token.json",
-    "auth.json", "accessKeys.csv", "root_accessKeys.csv", "cookies.txt", "cookies.json", "keystore.json", "wallet.json",
+    "password.json", "auth.txt", "auth.csv", "auth.xml", "accessKeys.csv", "root_accessKeys.csv", "cookies.txt", "cookies.csv",
+    "keystore.json", "wallet.json",
     "recovery-codes.txt", "env.txt", "production.env.txt", "terraform.tfstate.json", "app-firebase-adminsdk-x1.json"])
 def test_names_of_secret_files_refuse_the_whole_sample(place, name):
     refused(place, sample(place, {"index.html": PAGE, name: b"x"}), "passwords or keys")
@@ -1401,24 +1402,53 @@ def test_placeholders_and_ordinary_values_are_not_taken_for_secrets(place, conte
     assert place.add(sample(place, {"index.html": PAGE, "js/config.js": content.encode()}))["stored"]
 
 
-def test_a_file_named_tokens_json_is_decided_by_its_contents(place):
-    design = {"color": {"accent": {"value": "#3366ff"}}, "token": "accent-color-token-name"}
-    given = sample(place, {"index.html": PAGE, "tokens.json": json.dumps(design).encode()})
-    assert place.add(given)["stored"]
-    for key in ("access_token", "refreshToken"):
-        write(place.app / "demo" / "tokens.json", json.dumps({key: "a1B2c3D4" * 3}).encode())
-        with pytest.raises(BoardError, match="tokens.json"):
-            place.add(given)
+KEYS = ["ghp_" + "a1B2" * 9, "AKIA" + "ABCD2345" * 2]
+
+
+@pytest.mark.parametrize("key", KEYS)
+@pytest.mark.parametrize("name,before,after,encoding", [
+    ("a.wasm", "name\0", "\0next\0", "latin-1"),  # Text in a program ends with a zero byte.
+    ("a.txt", "\ufeff\u4e2d", "\u4e2d", "utf-16-le"), ("a.txt", "\ufeff\u4e2d", "\u4e2d", "utf-16-be"),
+])
+def test_a_key_between_zero_bytes_or_other_scripts_is_found(place, key, name, before, after, encoding):
+    refused(place, sample(place, {"index.html": PAGE, name: (before + key + after).encode(encoding)}), f"{name}.*key")
+
+
+@pytest.mark.parametrize("name,content", [
+    ("tokens.json", {"color": {"accent": {"value": "#3366ff"}}, "token": "accent-color-500-token-name"}),
+    ("locales/en/auth.json", {"password": "Password", "accessToken": "Your access token", "session": "Session expired in 2 h",
+                              "refreshToken": "Aktualisierungstoken", "auth": "\u8bbf\u95ee\u4ee4\u724c" * 9}),
+    ("cookies.json", [{"name": "_ga", "domain": "site.test", "purpose": "Statistics", "duration": "2 years"}]),
+])
+def test_ordinary_data_in_files_with_login_names_is_accepted(place, name, content):
+    for raw in (json.dumps(content), json.dumps(content, ensure_ascii=False)):
+        assert place.add(sample(place, {"index.html": PAGE, name: raw.encode()}))["stored"]
+
+
+LONG = "a1B2c3D4" * 3
+
+
+@pytest.mark.parametrize("content", [
+    {"access_token": LONG}, {"tokens": {"refreshToken": LONG}}, {"OPENAI_API_KEY": LONG}, {"sessionid": LONG},
+    {"http-basic": {"repo.test": {"username": "me", "password": LONG}}}, {"auths": {"registry.test": {"auth": LONG + "=="}}},
+    {"cookies": [{"name": "s", "value": "x", "domain": "site.test", "httpOnly": True}]},
+])
+@pytest.mark.parametrize("name", ["tokens.json", "js/auth.json", "Cookies.json"])
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-16-le"])
+def test_logins_in_files_with_login_names_are_refused(place, name, content, encoding):
+    refused(place, sample(place, {"index.html": PAGE, name: json.dumps(content).encode(encoding)}), f"{name}.*password")
 
 
 @pytest.mark.parametrize("part", [
     "<link rel=", "<link rel=icon ", "<script ", "<script importmap>", "<script importmap ", "<img ", "<img" + " " * 90, "@import ",
     "import" + " " * 90, "url( ", " src=", " rel=", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----Version:Version:",
-    "Version:", "://a:", "://", "glpat-", "xoxb-1-", "secret_access_key", "document ", "sk-", "ghp_"])
-def test_searching_a_page_stays_fast_on_any_input(part):
-    text = "-----BEGIN PRIVATE KEY-----<link " + part * (500_000 // len(part))
+    "Version:", "://a:", "://", "glpat-", "xoxb-1-", "secret_access_key", "document ", "sk-", "ghp_", "\0", "ghp_\0", "auth", "password:'", "session:'a"])
+@pytest.mark.parametrize("encoding", ["latin-1", "utf-16"])
+def test_searching_a_page_stays_fast_on_any_input(part, encoding):
+    content = ("-----BEGIN PRIVATE KEY-----<link " + part * (500_000 // len(part))).encode(encoding)
     started = time.monotonic()
-    showcase._is_online(text), showcase._has_secret(text), showcase._STORAGE.search(text), showcase._TOKEN_VALUE.search(text)
+    for text in showcase._sample_texts(content):
+        showcase._is_online(text), showcase._has_secret(text), showcase._STORAGE.search(text), showcase._LOGIN_VALUE.search(text)
     assert time.monotonic() - started < 10  # Well under a second here..
 
 

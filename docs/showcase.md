@@ -56,7 +56,7 @@ A share is refused if:
 | A file is not of a type that web pages use | It is probably there by mistake. Pages, styles, scripts, data, text, images, fonts, sound, video, 3D models, shaders and WebAssembly are accepted |
 | There are more than 500 files or more than 20 MB | Samples are meant to be small |
 
-The check for passwords and keys finds private keys, the keys of common services, web addresses with a password in them and file names such as `passwords.txt` or `credentials.json`. It does not look for sign-in tokens (JWTs), `Bearer` headers or values such as `"password": "..."`, because ordinary samples and libraries contain those too. Look through the folder yourself before you share it.
+The check for passwords and keys finds private keys, the keys of common services, web addresses with a password in them and file names such as `passwords.txt` or `credentials.json`. It does not look for sign-in tokens (JWTs), `Bearer` headers or values such as `"password": "..."`, because ordinary samples and libraries contain those too. In `tokens.json`, `auth.json` and `cookies.json`, only values that look like real sign-in keys are refused, because translations and design tools use those names too. Look through the folder yourself before you share it.
 
 ### Known limits
 

@@ -84,13 +84,18 @@ _SAMPLE_IGNORED = {".ds_store", "thumbs.db", "desktop.ini"}
 _SECRET_NAME = re.compile(r"(?<![a-z])(?:credentials?|secrets?|passwords|id[-_ ]?(?:rsa|dsa|ecdsa|ed25519)"
                           r"|(?:service[-_ .]?account|private[-_ .]?key|api[-_ .]?key)s?|firebase[-_ .]?adminsdk|tfstate)"
                           r"(?![a-z])")
-# Ordinary in the names of scripts and styles, but not of data. tokens.json is left to _TOKEN_VALUE, as it often
-# holds design tokens.
+# Ordinary in the names of scripts and styles, but not of data.
 _SECRET_DATA = re.compile(
     r"(?:(?<![a-z])(?:access[-_ .]?keys?|recovery[-_ .]?codes?)(?![a-z]).*"
-    r"|(?:^|/)(?:(?:access|auth|refresh|session|api)[-_ .]?tokens?|token|password|passwd|auth|cookies|keystore|wallet))"
-    r"\.(?:json|txt|csv|xml)$|(?:^|/)tokens\.(?:txt|csv|xml)$|(?<![a-z])env\.txt$")
-_TOKEN_VALUE = re.compile(r"""(?:access|refresh|id|auth)[-_]?token["']?\s{0,9}:\s{0,9}["'][^"'\s]{16}""", re.IGNORECASE)
+    r"|(?:^|/)(?:(?:access|auth|refresh|session|api)[-_ .]?tokens?|token|password|passwd|keystore|wallet))"
+    r"\.(?:json|txt|csv|xml)$|(?:^|/)(?:tokens|auth|cookies)\.(?:txt|csv|xml)$|(?<![a-z])env\.txt$")
+# These also hold design tokens, translations or lists of cookies, so their contents decide: a long value with a digit
+# and no spaces under one of these names, or cookies saved by a browser.
+_DECIDED_BY_CONTENT = {"tokens.json", "auth.json", "cookies.json"}
+_LOGIN_VALUE = re.compile(
+    r"""(?:(?:access|refresh|id|auth|session|api|bearer)[-_]?token|api[-_]?key|client[-_]?secret|session(?:[-_]?id)?|\bsid"""
+    r"""|auth|password)["']?\s{0,9}:\s{0,9}["'](?=[A-Za-z._~+/=-]{0,200}[0-9])[A-Za-z0-9._~+/=-]{16}"""
+    r"""|["']http_?only["']\s{0,9}:\s{0,9}(?:true|false)""", re.IGNORECASE)
 # Crypto libraries contain the first line alone. A real key goes on, in code perhaps after quotes and escapes.
 _PRIVATE_KEY = re.compile(
     r"-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----"
@@ -466,9 +471,14 @@ def _sample_files(folder: Path) -> list[str]:
     return found
 
 
-def _sample_text(payload: bytes) -> str:
-    """Text to search. Without zero bytes, UTF-16 reads like plain text in any byte order."""
-    return payload.replace(b"\0", b"").decode("latin-1")
+def _sample_texts(payload: bytes) -> list[str]:
+    """Every way to read a file that a search needs, the best one for text last. Any bytes are accepted."""
+    texts = [payload.decode("latin-1")]
+    if b"\0" in payload:  # Without zero bytes, UTF-16 without a mark reads like plain text.
+        texts.append(payload.replace(b"\0", b"").decode("latin-1"))
+    if payload[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        texts.append(payload.decode("utf-16", "replace"))
+    return texts
 
 
 def _is_online(text: str) -> bool:
@@ -528,14 +538,15 @@ def _accept_sample(org: OrgPaths, root: Path, given: str) -> _Media:
         name = _sample_name(path.relative_to(folder).as_posix())  # What was opened decides, not what was listed.
         if name in files:
             raise _Busy("The sample's folder changed while it was read. Try again.")
-        text = _sample_text(payload)
-        if _has_secret(text) or PurePosixPath(name).name.lower() == "tokens.json" and _TOKEN_VALUE.search(text):
+        texts = _sample_texts(payload)
+        logins = PurePosixPath(name).name.lower() in _DECIDED_BY_CONTENT
+        if any(_has_secret(text) or logins and _LOGIN_VALUE.search(text) for text in texts):
             raise BoardError(f"{name}: this file seems to contain a private key, an access key or a password. "
                              "Remove it first.")
         if (kind := PurePosixPath(name).suffix[1:].lower()) in _PAGES | {"css", "js", "mjs"}:
             # Only for a note, so the start of a very large file is enough.
-            online = online or _is_online(text[:_ONLINE_CHARS])
-            storing = storing or kind != "css" and bool(_STORAGE.search(text))
+            online = online or _is_online(texts[-1][:_ONLINE_CHARS])
+            storing = storing or kind != "css" and bool(_STORAGE.search(texts[-1]))
         files[name], used = payload, used + len(payload)
     if page.name not in files:
         raise _Busy("The sample's folder changed while it was read. Try again.")
