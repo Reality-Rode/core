@@ -32,6 +32,19 @@ Everything in that folder and the folders below it is saved with the page, as on
 
 A sample runs only after someone clicks **Run**. It has no internet access and can't see the dashboard, your records or other files. Include libraries and fonts as files in the folder, and refer to them with relative paths. Write names exactly as the files are named, including capital letters. If the page refers to files on the internet, it is saved anyway and `note` says so.
 
+These things don't work in a sample:
+
+- browser storage and cookies: `localStorage`, `sessionStorage`, `indexedDB` and `document.cookie`
+- sending forms
+- `alert`, `confirm` and `prompt`
+- pop-ups, downloads and full screen
+- the clipboard, camera and microphone
+- frames inside the page
+
+Using browser storage causes an error. Catch it, or the page can stay empty. If a page or script mentions browser storage or cookies, `note` reminds you.
+
+**Update other checkouts first.** If several checkouts [share one records folder](records-location.md#use-the-records-from-another-checkout), update RealityRode in all of them before you share a sample. An older version can't read a list of previews that has a sample in it. It shows no previews and refuses new ones until it is updated. Nothing is lost. Its error suggests removing the previews folder. Don't do that, because it would delete every saved copy and pin.
+
 A share is refused if:
 
 | Reason | Why |
@@ -46,6 +59,8 @@ A share is refused if:
 ### Known limits
 
 - A sample that gets stuck, for example in an endless loop, can freeze the whole page in Safari and in older browsers. Close the tab if that happens.
+- If you close a stuck sample and quit the browser within about 20 seconds, the sample's process can keep running and use the processor. End the leftover browser process, or restart the computer.
+- In Safari and older versions of Firefox, a sample can send the dashboard page back in its history. The sample ends, and nothing is exposed. Open the Projects page again.
 - Firefox and older Chromium-based browsers don't block WebRTC, a way for pages to contact other computers directly. A sample written to do harm could use it there to send out its own files. It still can't read anything else. Run only samples whose source you trust.
 
 ## Which images and video are accepted

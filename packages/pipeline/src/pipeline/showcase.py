@@ -96,6 +96,8 @@ _ONLINE = re.compile(
     r"""|<script\b[^>]{0,500}\bimportmap\b[^>]{0,500}>[^<]{0,20000}?:\s*["']https?://"""
     r"""|\b(?:import|from)\s{0,99}\(?\s{0,99}["']https?://"""
     r"""|(?:@import\s{1,99}|\burl\(\s{0,99})["']?(?:https?:)?//""", re.IGNORECASE)
+# What a sample may not use, as it runs without an origin of its own.
+_STORAGE = re.compile(r"\b(?:localStorage|sessionStorage|indexedDB)\b|\bdocument\s{0,9}\.\s{0,9}cookie\b")
 # Other files share this container, such as HEIC images and M4A sound.
 _MP4_BRANDS = {b"isom", *(b"iso%d" % n for n in range(2, 10)), b"mp41", b"mp42", b"avc1", b"M4V ", b"M4VH", b"M4VP",
                b"MSNV", b"dash", b"msdh", b"f4v ", b"3gp4", b"3gp5", b"3gp6"}
@@ -104,12 +106,17 @@ _WEBM = re.compile(rb"\x1a\x45\xdf\xa3.{1,200}?\x42\x82(?:\x84|\x40\x04|\x20\x00
 _OWN_FILE = re.compile(rf"[0-9a-f]{{64}}\.(?:{'|'.join(MEDIA_EXTENSIONS)}|thumb\.webp)|\.[0-9a-f]{{64}}\..+\.tmp")
 # Game textures and build output would crowd out what people want to see.
 _NOISE = {"texture", "textures", "material", "materials", "sprite", "sprites", "node_modules", "dist", "build", "library"}
-_UNREADABLE = "The saved previews can't be read. Restore or remove the previews folder in the records folder."
+# An older version can't read a list with kinds it doesn't know. Deleting the folder would lose every copy and pin.
+_UNREADABLE = ("The list of saved previews can't be read. A newer version of RealityRode may have written it, "
+               "so update RealityRode in this checkout first. If that does not help, restore the list from a backup. "
+               "Keep the previews folder, as it holds the saved copies.")
 _OUTSIDE = "The file must be inside the session's project folder."
 _OWN_FOLDER = ("A sample needs its own folder, because everything in its folder is shared with it. "
                "Move the HTML file and the files it needs into a new folder inside the project.")
 _IS_ONLINE = ("Samples have no internet access, but this one refers to files on the internet. "
               "Put those files in the sample's folder, refer to them there and share it again.")
+_IS_STORING = ("Samples can't save anything in the browser, but this one mentions localStorage, sessionStorage, "
+               "indexedDB or cookies. Using them causes an error, so catch it or the page can stay empty.")
 _NO_PILLOW = "Pillow is not installed, so there is no thumbnail. Install it with: python -m pip install pillow"
 _REASONS = {"too_large": "The file is too large to keep a copy. It is only listed.",
             "no_space": "There is no space left for a copy. Unpin or remove something on the Projects page.",
@@ -466,7 +473,7 @@ def _accept_sample(org: OrgPaths, root: Path, given: str) -> _Media:
     if folder == root:
         raise BoardError(_OWN_FOLDER)
     files: dict[str, bytes] = {}
-    used, online = 0, False
+    used, online, storing = 0, False, False
     try:
         listed = _sample_files(folder)
     except OSError:
@@ -488,9 +495,10 @@ def _accept_sample(org: OrgPaths, root: Path, given: str) -> _Media:
         text = _sample_text(payload)
         if _has_secret(text):
             raise BoardError(f"{name}: this file seems to contain a private key or an access key. Remove it first.")
-        if PurePosixPath(name).suffix[1:].lower() in _PAGES | {"css", "js", "mjs"}:
+        if (kind := PurePosixPath(name).suffix[1:].lower()) in _PAGES | {"css", "js", "mjs"}:
             # Only for a note, so the start of a very large file is enough.
             online = online or bool(_ONLINE.search(text[:_ONLINE_CHARS]))
+            storing = storing or kind != "css" and bool(_STORAGE.search(text))
         files[name], used = payload, used + len(payload)
     if page.name not in files:
         raise _Busy("The sample's folder changed while it was read. Try again.")
@@ -502,7 +510,7 @@ def _accept_sample(org: OrgPaths, root: Path, given: str) -> _Media:
     content = b"".join((b"RRSAMPLE1\n", header, *(files[name] for name in names)))
     sha = hashlib.sha256(content).hexdigest()
     return _Media(_item_id(root, title), title, "sample", sha, "sample", len(content), info.st_mtime_ns, None, None,
-                  {f"{sha}.sample": content}, _IS_ONLINE if online else None)
+                  {f"{sha}.sample": content}, " ".join([_IS_ONLINE] * online + [_IS_STORING] * storing) or None)
 
 
 def _item_id(root: Path, name: str) -> str:

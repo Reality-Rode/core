@@ -1521,6 +1521,40 @@ def test_a_sample_that_needs_the_internet_is_saved_with_a_note(place, name, cont
     assert reply["stored"] and ("no internet access" in reply.get("note", "")) == online
 
 
+@pytest.mark.parametrize("name,content,storing", [
+    ("index.html", b"<script>localStorage.getItem('best')</script>", True), ("js/a.js", b"window.sessionStorage", True),
+    ("js/a.mjs", b"indexedDB.open('x')", True), ("js/a.js", b"document.cookie='a=1'", True),
+    ("js/a.js", b"x" * (showcase._ONLINE_CHARS + 1) + b";localStorage.a=1", True),
+    ("js/a.js", b"let cookie = 1, storage = {}, myLocalStorage = document.title", False),
+    ("css/app.css", b"/* localStorage */", False), ("notes.md", b"localStorage", False),
+])
+def test_a_sample_that_uses_browser_storage_is_saved_with_a_note(place, name, content, storing):
+    reply = place.add(sample(place, {"index.html": PAGE, name: content}))
+    assert reply["stored"] and ("can't save anything in the browser" in reply.get("note", "")) == storing
+
+
+def test_a_sample_can_have_both_notes(place):
+    reply = place.add(sample(place, {"index.html": b"<script src=https://cdn.test/a.js></script><script>localStorage</script>"}))
+    assert "no internet access" in reply["note"] and "save anything in the browser" in reply["note"]
+
+
+def test_an_index_from_a_newer_version_asks_for_an_update_and_loses_nothing(place):
+    """Older versions met samples like this. The advice must never cost the owner the saved copies."""
+    place.add("a.png", picture())
+    path = place.previews / "index.json"
+    index = json.loads(path.read_bytes())
+    index["items"][0].update(kind="future", source="shared")
+    index["items"][0]["versions"][0]["ext"] = "future"
+    path.write_text(json.dumps(index), encoding="utf-8")
+    before, saved = path.read_bytes(), place.files()
+    with pytest.raises(BoardError) as caught:
+        place.add("a.png")
+    message = str(caught.value)
+    assert 0 < message.index("update RealityRode") < message.index("backup") < message.index("Keep the previews folder")
+    assert not any(word in message.lower() for word in ("remove", "delete"))
+    assert path.read_bytes() == before and place.files() == saved
+
+
 def test_html_in_recorded_changes_is_never_picked_up(place, monkeypatch):
     sample(place)
     write(place.app / "a.svg", b"<svg/>")
