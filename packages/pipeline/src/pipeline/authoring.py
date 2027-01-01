@@ -1512,6 +1512,11 @@ def _promote_proposal(
     meta_text = json.dumps(meta, indent=2) + "\n"
     changes = _plan_attach_roles(kdir, meta["target_id"], _attach_role_ids(meta.get("attach_roles")))
     content = policy_write_bytes(live_target, artifact) if meta["kind"] == "policy" else artifact.encode("utf-8")
+    if manager and meta["kind"] == "role":
+        # A preference edit should not rewrite every line of a Windows role file.
+        original = _manager_read_base(live_target)
+        if original and b"\r\n" in original and b"\n" not in original.replace(b"\r\n", b""):
+            content = content.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
     writes: list[_PromotionWrite] = [(live_target, content)]
     writes.extend((_confined_path(kdir, path), text.encode("utf-8")) for path, (_, text) in changes.items())
     if eval_target:

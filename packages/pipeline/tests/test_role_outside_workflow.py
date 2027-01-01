@@ -106,13 +106,19 @@ def test_another_workflow_of_the_team_is_named(harness, tmp_path, monkeypatch): 
 
 
 @pytest.mark.parametrize("task", [
-    ART, "Please create the harbour terrain", "Can you model the harbour terrain?", "Artist: build the harbour terrain",
+    ART, "Please create the harbour terrain", "Can you model the harbour terrain?", "Build the harbour terrain",
     "Now create the harbour terrain", "Let's create the harbour terrain", "We need to create the harbour terrain",
     "- Create the harbour terrain",
 ])
 def test_ways_to_ask_for_art(studio, task):
     cli, _, _ = studio
     assert cli("suggest-role", "--task", task)["suggested_role"] == ARTIST
+
+
+def test_addressing_the_only_artist_title_overrides_terrain_keywords(studio):
+    cli, _, _ = studio
+    reply = cli("suggest-role", "--task", "Artist: build the harbour terrain")
+    assert reply["named_role"] and reply["suggested_role"] == "role-ui-effects-artist"
 
 
 def test_a_request_to_make_art_starts_as_the_specialist(studio):

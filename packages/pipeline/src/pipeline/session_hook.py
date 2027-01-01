@@ -923,11 +923,12 @@ def _check_session_git(
 
 def _check_transition_git(
     state: dict[str, Any], repo: Path, *, studio: bool, data: Path, knowledge: Path | None = None,
+    check_only: bool = False,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     git_check, current = _check_session_git(state, repo, studio=studio, data=data, knowledge=knowledge)
     if git_check.get("violations"):
         # The refusal saves nothing else. Without this, the writer could repeat its record and hide the change.
-        if state.get("git_disputed") and (saved := _load_state(data, state["session_id"])) is not None:
+        if not check_only and state.get("git_disputed") and (saved := _load_state(data, state["session_id"])) is not None:
             _save_state(data, state["session_id"], saved | {"git_disputed": state["git_disputed"]}, atomic=True)
         return {
             "ok": False,
@@ -1741,10 +1742,10 @@ def _best_role(
         return {"ok": False, "error": "Organization workflow references missing or inactive roles"}
     fallback = next((s for s in steps if s in role_ids), None) or (roles[0]["id"] if roles else "role-planner")
 
-    if name := named_role.requested(task):
+    if named_role.requested(task):
         titles = {r["id"]: str(r.get("frontmatter", {}).get("title") or "") for r in roles
                   if not team or r["id"] not in team.excluded_ids}
-        role, problem = named_role.resolve(name, titles, heading=named_role.addressed(task))
+        role, problem = named_role.assignment(task, titles)
         if role and (team or _studio_manifest(kdir)) and role not in steps and not _ticket_allowed(
                 kdir, workflow_id or _default_workflow(kdir), role, team, []):
             problem = f"{role} is unavailable in this workflow. Available roles include {', '.join(steps)}."
@@ -1757,7 +1758,7 @@ def _best_role(
             return {"ok": True, "task": task, "suggested_role": fallback, "confidence": 0.0,
                     "matched_signals": [], "role_problem": problem, "candidates": []}
 
-    active_task = _sanitize_task_for_routing(task)
+    active_task = _sanitize_task_for_routing(without_paste(task))
     if _studio_manifest(kdir) or team is not None:
         qualified = set(re.findall(r"(?<![\w-])role-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])", active_task.lower()))
         if qualified:
@@ -1798,9 +1799,11 @@ def _best_role(
 
     mention_phrases: list[tuple[str, str]] = []
     for r in roles:
-        for ph in _name_phrases(r["id"]):
-            # A title in running prose ("fix the producer screen") is a subject.
-            if ph.startswith("role ") or norm_task == ph or norm_task.startswith("assign " + ph):
+        phrases = set(_name_phrases(r["id"]))
+        if title := r["frontmatter"].get("title"):
+            phrases.add(_norm_text(str(title)))
+        for ph in phrases:
+            if ph and (ph.startswith("role ") or named_role.mentions(norm_task, ph)):
                 mention_phrases.append((ph, r["id"]))
     mention_phrases.sort(key=lambda x: -len(x[0]))
     claimed: list[tuple[int, int]] = []
@@ -2049,8 +2052,8 @@ def _match_opening(
         return opening
     if opening.get("named_role") or opening.get("role_problem"):
         return opening
-    # These can name the role for an assignment anywhere. Several names below the opening are part of a pasted text.
-    whole = suggest_role(task, kdir, workflow_id, team=team, tickets=tickets)
+    # Qualified IDs still count throughout the request, outside pasted blocks.
+    whole = suggest_role(without_paste(task), kdir, workflow_id, team=team, tickets=tickets) | {"task": task}
     if not whole.get("ok"):
         return opening if whole.get("error_code") == "REFUSE_ROLE" else whole
     can_edit = _roles_that_may_edit(kdir, team)
@@ -2585,6 +2588,7 @@ def assign_session(
     session_id: str, assigned_paths: str | list[str] | tuple[str, ...], *,
     knowledge_dir: Path | None = None, data_dir: Path | None = None, worktree: Path | None = None,
     repo: Path | None = None, org_id: str = "default", team: _TeamAdmission | None = None,
+    check_only: bool = False,
 ) -> dict[str, Any]:
     """Extend an open Studio ticket after checking the work under its old limits."""
     kdir = knowledge_dir or (find_core_root() / "knowledge")
@@ -2631,9 +2635,13 @@ def assign_session(
                 state, pack, role, state.get("provider"), started=False, assigned=paths, repo=project,
                 exception=None, step_roles=[], knowledge_dir=kdir):
             return refused
-        refusal, baseline = _check_transition_git(state, project, studio=True, data=ddir, knowledge=kdir)
+        refusal, baseline = _check_transition_git(
+            state, project, studio=True, data=ddir, knowledge=kdir, check_only=check_only,
+        )
         if refusal:
             return refusal
+        if check_only:
+            return {"ok": True, "assigned_paths": paths}
         state.update(assigned_paths=paths, git_baseline=baseline, **{key: pack[key] for key in (
             "model_hint", "model_hint_source", "provider_preference", "other_providers")})
         git_attribution.start_step(state, paths)
@@ -3589,10 +3597,24 @@ def record_session(
             "violations": [],
             "reasons": [git_check_note] if git_check_note else [],
         }
+    elif manager:
+        # A shared checkout cannot identify the writer. Keep observations separate
+        # from actions reported by the manager, which still count for alignment.
+        baseline = state["git_baseline"]
+        candidate = git_enforcement.snapshot(project, passive=True)
+        notes = []
+        if not candidate:
+            notes.append("Working files could not be checked")
+        else:
+            if candidate["dirty"] != baseline["dirty"]:
+                notes.append("Working files changed")
+            if candidate["head_sha"] != baseline["head_sha"]:
+                notes.append(f"HEAD moved from {baseline['head_sha']} to {candidate['head_sha']}")
+        git_check = {"active": bool(candidate), "changed": [], "violations": [], "reasons": notes}
     else:
         git_check, candidate = _check_session_git(
             state, repo_root, studio=project is not None, data=ddir, reports_write=reports_write,
-            knowledge=None if manager else knowledge_dir,
+            knowledge=knowledge_dir,
         )
         previous = _late_snapshot.get()
         if previous is not None and _reply_digest(candidate) != previous:
@@ -3622,7 +3644,7 @@ def record_session(
             "violations": [],
         }
     else:
-        if git_check.get("active"):
+        if git_check.get("active") and not manager:
             text_forbidden = [
                 f for f in forbidden if str(f).strip().lower() != "edit-code"
             ]
@@ -4469,11 +4491,6 @@ def _organization_management(
     refusal = _reset_refusal(state)
     if refusal is not None:
         return refusal
-    # Proposals touch only organization data. Keep the original baseline for the
-    # record, but don't attribute other chats' commits to this request.
-    current = git_enforcement.snapshot(project, passive=True)
-    if not current or current["dirty"] != state["git_baseline"]["dirty"]:
-        raise ValueError("Organization Manager requires unchanged working files")
     limit = 512 * 1024
     raw = getattr(sys.stdin, "buffer", sys.stdin).read(limit + 1) if args.request_json == "-" else args.request_json
     if len(raw) > limit:
@@ -4488,7 +4505,10 @@ def _organization_management(
         raise ValueError("REFUSE_REQUEST: expected a JSON object")
     from .organization_manager import manager_request
 
-    return {"ok": True, **manager_request(org, route, args.session, args.operation, request)}
+    result = manager_request(org, route, args.session, args.operation, request)
+    if args.operation == "stage" and result.get("proposal"):
+        result["review"] = f"Review and approve {result['proposal']['id']} in Studio under Proposals."
+    return {"ok": True, **result}
 
 
 def _record_command(
@@ -4557,6 +4577,7 @@ def main(argv: list[str] | None = None) -> int:
     p_assign.add_argument("--session", required=True)
     p_assign.add_argument("--assigned-paths", required=True)
     p_assign.add_argument("--repo", type=Path)
+    p_assign.add_argument("--check-only", action="store_true")
 
     p_switch = sub.add_parser("switch")
     p_switch.add_argument("--session", required=True)
@@ -5017,7 +5038,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "assign":
         out = assign_session(
             args.session, args.assigned_paths, knowledge_dir=args.knowledge_dir, data_dir=args.data_dir,
-            worktree=args.worktree, repo=args.repo, org_id=selected, team=team,
+            worktree=args.worktree, repo=args.repo, org_id=selected, team=team, check_only=args.check_only,
         )
     elif args.cmd == "switch":
         out = switch_session(

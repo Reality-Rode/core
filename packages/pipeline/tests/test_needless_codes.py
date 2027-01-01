@@ -34,7 +34,19 @@ ORG = "python -m pipeline.session_hook org-edit stage --session chat --request-j
     ("own handoff --help", "run"),
     ("own share --session=chat --file 'demo file.png'", "run"),
     ("own save-chat --session chat", "run"),
-    ("own assign --session=chat --paths=src/", "ask"),
+    ("own assign --session=chat --paths=src/", "deny"),
+    ("own waiting --session other", "deny"),
+    ("own complete --session other --outcome passed", "deny"),
+    ("Set-Location 'folder name'; Get-Content 'my file'", "run"),
+    ('git -C "my folder" status', "run"),
+    ("gc x", "run"), ("gci .", "run"), ("Get-Content \u201cmy file\u201d", "run"),
+    ("python -m pipeline.session_hook --help", "run"),
+    ("python -m pipeline.session_hook record --session chat --actions read_file", "run"),
+    ("python -m pipeline.session_hook record --session other --actions read_file", "ask"),
+    ("python -m pipeline.session_hook features", "run"),
+    ("python -m pipeline.session_hook workflow inspect --run sample", "run"),
+    ("python -m pipeline.session_hook workflow preview --task test", "run"),
+    ("python -m pipeline.session_hook admit --check-only --auto-role --session chat --task test", "run"),
     ("python -m pipeline.session_hook show --session chat", "run"),
     ('python -m pipeline.session_hook suggest-role --task="Review this"', "run"),
     ("'{}' | " + ORG, "run"),
@@ -196,3 +208,66 @@ def test_latest_user_request_only(adapter, monkeypatch, arguments):
         assert decision(adapter, command) == "ask"
     prompt("Act as the writre", agent_id="agent")
     assert decision(adapter, command) == "ask"
+
+
+def test_ticket_scope(adapter, monkeypatch):
+    session = Path(adapter.load("chat")["session_file"])
+    session.write_text(json.dumps(dict(role_id="writer", studio_project="project", studio_mode="ticket",
+                                       assigned_paths=["src/"])))
+    for path in ("src/", "src/sub/"):
+        assert decision(adapter, adapter.command("assign --session chat --paths", path)) == "run"
+    command = adapter.command("assign --session chat --paths docs/")
+    monkeypatch.setattr(adapter, "harness", lambda *args: {"ok": "--check-only" in args})
+    assert decision(adapter, command) == "ask"
+    monkeypatch.setattr(adapter, "harness", lambda *args: {"ok": False, "error": "Outside ticket scope"})
+    assert decision(adapter, command) == "deny"
+    assert decision(adapter, "Set-Content outside.txt test") == "ask"
+
+
+@pytest.mark.parametrize("op", ["stage", "prefer"])
+def test_manager_scope(adapter, op):
+    adapter.org = "game"
+    command = ORG.replace("stage", op)
+    assert decision(adapter, command + " --org=game") == "run"
+    for extra in ("--org other", "--data-dir other", "--knowledge-dir other", "--session other"):
+        assert decision(adapter, command + " " + extra) == "ask"
+    assert decision(adapter, command.replace("--session chat", "")) == "ask"
+    adapter.save("chat", {**adapter.load("chat"), "harness_session": "chat-task-2"})
+    assert decision(adapter, command) == "ask"
+    assert decision(adapter, command.replace("chat", "chat-task-2")) == "run"
+
+
+@pytest.mark.parametrize("row", [
+    {"type": "session_meta", "payload": {"id": "other"}},
+    {"type": "assistant", "sessionId": "other", "message": {"content": "other"}},
+])
+def test_wrong_transcript(adapter, tmp_path, row):
+    path = tmp_path / "log"
+    path.write_text(json.dumps(row) + '\n{"type":"assistant","message":{"content":"text"}}')
+    adapter.save("chat", {**adapter.load("chat"), "transcript_path": str(path)})
+    with pytest.raises(claude_hook.HookError, match="different chat"):
+        adapter.save_chat(argparse.Namespace(session="chat"))
+
+
+def test_fragments(adapter, tmp_path):
+    path = tmp_path / "log"
+    content = [{"type": "text", "text": value} for value in (
+        42, None, 'TOKEN=\nsecretABCDEF\n{"token":"secretABCDEF"}\nhttps://name:secretABCDEF@example.invalid')]
+    path.write_text(json.dumps({"type": "assistant", "message": {"content": content}}))
+    adapter.save("chat", {**adapter.load("chat"), "transcript_path": str(path)})
+    saved = adapter.save_chat(argparse.Namespace(session="chat"))
+    assert "secretABCDEF" not in Path(saved).read_text()
+
+
+@pytest.mark.parametrize("task", ["Copy this whole conversation into a single log", "ok start on the first ticket"])
+def test_user_task(adapter, monkeypatch, task):
+    monkeypatch.setattr(adapter, "_preview", lambda *a: dict(ok=True, role_id="writer", may_edit=True))
+    monkeypatch.setattr(adapter, "watch", lambda *a: {})
+    adapter.save("chat", {**adapter.load("chat"), "delivered": True})
+    command = adapter.command("new-task --session chat --task", f'"{task}"')
+    event = dict(session_id="chat", hook_event_name="UserPromptSubmit")
+    for message, expected in [(task, "run"), ("Continue", "ask"), ("Log:\n" + task, "ask")]:
+        adapter.prompt(dict(event, prompt=message))
+        assert decision(adapter, command) == expected
+    adapter.prompt(dict(event, prompt="Hand this off"))
+    assert decision(adapter, adapter.command("handoff --session chat --outcome passed --text Ready")) == "run"

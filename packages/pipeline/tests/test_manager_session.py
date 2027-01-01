@@ -146,7 +146,7 @@ def test_authoring_requires_current_manager_and_matching_directory(studio, capsy
     assert len(calls) == 1
 
 
-def test_manager_refuses_managed_sessions_overrides_and_project_edits(studio, capsys):
+def test_manager_refuses_managed_sessions_and_overrides_but_tolerates_shared_edits(studio, capsys):
     root, project, _ = studio
     data = root / "orgs/game/data"
     with sqlite3.connect(data / session_hook.STORE_FILENAME) as database:
@@ -166,9 +166,10 @@ def test_manager_refuses_managed_sessions_overrides_and_project_edits(studio, ca
     assert not invoke(capsys, "record", "--session", "manager", "--actions", "read_file",
                       "--no-git-check", expected=1)["ok"]
     (project / "game.txt").write_text("project change", encoding="utf-8")
-    assert not invoke(capsys, "org-edit", "list", "--session", "manager", expected=1)["ok"]
+    assert invoke(capsys, "org-edit", "list", "--session", "manager")["ok"]
     row = invoke(capsys, "record", "--session", "manager", "--actions", "read_file", "--outcome", "passed")
-    assert not row["passed"] and "edit-code" in row["git_check"]["violations"]
+    assert row["passed"] and not row["git_check"]["violations"]
+    assert "Working files changed" in row["git_check"]["reasons"]
 
 
 def test_mandatory_policy_tampering_refuses_manager(studio, capsys):

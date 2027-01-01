@@ -1133,7 +1133,7 @@ def test_paths_are_relative_to_the_top_of_the_repository(host):
     "find src -maxdepth 2 -type f | head", "git diff HEAD^ -- src", "Get-Content -Raw src/a.py | Select-Object -First 80",
     "Get-ChildItem -Recurse -File | Sort-Object Length | Select-Object FullName,Length | Format-Table",
     "git status --short --branch; git branch -a; git remote; git ls-files | Select-Object -First 50",
-    "git branch", "git branch -vv --all", "git branch --list", "git remote -v",
+    "git -C . status", "git branch", "git branch -vv --all", "git branch --list", "git remote -v",
 ])
 def test_a_reviewer_can_read_through_the_shell(host, command):
     host.prompt(REVIEW)
@@ -1142,7 +1142,7 @@ def test_a_reviewer_can_read_through_the_shell(host, command):
 
 
 @pytest.mark.parametrize("command", [
-    "echo x > a.py", "git commit -m x", "git -C . status", "git diff --output=a", "git diff --outp a", 'git diff "--out"put=a',
+    "echo x > a.py", "git commit -m x", "git diff --output=a", "git diff --outp a", 'git diff "--out"put=a',
     "git diff --out\\put=a", "git diff --ext-diff", "git grep -Oless x", "git grep --open-files-in-pager=x y", "rg --pre x y",
     "cat a | tee b", "cat a & rm b", "cat $(rm a)", "cat `rm a`", "cat a\nrm b", "ls;", "", "sed -i s/a/b/ a", "find . -delete",
     "sed -n 1p -i a", "sed -n '1p' \"-\"i a", "sed -n '1,5w b' a", "sed -n 1e a", "sed -n -f a b", "sed -n 1p *", "sed 1p a", "sed -n",
@@ -1178,7 +1178,7 @@ def test_a_limited_session_can_finish_but_not_lift_its_limits(host):
     host.assign("src/")
     assert host.policy("Bash", command=lift)[0] is None  # Already the implementer in src/.
     assert host.policy("Bash", command=lift.replace("role-implementer", "role-reviewer"))[0] is None
-    assert host.policy("Bash", command="pytest > log")[0] is None
+    assert host.policy("Bash", command="pytest > log")[0] == "ask"
 
 
 def test_unknown_tools_are_the_users_decision(host):
@@ -1239,11 +1239,11 @@ def test_a_read_only_session_is_told_so_in_its_notes(host):
     assert "Edit only these" in adapter.context(SESSION, state, reply | paths | {"docs_only": True})
 
 
-def test_assign_always_asks_and_requires_a_studio_ticket(host):
+def test_assign_requires_a_studio_ticket(host):
     host.prompt()
     command = host.adapter().command("assign", "--session", SESSION, '--paths "src/units/,tests/"')
     decision, reason = host.policy("Bash", command=command)
-    assert decision == "ask" and "src/units/ and tests/" in reason
+    assert decision == "deny" and "Studio ticket" in reason
     for other in ("$folder", "`pwd`", "src/;echo x", "src/ > file"):
         assert "could go around" in host.policy("Bash", command=command.replace("tests/", other))[1]
     assert host.policy("Bash", command="python -m pipeline.session_hook assign --session x --assigned-paths src/")[0] == "ask"
@@ -1283,7 +1283,7 @@ def test_a_shell_write_outside_the_assigned_paths_is_reported(host):
     host.git("init", "-q")
     host.git("commit", "-q", "--allow-empty", "-m", "start")
     host.assign("src/")
-    assert host.policy("Bash", command="make")[0] is None
+    assert host.policy("Bash", command="make")[0] == "ask"
     (host.project / "other.py").write_text("written through the shell")
     host.command("complete", "--session", SESSION, "--outcome", "unknown")
     run = host.runs()[-1]

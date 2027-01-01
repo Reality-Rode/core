@@ -30,7 +30,7 @@ _PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*
 _POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
 # Codex applies this form itself. The quotes keep the shell from changing the text.
 _SHELL_PATCH = re.compile(r"\s*apply_?patch <<(['\"])(\w+)\1\n(.*\n)\2\s*", re.DOTALL)
-_ALLOWED = re.compile(r"\s*allow ([0-9a-f]{8})\s*", re.IGNORECASE)
+_ALLOWED = re.compile(r"[ ]{0,3}(?P<quote>\x60?)allow (?P<code>[0-9a-f]{8})(?P=quote)\.?\s*", re.IGNORECASE)
 
 
 class AskInChat(claude_hook.Adapter):
@@ -45,7 +45,7 @@ class AskInChat(claude_hook.Adapter):
         if allowed and not event.get("agent_id"):
             with self.lock(key):
                 state = self.load(key)
-                if state and not state.get("parent") and (action := state.get("pending", {}).pop(allowed[1].lower(), None)):
+                if state and not state.get("parent") and (action := state.get("pending", {}).pop(allowed["code"].lower(), None)):
                     state["allowed"] = [*state.get("allowed", []), action]
                     self.save(key, state)
                     self.permission_note = _PERMISSION
@@ -64,16 +64,15 @@ class AskInChat(claude_hook.Adapter):
         # values, the destination role and the working folder in the permission.
         shell = tool in claude_hook._SHELL_TOOLS
         actor = claude_hook._actor(event)
-        call = [actor, state["harness_session"], state.get("role"), tool, event.get("call_folder") or event.get("cwd")]
+        call = [event["session_id"], event.get("agent_id"), state["harness_session"], state.get("role"), tool]
         if shell:
+            call.append(event.get("call_folder") or event.get("cwd"))
             command = event["tool_input"].get("command") or ""
             args = self._arguments(command)
             if args and args.event in ("assign", "role", "new-task", "handoff"):
                 call.extend([self.command(), vars(args), reason])
             else:
                 call.append(command)
-        else:
-            call.append(event.get("tool_input"))
         action = hashlib.sha256(json.dumps(call, sort_keys=True).encode()).hexdigest()
         # An agent asks through its parent, but only that actor can retry this action.
         key = state["parent"] or actor
@@ -90,7 +89,10 @@ class AskInChat(claude_hook.Adapter):
                 pending[code] = action
                 self.save(key, owner)
         if not shell:
-            reason = f"RealityRode does not know whether this {tool} call can change files."
+            reason = (f"RealityRode does not know whether {tool} can change files. "
+                      "Approval covers this tool until the task or role changes.")
+        elif "apply_patch" in command and "*** Begin Patch" in command:
+            reason = "This form of a patch cannot be checked against assigned paths."
         elif "could go around" in reason:
             shown = claude_hook.redact_text(command).replace("`", "'").replace("\r", "\\r").replace("\n", "\\n")
             reason = f"{self.app} wants to run `{shown}`, which could go around this role's edit limits."
@@ -281,14 +283,6 @@ class Adapter(AskInChat):
             patch = _SHELL_PATCH.fullmatch(command)
             if patch and f"\n{patch[2]}\n" not in f"\n{patch[3]}":
                 event = {**event, "tool_name": "apply_patch", "tool_input": {"command": patch[3]}}
-            elif re.search(r"apply_?patch", command) and "*** Begin Patch" in command:
-                # Codex reports some of these as a patch, and leaves others to the shell. No file fits assigned paths.
-                reply = super().policy(event)
-                if reply or not super().policy({**event, "tool_name": "apply_patch", "tool_input": {}}):
-                    return reply
-                return self.ask(event, self.load(claude_hook._actor(event)), (
-                    "This session may edit only its assigned paths, and this form of a patch cannot be checked. "
-                    "Send it as `apply_patch <<'EOF'` with nothing before or after it."))
         return super().policy(event)
 
     def watch(self, event: dict[str, Any], key: str) -> dict[str, Any]:

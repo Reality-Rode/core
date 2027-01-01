@@ -216,7 +216,8 @@ def test_codex_ticket_assignment(ticket_project, codex_ticket):
     assert 'assign --session chat --paths "<folder/>"' in denied, started
     notes = started["hookSpecificOutput"]["additionalContext"]
     assert 'assign --session chat --paths "<folder/>"' in notes and "Do not edit project files" not in notes
-    assert "could go around" in policy(denied.split("`")[1].replace("<folder/>", "src/").replace("--session chat", "--session other"))
+    other = denied.split("`")[1].replace("<folder/>", "src/").replace("--session chat", "--session other")
+    assert "Studio ticket" in policy(other) and "allow " not in policy(other)
     command = denied.split("`")[1].replace("<folder/>", "src/units/,tests/")
     question = policy(command)
     assert "Codex wants to edit files in src/units/ and tests/ for this chat" in question
@@ -226,7 +227,8 @@ def test_codex_ticket_assignment(ticket_project, codex_ticket):
     assert policy(command) is None
     assert run("assign", "--session", "chat", "--paths", "src/units/,tests/").strip() == (
         "The role role-gameplay-engineer may now edit src/units/, tests/.")
-    assert "allow " in policy(command)
+    assert policy(command) is None
+    assert policy(command.replace("src/units/,tests/", "tests/sub/")) is None
     assert "allow " in policy("python -m pipeline.session_hook assign --session chat --assigned-paths more/")
     assert policy(patch, "apply_patch") is None
     assert "assign --session chat" in policy(patch.replace("src/units/", "outside/"), "apply_patch")

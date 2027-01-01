@@ -26,7 +26,7 @@ _PROVIDER_KEY_RE = re.compile(
 _ENV_ASSIGN_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])"
     r"([A-Za-z0-9_.-]{0,64}(?:SECRET|TOKEN|API_KEY|PASSWORD|PASSWD|PRIVATE_KEY|ACCESS_KEY|AUTH_KEY|CLIENT_SECRET)[A-Za-z0-9_.-]{0,32})"
-    r"([ \t]*[:=][ \t]*)"
+    r"([\x22']?[ \t]*[:=]\s*)"
     r"([\x22']?)"
     r"([^\s\x22',;\]})]{4,})"
     r"(\3)"
@@ -87,6 +87,7 @@ def redact_text(text: str) -> str:
     s = _redact_pem_blocks(text)
     s = _BEARER_RE.sub(r"\1[REDACTED]", s)
     s = _PROVIDER_KEY_RE.sub("[REDACTED]", s)
+    s = re.sub(r"(://[^/\s:@]+:)[^/\s@]+@", r"\1[REDACTED]@", s)
     s = _ENV_ASSIGN_RE.sub(_env_repl, s)
     return s
 

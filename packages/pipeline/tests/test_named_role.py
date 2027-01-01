@@ -7,7 +7,7 @@ import sys
 import pytest
 
 from pipeline import claude_hook, codex_hook, manager_session, named_role
-from test_claude_hook import host
+from test_claude_hook import SESSION, host
 from test_manager_session import invoke, studio
 
 
@@ -91,6 +91,10 @@ def test_chat(studio, adapter_type, monkeypatch, tmp_path):
     assert "role-producer" in prompt("Be the producer and confirm it", "other")
     assert adapter.load("other")["role"] == "role-producer"
     prompt("Be the gameplay engineer", "editor")
+    call = adapter.command("assign --session editor --paths design/")
+    result = adapter.policy(dict(session_id="editor", tool_name="Bash", tool_input={"command": call}))
+    assert "wants to edit" in str(result)
+    assert not adapter.limits("editor", adapter.load("editor")).get("assigned_paths")
     adapter.assign(SimpleNamespace(session="editor", paths="design/"))
     assert adapter.limits("editor", adapter.load("editor"))["assigned_paths"] == ["design/"]
     prompt("Switch to QA tester", "editor")
@@ -127,9 +131,15 @@ def test_manager_after_commit(studio, capsys):
     _, project, assigned = studio
     args = ["--task", OPENING, "--repo", str(assigned)]
     assert invoke(capsys, "suggest-role", *args)["suggested_role"] == MANAGER
-    for task in ("Fix the producer screen", "Ask what the producer does", "Don't be the producer"):
+    for task in ("Fix the producer screen", "Ask what the producer does", "Don't be the producer",
+                 "Here is the log:\nrole-gameplay-engineer"):
         suggestion = invoke(capsys, "suggest-role", "--task", task)
         assert not any(item.startswith("name:") for item in suggestion["matched_signals"])
+    for task, role in [("Have the producer plan the menu", "role-producer"),
+                       ("Ask the gameplay engineer to fix the jump", "role-gameplay-engineer")]:
+        suggestion = invoke(capsys, "suggest-role", "--task", task)
+        assert suggestion["suggested_role"] == role and any(
+            signal.startswith("name:") for signal in suggestion["matched_signals"])
     invoke(capsys, "admit", "--session", "chat", "--auto-role", *args)
     (project / "scene.txt").write_text("Other chat", encoding="utf-8")
     subprocess.run(["git", "-C", str(project), "add", "scene.txt"], check=True)
@@ -142,5 +152,151 @@ def test_manager_after_commit(studio, capsys):
                                     "title: Playtest\ndescription: Record a test.\ntags: [playtest]\n"
                                     "confidence: 0.9\neffective_from: 2026-01-01\n---\nRecord the test.\n",
                "attach_roles": ["role-producer"]}
+    invoke(capsys, "org-edit", "preview", "--session", "chat", "--request-json", json.dumps(request))
+    invoke(capsys, "org-edit", "prefer", "--session", "chat", "--request-json",
+           json.dumps({"roles": {"role-producer": [{"use": ["openai"]}]}}))
     staged = invoke(capsys, "org-edit", "stage", "--session", "chat", "--request-json", json.dumps(request))
     assert staged["proposal"]["owner_review_required"]
+    row = invoke(capsys, "record", "--session", "chat", "--actions", "read_file", "--outcome", "passed")
+    assert row["passed"] and "HEAD moved from" in str(row["git_check"]["reasons"])
+
+
+@pytest.mark.parametrize("adapter_type", [claude_hook.Adapter, codex_hook.Adapter])
+def test_unassigned_chat(studio, monkeypatch, tmp_path, adapter_type):
+    _, project, _ = studio
+    monkeypatch.chdir(project)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    adapter = adapter_type(SimpleNamespace(org="game", data_dir=None, knowledge_dir=None, launcher=None))
+    adapter.root = tmp_path / "drafts"
+    event = dict(session_id="chat", cwd=str(project), hook_event_name="UserPromptSubmit")
+    reply = adapter.prompt(dict(event, prompt="Start as the Organization Manager"))
+    assert "assign this folder" in str(reply) and adapter.load("chat")["open"]
+    reply = adapter.prompt(dict(event, prompt="Switch to QA and run the tests"))
+    assert adapter.load("chat")["role"] == "role-qa-tester", reply
+    reply = adapter.prompt(dict(event, prompt="Be the Organization Manager"))
+    assert "assign this folder" in str(reply) and adapter.load("chat")["role"] == "role-qa-tester"
+
+
+@pytest.mark.parametrize("adapter_type", [claude_hook.Adapter, codex_hook.Adapter])
+def test_draft_from_chat(studio, monkeypatch, tmp_path, adapter_type):
+    from test_organization_manager import markdown
+    from test_needless_codes import decision
+
+    _, project, assigned = studio
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    adapter = adapter_type(SimpleNamespace(org="game", data_dir=None, knowledge_dir=None, launcher=None))
+    adapter.root = tmp_path / "drafts"
+    event = dict(session_id="chat", cwd=str(assigned), hook_event_name="UserPromptSubmit")
+    reply = adapter.prompt(dict(event, prompt="Draft a role for a sound designer"))
+    assert MANAGER in str(reply) and "Proposals" in str(reply)
+    denied = adapter.policy(dict(event, tool_name="Edit", tool_input={"file_path": "menu.txt"}))
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+    request = dict(kind="role", target_id="role-sound-designer", artifact_markdown=markdown(
+        "role", "role-sound-designer", title="Sound Designer"))
+    (project / "unrelated.txt").write_text("other chat")
+    for operation, payload in [("list", {}), ("preview", request), ("prefer", {
+            "roles": {"role-producer": [{"use": ["openai"]}]}}), ("stage", request)]:
+        data = json.dumps(payload)
+        command = f"@'\n{data}\n'@ | python -m pipeline.session_hook org-edit {operation} --session chat --request-json -"
+        assert decision(adapter, command) == "run", operation
+        result = adapter.harness("org-edit", operation, "--session=chat", "--request-json=" + data)
+        assert result["ok"], result
+    assert result["proposal"]["id"] and result["proposal"]["owner_review_required"]
+    assert result["proposal"]["id"] in result["review"] and "Proposals" in result["review"]
+    assert adapter.harness("record", "--session=chat", "--actions=read_file", "--outcome=passed")["passed"]
+
+
+ORDINARY = [
+    "you're right, go ahead", "be careful with the save files", "You are missing the point, read it again",
+    "switch to the main branch", "Switch to dark mode in the menu", "Be careful, fix the jump bug",
+    "You are right handed in this game, fix the camera",
+    "Be concise.", "Please be careful", "Please be brief and fix the menu", "Be quiet now",
+    "Be sure to save", "Be kind", "You are close", "You are here", "You are doing fine",
+    "You're nearly there", "You're done", "You're welcome", "Switch to fullscreen",
+    "Switch to windowed mode", "Switch to the next tab", "Use the producer screen",
+    "Use the mouse", "Use an atlas", "As the game loads, show progress", "As usual, test this",
+    "As the sun sets, fade out", "Switch to implementer.py", "You are the implementer?",
+    "    Be the implementer", "Switch to implementer.py: file not found", "Read: check this",
+    "You are the Organization Manager?", "Switch to Organization Manager.md",
+]
+
+
+@pytest.mark.parametrize("adapter_type", [claude_hook.Adapter, codex_hook.Adapter])
+def test_prompt_table(tmp_path, monkeypatch, adapter_type):
+    from pipeline import session_hook
+
+    titles = {**TITLES, "role-lead": "Lead", "role-implementer": "Implementer", "role-tester": "Tester"}
+    docs = [dict(type="role", id=key, frontmatter={"title": title}) for key, title in titles.items()]
+    monkeypatch.setattr("pipeline.role_injection_export.discover_active_docs", lambda path: docs)
+    monkeypatch.setattr(session_hook, "load_workflow_steps", lambda *a, **kw: list(titles))
+    adapter = adapter_type(SimpleNamespace(org=None, data_dir=tmp_path, knowledge_dir=None, launcher=None))
+
+    def harness(command, *args):
+        if command == "show":
+            return {"ok": False}
+        task = next(arg[7:] for arg in args if arg.startswith("--task="))
+        result = session_hook._best_role(task, tmp_path, "test", team=None)
+        return dict(result, role_id=result["suggested_role"], suggestion_confidence=1, pack_text="pack",
+                    requested_roles=bool(result.get("role_problem")), role_suggestion_note=result.get("role_problem"))
+
+    monkeypatch.setattr(adapter, "harness", harness)
+    monkeypatch.setattr(adapter, "watch", lambda *a: {})
+    monkeypatch.setattr(adapter, "limits", lambda *a: {"role_id": "before"})
+    monkeypatch.setattr(adapter, "change_role", lambda key, state, role: role)
+    examples = {
+        MANAGER: ["Start as the Organization Manager", "Start as org manager", "act as orgnaizational manger",
+                  "be the orginization manager", "be the organisation manager"],
+        "role-producer": ["start as the producer", "you should be the producer", "I need you to be producer",
+                          "I want the producer now", "as the producer, do this", "take the role of producer",
+                          "go back to being the producer", "can you be the producer again?",
+                          "change your role to producer", "make yourself the producer",
+                          "let's start with you as producer", "Be the producer instead of reviewer"],
+        "role-qa-tester": ["start this chat as the QA tester", "QA role please", "switch to QA and run the tests",
+                           "Begin a session off as QA", "open the chat as QA", "move back to QA", "work as QA"],
+        "role-character": ["hey, be the 3d charcter artist", "become character artist", "you'll be character artist"],
+        "role-tester": ["Use the role of Tester", "Be the implementer, actually be the tester"],
+        None: ORDINARY,
+    }
+    for expected, messages in examples.items():
+        for i, message in enumerate(messages):
+            key = f"chat-{expected}-{i}"
+            event = dict(session_id=key, cwd=str(tmp_path), hook_event_name="UserPromptSubmit", prompt=message)
+            for _ in range(2):
+                reply = adapter.prompt(event)
+                assert adapter.load(key).get("requested_role") == expected, (message, reply)
+                assert "No available role" not in str(reply), message
+                if expected is None:
+                    assert not manager_session.named(message)
+
+
+def test_conflicting_names():
+    titles = {"role-a": "Implementer", "role-b": "Tester", "role-c": "Artist"}
+    assert named_role.assignment("Artist, draw a cat", titles)[0] == "role-c"
+    role, reason = named_role.assignment("Be the implementer and be the tester", titles)
+    assert not role and "role-a" in reason and "role-b" in reason
+    assert named_role.assignment("Take the role of astronaut", titles)[1]
+    assert named_role.assignment("As the astronaut role", titles)[1]
+    assert named_role.mentions("have the producer inspect this", "producer")
+    assert not named_role.mentions("have the producer screen fixed", "producer")
+    assert named_role.assignment("Read: check this", {"role-lead": "Lead"}) == (None, None)
+    assert named_role.next_task("chat", {"tasks": 1}, {"studio_project": "test"}, "role-b")
+    assert not named_role.next_task("chat", {"tasks": 1}, {"studio_project": "test", "managed": True}, "role-b")
+
+
+@pytest.mark.parametrize("message", [
+    "Switch to implementer.py", "You are the implementer?", "    Be the implementer",
+    "Switch to implementer.py: file not found", "Log:\nBe the implementer",
+])
+def test_no_edit_role_on_admission(host, message):
+    host.prompt(message)
+    assert host.session()["role_id"] != "role-implementer"
+    host.prompt(message)
+    assert host.session()["role_id"] != "role-implementer"
+
+
+def test_ordinary_be_request_can_start_a_task(host):
+    host.prompt("Review the login form")
+    adapter = host.adapter()
+
+    command = adapter.command("new-task", "--session", SESSION, '--task "Please be brief and fix the menu"')
+    assert host.policy("Bash", command=command)[0] != "deny"

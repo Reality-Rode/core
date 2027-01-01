@@ -383,7 +383,7 @@ def test_a_session_with_assigned_paths_cannot_go_around_them(fire):
     assert not any(_refusal(fire, _shell(command)) for command in commands)
     _limit(fire, assigned_paths=["src/"])
     assert all("cannot be checked" in _refusal(fire, _shell(command)) for command in commands)
-    assert _refusal(fire, _shell("pytest -q")) is None
+    assert _refusal(fire, _shell("pytest -q"))
     assert _refusal(fire, _shell(f"python -m pipeline.codex_hook new-task --session {SESSION} --task x"))
     assert _refusal(fire, _shell(f"python -m pipeline.opencode_hook new-task --session {SESSION} --task x"))
 
@@ -499,17 +499,32 @@ def test_only_an_offered_pending_code_in_this_chat_counts(fire):
 
     assert not approve("1234abcd")
     tool = {"tool_name": "other_write_it", "tool_input": {"path": "a"}}
-    code = _refusal(fire, tool).split("`allow ")[1][:8]
+    reason = _refusal(fire, tool)
+    assert "until the task or role changes" in reason
+    code = reason.split("`allow ")[1][:8]
     fire("UserPromptSubmit", session_id="other", prompt="Review the login form")
     assert not approve(code, session_id="other")
     assert not approve(code, agent_id=AGENT)
     assert approve(code)
     assert not approve(code)
     assert not _refusal(fire, tool)
-    assert _refusal(fire, {**tool, "tool_input": {"path": "b"}})
+    assert not _refusal(fire, {**tool, "tool_input": {"path": "b"}})
     fire("SubagentStart", agent_id=AGENT, agent_type="rr-reviewer")
     agent = dict(agent_id=AGENT, agent_type="rr-reviewer")
     own = _refusal(fire, tool, **agent).split("`allow ")[1][:8]
     assert approve(own)
     assert not _refusal(fire, tool, **agent)
-    assert _refusal(fire, {**tool, "tool_input": {"path": "c"}}, **agent)
+    assert not _refusal(fire, {**tool, "tool_input": {"path": "c"}}, **agent)
+    _limit(fire, role_id="role-planner")
+    assert _refusal(fire, tool)
+
+
+@pytest.mark.parametrize("message", ["\x60allow {}\x60", "allow {}."])
+def test_approval_spelling_and_actor(fire, message):
+    fire("UserPromptSubmit", session_id="chat-agent", prompt="Review the login form")
+    tool = _shell("Set-Content test x")
+    reason = _refusal(fire, tool, session_id="chat-agent")
+    code = reason.split("\x60allow ")[1][:8]
+    fire("UserPromptSubmit", session_id="chat-agent", prompt=message.format(code))
+    assert not _refusal(fire, tool, session_id="chat-agent")
+    assert _refusal(fire, tool, session_id="chat", agent_id="agent")
