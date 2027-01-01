@@ -24,7 +24,7 @@ A session with recorded turns cannot change feature through `admit`, because its
 - **Projects page:** its cache is rebuilt once.
 - **Cost and efficiency, Activity:** not changed here. Cost by feature follows separately.
 
-Checks on Linux after merging main: 1061 affected tests passed and 1 was skipped. On Windows before that merge, 2174 passed and 2 failed; both also fail without this change.
+Checks: all 18 GitHub checks passed before the last merge of main. The affected tests passed again on Linux after it.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
