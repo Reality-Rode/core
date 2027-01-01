@@ -10,6 +10,7 @@ const READING = new Set(["codesearch", "glob", "grep", "invalid", "list", "list_
 // What a chat waits for. The dashboard shows it.
 const NOTICES = { "permission.asked": "permission_prompt", "permission.replied": "permission_closed",
   "question.asked": "question_asked", "question.replied": "question_closed", "question.rejected": "question_closed" }
+const FORKED = / \(fork #\d+\)$/ // OpenCode marks a copied chat only in its title.
 const STEP = 10_000 // Tokens. The size of the conversation is checked again after this much growth.
 const POSIX = /(^|[\\/])(ba|z)?sh(\.exe)?$/i
 const quoted = (part, posix) => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", posix ? `'"'"'` : "''")}'`
@@ -64,7 +65,7 @@ export const create = (launcher) => async ({ client, directory }) => {
     for (;;) {
       const { data } = await client.session.get({ path: { id } })
       if (!data) return
-      if (!data.parentID) return { id, title: data.title }
+      if (!data.parentID) return { id, forked: FORKED.test(data.title) }
       id = data.parentID
     }
   }
@@ -74,7 +75,7 @@ export const create = (launcher) => async ({ client, directory }) => {
     // OpenCode does not wait for events. An old size that is read during a compaction would bring the warning back.
     if (name !== "SessionStart") await session.compacting
     const usage = session.usage.splice(0)
-    const reply = await hook(name, { ...named(id, session), session_title: session.title, ...event, usage })
+    const reply = await hook(name, { ...named(id, session), forked: session.forked, ...event, usage })
     if (!reply.usage_saved) session.usage.unshift(...usage)
     return reply
   }
@@ -126,7 +127,7 @@ export const create = (launcher) => async ({ client, directory }) => {
       const first = !session?.owner
       if (first) {
         const main = await owner(id)
-        sessions.set(id, session = { owner: main?.id, title: main?.title, usage: [] })
+        sessions.set(id, session = { owner: main?.id, forked: main?.forked, usage: [] })
       }
       if (!session.owner) {
         session.notice = "RealityRode is not active: OpenCode did not return this session. Tell the user, who can send the message again."
@@ -192,12 +193,19 @@ export const create = (launcher) => async ({ client, directory }) => {
       const session = sessions.get(id)
       if (!session?.owner) return
       const main = session.owner === id
-      if (event.type === "session.updated" && main && info?.title) session.title = info.title
       if (NOTICES[event.type]) {
         // One after another, so that a quick answer cannot be overtaken by its question.
-        const notice = { ...named(id, session), notification_type: NOTICES[event.type] }
-        session.notices = Promise.resolve(session.notices).then(() => hook("Notification", notice))
-        await session.notices
+        // An agent's prompts belong to the chat that the user sees, and several can be open at once.
+        const chat = sessions.get(session.owner) ?? session
+        const open = chat.open ??= new Map()
+        const { id: asked, requestID } = event.properties
+        if (event.type.endsWith(".asked")) open.set(asked, event.type.split(".")[0])
+        else open.delete(requestID)
+        const kinds = [...open.values()]
+        const notice = { ...named(id, session), notification_type: NOTICES[event.type],
+          still_open: kinds.includes("question") ? "question" : kinds[0] }
+        chat.notices = Promise.resolve(chat.notices).then(() => hook("Notification", notice))
+        await chat.notices
       }
       if (event.type === "message.updated") measure(session, info)
       if (event.type === "session.compacted") {
@@ -205,6 +213,7 @@ export const create = (launcher) => async ({ client, directory }) => {
         session.compacting = report("SessionStart", id, session, { source: "compact" })
         await show(await session.compacting)
       }
+      if (event.type === "session.idle" && main) session.open?.clear()
       if (event.type === "session.idle") await show(await report(main ? "Stop" : "SubagentStop", id, session, {}))
       if (event.type === "session.deleted") {
         sessions.delete(id)

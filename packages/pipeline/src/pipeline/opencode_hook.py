@@ -17,8 +17,6 @@ from . import chat_signals, claude_hook, claude_usage, codex_hook
 _PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to):[^\S\n]*(\S.*?)\s*$", re.MULTILINE)
 _POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
 _KNOWLEDGE = "realityrode-knowledge_"
-_NO_TITLE = re.compile(r"(New|Child) session - \d{4}-")  # Until OpenCode has written one.
-_FORKED = re.compile(r" \(fork #\d+\)$")
 
 
 class Adapter(codex_hook.AskInChat):
@@ -26,6 +24,7 @@ class Adapter(codex_hook.AskInChat):
     app_id = "opencode"
     notices = ("Notification",)  # The plugin sends these for OpenCode's own questions and permission prompts.
     question_tool = "question"
+    reports_answers = True
     provider = "opencode"  # The plugin names the provider of each session's model.
     module = "pipeline.opencode_hook"
     drafts = "opencode-sessions"
@@ -44,12 +43,8 @@ class Adapter(codex_hook.AskInChat):
         return event
 
     def inherits(self, event: dict[str, Any]) -> bool:
-        # OpenCode says it only in the title. An agent never starts with a copy.
-        return not event.get("agent_id") and bool(_FORKED.search(str(event.get("session_title") or "")))
-
-    def title(self, event: dict[str, Any]) -> object:
-        title = str(event.get("session_title") or "")
-        return None if _NO_TITLE.match(title) else title
+        # The plugin reads it from the title. An agent never starts with a copy.
+        return not event.get("agent_id") and event.get("forked") is True
 
     def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
               *, unsure: bool = False) -> dict[str, Any]:

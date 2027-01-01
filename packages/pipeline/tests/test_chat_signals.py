@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -261,15 +262,20 @@ def test_a_damaged_wait_is_replaced_or_cleared(chat, content):
     assert chat.wait() is None
 
 
+def _link(path, target):
+    path.parent.mkdir(exist_ok=True)
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(target)], check=True, capture_output=True)
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
 def test_a_linked_folder_is_never_written_to(chat, tmp_path):
     chat.prompt()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     for name in ("waiting", "chat-names"):
-        if os.name == "nt":
-            subprocess.run(["cmd", "/c", "mklink", "/J", str(chat.data / name), str(elsewhere)], check=True, capture_output=True)
-        else:
-            (chat.data / name).symlink_to(elsewhere, target_is_directory=True)
+        _link(chat.data / name, elsewhere)
     assert chat.fire("Stop", session_title="A title") == {}
     with pytest.raises(OSError):
         chat.notice("permission_prompt")
@@ -535,15 +541,6 @@ def test_the_note_names_the_commands_for_the_main_chat_only(chat):
     assert len(note) + len(added[2]) - 1 < 450
 
 
-def _codex_title(chat, monkeypatch):
-    home = chat.root / "codex"
-    home.mkdir()
-    monkeypatch.setenv("CODEX_HOME", str(home))
-    lines = [{"id": AGENT, "thread_name": "Another"}, {"id": SESSION, "thread_name": "Old"},
-             {"id": SESSION, "thread_name": "Login work"}, {"id": AGENT, "thread_name": f"About {SESSION}"}]
-    (home / "session_index.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines) + "{cut " + SESSION)
-
-
 def _grok_title(chat, manual=True):
     (chat.root / "summary.json").write_text(json.dumps({"generated_title": "Login work", "title_is_manual": manual}))
 
@@ -571,18 +568,22 @@ def other(chat, monkeypatch, capsys):
     (opencode_hook, "opencode", ("Notification", {"notification_type": "permission_prompt"})),
     (grok_hook, "grok-build", ("Notification", {"notification_type": "permission_prompt", "message": "PRIVATE"}))])
 def test_other_applications_save_names_and_waits_too(chat, other, monkeypatch, capsys, module, app, asked):
-    _codex_title(chat, monkeypatch)
     _grok_title(chat)
-    known = {"session_title": "Login work"} if module is opencode_hook else {"transcript_path": str(chat.root / "updates.jsonl")}
+    known = {"transcript_path": str(chat.root / "updates.jsonl")}
     call = {"tool_name": "run_terminal_command" if module is grok_hook else "Bash", "tool_use_id": "1", "tool_input": {"command": "ls"}}
     other(module, "UserPromptSubmit", prompt="Implement the login form", **known)
-    assert chat.wait() is None and chat.names()["title"] == "Login work" and chat.names()["app"] == app
+    assert chat.wait() is None
+    if module is grok_hook:  # The others don't say who wrote a title.
+        assert chat.names()["title"] == "Login work" and chat.names()["app"] == app
     assert other(module, asked[0], **asked[1]) == {}
     wait = chat.wait()
     assert (wait["reason"], wait["app"], wait["session"]) == ("permission", app, SESSION) and "PRIVATE" not in json.dumps(wait)
     [row] = chat.board()["items"]
-    assert row["title"] == "Login work" and row["app"] == chat_signals.APPS[app]
+    assert ("Login work" in row["title"]) is (module is grok_hook) and row["app"] == chat_signals.APPS[app]
     seen = json.dumps(other(module, "PostToolUse", **call))
+    if module is opencode_hook:  # It reports the answer itself, and another call can end before that.
+        assert chat.reason() == "permission"
+        other(module, "Notification", notification_type="permission_closed")
     assert chat.wait() is None
     other(module, "Stop", **known)
     assert chat.reason() == "turn_ended"
@@ -599,13 +600,38 @@ def test_other_applications_save_names_and_waits_too(chat, other, monkeypatch, c
 
 
 def test_an_answer_in_opencode_ends_only_its_own_wait(chat, other):
-    other(opencode_hook, "UserPromptSubmit", prompt="Implement the login form", session_title="New session - 2027-01-01T00:00:00.000Z")
-    assert chat.names() is None
-    other(opencode_hook, "Notification", notification_type="question_asked")
-    other(opencode_hook, "Notification", notification_type="permission_closed")
-    assert chat.reason() == "question"
-    other(opencode_hook, "Notification", notification_type="question_closed")
-    assert chat.wait() is None
+    def notice(kind, still_open=None):
+        other(opencode_hook, "Notification", notification_type=kind, still_open=still_open)
+        return chat.reason() if chat.wait() else None
+
+    other(opencode_hook, "UserPromptSubmit", prompt="Implement the login form")
+    assert notice("question_asked", "question") == "question"
+    assert notice("permission_prompt", "question") == "question"
+    assert notice("question_closed", "permission") == "permission"  # An agent asked for it meanwhile.
+    first = chat.wait()
+    assert notice("permission_closed", "permission") == "permission" and chat.wait() == first
+    assert notice("permission_closed") is None
+
+
+def test_an_unusable_wait_folder_keeps_the_role_in_opencode(chat, other):
+    _link(chat.data / "waiting", chat.root)
+    reply = other(opencode_hook, "UserPromptSubmit", prompt="Implement the login form")
+    assert Path(reply["context_file"]).is_file() and "waiting_file" not in reply
+
+
+def test_a_name_and_a_title_saved_at_once_are_both_kept(chat):
+    for turn in range(10):
+        session = f"{SESSION}-{turn}"
+        together = threading.Barrier(2)
+
+        def save(**what):
+            together.wait()
+            chat_signals.save_names(chat.data, session, "claude-code", **what)
+        writers = [threading.Thread(target=save, kwargs=what) for what in ({"title": "A title"}, {"name": "a-name"})]
+        [writer.start() for writer in writers]
+        [writer.join() for writer in writers]
+        saved = json.loads((chat.data / "chat-names" / f"{chat_signals.entry_name(session)}.json").read_text(encoding="utf-8"))
+        assert (saved["title"], saved["name"]) == ("A title", "A name")
 
 
 def test_grok_builds_own_title_form_and_last_stop_are_left_out(chat, other):

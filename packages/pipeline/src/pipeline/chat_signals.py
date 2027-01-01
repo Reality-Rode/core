@@ -84,16 +84,24 @@ def _write(path: Path, entry: dict[str, Any]) -> None:
         raise
 
 
+def _alone(path: Path) -> Any:
+    """Keep two hooks from changing the same entry at the same moment. Each keeps part of what it read."""
+    from .session_management import session_file_lock
+
+    return session_file_lock(path.parent.parent, f"{path.parent.name}-{path.stem}")
+
+
 def put_wait(data: Path, chat: str, session: str, app: str, reason: str) -> None:
     """Save what a chat waits for. A less certain reason never replaces a confirmed one."""
     path = _path(data, WAITS, chat)
-    old = _read(path)
-    if old.get("session") == session:
-        known = old.get("reason")
-        # Claude Code also reports a permission prompt for a question that stays open, and Grok Build a form.
-        if known == reason or known in CONFIRMED and reason in MAYBE or known == "question" and reason in _PROMPTS:
-            return
-    _write(path, {"schema": 1, "session": session, "app": app, "reason": reason, "at": time.time()})
+    with _alone(path):
+        old = _read(path)
+        if old.get("session") == session:
+            known = old.get("reason")
+            # Claude Code also reports a permission prompt for a question that stays open, and Grok Build a form.
+            if known == reason or known in CONFIRMED and reason in MAYBE or known == "question" and reason in _PROMPTS:
+                return
+        _write(path, {"schema": 1, "session": session, "app": app, "reason": reason, "at": time.time()})
     for item in path.parent.iterdir():
         try:
             if time.time() - item.lstat().st_mtime > KEEP_SECONDS:
@@ -134,14 +142,20 @@ def save_names(data: Path, session: str, app: str, *, title: object = None, name
     The place is the chat's folder and its project. The first branch found there is kept.
     """
     path = _path(data, NAMES, session)
-    old = _read(path)
-    short = clean_name(name) and clean_name(words(name or ""))
-    entry = {"schema": 1, "session": session, "app": app, "title": clean_name(title) or old.get("title"),
-             "name": short or old.get("name"), "branch": old.get("branch"), "repository": old.get("repository")}
-    if place and not entry["branch"] and (found := branch_of(*place)):
-        entry["branch"], entry["repository"] = found
-    if entry != old and any(entry[key] for key in ("title", "name", "branch")):
-        _write(path, entry)
+    short, title = clean_name(name) and clean_name(words(name or "")), clean_name(title)
+
+    def changed() -> dict[str, Any] | None:
+        old = _read(path)
+        entry = {"schema": 1, "session": session, "app": app, "title": title or old.get("title"),
+                 "name": short or old.get("name"), "branch": old.get("branch"), "repository": old.get("repository")}
+        if place and not entry["branch"] and (found := branch_of(*place)):
+            entry["branch"], entry["repository"] = found
+        return entry if entry != old and any(entry[key] for key in ("title", "name", "branch")) else None
+
+    if changed():  # Most replies add nothing.
+        with _alone(path):
+            if entry := changed():
+                _write(path, entry)
     return bool(short)
 
 
@@ -246,7 +260,12 @@ def signal(folder: Path, event: dict[str, Any], started: float, app: str = "clau
     state, data = found
     notice, chat = event.get("notification_type"), folder.name
     if notice in _CLOSED:
-        return clear_wait(data, chat, (_CLOSED[notice],))
+        left = event.get("still_open")  # Another prompt, or one of an agent.
+        if left != _CLOSED[notice]:
+            clear_wait(data, chat, (_CLOSED[notice],))
+        if left in CONFIRMED and not left_out(state):
+            put_wait(data, chat, state["harness_session"], app, left)
+        return
     if event.get("hook_event_name") == "PermissionRequest":
         reason = "permission"
     else:
@@ -273,6 +292,8 @@ def after(adapter: Any, event: dict[str, Any]) -> None:
         return
     state, data = found
     if tool:
+        if adapter.reports_answers:
+            return  # Another call can finish while a prompt is open.
         arguments = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
         command = str(arguments.get("command") or "")
         # RealityRode's own commands can record a question, so their result must not clear it.
@@ -295,9 +316,12 @@ def after(adapter: Any, event: dict[str, Any]) -> None:
 
 
 def wait_file(folder: Path) -> Path | None:
-    """Return where a chat's wait is saved."""
-    found = _draft(folder)
-    return _path(found[1], WAITS, folder.name) if found else None
+    """Return where a chat's wait is saved, or None if it can't be."""
+    try:
+        found = _draft(folder)
+        return _path(found[1], WAITS, folder.name) if found else None
+    except OSError:
+        return None
 
 
 def closed(folder: Path) -> None:

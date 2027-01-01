@@ -14,8 +14,8 @@ QUESTION = {"question": "Which PRIVATE color?", "header": "Color",
             "options": [{"label": "Red", "description": "Warm"}, {"label": "Blue", "description": "Cool"}]}
 
 
-@pytest.mark.parametrize("answer", ["once", "reject"])
-def test_prompts_and_questions_show_until_they_are_answered(opencode, installed, answer):  # noqa: F811
+@pytest.mark.parametrize("answer, together", [("once", False), ("reject", False), ("once", True)])
+def test_prompts_and_questions_show_until_they_are_answered(opencode, installed, answer, together):  # noqa: F811
     def waits(reason=None):
         """OpenCode does not wait for the plugin's events."""
         deadline = time.monotonic() + 15
@@ -25,7 +25,8 @@ def test_prompts_and_questions_show_until_they_are_answered(opencode, installed,
                 return found
             time.sleep(0.05)
 
-    script = steps(call("ask", "question", questions=[QUESTION]), shell("make", "mkdir made-dir"))
+    asks = call("ask", "question", questions=[QUESTION]), shell("make", "mkdir made-dir")
+    script = (lambda request: [] if request.result("ask") else list(asks)) if together else steps(*asks)
     open_url = build_opener(ProxyHandler({})).open
     with opencode.model(script) as (port, _):
         server = subprocess.Popen([*opencode.command, "serve"], cwd=opencode.project,
@@ -54,6 +55,8 @@ def test_prompts_and_questions_show_until_they_are_answered(opencode, installed,
                 "parts": [{"type": "text", "text": "Implement the PRIVATE form"}]}))
             turn.start()
             question = pending("question")
+            if together:  # Both stay open. The question comes first.
+                pending("permission")
             seen = [waits("question")]
             ask(f"/question/{question}/reply", {"answers": [["Red"]]})
             permission = pending("permission")
@@ -67,8 +70,8 @@ def test_prompts_and_questions_show_until_they_are_answered(opencode, installed,
             server.wait(timeout=30)
     assert [[wait["reason"] for wait in found] for found in seen] == [["question"], ["permission"], ["turn_ended"]]
     assert all((wait["app"], wait["session"]) == ("opencode", session) for found in seen for wait in found)
-    [name] = [json.loads(path.read_text(encoding="utf-8")) for path in (installed / "chat-names").glob("*.json")]
-    assert name["title"] == "done"  # The stand-in's answer to the request for a title.
+    # OpenCode wrote a title from the first message by now.
+    assert not any("done" in path.read_text(encoding="utf-8") for path in (installed / "chat-names").glob("*.json"))
 
 
 def test_a_closed_run_waits_for_nothing(opencode, installed):  # noqa: F811
