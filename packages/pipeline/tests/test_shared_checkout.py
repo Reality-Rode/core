@@ -326,7 +326,7 @@ def test_only_active_sessions_in_the_same_checkout_count(tmp_path):
     age("two", 30)
     assert "shared_checkout" not in admit("three")
     team.record("three", f"read_file {DOC}")
-    assert "shared_checkout" in admit("four")
+    assert "shared_checkout" not in admit("four")  # The last turn was recorded.
     age("three", 2)
     age("four", 30)
     assert "shared_checkout" not in admit("five")

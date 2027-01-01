@@ -51,7 +51,7 @@ If an `AGENTS.md` file tells Codex to run `session_hook admit` and `record`, rem
 - In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
 - In a game project, the Producer's chat can register new tasks without asking you. It stays the Producer, with the same limits. It still can't edit code, and any command that could change its role, folders or code still asks you.
 - **If a role has assigned paths**, patches to other files are stopped. Other shell commands can still write there, and the record reports it.
-- **A finished task** is recorded by Codex with its outcome, or with `$realityrode:complete`. Codex may ask you to allow the command, because it saves outside your project. A task that is never completed is saved later with an unknown outcome.
+- **A finished task** is recorded by Codex with its outcome, or with `$realityrode:complete`. Codex may ask you to allow the command, because it saves outside your project. If a chat ends or goes quiet for a day with an unfinished task, another chat saves it with an unknown outcome after one of its replies.
 - **For a new task or another role**, ask Codex. Its session notes hold the commands.
 - **Agents** that Codex starts get their own role and record. In a game project, an agent without its own role takes the chat's role. An agent may edit the chat's folders if its role allows that. See [role agents](#role-agents) to choose the role by name.
 - **A session that grows too large** gets a warning during the work, by default at 100,000 and 150,000 tokens. You and Codex both see it. Compacting clears it.
@@ -86,4 +86,5 @@ Remove the plugin before you move or delete the RealityRode folder. Codex blocks
 - **The check can miss an edit.** Codex runs a call if the hook takes longer than a minute or its Python program is gone. The record still reports changed files that the role does not allow.
 - Token use appears in the usage report only for sessions inside the RealityRode folder. For other projects it shows as unavailable.
 - Role instructions use some of your Codex usage in every session.
+- To group work on the Projects page, Codex can run the `feature --session <key> --name "<name or id>"` command in its session notes once at the start, adding `--new` to create a feature.
 - Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. They also hold the chat's Git branch and whether it is waiting for you, which the dashboard's [Projects page](ui-spec.md#needs-you) shows. The name of a new task is the short summary Codex gives it.

@@ -167,6 +167,25 @@ def test_handoff_past_last_step_marks_workflow_complete(tmp_path: Path):
     assert done["step"] == 6
 
 
+def test_record_actions_text_and_json(monkeypatch, tmp_path):
+    from pipeline import team_directories
+
+    monkeypatch.setattr(team_directories, "_registry_path", lambda root: tmp_path / "profile/team-directories/test.json")
+    kdir = _find_knowledge_dir(Path(__file__))
+    admit_session("test", "build", knowledge_dir=kdir, data_dir=tmp_path)
+    received = []
+
+    def record(session, actions, **kwargs):
+        received.append(actions)
+        return {"ok": True}
+
+    monkeypatch.setattr("pipeline.session_hook.record_session", record)
+    for raw in (" read_file, ,edit_file,", "read_file", '["a,b", "c"]', '{"tool":"Edit","path":"a,b"}'):
+        assert session_hook_main(["--knowledge-dir", str(kdir), "--data-dir", str(tmp_path),
+                                  "record", "--session", "test", "--actions", raw, "--repo", str(tmp_path)]) == 0
+    assert received == [["read_file", "edit_file"], ["read_file"], ["a,b", "c"], [{"tool": "Edit", "path": "a,b"}]]
+
+
 def test_record_pass_and_miss_and_shell_note(tmp_path: Path):
     kdir = _find_knowledge_dir(Path(__file__))
     admit_session("sess-3", "x" * 100, knowledge_dir=kdir, data_dir=tmp_path)

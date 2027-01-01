@@ -182,6 +182,14 @@ class Adapter(AskInChat):
                 return {**event, "cwd": state["project"], "call_folder": event.get("cwd")}
         return event
 
+    def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
+        command = super()._admission(key, state, label, text)
+        # Codex has no --claude-session for the harness to inherit a feature from. This reads one session and refuses nothing.
+        previous = self.load(state["parent"] or key) if state["parent"] or state["tasks"] > 1 else None
+        if previous and previous["harness_session"] != state["harness_session"]:
+            command.append(f"--feature-from={previous['harness_session']}")
+        return command
+
     def measured(self, key: str, state: dict[str, Any]) -> list[str]:
         return []  # The harness reads Codex's own log.
 
