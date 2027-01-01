@@ -2455,7 +2455,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             <ErrorBanner message={promotionError} title="Promotion error" />
             {proposalDetail.proposal.status === "staged" && (!ownerReview || canManageDocuments) ? (
               <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
-                <button type="button" disabled={busy}
+                <button type="button" disabled={busy || Boolean(refinement) || Boolean(refineFeedback.trim())}
+                  title={refinement || refineFeedback.trim() ? "Refreshing would clear your refinement" : undefined}
                   className="rr-focus rounded-control border border-border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
                   onClick={() => void handleOpenProposal(proposalDetail.proposal.id)}>Refresh review</button>
                 <button

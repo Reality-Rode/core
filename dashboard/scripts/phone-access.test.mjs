@@ -398,7 +398,7 @@ test("proposals that need the PC can't be approved, even by a direct request", a
   await refused(/already promoted/);
   state.all.one = { ...ready, live_changed: true };
   await refused(/changed after this was staged/);
-  const order = { position: 2, total: 2, changed: false, missing: [], waiting_on: [{ id: "two", kind: "role", target_id: "role-two" }] };
+  const order = { position: 2, total: 2, changed: false, missing: [], waiting_on: [{ id: "two", kind: "role", target_id: "role-two", any_of: ["two"] }] };
   state.all.one = { ...ready, order };
   await refused(/Approve the role “[^”]+” first/);
   state.all.one = { ...ready, order: { ...order, waiting_on: [], missing: [{ kind: "policy", target_id: "policy-gone" }] } };

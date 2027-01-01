@@ -47,7 +47,7 @@ test("a proposal is held back unless its whole review allows approval", () => {
 test("a proposal waits for the ones it needs, and is held with them", () => {
   const place = (position, kind, id, needs, rest = {}) => detail(id, {
     proposal: { kind, target_id: id, target_relpath: id + ".md", attach_roles: [], order: { position } }, diffs: {},
-    order: { position, total: 4, changed: false, missing: [], waiting_on: needs.map(need => ({ id: need, kind: "role", target_id: need })) },
+    order: { position, total: 4, changed: false, missing: [], waiting_on: needs.map(need => ({ id: need, kind: "role", target_id: need, any_of: [need, need + "-newer"] })) },
     ...rest,
   });
   const check = all => Object.fromEntries(holdReasons(all.map(item => item.proposal),
@@ -60,6 +60,8 @@ test("a proposal waits for the ones it needs, and is held with them", () => {
   assert.match(check([flow, free]).flow, /Approve the role “ROLE” first/);
   assert.equal(holdReasons([role.proposal], { role: { detail: role, blockers: clear } }, "alpha", nameOf, (_, id) => id, ["rule"]).get("role"), null,
     "one approved earlier in this batch no longer holds back those that need it");
+  const newer = place(2, "role", "role-newer", []);
+  assert.equal(check([flow, newer]).flow, null, "another proposal for the same role is enough");
   const unsafe = check([flow, role, { ...rule, security_weakening_detected: true }, free]);
   assert.match(unsafe.role, /“RULE” first/);
   assert.match(unsafe.flow, /“ROLE” first/);

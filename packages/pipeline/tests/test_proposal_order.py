@@ -168,6 +168,44 @@ def test_a_role_edit_that_waits_still_goes_before_a_policy_attached_to_it(org):
     assert move_proposal(org.knowledge_dir, attached, 1, order(org), org) == order(org) == [attached, needed, edit]
 
 
+def test_a_move_does_not_allow_a_conflict_that_came_later(org):
+    assert approve(org, stage(org, "role", "role-live"))["ok"]
+    org = resolve_org(org.code_root, org.org_id)
+    policy = stage(org, "policy", "policy-new")
+    edit = stage(org, "role", "role-live", "Better text.")
+    alone = stage(org, "role", "role-alone")
+    move_proposal(org.knowledge_dir, alone, 1, order(org), org)
+    assert order(org) == [alone, policy, edit]
+    stage(org, "policy", "policy-new", pid=policy, attach=["role-live"])
+    assert order(org) == [alone, edit, policy]
+
+
+def test_a_reviewed_policy_goes_before_changes_to_the_roles_that_use_it(org):
+    for pid in (stage(org, "policy", "policy-live"), stage(org, "role", "role-live", required_ids=["policy-live"])):
+        assert approve(org, pid)["ok"]
+        org = resolve_org(org.code_root, org.org_id)
+    attached = stage(org, "policy", "policy-new", attach=["role-live"])
+    revision = stage_proposal(
+        kind="policy", target_id="policy-live", artifact_markdown=document("policy", "policy-live", "Better text."),
+        knowledge_dir=org.knowledge_dir, review_policy=True, org=org,
+    )["proposal"]["id"]
+    edit = stage(org, "role", "role-live", "Better text.", required_ids=["policy-live"])
+    assert order(org) == [revision, edit, attached]
+    review = get_proposal(org.knowledge_dir, revision, include_preview=True, org=org)["policy_review_revision"]
+    assert promote_proposal(org.knowledge_dir, revision, org=org, reviewed_policy_revision=review)["ok"]
+    for pid in (edit, attached):
+        assert not plan(org.knowledge_dir, org)[pid]["changed"]
+        assert approve(org, pid)["ok"]
+
+
+def test_either_proposal_for_a_role_satisfies_a_workflow(org):
+    older, newer = stage(org, "role", "role-new"), stage(org, "role", "role-new", "Other text.")
+    flow = stage(org, "workflow", "flow-new", steps=["role-new"])
+    waiting = plan(org.knowledge_dir, org)[flow]["waiting_on"]
+    assert len(waiting) == 1 and set(waiting[0]["any_of"]) == {older, newer}
+    assert move_proposal(org.knowledge_dir, flow, 2, order(org), org)[1] == flow == order(org)[1]
+
+
 def test_a_workflow_cannot_use_a_proposed_role_that_starts_later(org):
     flow_role = stage(org, "role", "role-new")
     flow = stage(org, "workflow", "flow-new", steps=["role-new"])

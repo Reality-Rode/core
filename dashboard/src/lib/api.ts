@@ -558,7 +558,8 @@ export type ProposalOrder = {
   total: number;
   /** The live document is no longer the one this proposal was based on. */
   changed: boolean;
-  waiting_on: { id: string; kind: string; target_id: string }[];
+  /** Any proposal in `any_of` creates the document. `id` is the oldest of them. */
+  waiting_on: { id: string; kind: string; target_id: string; any_of: string[] }[];
   missing: { kind: string; target_id: string }[];
 };
 

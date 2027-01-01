@@ -108,51 +108,59 @@ def proposed_ids(kdir: Path) -> set[Ref]:
     return {ref for ref in staged if ref[1] not in live}
 
 
-def _saved_order(kdir: Path) -> list[str]:
+def _saved_order(kdir: Path) -> tuple[list[str], set[tuple[str, str]]]:
+    """The owner's order, and the conflicts that the owner accepted with it."""
     try:
         saved = json.loads((kdir / "proposals" / ORDER_FILE).read_text(encoding="utf-8"))
-        return list(dict.fromkeys(_strings(saved["order"])))
+        return list(dict.fromkeys(_strings(saved["order"]))), {(first, then) for first, then in saved["allowed"]}
     except (OSError, ValueError, KeyError, TypeError):
-        return []  # Without the owner's moves, the default order still respects every dependency.
+        return [], set()  # Without the owner's moves, the default order still respects every dependency.
 
 
-def _attaches_after(kdir: Path, policy: dict[str, Any], role: dict[str, Any]) -> bool:
-    """Whether the policy adds itself to a role that the other proposal replaces."""
+def _goes_first(kdir: Path, first: dict[str, Any], then: dict[str, Any]) -> bool:
+    """Whether approving these the other way round would undo or break the first one."""
+    attached = (then.get("attach_roles") or []) if then["kind"] == "policy" else []
+    scope = first.get("policy_scope") or first.get("manager_scope")
+    if first["kind"] == "policy" and isinstance(scope, dict):
+        # A reviewed policy is tied to the exact roles that use it, so it goes before anything that changes them.
+        bound = set(_strings(scope.get("roles"))) - set(first.get("attach_roles") or [])
+        return bool(bound.intersection([then["target_id"]] if then["kind"] == "role" else attached))
     return (
-        policy["kind"] == "policy" and role["kind"] == "role" and role["target_id"] in (policy.get("attach_roles") or [])
+        # An edit replaces the whole role, so it would take off a policy that was attached after it was written.
+        first["kind"] == "role" and first["target_id"] in attached
         # These are tied to the exact role they were based on, so either order needs a new proposal.
-        and not policy.get("manager_scope") and not policy.get("policy_scope")
-        and ("policy", policy["target_id"])
-        not in references("role", _frontmatter(kdir / "proposals" / role["id"] / "artifact.md"))
+        and not then.get("manager_scope") and not then.get("policy_scope")
+        and ("policy", then["target_id"])
+        not in references("role", _frontmatter(kdir / "proposals" / first["id"] / "artifact.md"))
     )
 
 
-def _arrange(kdir: Path, staged: list[dict[str, Any]], waits: dict[str, list[str]]) -> list[str]:
-    def default(meta):
-        return _RANK[meta["kind"]], str(meta.get("created_at") or ""), meta["id"]
+def _conflicts(kdir: Path, metas: dict[str, dict[str, Any]]) -> set[tuple[str, str]]:
+    return {(a, b) for a in metas for b in metas if a != b and _goes_first(kdir, metas[a], metas[b])}
 
-    metas = {meta["id"]: meta for meta in staged}
-    order = [pid for pid in _saved_order(kdir) if pid in metas]
-    saved = {pid: index for index, pid in enumerate(order)}
-    for meta in sorted(staged, key=default):
-        if meta["id"] not in saved:
-            rank = _RANK[meta["kind"]]
-            after = [index for index, pid in enumerate(order)
-                     if _RANK[metas[pid]["kind"]] <= rank or _attaches_after(kdir, meta, metas[pid])]
-            before = [index for index, pid in enumerate(order) if _attaches_after(kdir, metas[pid], meta)]
-            order.insert(before[0] if before else after[-1] + 1 if after else 0, meta["id"])
-    # Role edits that should go before the policy attached to them, unless the owner put the policy first.
-    edits = {pid: {
-        other for other in order if _attaches_after(kdir, metas[pid], metas[other])
-        and not (pid in saved and other in saved and saved[pid] < saved[other])
-    } for pid in order}
-    # A later edit can add a dependency that the saved order does not respect.
+
+def _arrange(kdir: Path, metas: dict[str, dict[str, Any]], waits: dict[str, list[list[str]]]) -> list[str]:
+    def default(pid):
+        return _RANK[metas[pid]["kind"]], str(metas[pid].get("created_at") or ""), pid
+
+    saved, allowed = _saved_order(kdir)
+    order = [pid for pid in saved if pid in metas]
+    for pid in sorted(metas.keys() - set(order), key=default):
+        rank = _RANK[metas[pid]["kind"]]
+        after = [index for index, other in enumerate(order) if _RANK[metas[other]["kind"]] <= rank]
+        order.insert(after[-1] + 1 if after else 0, pid)
+    conflicts = _conflicts(kdir, metas) - allowed
+    # Take the next one that has what it needs, and if possible one that no other should go before.
     result: list[str] = []
     while order:
-        ready = [pid for pid in order if set(result).issuperset(waits[pid])] or order
-        result.append(next((pid for pid in ready if edits[pid].issubset(result)), ready[0]))
+        ready = [pid for pid in order if _met(waits[pid], result)] or order
+        result.append(next((pid for pid in ready if not any((other, pid) in conflicts for other in order)), ready[0]))
         order.remove(result[-1])
     return result
+
+
+def _met(needs: list[list[str]], done: list[str]) -> bool:
+    return all(any(pid in done for pid in options) for options in needs)
 
 
 def _changed(kdir: Path, meta: dict[str, Any]) -> bool:
@@ -184,13 +192,13 @@ def plan(kdir: Path, org: OrgPaths | None = None) -> dict[str, dict[str, Any]]:
         live = _live_ids(kdir) | mandatory_ids(org)
         unmet = {pid: {ref for ref in refs if ref[1] not in live} for pid, refs in unmet.items()}
 
-    # If two proposals create the same document, either can satisfy the reference. Name the older one.
-    providers: dict[Ref, dict[str, Any]] = {}
+    # If two proposals create the same document, either can satisfy the reference. The older one is named.
+    providers: dict[Ref, list[str]] = {}
     for meta in sorted(staged, key=lambda item: (str(item.get("created_at") or ""), item["id"])):
-        providers.setdefault((meta["kind"], meta["target_id"]), meta)
-    waits = {pid: sorted({providers[ref]["id"] for ref in refs if ref in providers}) for pid, refs in unmet.items()}
+        providers.setdefault((meta["kind"], meta["target_id"]), []).append(meta["id"])
+    waits = {pid: [providers[ref] for ref in sorted(refs) if ref in providers] for pid, refs in unmet.items()}
     metas = {meta["id"]: meta for meta in staged}
-    order = _arrange(kdir, staged, waits)
+    order = _arrange(kdir, metas, waits)
     result = {}
     for position, pid in enumerate(order, 1):
         try:
@@ -199,7 +207,8 @@ def plan(kdir: Path, org: OrgPaths | None = None) -> dict[str, dict[str, Any]]:
             changed = False
         result[pid] = {
             "position": position, "total": len(order), "changed": changed,
-            "waiting_on": [{key: metas[other][key] for key in ("id", "kind", "target_id")} for other in waits[pid]],
+            "waiting_on": [{**{key: metas[options[0]][key] for key in ("id", "kind", "target_id")}, "any_of": options}
+                           for options in waits[pid]],
             "missing": [{"kind": kind, "target_id": key} for kind, key in sorted(unmet[pid]) if (kind, key) not in providers],
         }
     return result
@@ -231,9 +240,13 @@ def move_proposal(kdir: Path, proposal_id: str, position: int, seen: list[str], 
     order.insert(position - 1, proposal_id)
     for pid in order:
         for other in places[pid]["waiting_on"]:
-            if order.index(other["id"]) > order.index(pid):
+            if not _met([other["any_of"]], order[:order.index(pid)]):
                 raise ValueError(f"The {_names([other])} must stay first, because a later proposal needs it.")
-    authoring._atomic_write_text(kdir / "proposals" / ORDER_FILE, json.dumps({"order": order}, indent=2) + "\n")
+    metas = {meta["id"]: meta for meta in _staged(kdir)}
+    allowed = sorted(pair for pair in _conflicts(kdir, metas) if order.index(pair[0]) > order.index(pair[1]))
+    authoring._atomic_write_text(
+        kdir / "proposals" / ORDER_FILE, json.dumps({"order": order, "allowed": allowed}, indent=2) + "\n",
+    )
     return order
 
 
