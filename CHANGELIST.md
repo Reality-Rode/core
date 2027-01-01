@@ -21,4 +21,6 @@ Managed workflow runs. Runs whose roles have no preference work as before, and n
 - An offline `mock` step names no provider, so it is not checked.
 - A retry keeps the provider of its step, so it is not checked again. A changed role already stops an active run.
 - A managed step can run only on Codex or Claude Code. If the owner requires another provider, the refusal says to use an ordinary session.
-- Studio has no field for an exception. Dispatch such a step from the command line.
+- Studio shows only the refusal code and has no field for an exception. Dispatch such a step from the command line.
+- A step that an older version assigned before this update is not checked when it is retried.
+- The saved model is the one that was requested. Tests run Codex's own protocol with a stand-in for its program, not with a real account.

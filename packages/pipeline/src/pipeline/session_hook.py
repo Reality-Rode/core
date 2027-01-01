@@ -3696,6 +3696,8 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     command = args.operation
     if args.team is not None and command not in {"preview", "start"}:
         raise ValueError("REFUSE_REQUEST: --team is available for preview and start")
+    if args.provider_exception and (command != "dispatch" or args.provider == "mock"):
+        raise ValueError("REFUSE_REQUEST: --provider-exception is only for the dispatch of a step to a real provider")
     if command not in _WORKFLOW_WORKER_OPERATIONS:
         access.require_operator()
     if command in {"preview", "start", "inspect", "recovery", "pause-expired", "feedback"}:
@@ -3728,8 +3730,6 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
 
         options["codex_connection"] = connection
     controller = access.controller(private_dispatch=command in {"dispatch", "retry-dispatch"}, **options)
-    if args.provider_exception and command != "dispatch":
-        raise ValueError("REFUSE_REQUEST: --provider-exception is only for dispatch")
     if command in ("preview", "start") and not args.task:
         raise ValueError("REFUSE_WORKFLOW: --task is required")
     if command == "preview":
@@ -3745,7 +3745,7 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
             for effect in controller.store.list_outbox(args.run)
         ]
         preferences = [
-            {"step_id": assignment["step_id"], "attempt": assignment["attempt"], **event["data"]["provider_preference"]}
+            {"step_id": assignment["step_id"], "agent_id": assignment["agent_id"], "attempt": assignment["attempt"], **event["data"]["provider_preference"]}
             for event in controller.store.list_events(args.run) if event["data"].get("provider_preference")
             and (assignment := controller.store.get_assignment(event["data"]["assignment_id"]))
         ]

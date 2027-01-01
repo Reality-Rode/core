@@ -636,7 +636,7 @@ class WorkflowController:
             _refuse("REFUSE_POLICY", "the role cannot submit from this assignment")
         # A refusal here uses no attempt and opens no provider. A retry keeps the provider, so it is not checked again.
         preference = provider_preference.managed_step(
-            preview_pack, step["role_id"], binding, paths, self.repository, provider_exception)
+            preview_pack, step["role_id"], binding, paths, provider_exception)
         connection = None
         if live:
             connection = stack.enter_context(self._open_connection(binding))

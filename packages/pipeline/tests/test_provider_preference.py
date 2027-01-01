@@ -1,4 +1,5 @@
 """An owner's choice of provider for a role is checked when work starts, and recorded."""
+from contextlib import contextmanager
 import json
 import shutil
 
@@ -7,10 +8,12 @@ import yaml
 from knowledge.provider_preferences import ALIASES, normalize
 
 from pipeline import authoring, injector, provider_preference, session_hook
+from pipeline.codex_provider import CodexProvider
 from pipeline.organization_manager import manager_request
 from pipeline.provider_preference import managed_step
 from pipeline.workflow_controller import provider_binding
 from pipeline.workflow_spec import WorkflowContractError
+from test_codex_provider import FakeAppServer, completed, item
 from test_claude_hook import context, host  # noqa: F401
 from test_organization_manager import approve, install, scope  # noqa: F401
 from test_team_admission import _document, artist_project, harness  # noqa: F401
@@ -439,19 +442,19 @@ def test_a_managed_step_checks_the_preference_before_it_uses_an_attempt(managed,
     saved = [event["data"].get("provider_preference") for event in controller.store.list_events("live") if event["type"] == "assigned"]
     assert saved == [None, found]
     assert managed_step({"provider_preferences": normalize([{"use": ["anthropic/claude-opus-5-6"]}])}, "role-next", claude,
-                        [], controller.repository, None)["status"] == "different"  # The right provider with another model.
+                        [], None)["status"] == "different"  # The right provider with another model.
 
 
-def test_a_managed_run_says_when_it_cannot_use_the_required_provider(tmp_path, monkeypatch):
+def test_a_managed_run_says_when_it_cannot_use_the_required_provider(monkeypatch):
     monkeypatch.delenv(provider_preference.EXCEPTION_VARIABLE, raising=False)
     codex = provider_binding("default", "codex-local", "gpt")
     rules = [{"use": ["xai"], "max_files": 1, "require": True}, {"use": ["openai"]}]
     pack = {"provider_preferences": normalize(rules)}
     with pytest.raises(WorkflowContractError, match="A managed run can't use that provider"):
-        managed_step(pack, "role-a", codex, ["src/a.py"], tmp_path, None)
-    assert managed_step(pack, "role-a", codex, ["src/a.py", "src/b.py"], tmp_path, None)["status"] == "followed"
-    assert "The size of this job is not known" in managed_step(pack, "role-a", codex, [], tmp_path, None)["note"]
-    assert managed_step(pack, "role-a", provider_binding("default", "mock"), ["src/a.py"], tmp_path, None) is None
+        managed_step(pack, "role-a", codex, ["src/a.py"], None)
+    assert managed_step(pack, "role-a", codex, ["src/a.py", "src/b.py"], None)["status"] == "followed"
+    assert "The size of this job is not known" in managed_step(pack, "role-a", codex, [], None)["note"]
+    assert managed_step(pack, "role-a", provider_binding("default", "mock"), ["src/a.py"], None) is None
 
 
 def test_the_command_line_allows_and_shows_an_exception_for_a_managed_step(tmp_path, monkeypatch, capsys):
@@ -468,9 +471,73 @@ def test_the_command_line_allows_and_shows_an_exception_for_a_managed_step(tmp_p
     step = ("--provider", "codex-local", "--model", "fixture", "--request-json", '{"expected_version":1}')
     assert cli("dispatch", *step)["error"].startswith("REFUSE_PROVIDER_PREFERENCE")
     assert "provider_preferences" not in cli("inspect")
-    for operation in ("inspect", "resume"):
-        assert cli(operation, "--provider-exception", "Once")["error"].startswith("REFUSE_REQUEST")
+    for refused in (("inspect",), ("recovery",), ("resume",), ("dispatch", "--provider", "mock")):
+        assert cli(*refused, "--provider-exception", "Once")["error"].startswith("REFUSE_REQUEST")
     with pytest.raises(ZeroDivisionError):
         cli("dispatch", *step, "--provider-exception", "Allowed once")
     shown, = cli("inspect")["provider_preferences"]
+    assert (shown["step_id"], shown["agent_id"]) == ("first", "role-first")
     assert (shown["step_id"], shown["attempt"], shown["status"], shown["exception"]) == ("first", 1, "exception", "Allowed once")
+
+
+def _codex(answer):
+    """Run Codex's own protocol up to a stand-in for its program, with the isolation check that comes first."""
+    fake = FakeAppServer()
+
+    @contextmanager
+    def connection(binding):
+        with CodexProvider(binding, transport_factory=lambda: fake) as client:
+            client.probe(synthetic_input="fixture", timeout_seconds=5)
+            fake.events = [item("agentMessage", thread_id="thread-2", phase="final_answer", text=json.dumps(answer)),
+                           completed(thread_id="thread-2")]
+            yield client
+
+    return fake, connection
+
+
+@pytest.mark.parametrize("rule,status", [
+    ({"use": ["codex/codex-default"]}, "followed"), ({"use": ["codex/gpt-other"]}, "different"), ({"use": ["xai"]}, "different"),
+    ({"use": ["xai"], "max_files": 1}, "unknown-size"), ({"use": ["nobody"], "require": True}, "invalid"),
+    ({"use": ["xai"], "reason": "key sk-abcdefghijklmnop1234567890"}, "different"), (None, None),
+    ({"use": ["xai"], "require": True}, "refused"),
+])
+def test_a_managed_step_runs_through_codex(managed, monkeypatch, rule, status):
+    controller, paths, _ = managed
+    monkeypatch.delenv(provider_preference.EXCEPTION_VARIABLE, raising=False)
+    if rule:
+        _prefer(paths["knowledge_dir"] / "role-first.md", rule)
+    fake, controller.codex_connection = _codex({
+        "action": "submit", "reject": None, "message": None,
+        "submit": {"artifact_id": "first", "content": "verified", "finding_dispositions": []}})
+    assert ("role-first" in controller.preview("implement managed", "managed").get("provider_preferences", {})) == bool(rule)
+    controller.start("live", "implement managed", "managed")
+    binding = provider_binding("default", "codex-local", "codex-default")
+    if status == "refused":
+        with pytest.raises(WorkflowContractError, match="^REFUSE_PROVIDER_PREFERENCE"):
+            controller.dispatch("live", expected_version=1, provider=binding)
+        assert fake.sent == [] and controller.inspect("live")["attempts"] == {}
+        return
+    result = controller.dispatch("live", expected_version=1, provider=binding)
+    assert controller.inspect("live")["active_step_id"] == "next" and fake.closed
+    found = result.get("provider_preference")
+    assert (found and found["status"]) == status
+    assert "abcdefghijklmnop" not in json.dumps([result, controller.store.list_events("live")])
+
+
+def test_a_worker_is_checked_for_its_own_files(managed, monkeypatch):
+    controller, paths, _ = managed
+    monkeypatch.delenv(provider_preference.EXCEPTION_VARIABLE, raising=False)
+    _prefer(paths["knowledge_dir"] / "role-first.md", {"use": ["xai"], "max_files": 1, "require": True}, {"use": ["openai"]})
+    workflow = paths["knowledge_dir"] / "workflows" / "managed.md"
+    spec = json.loads(workflow.read_text(encoding="utf-8").split("\n")[1])
+    spec["steps"][0].update(exclusive_paths=["Makefile", "LICENSE", "README"], workers=[
+        {"id": "one", "assigned_paths": ["Makefile"]}, {"id": "two", "assigned_paths": ["LICENSE", "README"]}])
+    workflow.write_text(f"---\n{json.dumps(spec)}\n---\nManaged workflow.", encoding="utf-8")
+    controller.start("live", "implement managed", "managed")
+    codex = provider_binding("default", "codex-local", "gpt")
+    for worker, message in (("one", "REFUSE_PROVIDER_PREFERENCE"), ("two", "REFUSE_TOOL_ISOLATION")):  # The second gets further.
+        controller.codex_connection = lambda binding: FixtureConnection()
+        with pytest.raises(WorkflowContractError, match=f"^{message}"):
+            controller.dispatch("live", expected_version=1, provider=codex, worker_id=worker)
+    pack = {"provider_preferences": normalize([{"use": ["xai"], "max_files": 1}, {"use": ["openai"]}])}
+    assert managed_step(pack, "role-a", codex, ["src/"], None)["status"] == "followed"
