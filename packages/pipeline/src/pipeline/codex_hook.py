@@ -103,7 +103,7 @@ class Adapter(AskInChat):
     provider = "openai"
     module = "pipeline.codex_hook"
     drafts = "codex-sessions"
-    context_limit = 16_000  # Leaves room for longer characters.
+    context_limit = 16_500  # Leaves room for longer characters.
     events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
 
     # Tools that cannot change project files themselves. An agent they start has its own role.
