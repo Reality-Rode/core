@@ -207,8 +207,8 @@ def _token_use(adapter: claude_hook.Adapter, session: str | None) -> Check:
         problems.append(f"The receiver saves to another organization, so sessions of {org} are not measured. One receiver "
                         f"serves one organization. To change it, stop it and run {start}.")
     if problems:
-        return "WARN", name, (f"Not fully set up. {' '.join(problems)} `/realityrode:repair` can do this and asks before "
-                              "each change. See docs/claude-usage.md.")
+        return "WARN", name, (f"Nothing is broken and no repair is needed. This optional part is not fully set up. {' '.join(problems)} "
+                              "If you want it, `/realityrode:repair` can do this and asks before each change. See docs/claude-usage.md.")
     if session and claude_hook._ID.fullmatch(session):
         state = adapter.load(session)
         owner = adapter.owner(session, state)[0] if state else session
@@ -316,6 +316,7 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None) -> in
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     args.launcher = [*launcher, "hook"] if launcher else None
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"  # Windows would prefer a `git` or `claude` from the project folder.
     try:
         adapter = claude_hook.Adapter(args)
     except RecordsLocationError as exc:

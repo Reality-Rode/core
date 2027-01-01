@@ -36,6 +36,7 @@ class AskInChat(claude_hook.Adapter):
     """For an application whose hooks can refuse a call, but cannot ask the user about it."""
 
     permission_note = ""
+    other_tools = claude_hook._OTHER_TOOLS
 
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
         allowed = _ALLOWED.fullmatch(str(event.get("prompt") or ""))
