@@ -199,9 +199,9 @@ export const create = (launcher) => async ({ client, directory }) => {
         const chat = sessions.get(session.owner) ?? session
         const open = chat.open ??= new Map()
         const { id: asked, requestID } = event.properties
-        if (event.type.endsWith(".asked")) open.set(asked, event.type.split(".")[0])
+        if (event.type.endsWith(".asked")) open.set(asked, { id, kind: event.type.split(".")[0] })
         else open.delete(requestID)
-        const kinds = [...open.values()]
+        const kinds = [...open.values()].map((prompt) => prompt.kind)
         const notice = { ...named(id, session), notification_type: NOTICES[event.type],
           still_open: kinds.includes("question") ? "question" : kinds[0] }
         chat.notices = Promise.resolve(chat.notices).then(() => hook("Notification", notice))
@@ -213,7 +213,11 @@ export const create = (launcher) => async ({ client, directory }) => {
         session.compacting = report("SessionStart", id, session, { source: "compact" })
         await show(await session.compacting)
       }
-      if (event.type === "session.idle" && main) session.open?.clear()
+      if (event.type === "session.idle" || event.type === "session.deleted") {
+        // A prompt of a stopped agent can end without an answer.
+        const open = sessions.get(session.owner)?.open
+        for (const [asked, prompt] of open ?? []) if (main || prompt.id === id) open.delete(asked)
+      }
       if (event.type === "session.idle") await show(await report(main ? "Stop" : "SubagentStop", id, session, {}))
       if (event.type === "session.deleted") {
         sessions.delete(id)
