@@ -12,6 +12,7 @@ from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
 
+from . import provider_preference
 from . import workflow_engine as engine
 from . import workflow_references as references
 from .authoring import _authoring_data_lock, require_complete_library
@@ -294,6 +295,9 @@ class WorkflowController:
         preview, _ = self._resolve(task, workflow_id, self._authorization())
         if not preview["workflow"]["legacy"] or team_id is not None:
             preview["team_id"] = self._resolve_team(preview["workflow"]["workflow_id"], team_id)
+        if not preview["workflow"]["legacy"] and (preferences := provider_preference.other_roles(
+                self.knowledge_dir, [step["role_id"] for step in preview["workflow"]["steps"]], None)):
+            preview["provider_preferences"] = preferences
         return preview
 
     def _resolve_team(self, workflow_id: str, team_id: str | None) -> str | None:
@@ -576,10 +580,10 @@ class WorkflowController:
 
     def dispatch(
         self, run_id: str, *, expected_version: int, provider: Mapping[str, object],
-        worker_id: str | None = None,
+        worker_id: str | None = None, provider_exception: str | None = None,
     ) -> Record:
         with ExitStack() as stack:
-            return self._dispatch(stack, run_id, expected_version, provider, worker_id)
+            return self._dispatch(stack, run_id, expected_version, provider, worker_id, provider_exception)
 
     def _reference_permission(self, run: Record, assignment: Record):
         grant = self.live_read(run, assignment) if self.live_read else None
@@ -591,7 +595,7 @@ class WorkflowController:
 
     def _dispatch(
         self, stack: ExitStack, run_id: str, expected_version: int, provider: Mapping[str, object],
-        worker_id: str | None,
+        worker_id: str | None, provider_exception: str | None,
     ) -> Record:
         run = self.inspect(run_id)
         task, authority = self._policy_snapshot(run)
@@ -630,6 +634,9 @@ class WorkflowController:
         )
         if "submit" not in preview_pack["permissions"]["allowed_actions"]:
             _refuse("REFUSE_POLICY", "the role cannot submit from this assignment")
+        # A refusal here uses no attempt and opens no provider. A retry keeps the provider, so it is not checked again.
+        preference = provider_preference.managed_step(
+            preview_pack, step["role_id"], binding, paths, provider_exception)
         connection = None
         if live:
             connection = stack.enter_context(self._open_connection(binding))
@@ -638,12 +645,13 @@ class WorkflowController:
         assignment = engine.create_assignment(
             self.store, run_id=run_id, expected_version=expected_version,
             step_id=step["step_id"], agent_id=worker, provider=binding,
-            input_artifact_ids=[entry["artifact_id"] for entry in artifacts],
+            input_artifact_ids=[entry["artifact_id"] for entry in artifacts], provider_preference=preference,
         )
         dispatch = self._dispatch_payload(run, assignment, task, handoff=handoff, challenge=challenge)
         self._policy(self.inspect(run_id))
         if connection is not None:
-            return self._execute_live(connection, dispatch, expected_version=assignment["run_version"])
+            outcome = self._execute_live(connection, dispatch, expected_version=assignment["run_version"])
+            return {**outcome, "provider_preference": preference} if preference else outcome
         effect = self._pending_dispatch(assignment)
         self._claim_dispatch(dispatch, effect, assignment["run_version"])
         return dispatch
