@@ -927,6 +927,8 @@ _FIND_TESTS = {"-iname", "-ipath", "-maxdepth", "-mindepth", "-name", "-not", "-
 _READING_GIT = {"blame", "diff", "grep", "log", "ls-files", "ls-tree", "merge-base", "rev-parse", "show", "status"}
 # Options that write a file or start another program. Git accepts shortened option names.
 _ACTING_OPTION = re.compile(r"--(ou|op|ext|textc|pre$|pre=|hostname-bin)|-O")
+# PowerShell passes `a,-i` to a program as two arguments, and cmd.exe drops a `^`.
+_HIDDEN_OPTION = re.compile(r",-|^\^+-|^-.*\^")
 _UNUSUAL = re.compile(r"[<>`$(){}\r\n]|(?<!&)&(?!&)")
 _PLAIN_ARGUMENTS = re.compile(r"[A-Za-z0-9 _=-]*")
 
@@ -941,7 +943,9 @@ def _only_reads(command: str) -> bool:
     for part in re.split(r"&&|[|]{1,2}|;", command):
         # Quotes and backslashes can hide an option from this check, but not from the shell.
         words = re.sub(r"[\"'\\]", "", part).split()
-        if not words or any(_ACTING_OPTION.match(word) for word in words):
+        if not words or any(_ACTING_OPTION.match(word) or _HIDDEN_OPTION.search(word) for word in words):
+            return False
+        if words[0] in ("sed", "find") and "^" in part:
             return False
         if words[0] == "git":
             if words[1:2] == ["--no-pager"]:

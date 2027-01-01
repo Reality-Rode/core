@@ -6,6 +6,7 @@ A reviewer, planner or tester in Codex can now read files the way Codex usually 
 
 - `claude_hook.py` accepts more PowerShell commands that only select, sort, measure or show what another command read.
 - `sed` passes only as `sed -n` with plain line numbers and file names. `find` passes only with tests for name, path, type and depth.
+- An option hidden behind a comma or a caret, such as `a,-i`, is refused for every reading command. PowerShell would pass it on as an option of its own.
 - Everything else still goes to the user, including `sed -i`, `find -delete`, `find -exec`, `Out-File` and unquoted patterns that could turn into an option.
 
 ## Why
