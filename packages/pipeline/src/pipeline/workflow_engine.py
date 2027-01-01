@@ -956,7 +956,7 @@ def _live_participants(db: sqlite3.Connection, run: Record, step_id: str, now: d
 
 def create_message_assignment(
     store: WorkflowStore, *, run_id: str, expected_version: int, step_id: str,
-    agent_id: str, provider: Mapping[str, object],
+    agent_id: str, provider: Mapping[str, object], provider_preference: Record | None = None,
 ) -> Record:
     """Activate a declared peer for messaging without granting workflow ownership."""
     agent_id = _require_text(agent_id, "REFUSE_ASSIGNMENT", "agent_id")
@@ -965,22 +965,29 @@ def create_message_assignment(
         _version(run, expected_version)
         active = run["active_step_id"]
         peers = run["message_assignment_ids"]
-        if run["status"] != "running" or run["revoked"] or step_id in peers or step_id == active:
+        binding = _provider(run, provider)
+        live = binding["transport_kind"] in LIVE_TRANSPORTS
+        allowed_states = _ACTIVE if live else {"running"}
+        if run["status"] not in allowed_states or run["revoked"] or step_id in peers or step_id == active:
             _fail("REFUSE_CHANNEL", "peer is not currently assignable")
         edges = run["spec"]["communication"]["edges"]
-        if not any({edge["from_step_id"], edge["to_step_id"]} == {active, step_id} for edge in edges):
+        if live:
+            _edge(run, active, step_id, "question")
+            _edge(run, step_id, active, "answer")
+        elif not any({edge["from_step_id"], edge["to_step_id"]} == {active, step_id} for edge in edges):
             _fail("REFUSE_CHANNEL", "peer has no declared channel to the active step")
         step = _step(run, step_id)
         _paths(step, agent_id)
         assignment = _assignment_record(
-            run, step, agent_id, _provider(run, provider), 0, predecessor=[],
+            run, step, agent_id, binding, 0, predecessor=[],
             paths=[], actions=["message"],
         )
         assignment["required_checks"] = []
         write_assignment(db, assignment)
         peers[step_id] = assignment["assignment_id"]
         _event(db, run, _key(), "message_peer_assigned", {"type": "peer", "assignment": assignment},
-               data={"assignment_id": assignment["assignment_id"]})
+               data={"assignment_id": assignment["assignment_id"],
+                     **({"provider_preference": provider_preference} if provider_preference else {})})
         return assignment
 
 

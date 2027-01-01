@@ -3621,6 +3621,7 @@ def run_completion_hook_session(
 _WORKFLOW_REQUEST_FIELDS = {
     "dispatch": {"expected_version", "worker_id"},
     "assign-peer": {"expected_version", "step_id", "worker_id"},
+    "answer-peer": {"expected_version", "question_id"},
     "record": {"assignment_id", "session_id", "result", "artifacts"},
     "reject": {"assignment_id", "session_id", "submission_id", "rejection"},
     "message": {"assignment_id", "session_id", "recipient_step_id", "message"},
@@ -3701,7 +3702,7 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     command = args.operation
     if args.team is not None and command not in {"preview", "start"}:
         raise ValueError("REFUSE_REQUEST: --team is available for preview and start")
-    if args.provider_exception and (command != "dispatch" or args.provider == "mock"):
+    if args.provider_exception and (command not in {"dispatch", "assign-peer"} or args.provider == "mock"):
         raise ValueError("REFUSE_REQUEST: --provider-exception is only for the dispatch of a step to a real provider")
     if command not in _WORKFLOW_WORKER_OPERATIONS:
         access.require_operator()
@@ -3721,9 +3722,13 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     from .managed_providers import CODEX, PROVIDERS, connect
 
     options = {}
-    if command in {"dispatch", "retry-dispatch"}:
+    peer_answer = command == "answer-peer"
+    if command in {"dispatch", "answer-peer", "retry-dispatch"}:
         def connection(binding: dict[str, Any]):
             access.require_live(binding)
+            if peer_answer and (args.provider != binding["provider_id"] or
+                                args.model and args.model != binding["requested_model"]):
+                raise ValueError("REFUSE_PROVIDER: name the assigned live provider with --provider")
             if args.provider not in PROVIDERS:
                 if binding["provider_id"] != CODEX.provider_id:
                     raise ValueError(f"REFUSE_PROVIDER: retry this step with --provider {binding['provider_id']}")
@@ -3765,6 +3770,12 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     request = json.loads(request_json)
     if not isinstance(request, dict) or set(request) - _WORKFLOW_REQUEST_FIELDS[command]:
         raise ValueError("REFUSE_REQUEST: unexpected managed workflow request fields")
+    if command == "retry-dispatch":
+        # The original and any audited replacement share the same immutable payload.
+        peer_answer = any(
+            effect["effect_id"] == request.get("effect_id") and effect["payload"].get("turn_kind") == "peer_answer"
+            for effect in controller.store.list_outbox(args.run)
+        )
     if command in {"dispatch", "assign-peer"}:
         if args.provider == "mock":
             access.require_mock()
