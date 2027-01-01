@@ -3116,19 +3116,19 @@ def record_session(
             return {"ok": False, "error": "missing session"}
         if int(state.get("turn", 0)) != expected_turn:
             return {"ok": True, "unexpected_turn": int(state.get("turn", 0))}
+    mapped_actions, detected_shell = _normalize_actions(actions)
+    write_resources = git_attribution.explicit_writes(mapped_actions)
+    if state is not None and state.get("tool_written_files") and not state.get("completed"):
+        # A record can still be refused below. Without this, the next one could leave out the write and pass.
+        if git_attribution.remember_writes(state, write_resources):
+            _save_state(ddir, session_id, state, atomic=True)
+            state = _load_state(ddir, session_id)
     if refusal := _studio_resume_refusal(state):
         return refusal
     if review_decision is not None and (
         state is None or state.get("session_id") != session_id or worktree is not None or experiment_id is not None
     ):
         return {"ok": False, "error": "Review decisions require an admitted organization-local reviewer"}
-    mapped_actions, detected_shell = _normalize_actions(actions)
-    write_resources = git_attribution.explicit_writes(mapped_actions)
-    if state is not None and state.get("tool_written_files") and not state.get("completed"):
-        # A record can still be refused below. Without this, the next one could leave out the write and pass.
-        if git_attribution.remember_writes(state, write_resources):
-            _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-            state = _load_state(ddir, session_id)
     initial_state = json.dumps(state, sort_keys=True) if review_decision is not None else None
     manager = manager_session.is_manager_state(state)
     parsed_assigned = _parse_assigned_paths(assigned_paths)

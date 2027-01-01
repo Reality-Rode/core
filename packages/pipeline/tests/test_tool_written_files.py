@@ -1,5 +1,6 @@
 """Files that the project's tools write do not fail a session, if the organization's owner listed them."""
 import contextlib
+import json
 import os
 
 import pytest
@@ -93,7 +94,9 @@ def test_a_deleted_or_replaced_file_still_fails(listed, change):
                                     "edit_file game/" + LISTED, "edit_file *.asset", "edit_file " + LISTED + ".",
                                     "edit_file " + LISTED + "::$DATA", "edit_file ProjectSettings./PackageManagerSettings.asset. .",
                                     "edit_file ProjectSettings/PACKAG~1.ASS", "edit_file /mnt/other/" + LISTED,
-                                    "edit_file /mnt/other/ProjectSettings/"))
+                                    "edit_file /mnt/other/ProjectSettings/",
+                                    f"edit_file /mnt/other/{LISTED}, src/a.py", f"edit_file src/a.py /mnt/other/{LISTED}",
+                                    f"edit_file src/a.py;/mnt/other/{LISTED}", 'edit_file path="/mnt/other/ProjectSettings"'))
 def test_an_unclear_report_keeps_the_session_responsible(listed, role, report):
     cli, project, _ = listed
     cli("admit", *role, session="s")
@@ -112,6 +115,22 @@ def test_a_refused_record_still_counts_as_a_report(listed, extra):
     assert not record(cli, "s", "read_file a")["passed"]
 
 
+@pytest.mark.parametrize("field", ("reset_required", "acknowledged"))
+def test_a_record_refused_for_a_reset_still_counts_as_a_report(listed, field):
+    cli, project, org = listed
+    cli("admit", *ENGINEER, session="s")
+    write(project, LISTED, "new")
+    path, = org.rglob("s.json")
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    stopped = {"reset_required": True} if field == "reset_required" else {"intervention": {"acknowledged": True}}
+    path.write_text(json.dumps(saved | {"watchdog": stopped}), encoding="utf-8")
+    cli("record", "--actions", f"edit_file {LISTED}", "--outcome", "passed", session="s", ok=False)
+    after = json.loads(path.read_text(encoding="utf-8"))
+    assert after["git_declared_writes"] == [LISTED]
+    path.write_text(json.dumps(after | {"watchdog": {}}), encoding="utf-8")
+    assert not record(cli, "s", "read_file a")["passed"]
+
+
 def test_a_report_before_the_change_counts_too(listed):
     cli, project, _ = listed
     cli("admit", *ENGINEER, session="s")
@@ -125,7 +144,7 @@ def test_a_clear_report_about_something_else_does_not_matter(listed, tmp_path):
     cli("admit", *ENGINEER, session="s")
     write(project, "src/a.py")
     write(project, LISTED, "new")
-    for path in ("src/a.py", "src/removed.py", "src", str(tmp_path / "notes.txt")):
+    for path in ("src/a.py", "src/removed.py", "src", str(tmp_path / "notes.txt"), "src/a.py, src/b.py:12", 'path="src/a.py"'):
         assert record(cli, "s", f"edit_file {path}")["passed"], path
 
 

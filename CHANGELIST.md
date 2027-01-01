@@ -4,7 +4,7 @@ An organization's owner can list files that the project's tools write by themsel
 
 ## Changes
 
-- [`packages/knowledge/src/knowledge/org_schema.py:L84`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/knowledge/src/knowledge/org_schema.py#L84) adds `tool_written_files` to `org.yaml`: up to 50 exact files. Patterns, links out of the project and names that Windows reads differently are refused.
+- [`packages/knowledge/src/knowledge/org_schema.py:L84`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/knowledge/src/knowledge/org_schema.py#L84) adds `tool_written_files` to `org.yaml`: up to 50 exact files. Patterns, paths that leave the project and names that Windows reads differently are refused.
 - [`packages/pipeline/src/pipeline/git_enforcement.py:L672`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/pipeline/src/pipeline/git_enforcement.py#L672) puts a changed file from the list under `external.tool_written` and names it in the reason. The file must be a plain file on disk and in Git.
 - [`packages/pipeline/src/pipeline/session_hook.py:L109`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/pipeline/src/pipeline/session_hook.py#L109) reads the list for records, handoffs and rework. Only files that were listed when the session started count.
 - [`packages/pipeline/src/pipeline/git_attribution.py:L120`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/pipeline/src/pipeline/git_attribution.py#L120) finds reported writes that don't say where. A session that reports one can't use the list until its next step. Other Windows spellings of a listed file count as reporting it, and a refused record still keeps what it reported.

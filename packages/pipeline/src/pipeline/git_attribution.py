@@ -125,13 +125,13 @@ def has_unclear_write(resources: list[str], root: object, listed: list[str]) -> 
     top = Path(str(root or ""))
     names = {part for path in listed for part in same_file_name(path).split("/")} | {same_file_name(top.name)}
 
-    def clear(resource: str) -> bool:
-        if re.search(r"~\d", resource):
+    def clear(name: str) -> bool:
+        if re.search(r"~\d", name):
             return False  # A short Windows name can stand for any file.
-        declared = declared_paths([resource], root)
-        if re.match(r"(?:file://|path=)?[\"'`]?(?:/|[A-Za-z]:|\.\.[/\\])", resource.strip()):
-            name = same_file_name(resource.strip(" \"'`")).rsplit("/", 1)[-1]
-            return bool(declared) or name not in names
+        declared = declared_paths([name], root)
+        name = _clean(name)
+        if re.match(r"/|\\|[A-Za-z]:|\.\.[/\\]", name):
+            return bool(declared) or same_file_name(name).rsplit("/", 1)[-1] not in names
         for path in declared:
             target = top / path
             try:
@@ -141,7 +141,20 @@ def has_unclear_write(resources: list[str], root: object, listed: list[str]) -> 
                 continue
         return False
 
-    return not all(clear(resource) for resource in resources)
+    def found(part: str) -> bool:
+        # A report can name several files. One that can be found says nothing about the others.
+        try:
+            if len(part.split()) < 2 or (top / _clean(part)).exists() and clear(part):
+                return clear(part)
+        except (OSError, ValueError):
+            return False
+        named = [word for word in part.split() if re.search(r"[/\\.]", word)]
+        return bool(named) and all(map(clear, named))
+
+    return not all(
+        any(parts := [part for part in re.split(r"[,;]", resource) if part.strip()]) and all(map(found, parts))
+        for resource in resources
+    )
 
 
 def remember_writes(state: dict[str, Any], resources: list[str]) -> dict[str, Any]:
@@ -160,6 +173,11 @@ def remember_writes(state: dict[str, Any], resources: list[str]) -> dict[str, An
 _WHOLE_PROJECT = "*"
 
 
+def _clean(name: str) -> str:
+    quotes = " ,;`'\""
+    return re.sub(r"^(?:file://|path=)|(?::\d+)+$", "", name.strip(quotes)).strip(quotes)
+
+
 def declared_paths(resources: list[str], root: object) -> list[str]:
     """Return the project paths and folders that a session reports writing, however it writes them.
 
@@ -170,7 +188,7 @@ def declared_paths(resources: list[str], root: object) -> list[str]:
     for resource in filter(None, (item.strip() for item in resources)):
         names = {resource, *re.split(r"[,;]\s*", resource), *(part for part in resource.split() if re.search(r"[/\\.]", part))}
         for name in names:
-            name = re.sub(r"^(?:file://|path=)|(?::\d+)+$", "", name.strip(" ,;`'\"")).replace("\\", "/")
+            name = _clean(name).replace("\\", "/")
             if not name:
                 continue
             absolute = name.startswith("/") or re.match(r"[A-Za-z]:", name) is not None

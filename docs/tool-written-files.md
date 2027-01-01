@@ -17,7 +17,7 @@ A change to a listed file then does not fail a session. The record still shows i
 
 - A change to any other file by an unknown author.
 - A change that the session itself reports making, unless the file is in its assigned folders. This also holds if the report names only the file without its folder.
-- A change in a session that reports a write without saying where, until its next step.
+- A change in a session that reports a write without a path that can be found, until its next step. A name with `~` and a digit, such as `notes~1.txt`, and a file elsewhere with the same name as a listed file count as unclear too.
 - A listed file that was deleted, replaced by a link or made executable, on disk or in Git. A file that Git already stores as executable can't use the list.
 
 ## Rules for the list
