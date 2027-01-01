@@ -75,9 +75,10 @@ class AskInChat(claude_hook.Adapter):
 
     # A permission ends with the task or role it was given for.
 
-    def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
+    def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
+              *, unsure: bool = False) -> dict[str, Any]:
         state.pop("allowed", None)
-        return super().admit(key, state, label, text)
+        return super().admit(key, state, label, text, next_role, unsure=unsure)
 
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
         state.pop("allowed", None)

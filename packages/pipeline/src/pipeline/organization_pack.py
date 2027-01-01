@@ -38,7 +38,7 @@ _KINDS = {"role", "policy", "workflow", "team", "procedure"}
 _FIELDS = {
     "id", "type", "title", "name", "department", "source", "owner", "confidence", "effective_from",
     "effective_to", "tags", "description", "injection_tags", "required_ids", "allowed_tags", "forbidden", "model_hint",
-    "model_hints", "output_contract", "routing_keywords", "routing_exclusions",
+    "model_hints", "provider_preferences", "output_contract", "routing_keywords", "routing_exclusions",
 }
 _LOCAL_FIELDS = {"organization_id", "active", "preview_only", "supersedes", "private", "portable"}
 _FEEDBACK = "policy-feedback-"

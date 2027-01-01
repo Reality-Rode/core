@@ -228,3 +228,10 @@ def test_a_compaction_ends_the_warning(fire):
     assert _record(fire)["watchdog"]["verdict"] == "ok"
     assert "systemMessage" not in call(3, 20_000) and _saved(fire)["warned"] == "ok"
     assert _record(fire)["watchdog"]["verdict"] == "ok"
+
+
+def test_the_next_task_uses_the_latest_provider(fire):
+    fire("UserPromptSubmit", prompt=IMPLEMENT, provider="xai")
+    fire("UserPromptSubmit", prompt="Go on", provider="openai")
+    assert opencode_hook.main([*fire.options, "new-task", f"--session={SESSION}", "--task=Review the diff"]) == 0
+    assert _record(fire)["provider"] == "xai" and _record(fire, f"{SESSION}-task-2")["provider"] == "openai"

@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import Any, TypeVar
 
+from .provider_preference import load as load_preferences, usual_choice
+
 try:
     import yaml
     HAS_YAML = True
@@ -239,7 +241,8 @@ def _stems_from_text(text: str) -> set[str]:
     return {_stem(tok) for tok in _tokenize(text)}
 
 
-_PROVIDER_ALIASES = {"codex": "openai", "claude": "anthropic", "claude-code": "anthropic"}
+_PROVIDER_ALIASES = {"codex": "openai", "claude": "anthropic", "claude-code": "anthropic",
+                     "grok": "xai", "grok-build": "xai"}
 
 
 def _provider_name(value: str) -> str:
@@ -283,7 +286,9 @@ def resolve_model_hint_source(role_doc, provider: str | None = None) -> tuple[st
 
 
 def resolve_model_hint(role_doc, provider: str | None = None) -> str | None:
-    return resolve_model_hint_source(role_doc, provider)[0]
+    """Return the model for a role's work in general. The owner's preference goes before the role's hints."""
+    return (usual_choice(load_preferences(role_doc.get("provider_preferences")), normalize_provider(provider))
+            or resolve_model_hint_source(role_doc, provider)[0])
 
 
 def injection_tags(fm: dict[str, Any]) -> list[str]:
@@ -334,6 +339,7 @@ def _parse_md(path: Path) -> dict[str, Any]:
         "allowed_tags": fm.get("allowed_tags", []) or [],
         "model_hint": fm.get("model_hint"),
         "model_hints": normalize_model_hints(fm.get("model_hints")),
+        "provider_preferences": fm.get("provider_preferences"),
         "output_contract": fm.get("output_contract"),
         "forbidden": fm.get("forbidden", []) or [],
         "headings": headings,
@@ -1029,6 +1035,7 @@ def build_pack(
         "model_hint": model_hint,
         "model_hint_source": hint_source,
         "model_hints": normalize_model_hints(role_doc.get("model_hints")),
+        "provider_preferences": load_preferences(role_doc.get("provider_preferences")),
         "output_contract": role_doc.get("output_contract"),
         "required_ids": required_ids,
         "injected": injected,
