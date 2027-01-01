@@ -87,19 +87,95 @@ def test_a_deleted_or_replaced_file_still_fails(listed, change):
     assert not record(cli, "s", "read_file a")["passed"]
 
 
-def test_it_covers_handoffs_and_follows_the_current_list(listed):
+@pytest.mark.parametrize("role", (ENGINEER, REVIEWER))
+@pytest.mark.parametrize("report", ("edit_file", "apply_patch", "edit_file PackageManagerSettings.asset", "edit_file unity settings",
+                                    "edit_file game/" + LISTED, "edit_file *.asset"))
+def test_an_unclear_report_keeps_the_session_responsible(listed, role, report):
+    cli, project, _ = listed
+    cli("admit", *role, session="s")
+    write(project, LISTED, "new")
+    for actions in (report, "read_file a"):
+        assert not record(cli, "s", actions)["passed"]
+
+
+def test_a_report_before_the_change_counts_too(listed):
+    cli, project, _ = listed
+    cli("admit", *ENGINEER, session="s")
+    record(cli, "s", "edit_file")
+    write(project, LISTED, "new")
+    assert not record(cli, "s", "read_file a")["passed"]
+
+
+def test_a_clear_report_about_something_else_does_not_matter(listed, tmp_path):
+    cli, project, _ = listed
+    cli("admit", *ENGINEER, session="s")
+    write(project, "src/a.py")
+    write(project, LISTED, "new")
+    for path in ("src/a.py", "src/removed.py", "src", str(tmp_path / "notes.txt")):
+        assert record(cli, "s", f"edit_file {path}")["passed"], path
+
+
+def remove_in_git(project):
+    git(project, "rm", "-q", "--cached", LISTED)
+
+
+def link_in_git(project):
+    blob = git(project, "rev-parse", f"HEAD:{OTHER}").strip()
+    git(project, "update-index", "--cacheinfo", f"120000,{blob},{LISTED}")
+
+
+def executable_in_git(project):
+    git(project, "update-index", "--chmod=+x", LISTED)
+
+
+@pytest.mark.parametrize("role", (ENGINEER, REVIEWER))
+@pytest.mark.parametrize("commit", (False, True))
+@pytest.mark.parametrize("change", (remove_in_git, link_in_git, executable_in_git))
+def test_a_normal_file_on_disk_does_not_hide_a_change_in_git(listed, role, commit, change):
+    cli, project, _ = listed
+    cli("admit", *role, session="s")
+    change(project)
+    if commit:
+        git(project, "commit", "-qm", "Change")
+    write(project, LISTED, "new")
+    result = record(cli, "s", "read_file a")
+    assert not result["passed"] and "tool_written" not in result["git_check"].get("external", {})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no executable mode")
+def test_making_the_file_executable_still_fails(listed):
+    cli, project, _ = listed
+    cli("admit", *ENGINEER, session="s")
+    (project / LISTED).chmod(0o755)
+    assert not record(cli, "s", "read_file a")["passed"]
+
+
+def test_only_files_listed_before_the_session_count(listed):
     cli, project, org = listed
     allow(org)
+    cli("admit", *ENGINEER, session="early")
+    allow(org, LISTED)
+    cli("admit", *ENGINEER, session="later")
+    write(project, LISTED, "new")
+    cli("admit", *ENGINEER, session="early")
+    assert not record(cli, "early", "read_file a")["passed"]
+    assert record(cli, "later", "read_file a")["passed"]
+    allow(org)
+    assert not record(cli, "later", "read_file a")["passed"]
+
+
+def test_it_covers_handoffs(listed):
+    cli, project, _ = listed
     cli("admit", "--task", "Dash brief")
     write(project, LISTED, "new")
-    assert not record(cli, "build", "read_file a")["passed"]
-    allow(org, LISTED)
     assert record(cli, "build", "read_file a")["passed"]
     # The next role must receive exactly what was recorded, so a later change needs a new record.
     write(project, LISTED, "newer")
     assert "Record the current candidate again" in cli("handoff", "--text", "Checked", ok=False)["error"]
     assert record(cli, "build", "read_file a")["passed"]
     assert cli("handoff", "--text", "Checked")["ok"]
+    write(project, LISTED, "newest")
+    assert record(cli, "build", "read_file a")["passed"]
 
 
 @pytest.mark.parametrize("path", (

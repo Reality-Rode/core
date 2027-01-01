@@ -107,7 +107,7 @@ def _studio_manifest(knowledge_dir: Path):
 
 
 def _tool_files(knowledge_dir: Path | None) -> list[str]:
-    """Return the files that the organization's owner listed as written by the project's tools."""
+    """Return the files that the organization's owner lists now as written by the project's tools."""
     if knowledge_dir is None or not _custom_org(knowledge_dir):
         return []
     from knowledge.org_schema import load_manifest
@@ -725,6 +725,13 @@ def _check_session_git(
         changed = [path for path in changed if not git_enforcement.is_declared(path, declared)]
         return git_attribution.attributed_paths(data, state, current, changed, session=_git_session_identity(state))
 
+    # Only files listed since the session started count, so a session can't excuse its own change by adding to the list.
+    tool_files = set(state.get("tool_written_files") or ())
+    if reports_write or state.get("git_writer_attribution_blocked") or state.get("git_unclear_write"):
+        tool_files = set()
+    if tool_files:
+        tool_files.intersection_update(_tool_files(knowledge))
+
     git_check, checked = git_enforcement.check_turn_with_snapshot(
         repo,
         state.get("git_baseline"),
@@ -738,7 +745,7 @@ def _check_session_git(
             else attributed_paths
         ),
         declared=declared,
-        tool_files=() if reports_write else _tool_files(knowledge),
+        tool_files=tool_files,
     )
     current = checked
     if studio:
@@ -2243,6 +2250,7 @@ def admit_session(
     # Preserve an existing baseline so re-admit cannot launder edits made during this step.
     # A new role starts a new step, after the old role's violations were recorded above.
     if state.get("git_baseline") is None:
+        state.setdefault("tool_written_files", _tool_files(kdir))
         state["git_baseline"] = (
             git_enforcement.snapshot(repo_root, passive=True) if project is not None
             else git_enforcement.snapshot(repo_root)
@@ -2415,6 +2423,8 @@ def switch_session(
     )
     # Refresh git_baseline and admitted_at on cross-role switch; keep same-role re-switch immutable.
     is_cross_role = prev_role is not None and target != prev_role
+    if state.get("git_baseline") is None:
+        state.setdefault("tool_written_files", _tool_files(kdir))
     if state.get("git_baseline") is None or is_cross_role:
         state["git_baseline"] = git_enforcement.snapshot(repo_root)
         git_attribution.start_step(state)
@@ -3172,6 +3182,8 @@ def record_session(
     observed_at = time.time()
     if declared := git_attribution.declared_paths(write_resources, (state.get("git_baseline") or {}).get("worktree_root")):
         state["git_declared_writes"] = sorted({*state.get("git_declared_writes", ()), *declared})
+    if git_attribution.has_unclear_write(write_resources, (state.get("git_baseline") or {}).get("worktree_root")):
+        state["git_unclear_write"] = True
     read_only = "edit-code" in forbidden if project is None else (
         not manager and not state.get("docs_only") and ("edit-code" in forbidden or not state.get("assigned_paths"))
     )

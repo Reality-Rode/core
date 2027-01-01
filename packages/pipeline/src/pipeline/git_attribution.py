@@ -35,6 +35,7 @@ def start_step(state: dict[str, Any], assigned: list[str] | None = None) -> None
     state.pop("git_writer", None)
     state.pop("git_writer_attribution_blocked", None)
     state.pop("git_declared_writes", None)
+    state.pop("git_unclear_write", None)
     state.pop("git_disputed", None)
     if (
         not state.get("role_id")
@@ -114,6 +115,25 @@ def explicit_writes(actions: list[str]) -> list[str]:
         if verb in _WRITE_ACTIONS or (verb in {"edit", "write"} and len(path.split()) <= 1):
             resources.append(path)
     return resources
+
+
+def has_unclear_write(resources: list[str], root: object) -> bool:
+    """Return True if a session reports a write, but not a file or folder that can be found."""
+    top = Path(str(root or ""))
+
+    def clear(resource: str) -> bool:
+        if re.match(r"(?:file://|path=)?[\"'`]?(?:/|[A-Za-z]:|\.\.[/\\])", resource.strip()):
+            return True  # Inside the project it is a declared path. Otherwise it is another folder.
+        for path in declared_paths([resource], root):
+            target = top / path.rstrip("/")
+            try:
+                if path == _WHOLE_PROJECT or target.exists() or ("/" in path and target.parent.is_dir()):
+                    return True
+            except (OSError, ValueError):
+                continue
+        return False
+
+    return not all(clear(resource) for resource in resources)
 
 
 _WHOLE_PROJECT = "*"

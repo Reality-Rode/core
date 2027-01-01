@@ -9,15 +9,16 @@ tool_written_files:
   - ProjectSettings/PackageManagerSettings.asset
 ```
 
-A change to a listed file then does not fail a session. The record still shows it, in the reason and under `git_check.external.tool_written`. The list applies from the next record, also for sessions that are already open. If a listed file changes between the record and the handoff, record again first.
+A change to a listed file then does not fail a session. The record still shows it, in the reason and under `git_check.external.tool_written`. A file counts for sessions that start after you list it, so that a session can't excuse its own change by adding to the list. Removing a file works at once. If a listed file changes between the record and the handoff, record again first.
 
 **List as few files as possible.** A listed file is no longer protected: if a session changes it without reporting that, the session passes too. Never list code, or files that set permissions or give instructions, such as `AGENTS.md`.
 
 ## What still fails
 
 - A change to any other file by an unknown author.
-- A change that the session itself reports making, unless the file is in its assigned folders.
-- A listed file that was deleted or replaced by a link.
+- A change that the session itself reports making, unless the file is in its assigned folders. This also holds if the report names only the file without its folder.
+- A change in a session that reports a write without saying where, until its next step.
+- A listed file that was deleted, replaced by a link or made executable, on disk or in Git. A file that Git already stores as executable can't use the list.
 
 ## Rules for the list
 
