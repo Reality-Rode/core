@@ -1439,7 +1439,10 @@ _MAKE_PREFIX = (
     r"(?:^|[:.;!\n]|\b(?:and|then) )[^\S\n]*(?:[-*] )?(?:please |now |let['\u2019]?s |(?:can|could) you (?:please )?|"
     r"(?:we|i) (?:need|want)(?: you)? to )?"
 )
-_STUDIO_EDIT_RE = re.compile(_MAKE_PREFIX + r"(?:edit|modify|import|export|merge) ", re.IGNORECASE)
+_STUDIO_EDIT_RE = re.compile(
+    _MAKE_PREFIX + r"(?:adjust|change|clean up|delete|edit|export|extend|finish|import|improve|increase|lower|merge|modify|move|"
+    r"optimi[sz]e|polish|raise|recolou?r|redo|reduce|refine|remove|rename|replace|resize|retexture|rework|scale|simplify|"
+    r"smooth|speed up|tweak|update(?! (?:me|us)\b)) ", re.IGNORECASE)
 _MAKES_RE = re.compile(
     _MAKE_PREFIX + r"(?:add|animate|build|compose|create|draw|make|model|paint|produce|rig|sculpt|texture) ", re.IGNORECASE)
 
