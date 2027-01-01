@@ -39,6 +39,8 @@ The last command can take a few minutes.
 
 ## 3. Turn it on for a project
 
+If you start sessions by hand, use the [manual session gate](#manual-session-gate) instead of installing the plugin. For automatic sessions, follow the steps below.
+
 1. Open a terminal in your project's folder and print the install commands. This changes nothing yet.
 
    **Windows (PowerShell)**
@@ -77,6 +79,28 @@ The [plugin guide](../integrations/claude-code/README.md) explains every command
 | See your sessions in the dashboard | [Dashboard](../dashboard/README.md) |
 | Measure token use and get a warning when a session grows large | [Token use](claude-usage.md) |
 | Draft roles, policies and workflows with Claude in Studio | [Studio connections](studio-connections.md) |
+
+## Manual session gate
+
+For projects that use `admit --claude-session`, run this with the Python environment that has RealityRode installed. Replace `demo` with your organization ID.
+
+```shell
+python -I -B -m pipeline.session_gate --org demo setup
+```
+
+For a source checkout, run `python -I -B integrations/claude-code/realityrode.py --org=demo gate setup` from the checkout root. Both commands only print JSON. Merge the four hook groups into the project's `.claude/settings.json`, preserving existing hooks. If upgrading, include the new `Stop` group. Check the absolute paths before sharing the file. Start Claude Code in the project folder.
+
+Claude gets an admission command at the start of the chat, on prompts and when a change is blocked. Choose a new, unique session ID because a used ID stays linked to its first chat. Fill in the task and assigned paths. Run the command on its own. The gate refuses chained commands before admission. A subagent can use the chat's open session or its own.
+
+Recognized reads and standalone session commands pass. Edit tools can also change scratch files when every target is outside the project and its linked Git worktrees. A shell command that writes files requires a session even if it writes only outside the project.
+
+The gate also accepts one literal input for `method` or `lesson`. In PowerShell, pipe a single-quoted string or single-quoted here-string to the command. In Bash or Monitor, pipe one quoted literal with `echo` or `printf '%s'`, or use a quoted here-document with the closing marker on the last line.
+
+After the gate allows a change under the chat's session, `Stop` pauses once per admission and gives Claude a `record` command. This includes changes by a subagent using the chat's session. For finished work, supply comma-separated action names such as `--actions 'edit_file,run_tests'` and choose `passed`, `failed` or `unknown`. Use the suggested `realityrode.py session record` command. The launcher splits the names before passing them to the harness, avoiding lost quotes in Windows PowerShell 5.1. The command uses the last shell that made a change and includes `--shell-ran` if applicable.
+
+If work is unfinished or waiting for an answer, Claude can stop again and leave the session open. After `record`, run `admit` again before making another change.
+
+The gate never selects a role, admits a session, enforces role limits or records work. It does not cover chats started in another folder or changes made without Claude Code's own tools.
 
 ## Update
 

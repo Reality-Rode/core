@@ -1,0 +1,397 @@
+"""Exercise manual sessions with a disposable checkout, organization and Git project."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import venv
+
+import pytest
+
+from pipeline import claude_hook
+
+ROOT = Path(__file__).resolve().parents[3]
+CHAT = "00000000-0000-4000-8000-000000000001"
+
+
+class Project:
+    def __init__(self, root):
+        self.root = root
+        self.folder = root / "test project"
+        self.folder.mkdir()
+        self.git("init")
+        self.src = root / "packages/pipeline/src"
+        shutil.copytree(ROOT / "packages/pipeline/src/pipeline", self.src / "pipeline",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        (root / "pyproject.toml").touch()
+        org = root / "orgs/demo"
+        shutil.copytree(ROOT / "templates/base-software-dev/knowledge", org / "knowledge")
+        roles = [path.stem for path in (org / "knowledge/roles").glob("*.md")]
+        (org / "org.yaml").write_text(json.dumps(dict(id="demo", name="Demo", active_roles=roles,
+                                                     target_repo={"path": str(self.folder)})))
+        self.data = org / "data"
+        self.cache = self.data / "session-gate" / f"{CHAT}.json"
+        self.python = sys.executable
+        self.launcher = root / "integrations/claude-code/realityrode.py"
+        self.launcher.parent.mkdir(parents=True)
+        shutil.copy(ROOT / "integrations/claude-code/realityrode.py", self.launcher)
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.folder, capture_output=True, check=True)
+
+    def run(self, *args, event=None):
+        if args[:2] == ("-m", "pipeline.session_hook"):
+            # Team routing uses the OS account even when HOME and USERPROFILE are set.
+            args = ("-c", "import runpy, pathlib; from pipeline import workflow_access; "
+                    "workflow_access._profile_directory = lambda: pathlib.Path.home() / '.reality-rode'; "
+                    "runpy.run_module('pipeline.session_hook', run_name='__main__')", *args[2:])
+        result = subprocess.run([self.python, "-B", *args], cwd=self.folder, input=json.dumps(event),
+                                capture_output=True, text=True, encoding="utf-8")
+        assert result.returncode == 0, result.stderr + result.stdout
+        return json.loads(result.stdout) if result.stdout.strip() else {}
+
+    def fire(self, name="PreToolUse", *, tool="Edit", args=None, org="demo", **fields):
+        event = dict(hook_event_name=name, cwd=str(self.folder), session_id=CHAT, tool_name=tool,
+                     tool_input=args or {"file_path": "src/main.py"})
+        event.update(fields)
+        return self.run("-m", "pipeline.session_gate", "--org", org, name, event=event)
+
+    def admit(self, session="one", chat=CHAT):
+        self.run("-m", "pipeline.session_hook", "admit", "--org", "demo", "--session", session,
+                 "--task", "Implement the login form", "--assigned-paths", "src", "--auto-role",
+                 "--provider", "anthropic", "--claude-session", chat)
+
+
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    for key in ("HOME", "USERPROFILE", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.setenv(key, str(tmp_path))
+    monkeypatch.delenv("RR_ORG", raising=False)
+    project = Project(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(project.src), *map(str, (ROOT / "packages").glob("*/src"))]))
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project.folder))
+    return project
+
+
+def denied(reply):
+    output = reply["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    return output["permissionDecisionReason"]
+
+
+def test_manual_lifecycle(project):
+    for name in ("SessionStart", "UserPromptSubmit"):
+        note = project.fire(name)["hookSpecificOutput"]["additionalContext"]
+        assert len(note) <= 600 and CHAT in note
+    assert not project.fire("UserPromptSubmit", prompt="<task-notification>done")
+    reason = denied(project.fire())
+    for part in (Path(sys.executable).as_posix(), "pipeline.session_hook", "--org", "demo", "admit",
+                 "--provider anthropic", "--auto-role", "--claude-session", CHAT, "--assigned-paths", "--task"):
+        assert part in reason
+    project.admit()
+    assert not project.fire()
+    cache = project.data / "session-gate" / f"{CHAT}.json"
+    assert json.loads(cache.read_bytes())["owners"][CHAT]["path"] == "one.json"
+    record = project.data / "role-sessions/one.json"
+    os.utime(record, (1, 1))  # Still found by the cached path, but never by a search.
+    assert not project.fire(args={"file_path": "outside-the-role.txt"})
+    assert not project.fire("UserPromptSubmit")
+    assert not project.fire(agent_id="child")
+    denied(project.fire(session_id="other"))
+    project.run("-m", "pipeline.session_hook", "record", "--org", "demo", "--session", "one", "--actions", "[]")
+    assert not project.fire("Stop")
+    denied(project.fire())
+    project.admit()
+    assert not project.fire()
+    assert not project.fire("SessionStart")
+    assert not project.fire()
+    assert project.fire("Stop")["decision"] == "block"
+    state = json.loads(record.read_bytes())
+    for flag in ("completed", "cancelled"):
+        record.write_text(json.dumps({**state, flag: True}))
+        denied(project.fire())
+
+
+def test_agent_and_damaged_record(project):
+    assert CHAT + "/child" in denied(project.fire(agent_id="child"))
+    project.admit("agent", CHAT + "/child")
+    assert not project.fire(agent_id="child")
+    denied(project.fire())
+    denied(project.fire(agent_id="sibling"))
+    (project.data / "role-sessions/agent.json").write_text("{")
+    denied(project.fire(agent_id="child"))
+
+
+def test_tools(project):
+    for tool in ("Read", "mcp__realityrode-knowledge__search"):
+        assert not project.fire(tool=tool)
+    for cmd in ("git status", "python -m pipeline.session_hook --help",
+                "python -P -B -m pipeline.session_hook admit --org demo --session manual",
+                r'& "C:\Program Files\Python\python.exe" -I -B -m pipeline.session_hook admit '
+                '--task "Build it" --claude-session=$env:CLAUDE_CODE_SESSION_ID',
+                'python "$env:LOCALAPPDATA/rr/realityrode.py" --org=demo session show --session x'):
+        assert not project.fire(tool="PowerShell", args={"command": cmd})
+    cmd = "python -m pipeline.session_hook admit --claude-session=$CLAUDE_CODE_SESSION_ID"
+    assert not project.fire(tool="Bash", args={"command": cmd})
+    for extra in (" && touch x", "; echo x", "\nwhoami", " | tee x", ' --task "$(touch x)"'):
+        denied(project.fire(tool="Bash", args={"command": cmd + extra}))
+    project.git("worktree", "add", "--orphan", "-b", "second", str(project.root / "second"))
+    assert not project.fire(args={"file_path": str(project.root / "scratch")})
+    outside = (project.root / "scratch").as_posix()
+    denied(project.fire(tool="Bash", args={"command": f'echo hi > "{outside}"'}))
+    denied(project.fire(tool="PowerShell", args={"command": f'Set-Content "{outside}" hi'}))
+    denied(project.fire(args={"file_path": str(project.root / "second/file")}))
+    denied(project.fire(tool="apply_patch", args={"command": "*** Add File: ../scratch\n*** Update File: main"}))
+
+
+def test_first_call_and_cutoff(project):
+    assert not project.fire(tool="Bash", args={"command": "python -m pipeline.session_hook admit --help"})
+    project.admit()
+    record = project.data / "role-sessions/one.json"
+    os.utime(record, (1, 1))
+    denied(project.fire())
+    record.touch()
+    assert not project.fire()
+
+
+def test_setup_and_failures(project):
+    direct = project.run("-m", "pipeline.session_gate", "--org", "demo", "setup")
+    assert direct["hooks"]["SessionStart"][0]["hooks"][0]["args"] == [
+        "-I", "-B", "-m", "pipeline.session_gate", "--org", "demo", "SessionStart"]
+    settings = project.run("-I", str(project.launcher), "--org=demo", "gate", "setup")
+    assert not (project.data / "session-gate").exists()
+    assert set(settings["hooks"]) == {"PreToolUse", "SessionStart", "UserPromptSubmit", "Stop"}
+    group, = settings["hooks"]["PreToolUse"]
+    assert group["matcher"] == claude_hook.POLICY_MATCHER
+    hook, = group["hooks"]
+    assert hook["onFailure"] == "block" and Path(hook["command"]) == Path(sys.executable)
+    assert str(project.launcher) in hook["args"]
+    denied(project.run(*hook["args"], event=dict(session_id=CHAT, tool_name="Bash", tool_input={"command": "touch x"})))
+    denied(project.fire(org="missing"))
+    assert project.fire("UserPromptSubmit", org="missing")["systemMessage"]
+    assert project.fire("Stop", org="missing")["systemMessage"]
+
+
+def test_parallel_calls_keep_changes(project):
+    denied(project.fire())
+    project.admit()
+    start = threading.Barrier(12)
+
+    def change(i):
+        start.wait(timeout=30)
+        if i == 0:
+            return project.fire(tool="Bash", args={"command": "touch main.py"})
+        return project.fire()
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        assert list(pool.map(change, range(12))) == [{}] * 12
+    stamp = project.cache.stat().st_mtime_ns
+    assert not project.fire()
+    assert project.cache.stat().st_mtime_ns == stamp
+    reminder = project.fire("Stop")
+    assert reminder["decision"] == "block" and "--shell-ran" in reminder["reason"]
+    assert not project.fire("Stop")
+
+
+def test_rebuild_and_separate_owners(project):
+    denied(project.fire(agent_id="child"))
+    project.admit("agent", CHAT + "/child")
+    assert not project.fire(agent_id="child")
+    agent = project.data / "role-sessions/agent.json"
+    os.utime(agent, (1, 1))
+    project.cache.write_text("{")
+    assert not project.fire(agent_id="child")
+    assert json.loads(project.cache.read_bytes())["since"] == 0
+    assert not project.fire("Stop")  # The agent has its own session.
+    project.admit()
+    assert not project.fire()
+    assert not project.fire(agent_id="child", tool="Bash", args={"command": "touch x"})
+    owners = json.loads(project.cache.read_bytes())["owners"]
+    assert owners[CHAT]["path"] == "one.json" and not owners[CHAT].get("shell")
+    assert owners[CHAT + "/child"]["path"] == "agent.json" and owners[CHAT + "/child"]["shell"]
+    assert "--shell-ran" not in project.fire("Stop")["reason"]
+
+
+def test_stop_only_after_a_change(project):
+    assert not project.fire("Stop")
+    project.admit()
+    assert not project.fire("Stop")
+    assert not project.fire(tool="Read")
+    assert not project.fire(tool="Bash", args={"command": "git status"})
+    assert not project.fire(tool="PowerShell", args={"command": "python -P -B -m pipeline.session_hook show --session one"})
+    assert not project.fire("Stop")
+    assert not project.fire(args={"file_path": str(project.root / "scratch")})
+    assert not project.fire("Stop")
+    assert not project.fire(agent_id="child")
+    assert not project.fire("Stop", stop_hook_active=True)
+    reminder = project.fire("Stop")
+    assert reminder["decision"] == "block"
+    assert "--session one" in reminder["reason"] and "--shell-ran" not in reminder["reason"]
+    assert "stop again" in reminder["reason"] and "unfinished" in reminder["reason"]
+    assert not project.fire("Stop")
+    project.admit()
+    assert not project.fire("Stop")
+    assert not project.fire()
+    assert project.fire("Stop")["decision"] == "block"
+    project.admit()
+    assert not project.fire()
+    (project.data / "role-sessions/one.json").write_text("{")
+    failure = project.fire("Stop")
+    assert "decision" not in failure and "systemMessage" in failure
+
+
+def test_generated_commands(project):
+    # Give -I a real executable with spaces and an isolated package path. No pip or installation.
+    env = project.root / "python with spaces"
+    venv.EnvBuilder(with_pip=False).create(env)
+    project.python = str(env / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+    site = next(env.glob("**/site-packages"))
+    paths = [str(project.src), *os.environ["PYTHONPATH"].split(os.pathsep), *sys.path]
+    (site / "sitecustomize.py").write_text(
+        f"import sys, pathlib\nsys.path[:0] = {paths!r}\n"
+        "from pipeline import workflow_access\n"
+        "workflow_access._profile_directory = lambda: pathlib.Path.home() / '.reality-rode'\n",
+        encoding="utf-8")
+
+    def execute(command):
+        tool = "PowerShell" if command.startswith("& ") else "Bash"
+        assert not project.fire(tool=tool, args={"command": command})
+        args = shlex.split(command.removeprefix("& "))
+        assert Path(args[0]) == Path(project.python)
+        result = subprocess.run(args, cwd=project.folder, capture_output=True, text=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    call = {"command": "touch main.py"}
+    reason = denied(project.fire(tool="Bash", args=call))
+    assert "on its own" in reason and "unique" in reason
+    admit = reason.splitlines()[-1]
+    assert not admit.startswith("& ")
+    if os.name == "nt":
+        assert denied(project.fire(tool="PowerShell", args=call)).splitlines()[-1] == "& " + admit
+    execute(admit.replace("<new unique session ID>", "new-task").replace("<task>", "Implement the login form")
+            .replace("<paths>", "src"))
+    assert not project.fire(tool="PowerShell", args={"command": "Set-Content main.py hi"})
+    assert not project.fire(tool="Bash", args=call)
+    assert not project.fire(tool="PowerShell", args={"command": "git status"})
+    reminder = project.fire("Stop")
+    assert reminder["decision"] == "block"
+    record = next(line for line in reminder["reason"].splitlines() if "--actions" in line)
+    assert "--session new-task" in record and "--shell-ran" in record
+    assert not record.startswith("& ") and "comma-separated" in reminder["reason"]
+    # The real alignment result distinguishes two actions from one string containing a comma.
+    path = project.data / "role-sessions/new-task.json"
+    state = json.loads(path.read_bytes())
+    names = ["edit_file", "run_tests"]
+    state["forbidden"] = names
+    path.write_text(json.dumps(state))
+    record = record.replace("<actions>", ",".join(names)).replace("<passed|failed|unknown>", "passed")
+    execute(record)
+    assert json.loads(path.read_bytes())["last_alignment"]["violations"][:2] == names
+    assert not project.fire("Stop")
+    denied(project.fire())
+    assert not project.fire(tool="Bash", args={"command": record.removeprefix("& ")})
+    project.admit("second")
+    assert not project.fire(tool="PowerShell", args={"command": "Set-Content src/a.py hello"})
+    ps_record = project.fire("Stop")["reason"].splitlines()[1]
+    assert ps_record.startswith("& ") == (os.name == "nt")
+    if os.name == "nt":
+        ps_record = ps_record.replace("<actions>", ",".join(names)).replace("<passed|failed|unknown>", "passed")
+        assert not project.fire(tool="PowerShell", args={"command": ps_record})
+        path = project.data / "role-sessions/second.json"
+        path.write_text(json.dumps({**json.loads(path.read_bytes()), "forbidden": names}))
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                                 ps_record + "\nexit $LASTEXITCODE"], cwd=project.folder, capture_output=True)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert json.loads(path.read_bytes())["last_alignment"]["violations"][:2] == names
+
+
+def test_long_context_never_splits_command(project):
+    def message(name, length):
+        return project.run("-c", f"import sys, runpy; sys.executable = '/' + 'x' * {length} + '/python'; "
+                           "runpy.run_module('pipeline.session_gate', run_name='__main__')",
+                           "--org", "demo", name, event={"session_id": CHAT, "tool_name": "Edit"})
+
+    command = denied(message("PreToolUse", 340)).splitlines()[-1]
+    note = message("UserPromptSubmit", 340)["hookSpecificOutput"]["additionalContext"]
+    assert len(note) <= 600 and command in note
+    fallback = message("SessionStart", 700)["hookSpecificOutput"]["additionalContext"]
+    assert len(fallback) <= 600 and "blocked change" in fallback and "xxxx" not in fallback
+
+
+def test_quoted_tasks_and_standalone_commands(project):
+    base = "python -P -B -m pipeline.session_hook "
+    for action in ("feature", "features", "lesson", "method"):
+        assert not project.fire(tool="Bash", args={"command": base + action})
+    admit = base + "admit --task "
+    for task in ('"Fix walls (part 2)"', '"Towers & walls; second pass"', "'Fix walls | gates'"):
+        assert not project.fire(tool="PowerShell", args={"command": admit + task})
+    for task in ('"Fix & test" && touch x', '"Fix; test"; touch x', '"$(touch x)"', '"$HOME"',
+                 '"use \x60whoami\x60"', r'"ambiguous \" & touch x"', '"no end', '“bad & quotes”'):
+        denied(project.fire(tool="Bash", args={"command": admit + task}))
+
+
+def test_literal_input(project):
+    cmd = "python -B -m pipeline.session_hook method --session abc --request-json -"
+    lesson = cmd.replace("method", "lesson")
+    literal = """'{"action":"list"}'"""
+    ps = "@'\r\n" + literal[1:-1] + "\r\n'@ | " + cmd
+    bash = f"printf '%s' {literal} | {lesson}"
+    doc = cmd + " <<'EOF'\n" + literal[1:-1] + "\nEOF"
+    for tool, command in (("PowerShell", ps), ("PowerShell", literal + " | " + lesson),
+                          ("Bash", bash), ("Bash", "echo " + literal + " | " + cmd),
+                          ("Bash", 'echo "plain" | ' + lesson), ("Monitor", doc)):
+        assert not project.fire(tool=tool, args={"command": command})
+    for command in (doc + "; touch x", doc + "\ntouch x", doc + "\ntouch x\nEOF",
+                    doc.replace("'EOF'", "EOF"), bash + " | tee out", bash + "\ntouch x",
+                    "echo 'data' | python other.py", "echo 'data' | cat | " + cmd,
+                    'echo "$(touch x)" | ' + cmd, 'echo "$HOME" | ' + cmd,
+                    'echo "\x60whoami\x60" | ' + cmd, literal + " | " + cmd,
+                    "echo 'a' 'b' | " + cmd, bash.replace("lesson", "record")):
+        denied(project.fire(tool="Bash", args={"command": command}))
+    for command in (ps + "\ntouch x", ps + " | " + cmd, bash, doc,
+                    '"$(touch x)" | ' + cmd, literal + " | python other.py"):
+        denied(project.fire(tool="PowerShell", args={"command": command}))
+
+
+def test_exempt_skips_existing_chat_state(project):
+    assert not project.fire(tool="Read")
+    project.cache.write_text("{")
+    # Count attempted locks even though an exempt call suppresses lookup errors.
+    code = """from pipeline import session_gate as gate
+from pathlib import Path
+def lock(*args):
+    Path('locked').touch()
+    raise AssertionError
+gate.session_file_lock = lock
+gate.main(['--org', 'demo', 'PreToolUse'])
+"""
+    assert not project.run("-c", code, event=dict(session_id=CHAT, tool_name="Read"))
+    assert not (project.folder / "locked").exists()
+    assert project.cache.read_text() == "{"
+
+
+def test_change_check_gets_record_once(project):
+    denied(project.fire())
+    project.admit()
+    code = """from pipeline import session_gate as gate
+from pathlib import Path
+read = gate.read_session_record
+reads = []
+def counted(path):
+    reads.append(path)
+    return read(path)
+def check(data, record):
+    assert reads == [data / 'role-sessions/one.json']
+    assert data == Path.cwd().parent / 'orgs/demo/data'
+    return 'temporary reason for ' + record['session_id']
+gate.read_session_record = counted
+gate._CHANGE_CHECKS.append(check)
+gate.main(['--org', 'demo', 'PreToolUse'])
+"""
+    reason = denied(project.run("-c", code, event=dict(session_id=CHAT, tool_name="Edit")))
+    assert "temporary reason for one" in reason
+    assert not project.fire("Stop")
