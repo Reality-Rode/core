@@ -713,8 +713,9 @@ def preview_proposal(
         if kind == "role":
             from .proposal_order import proposed_files, references
 
-            # The role can't be approved before its proposed policies, so test it as if they were live.
-            for proposed_relpath, text in proposed_files(kdir, references(kind, new_fm)).items():
+            # The role can't be approved before the proposed policies it adds, so test it as if they were live.
+            added = references(kind, new_fm) - references(kind, _parse_doc(old_text)[0] if old_text else None)
+            for proposed_relpath, text in proposed_files(kdir, added).items():
                 _atomic_write_text(_confined_path(tmp_kdir, proposed_relpath), text)
 
         scope = org.manifest.active_roles if kind == "policy" and org and org.manifest else None

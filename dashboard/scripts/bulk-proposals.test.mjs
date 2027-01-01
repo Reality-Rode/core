@@ -58,11 +58,16 @@ test("a proposal waits for the ones it needs, and is held with them", () => {
   assert.deepEqual(all.map(item => item.proposal).sort(approvalOrder).map(item => item.id), ["rule", "role", "flow", "free"]);
   assert.deepEqual(check(all), { rule: null, role: null, flow: null, free: null });
   assert.match(check([flow, free]).flow, /Approve the role “ROLE” first/);
-  assert.equal(holdReasons([role.proposal], { role: { detail: role, blockers: clear } }, "alpha", nameOf, (_, id) => id, ["rule"]).get("role"), null,
+  assert.equal(holdReasons([role.proposal], { role: { detail: role, blockers: clear } }, "alpha", nameOf, (_, id) => id, [rule.proposal]).get("role"), null,
     "one approved earlier in this batch no longer holds back those that need it");
   const attaching = place(1, "policy", "rule", []);
   attaching.proposal.attach_roles = ["role"];
+  assert.equal(check([attaching, role]).role, null, "the role already has the policy");
+  attaching.diffs = { "role.md": "@@ -1 +1 @@" };
   assert.match(check([attaching, role]).role, /“.*” changes this role first/);
+  const reviews = { rule: { detail: attaching, blockers: clear }, role: { detail: role, blockers: clear } };
+  assert.match(holdReasons([role.proposal], reviews, "alpha", nameOf, (_, id) => id, [attaching.proposal]).get("role"),
+    /changes this role first/, "it stays held after that approval, because its review is now old");
   const newer = place(2, "role", "role-newer", []);
   assert.equal(check([flow, newer]).flow, null, "another proposal for the same role is enough");
   const unsafe = check([flow, role, { ...rule, security_weakening_detected: true }, free]);

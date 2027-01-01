@@ -36,17 +36,19 @@ export function approvalOrder(a: AuthoringProposal, b: AuthoringProposal) {
 export function holdReasons(
   items: AuthoringProposal[], reviews: Record<string, BulkReview>, organization: string,
   nameOf: (proposal: AuthoringProposal) => string, recordName: (kind: AuthoringProposal["kind"], id: string) => string,
-  approved: Iterable<string> = [],
+  approved: AuthoringProposal[] = [],
 ) {
   const holds = new Map<string, string | null>();
-  const ahead = new Set(approved);
+  const ahead = new Set(approved.map(item => item.id));
   for (const item of [...items].sort(approvalOrder)) {
     const review = reviews[item.id];
-    // Attaching a policy rewrites the role, so an edit of that role that comes later needs a new review.
-    const attached = item.kind === "role" &&
-      items.find(other => other.kind === "policy" && ahead.has(other.id) && other.attach_roles.includes(item.target_id));
+    // Attaching a policy can rewrite the role, and then a later edit of that role needs a new review.
+    const attached = item.kind === "role" && [...approved, ...items].find(other => {
+      const first = reviews[other.id];
+      return other.kind === "policy" && ahead.has(other.id) && first && "detail" in first && first.detail.diffs?.[item.target_relpath];
+    });
     const hold = review ? holdReason(review, items, organization, nameOf, recordName, ahead) ??
-      (attached ? `“${nameOf(attached)}” changes this role first. Approve that one, then review this again.` : null) : null;
+      (attached ? `“${nameOf(attached)}” changes this role first. Review this again after that one is approved.` : null) : null;
     holds.set(item.id, hold);
     if (!hold) ahead.add(item.id);
   }

@@ -109,12 +109,15 @@ def proposed_ids(kdir: Path) -> set[Ref]:
 
 
 def proposed_files(kdir: Path, wanted: set[Ref]) -> dict[str, str]:
-    """The path and text of each wanted document that is still only a proposal."""
+    """The path and text of each wanted document that is still only a proposal. The oldest usable draft counts."""
     wanted = wanted & proposed_ids(kdir)
-    return {
-        meta["target_relpath"]: (kdir / "proposals" / meta["id"] / "artifact.md").read_text(encoding="utf-8")
-        for meta in _staged(kdir) if (meta["kind"], meta["target_id"]) in wanted
-    }
+    found: dict[str, str] = {}
+    for meta in sorted(_staged(kdir), key=lambda item: (str(item.get("created_at") or ""), item["id"])):
+        ref, draft = (meta["kind"], meta["target_id"]), kdir / "proposals" / meta["id"] / "artifact.md"
+        if ref in wanted and _active_when_approved(_frontmatter(draft)):
+            wanted.discard(ref)
+            found[meta["target_relpath"]] = draft.read_text(encoding="utf-8")
+    return found
 
 
 def _saved_order(kdir: Path) -> tuple[list[str], set[tuple[str, str]]]:
@@ -131,9 +134,15 @@ def _goes_first(kdir: Path, first: dict[str, Any], then: dict[str, Any]) -> bool
     attached = (then.get("attach_roles") or []) if then["kind"] == "policy" else []
     scope = first.get("policy_scope") or first.get("manager_scope")
     if first["kind"] == "policy" and isinstance(scope, dict):
-        # A reviewed policy is tied to the exact roles that use it, so it goes before anything that changes them.
-        bound = set(_strings(scope.get("roles"))) - set(first.get("attach_roles") or [])
-        return bool(bound.intersection([then["target_id"]] if then["kind"] == "role" else attached))
+        # A reviewed policy is tied to the exact roles that use it, so it goes before anything that changes them
+        # or makes another role use it. An edit of a role that it is attached to has to be reviewed again either way.
+        bound = set(_strings(scope.get("roles")))
+        if then["kind"] != "role":
+            return bool(bound.intersection(attached))
+        return then["target_id"] in bound - set(first.get("attach_roles") or []) or (
+            ("policy", first["target_id"])
+            in references("role", _frontmatter(kdir / "proposals" / then["id"] / "artifact.md"))
+        )
     return (
         # An edit replaces the whole role, so it would take off a policy that was attached after it was written.
         first["kind"] == "role" and first["target_id"] in attached

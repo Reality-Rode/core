@@ -102,7 +102,7 @@ export function BulkProposalDrawer({ action, proposals, organization, organizati
   const pending = items.filter(item => !results[item.id]);
   const checking = approving && pending.some(item => !reviews[item.id]);
   const holds = approving ? holdReasons(pending, reviews, organization, nameOf, recordName,
-    items.flatMap(item => results[item.id]?.ok ? [item.id] : [])) : new Map<string, string | null>();
+    items.filter(item => results[item.id]?.ok)) : new Map<string, string | null>();
   const ready = checking ? [] : pending.filter(item => !holds.get(item.id));
   const failing = ready.filter(item => {
     const review = reviews[item.id];

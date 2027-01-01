@@ -198,6 +198,20 @@ def test_a_reviewed_policy_goes_before_changes_to_the_roles_that_use_it(org):
         assert approve(org, pid)["ok"]
 
 
+def test_a_reviewed_policy_goes_before_others_that_attach_to_its_role(org):
+    for pid in (stage(org, "policy", "policy-live"), stage(org, "role", "role-live")):
+        assert approve(org, pid)["ok"]
+        org = resolve_org(org.code_root, org.org_id)
+    attached = stage(org, "policy", "policy-new", attach=["role-live"])
+    user = stage(org, "role", "role-user", required_ids=["policy-live"])
+    move_proposal(org.knowledge_dir, user, 1, order(org), org)
+    revision = stage_proposal(
+        kind="policy", target_id="policy-live", artifact_markdown=document("policy", "policy-live", "Better text."),
+        attach_roles=["role-live"], knowledge_dir=org.knowledge_dir, review_policy=True, org=org,
+    )["proposal"]["id"]
+    assert order(org) == [revision, user, attached]
+
+
 def test_either_proposal_for_a_role_satisfies_a_workflow(org):
     older, newer = stage(org, "role", "role-new"), stage(org, "role", "role-new", "Other text.")
     flow = stage(org, "workflow", "flow-new", steps=["role-new"])
@@ -210,6 +224,10 @@ def test_a_role_is_tested_with_its_proposed_policies(org):
     policy, role, _ = chain(org)
     review = get_proposal(org.knowledge_dir, role, include_preview=True, org=org)
     assert review["dry_run_summary"]["newly_failing"] == [] and list(review["diffs"]) == ["roles/role-new.md"]
+    # Another draft that isn't active yet doesn't count.
+    later = stage(org, "policy", "policy-new", effective_from="2999-01-01")
+    assert get_proposal(org.knowledge_dir, role, include_preview=True, org=org)["dry_run_summary"]["newly_failing"] == []
+    discard_proposal(org.knowledge_dir, later)
     discard_proposal(org.knowledge_dir, policy)
     assert get_proposal(org.knowledge_dir, role, include_preview=True, org=org)["dry_run_summary"]["newly_failing"]
 
