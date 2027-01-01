@@ -8,14 +8,15 @@ Hooks import this for each tool result, so anything heavy is imported where it i
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import sys
-import tempfile
 import time
 from typing import Any
 import unicodedata
@@ -53,7 +54,7 @@ def _when_free(action: Callable) -> Any:
     while True:
         try:
             return action()
-        except PermissionError:
+        except (PermissionError, BlockingIOError):
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.02)
@@ -74,21 +75,37 @@ def _read(path: Path) -> dict[str, Any]:
 
 def _write(path: Path, entry: dict[str, Any]) -> None:
     path.parent.mkdir(exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".", suffix=".tmp", delete=False,
-                                     encoding="utf-8") as stream:
-        json.dump(entry, stream)
+    # On Windows `tempfile` tries without end in a folder that this user can't write to.
+    new = path.with_name(f".{secrets.token_hex(8)}.tmp")
     try:
-        _when_free(lambda: os.replace(stream.name, path))
+        with new.open("x", encoding="utf-8") as stream:
+            json.dump(entry, stream)
+        _when_free(lambda: os.replace(new, path))
     except OSError:
-        Path(stream.name).unlink(missing_ok=True)
+        new.unlink(missing_ok=True)
         raise
 
 
-def _alone(path: Path) -> Any:
-    """Keep two hooks from changing the same entry at the same moment. Each keeps part of what it read."""
+@contextmanager
+def _alone(path: Path) -> Iterator[None]:
+    """Keep two hooks from changing an entry at the same moment. Each keeps part of what it read."""
+    from .orgs import _TRY
     from .session_management import session_file_lock
 
-    return session_file_lock(path.parent.parent, f"{path.parent.name}-{path.stem}")
+    def take() -> Any:
+        lock = session_file_lock(path.parent.parent, path.parent.name)  # One for all entries, so none are left behind.
+        _TRY.once = True  # An application can show its prompt only after the hook.
+        try:
+            lock.__enter__()
+        finally:
+            _TRY.once = False
+        return lock
+
+    lock = _when_free(take)
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def put_wait(data: Path, chat: str, session: str, app: str, reason: str) -> None:
@@ -309,10 +326,12 @@ def after(adapter: Any, event: dict[str, Any]) -> None:
         (folder / _ANSWERED).touch()
         clear_wait(data, folder.name)
     if name != "SessionEnd" and not left_out(state):
-        if name == "Stop" and state.get("open"):
-            put_wait(data, folder.name, state["harness_session"], adapter.app_id, "turn_ended")
-        save_names(data, state["harness_session"], adapter.app_id, title=adapter.title(event),
-                   place=(str(event.get("call_folder") or event.get("cwd") or ""), state["project"]))
+        try:
+            if name == "Stop" and state.get("open"):
+                put_wait(data, folder.name, state["harness_session"], adapter.app_id, "turn_ended")
+        finally:
+            save_names(data, state["harness_session"], adapter.app_id, title=adapter.title(event),
+                       place=(str(event.get("call_folder") or event.get("cwd") or ""), state["project"]))
 
 
 def wait_file(folder: Path) -> Path | None:
