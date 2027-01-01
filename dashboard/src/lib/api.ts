@@ -603,6 +603,7 @@ export type AuthoringProposalDetail = {
   policy_review_error?: string;
   review_revision?: string;
   live_changed?: boolean;
+  restore_outdated?: boolean;
   hidden_text?: boolean;
   activates_role?: boolean;
 };

@@ -50,6 +50,9 @@ except ImportError:  # pragma: no cover
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 VALID_KINDS = frozenset({"policy", "role", "workflow"})
 LIVE_CHANGED_WARNING = "The live {kind} changed after this was staged. Approving replaces it with this version."
+RESTORE_OUTDATED = (
+    "The live definition changed after this restore was staged, so it cannot be approved. Discard it and restore again."
+)
 VALID_STATUSES = frozenset({"staged", "promoted", "discarded"})
 MANAGER_PROPOSAL_PREFIX = "manager-"
 FEEDBACK_PREFIX = "feedback-"
@@ -1199,7 +1202,12 @@ def get_proposal(
             result["review_revision"] = _manager_revision({**meta, "eval_yaml": eval_yaml}, artifact, prev["diffs"])
         result["dry_run_summary"] = prev["dry_run_summary"]
         result["warnings"] = prev["warnings"]
-        if meta.get("status") == "staged" and not review_channel and _live_changed(Path(knowledge_dir).resolve(), meta):
+        kdir = Path(knowledge_dir).resolve()
+        if (meta.get("status") == "staged" and "expected_base" in meta
+                and _manager_base(_confined_path(kdir, meta["target_relpath"])) != meta["expected_base"]):
+            result["restore_outdated"] = True
+            result["warnings"] = [*prev["warnings"], RESTORE_OUTDATED]
+        elif meta.get("status") == "staged" and not review_channel and _live_changed(kdir, meta):
             result["live_changed"] = True
             result["warnings"] = [*prev["warnings"], LIVE_CHANGED_WARNING.format(kind=meta["kind"])]
         result["security_weakening_detected"] = prev["security_weakening_detected"]
@@ -1409,7 +1417,7 @@ def _promote_proposal(
     relpath = str(meta.get("target_relpath") or default_target_relpath(meta["kind"], meta["target_id"]))
     live_target = _confined_path(kdir, relpath)
     if "expected_base" in meta and _manager_base(live_target) != meta["expected_base"]:
-        raise ValueError("The live definition changed after this restore was staged. Review it again.")
+        raise ValueError(RESTORE_OUTDATED)
     if bundle.get("live_changed") and reviewed_revision is None:
         raise ValueError(
             f"The live {meta['kind']} changed after this was staged. Review the new difference before approving."

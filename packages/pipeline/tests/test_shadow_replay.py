@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from pipeline import shadow_replay
-from pipeline.authoring import discard_proposal, promote_proposal, stage_proposal
+from pipeline.authoring import discard_proposal, get_proposal, promote_proposal, stage_proposal
 from pipeline.org_context import resolve_org
 from pipeline.orgs import create
 from pipeline.shadow_scenarios import generate
@@ -246,6 +246,8 @@ def test_frozen_expectations_and_later_edits_are_protected(root, org):
     path.write_text(path.read_text(encoding="utf-8") + "\nA later owner edit.\n", encoding="utf-8")
     with pytest.raises(ValueError, match="would lose that edit"):
         shadow_replay.stage_restore(org, "sealed", reviewed["candidate_revision"])
+    review = get_proposal(org.knowledge_dir, restore["id"], include_preview=True, org=org)
+    assert review["restore_outdated"] is True and "live_changed" not in review
     with pytest.raises(ValueError, match="changed after this restore was staged"):
         promote_proposal(org.knowledge_dir, restore["id"], org=org)
     assert "A later owner edit." in path.read_text(encoding="utf-8")
