@@ -3,28 +3,35 @@ _Requested by **Benjamin** · [project thread](https://claude.ai/code/project/ch
 
 ## Summary
 
-Roles with long required policies now reach a Codex session whole. Before, RealityRode refused them with "The role and its required policies are too long to add to the conversation", so 5 of RTS Studio's 14 roles could not be used in Codex.
-
-**The Codex plugin's setup must be repeated after this change, and its hooks trusted again.** GPT-6.3 Astra wrote the code, and Claude reviewed it.
+Starting a chat in a project with many saved sessions now takes about half as long. In Benjamin's RTS Studio project, RealityRode's part fell from about 9.4 seconds to between 4.3 and 5.2. GPT-6.3 Astra wrote the code, and Claude reviewed it.
 
 ## Changes
 
-- The hooks that add the role (`SessionStart`, `UserPromptSubmit`, `SubagentStart`) turn off Codex's own limit on hook text and pass `--full-context`. Their timeout is 180 seconds instead of 60, because starting a chat in a large project can take long.
-- With that option, RealityRode sends up to 36,000 bytes. The commands `role`, `handoff` and `new-task` have the same limit, and the session notes tell Codex to let them print that much.
-- A plugin installed before this change keeps the old limit. Its error now says to repeat the setup.
-- `docs/codex.md` tells you to repeat the setup.
+- The check for other sessions in the same checkout keeps a small cache, `.shared-checkout.cache`, in the organization's data folder. It reads a session file again only when that file's date or size has changed.
+- The cache holds session IDs, roles, checkout folders, file dates and file sizes. It holds no task or chat text. If it is missing, damaged or can't be written, the check reads the session files as before.
+- Knowledge file headers with the same text are parsed once per run. Each reader gets its own copy.
+- The safety checks on team folders still run on every call.
 
 ## Why
 
-The old limit was 16,500 characters. RTS Studio's producer role needs about 18,400 and its project manager about 25,700, before the session notes. Required policies are never shortened, so a higher limit is the only safe way to deliver them. Codex allows its models about 40,000 bytes of command output, so 36,000 also fits there.
+Every new chat read all sessions changed in the last 24 hours. In RTS Studio these were up to 348 files and 644 MB. The same knowledge headers were also parsed many times.
 
-Checks on Linux: 351 hook tests passed and 3 were skipped. All 25 tests in the real Codex 0.180.0 passed, including a new one with a policy of 26,000 characters on the first message and after a role change. Installing the plugin again also replaced Codex's own copy, although the version number is the same.
+| Message hook on Benjamin's PC, same copy of the records | Time |
+|---|---|
+| Before | 15.7, 9.6 and 9.2 s |
+| After, first run without a cache | 7.6 s |
+| After, with the cache | 5.2 and 4.3 s |
+
+The first run before the change was probably slower because Windows had not read the files yet. The first look through a project's untracked files can still be slow after a restart.
+
+Checks on Linux: 395 affected tests passed and 2 were skipped. All 25 tests in the real Codex 0.180.0 passed. On Windows, the four new tests fail on the old code and pass on the new code.
 
 ## Subsystem Impact
 
-- **Codex:** changed as described. Repeat steps 2 to 4 of the Codex guide.
-- **Claude Code, Grok Build, OpenCode:** no change in behavior. Their limits stay the same.
-- **Dashboard, records and Studio:** not affected.
+- **All chat apps and `session_hook`:** faster start, with the same output.
+- **Records:** one new derived file per organization. It can be deleted at any time.
+- **Codex plugin:** its setup does not have to be repeated.
+- **Dashboard and Studio:** not affected.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 

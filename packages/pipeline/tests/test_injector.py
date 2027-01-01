@@ -774,3 +774,20 @@ def test_fields_that_yaml_cannot_read_keep_forbidden_actions(monkeypatch, has_ya
     for text in (source, source.replace("a: b", "a --- b: c")):
         fields = _parse_frontmatter(text)
         assert (fields["forbidden"], fields["owner"]) == (["edit-code", "publish"], "me")
+
+
+def test_shared_yaml_parse_returns_independent_values(monkeypatch, tmp_path):
+    from pipeline import injector, team_maps
+
+    header = "type: role\nid: unique-cache-test\ntags: [original]"
+    (tmp_path / "role.md").write_text(f"---\n{header}\n---\n")
+    calls = []
+    load = injector.yaml.safe_load
+    monkeypatch.setattr(injector.yaml, "safe_load", lambda text: calls.append(text) or load(text))
+    assert injector._is_mapping(header)
+    injector._load_frontmatter(header)["tags"].clear()
+    metadata, _ = next(team_maps._documents(tmp_path, "org"))
+    assert metadata["tags"] == ["original"]
+    metadata["tags"].clear()
+    assert injector._load_frontmatter(header)["tags"] == ["original"]
+    assert calls == [header]

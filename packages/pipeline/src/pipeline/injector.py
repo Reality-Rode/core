@@ -2,6 +2,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
+from functools import lru_cache
 import datetime
 import math
 import os
@@ -93,11 +94,21 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
     return at_first
 
 
+@lru_cache(maxsize=1024)
+def _cached_yaml(text: str) -> Any:
+    return yaml.safe_load(text)
+
+
+def _load_yaml(text: str) -> Any:
+    """Share successful parses only. Each reader owns its nested values."""
+    return deepcopy(_cached_yaml(text))
+
+
 def _is_mapping(header: str) -> bool:
     if not HAS_YAML:
         return True
     try:
-        return isinstance(yaml.safe_load(_yaml_text(header)), dict)
+        return isinstance(_load_yaml(_yaml_text(header)), dict)
     except Exception:
         return False
 
@@ -125,7 +136,7 @@ def _parse_frontmatter(text: str) -> dict[str, Any]:
 def _load_frontmatter(fm: str) -> dict[str, Any]:
     if HAS_YAML:
         try:
-            return yaml.safe_load(fm) or {}
+            return _load_yaml(fm) or {}
         except Exception:
             pass
     # tiny parser
