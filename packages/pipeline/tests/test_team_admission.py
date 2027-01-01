@@ -393,10 +393,10 @@ def test_directory_controller_rejects_scope_and_authorization_changes(managed_pr
 
 
 @pytest.fixture
-def artist_project(harness, tmp_path, monkeypatch):
+def artist_org(harness, tmp_path):
     from test_studio_handoff import git_project
 
-    root, cli = harness
+    root, _ = harness
     project = git_project(tmp_path / "game")
     org = root / "orgs" / "games"
     knowledge = org / "knowledge"
@@ -412,9 +412,72 @@ def artist_project(harness, tmp_path, monkeypatch):
         "teams": [{"id": "art", "name": "Art", "role_ids": list(roles), "workflow_ids": ["game-delivery"]}],
     }), encoding="utf-8")
     _document(knowledge, "game-delivery", "workflow", steps=session_hook.STUDIO_STEPS, ticket_roles=tickets)
+    return org, team_directories.TeamRoute("games", "art", ("game-delivery",), tuple(roles), (), project)
+
+
+@pytest.fixture
+def artist_project(artist_org, harness, monkeypatch):
+    root, cli = harness
+    org, route = artist_org
+    project = route.directory
     _assign(root, "games", "art", project)
     monkeypatch.chdir(project)
     return cli, org, project
+
+
+def test_studio_starts_plain_changes_with_an_editor(artist_org):
+    org, route = artist_org
+    knowledge = org / "knowledge"
+    team = session_hook._TeamAdmission(route, (), frozenset())
+    for role, keywords in [
+        ("role-character", ["militia figure", "portrait"]),
+        ("role-environment", ["walls", "gates", "landscape"]),
+        ("role-extra", ["kiln branch"]),
+    ]:
+        _document(knowledge, role, "role", routing_keywords=keywords, required_ids=["policy-assigned-paths"])
+
+    def choose(task):
+        return session_hook.choose_start_role(task, knowledge, team=team)
+
+    for task in [
+        "Assign role-reviewer to fix the storm", "Plan the storm effects", "Review the storm",
+        "Test the storm", "Run a security check", "Explain how to export the portrait",
+        "Can I import the walls?", "Merge the branch or wait?", "Fix the storm. No edits.",
+    ]:
+        assert choose(task) == session_hook.suggest_role(task, knowledge, team=team)
+    assert choose("Paint a portrait and a landscape")["suggested_role"] == "role-producer"
+    assert choose("Import a portrait and a landscape from the branch")["suggested_role"] == "role-producer"
+    requests = {
+        "Model an environment": "role-gameplay-engineer",
+        "Model the new militia figure in Blender and export it": "role-character",
+        "Import the walls and gates from the finished branch into the main folder": "role-environment",
+        "Merge the checked kiln branch into the baseline": "role-gameplay-engineer",
+        "Can you make the storm look better in Unity?": "role-gameplay-engineer",
+        "Export the portrait": "role-character",
+        "Fix the dash trail": "role-ui-effects-artist",
+    }
+    assert {task: choose(task)["suggested_role"] for task in requests} == requests
+
+    _document(knowledge, "game-delivery", "workflow", steps=session_hook.STUDIO_STEPS)
+    assert choose("Import the walls from the branch")["suggested_role"] == "role-gameplay-engineer"
+
+
+def test_studio_chooses_the_specialist_with_a_clear_lead(artist_org):
+    org, route = artist_org
+    knowledge = org / "knowledge"
+    team = session_hook._TeamAdmission(route, (), frozenset())
+    _document(knowledge, "role-character", "role", tags=["militia"], routing_keywords=["militia figure"],
+              output_contract="Export the figure", required_ids=["policy-assigned-paths"])
+    _document(knowledge, "role-environment", "role", tags=["blender"], routing_keywords=["export"],
+              required_ids=["policy-assigned-paths"])
+    task = "Model the new militia figure in Blender and export it"
+    assert session_hook._SEVERAL in session_hook.suggest_role(task, knowledge, team=team)["matched_signals"]
+    assert session_hook.choose_start_role(task, knowledge, team=team)["suggested_role"] == "role-character"
+
+
+def test_plain_import_outside_studio_keeps_the_suggestion():
+    task = "Import the walls from the branch"
+    assert session_hook.choose_start_role(task, ROOT / "knowledge") == session_hook.suggest_role(task, ROOT / "knowledge")
 
 
 @pytest.mark.parametrize("role,claim", [("role-environment", "Art/World/Town/"), ("role-character", "Art/Cast/a.txt")])

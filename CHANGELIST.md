@@ -3,25 +3,25 @@ _Requested by **Benjamin** · [project thread](https://claude.ai/code/project/ch
 
 ## Summary
 
-Helper agents in a game project now have a role and can edit the folders that the user approved for the chat. Before, a general helper agent got no role there, and a role agent got no folders, so every edit was refused.
+A plain request for work in a game project now starts in a role that can do it. Before, "Import the walls and gates from the finished branch" started as a reviewer and "Model the new figure in Blender and export it" could start as a security reviewer. Neither may edit, and a game chat can't change its role later.
 
 ## Changes
 
-- An agent without a role of its own starts in the chat's present role.
-- An agent starts with the chat's assigned folders if its role may edit code and may have all of them. Otherwise it starts without folders.
-- The chat's own limits still apply to its agents on every edit. An agent can't edit when the chat has ended, lost its folders or has a role that may not edit code.
+- When the first message asks to make, change, fix, import, export or merge something, the chat starts in the best match among the roles that may edit: the workflow's steps and the specialists with tickets.
+- If several specialists fit, the one that is clearly ahead gets the work. If none is ahead, the first step still gets it, as before.
+- If no editing role stands out, the chat starts in the first step that may edit code.
+- Messages that name a role, ask for a plan, review, test, security check or explanation, or rule out edits keep the present choice. Other organizations choose as before.
 
-The files of the Codex plugin don't change, so nobody has to repeat its setup or trust its hooks again.
+The role still starts without folders, so the user approves those first. The files of the Codex plugin don't change, so nobody has to repeat its setup or trust its hooks again.
 
 ## Why
 
-The harness gave such an agent a suggested role first and then switched it to the chat's role. In a game project roles can change only on a handoff or rework, so the switch was refused and the agent was left without a role.
+"Model" matched the security role's `threat-model` tag, and "branch" and "merge" are review words. In other organizations a clear change request already started in a role that may edit, but a game project skipped that step.
 
 ## Subsystem Impact
 
-- **Pipeline:** `claude_hook.py`, and the reply of a check-only `admit` in `session_hook.py`. Organizations without Studio roles work as before.
-- **Documentation:** one line in the Codex and Claude Code guides.
-- **Tests:** agents with and without their own role, inside and outside the folders, a chat without folders, a reviewer agent, a specialist with other folders, and a chat that ended or lost its limits. The affected tests and the tests with the real Codex CLI pass.
+- **Pipeline:** the start role for a Studio organization in `session_hook.py`.
+- **Tests:** the reported messages, each exception, a clear lead, a tie, a game project without specialists and another organization. The affected tests pass.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
