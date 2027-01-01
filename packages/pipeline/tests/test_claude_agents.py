@@ -176,7 +176,8 @@ def test_links_out_of_the_project_are_refused(tmp_path):
 def auditor(host, tmp_path, monkeypatch):  # noqa: F811
     """Add a read-only role, and make every text suggest the implementer."""
     admit = Adapter.admit
-    monkeypatch.setattr(Adapter, "admit", lambda self, key, state, label, text: admit(self, key, state, label, "Implement the form"))
+    monkeypatch.setattr(Adapter, "admit", lambda self, key, state, label, text, *role, **options: admit(
+        self, key, state, label, "Implement the form", *role, **options))
     knowledge = tmp_path / "own knowledge"
     shutil.copytree(KNOWLEDGE, knowledge)
     (knowledge / "roles" / "role-code-auditor.md").write_text(ROLE.replace("role-checker", "role-code-auditor"), encoding="utf-8")

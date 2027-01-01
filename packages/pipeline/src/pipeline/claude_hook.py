@@ -36,6 +36,7 @@ from typing import Any
 from . import session_end
 from .claude_agents import role_of
 from .claude_usage import context_tokens
+from .provider_preference import refusal
 from .org_resolver import find_code_root
 from .records_location import record_root, superseded
 from .redaction import redact_text
@@ -256,13 +257,13 @@ class Adapter:
         # After an interruption the harness may already know this session. Keep its role.
         reply = self.harness("show", f"--session={key}", f"--repo={project}")
         if reply.get("ok") is True:
-            self._check(reply)
+            self._check(reply, replaced=own_role not in (None, reply.get("role_id")))
             state.update(open=True, role=reply["role_id"], session_file=reply.get("session_file"))
             self.save(key, state)
         else:
             from .session_hook import SUGGESTION_THRESHOLD
 
-            reply = self.admit(key, state, label, text)
+            reply = self.admit(key, state, label, text, own_role or fallback_role, unsure=not own_role)
             if (not own_role and fallback_role and fallback_role != reply["role_id"]
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 reply = self.switch(key, state, fallback_role)
@@ -277,15 +278,20 @@ class Adapter:
         wanted = state.get("own_role")
         return reply if wanted in (None, reply.get("role_id")) else self.switch(key, state, wanted)
 
-    def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
-        """Admit under a label. The text only chooses the role and notes, and is not saved."""
+    def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
+              *, unsure: bool = False) -> dict[str, Any]:
+        """Admit under a label. The text only chooses the role and notes, and is not saved.
+
+        `next_role` is the role that the caller switches to, with `unsure` only if the text suggests none.
+        """
         reply = self.harness(
             "admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
             f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
+            *([f"--next-role={next_role}", *(["--next-if-unsure"] if unsure else [])] if next_role else []),
             *self.measured(key, state), *(["--inherited-history"] if state.get("inherited") else []))
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
-        self._check(reply)
+        self._check(reply, replaced=next_role is not None)
         state.update(open=True, delivered=False, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
@@ -311,13 +317,16 @@ class Adapter:
         self.save(key, state)
         return reply
 
-    def _check(self, reply: dict[str, Any]) -> None:
+    def _check(self, reply: dict[str, Any], *, replaced: bool = False) -> None:
         if reply.get("ok") is not True:
             raise HookError(str(reply.get("error") or "admission was refused"))
         if reply.get("cancelled"):
             raise HookError(f"This session was closed in Studio. Start a new {self.app} session")
         if not reply.get("pack_text"):
             raise HookError("The harness returned no role pack")
+        # A role that had to be replaced, but was not, must run on another provider.
+        if not replaced and (refused := refusal(reply.get("provider_preference"))):
+            raise HookError(refused["error"])
 
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
         """Return the role pack and session notes, within the application's limit."""
@@ -368,7 +377,7 @@ class Adapter:
 
     def show(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
         reply = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
-        self._check(reply)
+        self._check(reply, replaced=state.get("own_role") not in (None, reply.get("role_id")))
         if reply.get("session_file") and state.get("session_file") != reply["session_file"]:
             state["session_file"] = reply["session_file"]
             self.save(key, state)
@@ -525,7 +534,7 @@ class Adapter:
         role = limits.get("role_id")
         lost = state and state.get("own_role") not in (None, role)
         assigned = [scope for scope in scopes if scope.get("assigned_paths")]
-        read_only = (not state or lost or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
+        read_only = (not state or lost or refusal(limits.get("provider_preference")) or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
                      or any(scope.get("cancelled") is True or scope.get("studio_project") and not scope.get("assigned_paths")
                             for scope in scopes)
                      # The last step was handed off.
@@ -867,7 +876,8 @@ def fit_pack(reply: dict[str, Any], room: int, file: Path) -> str:
         sections.append((item, position))
     end = text.rfind("\n## Not in Scope (Omitted)\n")
     # The harness adds these after the notes, so they are not part of the last note.
-    after = [text.rfind(f"\n## {name}\n") for name in ("Review assignment", "Reusable role feedback", "Methods")]
+    after = [text.rfind(f"\n## {name}\n") for name in (
+        "Provider preference", "Providers for other roles", "Review assignment", "Reusable role feedback", "Methods")]
     end = min([end, *(place for place in after if sections and place > sections[-1][1])])
     if handoff:
         end = min(end, text.find("\n## Handoff from Previous Step\n" + handoff))

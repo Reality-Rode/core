@@ -51,9 +51,18 @@ class Adapter(codex_hook.AskInChat):
         title = str(event.get("session_title") or "")
         return None if _NO_TITLE.match(title) else title
 
-    def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
+    def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
+              *, unsure: bool = False) -> dict[str, Any]:
         self.provider = state.setdefault("provider", self.provider)
-        return super().admit(key, state, label, text)
+        return super().admit(key, state, label, text, next_role, unsure=unsure)
+
+    def _remember_provider(self, event: dict[str, Any]) -> None:
+        """The user can choose another model at any time. It applies from the next task or role."""
+        key = claude_hook._identifier(event, "session_id")
+        with self.lock(key):
+            if event.get("provider") and (state := self.load(key)) and state.get("provider") != event["provider"]:
+                state["provider"] = event["provider"]
+                self.save(key, state)
 
     def _save_usage(self, event: dict[str, Any]) -> None:
         """A problem with the counts must not stop the event itself. The plugin sends them again until they are saved."""
@@ -94,6 +103,7 @@ class Adapter(codex_hook.AskInChat):
         return self.watch(event, claude_hook._actor(event)) if event.get("reading") else super().tool(event)
 
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
+        self._remember_provider(event)
         key = claude_hook._identifier(event, "session_id")
         # The plugin sends no text for its own commands. They are not a new task.
         reply = super().prompt(event) if str(event.get("prompt") or "").strip() else {}
