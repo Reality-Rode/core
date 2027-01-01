@@ -99,6 +99,47 @@ class GuardTests(unittest.TestCase):
         self.guard("push", stdin=f"(delete) {ZERO} refs/heads/test {tip}\n")
         self.guard("push", stdin=f"refs/heads/test {base} refs/heads/test {ZERO}\n")
 
+    def test_range_names_limit_history(self):
+        self.add("private/old.txt")
+        self.git("commit", "-qm", "legacy")
+        self.git("tag", "-a", "release", "-m", "base")
+        self.add("docs/safe.md")
+        self.git("commit", "-qm", "safe")
+        tip = self.git("rev-parse", "HEAD")
+        self.guard("range", tip, "release")
+        self.guard("range", "HEAD", "release")
+        self.guard("range", self.git("rev-parse", "--short", "HEAD"), "HEAD~1")
+        self.add("private/new.txt")
+        self.git("commit", "-qm", "bad")
+        self.git("branch", "topic")
+        self.guard("range", "topic", "release", ok=False)
+
+    def test_range_invalid_commit(self):
+        self.add("docs/safe.md")
+        self.git("commit", "-qm", "safe")
+        tip = self.git("rev-parse", "HEAD")
+        for value in ["missing-name", "--help", "^HEAD", self.git("rev-parse", "HEAD:docs/safe.md")]:
+            for role, args in [("tip", [value]), ("base", [tip, value])]:
+                with self.subTest(role=role, value=value):
+                    result = subprocess.run([sys.executable, "-I", "-B", str(SCRIPT), "range", *args],
+                                            cwd=self.path, text=True, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(f"{role} is not a commit in this repository", result.stderr)
+                    self.assertNotIn("Publication blocked", result.stderr)
+                    self.assertNotIn(value, result.stdout + result.stderr)
+
+    def test_range_missing_base_and_zero_ids(self):
+        missing = "f" * 40
+        self.add("docs/safe.md")
+        self.git("commit", "-qm", "safe")
+        self.guard("range", self.git("rev-parse", "HEAD"), missing)
+        self.add("private/bad.txt")
+        self.git("commit", "-qm", "bad")
+        tip = self.git("rev-parse", "HEAD")
+        self.guard("range", tip, missing, ok=False)
+        self.guard("range", tip, ZERO, ok=False)
+        self.guard("range", ZERO, tip)
+
     def test_custom_hook_directory_recognizes_private_copy(self):
         self.git("config", "core.hooksPath", ".custom-hooks")
         self.guard("install")
