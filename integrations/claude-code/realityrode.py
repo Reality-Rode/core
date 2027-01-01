@@ -6,6 +6,7 @@ Keep this file readable by old Python versions, so it can say that one is too ol
 """
 import json
 import os
+import re
 import runpy
 import shlex
 import sys
@@ -13,7 +14,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStart",
           "SubagentStop", "Stop", "SessionEnd")
-MODES = ("hook", "signal", "session", "knowledge", "doctor", "repair", "agents", "setup")
+MODES = ("hook", "gate", "signal", "session", "knowledge", "doctor", "repair", "agents", "setup")
 
 
 def problem(checkout):
@@ -92,7 +93,7 @@ def main(arguments):
         return signal(checkout, organization)
     reason = problem(checkout)
     if reason:
-        if mode == "hook":
+        if mode in ("hook", "gate"):
             print(json.dumps(explain(arguments[0] if arguments else "", reason)))
             return 0
         print("RealityRode: " + reason, file=sys.stderr)
@@ -107,6 +108,12 @@ def main(arguments):
     if mode == "session":
         from pipeline import session_hook
 
+        # PowerShell 5.1 strips JSON quotes on the way to a native program.
+        # Expand only lists of bare names, preserving JSON and resource paths.
+        if arguments[:1] == ["record"] and "--actions" in arguments:
+            index = arguments.index("--actions") + 1
+            if index < len(arguments) and re.fullmatch(r"[\w-]+(?:, *[\w-]+)+", arguments[index]):
+                arguments[index] = json.dumps([name.strip() for name in arguments[index].split(",")])
         return session_hook.main(arguments if any(item.split("=")[0] == "--org" for item in arguments) else arguments + choice)
     if mode == "doctor":
         from pipeline import claude_doctor
@@ -121,6 +128,10 @@ def main(arguments):
 
         return claude_agents.main([*choice, *arguments])
     try:
+        if mode == "gate":
+            from pipeline import session_gate
+
+            return session_gate.main([*choice, *arguments], launcher)
         from pipeline import claude_hook
 
         return claude_hook.main([*choice, *arguments], [*launcher, "hook"])

@@ -1,28 +1,32 @@
 <!-- claude-projects-attribution: {"github_login":"Blhester"} -->
-_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6WgKSaVsAqU7yYnfEzdstDrJZ)_
+_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6Wg1FkG42Z7gtEjZVPvqUQ2Mt)_
 
 ## Summary
 
-Helper agents in a game project now have a role and can edit the folders that the user approved for the chat. Before, a general helper agent got no role there, and a role agent got no folders, so every edit was refused.
+A project that starts RealityRode sessions by hand can now block changes in a Claude Code chat until the chat has started one. The refusal gives the exact command, so an agent can go on by itself. It is off until a project adds the hooks.
 
 ## Changes
 
-- An agent without a role of its own starts in the chat's present role.
-- An agent starts with the chat's assigned folders if its role may edit code and may have all of them. Otherwise it starts without folders.
-- The chat's own limits still apply to its agents on every edit. An agent can't edit when the chat has ended, lost its folders or has a role that may not edit code.
-
-The files of the Codex plugin don't change, so nobody has to repeat its setup or trust its hooks again.
+- A new project hook, `session_gate`, refuses edits, commands that could change something and unknown tools while the chat has no open session. Reading and RealityRode's own session commands still work.
+- The session must name the chat with `--claude-session`, so its work and token use can be matched. A helper agent can use its chat's session or its own.
+- After a session is recorded, the next change needs a new one.
+- After changes, Claude is reminded once to record the work. It can then stop with an unfinished task.
+- `gate setup` prints the settings to add to a project. It changes nothing.
+- `realityrode.py session record` splits a plain list such as `read_file,edit_file` into separate actions.
 
 ## Why
 
-The harness gave such an agent a suggested role first and then switched it to the chat's role. In a game project roles can change only on a handoff or rework, so the switch was refused and the agent was left without a role.
+Projects that keep the manual start had only a written instruction, and chats skipped it. The plugin is the alternative, but in a game project it stops at the first edit until the user approves the folders, which halts an unattended chat. With this check, agents still name their own role and folders.
 
 ## Subsystem Impact
 
-- **Pipeline:** `claude_hook.py`, and the reply of a check-only `admit` in `session_hook.py`. Organizations without Studio roles work as before.
-- **Documentation:** one line in the Codex and Claude Code guides.
-- **Tests:** agents with and without their own role, inside and outside the folders, a chat without folders, a reviewer agent, a specialist with other folders, and a chat that ended or lost its limits. The affected tests and the tests with the real Codex CLI pass.
+- **Claude Code only.** Nothing changes for projects that don't add the hooks, and the plugin stays as it is.
+- **Not covered:** chats started in another folder, and changes made without Claude Code's own tools.
+- **Existing chats:** once the hooks are added, an open chat needs a new session before its next change.
+- **Speed:** each checked call took about 0.6 to 1 second in a quick test on Windows. It was not timed with hundreds of records.
+- **Checks:** on Windows, the 14 new tests and 312 existing hook and plugin tests passed. One new test failed on Linux because of its own setup. That is fixed, and all 14 passed there, also on this commit. GitHub's checks passed on the earlier version, [PR 262](https://github.com/Reality-Rode/core/pull/262). It has not been tried in a real Claude Code chat.
+- GPT-6.3 Astra wrote the code and tests, and Claude reviewed them.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
-https://claude.ai/code/session_01Cg5gefby4bS7i4DUAXRyG6
+https://claude.ai/code/session_01Cg5gedqEUYxLR7qqoMFDq5
