@@ -916,12 +916,19 @@ def _harness_action(item: dict[str, Any]) -> dict[str, str]:
 # Reading commands that a role without edit rights can run unasked. This is not a shell
 # parser. Anything unusual, such as a redirect, substitution or variable, goes to the user.
 _READING_COMMANDS = {
-    "cat", "cd", "cut", "diff", "dir", "echo", "findstr", "get-childitem", "get-content", "get-item", "get-location",
-    "grep", "head", "ls", "nl", "pwd", "rg", "select-string", "stat", "tail", "test-path", "type", "wc", "which",
+    "cat", "cd", "cut", "diff", "dir", "echo", "findstr", "format-list", "format-table", "get-childitem", "get-content",
+    "get-filehash", "get-item", "get-location", "grep", "head", "ls", "measure-object", "nl", "out-string", "pwd",
+    "resolve-path", "rg", "select", "select-object", "select-string", "sort-object", "stat", "tail", "test-path", "type",
+    "wc", "which",
 }
+# `sed` and `find` can also write, so only these forms pass.
+_LINES = re.compile(r"\d+(,\d+)?p")
+_FIND_TESTS = {"-iname", "-ipath", "-maxdepth", "-mindepth", "-name", "-not", "-o", "-path", "-print", "-type"}
 _READING_GIT = {"blame", "diff", "grep", "log", "ls-files", "ls-tree", "merge-base", "rev-parse", "show", "status"}
 # Options that write a file or start another program. Git accepts shortened option names.
 _ACTING_OPTION = re.compile(r"--(ou|op|ext|textc|pre$|pre=|hostname-bin)|-O")
+# PowerShell passes `a,-i` to a program as two arguments, and cmd.exe drops a `^`.
+_HIDDEN_OPTION = re.compile(r",-|^\^+-|^-.*\^")
 _UNUSUAL = re.compile(r"[<>`$(){}\r\n]|(?<!&)&(?!&)")
 _PLAIN_ARGUMENTS = re.compile(r"[A-Za-z0-9 _=-]*")
 
@@ -936,7 +943,9 @@ def _only_reads(command: str) -> bool:
     for part in re.split(r"&&|[|]{1,2}|;", command):
         # Quotes and backslashes can hide an option from this check, but not from the shell.
         words = re.sub(r"[\"'\\]", "", part).split()
-        if not words or any(_ACTING_OPTION.match(word) for word in words):
+        if not words or any(_ACTING_OPTION.match(word) or _HIDDEN_OPTION.search(word) for word in words):
+            return False
+        if words[0] in ("sed", "find") and "^" in part:
             return False
         if words[0] == "git":
             if words[1:2] == ["--no-pager"]:
@@ -945,9 +954,28 @@ def _only_reads(command: str) -> bool:
                 continue
             if len(words) < 2 or words[1] not in _READING_GIT:
                 return False
+        elif words[0] == "sed":
+            if not _prints_lines(words):
+                return False
+        elif words[0] == "find":
+            if not _only_finds(words, part):
+                return False
         elif words[0].lower() not in _READING_COMMANDS:
             return False
     return True
+
+
+def _prints_lines(words: list[str]) -> bool:
+    """Accept `sed -n 1,80p file`. GNU sed takes options anywhere, also from a file name that a pattern matches."""
+    return (words[1:2] == ["-n"] and len(words) > 2 and _LINES.fullmatch(words[2]) is not None
+            and not any(word.startswith("-") or re.search(r"[*?\[]", word) for word in words[3:]))
+
+
+def _only_finds(words: list[str], part: str) -> bool:
+    """Accept a search by name or type. An unquoted pattern could become an option such as `-delete`."""
+    unquoted = re.sub(r"\"[^\"]*\"|'[^']*'", "", part)
+    return (not re.search(r"[*?\[\\]", unquoted)
+            and all(word in _FIND_TESTS for word in words[1:] if word.startswith("-")))
 
 
 def _assigned(path: str, event: dict[str, Any], state: dict[str, Any], limits: dict[str, Any]) -> bool:
