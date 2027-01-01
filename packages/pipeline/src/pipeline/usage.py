@@ -1,11 +1,13 @@
 """Workspace-local Codex accounting. Never export prompt, tool or response content."""
 from collections import defaultdict
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sys
 import tempfile
+import time
 
 from . import claude_usage
 from .records_location import record_root
@@ -200,7 +202,67 @@ def _child_receipts(receipts):
         yield previous
 
 
-def collect(root, *, org_id=None, data_dir=None):
+class _LogReceipts:
+    """Keep the token counts of each Codex log, so an export reads only logs that are new or have grown.
+
+    The file holds turn IDs, times, models and counts, never content. A change to this module discards it.
+    """
+
+    _SAVE_SECONDS = 5  # A long first read that is cut off continues from here.
+    _FIELDS = {"turn", "created", "usage", "status", "calls"}
+
+    def __init__(self, path):
+        self._path = path
+        self._version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        self._seen = {}
+        self._changed = False
+        self._saved_at = time.monotonic()
+        try:
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self._logs = saved["logs"] if saved["version"] == self._version else {}
+            if not isinstance(self._logs, dict):
+                self._logs = {}
+        except (OSError, ValueError, KeyError, TypeError):
+            self._logs = {}
+
+    def turns(self, path, stream):
+        # Taken before the read, so a log that grows meanwhile is read again next time.
+        stat = os.fstat(stream.fileno())
+        key = [stat.st_size, stat.st_mtime_ns]
+        kept = self._logs.get(str(path))
+        if not self._usable(kept, key):
+            try:
+                kept = {"key": key, "turns": list(turns(stream))}
+            except Exception:
+                # The caller uses the turns before a malformed record, and handles the error itself.
+                stream.seek(0)
+                stream.readline()
+                return turns(stream)
+            self._changed = True
+        self._seen[str(path)] = kept
+        if self._changed and time.monotonic() - self._saved_at > self._SAVE_SECONDS:
+            self._write({**self._logs, **self._seen})
+        return kept["turns"]
+
+    def _usable(self, kept, key):
+        return (isinstance(kept, dict) and kept.get("key") == key and isinstance(kept.get("turns"), list)
+                and all(isinstance(turn, dict) and self._FIELDS <= turn.keys() for turn in kept["turns"]))
+
+    def save(self, complete):
+        """Forget logs that are gone, but only after a scan that looked at every log."""
+        logs = self._seen if complete else {**self._logs, **self._seen}
+        if self._changed or logs.keys() != self._logs.keys():
+            self._write(logs)
+
+    def _write(self, logs):
+        try:
+            atomic(self._path, {"version": self._version, "logs": logs})
+        except OSError:
+            pass  # The next export reads the logs again.
+        self._saved_at = time.monotonic()
+
+
+def collect(root, *, org_id=None, data_dir=None, keep_receipts=False):
     from .economics import load_prices, price, published_prices
     from .redaction import redact_text
     data = Path(data_dir) if data_dir is not None else record_root(root)/"data"
@@ -300,8 +362,11 @@ def collect(root, *, org_id=None, data_dir=None):
     if org_id is None or labels:
         checkouts, workspace = _log_scopes(root)
         log_paths = logs()
+    kept = _LogReceipts(cache/"logs.json") if keep_receipts and org_id is not None and labels else None
+    complete = True
     for path in log_paths:
         if org_id is not None and not labels:
+            complete = False
             break
         try:
             with path.open("rb", buffering=256 * 1024) as f:
@@ -319,7 +384,7 @@ def collect(root, *, org_id=None, data_dir=None):
                 if thread in used:
                     continue
                 if org_id is not None:
-                    receipts = turns(f)
+                    receipts = kept.turns(path, f) if kept else turns(f)
                 else:
                     stat = path.stat()
                     key = [stat.st_size, stat.st_mtime_ns]
@@ -359,6 +424,8 @@ def collect(root, *, org_id=None, data_dir=None):
                         break
         except (OSError, ValueError, KeyError, RuntimeError):
             continue
+    if kept:
+        kept.save(complete)
     for row in direct.values():
         row["workflow_run_ids"] = sorted(row["workflow_run_ids"])
         row["roles"] = sorted(row["roles"])

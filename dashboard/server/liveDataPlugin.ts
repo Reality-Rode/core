@@ -279,7 +279,7 @@ export default function liveDataPlugin(): Plugin {
             const options = ["--repo", repoRoot, "--org", org, "--out", stage];
             // The built-in controls test the code, so this server keeps their passing results between exports.
             await runPython(state.usageOnly
-              ? ["pipeline.export_ui", ...options, "--usage-only", "--include-economics"]
+              ? ["pipeline.export_ui", ...options, "--usage-only", "--include-economics", "--keep-receipts"]
               : ["pipeline.control_reuse", path.join(outDir, "controls"), ...options, "--skip-usage"], EXPORT_TIMEOUT_MS);
             if (state.usageOnly) {
               for (const filename of ECONOMICS_REPORTS) {

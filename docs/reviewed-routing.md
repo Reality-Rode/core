@@ -126,7 +126,9 @@ Earlier sessions cannot always be attributed to their corresponding direct turns
 Discovery covers persisted Codex logs starting in this workspace and child
 directories, plus the primary checkout's routed receipts. Unrelated workspaces
 are excluded. Ephemeral calls outside the runner cannot be recovered.
-Only usage metadata is cached in data/experiments/usage. Never publish local
+Only usage metadata is cached in data/experiments/usage. The live dashboard keeps
+each organization's Codex token counts there, in logs.json, and reads only new or
+grown logs again. Deleting it is safe. Never publish local
 ledger data or session logs. Treat dashboard access as access to usage metadata.
 
 ## Native Codex handoff

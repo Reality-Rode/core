@@ -456,6 +456,7 @@ test("usage and economics share a snapshot independent of the full report", asyn
   assert.ok(!usageExport.parameters.includes("pipeline.control_reuse"));
   assert.ok(usageExport.parameters.includes("--usage-only"));
   assert.ok(usageExport.parameters.includes("--include-economics"));
+  assert.ok(usageExport.parameters.includes("--keep-receipts"));
   assert.equal(app.exports("default").length, 2);
 
   assert.ok(reports.pending);
