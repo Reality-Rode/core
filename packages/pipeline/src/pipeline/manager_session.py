@@ -61,6 +61,13 @@ _PREFERENCE_REQUEST = re.compile(
 )
 
 
+def named(task: str) -> bool:
+    from . import named_role
+
+    name = named_role.requested(task)
+    return bool(name and named_role.resolve(name, {ROLE_ID: "Organization Manager"})[0])
+
+
 def requests_management(task: str) -> bool:
     """Recognize explicit, affirmative requests about organization definitions."""
     text = task.strip()

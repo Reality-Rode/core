@@ -36,7 +36,7 @@ from .injector import (
     _extract_body, _parse_frontmatter, build_pack, injection_tags, normalize_provider, read_knowledge_once, resolve_model_hint_source,
     runtime_document, sanitize_handoff,
 )
-from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, session_commits, studio_worktrees
+from . import git_attribution, git_enforcement, manager_session, methods, named_role, review_events, review_links, session_commits, studio_worktrees
 from . import features, provider_preference
 from .pr_changelist_hook import run_on_complete
 from .records_location import orgs_root, record_root, superseded
@@ -1509,9 +1509,9 @@ def _sanitize_task_for_routing(task: str) -> str:
     cleaned = _QUOTED_SPAN_RE.sub(" ", cleaned)
     cleaned = _PAREN_ATTR_RE.sub(" ", cleaned)
     cleaned = _OVERRIDE_CLAUSE_RE.sub(" ", cleaned)
-    # Quotes, comments, or fences can be the entire prompt; keep the raw text then.
+    # A quoted instruction or a code block alone is not a routing signal.
     if not _TOKEN_RE.search(cleaned):
-        return raw
+        return ""
     cleaned = _NEGATED_CLAUSE_RE.sub(" ", cleaned)
     # If negation removed every remaining token, abstain instead of restoring the negated role.
     if not _TOKEN_RE.search(cleaned):
@@ -1741,6 +1741,22 @@ def _best_role(
         return {"ok": False, "error": "Organization workflow references missing or inactive roles"}
     fallback = next((s for s in steps if s in role_ids), None) or (roles[0]["id"] if roles else "role-planner")
 
+    if name := named_role.requested(task):
+        titles = {r["id"]: str(r.get("frontmatter", {}).get("title") or "") for r in roles
+                  if not team or r["id"] not in team.excluded_ids}
+        role, problem = named_role.resolve(name, titles, heading=task.lstrip().lower().startswith(name + ":"))
+        if role and (team or _studio_manifest(kdir)) and role not in steps and not _ticket_allowed(
+                kdir, workflow_id or _default_workflow(kdir), role, team, []):
+            problem = f"{role} is unavailable in this workflow. Available roles include {', '.join(steps)}."
+        if role and not problem:
+            signals = [f"name:{role}"]
+            return {"ok": True, "task": task, "suggested_role": role, "confidence": 1.0,
+                    "matched_signals": signals, "named_role": True,
+                    "candidates": [{"role_id": role, "score": 8.0, "confidence": 1.0, "matched_signals": signals}]}
+        if problem:
+            return {"ok": True, "task": task, "suggested_role": fallback, "confidence": 0.0,
+                    "matched_signals": [], "role_problem": problem, "candidates": []}
+
     active_task = _sanitize_task_for_routing(task)
     if _studio_manifest(kdir) or team is not None:
         qualified = set(re.findall(r"(?<![\w-])role-[a-z0-9]+(?:-[a-z0-9]+)*(?![\w-])", active_task.lower()))
@@ -1783,7 +1799,9 @@ def _best_role(
     mention_phrases: list[tuple[str, str]] = []
     for r in roles:
         for ph in _name_phrases(r["id"]):
-            mention_phrases.append((ph, r["id"]))
+            # A title in running prose ("fix the producer screen") is a subject.
+            if ph.startswith("role ") or norm_task == ph or norm_task.startswith("assign " + ph):
+                mention_phrases.append((ph, r["id"]))
     mention_phrases.sort(key=lambda x: -len(x[0]))
     claimed: list[tuple[int, int]] = []
     direct: dict[str, list[str]] = {}
@@ -2029,6 +2047,8 @@ def _match_opening(
     studio = _studio_manifest(kdir)
     if team is None and not studio:
         return opening
+    if opening.get("named_role") or opening.get("role_problem"):
+        return opening
     # These can name the role for an assignment anywhere. Several names below the opening are part of a pasted text.
     whole = suggest_role(task, kdir, workflow_id, team=team, tickets=tickets)
     if not whole.get("ok"):
@@ -2092,6 +2112,8 @@ def choose_start_role(
     "dry run only". Both are corrected here. Set may_edit to False if the request must not gain edit rights.
     """
     suggestion = _match_opening(task, knowledge_dir, workflow_id, team, tickets)
+    if suggestion.get("named_role") or suggestion.get("role_problem"):
+        return suggestion
     limited = rules_out_edits(task)
     if not suggestion.get("ok") or not (limited or may_edit):
         return suggestion
@@ -2154,6 +2176,9 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
     resp["suggested_role"] = suggestion.get("suggested_role")
     resp["suggestion_confidence"] = suggestion.get("confidence")
     resp["suggestion_signals"] = list(suggestion.get("matched_signals") or [])
+    if problem := suggestion.get("role_problem"):
+        resp.update(role_problem=problem, requested_roles=True, role_suggestion_note=problem)
+        return resp
     note = _suggestion_note(suggestion, active_role)
     if requested := suggestion.get("requested_roles"):
         resp["requested_roles"] = requested
@@ -2311,7 +2336,7 @@ def admit_session(
     if "error" in choice:
         return choice
     if check_only and state is not None:
-        return {"ok": True, **choice}
+        return {"ok": True, "existing": True, **choice}
     existing_studio = project is not None and state is not None
     new_session = state is None
     previous_role = state.get("role_id") if state else None
@@ -2445,7 +2470,11 @@ def admit_session(
             return refused
         pack["provider_preference"] = refused["provider_preference"]
     if check_only:
+        if problem := suggestion.get("role_problem"):
+            return {"ok": False, "error": problem}
         if project is not None:
+            if not (git_enforcement.snapshot(project, passive=True) or {}).get("head_sha"):
+                return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
             forbidden = {item.strip().lower() for item in _as_list(pack.get("forbidden"))}
             return {"ok": True, "role_id": role_id, "may_edit": "edit-code" not in forbidden, **choice}
         return {"ok": True, "role_id": role_id, **choice}
@@ -2527,6 +2556,8 @@ def admit_session(
         return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
     _remember_suggestion(state, suggestion)
     if project is not None and not existing_studio:
+        if suggestion.get("named_role") and parsed_assigned is None:
+            parsed_assigned = state["assigned_paths"] = []
         _assign_studio_docs(kdir, state, team, parsed_assigned)
         git_attribution.start_step(state, state.get("assigned_paths"))
         session_commits.start(state, project)
@@ -3576,9 +3607,6 @@ def record_session(
         if "edit-code" not in git_check["violations"]:
             git_check["violations"].append("edit-code")
         git_check["reasons"].append("Declared edit-code action during a read-only turn")
-    if manager and git_check.get("active") and (candidate or {}).get("head_sha") != state["git_baseline"]["head_sha"]:
-        git_check["violations"].append("edit-code")
-        git_check["reasons"].append("Organization Manager requires HEAD to stay at its baseline")
     if edits := studio_worktrees.reported_edits(repo_root, write_resources):
         git_check["reported_worktree_edits"] = edits
     state["last_git_check"] = git_check
@@ -4341,14 +4369,18 @@ def _organization_management(
     args: argparse.Namespace, org: Any, team: _TeamAdmission | None, state: dict | None,
     *, repo_override: Path | None,
 ) -> dict:
-    if getattr(args, "check_only", False):
-        raise ValueError("--check-only is not available for Organization Manager")
     route = team.route if team else None
     project = manager_session.validate_scope(org, route)
-    if (repo_override is not None or args.org is not None or args.experiment_id is not None
+    # The adapters repeat the directory and organization already checked by routing.
+    explicit = getattr(args, "workflow", None) == manager_session.WORKFLOW_ID
+    run = getattr(args, "workflow_run_id", None)
+    if (explicit and (repo_override is not None or args.org is not None)
+            or repo_override is not None and repo_override.resolve() != project
+            and not repo_override.resolve().is_relative_to(route.directory)
+            or args.experiment_id is not None
             or getattr(args, "assigned_paths", None) is not None
             or getattr(args, "no_git_check", False)
-            or getattr(args, "workflow_run_id", None) is not None
+            or run is not None and (explicit or run not in (args.session, args.claude_session))
             or getattr(args, "review_decision_json", None) is not None):
         raise ValueError("Organization Manager requires the assigned directory without overrides")
     if getattr(args, "workflow", None) not in (None, manager_session.WORKFLOW_ID):
@@ -4358,7 +4390,7 @@ def _organization_management(
         return {
             "ok": True, "org_id": org.org_id, "team_id": route.team_id,
             "workflow_id": manager_session.WORKFLOW_ID, "suggested_role": manager_session.ROLE_ID,
-            "confidence": 1.0, "signals": ["intent:organization-management"],
+            "confidence": 1.0, "signals": ["intent:organization-management"], "may_edit": False, "named_role": True,
         }
     if args.cmd not in {"admit", "org-edit", "record", "show", "feature"}:
         raise ValueError("Organization Manager sessions support admit, org-edit, record, show and feature")
@@ -4376,17 +4408,21 @@ def _organization_management(
     documents, hashes = manager_session.role_pack(org, args.session)
     if args.cmd == "admit":
         choice = features.admission(org, org.data_dir, state, args.feature, args.new_feature,
-                                    chat=args.claude_session, reviews=args.reviews)
+                                    chat=args.claude_session, reviews=args.reviews or args.feature_from,
+                                    check_only=args.check_only)
         if "error" in choice:
             return choice
     if state is None:
         baseline = git_enforcement.snapshot(project, passive=True)
         if not (baseline or {}).get("head_sha"):
             raise ValueError("Organization Manager requires a committed Git baseline")
+        if args.check_only:
+            return {"ok": True, "role_id": manager_session.ROLE_ID, "may_edit": False, **choice}
         state = {
             "session_id": args.session, "org_id": org.org_id, "team_id": route.team_id,
+            "suggestion_confidence": 1.0, "suggested_role": manager_session.ROLE_ID,
             "workflow_id": manager_session.WORKFLOW_ID, "role_id": manager_session.ROLE_ID,
-            "step": 0, "task": redact_text(args.task), "turn": 0, "completed": False,
+            "step": 0, "task": args.label or redact_text(args.task), "turn": 0, "completed": False,
             "provider": normalize_provider(args.provider or os.environ.get("REALITY_RODE_PROVIDER")),
             "admitted_at": time.time(), "updated_at": _utc_now(), "git_baseline": baseline,
             "manager_project": str(project), "manager_directory": str(route.directory),
@@ -4415,6 +4451,8 @@ def _organization_management(
             or state.get("forbidden") != manager_session.FORBIDDEN or state.get("assigned_paths") != []):
         raise ValueError("Organization Manager policies changed. Start a new session")
     if args.cmd == "admit":
+        if args.check_only:
+            return {"ok": True, "role_id": manager_session.ROLE_ID, "may_edit": False, "existing": True, **choice}
         if choice and choice["feature"] != state.get("feature"):
             state["feature"] = choice["feature"]
             _save_state(org.data_dir, args.session, state, atomic=True)
@@ -4429,11 +4467,11 @@ def _organization_management(
     refusal = _reset_refusal(state)
     if refusal is not None:
         return refusal
-    transition, current = _check_transition_git(state, project, studio=True, data=org.data_dir)
-    if transition is not None:
-        return transition
-    if current["head_sha"] != state["git_baseline"]["head_sha"]:
-        raise ValueError("Organization Manager requires HEAD to stay at its baseline")
+    # Proposals touch only organization data. Keep the original baseline for the
+    # record, but don't attribute other chats' commits to this request.
+    current = git_enforcement.snapshot(project, passive=True)
+    if not current or current["dirty"] != state["git_baseline"]["dirty"]:
+        raise ValueError("Organization Manager requires unchanged working files")
     limit = 512 * 1024
     raw = getattr(sys.stdin, "buffer", sys.stdin).read(limit + 1) if args.request_json == "-" else args.request_json
     if len(raw) > limit:
@@ -4784,9 +4822,10 @@ def main(argv: list[str] | None = None) -> int:
             if state is not None and state.get("org_id", "default") != selected:
                 raise ValueError("Session organization does not match selected organization")
         manager_auto = (
-            state is None and args.cmd in {"admit", "suggest-role"} and route is not None
-            and route.org_id != "default" and requested_workflow is None
-            and (args.cmd == "suggest-role" or args.auto_role) and manager_session.requests_management(args.task)
+            state is None and args.cmd in {"admit", "suggest-role"} and requested_workflow is None
+            and (args.cmd == "suggest-role" or args.auto_role)
+            and (manager_session.named(args.task) or route is not None and route.org_id != "default"
+                 and manager_session.requests_management(args.task))
         )
         if state and state.get("cancelled") is True:
             if state.get("team_id") != (team.route.team_id if team else None):
@@ -4806,6 +4845,8 @@ def main(argv: list[str] | None = None) -> int:
                         out = _organization_management(args, org, team, state, repo_override=repo_arg)
             except RuntimeError as exc:
                 raise ValueError("REFUSE_REQUEST: organization edit could not be completed") from exc
+            if args.with_session_file and out.get("ok") and args.cmd in {"admit", "show"}:
+                out["session_file"] = str(_session_path(org.data_dir, args.session))
             print(json.dumps(out))
             return 0 if out.get("ok", True) else 1
         if state is not None:

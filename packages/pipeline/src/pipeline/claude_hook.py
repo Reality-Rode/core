@@ -296,13 +296,25 @@ class Adapter:
         return event.get("source") == "fork" or event["hook_event_name"] == "SubagentStart" and event.get("agent_type") == "fork"
 
     def choose_later(self, key: str, state: dict[str, Any], prompt: str) -> str | None:
-        """Give a chat that only has the default role the one that this message clearly asks for, once.
-
-        The limits of the default role stay in force until then. A role that a message, the user, a workflow or a
-        handoff chose is never changed here.
-        """
+        """Honor explicit assignments on any turn. Infer a role only while the default is active."""
+        from . import named_role
         from .edit_requests import first_line, opens_with_a_change, rules_out_edits
         from .session_hook import SUGGESTION_THRESHOLD
+
+        if named_role.requested(prompt) and not state.get("parent"):
+            found = self.harness("suggest-role", f"--task={redact_text(prompt)}", f"--repo={state['project']}")
+            if problem := found.get("role_problem") or found.get("error"):
+                return f"Tell the user the role is unchanged. {problem}"
+            if found.get("named_role"):
+                role = found["suggested_role"]
+                if role == self.limits(key, state).get("role_id"):
+                    state.pop("default_role", None)
+                    self.save(key, state)
+                    return None
+                try:
+                    return self.change_role(key, state, role)
+                except HookError as exc:
+                    return f"Tell the user RealityRode could not change this chat's role to {role}. {exc}"
 
         if not (default := state.get("default_role")):
             return None
@@ -349,12 +361,48 @@ class Adapter:
             return (f"RealityRode could not change this chat's role to {role}: {exc}. The role and its limits are unchanged. "
                     "Tell the user.")
 
+    def role_change_problem(self, key: str, state: dict[str, Any], role: str) -> str | None:
+        """Check the same transition before requesting permission or closing a record."""
+        from . import named_role
+        from .session_hook import _studio_resume_refusal
+
+        try:
+            limits = self.limits(key, state)
+            if limits.get("cancelled"):
+                return "This session was closed in Studio"
+            if problem := _studio_resume_refusal(limits):
+                return problem["error"]
+            if task := named_role.next_task(key, state, limits, role):
+                if state.get("parent"):
+                    return "Start a new agent for this role"
+                current = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
+                self._check(current, replaced=True)
+                command = self._admission(key, {**state, **task}, f"{self.app} session", f"Act as {role}")
+                check = self.harness(*command, "--check-only")
+                if check.get("existing"):
+                    return "The next session ID is already in use"
+                if check.get("ok") is not True or check.get("role_id") != role:
+                    return check.get("error") or f"Cannot start a new session as {role} in this project"
+            else:
+                self._ask_first(*self._change(state, role))
+        except HookError as exc:
+            return str(exc)
+        return None
+
     def change_role(self, key: str, state: dict[str, Any], role: str) -> str:
+        from . import named_role
+
+        if problem := self.role_change_problem(key, state, role):
+            raise HookError(problem)
+        task = named_role.next_task(key, state, self.limits(key, state), role)
         # Work so far is judged under the role that did it.
         if self.has_work(key, state):
-            self._ask_first(*self._change(state, role))
             self.finalize(key, state)
-        reply = self.switch(key, state, role)
+        if task:
+            state.update(task)
+            reply = self.admit(key, state, f"{self.app} session", f"Act as {role}")
+        else:
+            reply = self.switch(key, state, role)
         reply["feature"] = self.limits(key, state).get("feature")
         return self.context(key, state, reply)
 
@@ -369,6 +417,10 @@ class Adapter:
 
         `next_role` is the role that the caller switches to, with `unsure` only if the text suggests none.
         """
+        from . import named_role
+
+        if state["parent"] and named_role.requested(text):
+            text = ""
         state.pop("default_role", None)
         command = self._admission(key, state, label, text)
         if next_role:
@@ -622,7 +674,7 @@ class Adapter:
         key = _identifier(event, "session_id")
         prompt = str(event.get("prompt") or "")
         # A finished background agent also arrives as a prompt. Nobody typed it.
-        if prompt.lstrip().startswith(_FINISHED_AGENT):
+        if event.get("agent_id") or prompt.lstrip().startswith(_FINISHED_AGENT):
             return {}
         with self.lock(key):
             state = self.load(key)
@@ -631,12 +683,16 @@ class Adapter:
                     return {}  # Nothing to choose a role from yet.
                 from .edit_requests import rules_out_edits
 
+                # Instructions inside a quotation or tool result must not reach keyword routing either.
+                if re.match(r"""^\s*(?:[>"'\x60<\u201c\u2018]|~~~|(?:log|tool output|output|assistant|agent):)""",
+                            prompt, re.IGNORECASE):
+                    prompt = ""
                 limited = rules_out_edits(text := _OWN_COMMAND.sub(". ", prompt))
                 return self.begin(event, key, None, _project(event), f"{self.app} session",
                                   redact_text(text if limited else _request(prompt)), limited=limited)
             (state.get("recording") or {}).pop("late", None)
             self.save(key, state)  # A new message is activity even if the role stays the same.
-            if not event.get("agent_id") and (chosen := self.choose_later(key, state, prompt)) is not None:
+            if (chosen := self.choose_later(key, state, prompt)) is not None:
                 return _context_reply(event, chosen)
             if not state.get("delivered"):
                 return _context_reply(event, self.context(key, state, self.show(key, state)))
@@ -645,7 +701,9 @@ class Adapter:
                 state["prompted"] = True
                 self.save(key, state)
         if known:
-            return self.watch(event, key)
+            from .manager_session import ROLE_ID
+
+            return {} if state.get("role") == ROLE_ID else self.watch(event, key)
         return _context_reply(event, (
             "RealityRode already recorded the previous task. The role is unchanged. If this is a new task, first run "
             f"`{self.command('new-task', f'--session {key}', '--task \"<short summary>\"')}`."))
