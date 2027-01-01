@@ -4597,6 +4597,7 @@ def main(argv: list[str] | None = None) -> int:
             kdir = args.knowledge_dir or find_core_root() / "knowledge"
             if wanted := provider_preference.other_roles(kdir, [out["suggested_role"]], None):
                 out["preferred_provider"] = wanted[out["suggested_role"]]
+            out["may_edit"] = _roles_that_may_edit(Path(kdir), team).get(out["suggested_role"])
         print(json.dumps(out, indent=2))
         studio = org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE
         return 1 if (team is not None or studio) and not out.get("ok") else 0

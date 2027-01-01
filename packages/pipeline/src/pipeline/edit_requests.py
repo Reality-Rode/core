@@ -14,6 +14,11 @@ _CHANGE = re.compile(
     r"(?:(?:please|now) |(?P<ask>(?:can|could) you )(?:please )?)?"
     r"(?:add|bump|change|convert|correct|create|delete|extract|fix|implement|improve|insert|make|move|refactor|remove|rename|"
     r"repair|replace|rewrite|set|simplify|update|write) (?!\d|(?:the |all )?tests? (?:run|pass)|(?:sure|sense|me|us|is|are|was|were|on|out|forth|up|down|access|speed|log|your|forward|things)\b)", re.IGNORECASE)
+# Words that can come before a request without changing it.
+_LEAD = re.compile(
+    r"(?:(?:(?:hi|hello|hey)(?: (?:there|again|claude|codex|grok))?|ok|okay|yes|great|good|thanks|thank you|now|then|so|and|please|"
+    r"i want you to|i need you to|i(?:'d| would) like you to|let'?s|we need to|go ahead and)[,.!]* )+", re.IGNORECASE)
+_BUILD = re.compile(r"build (?:a|an|the|this|my|our|me) (?!fails|failed|is|was)", re.IGNORECASE)
 # Limits, questions and requests for an answer. A word too many only means that the user is asked before edits.
 _DOUBT = re.compile(
     r"n't\b|\b(?:no|not|dont|donot|cannot|cant|never|nothing|none|neither|without|avoid|only|just|unless|except|until|yet|before|"
@@ -132,6 +137,21 @@ def asks_for_a_change(text: str) -> bool:
     text = " ".join(_flat(text).split())
     found = _CHANGE.match(text)
     return bool(found and not _DOUBT.search(text) and ("?" not in text or found["ask"]))
+
+
+def opens_with_a_change(text: str) -> bool:
+    """True if the message starts by asking for an edit. Limits are left to `rules_out_edits`."""
+    text = " ".join(_flat(text).split())
+    if lead := _LEAD.match(text):
+        text = text[lead.end():]
+    found = _CHANGE.match(text)
+    return bool(found and ("?" not in text or found["ask"]) or "?" not in text and _BUILD.match(text))
+
+
+def first_line(text: str) -> str:
+    """Return the first line that is more than a greeting."""
+    lines = [line.strip() for line in text.split("\n") if line.strip()]
+    return next((line for line in lines if not _LEAD.fullmatch(f"{line} ")), "")
 
 
 def rules_out_edits(text: str) -> bool:
