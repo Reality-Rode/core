@@ -256,7 +256,7 @@ class Adapter:
         else:
             from .session_hook import SUGGESTION_THRESHOLD
 
-            reply = self.admit(key, state, label, text)
+            reply = self.admit(key, state, label, text, own_role or fallback_role, unsure=not own_role)
             if (not own_role and fallback_role and fallback_role != reply["role_id"]
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 reply = self.switch(key, state, fallback_role)
@@ -267,11 +267,16 @@ class Adapter:
         wanted = state.get("own_role")
         return reply if wanted in (None, reply.get("role_id")) else self.switch(key, state, wanted)
 
-    def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
-        """Admit under a label. The text only chooses the role and notes, and is not saved."""
+    def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
+              *, unsure: bool = False) -> dict[str, Any]:
+        """Admit under a label. The text only chooses the role and notes, and is not saved.
+
+        `next_role` is the role that the caller switches to, with `unsure` only if the text suggests none.
+        """
         reply = self.harness(
             "admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
             f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
+            *([f"--next-role={next_role}", *(["--next-if-unsure"] if unsure else [])] if next_role else []),
             *self.measured(key, state))
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
@@ -850,7 +855,8 @@ def fit_pack(reply: dict[str, Any], room: int, file: Path) -> str:
         sections.append((item, position))
     end = text.rfind("\n## Not in Scope (Omitted)\n")
     # The harness adds these after the notes, so they are not part of the last note.
-    after = [text.rfind(f"\n## {name}\n") for name in ("Review assignment", "Reusable role feedback", "Methods")]
+    after = [text.rfind(f"\n## {name}\n") for name in (
+        "Provider preference", "Providers for other roles", "Review assignment", "Reusable role feedback", "Methods")]
     end = min([end, *(place for place in after if sections and place > sections[-1][1])])
     if handoff:
         end = min(end, text.find("\n## Handoff from Previous Step\n" + handoff))

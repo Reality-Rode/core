@@ -35,6 +35,7 @@ from .injector import (
     runtime_document, sanitize_handoff,
 )
 from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, session_commits, studio_worktrees
+from . import provider_preference
 from .pr_changelist_hook import run_on_complete
 from .records_location import orgs_root, record_root, superseded
 from .redaction import redact_obj, redact_text
@@ -192,8 +193,8 @@ def _team_pack_hashes(documents: list[dict[str, Any]]) -> dict[str, str]:
     }
 
 
-_PACK_FIELDS = ("model_hint", "model_hint_source", "model_hints", "output_contract", "injected_ids", "omitted_ids",
-                "forbidden", "required_ids", "handoff", "pack_text")
+_PACK_FIELDS = ("model_hint", "model_hint_source", "model_hints", "provider_preferences", "output_contract", "injected_ids",
+                "omitted_ids", "forbidden", "required_ids", "handoff", "pack_text")
 
 
 def _started_pack(state: dict[str, Any] | None, role_id: str, provider: str | None) -> dict[str, Any] | None:
@@ -209,6 +210,28 @@ def _started_pack(state: dict[str, Any] | None, role_id: str, provider: str | No
         # The rules stay, but another provider never gets this one's model.
         pack["model_hint"], pack["model_hint_source"] = resolve_model_hint_source(pack, provider)
     return pack
+
+
+def _check_provider(
+    state: dict[str, Any], pack: dict[str, Any], role_id: str, provider: str | None, *, started: bool,
+    assigned: list[str] | None, repo: Path | None, exception: str | None, step_roles: list[str], knowledge_dir: Path,
+) -> dict[str, Any] | None:
+    """Apply the owner's provider preference to a step that starts, and return a refusal if it has to run elsewhere."""
+    if started and provider == state.get("provider"):
+        pack["provider_preference"] = state.get("provider_preference")
+        pack["other_providers"] = state.get("other_providers")
+        return None
+    found = provider_preference.check(
+        pack.get("provider_preferences"), role_id, provider, files=provider_preference.file_count(assigned, repo),
+        exception=provider_preference.given_exception(exception))
+    if refused := provider_preference.refusal(found):
+        return refused
+    if found and "/" in (found.get("choice") or ""):
+        pack["model_hint"], pack["model_hint_source"] = found["choice"], "preference"
+    pack["provider_preference"] = found
+    pack["other_providers"] = provider_preference.other_roles(
+        knowledge_dir, [role for role in step_roles if role != role_id], provider) or None
+    return None
 
 
 def _session_workflow(
@@ -951,6 +974,9 @@ def _pack_response(state: dict[str, Any], data: Path | None = None) -> dict[str,
         "suggestion_confidence": state.get("suggestion_confidence"),
         "suggestion_signals": list(state.get("suggestion_signals") or []),
     }
+    for key in ("provider_preference", "other_providers"):
+        if state.get(key):
+            resp[key] = copy.deepcopy(state[key])
     if state.get("experiment_id"):
         resp["experiment_id"] = state["experiment_id"]
     if state.get("team_id"):
@@ -993,7 +1019,9 @@ def _pack_response(state: dict[str, Any], data: Path | None = None) -> dict[str,
             "request_id", "author_session", "author_role", "work_item_id", "round", "files", "decision")}
     if review_note := review_links.note(state):
         resp["review_note"] = review_note
-    extra_sections = review_links.instructions(state) + _role_feedback_instructions(state)
+    extra_sections = (provider_preference.section(state.get("provider_preference"))
+                      + provider_preference.others_section(state.get("other_providers"))
+                      + review_links.instructions(state) + _role_feedback_instructions(state))
     if data is not None:
         extra_sections += methods.card(data, state)
     if extra_sections:
@@ -1994,6 +2022,9 @@ def admit_session(
     assigned_paths: str | list[str] | tuple[str, ...] | None = None,
     experiment_id: str | None = None,
     provider: str | None = None,
+    provider_exception: str | None = None,
+    next_role: str | None = None,
+    next_if_unsure: bool = False,
     workflow_run_id: str | None = None,
     org_id: str = "default",
     managed_access: Any = None,
@@ -2196,6 +2227,16 @@ def admit_session(
     pack = started or _build_session_pack(kdir, role_id, task, handoff=handoff, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
+    if refused := _check_provider(
+            state, pack, role_id, active_provider, started=bool(started),
+            assigned=state.get("assigned_paths") if parsed_assigned is None else parsed_assigned,
+            repo=project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir),
+            exception=provider_exception, step_roles=[] if state.get("studio_mode") == "ticket" else steps, knowledge_dir=kdir):
+        # An agent gets its own role next, and that role is checked then.
+        unsure = float(suggestion.get("confidence") or 0.0) < SUGGESTION_THRESHOLD
+        if not next_role or next_role == role_id or next_if_unsure and not unsure:
+            return refused
+        pack["provider_preference"] = refused["provider_preference"]
     earlier = None
     if was_open and project is None and previous_role != role_id:
         try:
@@ -2231,6 +2272,9 @@ def admit_session(
             "model_hint_source": pack.get("model_hint_source"),
             "provider": active_provider,
             "model_hints": pack.get("model_hints", {}),
+            "provider_preferences": pack.get("provider_preferences"),
+            "provider_preference": pack.get("provider_preference"),
+            "other_providers": pack.get("other_providers"),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -2303,6 +2347,7 @@ def switch_session(
     repo: Path | None = None,
     experiment_id: str | None = None,
     provider: str | None = None,
+    provider_exception: str | None = None,
     org_id: str = "default",
     team: _TeamAdmission | None = None,
 ) -> dict[str, Any]:
@@ -2381,6 +2426,11 @@ def switch_session(
     pack = started or _build_session_pack(kdir, target, task, handoff=handoff, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
+    if refused := _check_provider(
+            state, pack, target, active_provider, started=bool(started), assigned=state.get("assigned_paths"),
+            repo=_resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir or sessions_dir),
+            exception=provider_exception, step_roles=steps, knowledge_dir=kdir):
+        return refused
 
     sanitized_handoff = pack.get("handoff")
     pack_text = started["pack_text"] if started else build_pack_text(
@@ -2413,6 +2463,9 @@ def switch_session(
             "model_hint_source": pack.get("model_hint_source"),
             "provider": active_provider,
             "model_hints": pack.get("model_hints", {}),
+            "provider_preferences": pack.get("provider_preferences"),
+            "provider_preference": pack.get("provider_preference"),
+            "other_providers": pack.get("other_providers"),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -2461,6 +2514,7 @@ def handoff_session(
     base_override: str | None = None,
     title_override: str | None = None,
     provider: str | None = None,
+    provider_exception: str | None = None,
     team: _TeamAdmission | None = None,
     reviewer_session: str | None = None,
     submission: dict | None = None,
@@ -2582,6 +2636,9 @@ def handoff_session(
                 "model_hint_source": None,
                 "provider": normalize_provider(provider or state.get("provider")),
                 "model_hints": {},
+                "provider_preferences": None,
+                "provider_preference": None,
+                "other_providers": None,
                 "output_contract": None,
                 "injected_ids": [],
                 "omitted_ids": [],
@@ -2610,6 +2667,10 @@ def handoff_session(
     pack = _build_session_pack(kdir, next_role, "", handoff=text, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
+    if refused := _check_provider(
+            state, pack, next_role, active_provider, started=False, assigned=parsed_assigned,
+            repo=repo_root, exception=provider_exception, step_roles=steps, knowledge_dir=kdir):
+        return refused
 
     sanitized_handoff = pack.get("handoff")
     pack_text = build_pack_text(
@@ -2633,6 +2694,9 @@ def handoff_session(
             "model_hint_source": pack.get("model_hint_source"),
             "provider": active_provider,
             "model_hints": pack.get("model_hints", {}),
+            "provider_preferences": pack.get("provider_preferences"),
+            "provider_preference": pack.get("provider_preference"),
+            "other_providers": pack.get("other_providers"),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -2671,6 +2735,7 @@ def rework_session(
     repo: Path | None = None,
     experiment_id: str | None = None,
     provider: str | None = None,
+    provider_exception: str | None = None,
     team: _TeamAdmission | None = None,
     review_request_id: str | None = None,
     submission_digest: str | None = None,
@@ -2776,6 +2841,12 @@ def rework_session(
     pack = _build_session_pack(kdir, target, task, handoff=handoff_text, provider=active_provider, team=team)
     if not pack.get("ok"):
         return {"ok": False, "error": pack.get("error", "pack failed")}
+    if refused := _check_provider(
+            state, pack, target, active_provider, started=False,
+            assigned=parsed_assigned if parsed_assigned is not None or project is not None else state.get("assigned_paths"),
+            repo=project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir),
+            exception=provider_exception, step_roles=steps, knowledge_dir=kdir):
+        return refused
 
     sanitized_handoff = pack.get("handoff")
     pack_text = build_pack_text(
@@ -2837,6 +2908,9 @@ def rework_session(
             "model_hint_source": pack.get("model_hint_source"),
             "provider": active_provider,
             "model_hints": pack.get("model_hints", {}),
+            "provider_preferences": pack.get("provider_preferences"),
+            "provider_preference": pack.get("provider_preference"),
+            "other_providers": pack.get("other_providers"),
             "output_contract": pack.get("output_contract"),
             "injected_ids": pack.get("injected_ids", []),
             "omitted_ids": pack.get("omitted_ids", []),
@@ -3272,6 +3346,11 @@ def record_session(
             state["studio_passed_snapshot"] = candidate
     if outcome == "failed":
         reasons.append("Outcome verification failed")
+    preference = None
+    if saved_preference := state.get("provider_preference"):
+        preference = provider_preference.outcome(saved_preference, provider_preference.measured_models(state, ddir))
+        if preference["status"] != "followed":
+            reasons.append(preference["note"])
     telemetry_data = parse_telemetry(telemetry)
     if tokens is None and not any(telemetry_data.get(k) is not None for k in ("context_tokens", "tokens")):
         metered = meter_telemetry(state, ddir)
@@ -3367,6 +3446,8 @@ def record_session(
         "spans": redacted_spans,
     }
     # Team sessions that started before pack_versions existed saved the full hashes.
+    if preference:
+        row["provider_preference"] = redact_obj(preference)
     if versions := state.get("pack_versions") or {
             key: value[:12] for key, value in (state.get("team_pack_hashes") or {}).items()}:
         row["pack_versions"] = dict(versions)
@@ -4062,6 +4143,9 @@ def main(argv: list[str] | None = None) -> int:
     p_admit = sub.add_parser("admit")
     p_admit.add_argument("--session", required=True)
     p_admit.add_argument("--provider", default=None)
+    p_admit.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
+    p_admit.add_argument("--next-role", help="The role that the caller switches to right after this, whose provider is checked instead")
+    p_admit.add_argument("--next-if-unsure", action="store_true", help="The caller switches only if the task suggests no role")
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--label", default=None, help="Save this instead of the task text")
     p_admit.add_argument("--claude-session", default=None, help="The Claude Code or OpenCode session, or session/agent, to measure")
@@ -4083,6 +4167,7 @@ def main(argv: list[str] | None = None) -> int:
     p_switch = sub.add_parser("switch")
     p_switch.add_argument("--session", required=True)
     p_switch.add_argument("--provider", default=None)
+    p_switch.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
     p_switch.add_argument("--role", required=True)
     p_switch.add_argument("--workflow", default=None)
     p_switch.add_argument("--knowledge-dir", type=Path, default=argparse.SUPPRESS)
@@ -4092,6 +4177,7 @@ def main(argv: list[str] | None = None) -> int:
     p_handoff = sub.add_parser("handoff")
     p_handoff.add_argument("--session", required=True)
     p_handoff.add_argument("--provider", default=None)
+    p_handoff.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
     p_handoff.add_argument("--text", required=True)
     p_handoff.add_argument("--reviewer-session", help="Assign to a separate admitted reviewer without switching roles")
     p_handoff.add_argument("--submission-json", help="Exact submission metadata as JSON or - for stdin")
@@ -4105,6 +4191,7 @@ def main(argv: list[str] | None = None) -> int:
     p_rework = sub.add_parser("rework")
     p_rework.add_argument("--session", required=True)
     p_rework.add_argument("--provider", default=None)
+    p_rework.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
     p_rework.add_argument("--reason", required=True)
     p_rework.add_argument("--target-role", default=None)
     p_rework.add_argument("--assigned-paths", default=None)
@@ -4460,6 +4547,9 @@ def main(argv: list[str] | None = None) -> int:
             assigned_paths=getattr(args, "assigned_paths", None),
             experiment_id=args.experiment_id,
             provider=args.provider,
+            provider_exception=args.provider_exception,
+            next_role=args.next_role,
+            next_if_unsure=args.next_if_unsure,
             workflow_run_id=args.workflow_run_id,
             org_id=selected,
             managed_access=access,
@@ -4497,6 +4587,10 @@ def main(argv: list[str] | None = None) -> int:
         out = choose_start_role(args.task, knowledge_dir=args.knowledge_dir, workflow_id=args.workflow, team=team)
         if team is not None:
             out.update(org_id=selected, team_id=team.route.team_id, workflow_id=args.workflow)
+        if out.get("ok") and out.get("suggested_role"):
+            kdir = args.knowledge_dir or find_core_root() / "knowledge"
+            if wanted := provider_preference.other_roles(kdir, [out["suggested_role"]], None):
+                out["preferred_provider"] = wanted[out["suggested_role"]]
         print(json.dumps(out, indent=2))
         studio = org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE
         return 1 if (team is not None or studio) and not out.get("ok") else 0
@@ -4512,6 +4606,7 @@ def main(argv: list[str] | None = None) -> int:
             repo=args.repo,
             experiment_id=args.experiment_id,
             provider=args.provider,
+            provider_exception=args.provider_exception,
             org_id=selected,
             team=team,
         )
@@ -4534,6 +4629,7 @@ def main(argv: list[str] | None = None) -> int:
             base_override=getattr(args, "base", None),
             title_override=getattr(args, "title", None),
             provider=args.provider,
+            provider_exception=args.provider_exception,
             team=team,
         )
     elif args.cmd == "rework":
@@ -4548,6 +4644,7 @@ def main(argv: list[str] | None = None) -> int:
             repo=args.repo,
             experiment_id=args.experiment_id,
             provider=args.provider,
+            provider_exception=args.provider_exception,
             team=team,
             review_request_id=args.review_request_id,
             submission_digest=args.submission_digest,

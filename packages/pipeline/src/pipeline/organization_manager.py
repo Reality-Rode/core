@@ -9,6 +9,8 @@ import re
 from datetime import date
 from pathlib import Path
 
+import yaml
+
 from . import authoring
 from .injector import _parse_frontmatter
 from .operator_store import _canonical_org, _plain_directory, _stat
@@ -31,6 +33,7 @@ _OPERATIONS = {
     "status": ({"id"}, set()),
     "preview": ({"kind", "target_id", "artifact_markdown"}, {"summary", "attach_roles"}),
     "stage": ({"kind", "target_id", "artifact_markdown"}, {"summary", "attach_roles"}),
+    "prefer": ({"roles"}, {"summary", "stage"}),
 }
 
 
@@ -316,6 +319,9 @@ def _request(org: OrgPaths, route: TeamRoute, session_id: str, operation: str, p
             raise ValueError("Manager proposal is unavailable")
         return {"ok": True, "proposal": _public_meta(meta)}
 
+    if operation == "prefer":
+        return _prefer(org, route, session_id, payload)
+
     kind, target_id = payload["kind"], validate_slug(payload["target_id"])
     if not isinstance(kind, str) or kind not in authoring.VALID_KINDS:
         raise ValueError("Choose a policy, role, or workflow")
@@ -369,6 +375,55 @@ def _request(org: OrgPaths, route: TeamRoute, session_id: str, operation: str, p
                                      author=f"organization manager ({session_id})", summary=summary)
     return {"ok": True, "proposal": _public_meta(staged["proposal"]), "diffs": staged["diffs"],
             "warnings": staged["warnings"], **assignment}
+
+
+def _with_preferences(text: str, rules: list[dict]) -> str:
+    """Replace the provider preferences in a role's text and leave every other line as it is."""
+    match = re.match(r"^---[ \t]*\n(.*?\n)---[ \t]*(?:\n|$)", text, re.DOTALL)
+    tree = yaml.compose(match[1], Loader=yaml.SafeLoader) if match else None
+    if not isinstance(tree, yaml.MappingNode) or tree.flow_style:
+        raise ValueError("The role's frontmatter can't be changed automatically. Draft the whole role instead")
+    header, lines = match[1], match[1].splitlines(keepends=True)
+    keys = [key for key, _ in tree.value]
+    for index, key in enumerate(keys):
+        if key.value == "provider_preferences":
+            stop = keys[index + 1].start_mark.line if index + 1 < len(keys) else len(lines)
+            header = "".join(lines[:key.start_mark.line] + lines[stop:])
+    saved = [{key: value for key, value in rule.items() if value not in (None, False)} for rule in rules]
+    block = yaml.safe_dump({"provider_preferences": saved}, sort_keys=False, allow_unicode=True) if saved else ""
+    return text[:match.start(1)] + header + block + text[match.end(1):]
+
+
+def _prefer(org: OrgPaths, route: TeamRoute, session_id: str, payload: dict) -> dict:
+    """Preview or stage one provider decision as a proposal for each role that it affects."""
+    from knowledge.provider_preferences import normalize
+
+    roles, decision, stage = payload["roles"], payload.get("summary", ""), payload.get("stage", False)
+    if not isinstance(roles, dict) or not 1 <= len(roles) <= 16 or not isinstance(stage, bool) or not isinstance(decision, str):
+        raise ValueError("Supply roles with a list of rules for each role ID, and optionally summary and stage")
+    requests = []
+    for role_id in sorted(roles):
+        rules = normalize(roles[role_id] if roles[role_id] is not None else "")
+        current = _request(org, route, session_id, "get", {"kind": "role", "target_id": role_id})["markdown"]
+        others = [other for other in sorted(roles) if other != role_id]
+        summary = decision + (f" (same decision: {', '.join(others)})" if others else "")
+        requests.append({"kind": "role", "target_id": role_id, "summary": summary.strip(),
+                         "artifact_markdown": _with_preferences(current.replace("\r\n", "\n"), rules)})
+    # Every role is checked before the first one is staged.
+    previews = [_request(org, route, session_id, "preview", request) for request in requests]
+    if any(not preview["diffs"] for preview in previews):
+        raise ValueError("One of these roles already has this preference. Leave it out")
+    if not stage:
+        return {"ok": True, "staged": False, "roles": previews}
+    staged = []
+    try:
+        for request in requests:
+            staged.append(_request(org, route, session_id, "stage", request))
+    except (ValueError, OSError):
+        for item in staged:
+            authoring.discard_proposal(org.knowledge_dir, item["proposal"]["id"], reason="The decision could not be staged as a whole")
+        raise
+    return {"ok": True, "staged": True, "roles": staged}
 
 
 def _attachments(kind: str, value: object, docs: dict, scope: set[str], other: set[str]) -> list[str]:

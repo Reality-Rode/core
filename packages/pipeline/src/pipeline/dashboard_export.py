@@ -495,6 +495,8 @@ def load_sessions(
                 "role_id": raw.get("role_id"),
                 "model_hint": raw.get("model_hint"),
                 "model_hints": raw.get("model_hints") or {},
+                **({"provider_preference": redact_obj(raw["provider_preference"])}
+                   if isinstance(raw.get("provider_preference"), dict) else {}),
                 "turn": int(raw.get("turn") or 0),
                 "completed": completed,
                 **({"cancelled": True, "cancelled_at": raw.get("cancelled_at")} if cancelled else {}),

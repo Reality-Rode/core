@@ -38,9 +38,10 @@ class Adapter(codex_hook.AskInChat):
             event = {**event, "prompt": prompt[1:-1]}
         return event
 
-    def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
+    def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
+              *, unsure: bool = False) -> dict[str, Any]:
         self.provider = state.setdefault("provider", self.provider)
-        return super().admit(key, state, label, text)
+        return super().admit(key, state, label, text, next_role, unsure=unsure)
 
     def _save_usage(self, event: dict[str, Any]) -> None:
         """A problem with the counts must not stop the event itself. The plugin sends them again until they are saved."""

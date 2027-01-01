@@ -9,3 +9,37 @@ This built-in role is available in existing and new organizations, including the
 ## From a project chat
 
 In a chat opened in a team’s assigned external project folder, ask “Organization Manager, draft a playtest policy for our studio.” The separate `organization-management` workflow checks the current project and team before allowing proposals. For organizations without an assigned project folder, use Studio.
+
+## Choose a provider for a kind of work
+
+Tell the Organization Manager which provider should do a kind of work, for example “Organization Manager, send Grok the code reviews and small coding jobs.” It names the roles that this affects, asks about anything unclear, and stages one proposal for each role. Nothing changes until you approve them in Studio.
+
+The decision is saved in the role:
+
+```yaml
+provider_preferences:
+  - use: [xai/grok-4.7#high, anthropic]
+    max_files: 3
+    reason: Small jobs cost less there
+    decided: 2026-12-31
+  - use: [anthropic]
+```
+
+| Field | Meaning |
+| --- | --- |
+| `use` | The preferred provider, then the allowed alternatives. Write `xai`, `xai/grok-4.7` or `xai/grok-4.7#high`. Without a model, the role's `model_hints` still apply. Known providers are `anthropic`, `google`, `openai`, `opencode`, `openrouter` and `xai`. |
+| `max_files` | Only for jobs with at most this many assigned files. Without it, the rule fits every job. |
+| `require` | `true` refuses other providers. By default they only cause a warning. |
+| `reason`, `decided` | Why and when you decided this. |
+
+The first rule that fits applies. If a job has no assigned files, or has an assigned folder, its size is not known. A rule with `max_files` is then only mentioned.
+
+**What happens.** When a role starts, by admission, handoff, role change or rework, its session is told if it runs on another provider. A session also learns which other roles in its workflow belong elsewhere. Each record shows the preferred provider, the one used and the model if the application reported it. Otherwise the model is unknown. A change applies from the next task or step.
+
+**Exceptions.** To allow a required role on another provider, start the work with `--provider-exception "<reason>"`. For an application with a plugin, set `REALITY_RODE_PROVIDER_EXCEPTION` to the reason before you start it. The reason is recorded.
+
+**Limits**
+- RealityRode can't see whether a provider is set up or has usage left. Use the next allowed alternative yourself. It is recorded as an alternative.
+- An exception is a note, not a security check. Anyone who can run the command can give one.
+- Managed workflow runs do not check preferences yet.
+- A preference never changes what a role may do.
