@@ -1,17 +1,21 @@
 ## Summary
 
-The Codex setup now covers the desktop app, and its check no longer waits for every plugin marketplace.
+A chat's name or title is no longer lost when the computer is busy. Follow-up to #237.
 
 ## Changes
 
-- The guide, the setup and the check say where to trust the hooks in the desktop app: **Settings > Hooks**.
-- The check lists only RealityRode's own marketplace. On one Windows computer, `codex plugin list --json` without that limit did not answer within 60 seconds, so the check could not tell if the plugin was installed.
-- RealityRode tells a session not to run `session_hook admit` or `record`, even if an `AGENTS.md` file asks for it. The guide says to remove such lines.
+- `chat_signals.py` waits up to 5 seconds for its turn to save a name or title. Before, it gave up after 1 second and nobody was told. A chat's wait keeps the limit of 1 second, because Codex shows its permission prompt only after that hook.
 
 ## Why
 
-Instructions written before the plugin existed still ask for the manual commands. Following both gives one task two sessions and two records.
+On a busy Windows computer, two updates to the same chat's name came at the same moment and one was lost. It happened once in 40 runs. The limit of 1 second is the likely cause, but the failed run did not say so.
 
 ## Subsystem Impact
 
-Codex setup, its check and the guide. The sentence about manual commands is shared with Claude Code, OpenCode and Grok Build.
+The names of chats on the Projects page, in all four applications. A hook that ends a reply can take up to 5 seconds longer if another program keeps the lock. That is rare.
+
+## Testing
+
+- A new test keeps the lock for 2 seconds and then finds the name saved. Without the fix it fails.
+- The test for a lock that stays held still ends in time.
+- All tests of `test_chat_signals.py` passed on Linux. The full suite was left to GitHub.
