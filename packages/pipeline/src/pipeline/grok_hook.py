@@ -112,7 +112,7 @@ class Adapter(claude_hook.Adapter):
         return bool(event.get("agent_type"))
 
     def inherits(self, event: dict[str, Any]) -> bool:
-        return not self._is_agent(event) and bool(_summary(event).get("parent_session_id"))
+        return not (self._is_agent(event) or event.get("agent_id")) and bool(_summary(event).get("parent_session_id"))
 
     def title(self, event: dict[str, Any]) -> object:
         """Return the title that the user gave the chat. Grok Build's own can repeat the first message."""
@@ -247,8 +247,9 @@ def _full(path: str, event: dict[str, Any]) -> str:
 def _summary(event: dict[str, Any]) -> dict[str, Any]:
     """Return what Grok Build's own list of chats says about this one."""
     try:
-        path = Path(str(event.get("transcript_path") or "")).with_name("summary.json")
-        found = json.loads(path.read_text(encoding="utf-8"))
+        path = Path(str(event.get("transcript_path") or ""))
+        # A relative path would name a file of the project.
+        found = json.loads(path.with_name("summary.json").read_text(encoding="utf-8")) if path.is_absolute() else None
         return found if isinstance(found, dict) else {}
     except (OSError, ValueError):
         return {}

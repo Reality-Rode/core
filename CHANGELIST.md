@@ -21,7 +21,8 @@ The shared hook adapter, the session harness and the watchdog.
 
 - A forked session's record can now have the verdict "warn" with the reason "session contains forked or inherited history". Nothing is stopped.
 - Ordinary agents start without their parent's history and get no warning.
-- An OpenCode fork that got another title before its first message is missed.
+- An OpenCode fork that got another title before its first message is missed. An ordinary chat whose title ends like "(fork #1)" gets the warning too.
+- A Claude Code fork would be missed if its first message were handled before its start. No run showed this.
 - No plugin setup needs repeating for this.
 
 ## Testing

@@ -150,6 +150,9 @@ class Adapter(AskInChat):
         return text if state["parent"] else (
             f"{text}\n- These commands save records outside the project. If the sandbox stops one, ask the user to allow it.")
 
+    def inherits(self, event: dict[str, Any]) -> bool:
+        return False  # The harness reads this from Codex's own log.
+
     def title(self, event: dict[str, Any]) -> object:
         return None  # Nothing says whether the user or the app wrote a thread's name.
 

@@ -168,10 +168,8 @@ def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict
     owner = state.get("claude_usage") or {}
     # The hook of Claude Code, OpenCode or Grok Build said so when it admitted the session.
     forked = {"forked": True} if owner.get("inherited") is True else {}
-    if forked and source not in (claude_usage.SOURCE, claude_usage.OPENCODE):
-        return forked
     if not ident or source not in {"codex", "routing", claude_usage.SOURCE, claude_usage.OPENCODE}:
-        return {}
+        return forked
     try:
         if source == "routing":
             if data_dir is None:
@@ -231,8 +229,8 @@ def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict
                 result["forked"] = forked
             return result
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}
-    return {}
+        return forked
+    return forked
 
 
 def _paths(event: dict[str, Any], args: Any) -> list[str]:

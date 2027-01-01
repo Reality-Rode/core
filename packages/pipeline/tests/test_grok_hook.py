@@ -360,3 +360,14 @@ def test_unknown_counts_do_not_stop_the_event(fire, content):
     folder.mkdir(parents=True)
     (folder / "usage.json").write_text(content, encoding="utf-8")
     assert fire("Stop") == {} and not (fire.data / "grok-usage").exists()
+
+
+def test_only_a_chat_with_its_own_source_has_inherited_history(fire, tmp_path):
+    adapter = grok_hook.Adapter.__new__(grok_hook.Adapter)
+    for folder in (tmp_path / "chat", fire.project):
+        folder.mkdir(exist_ok=True)
+        (folder / "summary.json").write_text(json.dumps({"parent_session_id": NESTED}), encoding="utf-8")
+    event = {"hook_event_name": "UserPromptSubmit", "transcript_path": str(tmp_path / "chat" / "updates.jsonl")}
+    assert adapter.inherits(event)
+    assert not adapter.inherits({**event, "agent_id": AGENT})
+    assert not adapter.inherits({**event, "transcript_path": "updates.jsonl"})  # It would be a file of the project.
