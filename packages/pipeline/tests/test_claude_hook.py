@@ -1331,7 +1331,7 @@ def test_simultaneous_sessions(host, long_role):
 
 def test_legacy_plugin_needs_update(host, long_role):
     message = host.prompt()["systemMessage"]
-    assert "too long" in message and "Update the RealityRode plugin" in message
+    assert "too long" in message and "run /reload-plugins" in message
 
 
 def test_short_plugin_output_and_failure(host):

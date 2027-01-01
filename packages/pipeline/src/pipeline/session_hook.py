@@ -15,7 +15,7 @@ import re
 import sqlite3
 import tempfile
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from contextlib import ExitStack
 from functools import wraps
@@ -31,6 +31,7 @@ from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_p
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import (
+    reuse_frontmatter,
     _extract_body, _parse_frontmatter, build_pack, injection_tags, normalize_provider, read_knowledge_once, resolve_model_hint_source,
     runtime_document, sanitize_handoff,
 )
@@ -490,6 +491,44 @@ def _git_session_identity(state: dict[str, Any]) -> str:
     return os.path.normcase(_safe_session_filename(state["session_id"]))
 
 
+def _checkout_cache(path: Path) -> dict[str, list]:
+    try:
+        if not path.is_file() or path.is_symlink():
+            return {}
+        digest, _, body = path.read_bytes().partition(b"\n")
+        # Also detect damage that leaves valid, correctly typed JSON.
+        if digest != hashlib.sha256(body).hexdigest().encode():
+            return {}
+        entries = json.loads(body)
+        if isinstance(entries, dict) and all(_checkout_entry(row) for row in entries.values()):
+            return entries
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def _checkout_entry(row: list) -> bool:
+    return (isinstance(row, list) and len(row) == 7
+            and type(row[0]) is int and type(row[1]) is int and type(row[2]) is bool
+            and all(value is None or isinstance(value, str) for value in row[3:]))
+
+
+def _save_checkout_cache(path: Path, entries: dict[str, list]) -> None:
+    body = json.dumps(entries, separators=(",", ":")).encode()
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(hashlib.sha256(body).hexdigest().encode() + b"\n" + body)
+        temporary.replace(path)
+    except OSError:
+        pass
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+
+
 def _shared_checkout(data_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     """Name other sessions of this organization that are using the same checkout."""
     root = (state.get("git_baseline") or {}).get("worktree_root")
@@ -498,21 +537,36 @@ def _shared_checkout(data_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     own = _session_path(data_dir, state["session_id"]).name
     owner = (state.get("claude_usage") or {}).get("session")
     now, found = time.time(), []
+    cache = data_dir / ".shared-checkout.cache"
+    previous, current = _checkout_cache(cache), {}
     for path in (data_dir / "role-sessions").glob("*.json"):
         try:
-            age = now - path.stat().st_mtime
-            if path.name == own or age > _UNRECORDED_SECONDS:
+            info = path.stat()
+            age = now - info.st_mtime
+            if age > _UNRECORDED_SECONDS:
                 continue
-            other = json.loads(path.read_text(encoding="utf-8"))
-            if (other.get("completed") or other.get("cancelled") or not other.get("role_id")
-                    or age > _ACTIVE_SECONDS and other.get("turn")
-                    or (other.get("git_baseline") or {}).get("worktree_root") != root
+            key = [info.st_mtime_ns, info.st_size]
+            row = previous.get(path.name)
+            if row is None or row[:2] != key:
+                if path.name == own:
+                    continue
+                other = json.loads(path.read_text(encoding="utf-8"))
+                role = None if other.get("completed") or other.get("cancelled") else other.get("role_id")
+                row = [*key, bool(other.get("turn")), other.get("session_id"), role,
+                       (other.get("git_baseline") or {}).get("worktree_root"),
+                       (other.get("claude_usage") or {}).get("session")]
+            if _checkout_entry(row):
+                current[path.name] = row
+            _, _, recorded, session, role, checkout, agent = row
+            if (path.name == own or not role or session is None or age > _ACTIVE_SECONDS and recorded or checkout != root
                     # Claude Code's own agents and earlier tasks.
-                    or owner and (other.get("claude_usage") or {}).get("session") == owner):
+                    or owner and agent == owner):
                 continue
-            found.append((age, str(other["session_id"]), other["role_id"]))
+            found.append((age, str(session), role))
         except (OSError, ValueError, KeyError, AttributeError):
             continue  # Another process may be replacing the file.
+    if current != previous:
+        _save_checkout_cache(cache, current)
     if not found:
         return {}
     named = [{"session_id": session, "role_id": role} for _, session, role in sorted(found)[:_NAMED_SESSIONS]]
@@ -4163,6 +4217,7 @@ def _record_command(
     )
 
 
+@reuse_frontmatter()
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.session_hook")
     parser.add_argument("--knowledge-dir", type=Path, default=None)

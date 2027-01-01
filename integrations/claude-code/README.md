@@ -87,7 +87,7 @@ These agents get their role when another session starts them. If you start one d
 
 ## Long roles
 
-Claude may receive up to four numbered parts in any order. If Claude reports a missing part, send another message. RealityRode refuses calls covered by the role limits until it can send the whole role again. If the message asks for a plugin update, update the plugin and restart Claude Code.
+Claude may receive up to four numbered parts in any order. If Claude reports a missing part, send another message. RealityRode refuses calls covered by the role limits until it can send the whole role again. If the message says that the chat uses an older copy of the plugin, start a new chat or run `/reload-plugins`.
 
 ## Update
 

@@ -529,7 +529,8 @@ class Adapter:
             return fit_pack(reply, (self.context_limit or CONTEXT_LIMIT) - len(frame) + 2, file)
         except HookError as exc:
             if type(self) is Adapter and self.context_limit is None:
-                raise HookError(f"{exc}. Update the RealityRode plugin to receive long roles") from exc
+                raise HookError(f"{exc}. This chat uses an older copy of the RealityRode plugin. "
+                                "Start a new chat or run /reload-plugins to receive long roles") from exc
             raise
 
     def show(self, key: str, state: dict[str, Any]) -> dict[str, Any]:

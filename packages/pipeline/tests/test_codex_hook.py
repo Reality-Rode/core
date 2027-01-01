@@ -25,11 +25,12 @@ def fire(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "another"))  # Left over from Claude Code.
     monkeypatch.chdir(project)
 
-    def send(name, *options, **changes):
+    def send(name, *options, launcher=None, **changes):
         event = {"session_id": SESSION, "cwd": str(project), "hook_event_name": name, **changes}
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode())))
         capsys.readouterr()
-        assert codex_hook.main([f"--data-dir={tmp_path / 'data'}", f"--knowledge-dir={ROOT / 'knowledge'}", *options, name]) == 0
+        args = [f"--data-dir={tmp_path / 'data'}", f"--knowledge-dir={ROOT / 'knowledge'}", *options, name]
+        assert codex_hook.main(args, launcher) == 0
         return json.loads(capsys.readouterr().out)
     send.project, send.data = project, tmp_path / "data"
     return send
@@ -308,6 +309,43 @@ def test_a_reviewer_may_read_but_not_edit(fire):
     for call in (_shell("git diff"), {"tool_name": "view_image", "tool_input": {"path": "a.png"}},
                  {"tool_name": "mcp__realityrode_knowledge__search", "tool_input": {}}):
         assert _refusal(fire, call) is None
+
+
+_LAUNCHER = [r"D:\Python\python.exe", "-I", "-B", r"D:\plugin\realityrode.py", "--org=default"]
+_DOCTOR = "& " + " ".join([*_LAUNCHER[:-1], "doctor"])
+_READ = r"Get-Content -LiteralPath 'C:\skills\check\SKILL.md'"
+
+
+def test_check_alone_allows_a_hash_in_the_launcher_path(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    launcher = [r"C:\C#\tool\python.exe", *_LAUNCHER[1:]]
+    command = "& " + " ".join([*launcher[:-1], "doctor"])
+    assert _refusal(fire, _shell(command), launcher=launcher) is None
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "; ", " && "])
+@pytest.mark.parametrize("first", [True, False])
+def test_check_may_run_with_a_read(fire, separator, first):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    command = separator.join([_DOCTOR, _READ] if first else [_READ, _DOCTOR])
+    assert _refusal(fire, _shell(command), launcher=_LAUNCHER) is None
+
+
+@pytest.mark.parametrize("assigned", [False, True])
+def test_check_only_separates_clear_reads(fire, assigned):
+    fire("UserPromptSubmit", prompt="Implement the login form" if assigned else "Review the login form")
+    if assigned:
+        _limit(fire, assigned_paths=["src/"])
+    else:
+        assert _refusal(fire, _shell("git status\ngit diff"), launcher=_LAUNCHER)
+    assert _refusal(fire, _shell(f"{_READ}\n\n{_DOCTOR} --session {SESSION}; git diff"), launcher=_LAUNCHER) is None
+    for other in ("Remove-Item x", "Set-Content x y", "git push", "unknown", "cat 'a;git status'",
+                  'cat "a && git diff"', "cat 'a\ngit diff'", "cat 'open", 'cat @"here"@', "cat $(pwd)",
+                  "cat x # comment", "cat x \\", "cat x ^", "cat x `"):
+        assert _refusal(fire, _shell(f"{other}\n{_DOCTOR}"), launcher=_LAUNCHER), other
+    for command in (f"{_READ} | {_DOCTOR}", f"{_DOCTOR} | cat", f"{_DOCTOR} > x", f"{_DOCTOR} < x",
+                    f"{_DOCTOR} & git diff", f"{_READ}; {_DOCTOR} extra", f"{_READ}; {_DOCTOR}'"):
+        assert _refusal(fire, _shell(command), launcher=_LAUNCHER), command
 
 
 def test_every_file_in_a_patch_needs_an_assigned_path(fire):

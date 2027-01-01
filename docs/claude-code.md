@@ -72,7 +72,7 @@ Type your task. The first message that asks for something chooses a role, such a
 
 The first prompt, a resumed or compacted chat, and a new agent can receive up to four parts of 9,000 characters each. The numbers give the reading order. A single note can span parts, with breaks between lines. If a part is missing, Claude should stop and tell you. Send another message to retry the entire delivery. Until it succeeds, RealityRode refuses calls that the role limits cover.
 
-The `role`, `handoff` and `new-task` commands print up to 28,000 characters. When space runs out, RealityRode moves optional material to `role-pack.md` and includes the path. If the required text still cannot fit, RealityRode reports an error. Older plugins that cannot receive several parts need an update and a new Claude Code session.
+The `role`, `handoff` and `new-task` commands print up to 28,000 characters. When space runs out, RealityRode moves optional material to `role-pack.md` and includes the path. If the required text still cannot fit, RealityRode reports an error. A chat that was open during the update keeps the older plugin and cannot receive long roles. Start a new chat or run `/reload-plugins`.
 
 The [plugin guide](../integrations/claude-code/README.md) explains every command, agents for your own roles and common problems.
 
