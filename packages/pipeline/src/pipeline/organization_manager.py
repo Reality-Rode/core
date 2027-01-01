@@ -166,6 +166,21 @@ def _catalog(org: OrgPaths, route: TeamRoute) -> tuple[dict, set[str], set[str],
     return docs, stored_ids, scope, other
 
 
+def _proposed_docs(org: OrgPaths, route: TeamRoute, docs: dict) -> dict[str, dict]:
+    """New roles and policies that this team's manager has staged. A later draft may already use them."""
+    from .proposal_order import proposed_ids
+
+    new = proposed_ids(org.knowledge_dir)
+    found = {}
+    for meta in authoring.list_proposals(org.knowledge_dir, status="staged"):
+        scope = meta.get("manager_scope")
+        if (isinstance(scope, dict) and scope.get("organization_id") == org.org_id
+                and scope.get("team_id") == route.team_id and meta.get("kind") in ("policy", "role")
+                and (meta["kind"], meta.get("target_id")) in new and meta["target_id"] not in docs):
+            found[meta["target_id"]] = {"type": meta["kind"]}
+    return found
+
+
 def _references(frontmatter: dict, kind: str) -> tuple[set[str], set[str]]:
     policies = set(frontmatter.get("required_ids", []))
     roles: set[str] = set()
@@ -322,7 +337,9 @@ def _request(org: OrgPaths, route: TeamRoute, session_id: str, operation: str, p
         if chat_policy_path(org.knowledge_dir, target_id, org) != path:
             raise ValueError("The chat policy target changed")
         validate_chat_edit(path, artifact)
-    _validate_candidate(org, kind, target_id, artifact, doc["frontmatter"] if doc else {}, docs, scope)
+    proposed = _proposed_docs(org, route, docs)
+    _validate_candidate(org, kind, target_id, artifact, doc["frontmatter"] if doc else {},
+                        docs | proposed, scope | proposed.keys())
     fields = {
         "kind": kind, "target_id": target_id, "artifact_markdown": artifact,
         "knowledge_dir": org.knowledge_dir, "evals_dir": _evals(org),
@@ -374,6 +391,7 @@ def _public_meta(meta: dict) -> dict:
 
 def approve_manager_proposal(org: OrgPaths, payload: dict) -> dict:
     """Apply the exact reviewed proposal from the authenticated local Studio route."""
+    from .proposal_order import require_ready
     from .session_management import direct_session_lock
 
     authoring._require_host_authoring()
@@ -409,6 +427,7 @@ def approve_manager_proposal(org: OrgPaths, payload: dict) -> dict:
         if (meta["target_relpath"] != path.relative_to(org.knowledge_dir).as_posix()
                 or authoring._manager_base(path) != scope["base"]):
             raise ValueError("The live definition changed. Ask the organization manager for a new proposal.")
+        require_ready(org.knowledge_dir, proposal_id, org)
         _validate_candidate(org, kind, target_id, artifact, doc["frontmatter"] if doc else {}, docs, allowed)
         team_assignment = None
         if "assign_workflow" in scope:

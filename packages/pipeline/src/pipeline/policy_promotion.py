@@ -63,7 +63,13 @@ def policy_role_bases(
     # Existing required roles are affected by edits to the shared policy as well.
     active = _active_docs(kdir, org)
     roles = {key: doc for key, doc in active.items() if doc["type"] == "role"}
-    if set(attach_roles) - roles.keys():
+    if unknown := set(attach_roles) - roles.keys():
+        from .proposal_order import proposed_ids
+
+        if waiting := sorted(role for role in unknown if ("role", role) in proposed_ids(kdir)):
+            raise ValueError(
+                f"The role {waiting[0]} is still a proposal. Add this policy to that role's required policies instead."
+            )
         raise ValueError("Attachments must use active roles in the selected organization")
     required = set(attach_roles) | {key for key, doc in roles.items() if policy_id in doc["required_ids"]}
     paths = _unique_paths(kdir, required) if required else {}

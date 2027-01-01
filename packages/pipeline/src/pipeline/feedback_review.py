@@ -265,7 +265,9 @@ def review_detail(kdir: Path, pid: str, result: dict, preview: bool) -> dict:
                 "Another role already requires this rule. You can share its existing policy instead of creating a copy."
             )
         revision = _review_revision(meta, artifact, check, old_role)
-        return {**result, **check, "feedback_review_revision": revision}
+        reviewed = {**result, **check, "feedback_review_revision": revision}
+        authoring._add_order(reviewed, kdir, org)
+        return reviewed
     except (KeyError, OSError, ValueError, yaml.YAMLError) as exc:
         return {**result, "feedback_review_error": str(exc) or "The target is unavailable."}
 

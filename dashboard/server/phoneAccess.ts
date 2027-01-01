@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream } from "node:stream/web";
 import type { AuthoringProposal, AuthoringProposalDetail } from "../src/lib/api.ts";
+import { inOrder } from "../src/lib/proposalOrder.ts";
 import { holdReason, isOwnerReviewed, type Blockers } from "../src/lib/proposalReview.ts";
 import { proposalDefinitionName } from "../src/lib/displayNames.ts";
 import { selfSignedCertificate } from "./phoneCertificate.ts";
@@ -172,13 +173,14 @@ function phoneHold(detail: AuthoringProposalDetail, blockers: Blockers | null, o
   if (blockers && blockers.runs + blockers.sessions > 0) {
     return "A run or session in progress still uses it. Try again when that work is finished, or see Studio on your PC.";
   }
-  return holdReason({ detail, blockers }, [proposal], org, item => item.target_id) ??
+  return holdReason({ detail, blockers }, [proposal], org, item => item.target_id, proposalDefinitionName) ??
     (reviewRevision(detail) ? null : "Its review is incomplete. Open it in Studio on your PC.");
 }
 
 const summary = (proposal: AuthoringProposal) => ({
   id: proposal.id, kind: proposal.kind, target: proposal.target_id, updated: proposal.updated_at, created: proposal.created_at,
   name: proposalDefinitionName(proposal.kind, proposal.target_id), summary: proposal.summary, author: proposal.author,
+  position: proposal.order?.position,
 });
 
 /**
@@ -261,7 +263,7 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     organizations: await Promise.all((await backend.organizations()).map(async ({ id, name }) => {
       try {
         const reply = await backend.author(id, "proposals?status=staged") as { proposals: AuthoringProposal[] };
-        return { id, name, proposals: reply.proposals.map(summary) };
+        return { id, name, proposals: inOrder(reply.proposals).map(summary) };
       } catch {
         return { id, name, proposals: [], error: "Could not load these proposals." };
       }
@@ -273,7 +275,7 @@ export function phoneAccess({ file, pages, backend, port = DEFAULT_PORT, address
     const { proposal } = detail;
     const checks = detail.dry_run_summary;
     return {
-      ...summary(proposal), revision, hold, roles: proposal.attach_roles, warnings: detail.warnings ?? proposal.warnings ?? [],
+      ...summary(proposal), position: detail.order?.position, total: detail.order?.total, revision, hold, roles: proposal.attach_roles, warnings: detail.warnings ?? proposal.warnings ?? [],
       diffs: detail.diffs ?? {}, activates: detail.activates_role === true,
       team: proposal.manager_scope?.assign_workflow ? proposal.manager_scope.team_id : null, creates: proposal.create_workflow === true,
       checks: checks && {

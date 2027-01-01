@@ -1,20 +1,32 @@
 ## Summary
 
-Approving an older role edit no longer silently removes a policy that was added to the role after the edit was staged. Part of #203.
+Staged proposals in Studio now have order numbers. Policies come first, then the roles that use them, then the workflows that use those roles, and a proposal can't be approved before what it needs. Closes #203.
 
 ## Changes
 
-- Staging records which version of the live document a proposal was based on (`staged_base` in `authoring.py`).
-- If the live document has changed since, the service refuses approval unless the caller passes the revision of the difference that was reviewed.
-- Studio now always sends the revision it showed. Bulk and phone approval hold a changed proposal back and ask the owner to open it in Studio.
-- A role edit that drops a required policy now has a warning that names the policy.
-- `promote --id <id> --revision <revision>` works for ordinary proposals on the command line, as it already did for policy revisions.
-- `docs/policy-review.md` explains what to do when the live version changed first.
+- `proposal_order.py` works out the order from the staged documents each time. Only the owner's own moves are saved, in `knowledge/proposals/order.json`.
+- A role that requires a proposed policy, and a workflow that uses a proposed role, can now be staged and wait for review together. This also works for drafts from the Organization Manager.
+- The service refuses a proposal that waits for another one, or that needs something neither live nor proposed, and names it. It checks this while it holds the approval lock, so Studio, bulk approval, phone approval and the command line follow the same rule.
+- Studio shows the number, what a proposal waits for and whether it needs another look. Arrows move a proposal, but not ahead of something it needs.
+- Bulk approval follows the order. If one is held back or fails, those that need it are not approved and the others continue.
+- A role is tested together with the proposed policies it adds.
+- The phone page lists proposals by number and holds back a proposal that is blocked or out of date.
+- A workflow proposal whose role was discarded, or is not active yet, can still be opened and discarded. It shows why it can't be approved.
+- `pipeline.authoring list` includes each staged proposal's `order`, and `pipeline.authoring order` moves one.
+- `docs/policy-review.md` explains the order.
 
 ## Why
 
-A proposal holds the whole document. Staging a role edit, approving a new policy for that role, then approving the older edit replaced the role with a copy that lacked the policy. Both approvals succeeded with no warning.
+Proposals had no order and did not know about each other. The owner had to work out which one to approve first, and a workflow could not wait for review together with its new role.
 
 ## Subsystem Impact
 
-Proposal authoring and the approval screens. Chat and Organization Manager proposals already had their own check and are unchanged. Proposals staged before this change have no recorded version, so a later approval that wrote the same document marks them as changed. An edit made to the live file by hand is not noticed for those older ones.
+Proposal authoring, Organization Manager and the approval screens.
+
+- An edit to a live role goes before a policy that will be attached to it. Otherwise the older edit would take the policy off again.
+- A reviewed policy change goes before a change to a role that uses it, because it is tied to that exact role.
+- A new policy can't be attached to a role that is still a proposal. The message says to add it to that role's required policies instead.
+- Proposals that don't need each other can still be approved in any order.
+- In a team's own view, a new workflow can only use the team's live roles. Use **All teams** for a workflow with a proposed role.
+- Studio's AI drafting still offers only live roles.
+- Proposals staged before this change are numbered without being staged again.
