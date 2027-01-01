@@ -69,13 +69,50 @@ def read_knowledge_once(kind: str, path: Path, read: Callable[[], _T]) -> _T:
     return cache[key]
 
 
-def _parse_frontmatter(text: str) -> dict[str, Any]:
+# The frontmatter ends at a line that YAML reads as a document marker, or that authoring accepts as the closing line.
+_FRONTMATTER_END = re.compile(r"\n---(?=[ \t\r\n]|\s*(?:\n|\Z))")
+
+
+def split_frontmatter(text: str) -> tuple[str, str] | None:
+    """Return the YAML and the body of a definition. A `---` inside a value must not end the YAML, because the
+    fields after it, such as forbidden actions, would be lost."""
     if not text.startswith("---"):
+        return None
+    end = _FRONTMATTER_END.search(text, 3)
+    first = text.find("---", 3)
+    if first < 0:
+        return None
+    at_first = text[3:first], text[first + 3:]
+    if end is None:
+        return at_first
+    at_line = text[3:end.start()], text[end.end():]
+    in_text = at_first[0].rpartition("\n")[2].strip() and at_first[1].partition("\n")[0].strip()
+    if first == end.start() + 1 or in_text or _is_mapping(at_line[0]) or not _is_mapping(at_first[0]):
+        return at_line
+    # The closing line is loosely written, such as `----`, and the line found is a rule in the body.
+    return at_first
+
+
+def _is_mapping(header: str) -> bool:
+    if not HAS_YAML:
+        return True
+    try:
+        return isinstance(yaml.safe_load(_yaml_text(header)), dict)
+    except Exception:
+        return False
+
+
+def _yaml_text(header: str) -> str:
+    """Drop blank lines at the start, but keep the indentation of the first field: all fields can share it."""
+    blank = re.match(r"\s*\n", header)
+    return header[blank.end():].rstrip() if blank else header.strip()
+
+
+def _parse_frontmatter(text: str) -> dict[str, Any]:
+    sections = split_frontmatter(text)
+    if sections is None:
         return {}
-    parts = text.split("---", 2)
-    if len(parts) < 3:
-        return {}
-    fm = parts[1].strip()
+    fm = _yaml_text(sections[0])
     cache = _frontmatter_cache.get()
     if cache is None:
         return _load_frontmatter(fm)
@@ -94,7 +131,14 @@ def _load_frontmatter(fm: str) -> dict[str, Any]:
     # tiny parser
     data: dict[str, Any] = {}
     in_model_hints = False
+    last = None
     for line in fm.splitlines():
+        # A list with one item a line, such as the forbidden actions, must not be lost.
+        item = re.match(r"\s*-\s+(.+)", line)
+        if item and last and (data[last] == "" or isinstance(data[last], list)):
+            value = re.sub(r"\s+#.*", "", item.group(1)).strip()
+            data[last] = [*(data[last] or []), value.strip('"' + "'")]
+            continue
         if in_model_hints and line[:1].isspace() and ":" in line:
             k, v = line.split(":", 1)
             data["model_hints"][k.strip().strip('"' + "'").lower()] = v.strip().strip('"' + "'")
@@ -107,7 +151,7 @@ def _load_frontmatter(fm: str) -> dict[str, Any]:
             continue
         if ":" in line:
             k, v = line.split(":", 1)
-            k = k.strip()
+            k = last = k.strip()
             v = v.strip()
             if v.startswith("[") and v.endswith("]"):
                 try:
@@ -124,11 +168,8 @@ def _load_frontmatter(fm: str) -> dict[str, Any]:
 
 
 def _extract_body(text: str) -> str:
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) >= 3:
-            return parts[2]
-    return text
+    sections = split_frontmatter(text)
+    return text if sections is None else sections[1]
 
 
 def _normalize_date(value: Any) -> str | None:
