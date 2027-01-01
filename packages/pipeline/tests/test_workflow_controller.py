@@ -389,7 +389,7 @@ def test_live_rejection_stores_ratings_outside_the_repair_packet(managed):
     assert "criterion_id" not in str(controller.inspect("rated")["findings"])
 
 
-def test_worker_continuation_cannot_use_normal_worker_retry(managed):
+def test_worker_continuation_retry_requires_real_exchange(managed):
     from pipeline.workflow_engine import _effect
 
     controller, _, _ = managed
@@ -400,7 +400,7 @@ def test_worker_continuation_cannot_use_normal_worker_retry(managed):
         effect = _effect(db, run, "dispatch", {
             "assignment_id": dispatch["assignment"]["assignment_id"], "question_id": "q", "turn_kind": "worker_continue",
         })
-    with pytest.raises(WorkflowContractError, match="dedicated broker"):
+    with pytest.raises(WorkflowContractError, match="question is missing"):
         controller.retry_dispatch("turn", expected_version=run["version"], effect_id=effect["effect_id"])
     assert controller.store.list_outbox("turn")[-1]["status"] == "pending"
 
@@ -442,9 +442,11 @@ def pending_answer(managed, request, monkeypatch):
         "---\nid: role-next\ntype: role\nrequired_ids: [policy-peer, note-extra]\n---\nPeer role.")
     (knowledge / "policy-peer.md").write_text("---\nid: policy-peer\ntype: policy\n---\nPeer rules.")
     (knowledge / "note-extra.md").write_text("---\nid: note-extra\ntype: note\n---\nPrivate guide.")
+    limited = getattr(request, "param", None)
+    if limited == "guide":
+        controller.team_resolver = lambda workflow, team: "catalog"
     run = controller.start("exchange", "private task marker", "managed")
     controller.codex_connection = lambda _: pytest.fail("registration opened a connection")
-    limited = getattr(request, "param", None)
     if limited == "peer":
         monkeypatch.setattr(engine, "_ATTEMPT_SECONDS", 120)
     peer = controller.assign_peer("exchange", expected_version=run["version"], step_id="next", provider=LIVE)
@@ -476,6 +478,104 @@ def test_live_question_and_answer_timeout_use_earliest_deadline(pending_answer):
     assert question["expires_at"] == min(deadlines)
     controller.answer_peer(**args)
     assert 0 < connection.calls[0]["timeout_seconds"] <= 120
+
+
+def worker_output(content="verified"):
+    return {"action": "submit", "message": None, "reject": None,
+            "submit": {"artifact_id": "first", "content": content, "finding_dispositions": []}}
+
+
+def test_continue_twice_uses_only_matching_exchange_and_keeps_assignment(pending_answer):
+    controller, connection, args = pending_answer
+    with pytest.raises(WorkflowContractError, match="matching answer"):
+        controller.continue_worker(**args)
+    assert not connection.calls
+    controller.answer_peer(**args)
+    connection.output = {"action": "message", "submit": None, "reject": None, "message": {
+        "recipient_step_id": "next", "correlation_id": "again", "kind": "question", "body": "Second question",
+    }}
+    first = controller.continue_worker(**args)
+    call = connection.calls[-1]
+    assert ORDERS not in call["role_pack"]
+    data = json.loads(call["task_input"])
+    assert data["conversation"]["untrusted"] and data["conversation"]["question"] == ORDERS
+    assert data["conversation"]["answer"] == "Use unit tests."
+    assert data["task"] == "private task marker" and data["rejection_findings"] == []
+    with pytest.raises(WorkflowContractError, match="already queued"):
+        controller.continue_worker(**args)
+    args["question_id"] = first["receipt"]["message_id"]
+    connection.output = {"body": "Second answer"}
+    controller.answer_peer(**args)
+    connection.output = worker_output()
+    final = controller.continue_worker(**args)
+    call = connection.calls[-1]
+    assert ORDERS not in str(call) and "Use unit tests." not in str(call)
+    assert json.loads(call["task_input"])["conversation"]["answer"] == "Second answer"
+    state = controller.inspect("exchange")
+    submission, = state["submissions"].values()
+    assert submission["assignment_id"] == first["assignment_id"] == final["assignment_id"]
+    assert submission["attempt"] == 1 and submission["usage"] == USAGE
+    effects = controller.store.list_outbox("exchange")
+    assert effects[-1]["usage"]["status"] == "unavailable" and effects[-3]["usage"] == USAGE
+    assert len(connection.calls) == 4
+
+
+def test_continuation_search_preserves_prior_sources_and_counts_usage_once(pending_answer, monkeypatch, tmp_path):
+    from pipeline import workflow_references as references
+
+    controller, connection, args = pending_answer
+    controller.answer_peer(**args)
+    assignment_id = controller.inspect("exchange")["messages"][0]["sender_assignment_id"]
+    source = {"path": "design.md", "revision": "a" * 40, "sha256": "b" * 64}
+    references.record_sources(controller.store, assignment_id, [source])
+    grant = references.Grant(tmp_path, "c" * 64, "search", datetime.now(timezone.utc) + timedelta(minutes=5),
+                             "catalog", accept_project_handoffs=True)
+    controller.live_read = lambda *_: grant
+    controller.authorize_delivery = lambda _: None
+    monkeypatch.setattr(references, "catalog", lambda *_: [references.Reference(source, "Search result")])
+    responses = iter([{"reads": [{"index": 0, "query": "result"}]}, worker_output()])
+    connection.before = lambda: setattr(connection, "output", next(responses))
+    controller.continue_worker(**args)
+    _, lookup, submit_call = connection.calls
+    assert ORDERS not in lookup["task_input"]
+    data = json.loads(submit_call["task_input"])
+    assert data["project_sources"][0]["text"] == "Search result" and data["conversation"]["question"] == ORDERS
+    with controller.store.transaction(write=False) as db:
+        raw, = db.execute("SELECT sources FROM project_sources WHERE assignment_id=?", (assignment_id,)).fetchone()
+    assert json.loads(raw) == [source, {**source, "lines": "1-1"}]
+    submission, = controller.inspect("exchange")["submissions"].values()
+    assert submission["usage"]["input_tokens"] == 36
+    assert controller.store.list_outbox("exchange")[-1]["usage"]["status"] == "unavailable"
+
+
+def test_continue_failed_check_records_usage(pending_answer):
+    controller, connection, args = pending_answer
+    controller.answer_peer(**args)
+    connection.output = worker_output("unverified")
+    with pytest.raises(WorkflowContractError, match="required server check"):
+        controller.continue_worker(**args)
+    effect = controller.store.list_outbox("exchange")[-1]
+    assert effect["status"] == "failed" and effect["usage"] == USAGE
+    assert not controller.inspect("exchange")["accepted"]
+
+
+def test_continuation_unknown_requires_audited_retry(pending_answer):
+    controller, connection, args = pending_answer
+    controller.answer_peer(**args)
+    connection.output = TimeoutError()
+    with pytest.raises(TimeoutError):
+        controller.continue_worker(**args)
+    root = controller.store.list_outbox("exchange")[-1]
+    assert root["status"] == "uncertain"
+    with pytest.raises(WorkflowContractError):
+        controller.continue_worker(**args)
+    controller.reconcile("exchange", expected_version=args["expected_version"], effect_id=root["effect_id"],
+                         outcome="not_delivered", reason="verified no delivery", event_id="audit")
+    connection.output = worker_output()
+    controller.retry_dispatch("exchange", expected_version=controller.inspect("exchange")["version"],
+                              effect_id=root["effect_id"])
+    assert controller.store.list_outbox("exchange")[-1]["operation_id"] == root["effect_id"]
+    assert len(connection.calls) == 3
 
 
 def test_live_answer_is_data_only_and_single_use(pending_answer):

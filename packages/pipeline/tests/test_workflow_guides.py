@@ -8,7 +8,7 @@ from pipeline.guide_library import GuideLibrary
 from pipeline.workflow_controller import provider_binding
 from pipeline.workflow_guard import build_assignment_pack
 from pipeline.workflow_spec import WorkflowContractError
-from test_workflow_controller import FixtureConnection, managed
+from test_workflow_controller import FixtureConnection, managed, pending_answer
 
 
 @pytest.fixture
@@ -91,6 +91,27 @@ def test_revocation_before_delivery(setup):
         return consult("read")(payload)
     with pytest.raises(WorkflowContractError, match="Guide withdrawn"):
         deliver(setup, iter([withdraw]))
+
+
+@pytest.mark.parametrize("pending_answer", ["guide"], indirect=True)
+def test_continuation_guide_limit_finishes_only_its_turn(pending_answer, monkeypatch):
+    controller, connection, args = pending_answer
+    controller.answer_peer(**args)
+    library = GuideLibrary(controller._store_path.parent, "catalog")
+    library.save({
+        "team_id": "catalog", "guide_id": "import", "owner": "team", "title": "Catalog",
+        "description": "Upload a catalog", "links": [{"workflow_id": "managed", "step_id": "first"}],
+        "steps": [{"step_id": "ids", "title": "IDs", "action": "Inspect row counts",
+                   "success_check": "No duplicates", "failure_guidance": "Fix the mapping"}],
+    }, 0)
+    library.publish("import", 1)
+    monkeypatch.setattr(workflow_guides, "MAX_READS", 1)
+    connection.output = consult("read")({})
+    receipt = controller.continue_worker(**args)["receipt"]
+    assert receipt["reason"] == "REFUSE_GUIDE_LIMIT" and receipt["usage"]["input_tokens"] == 36
+    assert controller.inspect("exchange")["status"] == "paused"
+    assert controller.store.list_outbox("exchange")[-1]["status"] == "succeeded"
+    assert all(json.loads(call["task_input"])["conversation"]["untrusted"] for call in connection.calls[1:])
 
 
 def test_limit_preserves_checkpoint_and_pauses(setup, monkeypatch):

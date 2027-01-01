@@ -1000,13 +1000,18 @@ def _current_messages(run: Record) -> list[Record]:
     ]
 
 
-def _current_message_turn(db: sqlite3.Connection, run: Record, payload: Record) -> Record:
-    """Resolve the participants from the recorded exchange, never from caller credentials."""
+def _question_exchange(run: Record, question_id: str) -> tuple[Record, list[Record]]:
     messages = _current_messages(run)
-    question = next((m for m in messages if m["message_id"] == payload["question_id"]
+    question = next((m for m in messages if m["message_id"] == question_id
                      and m["kind"] == "question"), None)
     if not question:
         _stale("question is missing from the current attempt")
+    return question, [m for m in messages if m["correlation_id"] == question["correlation_id"] and m != question]
+
+
+def _current_message_turn(db: sqlite3.Connection, run: Record, payload: Record) -> Record:
+    """Resolve the participants from the recorded exchange, never from caller credentials."""
+    question, replies = _question_exchange(run, payload["question_id"])
     worker_step = run["active_step_id"]
     peer_step = question["recipient_step_id"]
     worker_id = question["sender_assignment_id"]
@@ -1022,7 +1027,6 @@ def _current_message_turn(db: sqlite3.Connection, run: Record, payload: Record) 
         _current(run, assignment, action)
         return assignment
 
-    replies = [m for m in messages if m["correlation_id"] == question["correlation_id"] and m != question]
     if payload["turn_kind"] == "peer_answer":
         peer_id = run["message_assignment_ids"].get(peer_step)
         if not peer_id or _timestamp(question["expires_at"], "REFUSE_CHANNEL") <= _now():
@@ -1032,7 +1036,7 @@ def _current_message_turn(db: sqlite3.Connection, run: Record, payload: Record) 
         _edge(run, worker_step, peer_step, "question")
         reverse = _edge(run, peer_step, worker_step, "answer")
         if replies or sum(m["sender_step_id"] == peer_step and m["recipient_step_id"] == worker_step
-                          for m in messages) >= reverse["max_rounds"]:
+                          for m in _current_messages(run)) >= reverse["max_rounds"]:
             _fail("REFUSE_CHANNEL", "question already answered or round budget exhausted")
     elif payload["turn_kind"] == "worker_continue":
         # Delivery already verified the peer and the question's time window.

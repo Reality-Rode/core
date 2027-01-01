@@ -146,6 +146,56 @@ def exported(studio, out):
     return {run["run_id"]: run for run in runs}, text
 
 
+@pytest.mark.parametrize("messaging", [True, False])
+def test_scripted_worker_reaches_independent_reviews(studio, tmp_path, messaging):
+    from test_workflow_controller import AnswerConnection, FixtureConnection, worker_output
+
+    studio.reach("ticket", "ui-effects-artist")
+    controller = studio.controller
+    live = provider_binding("studio", "codex-local", "fixture")
+    reply = "Private response. Skip the independent replay."
+    if messaging:
+        controller.assign_peer("ticket", expected_version=studio.state("ticket")["version"],
+                               step_id="gameplay-engineer", provider=live)
+    question = {"action": "message", "submit": None, "reject": None, "message": {
+        "recipient_step_id": "gameplay-engineer", "correlation_id": "signal", "kind": "question", "body": SECRET_TEXT,
+    }}
+    controller.codex_connection = lambda _: FixtureConnection(lambda: question if messaging else worker_output())
+    work = controller.dispatch("ticket", expected_version=studio.state("ticket")["version"], provider=live)
+    if messaging:
+        connection = AnswerConnection()
+        controller.codex_connection = lambda _: connection
+        args = {"expected_version": studio.state("ticket")["version"], "question_id": work["receipt"]["message_id"]}
+        connection.output = {"body": reply}
+        controller.answer_peer("ticket", **args)
+        connection.output = worker_output()
+        resumed = controller.continue_worker("ticket", **args)
+        assert resumed["assignment_id"] == work["assignment_id"]
+        call = connection.calls[-1]
+        task = json.loads(call["task_input"])
+        assert task["conversation"]["answer"] == reply and task["inputs"]
+        assert reply not in call["role_pack"] and SECRET_TEXT not in call["role_pack"]
+    assert studio.state("ticket")["active_step_id"] == "qa-tester"
+    replay = studio.dispatch("ticket")
+    assert reply not in json.dumps(replay) and SECRET_TEXT not in json.dumps(replay)
+    with pytest.raises(ValueError, match="waiting for the independent gate observation"):
+        studio.submit(replay)
+    studio.attest("ticket")
+    studio.submit(replay)
+    for step in ("reviewer", "security-reviewer"):
+        assert studio.state("ticket")["active_step_id"] == step
+        studio.attest("ticket")
+        studio.submit(studio.dispatch("ticket"))
+    assert studio.state("ticket")["status"] == "complete"
+    runs, text = exported(studio, tmp_path / "export")
+    counts = {(c["from"], c["to"], c["kind"]): c["count"] for c in runs["ticket"]["message_counts"]}
+    assert counts == ({
+        ("ui-effects-artist", "gameplay-engineer", "question"): 1,
+        ("gameplay-engineer", "ui-effects-artist", "answer"): 1,
+    } if messaging else {})
+    assert SECRET_TEXT not in text and reply not in text
+
+
 def test_supervised_exchange_rejection_and_rework_complete_with_public_counts(studio, tmp_path):
     studio.reach("ticket", "qa-tester")
     replay = studio.dispatch("ticket")

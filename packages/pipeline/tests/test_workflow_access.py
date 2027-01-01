@@ -134,10 +134,11 @@ def test_policy_or_rollout_drift_revokes_active_run(tmp_path, monkeypatch, capsy
     assert controller.inspect("before-rollout")["revoked"] is True
 
 
-@pytest.mark.parametrize("command", ["answer-peer", "retry-dispatch"])
-def test_answer_cli_requires_operator_and_bound_provider(tmp_path, tmp_path_factory, monkeypatch, capsys, command):
+@pytest.mark.parametrize("command", ["answer-peer", "continue-worker"])
+@pytest.mark.parametrize("retry", [False, True])
+def test_message_cli_requires_operator_and_bound_provider(tmp_path, tmp_path_factory, monkeypatch, capsys, command, retry):
     from pipeline.workflow_engine import queue_message_turn
-    from test_workflow_controller import AnswerConnection
+    from test_workflow_controller import AnswerConnection, FixtureConnection, worker_output
 
     _fixture(tmp_path, monkeypatch)
     profile = tmp_path_factory.mktemp("peer-profile") / ".reality-rode"
@@ -155,22 +156,25 @@ def test_answer_cli_requires_operator_and_bound_provider(tmp_path, tmp_path_fact
     run = controller.start("peer", "Implement the fixture")
     peer = controller.assign_peer("peer", expected_version=run["version"], step_id="next",
                                   provider=provider_binding("default", "codex-local", "fixture"))
-    worker = controller.dispatch("peer", expected_version=peer["run_version"],
-                                 provider=provider_binding("default", "mock"))["assignment"]
-    now = datetime.now(UTC)
-    controller.message("peer", assignment_id=worker["assignment_id"], session_id=worker["session_id"],
-                       recipient_step_id="next", message={
-                           "message_id": "q", "correlation_id": "c", "kind": "question", "body": "Private question",
-                           "created_at": now.isoformat(), "expires_at": (now + timedelta(minutes=5)).isoformat(),
-                       })
+    controller.codex_connection = lambda _: FixtureConnection(lambda: {
+        "action": "message", "submit": None, "reject": None,
+        "message": {"recipient_step_id": "next", "correlation_id": "c", "kind": "question", "body": "Private question"},
+    })
+    worker = controller.dispatch("peer", expected_version=peer["run_version"], provider=peer["provider"])
+    request = {"expected_version": controller.inspect("peer")["version"], "question_id": worker["receipt"]["message_id"]}
     connection = AnswerConnection()
+    if command == "continue-worker":
+        controller.codex_connection = lambda _: AnswerConnection()
+        controller.answer_peer("peer", **request)
+        connection.output = worker_output()
     opened = []
     monkeypatch.setattr("pipeline.managed_providers.connect", lambda _: pytest.fail("bypassed CLI probe"))
     monkeypatch.setattr(session_hook, "_cli_live_connection", lambda binding: opened.append(binding) or connection)
-    request = {"expected_version": worker["run_version"], "question_id": "q"}
-    if command == "retry-dispatch":
-        pending = queue_message_turn(controller.store, run_id="peer", turn_kind="peer_answer", **request)
-        request = {"expected_version": worker["run_version"], "effect_id": pending["effect_id"]}
+    if retry:
+        kind = "peer_answer" if command == "answer-peer" else "worker_continue"
+        pending = queue_message_turn(controller.store, run_id="peer", turn_kind=kind, **request)
+        request = {"expected_version": request["expected_version"], "effect_id": pending["effect_id"]}
+        command = "retry-dispatch"
     args = ["workflow", command, "--org", "default", "--run", "peer", "--request-json", json.dumps(request)]
     with monkeypatch.context() as denied:
         denied.delenv("RR_WORKFLOW_OPERATOR_TOKEN")
@@ -183,7 +187,7 @@ def test_answer_cli_requires_operator_and_bound_provider(tmp_path, tmp_path_fact
     assert session_hook.main(args + ["--provider", "codex-local"]) == 0
     output = capsys.readouterr().out
     assert opened == [peer["provider"]] and len(connection.calls) == 1
-    assert "Private question" not in output and connection.output["body"] not in output
+    assert "Private question" not in output and "Use unit tests." not in output
 
 
 def test_claude_steps_stay_off_until_the_operator_names_them(tmp_path, monkeypatch, capsys):
