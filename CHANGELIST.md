@@ -1,29 +1,32 @@
 <!-- claude-projects-attribution: {"github_login":"Blhester"} -->
-_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6WgKSaVsAqU7yYnfEzdstDrJZ)_
+_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6Wg1FkG42Z7gtEjZVPvqUQ2Mt)_
 
 ## Summary
 
-A plain request for work in a game project now starts in a role that can do it. Before, "Import the walls and gates from the finished branch" started as a reviewer and "Model the new figure in Blender and export it" could start as a security reviewer. Neither may edit, and a game chat can't change its role later.
+A project that starts RealityRode sessions by hand can now block changes in a Claude Code chat until the chat has started one. The refusal gives the exact command, so an agent can go on by itself. It is off until a project adds the hooks.
 
 ## Changes
 
-- When the first message asks to make, change, fix, import, export or merge something, the chat starts in the best match among the roles that may edit: the workflow's steps and the specialists with tickets.
-- If several specialists fit, the one that is clearly ahead gets the work. If none is ahead, the first step still gets it, as before.
-- If no editing role stands out, the chat starts in the first step that may edit code.
-- Programming work stays with the workflow's own roles, also when it mentions a specialist's subject, such as "Fix the bug where units walk through walls".
-- Messages that name a role, ask for a plan, review, test, security check or explanation, or rule out edits keep the present choice. Other organizations choose as before.
-
-The role still starts without folders, so the user approves those first. The files of the Codex plugin don't change, so nobody has to repeat its setup or trust its hooks again.
+- A new project hook, `session_gate`, refuses edits, commands that could change something and unknown tools while the chat has no open session. Reading and RealityRode's own session commands still work.
+- The session must name the chat with `--claude-session`, so its work and token use can be matched. A helper agent can use its chat's session or its own.
+- After a session is recorded, the next change needs a new one.
+- After changes, Claude is reminded once to record the work. It can then stop with an unfinished task.
+- `gate setup` prints the settings to add to a project. It changes nothing.
+- `realityrode.py session record` splits a plain list such as `read_file,edit_file` into separate actions.
 
 ## Why
 
-"Model" matched the security role's `threat-model` tag, and "branch" and "merge" are review words. In other organizations a clear change request already started in a role that may edit, but a game project skipped that step.
+Projects that keep the manual start had only a written instruction, and chats skipped it. The plugin is the alternative, but in a game project it stops at the first edit until the user approves the folders, which halts an unattended chat. With this check, agents still name their own role and folders.
 
 ## Subsystem Impact
 
-- **Pipeline:** the start role for a Studio organization in `session_hook.py`.
-- **Tests:** the reported messages, each exception, a clear lead, a tie, a game project without specialists and another organization. The affected tests pass.
+- **Claude Code only.** Nothing changes for projects that don't add the hooks, and the plugin stays as it is.
+- **Not covered:** chats started in another folder, and changes made without Claude Code's own tools.
+- **Existing chats:** once the hooks are added, an open chat needs a new session before its next change.
+- **Speed:** each checked call took about 0.6 to 1 second in a quick test on Windows. It was not timed with hundreds of records.
+- **Checks:** on Windows, the 14 new tests and 312 existing hook and plugin tests passed. One new test failed on Linux because of its own setup. That is fixed, and all 14 passed there, also on this commit. GitHub's checks passed on the earlier version, [PR 262](https://github.com/Reality-Rode/core/pull/262). It has not been tried in a real Claude Code chat.
+- GPT-6.3 Astra wrote the code and tests, and Claude reviewed them.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
-https://claude.ai/code/session_01Cg5gefby4bS7i4DUAXRyG6
+https://claude.ai/code/session_01Cg5gedqEUYxLR7qqoMFDq5
