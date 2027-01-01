@@ -1711,6 +1711,34 @@ def _role_offer(knowledge_dir: Path, workflow_id: str, role: str, team: _TeamAdm
     return {"role_id": role, "ticket_folders": folders, "workflows": workflows}
 
 
+def _chat_role_names(kdir: Path, workflow: str, team: _TeamAdmission | None, org: Any) -> list[str]:
+    """Use the same active catalog, team membership and ticket rules as explicit assignments."""
+    from .role_injection_export import discover_roles
+
+    active = _org_active_roles(kdir)
+    restricted = team is not None or _studio_manifest(kdir)
+    steps = load_workflow_steps(kdir, workflow, team=team) if restricted else ()
+    names = []
+    for doc in discover_roles(kdir):
+        role = doc["id"]
+        if active is not None and role not in active:
+            continue
+        if team and (role not in team.route.role_ids or role in team.excluded_ids):
+            continue
+        if restricted and role not in steps and not _ticket_allowed(kdir, workflow, role, team, []):
+            continue
+        title = " ".join(str(doc["frontmatter"].get("title") or "").split())
+        names.append(title or role.removeprefix("role-").replace("-", " ").title())
+    if team and team.route.org_id != "default":
+        try:
+            manager_session.validate_scope(org, team.route)
+        except (ValueError, OSError):
+            pass  # The team may work here without an assigned manager project.
+        else:
+            names.append("Organization Manager")
+    return sorted(set(names))
+
+
 def _best_role(
     task: str, knowledge_dir: Path | None, workflow_id: str | None,
     *, team: _TeamAdmission | None, outside_steps: bool = False, only: set[str] | None = None,
@@ -5158,6 +5186,8 @@ def main(argv: list[str] | None = None) -> int:
         out.setdefault("usage_status", "unavailable")
         out.setdefault("usage_note", "Token usage unavailable")
     if args.with_session_file and out.get("ok") is True:
+        if out.get("pack_text") and out.get("workflow_id") and not out.get("managed"):
+            out["role_names"] = _chat_role_names(args.knowledge_dir or org.knowledge_dir, out["workflow_id"], team, org)
         out["session_file"] = str(_session_path(
             _resolve_session_data_dir(data_dir=args.data_dir, worktree=args.worktree), args.session).absolute())
     print(json.dumps(out))

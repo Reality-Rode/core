@@ -22,6 +22,8 @@ def adapter(request, tmp_path):
 def decision(adapter, command, **extra):
     event = dict(session_id="chat", tool_name="Bash", tool_input={"command": command}, **extra)
     output = adapter.policy(event).get("hookSpecificOutput", {})
+    if "only reads" in output.get("permissionDecisionReason", ""):
+        output = adapter.policy(event)["hookSpecificOutput"]
     if "allow " in output.get("permissionDecisionReason", ""):
         return "ask"
     return output.get("permissionDecision", "run")
@@ -110,7 +112,9 @@ def test_chat(adapter, tmp_path, capsys):
     assert decision(adapter, adapter.command("save-chat --session chat"), transcript_path=str(path)) == "run"
     args = [f"--data-dir={adapter.data}", "save-chat", "--session", "chat"]
     assert claude_hook.main(args, adapter_type=type(adapter)) == 0
-    saved = Path(capsys.readouterr().out.strip())
+    summary, path_text = capsys.readouterr().out.strip().splitlines()
+    assert "2 messages" in summary and "file is complete" in summary
+    saved = Path(path_text)
     assert saved.parent == adapter.data and saved.suffix == ".md"
     text = saved.read_text(encoding="utf-8")
     assert text.index("First") < text.index("Second") and "hidden" not in text and "abcdefghi" not in text
@@ -144,7 +148,7 @@ def test_one_approval_covers_an_equivalent_retry(adapter, monkeypatch):
     command = adapter.command("new-task --session chat --task 'Build the form'")
     output = adapter.policy(dict(session_id="chat", tool_name="Bash", tool_input={"command": command}))
     reason = output["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "start a new task as writer" in reason
+    assert "start a new task as writer" in reason and command in reason
     if not isinstance(adapter, codex_hook.Adapter):
         assert output["hookSpecificOutput"]["permissionDecision"] == "ask"
         return
@@ -221,7 +225,7 @@ def test_ticket_scope(adapter, monkeypatch):
     assert decision(adapter, command) == "ask"
     monkeypatch.setattr(adapter, "harness", lambda *args: {"ok": False, "error": "Outside ticket scope"})
     assert decision(adapter, command) == "deny"
-    for command in ("Set-Content outside.txt test", "python -B -m unittest discover -s tests",
+    for command in ("pytest --junitxml=log", "pytest -p plugin", "Set-Content outside.txt test", "python -B -m unittest discover -s tests",
                     'python -B -c "print(1)"', "git ls-files --eol x"):
         assert decision(adapter, command) == "run"
         assert decision(adapter, adapter.command("waiting --session chat") + "; " + command) == "run"
@@ -260,7 +264,8 @@ def test_fragments(adapter, tmp_path):
     path.write_text(json.dumps({"type": "assistant", "message": {"content": content}}))
     adapter.save("chat", {**adapter.load("chat"), "transcript_path": str(path)})
     saved = adapter.save_chat(argparse.Namespace(session="chat"))
-    assert "secretABCDEF" not in Path(saved).read_text()
+    assert "1 message." in saved and "file is complete" in saved
+    assert "secretABCDEF" not in Path(saved.splitlines()[-1]).read_text()
 
 
 @pytest.mark.parametrize("task", ["Copy this whole conversation into a single log", "ok start on the first ticket"])
@@ -325,7 +330,7 @@ def test_save_request(adapter, monkeypatch, tmp_path):
     transcript = tmp_path / "chat.jsonl"
     transcript.write_text(json.dumps(dict(type="user", sessionId="chat", message={"content": "First"})))
     assert decision(adapter, command, transcript_path=str(transcript)) == "run"
-    assert "First" in Path(adapter.save_chat(argparse.Namespace(session="chat"))).read_text()
+    assert "First" in Path(adapter.save_chat(argparse.Namespace(session="chat")).splitlines()[-1]).read_text()
 
 
 def test_session_notes(adapter):
@@ -339,7 +344,8 @@ def test_session_notes(adapter):
 
 
 def test_plain_tests(adapter):
-    for command in ("python -m pytest -q tests/test_menu.py::test_jump", "pytest -vv -k 'menu or dash'",
+    for command in ("pytest -p no:cacheprovider -q", "python -B -m pytest -pno:example",
+                    "python -m pytest -q tests/test_menu.py::test_jump", "pytest -vv -k 'menu or dash'",
                     "python -B -m unittest discover -s tests", "python -m unittest -v tests.test_menu",
                     r".\.venv\Scripts\python.exe -m pytest", "./venv/bin/python -B -m pytest",
                     "uv run pytest --tb=short", "uv run python -B -m unittest",
@@ -363,3 +369,13 @@ def test_test_options_and_operators(adapter):
                     "dotnet test --collect coverage", "dotnet test --output=out", "dotnet test -ssettings",
                     "pytest && Set-Content x y", "pytest && 'oops", "pytest && git diff --output=x"):
         assert decision(adapter, command) == "ask", command
+
+
+def test_unfilled_command_never_gets_a_code(adapter):
+    for command in ("undefinedassign --session chat --paths src/", "undefinedorg-edit listundefined",
+                    "git status && undefinedassign"):
+        for _ in range(2):
+            result = adapter.policy(dict(session_id="chat", tool_name="Bash", tool_input={"command": command}))
+            reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+            assert "wasn't filled in" in reason and "Write it out in full" in reason and "allow " not in reason
+    assert not adapter.load("chat").get("pending")

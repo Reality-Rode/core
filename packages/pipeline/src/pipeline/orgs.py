@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -10,8 +11,9 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import tempfile
+import secrets
 import sys
+import tempfile
 import threading
 import time
 from typing import TYPE_CHECKING
@@ -139,11 +141,23 @@ class _CreationLock:
         os.close(self.handle)
 
 
+@contextmanager
+def _creation_stage(parent: Path):
+    # On Windows mode 0700 installs a new ACL that can exclude restricted tokens.
+    # Inherit the parent's ACL instead. Keep the private mode on POSIX.
+    stage = parent / (".create-" + secrets.token_hex(16))
+    stage.mkdir(mode=0o777 if os.name == "nt" else 0o700)
+    try:
+        yield stage
+    finally:
+        if os.path.lexists(stage):
+            shutil.rmtree(stage)
+
+
 def _local_storage(directory: Path) -> None:
     """Initialize a local control directory without writing Git metadata."""
     if not os.path.lexists(directory):
-        with tempfile.TemporaryDirectory(prefix=".create-", dir=directory.parent) as stage:
-            staging_path = Path(stage)
+        with _creation_stage(directory.parent) as staging_path:
             (staging_path / ".gitignore").write_text("/*\n", encoding="utf8")
             try:
                 staging_path.rename(directory)

@@ -44,7 +44,17 @@ def workspace(tmp_path, monkeypatch):
     return code, game
 
 
-def test_studio_cli_copies_only_its_own_template(workspace, capsys):
+def test_studio_cli_copies_only_its_own_template(workspace, capsys, monkeypatch):
+    import tempfile
+
+    original = tempfile.TemporaryDirectory
+
+    def restricted(*args, **kwargs):
+        if kwargs.get("prefix") == ".create-":
+            raise PermissionError("Private temporary ACL excludes the sandbox")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", restricted)
     code, game = workspace
     relative_target = "../game"
     assert orgs.main(["create", "studio", "--name", "Studio", "--template", "game-dev-studio",
@@ -222,6 +232,7 @@ def test_codex_ticket_assignment(ticket_project, codex_ticket):
     question = policy(command)
     assert "Codex wants to edit files in src/units/ and tests/ for this chat" in question
     for extra in ("; echo x", " > out", " && echo x", " | cat"):
+        assert "only reads" in policy(command + extra)
         assert "could go around" in policy(command + extra)
     fire("UserPromptSubmit", prompt="allow " + question.split("`allow ")[1][:8])
     assert policy(command) is None
@@ -229,6 +240,7 @@ def test_codex_ticket_assignment(ticket_project, codex_ticket):
         "The role role-gameplay-engineer may now edit src/units/, tests/.")
     assert policy(command) is None
     assert policy(command.replace("src/units/,tests/", "tests/sub/")) is None
+    assert "only reads" in policy("python -m pipeline.session_hook assign --session chat --assigned-paths more/")
     assert "allow " in policy("python -m pipeline.session_hook assign --session chat --assigned-paths more/")
     assert policy(patch, "apply_patch") is None
     assert "assign --session chat" in policy(patch.replace("src/units/", "outside/"), "apply_patch")

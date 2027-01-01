@@ -366,6 +366,10 @@ def test_template_specialists(studio, monkeypatch, tmp_path, adapter_type):
     first = adapter.prompt(dict(event, prompt="be the 3d charcter artist"))
     limits = adapter.limits("chat", adapter.load("chat"))
     assert limits["role_id"] == "role-3d-character-artist", first
+    names = next(line for line in first["hookSpecificOutput"]["additionalContext"].splitlines()
+                 if "To change roles, name one of" in line)
+    assert all(name in names for name in ("3D Character Artist", "Technical Writer", "Organization Manager"))
+    assert "Implementer" not in names
     assert limits["studio_mode"] == "ticket" and not limits.get("assigned_paths")
     assert decision(adapter, adapter.command("assign --session chat --paths Characters/")) == "ask"
     assert decision(adapter, adapter.command("assign --session chat --paths World/")) == "deny"

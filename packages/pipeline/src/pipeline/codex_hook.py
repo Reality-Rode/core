@@ -82,6 +82,17 @@ class AskInChat(claude_hook.Adapter):
                 return {}
             pending = owner.setdefault("pending", {})
             code = next((code for code, request in pending.items() if request == action), None)
+            if not code and shell and "could go around" in reason:
+                attempts = owner.setdefault("simplify", [])
+                if action not in attempts:
+                    attempts.append(action)
+                    del attempts[:-64]
+                    self.save(key, owner)
+                    return claude_hook._decision("deny", (
+                        "RealityRode can't tell that this command only reads. Try plain separate commands "
+                        "such as Get-Content, Get-ChildItem, Select-String, cat, rg, git status, git log, "
+                        "git show, git diff or plain test runs. These need no approval. "
+                        "Running exactly the same command again will ask the user for approval."))
             if not code:
                 code = secrets.token_hex(4)
                 while code in pending:
@@ -91,9 +102,8 @@ class AskInChat(claude_hook.Adapter):
         if not shell:
             reason = (f"RealityRode does not know whether {tool} can change files. "
                       "Approval covers this tool until the task or role changes.")
-        elif "could go around" in reason:
-            shown = claude_hook.redact_text(command).replace("`", "'").replace("\r", "\\r").replace("\n", "\\n")
-            reason = f"{self.app} wants to run `{shown}`, which could go around this role's edit limits."
+        else:
+            reason = claude_hook._show_command(event, reason)
         return claude_hook._decision("deny", f"{reason}\nSend only `allow {code}` to approve.")
 
     def _is_doctor(self, command: str) -> bool:
@@ -112,8 +122,9 @@ class AskInChat(claude_hook.Adapter):
 
     @staticmethod
     def _forget_permissions(state: dict[str, Any]) -> bool:
+        attempts = state.pop("simplify", None)
         pending = state.pop("pending", None)
-        return bool(state.pop("allowed", None) or pending)
+        return bool(state.pop("allowed", None) or pending or attempts)
 
     def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
               *, unsure: bool = False) -> dict[str, Any]:

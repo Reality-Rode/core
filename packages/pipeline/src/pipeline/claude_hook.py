@@ -558,6 +558,8 @@ class Adapter:
                                 "--session", state["harness_session"], "--org", self.org or "default",
                                 "--repo", Path(state["project"]).as_posix()]))
                 reply = {**reply, "pack_text": pack}
+            elif reply.get("role_names"):
+                notes += "\n- To change roles, name one of " + ", ".join(reply["role_names"]) + "."
             if not reply.get("feature"):
                 create = self.command("feature", session, '--name "<name or id>" --new')
                 notes += (f"\n- If no existing feature fits, create one with `{create}`. "
@@ -854,10 +856,10 @@ class Adapter:
                command.strip().removeprefix("& ").startswith(self.command().removeprefix("& ")))
         if (doctor := getattr(self, "_is_doctor", None)) and doctor(command):
             return {}
-        if (plain := _test_run(command)) is not None:
-            if plain and state and limits.get("role_id") and not limits.get("cancelled"):
-                return {}
-            return f"{who} needs approval for this test command."
+        if command.lstrip().startswith("undefined"):
+            return _decision("deny", "The command wasn't filled in. Write it out in full.")
+        if state and limits.get("role_id") and not limits.get("cancelled") and _test_run(command):
+            return {}
         if not read_only and not own:
             return {}
         if _only_reads(command) or _session_read(command, self, state):
@@ -920,7 +922,7 @@ class Adapter:
 
     def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
         """Let the user decide about this call."""
-        return _decision("ask", reason)
+        return _decision("ask", _show_command(event, reason))
 
     def targets(self, event: dict[str, Any]) -> list[str]:
         """Return every file that a call could change."""
@@ -1331,7 +1333,8 @@ class Adapter:
                                          suffix=".md", delete=False) as log:
             for role, text in events or messages:
                 log.write(f"## {role.title()}\n\n{redact_text(text)}\n\n")
-        return log.name
+        count = len(events or messages)
+        return f"Saved {count} {'message' if count == 1 else 'messages'}. The file is complete.\n{log.name}"
 
     def new_task(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
@@ -1637,19 +1640,19 @@ _TEST_OPTIONS = {
 }
 
 
-def _test_run(command: str) -> bool | None:
-    """None means this is not a test command. Only allow literal selections and display options."""
+def _test_run(command: str) -> bool:
+    """Only allow literal selections and display options."""
     line = command.strip()
     match = _TEST_RUN.match(line)
     if not match:
-        return None
+        return False
     if program := match["python"]:
         words = _literal_words(program)
         if not words:
             return False
         path = words[0].replace("\\", "/")
         if not _PYTHON.fullmatch(path.split("/")[-1]):
-            return None
+            return False
         if "/" in path and not re.match(r"^(?:[a-zA-Z]:/|/(?!/)|(?:\./)?\.?venv/(?:Scripts|bin)/[^/]+$)", path):
             return False
     runner = match["module"] or match["pytest"] or match["other"] or "npm"
@@ -1662,7 +1665,13 @@ def _test_run(command: str) -> bool | None:
     words = _literal_words(args)
     if not words:
         return False
-    for word in words:
+    remaining = iter(words)
+    for word in remaining:
+        if runner == "pytest" and word.startswith("-p"):
+            plugin = word[2:].removeprefix("=") if len(word) > 2 else next(remaining, "")
+            if not re.fullmatch(r"no:[\w.-]+", plugin):
+                return False
+            continue
         if word.startswith("@") or re.search(r",-|\\-|(?:^|[/\\])\.\.(?:[/\\]|$)", word):
             return False
         if runner == "dotnet" and (word.startswith("/") or "=" in word and not word.startswith("-") and "--" in words):
@@ -1671,6 +1680,14 @@ def _test_run(command: str) -> bool | None:
         if option.startswith("-") and option != "--" and not re.fullmatch(_TEST_OPTIONS[runner], option):
             return False
     return True
+
+
+def _show_command(event: dict, reason: str) -> str:
+    if event.get("tool_name") not in _SHELL_TOOLS:
+        return reason
+    command = (event.get("tool_input") or {}).get("command") or ""
+    shown = redact_text(command).replace("`", "'").replace("\r", "\\r").replace("\n", "\\n")
+    return f"{reason}\n`{shown}`"
 
 
 def _commands(command: str) -> list[str]:

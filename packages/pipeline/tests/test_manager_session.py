@@ -182,7 +182,17 @@ def test_mandatory_policy_tampering_refuses_manager(studio, capsys):
     assert "REFUSE_POLICY" in refusal["error"]
 
 
-def test_project_chat_previews_stages_and_checks_an_actual_proposal(studio, capsys):
+def test_project_chat_previews_stages_and_checks_an_actual_proposal(studio, capsys, monkeypatch):
+    import os
+
+    mkdir = os.mkdir
+
+    def limited_mkdir(path, mode=0o777, **kwargs):
+        if os.name == "nt" and mode == 0o700 and Path(path).name.startswith(".create-"):
+            raise PermissionError("Sandbox cannot open a private staging directory")
+        return mkdir(path, mode, **kwargs)
+
+    monkeypatch.setattr(os, "mkdir", limited_mkdir)
     root, _, _ = studio
     invoke(capsys, "admit", "--session", "manager", "--task", "Create a playtest policy for our studio",
            "--auto-role")

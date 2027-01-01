@@ -111,6 +111,8 @@ def test_first_prompt_admits_and_returns_the_pack_in_the_wrapper(host):
     saved = host.session()
     assert reply["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert saved["pack_text"] in context(reply)
+    assert "To change roles, name one of" in context(reply)
+    assert "To change roles, name one of" not in context(host.fire("SubagentStart"))
     assert saved["role_id"] == "role-implementer" and saved["provider"] == "anthropic"
     assert saved["workflow_run_id"] == SESSION
     assert "systemMessage" not in reply and host.runs() == []
@@ -1192,7 +1194,7 @@ def test_a_limited_session_can_finish_but_not_lift_its_limits(host):
     host.assign("src/")
     assert host.policy("Bash", command=lift)[0] is None  # Already the implementer in src/.
     assert host.policy("Bash", command=lift.replace("role-implementer", "role-reviewer"))[0] is None
-    assert host.policy("Bash", command="pytest > log")[0] == "ask"
+    assert host.policy("Bash", command="pytest > log")[0] is None
 
 
 def test_unknown_tools_are_the_users_decision(host):
