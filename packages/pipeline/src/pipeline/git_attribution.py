@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from .git_enforcement import broker_relative_path, inspect_broker_path, path_allowed
+from .git_enforcement import broker_relative_path, inspect_broker_path, path_allowed, same_file_name
 
 
 _DATABASE = "git-writer-receipts.sqlite3"
@@ -35,6 +35,7 @@ def start_step(state: dict[str, Any], assigned: list[str] | None = None) -> None
     state.pop("git_writer", None)
     state.pop("git_writer_attribution_blocked", None)
     state.pop("git_declared_writes", None)
+    state.pop("git_unclear_write", None)
     state.pop("git_disputed", None)
     if (
         not state.get("role_id")
@@ -116,7 +117,65 @@ def explicit_writes(actions: list[str]) -> list[str]:
     return resources
 
 
+def has_unclear_write(resources: list[str], root: object, listed: list[str]) -> bool:
+    """Return True if a session reports a write, but not a file or folder that can be found.
+
+    Listed files are those that the project's tools write. Another path to one of them can't be told apart by its text.
+    """
+    top = Path(str(root or ""))
+    names = {part for path in listed for part in same_file_name(path).split("/")} | {same_file_name(top.name)}
+
+    def clear(name: str) -> bool:
+        if re.search(r"~\d", name):
+            return False  # A short Windows name can stand for any file.
+        declared = declared_paths([name], root)
+        name = _clean(name)
+        if re.match(r"/|\\|[A-Za-z]:|\.\.[/\\]", name):
+            return bool(declared) or same_file_name(name).rsplit("/", 1)[-1] not in names
+        for path in declared:
+            target = top / path
+            try:
+                if path == _WHOLE_PROJECT or target.exists() or ("/" in path and target.parent.is_dir()):
+                    return True
+            except (OSError, ValueError):
+                continue
+        return False
+
+    def found(part: str) -> bool:
+        # A report can name several files. One that can be found says nothing about the others.
+        try:
+            if len(part.split()) < 2 or (top / _clean(part)).exists() and clear(part):
+                return clear(part)
+        except (OSError, ValueError):
+            return False
+        named = [word for word in part.split() if re.search(r"[/\\.]", word)]
+        return bool(named) and all(map(clear, named))
+
+    return not all(
+        any(parts := [part for part in re.split(r"[,;]", resource) if part.strip()]) and all(map(found, parts))
+        for resource in resources
+    )
+
+
+def remember_writes(state: dict[str, Any], resources: list[str]) -> dict[str, Any]:
+    """Keep what a session reports writing until its next step. Return the fields that changed."""
+    root = (state.get("git_baseline") or {}).get("worktree_root")
+    earlier = state.get("git_declared_writes") or []
+    found = {}
+    if (writes := sorted({*earlier, *declared_paths(resources, root)})) != earlier:
+        found["git_declared_writes"] = writes
+    if not state.get("git_unclear_write") and has_unclear_write(resources, root, state.get("tool_written_files") or []):
+        found["git_unclear_write"] = True
+    state.update(found)
+    return found
+
+
 _WHOLE_PROJECT = "*"
+
+
+def _clean(name: str) -> str:
+    quotes = " ,;`'\""
+    return re.sub(r"^(?:file://|path=)|(?::\d+)+$", "", name.strip(quotes)).strip(quotes)
 
 
 def declared_paths(resources: list[str], root: object) -> list[str]:
@@ -129,7 +188,7 @@ def declared_paths(resources: list[str], root: object) -> list[str]:
     for resource in filter(None, (item.strip() for item in resources)):
         names = {resource, *re.split(r"[,;]\s*", resource), *(part for part in resource.split() if re.search(r"[/\\.]", part))}
         for name in names:
-            name = re.sub(r"^(?:file://|path=)|(?::\d+)+$", "", name.strip(" ,;`'\"")).replace("\\", "/")
+            name = _clean(name).replace("\\", "/")
             if not name:
                 continue
             absolute = name.startswith("/") or re.match(r"[A-Za-z]:", name) is not None
