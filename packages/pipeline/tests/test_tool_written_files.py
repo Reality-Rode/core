@@ -1,4 +1,5 @@
 """Files that the project's tools write do not fail a session, if the organization's owner listed them."""
+import contextlib
 import os
 
 import pytest
@@ -89,13 +90,26 @@ def test_a_deleted_or_replaced_file_still_fails(listed, change):
 
 @pytest.mark.parametrize("role", (ENGINEER, REVIEWER))
 @pytest.mark.parametrize("report", ("edit_file", "apply_patch", "edit_file PackageManagerSettings.asset", "edit_file unity settings",
-                                    "edit_file game/" + LISTED, "edit_file *.asset"))
+                                    "edit_file game/" + LISTED, "edit_file *.asset", "edit_file " + LISTED + ".",
+                                    "edit_file " + LISTED + "::$DATA", "edit_file ProjectSettings./PackageManagerSettings.asset. .",
+                                    "edit_file ProjectSettings/PACKAG~1.ASS", "edit_file /mnt/other/" + LISTED,
+                                    "edit_file /mnt/other/ProjectSettings/"))
 def test_an_unclear_report_keeps_the_session_responsible(listed, role, report):
     cli, project, _ = listed
     cli("admit", *role, session="s")
     write(project, LISTED, "new")
     for actions in (report, "read_file a"):
         assert not record(cli, "s", actions)["passed"]
+
+
+@pytest.mark.parametrize("extra", (("--telemetry-json", "not json"), ("--assigned-paths", "docs/")))
+def test_a_refused_record_still_counts_as_a_report(listed, extra):
+    cli, project, _ = listed
+    cli("admit", *ENGINEER, session="s")
+    write(project, LISTED, "new")
+    with contextlib.suppress(ValueError):
+        cli("record", "--actions", f"edit_file {LISTED}", "--outcome", "passed", *extra, session="s", ok=False)
+    assert not record(cli, "s", "read_file a")["passed"]
 
 
 def test_a_report_before_the_change_counts_too(listed):

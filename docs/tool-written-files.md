@@ -22,7 +22,7 @@ A change to a listed file then does not fail a session. The record still shows i
 
 ## Rules for the list
 
-- Name each file exactly as Git does, relative to the project and with forward slashes. Folders and patterns such as `*.asset` are refused.
+- Name each file exactly as Git does, relative to the project and with forward slashes. Patterns such as `*.asset` are refused. A folder's name has no effect.
 - It holds up to 50 files.
 - **Update every Reality Rode copy that reads these records before you add the list.** An older version refuses an `org.yaml` with a setting that it does not know, and then the whole organization stops working there.
 - The [Organization Manager](organization-manager.md) can't use the list. Its own sessions are checked as before.

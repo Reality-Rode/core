@@ -3122,6 +3122,13 @@ def record_session(
         state is None or state.get("session_id") != session_id or worktree is not None or experiment_id is not None
     ):
         return {"ok": False, "error": "Review decisions require an admitted organization-local reviewer"}
+    mapped_actions, detected_shell = _normalize_actions(actions)
+    write_resources = git_attribution.explicit_writes(mapped_actions)
+    if state is not None and state.get("tool_written_files") and not state.get("completed"):
+        # A record can still be refused below. Without this, the next one could leave out the write and pass.
+        if git_attribution.remember_writes(state, write_resources):
+            _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
+            state = _load_state(ddir, session_id)
     initial_state = json.dumps(state, sort_keys=True) if review_decision is not None else None
     manager = manager_session.is_manager_state(state)
     parsed_assigned = _parse_assigned_paths(assigned_paths)
@@ -3167,8 +3174,6 @@ def record_session(
             initial_state = json.dumps(state, sort_keys=True)
 
     bind(state, ddir, session_id)
-    mapped_actions, detected_shell = _normalize_actions(actions)
-    write_resources = git_attribution.explicit_writes(mapped_actions)
     any_shell = shell_ran or detected_shell
 
     forbidden = list(state.get("forbidden") or [])
@@ -3180,10 +3185,7 @@ def record_session(
     candidate = None
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     observed_at = time.time()
-    if declared := git_attribution.declared_paths(write_resources, (state.get("git_baseline") or {}).get("worktree_root")):
-        state["git_declared_writes"] = sorted({*state.get("git_declared_writes", ()), *declared})
-    if git_attribution.has_unclear_write(write_resources, (state.get("git_baseline") or {}).get("worktree_root")):
-        state["git_unclear_write"] = True
+    git_attribution.remember_writes(state, write_resources)
     read_only = "edit-code" in forbidden if project is None else (
         not manager and not state.get("docs_only") and ("edit-code" in forbidden or not state.get("assigned_paths"))
     )

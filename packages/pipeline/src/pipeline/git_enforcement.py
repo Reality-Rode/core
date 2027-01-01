@@ -13,6 +13,7 @@ import posixpath
 import re
 import stat
 import subprocess
+import unicodedata
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Iterable
 
@@ -724,11 +725,19 @@ def _modes(root: Path, command: list[str], paths: list[str], passive: bool) -> d
     return {path: entry.split(" ")[1] for entry, path in zip(fields[::2], fields[1::2])}
 
 
+def same_file_name(path: str) -> str:
+    """Return one spelling for the names that open the same file, such as "a.txt." and "a.txt::$DATA" on Windows."""
+    parts = (part.split(":")[0].rstrip(" .") for part in path.replace("\\", "/").split("/"))
+    return unicodedata.normalize("NFC", "/".join(filter(None, parts))).casefold()
+
+
 def _may_mean(path: str, declared: Iterable[str]) -> bool:
     """Return True if a reported path covers this file, or names it without its folder or under another one."""
-    name = posixpath.basename(path).casefold()
+    path = same_file_name(path)
+    name = posixpath.basename(path)
+    declared = [same_file_name(item) for item in declared]
     return is_declared(path, declared) or any(
-        posixpath.basename(item.rstrip("/")).casefold() == name or ("/" not in item and is_declared(name, [item]))
+        posixpath.basename(item) == name or ("/" not in item and is_declared(name, [item]))
         for item in declared
     )
 

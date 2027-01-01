@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from .git_enforcement import broker_relative_path, inspect_broker_path, path_allowed
+from .git_enforcement import broker_relative_path, inspect_broker_path, path_allowed, same_file_name
 
 
 _DATABASE = "git-writer-receipts.sqlite3"
@@ -117,15 +117,23 @@ def explicit_writes(actions: list[str]) -> list[str]:
     return resources
 
 
-def has_unclear_write(resources: list[str], root: object) -> bool:
-    """Return True if a session reports a write, but not a file or folder that can be found."""
+def has_unclear_write(resources: list[str], root: object, listed: list[str]) -> bool:
+    """Return True if a session reports a write, but not a file or folder that can be found.
+
+    Listed files are those that the project's tools write. Another path to one of them can't be told apart by its text.
+    """
     top = Path(str(root or ""))
+    names = {part for path in listed for part in same_file_name(path).split("/")} | {same_file_name(top.name)}
 
     def clear(resource: str) -> bool:
+        if re.search(r"~\d", resource):
+            return False  # A short Windows name can stand for any file.
+        declared = declared_paths([resource], root)
         if re.match(r"(?:file://|path=)?[\"'`]?(?:/|[A-Za-z]:|\.\.[/\\])", resource.strip()):
-            return True  # Inside the project it is a declared path. Otherwise it is another folder.
-        for path in declared_paths([resource], root):
-            target = top / path.rstrip("/")
+            name = same_file_name(resource.strip(" \"'`")).rsplit("/", 1)[-1]
+            return bool(declared) or name not in names
+        for path in declared:
+            target = top / path
             try:
                 if path == _WHOLE_PROJECT or target.exists() or ("/" in path and target.parent.is_dir()):
                     return True
@@ -134,6 +142,19 @@ def has_unclear_write(resources: list[str], root: object) -> bool:
         return False
 
     return not all(clear(resource) for resource in resources)
+
+
+def remember_writes(state: dict[str, Any], resources: list[str]) -> dict[str, Any]:
+    """Keep what a session reports writing until its next step. Return the fields that changed."""
+    root = (state.get("git_baseline") or {}).get("worktree_root")
+    earlier = state.get("git_declared_writes") or []
+    found = {}
+    if (writes := sorted({*earlier, *declared_paths(resources, root)})) != earlier:
+        found["git_declared_writes"] = writes
+    if not state.get("git_unclear_write") and has_unclear_write(resources, root, state.get("tool_written_files") or []):
+        found["git_unclear_write"] = True
+    state.update(found)
+    return found
 
 
 _WHOLE_PROJECT = "*"
