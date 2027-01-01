@@ -55,10 +55,12 @@ def _write_json(path: Path, payload: Any) -> None:
     path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
 
 
-def _write_usage(dest: Path, repo_root: Path, org_id: str, data_dir: Path) -> None:
+def _write_usage(dest: Path, repo_root: Path, org_id: str, data_dir: Path, *, keep_receipts: bool = False) -> None:
     from .usage import atomic, collect
 
-    atomic(dest / "usage.json", collect(repo_root, org_id=org_id, data_dir=data_dir))
+    atomic(dest / "usage.json", collect(
+        repo_root, org_id=org_id, data_dir=data_dir, keep_receipts=keep_receipts,
+    ))
 
 
 def _dedupe_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -583,6 +585,8 @@ def main(argv: list[str] | None = None, *, control_reuse: ControlReuse | None = 
     parser.add_argument("--outcome-keys-stdin", action="store_true",
                         help="Read trusted writer keys for the selected organization from stdin")
     parser.add_argument("--include-economics", action="store_true", help="Include economics.json with --usage-only")
+    parser.add_argument("--keep-receipts", action="store_true",
+                        help="With --usage-only, save each Codex log's token counts in the organization's records for the next export")
     parser.add_argument("--startup", action="store_true", help="Include a fresh default-org startup dev screen")
     parser.add_argument("--repo", type=Path, default=None, help="RealityRode code root")
     usage_mode = parser.add_mutually_exclusive_group()
@@ -591,6 +595,8 @@ def main(argv: list[str] | None = None, *, control_reuse: ControlReuse | None = 
     args = parser.parse_args(argv)
     if args.include_economics and not args.usage_only:
         parser.error("--include-economics requires --usage-only")
+    if args.keep_receipts and not args.usage_only:
+        parser.error("--keep-receipts requires --usage-only")
     if args.usage_only and (args.data_dir is not None or args.knowledge_dir is not None or args.startup):
         parser.error("--usage-only uses the selected organization without path overrides or startup checks")
     from .org_context import resolve_org
@@ -604,7 +610,7 @@ def main(argv: list[str] | None = None, *, control_reuse: ControlReuse | None = 
     if args.out is None and selected != "default":
         dest = org.code_root / "dashboard" / "public" / "data" / "orgs" / selected
     if args.usage_only:
-        _write_usage(dest, org.code_root, org.org_id, org.data_dir)
+        _write_usage(dest, org.code_root, org.org_id, org.data_dir, keep_receipts=args.keep_receipts)
         if args.include_economics:
             from .economics import export_economics
             _write_json(dest / "economics.json", redact_obj(export_economics(org.data_dir, record_root(org.code_root) / "data")))

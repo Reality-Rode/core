@@ -162,7 +162,7 @@ def test_named_export_writes_usage(org_repo, tmp_path, monkeypatch):
     out = tmp_path / 'out'
     export_ui.export_ui(out, org=org)
     assert json.loads((out / 'usage.json').read_text())['rows'] == []
-    assert seen == {'root': org_repo, 'org_id': 'studio', 'data_dir': org.data_dir}
+    assert seen == {'root': org_repo, 'org_id': 'studio', 'data_dir': org.data_dir, 'keep_receipts': False}
 
 
 def test_named_usage_excludes_unbound_log_turns(org_repo, tmp_path, monkeypatch):
@@ -209,7 +209,7 @@ def test_default_export_binds_usage_to_default_org(org_repo, tmp_path, monkeypat
     monkeypatch.setattr(export_ui, 'role_injection_traces', lambda **kw: [])
     monkeypatch.setattr(export_ui, 'run_injection_benchmark', lambda **kw: (_ for _ in ()).throw(ValueError('no cases')))
     export_ui.export_ui(tmp_path / 'default-out', org=resolve_org(org_repo, 'default'))
-    assert seen == {'root': org_repo, 'org_id': 'default', 'data_dir': org_repo / 'data'}
+    assert seen == {'root': org_repo, 'org_id': 'default', 'data_dir': org_repo / 'data', 'keep_receipts': False}
 
 
 def test_usage_turns_are_isolated_in_both_directions(org_repo, tmp_path, monkeypatch):

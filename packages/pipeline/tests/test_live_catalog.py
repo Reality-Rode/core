@@ -147,7 +147,7 @@ def test_usage_and_full_reports_can_be_exported_independently(organizations, tmp
     output = tmp_path / "usage-output"
     payload = {"rows": [], "missing": ["studio-only"], "pricing": []}
 
-    def collect(root, *, org_id, data_dir):
+    def collect(root, *, org_id, data_dir, keep_receipts):
         assert (root, org_id, data_dir) == (organizations, "studio", org.data_dir)
         return payload
 
@@ -177,7 +177,7 @@ def test_usage_only_can_include_paired_economics_for_selected_org(organizations,
     usage_payload = {"rows": [], "missing": [], "pricing": []}
     economics_payload = [{"task_id": "safe", "cost": 0.5}]
 
-    def collect(root, *, org_id, data_dir):
+    def collect(root, *, org_id, data_dir, keep_receipts):
         assert (root, org_id, data_dir) == (organizations, "studio", org.data_dir)
         return usage_payload
 
