@@ -16,9 +16,10 @@ from typing import Any
 
 from . import claude_hook, usage
 
-# Codex cuts the middle out of context above about 2,500 tokens, so the registered hooks raise that limit.
-# It counts four bytes as a token.
-CONTEXT_TOKENS = 6_000
+# Registered hooks disable Codex's hook limit, so this is the only limit on hook context.
+# Command output must also fit within Codex's default tool output limit.
+CONTEXT_BYTES = 36_000
+_PERMISSION = "The user gave that permission until the task or role changes. Make the same call again."
 EDIT_CHECK = "edit-check"
 LOG_TAIL = 1_000_000  # Bytes. A long tool result can stand between two sizes.
 _THREAD = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
@@ -34,20 +35,23 @@ _ALLOWED = re.compile(r"\s*`?allow ([0-9a-f]{8})`?\.?\s*", re.IGNORECASE)
 class AskInChat(claude_hook.Adapter):
     """For an application whose hooks can refuse a call, but cannot ask the user about it."""
 
+    permission_note = ""
+
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
         allowed = _ALLOWED.fullmatch(str(event.get("prompt") or ""))
         key = claude_hook._identifier(event, "session_id")
+        self.permission_note = ""
         if allowed:
             with self.lock(key):
                 if state := self.load(key):
                     state["allowed"] = [*state.get("allowed", []), allowed[1].lower()]
                     self.save(key, state)
+                    self.permission_note = _PERMISSION
         reply = super().prompt(event)
-        if not allowed or not state:
+        if not self.permission_note:
             return reply
         context = (reply.get("hookSpecificOutput") or {}).get("additionalContext")
-        return {**reply, **claude_hook._context_reply(event, "\n\n".join(filter(None, (
-            context, "The user gave that permission until the task or role changes. Make the same call again."))))}
+        return {**reply, **claude_hook._context_reply(event, "\n\n".join(filter(None, (context, self.permission_note))))}
 
     def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
         """Refuse the call until the user allows it in a message."""
@@ -104,7 +108,7 @@ class Adapter(AskInChat):
     provider = "openai"
     module = "pipeline.codex_hook"
     drafts = "codex-sessions"
-    context_limit = 16_500  # Leaves room for longer characters.
+    context_limit = 16_500  # Older plugins still let Codex cut the middle out of long replies.
     events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
 
     # Tools that cannot change project files themselves. An agent they start has its own role.
@@ -114,6 +118,14 @@ class Adapter(AskInChat):
         # Codex 0.180.0 puts the group in front of these names, but not of the others.
         "multi_agent_v1close_agent", "multi_agent_v1resume_agent", "multi_agent_v1send_input", "multi_agent_v1wait_agent",
     )
+
+    @staticmethod
+    def add_arguments(parser: argparse.ArgumentParser) -> None:
+        parser.add_argument("--full-context", action="store_true")
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        super().__init__(args)
+        self.full_context = getattr(args, "full_context", False) or getattr(args, "event", None) in ("role", "handoff", "new-task")
 
     def harness(self, *command: str) -> dict[str, Any]:
         """Name the thread, as Codex does for the commands it runs, so that the harness finds its token use."""
@@ -146,9 +158,23 @@ class Adapter(AskInChat):
         return f"& {command}" if os.name == "nt" and command.startswith("'") else command
 
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
-        text = super().context(key, state, reply)
-        return text if state["parent"] else (
-            f"{text}\n- These commands write outside the project. If the sandbox stops one, ask the user to allow it.")
+        suffix = "" if state["parent"] else (
+            "\n- These commands write outside the project. If the sandbox stops one, ask the user to allow it.")
+        return super().context(key, state, reply, suffix=suffix)
+
+    def fit_context(self, reply: dict[str, Any], frame: str, file: Path) -> str:
+        if self.permission_note:
+            frame += "\n\n" + self.permission_note  # AskInChat appends this after the pack.
+        if self.full_context:
+            def size(text: str) -> int:
+                return len(text.encode("utf-8"))
+
+            return claude_hook.fit_pack(reply, CONTEXT_BYTES - size(frame) + 2, file, size)
+        try:
+            return super().fit_context(reply, frame, file)
+        except claude_hook.HookError as exc:
+            raise claude_hook.HookError(
+                f"{exc}. Repeat steps 2 to 4 of the RealityRode guide for Codex, trust the hooks again and start a new session") from exc
 
     def title(self, event: dict[str, Any]) -> object:
         return None  # Nothing says whether the user or the app wrote a thread's name.
