@@ -47,7 +47,8 @@ def references(kind: str, frontmatter: object) -> set[Ref]:
     return {("policy", item) for item in policies} | {("role", item) for item in roles}
 
 
-def _frontmatter(path: Path) -> object:
+def read_frontmatter(path: Path) -> object:
+    """A document's frontmatter, or None if it is missing or broken."""
     try:
         return _parse_frontmatter(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -59,7 +60,7 @@ def _live_ids(kdir: Path) -> set[str]:
     found = set()
     for path in kdir.rglob("*.md"):
         if "proposals" not in path.relative_to(kdir).parts:
-            metadata = _frontmatter(path)
+            metadata = read_frontmatter(path)
             if isinstance(metadata, dict) and isinstance(metadata.get("id"), str):
                 found.add(metadata["id"])
     return found
@@ -71,12 +72,12 @@ def _new_references(kdir: Path, meta: dict[str, Any]) -> set[Ref]:
     One that the live version already has is not this proposal's doing. But a workflow's steps are checked as a whole
     each time, so those always count.
     """
-    draft = _frontmatter(kdir / "proposals" / meta["id"] / "artifact.md")
+    draft = read_frontmatter(kdir / "proposals" / meta["id"] / "artifact.md")
     wanted = references(meta["kind"], draft)
     if not wanted:
         return wanted
     relpath = meta.get("target_relpath") or authoring.default_target_relpath(meta["kind"], meta["target_id"])
-    old = references(meta["kind"], _frontmatter(authoring._confined_path(kdir, relpath)))
+    old = references(meta["kind"], read_frontmatter(authoring._confined_path(kdir, relpath)))
     return wanted - (old - references(meta["kind"], {"steps": draft.get("steps")}))
 
 
@@ -100,7 +101,7 @@ def proposed_ids(kdir: Path) -> set[Ref]:
     """New documents that are still proposals and can be used as soon as they are approved."""
     staged = {
         (meta["kind"], meta["target_id"]) for meta in _staged(kdir)
-        if _active_when_approved(_frontmatter(kdir / "proposals" / meta["id"] / "artifact.md"))
+        if _active_when_approved(read_frontmatter(kdir / "proposals" / meta["id"] / "artifact.md"))
     }
     if not staged:
         return staged
@@ -114,7 +115,7 @@ def proposed_files(kdir: Path, wanted: set[Ref]) -> dict[str, str]:
     found: dict[str, str] = {}
     for meta in sorted(_staged(kdir), key=lambda item: (str(item.get("created_at") or ""), item["id"])):
         ref, draft = (meta["kind"], meta["target_id"]), kdir / "proposals" / meta["id"] / "artifact.md"
-        if ref in wanted and _active_when_approved(_frontmatter(draft)):
+        if ref in wanted and _active_when_approved(read_frontmatter(draft)):
             wanted.discard(ref)
             found[meta["target_relpath"]] = draft.read_text(encoding="utf-8")
     return found
@@ -141,7 +142,7 @@ def _goes_first(kdir: Path, first: dict[str, Any], then: dict[str, Any]) -> bool
             return bool(bound.intersection(attached))
         return then["target_id"] in bound - set(first.get("attach_roles") or []) or (
             ("policy", first["target_id"])
-            in references("role", _frontmatter(kdir / "proposals" / then["id"] / "artifact.md"))
+            in references("role", read_frontmatter(kdir / "proposals" / then["id"] / "artifact.md"))
         )
     return (
         # An edit replaces the whole role, so it would take off a policy that was attached after it was written.
@@ -149,12 +150,13 @@ def _goes_first(kdir: Path, first: dict[str, Any], then: dict[str, Any]) -> bool
         # These are tied to the exact role they were based on, so either order needs a new proposal.
         and not then.get("manager_scope") and not then.get("policy_scope")
         and ("policy", then["target_id"])
-        not in references("role", _frontmatter(kdir / "proposals" / first["id"] / "artifact.md"))
+        not in references("role", read_frontmatter(kdir / "proposals" / first["id"] / "artifact.md"))
     )
 
 
 def _conflicts(kdir: Path, metas: dict[str, dict[str, Any]]) -> set[tuple[str, str]]:
-    return {(a, b) for a in metas for b in metas if a != b and _goes_first(kdir, metas[a], metas[b])}
+    pairs = {(a, b) for a in metas for b in metas if a != b and _goes_first(kdir, metas[a], metas[b])}
+    return {(a, b) for a, b in pairs if (b, a) not in pairs}  # If each should go first, no order helps.
 
 
 def _arrange(kdir: Path, metas: dict[str, dict[str, Any]], waits: dict[str, list[list[str]]]) -> list[str]:

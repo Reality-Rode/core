@@ -711,10 +711,10 @@ def preview_proposal(
         else:
             tmp_edir.mkdir(parents=True, exist_ok=True)
         if kind == "role":
-            from .proposal_order import proposed_files, references
+            from .proposal_order import proposed_files, read_frontmatter, references
 
             # The role can't be approved before the proposed policies it adds, so test it as if they were live.
-            added = references(kind, new_fm) - references(kind, _parse_doc(old_text)[0] if old_text else None)
+            added = references(kind, new_fm) - references(kind, read_frontmatter(live_target))
             for proposed_relpath, text in proposed_files(kdir, added).items():
                 _atomic_write_text(_confined_path(tmp_kdir, proposed_relpath), text)
 

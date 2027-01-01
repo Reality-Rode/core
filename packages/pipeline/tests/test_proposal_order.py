@@ -212,6 +212,28 @@ def test_a_reviewed_policy_goes_before_others_that_attach_to_its_role(org):
     assert order(org) == [revision, user, attached]
 
 
+def test_two_reviewed_policies_for_one_role_do_not_block_each_other(org):
+    for pid in (stage(org, "policy", "policy-one"), stage(org, "policy", "policy-two"), stage(org, "role", "role-a"),
+                stage(org, "role", "role-b", required_ids=["policy-one"])):
+        assert approve(org, pid)["ok"]
+        org = resolve_org(org.code_root, org.org_id)
+    attached = stage(org, "policy", "policy-new", attach=["role-b"])
+    one, two = (stage_proposal(
+        kind="policy", target_id=key, artifact_markdown=document("policy", key, "Better text."),
+        attach_roles=["role-a"], knowledge_dir=org.knowledge_dir, review_policy=True, org=org,
+    )["proposal"]["id"] for key in ("policy-one", "policy-two"))
+    assert order(org).index(one) < order(org).index(attached) and two in order(org)
+
+
+def test_a_broken_live_role_can_be_repaired(org):
+    assert approve(org, stage(org, "role", "role-live"))["ok"]
+    org = resolve_org(org.code_root, org.org_id)
+    path = org.knowledge_dir / "roles" / "role-live.md"
+    path.write_text("---\nid: [role-live\n---\nText.\n", encoding="utf-8")
+    repair = stage(org, "role", "role-live", "Better text.")
+    assert approve(org, repair)["ok"] and "Better text." in path.read_text(encoding="utf-8")
+
+
 def test_either_proposal_for_a_role_satisfies_a_workflow(org):
     older, newer = stage(org, "role", "role-new"), stage(org, "role", "role-new", "Other text.")
     flow = stage(org, "workflow", "flow-new", steps=["role-new"])
