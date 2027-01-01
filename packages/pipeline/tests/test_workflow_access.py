@@ -134,6 +134,58 @@ def test_policy_or_rollout_drift_revokes_active_run(tmp_path, monkeypatch, capsy
     assert controller.inspect("before-rollout")["revoked"] is True
 
 
+@pytest.mark.parametrize("command", ["answer-peer", "retry-dispatch"])
+def test_answer_cli_requires_operator_and_bound_provider(tmp_path, tmp_path_factory, monkeypatch, capsys, command):
+    from pipeline.workflow_engine import queue_message_turn
+    from test_workflow_controller import AnswerConnection
+
+    _fixture(tmp_path, monkeypatch)
+    profile = tmp_path_factory.mktemp("peer-profile") / ".reality-rode"
+    monkeypatch.setattr(workflow_access, "_profile_directory", lambda: profile)
+    workflow = tmp_path / "knowledge" / "workflows" / "managed.md"
+    spec = json.loads(workflow.read_text().splitlines()[1])
+    (tmp_path / "knowledge" / "role-next.md").write_text("---\nid: role-next\ntype: role\n---\nPeer.")
+    spec["steps"].append({**spec["steps"][0], "role_id": "role-next", "step_id": "next"})
+    spec["communication"] = {"edges": [
+        {"from_step_id": source, "to_step_id": target, "kinds": [kind], "max_rounds": 1, "max_body_bytes": 512}
+        for source, target, kind in (("first", "next", "question"), ("next", "first", "answer"))
+    ]}
+    workflow.write_text(f"---\n{json.dumps(spec)}\n---\nManaged fixture.")
+    controller = workflow_access.WorkflowAccess(resolve_org(tmp_path, "default")).controller()
+    run = controller.start("peer", "Implement the fixture")
+    peer = controller.assign_peer("peer", expected_version=run["version"], step_id="next",
+                                  provider=provider_binding("default", "codex-local", "fixture"))
+    worker = controller.dispatch("peer", expected_version=peer["run_version"],
+                                 provider=provider_binding("default", "mock"))["assignment"]
+    now = datetime.now(UTC)
+    controller.message("peer", assignment_id=worker["assignment_id"], session_id=worker["session_id"],
+                       recipient_step_id="next", message={
+                           "message_id": "q", "correlation_id": "c", "kind": "question", "body": "Private question",
+                           "created_at": now.isoformat(), "expires_at": (now + timedelta(minutes=5)).isoformat(),
+                       })
+    connection = AnswerConnection()
+    opened = []
+    monkeypatch.setattr("pipeline.managed_providers.connect", lambda _: pytest.fail("bypassed CLI probe"))
+    monkeypatch.setattr(session_hook, "_cli_live_connection", lambda binding: opened.append(binding) or connection)
+    request = {"expected_version": worker["run_version"], "question_id": "q"}
+    if command == "retry-dispatch":
+        pending = queue_message_turn(controller.store, run_id="peer", turn_kind="peer_answer", **request)
+        request = {"expected_version": worker["run_version"], "effect_id": pending["effect_id"]}
+    args = ["workflow", command, "--org", "default", "--run", "peer", "--request-json", json.dumps(request)]
+    with monkeypatch.context() as denied:
+        denied.delenv("RR_WORKFLOW_OPERATOR_TOKEN")
+        assert session_hook.main(args) == 1
+        assert "REFUSE_OPERATOR" in capsys.readouterr().out
+    for flags in ([], ["--provider", "claude-local"]):
+        assert session_hook.main(args + flags) == 1
+        assert "REFUSE_PROVIDER" in capsys.readouterr().out
+    assert not opened and not connection.calls
+    assert session_hook.main(args + ["--provider", "codex-local"]) == 0
+    output = capsys.readouterr().out
+    assert opened == [peer["provider"]] and len(connection.calls) == 1
+    assert "Private question" not in output and connection.output["body"] not in output
+
+
 def test_claude_steps_stay_off_until_the_operator_names_them(tmp_path, monkeypatch, capsys):
     config = _fixture(tmp_path, monkeypatch)
     access = workflow_access.WorkflowAccess(resolve_org(tmp_path, "default"))

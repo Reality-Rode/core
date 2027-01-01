@@ -237,6 +237,24 @@ def test_delivery_refuses_undeclared_reverse_stale_and_over_limit_messages(studi
         studio.message(producer, "game-designer", "question", "third", "Which color?")
 
 
+def test_live_peer_cannot_answer_for_another_team(studio):
+    studio.start("ours")
+    worker = studio.dispatch("ours")["assignment"]
+    controller = studio.controller
+    controller.codex_connection = lambda _: pytest.fail("opened a live connection")
+    controller.assign_peer("ours", expected_version=studio.state("ours")["version"], step_id="game-designer",
+                           provider=provider_binding("studio", "codex-local", "fixture"))
+    studio.message(worker, "game-designer", "question", "own")
+    studio.start("theirs", "outsourcing")
+    with pytest.raises(ValueError, match="REFUSE_STALE"):
+        controller.answer_peer("theirs", expected_version=studio.state("theirs")["version"],
+                               question_id="own-question")
+    studio.set_teams("outsourcing")
+    with pytest.raises(ValueError, match="REFUSE_TEAM"):
+        controller.answer_peer("ours", expected_version=studio.state("ours")["version"],
+                               question_id="own-question")
+
+
 def test_messages_stay_with_the_assignment_team_and_current_authority(studio):
     studio.start("ours")
     ours = studio.dispatch("ours")["assignment"]
