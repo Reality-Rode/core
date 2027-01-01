@@ -1,5 +1,6 @@
 """The Claude Code hook adapter, driven with the saved hook inputs. No CLI is needed."""
 import argparse
+from copy import copy
 from concurrent.futures import ThreadPoolExecutor
 import io
 import json
@@ -1243,3 +1244,180 @@ def test_a_request_for_two_reviews_tells_the_user_about_the_second(host):
     text = context(host.prompt("Code review and security review of PR 12"))
     assert host.session()["role_id"] == "role-security-reviewer"
     assert "Tell the user" in text and "Start another session for role-reviewer" in text
+
+
+@pytest.fixture
+def long_role(host):
+    host.knowledge = host.project / "knowledge"
+    shutil.copytree(ROOT / "knowledge", host.knowledge)
+    body = "\n".join(f"Rule {n:03}: " + "a" * 89 for n in range(260))
+    with (host.knowledge / "roles/role-implementer.md").open("a", encoding="utf-8") as stream:
+        stream.write("\n" + body + "\n")
+    return body
+
+
+def plugin_event(host, name="UserPromptSubmit", *, flags=("--part=4", "--parts", "--part=2", "--part=3"),
+                 config=None, timeout=45, **changes):
+    event = json.loads((SAMPLES / f"{name}.json").read_text(encoding="utf-8"))
+    if name == "UserPromptSubmit":
+        event["prompt"] = "Implement the login form"
+    event.update(changes)
+    launcher = ROOT / "integrations/claude-code/realityrode.py"
+
+    def run(flag):
+        bootstrap = ("import runpy, sys; from pathlib import Path; from pipeline import workflow_access; "
+                     "workflow_access._profile_directory = lambda: Path.cwd() / '.test-profile'; "
+                     "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')")
+        args = [sys.executable, "-B"]
+        if not flag.startswith("--part="):
+            args.extend(["-c", bootstrap])
+        args.extend([str(launcher), "hook", *host.options(), name])
+        if flag:
+            args.append(flag)
+        result = subprocess.run(args, input=json.dumps(event).encode(), capture_output=True, timeout=timeout,
+                                env={**os.environ, "CLAUDE_CONFIG_DIR": str(config or host.project)})
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    with ThreadPoolExecutor() as pool:
+        return dict(zip(flags, pool.map(run, flags)))
+
+
+def whole(outputs):
+    texts = [context(json.loads(outputs[flag])) for flag in ("--parts", "--part=2", "--part=3", "--part=4") if outputs[flag]]
+    assert len(texts) == 4
+    for n, part in enumerate(texts, 1):
+        assert part.startswith(f"RealityRode part {n} of 4\n") and len(part) <= 9000
+        if n < 4:
+            assert part.endswith("\n")
+    assert "do no work and tell the user" in texts[0]
+    return "".join(part.split("\n", 1)[1] for part in texts)
+
+
+def test_long_role_delivery(host, long_role):
+    for name, changes, key in [("UserPromptSubmit", {}, SESSION), ("SessionStart", {"source": "compact"}, SESSION),
+                               ("SessionStart", {"source": "resume"}, SESSION),
+                               ("SubagentStart", {"agent_type": "realityrode:rr-implementer"}, CHILD)]:
+        text = whole(plugin_event(host, name, **changes))
+        assert text.count(long_role) == 1 and host.session(key)["pack_text"] in text
+        assert host.adapter().load(key)["delivered"]
+    repeated = plugin_event(host)
+    assert json.loads(repeated.pop("--parts")) == {} and not any(repeated.values())
+
+
+def test_missing_part_blocks_and_retries(host, long_role):
+    replies = plugin_event(host, flags=("--parts", "--part=2", "--part=4"))
+    assert all(replies.values())
+    decision, reason = host.policy("Edit", file_path="a.py")
+    assert decision == "deny" and "did not arrive whole" in reason
+    assert long_role in whole(plugin_event(host))
+    assert host.policy("Edit", file_path="a.py")[0] is None
+
+
+def test_simultaneous_sessions(host, long_role):
+    other = copy(host)
+    other.knowledge = host.project / "other-knowledge"
+    shutil.copytree(host.knowledge, other.knowledge)
+    role = other.knowledge / "roles/role-implementer.md"
+    other_body = long_role.replace("aaaa", "bbbb")
+    role.write_text(role.read_text(encoding="utf-8").replace(long_role, other_body), encoding="utf-8")
+    sessions = [SESSION, SESSION[:-1] + "2"]
+    with ThreadPoolExecutor() as pool:
+        jobs = [pool.submit(plugin_event, source, session_id=key) for key, source in zip(sessions, (host, other))]
+        for session, job, body in zip(sessions, jobs, (long_role, other_body)):
+            text = whole(job.result())
+            assert f"Session: {session}\n" in text and body in text
+
+
+def test_legacy_plugin_needs_update(host, long_role):
+    message = host.prompt()["systemMessage"]
+    assert "too long" in message and "Update the RealityRode plugin" in message
+
+
+def test_short_plugin_output_and_failure(host):
+    host.prompt()
+    old = plugin_event(host, "SessionStart", flags=("",))[""]
+    current = plugin_event(host, "SessionStart")
+    assert current.pop("--parts") == old and not any(current.values())
+    failed = plugin_event(host, session_id="")
+    assert "not active" in json.loads(failed.pop("--parts"))["systemMessage"] and not any(failed.values())
+
+
+def test_long_command_output(host, monkeypatch):
+    host.prompt()
+    original = claude_hook.Adapter.harness
+    body = "required\n" * 2750
+
+    def longer(adapter, *args):
+        reply = original(adapter, *args)
+        if "pack_text" in reply:
+            reply["pack_text"] = body
+        return reply
+
+    monkeypatch.setattr(claude_hook.Adapter, "harness", longer)
+    for command, *args in [("role", "--role", "role-coordinator"),
+                           ("handoff", "--outcome", "passed", "--text", "Build it", "--assigned-paths", "src/"),
+                           ("new-task", "--task", "Implement a new form")]:
+        code, output = host.command(command, "--session", SESSION, *args)
+        assert code == 0 and body in output.out and len(output.out.rstrip()) <= 28_000, output.err
+
+
+def test_line_boundaries_and_optional_material(host):
+    adapter = host.adapter()
+    adapter.multipart = True
+    frame = "Session\n{}\nNotes"
+    file = host.project / "pack.md"
+    required = "rule\n" * 2200
+    for size, count in [(100, 2), (2000, 3), (3800, 4), (6000, 2)]:
+        handoff = ("step\n" * size).strip()
+        pack = required + "## Handoff from Previous Step\n" + handoff
+        fitted = adapter.fit_context({"pack_text": pack, "handoff": handoff}, frame, file)
+        assert required in fitted
+        assert (fitted == pack) == (size != 6000)
+        parts = claude_hook._parts(frame.format(fitted))
+        assert len(parts) == count and all(len(part) <= 9000 for part in parts)
+    for required in ("x" * 9001, "rule\n" * 7200):
+        with pytest.raises(claude_hook.HookError, match="too long"):
+            adapter.fit_context({"pack_text": required}, frame, file)
+
+
+@pytest.mark.parametrize("pending,actor", [(SESSION, SESSION), (CHILD, CHILD), (SESSION, CHILD)])
+def test_incomplete_role_diagnostics(host, pending, actor, monkeypatch):
+    adapter = host.adapter()
+    monkeypatch.setattr(adapter, "limits", lambda *_: {})
+    for key in (SESSION, CHILD):
+        adapter.save(key, {"harness_session": key, "parent": SESSION if key == CHILD else None,
+                           "delivered": key != pending})
+    event = {"session_id": SESSION, "tool_name": "Bash"}
+    if actor == CHILD:
+        event["agent_id"] = AGENT
+    for command in ("git status", adapter.command("check"), adapter.command("waiting", "--session", actor),
+                    adapter.command("complete", "--session", actor, "--outcome passed")):
+        assert adapter.policy(dict(event, tool_input={"command": command})) == {}
+    for command in ("git status && touch file", adapter.command("role", "--session", actor, "--role role-reviewer")):
+        decision = adapter.policy(dict(event, tool_input={"command": command}))["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny"
+        reason = decision["permissionDecisionReason"]
+        assert "did not arrive whole" in reason
+        if actor == CHILD:
+            assert "stop" in reason and "main chat" in reason and "again" in reason
+        else:
+            assert "error" in reason and "first" in reason and "prompt" in reason
+
+
+def test_blocked_exchange_keeps_short_reply(host):
+    config = host.project / "blocked"
+    config.touch()
+    replies = plugin_event(host, config=config, timeout=6)
+    assert host.session()["pack_text"] in context(json.loads(replies.pop("--parts")))
+    assert not any(replies.values()) and host.adapter().load(SESSION)["delivered"]
+    later = plugin_event(host, config=config, timeout=6)
+    assert json.loads(later.pop("--parts")) == {} and not any(later.values())
+
+
+def test_blocked_exchange_keeps_long_role_pending(host, long_role):
+    (host.project / "realityrode-parts").touch()
+    replies = plugin_event(host, timeout=6)
+    assert context(json.loads(replies.pop("--parts"))).startswith("RealityRode part 1 of 4")
+    assert not any(replies.values()) and not host.adapter().load(SESSION)["delivered"]
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"

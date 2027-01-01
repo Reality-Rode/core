@@ -93,6 +93,26 @@ class HookError(Exception):
     """A failure that the user and the model must see."""
 
 
+def _parts(text: str) -> list[str]:
+    """Keep every newline. All possible part counts have the same header width."""
+    if len(text) <= CONTEXT_LIMIT:
+        return [text]
+    chunks = []
+    while text and len(chunks) < 4:
+        number = len(chunks) + 1
+        header = f"RealityRode part {number} of {{}}\n"
+        if number == 1:
+            header += "If any of the {} parts is missing, do no work and tell the user.\n"
+        room = CONTEXT_LIMIT - len(header.format(4, 4))
+        end = len(text) if len(text) <= room else text.rfind("\n", 0, room) + 1
+        if not end:
+            return []
+        chunks.append((header, text[:end]))
+        text = text[end:]
+    count = len(chunks)
+    return [] if text else [header.format(count, count) + body for header, body in chunks]
+
+
 class Adapter:
     app = "Claude Code"
     app_id = "claude-code"
@@ -118,6 +138,10 @@ class Adapter:
         self.data = Path(args.data_dir or record_root(find_code_root()) / "data").absolute()
         self.root = self.data / self.drafts
         self.launcher = args.launcher
+        self.multipart = getattr(args, "parts", False)
+        self.parts: list[str] = []
+        if type(self) is Adapter and getattr(args, "event", None) in ("role", "handoff", "new-task"):
+            self.context_limit = 28_000
         self.damaged = 0
         self.extra: dict[str, Any] = {}  # Added to the reply, also after a failure.
 
@@ -466,17 +490,47 @@ class Adapter:
         frame = f"{heading}\n{{}}\n\n## RealityRode session\n{notes}{suffix}"
         pack = reply["pack_text"]
         file = self.folder(key) / "role-pack.md"
+        oversized = len(pack) + len(frame) - 2 > (self.context_limit or CONTEXT_LIMIT)
+        if type(self) is Adapter and (state.get("delivery") or oversized):
+            # Invalidate any earlier receipt before fitting, even if fitting fails.
+            state.update(delivered=False, delivery=os.urandom(16).hex())
+            self.save(key, state)
         fitted = self.fit_context(reply, frame, file)
         if fitted != pack:
             file.write_text(pack, encoding="utf-8", newline="\n")
-        if not state.get("delivered"):
+        text = frame.replace("{}", fitted, 1)
+        if self.multipart and len(text) > CONTEXT_LIMIT:
+            self.parts = _parts(text)
+            self.pending = key, state["delivery"]
+            text = self.parts[0]
+        elif not state.get("delivered"):
+            state.pop("delivery", None)
             state["delivered"] = True
             self.save(key, state)
         self.last_problem(state["project"]).unlink(missing_ok=True)
-        return frame.replace("{}", fitted, 1)
+        return text
+
+    def acknowledge(self) -> None:
+        key, delivery = self.pending
+        with self.lock(key):
+            state = self.load(key)
+            if state and state.get("delivery") == delivery:
+                state.pop("delivery")
+                state["delivered"] = True
+                self.save(key, state)
 
     def fit_context(self, reply: dict[str, Any], frame: str, file: Path) -> str:
-        return fit_pack(reply, (self.context_limit or CONTEXT_LIMIT) - len(frame) + 2, file)
+        if self.multipart:
+            def measure(pack: str) -> int:
+                return len(pack) if _parts(frame.replace("{}", pack, 1)) else 4 * CONTEXT_LIMIT + 1
+
+            return fit_pack(reply, 4 * CONTEXT_LIMIT, file, measure)
+        try:
+            return fit_pack(reply, (self.context_limit or CONTEXT_LIMIT) - len(frame) + 2, file)
+        except HookError as exc:
+            if type(self) is Adapter and self.context_limit is None:
+                raise HookError(f"{exc}. Update the RealityRode plugin to receive long roles") from exc
+            raise
 
     def show(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
         reply = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
@@ -602,6 +656,11 @@ class Adapter:
         # A finished background agent also arrives as a prompt. Nobody typed it.
         if prompt.lstrip().startswith(_FINISHED_AGENT):
             return {}
+        if self.multipart and event.get("agent_id"):
+            agent = _actor(event)
+            with self.lock(agent):
+                if (child := self.load(agent)) and child.get("delivery"):
+                    return _context_reply(event, self.context(agent, child, self.show(agent, child)))
         with self.lock(key):
             state = self.load(key)
             if state is None:
@@ -612,7 +671,10 @@ class Adapter:
                 limited = rules_out_edits(text := _OWN_COMMAND.sub(". ", prompt))
                 return self.begin(event, key, None, _project(event), f"{self.app} session",
                                   redact_text(text if limited else _request(prompt)), limited=limited)
-            if not event.get("agent_id") and (chosen := self.choose_later(key, state, prompt)) is not None:
+            if state.get("delivery") and event.get("agent_id"):
+                return {}  # An agent cannot acknowledge the main chat's pending role.
+            if not state.get("delivery") and not event.get("agent_id") and (
+                    chosen := self.choose_later(key, state, prompt)) is not None:
                 return _context_reply(event, chosen)
             if not state.get("delivered"):
                 return _context_reply(event, self.context(key, state, self.show(key, state)))
@@ -635,10 +697,14 @@ class Adapter:
         _require_version()
         key = _actor(event)
         state = self.load(key)
+        if type(self) is Adapter and state and not state.get("delivered"):
+            return self._incomplete_role(tool, arguments, agent=bool(state["parent"]))
         limits = self.limits(key, state) if state else {}
         scopes = [limits]
         # An agent has its own role, but it works inside the paths of the session that started it.
         if state and state["parent"] and (owner := self.load(state["parent"])):
+            if type(self) is Adapter and not owner.get("delivered"):
+                return self._incomplete_role(tool, arguments, agent=True)
             scopes.append(self.limits(state["parent"], owner))
         role = limits.get("role_id")
         lost = state and state.get("own_role") not in (None, role)
@@ -672,6 +738,15 @@ class Adapter:
                                           "changes nothing the role may not change.")
         return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
                                       f"{who[0].lower()}{who[1:]} has limits on edits.")
+
+    def _incomplete_role(self, tool: str, arguments: dict[str, Any], *, agent: bool) -> dict[str, Any]:
+        if tool in _SHELL_TOOLS:
+            command = str(arguments.get("command") or "")
+            if self._only_records(command) or _only_reads(command):
+                return {}
+        recovery = ("The agent must stop. The main chat must start it again." if agent else
+                    "If RealityRode reported an error, fix it first. Then send another prompt.")
+        return _decision("deny", f"The role did not arrive whole. {recovery}")
 
     def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
         """Let the user decide about this call."""
@@ -1258,22 +1333,30 @@ def _failure(adapter: Adapter | None, name: str, problem: Exception, project: st
 def _run_event(args: argparse.Namespace) -> int:
     # Claude Code ignores a reply with other text around it, and the call would go through.
     with redirect_stdout(sys.stderr):
-        reply = _reply(args)
-    print(json.dumps(reply))
+        reply, event, sender = _reply(args)
+    print(json.dumps(reply), flush=True)
+    if getattr(args, "parts", False) and event:
+        # Release helpers even on an ordinary prompt or a failed admission.
+        parts = sender.parts if sender else []
+        if args.exchange(event, parts) and sender and parts:
+            sender.acknowledge()
     return 0
 
 
-def _reply(args: argparse.Namespace) -> dict[str, Any]:
+def _reply(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any], Adapter | None]:
     adapter, project = None, _project({})
+    sender, original = None, {}
     try:
         adapter = args.adapter(args)
-        event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        raw = args.hook_input if args.hook_input is not None else sys.stdin.buffer.read()
+        event = json.loads(raw.decode("utf-8"))
         if not isinstance(event, dict) or event.get("hook_event_name") != args.event:
             raise HookError(f"The input is not a {args.event} event")
+        original = event
         event = adapter.prepare(event)
         if args.event in adapter.notices:
             _signal(adapter, event)
-            return {}
+            return {}, original, None
         adapter.note(event)
         project = _project(event)
         if Path(project).is_dir():
@@ -1286,19 +1369,21 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
         }[args.event](event)
         _signal(adapter, event)
         adapter.recovered(event)
+        sender = adapter
     except Exception as exc:  # A silent failure would look like a working session.
         if args.event in args.adapter.notices:
-            return {}  # Only the dashboard misses something.
+            return {}, original, None  # Only the dashboard misses something.
         reply = _failure(adapter, args.event, exc, project)
     if adapter:
         reply.update(adapter.extra)
     if adapter and adapter.damaged:
         notice = f"RealityRode set aside {adapter.damaged} damaged session file(s). That work was not recorded."
         reply["systemMessage"] = " ".join(filter(None, (reply.get("systemMessage"), notice)))
-    return reply
+    return reply, original, sender
 
 
-def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapter_type: type[Adapter] = Adapter) -> int:
+def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapter_type: type[Adapter] = Adapter,
+         *, exchange: Callable[[dict[str, Any], list[str]], bool] | None = None, hook_input: bytes | None = None) -> int:
     """Run one hook or command. A launcher is the command line that started this module, if not Python itself."""
     parser = argparse.ArgumentParser(prog=f"python -m {adapter_type.module}")
     parser.add_argument("--org")
@@ -1307,7 +1392,9 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     adapter_type.add_arguments(parser)
     commands = parser.add_subparsers(dest="event", required=True)
     for name in (*adapter_type.events, *adapter_type.notices):
-        commands.add_parser(name, help=f"{adapter_type.app} hook event. Reads JSON on stdin")
+        command = commands.add_parser(name, help=f"{adapter_type.app} hook event. Reads JSON on stdin")
+        if adapter_type is Adapter and name in ("SessionStart", "UserPromptSubmit", "SubagentStart"):
+            command.add_argument("--parts", action="store_true")
     complete = commands.add_parser("complete", help="Record the current task")
     complete.add_argument("--outcome", choices=("passed", "failed", "unknown"), required=True)
     new_task = commands.add_parser("new-task", help="Record the current task and admit another")
@@ -1331,6 +1418,10 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     commands.add_parser("check", help="Check that the harness answers")
     args = parser.parse_args(argv)
     args.launcher, args.adapter = launcher, adapter_type
+    args.exchange = exchange
+    args.hook_input = hook_input
+    if getattr(args, "parts", False) and exchange is None:
+        parser.error("--parts requires the Claude Code plugin launcher")
     if args.event in (*adapter_type.events, *adapter_type.notices):
         return _run_event(args)
     try:
