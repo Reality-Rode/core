@@ -14,7 +14,53 @@
               "--checkout=${user_config.checkout}",
               "--org=${user_config.organization}",
               "hook",
-              "SessionStart"
+              "SessionStart",
+              "--parts"
+            ],
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "SessionStart",
+              "--part=2"
+            ],
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "SessionStart",
+              "--part=3"
+            ],
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "SessionStart",
+              "--part=4"
             ],
             "timeout": 60
           }
@@ -34,7 +80,53 @@
               "--checkout=${user_config.checkout}",
               "--org=${user_config.organization}",
               "hook",
-              "UserPromptSubmit"
+              "UserPromptSubmit",
+              "--parts"
+            ],
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "UserPromptSubmit",
+              "--part=2"
+            ],
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "UserPromptSubmit",
+              "--part=3"
+            ],
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "UserPromptSubmit",
+              "--part=4"
             ],
             "timeout": 60
           }
@@ -134,7 +226,53 @@
               "--checkout=${user_config.checkout}",
               "--org=${user_config.organization}",
               "hook",
-              "SubagentStart"
+              "SubagentStart",
+              "--parts"
+            ],
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "SubagentStart",
+              "--part=2"
+            ],
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "SubagentStart",
+              "--part=3"
+            ],
+            "timeout": 60
+          },
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "hook",
+              "SubagentStart",
+              "--part=4"
             ],
             "timeout": 60
           }

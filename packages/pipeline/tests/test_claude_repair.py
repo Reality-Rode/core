@@ -118,6 +118,8 @@ def test_the_receiver_of_another_organization_is_left_running(repair, receive, t
     port = receive(tmp_path / "other")
     monkeypatch.setattr(claude_usage, "PORT", port)
     code, text = repair("--apply", "settings", "--apply", "receiver")
+    again, refusal = repair()
+    assert again == 1 and "Not repaired" in refusal and "Nothing to repair" not in refusal
     assert code == 1 and "another organization" in text and repair.settings.exists()
     assert repair("--stop")[0] == 1
     assert claude_receiver.serving(port) == claude_receiver.folder_id(tmp_path / "other")

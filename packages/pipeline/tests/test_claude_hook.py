@@ -1,5 +1,6 @@
 """The Claude Code hook adapter, driven with the saved hook inputs. No CLI is needed."""
 import argparse
+from copy import copy
 from concurrent.futures import ThreadPoolExecutor
 import io
 import json
@@ -853,6 +854,66 @@ def test_a_role_without_limits_is_left_to_claude_code(host):
     assert host.policy("mcp__files__write") == (None, "")
 
 
+def test_the_desktop_apps_display_tools_need_no_permission(host):
+    host.prompt(REVIEW)
+    for tool in ("mcp__ccd_turn__wrap_up", "mcp__ccd_turn__update_plan"):
+        assert host.policy(tool, recap="x") == (None, "")
+    for tool in ("mcp__ccd_turn__wrap_up2", "mcp__ccd_turn__", "mcp__ccd_turn__write_file", "mcp__ccd_turn2__wrap_up", "wrap_up",
+                 "mcp__plugin_ccd_turn__wrap_up", "mcp__ccd_session__start_session", "MCP__CCD_TURN__WRAP_UP",
+                 "mcp__ccd_turn__wrap_up\n", "x__mcp__ccd_turn__update_plan"):
+        assert host.policy(tool, recap="x")[0] == "ask", tool
+
+
+LAUNCHER = ["C:/Program Files/py/python.exe", "-I", "-B", "C:/app/realityrode.py", "--checkout=C:/app", "--org=default"]
+CHECK = f'"{LAUNCHER[0]}" -I -B "{LAUNCHER[3]}" "{LAUNCHER[4]}" "{LAUNCHER[5]}" doctor --session "{SESSION}"'
+
+
+@pytest.fixture
+def launched(host, monkeypatch):
+    real = claude_hook.Adapter.__init__
+
+    def init(self, args):
+        real(self, args)
+        self.launcher = [*LAUNCHER, "hook"]
+
+    monkeypatch.setattr(claude_hook.Adapter, "__init__", init)
+    host.prompt(REVIEW)
+    return host
+
+
+def test_the_exact_check_command_needs_no_permission(launched):
+    for command in (CHECK, f"& {CHECK}", f" {CHECK}\n", *([CHECK.replace("/", "\\")] if os.name == "nt" else [])):
+        for tool in ("Bash", "PowerShell"):
+            assert launched.policy(tool, command=command) == (None, ""), command
+
+
+def test_the_check_runs_while_a_role_has_not_arrived(launched):
+    adapter = launched.adapter()
+    adapter.save(SESSION, {**adapter.load(SESSION), "delivered": False})
+    assert launched.policy("Bash", command=CHECK) == (None, "")
+    assert launched.policy("Bash", command=CHECK + "; touch a")[0] == "deny"
+
+
+@pytest.mark.parametrize("change", [
+    lambda c: c + " --json", lambda c: c + "; touch a", lambda c: c + " && touch a", lambda c: c + " | tee a", lambda c: c + " & touch a",
+    lambda c: c + "\ntouch a", lambda c: c + " > a.txt", lambda c: c + " 2>&1", lambda c: c + " $(touch a)", lambda c: c + " `touch a`",
+    lambda c: "\u00a0" + c, lambda c: "\u2028" + c, lambda c: "\u0085" + c, lambda c: "\x1c" + c, lambda c: "\x0b" + c, lambda c: "\u00a0& " + c,
+    lambda c: "touch a; " + c, lambda c: "PYTHONPATH=x " + c, lambda c: "&& " + c, lambda c: "& & " + c, lambda c: c + " #",
+    lambda c: c.replace("doctor", "repair"), lambda c: c.replace("doctor", "repair --apply settings"), lambda c: c.replace("doctor", "doctor doctor"),
+    lambda c: c.replace("doctor", 'hook" role "doctor'), lambda c: c.replace("/app/realityrode.py", "/app2/realityrode.py"),
+    lambda c: c.replace("/app/realityrode.py", "/app/x/../realityrode.py"), lambda c: c.replace("--org=default", "--org=other"),
+    lambda c: c.replace("--checkout=C:/app", "--checkout=C:/evil"), lambda c: c.replace("python.exe", "python.exe.exe"),
+    lambda c: c.replace(" -I", ""), lambda c: c.replace(SESSION, "another-session"), lambda c: c.replace(SESSION, SESSION + "$(touch a)"),
+    lambda c: c.replace("C:/app/", "$HOME/"), lambda c: c.replace('"', "\u201c"), lambda c: c.replace(" -B", "  -B"),
+    lambda c: c.replace(" -B", "\t-B"), lambda c: c.replace("doctor", "doc\\tor"), lambda c: c.replace("-B ", "-B"),
+    lambda c: c.replace('realityrode.py"', 'realityrode.py"x'), lambda c: c.split(" --session")[0],
+])
+def test_anything_but_the_exact_check_command_still_asks(launched, change):
+    assert change(CHECK) != CHECK
+    for tool in ("Bash", "PowerShell"):
+        assert launched.policy(tool, command=change(CHECK))[0] == "ask"
+
+
 def test_a_role_change_applies_to_the_next_call(host):
     host.prompt(REVIEW)
     assert host.policy("Edit", file_path="a.py")[0] == "deny"
@@ -1243,3 +1304,246 @@ def test_a_request_for_two_reviews_tells_the_user_about_the_second(host):
     text = context(host.prompt("Code review and security review of PR 12"))
     assert host.session()["role_id"] == "role-security-reviewer"
     assert "Tell the user" in text and "Start another session for role-reviewer" in text
+
+
+@pytest.fixture
+def long_role(host):
+    host.knowledge = host.project / "knowledge"
+    shutil.copytree(ROOT / "knowledge", host.knowledge)
+    body = "\n".join(f"Rule {n:03}: " + "a" * 89 for n in range(260))
+    with (host.knowledge / "roles/role-implementer.md").open("a", encoding="utf-8") as stream:
+        stream.write("\n" + body + "\n")
+    return body
+
+
+def plugin_event(host, name="UserPromptSubmit", *, flags=("--part=4", "--parts", "--part=2", "--part=3"),
+                 config=None, timeout=45, **changes):
+    event = json.loads((SAMPLES / f"{name}.json").read_text(encoding="utf-8"))
+    if name == "UserPromptSubmit":
+        event["prompt"] = "Implement the login form"
+    event.update(changes)
+    launcher = ROOT / "integrations/claude-code/realityrode.py"
+
+    def run(flag):
+        bootstrap = ("import runpy, sys; from pathlib import Path; from pipeline import workflow_access; "
+                     "workflow_access._profile_directory = lambda: Path.cwd() / '.test-profile'; "
+                     "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')")
+        args = [sys.executable, "-B"]
+        if not flag.startswith("--part="):
+            args.extend(["-c", bootstrap])
+        args.extend([str(launcher), "hook", *host.options(), name])
+        if flag:
+            args.append(flag)
+        result = subprocess.run(args, input=json.dumps(event).encode(), capture_output=True, timeout=timeout,
+                                env={**os.environ, "CLAUDE_CONFIG_DIR": str(config or host.project)})
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    with ThreadPoolExecutor() as pool:
+        return dict(zip(flags, pool.map(run, flags)))
+
+
+def whole(outputs):
+    texts = [context(json.loads(outputs[flag])) for flag in ("--parts", "--part=2", "--part=3", "--part=4") if outputs[flag]]
+    assert len(texts) == 4
+    for n, part in enumerate(texts, 1):
+        assert part.startswith(f"RealityRode part {n} of 4\n") and len(part) <= 9000
+        if n < 4:
+            assert part.endswith("\n")
+    assert "do no work and tell the user" in texts[0]
+    return "".join(part.split("\n", 1)[1] for part in texts)
+
+
+def test_long_role_delivery(host, long_role):
+    for name, changes, key in [("UserPromptSubmit", {}, SESSION), ("SessionStart", {"source": "compact"}, SESSION),
+                               ("SessionStart", {"source": "resume"}, SESSION),
+                               ("SubagentStart", {"agent_type": "realityrode:rr-implementer"}, CHILD)]:
+        text = whole(plugin_event(host, name, **changes))
+        assert text.count(long_role) == 1 and host.session(key)["pack_text"] in text
+        assert host.adapter().load(key)["delivered"]
+    repeated = plugin_event(host)
+    assert json.loads(repeated.pop("--parts")) == {} and not any(repeated.values())
+
+
+def test_missing_part_blocks_and_retries(host, long_role):
+    replies = plugin_event(host, flags=("--parts", "--part=2", "--part=4"))
+    assert all(replies.values())
+    decision, reason = host.policy("Edit", file_path="a.py")
+    assert decision == "deny" and "did not arrive whole" in reason
+    assert long_role in whole(plugin_event(host))
+    assert host.policy("Edit", file_path="a.py")[0] is None
+
+
+def test_a_chat_open_during_the_update_says_how_to_go_on(host, long_role):
+    host.prompt()
+    adapter = host.adapter()
+    state = adapter.load(SESSION)
+    state.pop("delivery")  # Earlier versions saved the undelivered role without this.
+    adapter.save(SESSION, state)
+    decision, reason = host.policy("Edit", file_path="a.py")
+    assert decision == "deny" and "/reload-plugins" in reason
+    assert host.policy("Read", file_path="a.py")[0] is None
+    assert "/reload-plugins" in host.prompt()["systemMessage"]
+    assert long_role in whole(plugin_event(host))  # The reloaded plugin.
+    assert host.policy("Edit", file_path="a.py")[0] is None
+
+
+def test_a_chat_with_a_short_role_goes_on_with_the_older_plugin(host):
+    host.prompt()
+    assert host.policy("Edit", file_path="a.py")[0] is None
+    assert "systemMessage" not in host.prompt("Now the logout form")
+    assert host.policy("Edit", file_path="a.py")[0] is None
+
+
+def test_simultaneous_sessions(host, long_role):
+    other = copy(host)
+    other.knowledge = host.project / "other-knowledge"
+    shutil.copytree(host.knowledge, other.knowledge)
+    role = other.knowledge / "roles/role-implementer.md"
+    other_body = long_role.replace("aaaa", "bbbb")
+    role.write_text(role.read_text(encoding="utf-8").replace(long_role, other_body), encoding="utf-8")
+    sessions = [SESSION, SESSION[:-1] + "2"]
+    with ThreadPoolExecutor() as pool:
+        jobs = [pool.submit(plugin_event, source, session_id=key) for key, source in zip(sessions, (host, other))]
+        for session, job, body in zip(sessions, jobs, (long_role, other_body)):
+            text = whole(job.result())
+            assert f"Session: {session}\n" in text and body in text
+
+
+def test_legacy_plugin_needs_update(host, long_role):
+    message = host.prompt()["systemMessage"]
+    assert "too long" in message and "run /reload-plugins" in message
+
+
+def test_short_plugin_output_and_failure(host):
+    host.prompt()
+    old = plugin_event(host, "SessionStart", flags=("",))[""]
+    current = plugin_event(host, "SessionStart")
+    assert current.pop("--parts") == old and not any(current.values())
+    failed = plugin_event(host, session_id="")
+    assert "not active" in json.loads(failed.pop("--parts"))["systemMessage"] and not any(failed.values())
+
+
+def test_long_command_output(host, monkeypatch):
+    host.prompt()
+    original = claude_hook.Adapter.harness
+    body = "required\n" * 2750
+
+    def longer(adapter, *args):
+        reply = original(adapter, *args)
+        if "pack_text" in reply:
+            reply["pack_text"] = body
+        return reply
+
+    monkeypatch.setattr(claude_hook.Adapter, "harness", longer)
+    for command, *args in [("role", "--role", "role-coordinator"),
+                           ("handoff", "--outcome", "passed", "--text", "Build it", "--assigned-paths", "src/"),
+                           ("new-task", "--task", "Implement a new form")]:
+        code, output = host.command(command, "--session", SESSION, *args)
+        assert code == 0 and body in output.out and len(output.out.rstrip()) <= 28_000, output.err
+
+
+def test_line_boundaries_and_optional_material(host):
+    adapter = host.adapter()
+    adapter.multipart = True
+    frame = "Session\n{}\nNotes"
+    file = host.project / "pack.md"
+    required = "rule\n" * 2200
+    for size, count in [(100, 2), (2000, 3), (3800, 4), (6000, 2)]:
+        handoff = ("step\n" * size).strip()
+        pack = required + "## Handoff from Previous Step\n" + handoff
+        fitted = adapter.fit_context({"pack_text": pack, "handoff": handoff}, frame, file)
+        assert required in fitted
+        assert (fitted == pack) == (size != 6000)
+        parts = claude_hook._parts(frame.format(fitted))
+        assert len(parts) == count and all(len(part) <= 9000 for part in parts)
+    for required in ("x" * 9001, "rule\n" * 7200):
+        with pytest.raises(claude_hook.HookError, match="too long"):
+            adapter.fit_context({"pack_text": required}, frame, file)
+
+
+@pytest.mark.parametrize("pending,actor", [(SESSION, SESSION), (CHILD, CHILD), (SESSION, CHILD)])
+def test_incomplete_role_diagnostics(host, pending, actor, monkeypatch):
+    adapter = host.adapter()
+    monkeypatch.setattr(adapter, "limits", lambda *_: {})
+    for key in (SESSION, CHILD):
+        adapter.save(key, {"harness_session": key, "parent": SESSION if key == CHILD else None,
+                           "delivered": key != pending})
+    event = {"session_id": SESSION, "tool_name": "Bash"}
+    if actor == CHILD:
+        event["agent_id"] = AGENT
+    for command in ("git status", adapter.command("check"), adapter.command("waiting", "--session", actor),
+                    adapter.command("complete", "--session", actor, "--outcome passed")):
+        assert adapter.policy(dict(event, tool_input={"command": command})) == {}
+    denied = ["git status && touch file"]
+    if actor == CHILD:
+        for key in (SESSION, CHILD):
+            denied.extend([adapter.command("role", "--session", key, "--role role-reviewer"),
+                           adapter.command("new-task", "--session", key, "--task review")])
+    for command in denied:
+        decision = adapter.policy(dict(event, tool_input={"command": command}))["hookSpecificOutput"]
+        assert decision["permissionDecision"] == "deny"
+        reason = decision["permissionDecisionReason"]
+        assert "did not arrive whole" in reason
+        if actor == CHILD:
+            assert "stop" in reason and "main chat" in reason and "again" in reason
+        else:
+            assert "error" in reason and "first" in reason and "prompt" in reason
+
+
+def test_blocked_exchange_keeps_short_reply(host):
+    config = host.project / "blocked"
+    config.touch()
+    replies = plugin_event(host, config=config, timeout=6)
+    assert host.session()["pack_text"] in context(json.loads(replies.pop("--parts")))
+    assert not any(replies.values()) and host.adapter().load(SESSION)["delivered"]
+    later = plugin_event(host, config=config, timeout=6)
+    assert json.loads(later.pop("--parts")) == {} and not any(later.values())
+
+
+def test_blocked_exchange_keeps_long_role_pending(host, long_role):
+    (host.project / "realityrode-parts").touch()
+    replies = plugin_event(host, timeout=6)
+    assert context(json.loads(replies.pop("--parts"))).startswith("RealityRode part 1 of 4")
+    assert not any(replies.values()) and not host.adapter().load(SESSION)["delivered"]
+    assert host.policy("Edit", file_path="a.py")[0] == "deny"
+
+
+def test_oversized_role_recovery(host, long_role):
+    with (host.knowledge / "roles/role-implementer.md").open("a", encoding="utf-8") as stream:
+        stream.write(long_role + "\n")
+    replies = plugin_event(host)
+    assert "too long" in json.loads(replies.pop("--parts"))["systemMessage"] and not any(replies.values())
+    decision, reason = host.policy("Edit", file_path="a.py")
+    template = host.adapter().command("role", "--session", SESSION, "--role <role-id>")
+    assert decision == "deny" and template in reason
+    command = template.replace("<role-id>", "role-reviewer")
+    assert host.policy("Bash", command=command)[0] == "ask"
+    code, output = host.command("role", "--session", SESSION, "--role", "role-reviewer")
+    assert code == 0 and "Role: role-reviewer" in output.out
+    decision, reason = host.policy("Edit", file_path="a.py")
+    assert decision == "deny" and "role-reviewer may not edit" in reason
+    assert host.policy("Bash", command="make")[0] == "ask"
+
+
+@pytest.mark.parametrize("name,option", [("role", "--role role-reviewer"), ("new-task", "--task review")])
+def test_incomplete_role_recovery_requires_one_exact_session(host, name, option):
+    adapter = host.adapter()
+    adapter.launcher = ["python", "a folder/realityrode.py", "hook"]
+    adapter.save(SESSION, {"harness_session": SESSION + "-task-2", "parent": None, "delivered": False})
+
+    def decision(command):
+        reply = adapter.policy({"session_id": SESSION, "tool_name": "PowerShell", "tool_input": {"command": command}})
+        return reply["hookSpecificOutput"]["permissionDecision"]
+
+    own = adapter.command(name)
+    command = f"{own} --session {SESSION} {option}"
+    assert decision(command) == "ask"
+    assert decision(f"& {own} {option} --session={SESSION}") == "ask"
+    for invalid in (command + "; echo x", command + " && make", command + " > result", command + "\nmake",
+                    command.replace(SESSION, f'"{SESSION}"'), command.replace(option, f"'{option}'"),
+                    command.replace(own, own + "-copy"), command.replace("realityrode.py", "other.py"),
+                    f"{own} {option}", command.replace(SESSION, SESSION + "-task-2"),
+                    command.replace(SESSION, SESSION[:-1] + "2"), command + f" --session={SESSION}",
+                    command + " --session other", command + " --sess=other", command.replace("--session", "--sess")):
+        assert decision(invalid) == "deny", invalid

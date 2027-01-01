@@ -1,5 +1,7 @@
 """The Claude Code plugin's files, launcher and health check, without the CLI."""
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -36,7 +38,10 @@ def test_every_event_is_registered_without_a_shell():
         [hook] = group["hooks"]
         assert hook["args"][-1] == "signal" and hook["timeout"] == 10 and "onFailure" not in hook
     for event, [group] in hooks.items():
-        [hook] = group["hooks"]
+        if event in ("UserPromptSubmit", "SessionStart", "SubagentStart"):
+            assert [item["args"].pop() for item in group["hooks"]] == ["--parts", "--part=2", "--part=3", "--part=4"]
+            assert all(item == group["hooks"][0] for item in group["hooks"])
+        hook = group["hooks"][0]
         assert hook["command"] == "${user_config.python}" and hook["args"][-2:] == ["hook", event]
         assert hook.get("onFailure") == (claude_hook.POLICY_ON_FAILURE if event == "PreToolUse" else None)
         assert group.get("matcher") == (claude_hook.POLICY_MATCHER if event == "PreToolUse" else None)
@@ -293,6 +298,7 @@ def test_a_receiver_that_does_not_fit_is_named(doctor, receive, tmp_path):
     port = receive(tmp_path / "another organization")
     _measure(doctor, port)
     detail = doctor()["Token use"][1]
+    assert detail.startswith("Nothing is broken and no repair is needed.")
     assert "another organization" in detail and f"receive --port {port}" in detail and "lacks" not in detail
     with socket.create_server(("127.0.0.1", 0)) as silent:
         silent.listen()
@@ -323,3 +329,115 @@ def test_a_session_admitted_by_hand_needs_no_plugin(doctor, tmp_path, monkeypatc
     # A plugin that is installed but broken still needs a repair.
     doctor.listed.append({"id": "realityrode@realityrode-local", "enabled": True, "errors": ["broken"]})
     assert "Plugin" in _failed(doctor())
+
+
+def test_only_one_claimant_gets_a_part(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("realityrode", PLUGIN / "realityrode.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    event = {"hook_event_name": "UserPromptSubmit", "session_id": "one", "prompt": "same"}
+    root, prefix = launcher.channel(str(ROOT), "", event)
+    sent = []
+    worker = threading.Thread(target=lambda: sent.append(launcher.send_parts(str(ROOT), "", event, ["one", "two"])))
+    worker.start()
+    deadline = time.monotonic() + 4
+    while not (folder := next(root.glob(prefix + "*"), None)):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    requests = [folder / f"{key}.request" for key in ("2-first", "2-second", "3-unused", "4-unused")]
+    for request in requests:
+        request.touch()
+    while not all(path.with_suffix(".reply").exists() for path in requests):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert sorted(path.with_suffix(".reply").read_text() for path in requests) == ["", "", "", "two"]
+    for path in requests:
+        path.with_suffix(".received").touch()
+    worker.join(6)
+    assert sent == [True] and not folder.exists()
+
+
+@pytest.mark.parametrize("fault", ["import", "parse", "adapter"])
+def test_early_failure_releases_helpers(tmp_path, fault):
+    checkout = ROOT
+    if fault == "import":
+        checkout = tmp_path
+        package = checkout / "packages/pipeline/src/pipeline"
+        package.mkdir(parents=True)
+        (package / "__init__.py").touch()
+        (package / "claude_hook.py").write_text("raise ImportError('broken package')")
+    name = "UserPromptSubmit"
+    event = json.dumps({"hook_event_name": name, "session_id": "early", "prompt": "hello"})
+
+    def run(flag):
+        args = [sys.executable, "-B"]
+        if flag == "--parts" and fault == "adapter":
+            args.extend(["-c", "import sys, runpy; from pipeline import claude_hook; "
+                         "claude_hook.Adapter.__init__ = lambda *_: 1/0; "
+                         "sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')"])
+        args.extend([str(PLUGIN / "realityrode.py"), f"--checkout={checkout}", "hook", name, flag])
+        if flag == "--parts" and fault == "parse":
+            args.append("--bad-option")
+        return subprocess.run(args, input=event, capture_output=True, text=True, timeout=6, check=True,
+                              env={**os.environ, "CLAUDE_CONFIG_DIR": str(tmp_path)}).stdout
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        first, *helpers = pool.map(run, ("--parts", "--part=2", "--part=3", "--part=4"))
+    assert "not active" in json.loads(first)["systemMessage"]
+    assert not any(helpers)
+
+
+def test_sender_removes_only_abandoned_exchanges(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("realityrode", PLUGIN / "realityrode.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    root, prefix = launcher.channel(str(ROOT), "", {"session_id": "previous"})
+    stale = root / (prefix + "abc_0123")
+    recent = root / (prefix + "00000000")
+    unrelated = root / (prefix + "not-a-hook")
+    for folder in (stale, recent, unrelated):
+        folder.mkdir(parents=True)
+        (folder / "2-test.reply").write_text("role text")
+        when = time.time() - (540 if folder == recent else 660)
+        os.utime(folder, (when, when))
+    launcher.send_parts(str(ROOT), "", {"session_id": "next"}, [])
+    assert not stale.exists() and recent.exists() and unrelated.exists()
+
+
+@pytest.mark.parametrize("operation", ["write_text", "read_bytes", "receipt"])
+def test_exchange_retries_temporary_locks(tmp_path, monkeypatch, capsys, operation):
+    spec = importlib.util.spec_from_file_location("realityrode", PLUGIN / "realityrode.py")
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    name = "UserPromptSubmit"
+    event = {"hook_event_name": name, "session_id": "locked"}
+    method = "touch" if operation == "receipt" else operation
+    original = getattr(Path, method)
+    failed = False
+
+    def locked_once(path, *args, **kwargs):
+        nonlocal failed
+        if not failed and path.name.startswith("2-") and path.suffix != ".request":
+            failed = True
+            raise PermissionError("temporarily locked")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, method, locked_once)
+
+    class Input:
+        @property
+        def buffer(self):
+            return io.BytesIO(json.dumps(event).encode())
+
+    monkeypatch.setattr(sys, "stdin", Input())
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        sender = pool.submit(launcher.send_parts, str(ROOT), "", event, ["one", "two"])
+        helpers = [pool.submit(launcher.receive_part, str(ROOT), "", name, n) for n in "234"]
+        assert sender.result(timeout=4)
+        for helper in helpers:
+            helper.result(timeout=1)
+    assert failed
+    assert json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"] == "two"
