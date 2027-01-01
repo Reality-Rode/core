@@ -26,7 +26,7 @@ Merge all four hook groups into the project's `.claude/settings.json`. Setup wri
 
 If an open session lacks a feature, run the suggested `session features` and `session feature` commands separately to list and assign one. Add `--new-feature` to `admit` or `feature` to start a new one. Edit tools can write scratch files outside the project and its linked Git worktrees. Shell writes require an open session with a feature even outside those folders.
 
-After a change, `Stop` pauses once per admission to offer a `record` command. Give the launcher comma-separated action names such as `--actions 'edit_file,run_tests'`. Claude can stop again to leave unfinished work open. After `record`, another change requires a new `admit`. The gate leaves role selection, admission and recording to the chat and does not enforce role limits. It cannot cover chats started in another folder or changes made without Claude Code's own tools.
+After a change by the chat, `Stop` pauses once per admission to offer a `record` command. A subagent can read without a session. To change the project, it needs its own session with a feature. It must record that session before it finishes. Give the launcher comma-separated action names such as `--actions 'edit_file,run_tests'`. Claude can stop again to leave unfinished work open. After `record`, another change requires a new `admit`. The gate leaves role selection, admission and recording to the chat and does not enforce role limits. It cannot cover chats started in another folder or changes made without Claude Code's own tools.
 
 ## Install
 

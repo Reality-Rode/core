@@ -102,7 +102,7 @@ def test_manual_lifecycle(project):
     os.utime(record, (1, 1))  # Still found by the cached path, but never by a search.
     assert not project.fire(args={"file_path": "outside-the-role.txt"})
     assert not project.fire("UserPromptSubmit")
-    assert not project.fire(agent_id="child")
+    denied(project.fire(agent_id="child"))
     denied(project.fire(session_id="other"))
     project.run("-m", "pipeline.session_hook", "record", "--org", "demo", "--session", "one", "--actions", "[]")
     assert not project.fire("Stop")
@@ -119,7 +119,10 @@ def test_manual_lifecycle(project):
 
 
 def test_agent_and_damaged_record(project):
-    assert CHAT + "/child" in denied(project.fire(agent_id="child"))
+    assert not project.fire(agent_id="child", tool="Read")
+    reason = denied(project.fire(agent_id="child"))
+    assert CHAT + "/child" in reason and '--feature "<feature name or id>"' in reason
+    assert "session_hook features --org demo" in reason
     project.admit("agent", CHAT + "/child")
     assert not project.fire(agent_id="child")
     denied(project.fire())
@@ -228,7 +231,9 @@ def test_stop_only_after_a_change(project):
     assert not project.fire("Stop")
     assert not project.fire(args={"file_path": str(project.root / "scratch")})
     assert not project.fire("Stop")
-    assert not project.fire(agent_id="child")
+    denied(project.fire(agent_id="child"))
+    assert not project.fire("Stop")
+    assert not project.fire()
     assert not project.fire("Stop", stop_hook_active=True)
     reminder = project.fire("Stop")
     assert reminder["decision"] == "block"
@@ -260,9 +265,9 @@ def execute(project):
         "import pipeline.workflow_access as access; "
         "access._profile_directory = lambda: __import__('pathlib').Path.home() / '.reality-rode'", ""]), encoding="utf-8")
 
-    def execute(command, *, unknown=False):
+    def execute(command, *, unknown=False, **fields):
         tool = "PowerShell" if command.startswith("& ") else "Bash"
-        assert not project.fire(tool=tool, args={"command": command})
+        assert not project.fire(tool=tool, args={"command": command}, **fields)
         args = shlex.split(command.removeprefix("& "))
         assert Path(args[0]) == Path(project.python)
         if tool == "PowerShell":
@@ -274,6 +279,33 @@ def execute(project):
             assert result.returncode == 0, result.stdout + result.stderr
 
     return execute
+
+
+@pytest.mark.parametrize("tool", ["Bash", "PowerShell"])
+def test_helper_admission_with_open_chat(project, execute, tool):
+    denied(project.fire())
+    project.admit()
+    assert not project.fire("UserPromptSubmit")
+    fid = json.loads((project.data / "role-sessions/one.json").read_bytes())["feature"]["id"]
+    reason = denied(project.fire(agent_id="child", tool=tool, args={"command": "touch x"}))
+    assert "chat's session" in reason and "record" in reason
+    command = (reason.splitlines()[-1].replace("<new unique session ID>", "child-task")
+               .replace("<task>", "Implement the login form").replace("<paths>", "src"))
+    assert f"--claude-session={CHAT}/child " in command and command.endswith(f"--feature {fid}")
+    assert not project.fire(agent_id="child", tool=tool, args={"command": command})
+    execute(command, agent_id="child")
+    assert not project.fire(agent_id="child")
+    denied(project.fire(agent_id="sibling"))
+    assert not project.fire("Stop")
+
+
+def test_helper_missing_feature(project):
+    denied(project.fire(agent_id="child"))
+    project.admit("helper", CHAT + "/child", feature=False)
+    project.admit()
+    assert not project.fire()
+    reason = denied(project.fire(agent_id="child"))
+    assert 'feature --org demo --session helper --feature "<name or id>"' in reason
 
 
 def test_feature_required(project, execute):
