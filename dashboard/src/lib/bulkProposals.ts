@@ -22,6 +22,7 @@ export async function approveReviewedProposal(organization: string, detail: Auth
       id,
       confirm_security_weakening: confirmWeakening && !isOwnerReviewed(detail.proposal),
       reviewed_policy_revision: detail.policy_review_revision,
+      reviewed_revision: detail.review_revision,
     });
   }
 }

@@ -23,6 +23,7 @@ export function holdReason(
     return isOwnerReviewed(proposal) ? "It removes a safeguard, so it cannot be approved."
       : "It removes a safeguard. Open it to confirm that decision by itself.";
   }
+  if (detail.live_changed) return `The live ${proposal.kind} changed after this was staged. Open it in Studio to review the new difference.`;
   const scope = proposal.feedback_scope ?? proposal.manager_scope;
   const revision = proposal.feedback_scope ? detail.feedback_review_revision
     : proposal.manager_scope ? detail.manager_review_revision : detail.policy_review_revision;

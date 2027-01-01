@@ -1,29 +1,20 @@
 ## Summary
 
-A task file for Grok Bot or another assistant can now use a Git worktree of a Studio project when the organization is named.
+Approving an older role edit no longer silently removes a policy that was added to the role after the edit was staged. Part of #203.
 
 ## Changes
 
-- `task_file.py` accepts the project folder's registered worktrees for a Studio organization. Separate clones are still refused, and the message now names the worktrees as an option.
-- The command now checks the organization that the job will be recorded in, which is the one the folder is assigned to. Before, it checked the saved one. If they differ, the reply has a warning. A folder that the assigned organization can't check is refused before a session is created.
-- The reply names the organization in `org_id`. A settings file with broken YAML gives a normal error reply.
-- `docs/other-assistants.md` says which organizations accept a worktree.
+- Staging records which version of the live document a proposal was based on (`staged_base` in `authoring.py`).
+- If the live document has changed since, the service refuses approval unless the caller passes the revision of the difference that was reviewed.
+- Studio now always sends the revision it showed. Bulk and phone approval hold a changed proposal back and ask the owner to open it in Studio.
+- A role edit that drops a required policy now has a warning that names the policy.
+- `promote --id <id> --revision <revision>` works for ordinary proposals on the command line, as it already did for policy revisions.
+- `docs/policy-review.md` explains what to do when the live version changed first.
 
 ## Why
 
-Studio sessions accept worktrees since [#198](https://github.com/Reality-Rode/core/pull/198), but the task file command still refused them with `--org`. Without `--org`, it already accepted one through the project's assigned team. A review of the Promethea project noticed that the guide disagreed with this.
+A proposal holds the whole document. Staging a role edit, approving a new policy for that role, then approving the older edit replaced the role with a copy that lacked the policy. Both approvals succeeded with no warning.
 
 ## Subsystem Impact
 
-Only the task file command. Other named organizations still accept only their own repository folder. As before, no file is written if the job would be checked in another folder.
-
-## Verification
-
-On Linux with Python 3.13:
-
-- A new test uses a real worktree, with and without `--org`. It checks that an edit there is reported when the job is recorded, and that a clone is refused.
-- New tests cover two organizations that share a repository, a worktree inside another organization's folder, and broken settings.
-- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 4,353 passed, 73 skipped.
-- An independent review ran the command on Windows with made-up projects. It found that the wrong organization could be checked, which is fixed.
-
-**Not run:** nothing was sent to Grok Bot, and nothing was tried on Promethea's real project.
+Proposal authoring and the approval screens. Chat and Organization Manager proposals already had their own check and are unchanged. Proposals staged before this change have no recorded version, so a later approval that wrote the same document marks them as changed. An edit made to the live file by hand is not noticed for those older ones.

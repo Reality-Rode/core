@@ -1192,3 +1192,62 @@ def test_a_review_says_when_approval_activates_a_role(tmp_path: Path) -> None:
     assert get_proposal(org.knowledge_dir, pid, include_preview=True, org=org)["activates_role"] is True
     assert promote_proposal(org.knowledge_dir, pid, org=org)["ok"]
     assert "role-new" in resolve_org(root, "example").manifest.active_roles
+
+
+def _role_edit(kdir: Path, body: str) -> str:
+    return (kdir / "roles" / "role-coordinator.md").read_text(encoding="utf-8").replace("Coordinate work.", body)
+
+
+def _stage_role_then_approve_policy(kdir: Path, edir: Path) -> str:
+    role = stage_proposal(kind="role", target_id="role-coordinator", artifact_markdown=_role_edit(kdir, "Coordinate better."),
+                          knowledge_dir=kdir, evals_dir=edir)["proposal"]["id"]
+    rule = (kdir / "policy-auth.md").read_text(encoding="utf-8").replace("policy-auth", "policy-new").replace(
+        "type: policy\n", "type: policy\ntitle: New rule\n")
+    policy = stage_proposal(kind="policy", target_id="policy-new", artifact_markdown=rule, attach_roles=["role-coordinator"],
+                            knowledge_dir=kdir, evals_dir=edir)["proposal"]["id"]
+    assert promote_proposal(kdir, policy, evals_dir=edir)["ok"]
+    return role
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_older_role_edit_cannot_silently_drop_a_policy_approved_later(tmp_path: Path, recorded: bool) -> None:
+    kdir, edir = _seed_kdir(tmp_path)
+    live = kdir / "roles" / "role-coordinator.md"
+    role = _stage_role_then_approve_policy(kdir, edir)
+    if not recorded:  # Staged by a version that did not record the live document.
+        path = kdir / "proposals" / role / "proposal.json"
+        meta = json.loads(path.read_text(encoding="utf-8"))
+        del meta["staged_base"]
+        path.write_text(json.dumps(meta), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="live role changed after this was staged"):
+        promote_proposal(kdir, role, evals_dir=edir)
+    assert "policy-new" in live.read_text(encoding="utf-8")
+
+    review = get_proposal(kdir, role, evals_dir=edir, include_preview=True)
+    assert review["live_changed"] is True
+    assert any("removes policy-new" in warning for warning in review["warnings"])
+    with pytest.raises(ValueError, match="Review it again"):
+        promote_proposal(kdir, role, evals_dir=edir, reviewed_revision="0" * 64)
+    # Someone who read the new difference can still choose this version.
+    assert promote_proposal(kdir, role, evals_dir=edir, reviewed_revision=review["review_revision"])["ok"]
+    assert "policy-new" not in live.read_text(encoding="utf-8")
+
+
+def test_editing_a_stale_draft_keeps_it_stale(tmp_path: Path) -> None:
+    kdir, edir = _seed_kdir(tmp_path)
+    old = _role_edit(kdir, "Coordinate with care.")
+    role = _stage_role_then_approve_policy(kdir, edir)
+    stage_proposal(kind="role", target_id="role-coordinator", artifact_markdown=old, proposal_id=role,
+                   knowledge_dir=kdir, evals_dir=edir)
+    assert get_proposal(kdir, role, evals_dir=edir, include_preview=True)["live_changed"] is True
+    with pytest.raises(ValueError, match="live role changed"):
+        promote_proposal(kdir, role, evals_dir=edir)
+
+
+def test_unchanged_live_document_needs_no_second_review(tmp_path: Path) -> None:
+    kdir, edir = _seed_kdir(tmp_path)
+    role = stage_proposal(kind="role", target_id="role-coordinator", artifact_markdown=_role_edit(kdir, "Coordinate better."),
+                          knowledge_dir=kdir, evals_dir=edir)["proposal"]["id"]
+    assert "live_changed" not in get_proposal(kdir, role, evals_dir=edir, include_preview=True)
+    assert promote_proposal(kdir, role, evals_dir=edir)["ok"]

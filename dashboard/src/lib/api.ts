@@ -602,6 +602,7 @@ export type AuthoringProposalDetail = {
   policy_review_revision?: string;
   policy_review_error?: string;
   review_revision?: string;
+  live_changed?: boolean;
   hidden_text?: boolean;
   activates_role?: boolean;
 };
@@ -842,6 +843,7 @@ export async function promoteAuthorProposal(payload: {
   id: string;
   confirm_security_weakening?: boolean;
   reviewed_policy_revision?: string;
+  reviewed_revision?: string;
   author?: string;
 }): Promise<{ ok: boolean; proposal: AuthoringProposal; written_path?: string }> {
   return authorFetch("/api/author/promote", {
