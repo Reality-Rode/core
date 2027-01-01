@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  createBoardPoller, createBoardSaver, durationWords, featureStatus, groupBoard, labelProjects, POLL_MS,
+  createBoardPoller, createBoardSaver, durationWords, featureStatus, findFeature, groupBoard, labelProjects, POLL_MS,
   READING_MS, readingWords, savingStore, sortFeatures, tokenUse,
 } from "../src/lib/projectBoard.ts";
 
@@ -26,6 +26,11 @@ test("status follows done, then attention, then recent activity", () => {
   assert.deepEqual([featureStatus(done, NOW).key, featureStatus(done, NOW).note], ["done", null]);
   assert.equal(featureStatus({ ...done, last_activity: ago(1) }, NOW).note, "New activity since you marked it done");
   assert.equal(featureStatus({ ...done, last_activity: ago(1) }, NOW).key, "done");
+});
+
+test("a feature is found by an earlier ID, but its own ID comes first", () => {
+  const features = [feature("branch", { former: ["run", "old"] }), feature("old"), feature("plain")];
+  assert.deepEqual(["branch", "run", "old", "gone"].map(id => findFeature(features, id)?.id), ["branch", "branch", "old", undefined]);
 });
 
 test("durations read plainly", () => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loadWorkflow } from "../src/lib/api.ts";
+import { loadEvalsResult, loadHistoryResult, loadMetricsResult, loadWorkflow } from "../src/lib/api.ts";
 import { loadStudioCatalog, mergeWorkflow } from "../src/lib/studioCatalog.ts";
 import { createWorkflowSnapshot } from "../src/lib/workflowSnapshot.ts";
 
@@ -196,4 +196,78 @@ test("polling waits for completion, pauses when hidden and cancels on cleanup", 
   assert.equal(changes.length, changeCount);
   t.mock.timers.tick(10_000);
   assert.equal(requests.length, 4);
+});
+
+function slowFetch(t) {
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (url, { signal } = {}) => new Promise((resolve, reject) => {
+    requests.push({ name: url.split("/").pop(), answer: (body) => resolve(new Response(body)) });
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+  }));
+  globalThis.window = { location: { pathname: "/o/studio/" } };
+  t.after(() => { delete globalThis.window; });
+  return { requests, names: () => requests.map(({ name }) => name) };
+}
+const settled = () => new Promise(resolve => setImmediate(resolve));
+
+test("slow reports use three connections and leave the rest for pages, teams and Activity", async (t) => {
+  const { requests, names } = slowFetch(t);
+  const reports = [loadMetricsResult(), loadEvalsResult(), loadHistoryResult(), loadHistoryResult()];
+  const activity = loadWorkflow();
+  await settled();
+  assert.deepEqual(names().sort(), ["evals.json", "history.jsonl", "metrics.json", "workflow.json"]);
+
+  const bodies = { "evals.json": "[]", "history.jsonl": "line" };
+  for (const request of [...requests]) request.answer(bodies[request.name] ?? "{}");
+  await settled();
+  assert.equal(requests.length, 5);
+  requests.at(-1).answer("later");
+  assert.deepEqual((await Promise.all(reports)).map(({ data }) => data), [{}, [], "line", "later"]);
+  assert.deepEqual((await activity).data, {});
+});
+
+test("leaving a page frees its connections and never sends the reports still waiting", async (t) => {
+  const { requests, names } = slowFetch(t);
+  const page = new AbortController();
+  const left = Array.from({ length: 4 }, () => loadMetricsResult(page.signal));
+  await settled();
+  assert.equal(requests.length, 3);
+  page.abort();
+  assert.ok((await Promise.all(left)).every(({ error }) => error));
+
+  const next = [loadHistoryResult(), loadEvalsResult(page.signal), loadEvalsResult()];
+  await settled();
+  assert.deepEqual(names().slice(3), ["history.jsonl", "evals.json"]);
+  requests.at(-2).answer("");
+  requests.at(-1).answer("[]");
+  assert.deepEqual((await Promise.all(next)).map(({ error }) => Boolean(error)), [false, true, false]);
+});
+
+test("the page on screen goes before reports left over from an earlier page", async (t) => {
+  const { requests, names } = slowFetch(t);
+  const all = Array.from({ length: 5 }, () => loadMetricsResult());
+  window.location.pathname = "/o/studio/evals";
+  all.push(loadEvalsResult());
+  await settled();
+  for (const name of ["evals.json", "metrics.json", "metrics.json"]) {
+    requests.shift().answer("null");
+    await settled();
+    assert.equal(names().at(-1), name);
+  }
+  for (const request of requests) request.answer("null");
+  assert.ok((await Promise.all(all)).every(({ error }) => error === null));
+});
+
+test("a failed report frees its connection", async (t) => {
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls += 1;
+    if (calls % 2) throw new Error("offline");
+    return new Response("", { status: 503 });
+  });
+  globalThis.window = { location: { pathname: "/o/studio/" } };
+  t.after(() => { delete globalThis.window; });
+  const results = await Promise.all(Array.from({ length: 6 }, () => loadMetricsResult()));
+  assert.equal(calls, 6);
+  assert.ok(results.every(({ error }) => error));
 });

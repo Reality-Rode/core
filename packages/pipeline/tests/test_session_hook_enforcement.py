@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from pipeline import session_hook
+from pipeline import git_enforcement, session_hook
 from pipeline.session_hook import (
     admit_session,
     find_core_root,
@@ -357,3 +357,129 @@ def test_reswitch_does_not_launder_out_of_scope_assigned_paths(tmp_path: Path) -
     assert rec["passed"] is False
     assert "assigned-paths" in rec["faults"]
     assert "src/other.py" in rec["reason"]
+
+
+@pytest.mark.parametrize("change", ["switch", "admit"])
+def test_a_role_change_first_records_what_the_old_role_forbids(tmp_path: Path, change: str) -> None:
+    repo, data = _init_git_repo(tmp_path), tmp_path / "data"
+    paths = {"knowledge_dir": KNOWLEDGE_DIR, "data_dir": data, "repo": repo}
+
+    def rows() -> list[dict[str, Any]]:
+        log = data / "role-runs.jsonl"
+        return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+    def to_writer() -> dict[str, Any]:
+        reply = (session_hook.switch_session("open", "role-implementer", **paths) if change == "switch"
+                 else admit_session("open", "Assign role-implementer to fix the app", auto_role=True, **paths))
+        assert reply["ok"] and reply["role_id"] == "role-implementer"
+        return reply
+
+    admit_session("open", "Look at the app", **paths)
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    assert "previous_role_record" not in to_writer() and rows() == []  # Nothing changed.
+
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    (repo / "src" / "app.py").write_text("x = 5\n", encoding="utf-8")
+    earlier = to_writer()["previous_role_record"]
+    row, = rows()
+    assert earlier["id"] == row["id"] and row["role_id"] == "role-reviewer"
+    assert not row["compliant"] and row["git_check"]["violations"] == ["edit-code"]
+
+    # The record stays after a change back, and a violation that is already recorded is not recorded again.
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    assert rows() == [row]
+    (repo / "src" / "app.py").write_text("x = 6\n", encoding="utf-8")
+    assert not record_session("open", ["read_file"], **paths)["compliant"]
+    assert "previous_role_record" not in to_writer()
+    assert [found["role_id"] for found in rows()] == ["role-reviewer"] * 2
+
+    # The same violation in a later step is a new one.
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    (repo / "src" / "app.py").write_text("x = 7\n", encoding="utf-8")
+    assert to_writer()["previous_role_record"]["id"] == rows()[-1]["id"]
+    assert len(rows()) == 3
+
+
+def test_admitting_another_role_starts_a_new_step(tmp_path: Path) -> None:
+    repo, data = _init_git_repo(tmp_path), tmp_path / "data"
+    paths = {"knowledge_dir": KNOWLEDGE_DIR, "data_dir": data, "repo": repo}
+    log = data / "role-runs.jsonl"
+
+    def admit(role: str) -> dict[str, Any]:
+        reply = admit_session("open", f"Assign {role} to the app", auto_role=True, **paths)
+        assert reply["ok"] and reply["role_id"] == role
+        return reply
+
+    # Edits that the writer may make don't count against the reviewer who follows.
+    admit("role-implementer")
+    (repo / "src" / "app.py").write_text("x = 5\n", encoding="utf-8")
+    assert record_session("open", ["edit-code src/app.py"], outcome="passed", **paths)["compliant"]
+    admit("role-reviewer")
+    assert "previous_role_record" not in session_hook.switch_session("open", "role-implementer", **paths)
+
+    # Each time as reviewer is a step of its own.
+    for number in (6, 7):
+        admit("role-reviewer")
+        (repo / "src" / "app.py").write_text(f"x = {number}\n", encoding="utf-8")
+        assert admit("role-implementer")["previous_role_record"]["role_id"] == "role-reviewer"
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [row["compliant"] for row in rows] == [True, False, False]
+
+
+@pytest.mark.parametrize("problem", ["other checkout", "no Git check", "no log"])
+@pytest.mark.parametrize("change", ["switch", "admit"])
+def test_a_role_change_is_refused_if_the_old_work_cannot_be_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, problem: str,
+) -> None:
+    repo, data = _init_git_repo(tmp_path), tmp_path / "data"
+    paths = {"knowledge_dir": KNOWLEDGE_DIR, "data_dir": data, "repo": repo}
+
+    def to_writer(**other: Any) -> dict[str, Any]:
+        if change == "switch":
+            return session_hook.switch_session("open", "role-implementer", **paths | other)
+        return admit_session("open", "Assign role-implementer to fix the app", auto_role=True, **paths | other)
+
+    admit_session("open", "Look at the app", **paths)
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    (repo / "src" / "app.py").write_text("x = 5\n", encoding="utf-8")
+
+    def fail(*_: Any, **__: Any) -> None:
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        if problem == "no Git check":
+            broken.setattr(git_enforcement, "_compare_snapshot", lambda *_, **__: (_ for _ in ()).throw(
+                git_enforcement._GitInspectionError("git-failed", "Git did not answer")))
+        elif problem == "no log":
+            broken.setattr(session_hook, "_append_run", fail)
+        refused = to_writer(**{"repo": tmp_path} if problem == "other checkout" else {})
+    assert refused["ok"] is False and refused["error"]
+    assert session_hook.show_session("open", data_dir=data)["role_id"] == "role-reviewer"
+    assert not (data / "role-runs.jsonl").exists()
+
+    # The retry still finds the edit.
+    earlier = to_writer()["previous_role_record"]
+    assert earlier["role_id"] == "role-reviewer" and not earlier["compliant"]
+
+
+@pytest.mark.parametrize("change", ["handoff", "rework"])
+def test_a_new_step_first_records_what_the_old_role_forbids(tmp_path: Path, change: str) -> None:
+    repo, data = _init_git_repo(tmp_path), tmp_path / "data"
+    paths = {"knowledge_dir": KNOWLEDGE_DIR, "data_dir": data, "repo": repo}
+
+    def leave_review() -> dict[str, Any]:
+        reply = (handoff_session("open", "Done", dry_run=True, **paths) if change == "handoff"
+                 else session_hook.rework_session("open", "Fix it", **paths))
+        assert reply["ok"], reply
+        return reply
+
+    admit_session("open", "Look at the app", **paths)
+    for number in (5, 6):
+        session_hook.switch_session("open", "role-reviewer", **paths)
+        (repo / "src" / "app.py").write_text(f"x = {number}\n", encoding="utf-8")
+        earlier = leave_review()["previous_role_record"]
+        assert earlier["role_id"] == "role-reviewer" and not earlier["compliant"]
+    session_hook.switch_session("open", "role-reviewer", **paths)
+    assert "previous_role_record" not in leave_review()
+    log = (data / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["git_check"]["violations"] for line in log] == [["edit-code"]] * 2

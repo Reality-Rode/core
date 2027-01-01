@@ -9,7 +9,7 @@ import { useBoardActions } from "@/components/projects/useBoardActions";
 import { EmptyState, Page } from "@/components/shell";
 import { isAuthoringAvailable } from "@/lib/api";
 import { withWaiting } from "@/lib/needsYou";
-import { projectName, readingWords, useClock, useProjectBoard, type BoardFilter, type Reading, type SaveChange } from "@/lib/projectBoard";
+import { findFeature, projectName, readingWords, useClock, useProjectBoard, type BoardFilter, type Reading, type SaveChange } from "@/lib/projectBoard";
 import { useTeamScope } from "@/lib/teamScope";
 
 const SCOPE = "All teams in this organization";
@@ -87,15 +87,15 @@ export function ProjectsPage() {
   }
 
   if (featureId) {
-    const listed = board.features.find(item => item.id === featureId);
+    const listed = findFeature(board.features, featureId);
     const mergedInto = board.features.find(item => item.merged.some(entry => entry.id === featureId));
     // One read without the feature is not enough to drop what the person is doing.
     const kept = listed || mergedInto ? undefined : withWaiting(held, waiting).find(item => item.id === featureId);
     const feature = listed ?? kept;
-    const destination = board.features.find(item => item.id === movedTo.current.get(featureId));
+    const destination = findFeature(board.features, movedTo.current.get(featureId) ?? "");
     return <Detail key={featureId} title={feature?.name ?? "Feature unavailable"} back={back}>
       {notice}
-      {feature ? <FeatureView organization={organizationId} board={board} feature={feature} held={Boolean(kept)} now={now} scopeQuery={scopeQuery} save={save} />
+      {feature ? <FeatureView organization={organizationId} board={board} feature={feature} opened={featureId} held={Boolean(kept)} now={now} scopeQuery={scopeQuery} save={save} />
         : mergedInto ? <p className="text-sm">This feature was merged into <Link className={linkClass} to={projectsLink(scopeQuery, { feature: mergedInto.id })}>{mergedInto.name}</Link>.</p>
         : <p className="text-sm text-secondary">This feature is no longer on the board.
           {destination && <> Work from it was moved to <Link className={linkClass} to={projectsLink(scopeQuery, { feature: destination.id })}>{destination.name}</Link>.</>}</p>}

@@ -239,11 +239,15 @@ export function TracesPage() {
   const selectedTraceId = searchParams.get("trace");
 
   useEffect(() => {
-    loadTracesResult().then(({ data, error: err }) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadTracesResult(signal).then(({ data, error: err }) => {
+      if (signal.aborted) return;
       setTraces(data);
       setError(err);
       setLoaded(true);
     });
+    return () => controller.abort();
   }, []);
 
   const updateParams = (patch: Record<string, string | null>, resetPage = false) => {

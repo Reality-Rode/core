@@ -50,11 +50,13 @@ export function SettingsPage() {
   const [sources, setSources] = useState<SourceState[] | null>(null);
   const [loading, setLoading] = useState(true);
   useEffect(() => {
-    let alive = true;
+    const controller = new AbortController();
+    const { signal } = controller;
     Promise.all([
-      loadMetricsResult(), loadAgentsResult(), loadTracesResult(), loadEvalsResult(), loadKnowledgeResult(), loadProposalsResult(),
+      loadMetricsResult(signal), loadAgentsResult(signal), loadTracesResult(signal), loadEvalsResult(signal),
+      loadKnowledgeResult(undefined, signal), loadProposalsResult(undefined, signal),
     ]).then(([metrics, agents, traces, evals, knowledge, proposals]) => {
-      if (!alive) return;
+      if (signal.aborted) return;
       setMetricsTime(!metrics.error ? metrics.data?.generated_at ?? null : null);
       setRefreshedAt(new Date().toISOString());
       setSources([
@@ -67,11 +69,11 @@ export function SettingsPage() {
       ]);
       setLoading(false);
     }).catch(() => {
-      if (!alive) return;
+      if (signal.aborted) return;
       setSources(null);
       setLoading(false);
     });
-    return () => { alive = false; };
+    return () => controller.abort();
   }, [orgId]);
   const missing = sources?.filter((source) => !source.available) ?? [];
 

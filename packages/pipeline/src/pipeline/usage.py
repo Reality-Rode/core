@@ -9,6 +9,7 @@ import tempfile
 
 from . import claude_usage
 from .records_location import record_root
+from .session_records import read_session_record
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 _UNMETERED_CODEX_RECORD = re.compile(
@@ -222,7 +223,7 @@ def collect(root, *, org_id=None, data_dir=None):
     recorded_roles_by_file = {}
     for file in session_files:
         try:
-            state = json.loads(file.read_bytes())
+            state = read_session_record(file)
         except (OSError, ValueError):
             continue
         if not isinstance(state, dict) or (org_id is not None and state.get("org_id", "default") != org_id):

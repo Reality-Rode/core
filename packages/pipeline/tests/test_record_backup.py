@@ -908,11 +908,13 @@ def test_owner_choices_and_unknown_folders_are_included(checkout, store, tmp_pat
     for name, raw in added.items():
         (data / name).parent.mkdir(parents=True, exist_ok=True)
         (data / name).write_bytes(raw)
+    write(data / "waiting" / "chat.json", "{}")
     result = create_backup(resolve_org(checkout, org_id), store)
     assert result["skipped"] == [] and verify_backup(store, org_id, result["id"]) == []
     restore_backup(store, org_id, result["id"], tmp_path / "restored")
     for name, raw in added.items():
         assert (tmp_path / "restored" / "data" / name).read_bytes() == raw
+    assert not (tmp_path / "restored" / "data" / "waiting").exists()
     (store / org_id / result["id"] / "files" / "data" / "project-board" / "board.json").write_bytes(b"{}")
     assert verify_backup(store, org_id, result["id"]) == ["data/project-board/board.json: contents changed"]
 

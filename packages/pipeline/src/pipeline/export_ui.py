@@ -38,6 +38,7 @@ from .outcomes import WriterKeys, load_outcomes, outcome_evals, read_writer_keys
 from .records_location import record_root
 from .redaction import redact_obj, redact_text
 from .role_injection_export import records as role_injection_records, reuse_evaluations, traces as role_injection_traces
+from .session_records import reuse_session_records
 from .schema import AgentRow, EvalRow, KnowledgeRow, MetricsFile, TraceRow
 
 
@@ -95,6 +96,7 @@ def _project_team(org: Any) -> Any:
 
 
 @reuse_frontmatter()
+@reuse_session_records()
 def export_ui(
     dest: Path,
     *,

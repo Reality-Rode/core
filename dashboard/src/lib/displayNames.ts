@@ -69,7 +69,7 @@ function titleCase(value: string): string {
 
 export function displayName({ title, id, kind, role, timestamp, attempt, ordinal }: DisplayNameInput): string {
   if (title && !unsafeTitle(title, id)) return title.trim();
-  const known = knownName(role) || knownName(id);
+  const known = knownName(role) || (role && nameFromId(definitionKind(role), role)) || knownName(id);
   if (known) {
     const details = [timestamp ? timeLabel(timestamp) : "", Number.isInteger(attempt) && attempt! > 0 ? `Attempt ${attempt}` : ""].filter(Boolean);
     return details.length ? `${known} · ${details.join(" · ")}` : known;
@@ -106,6 +106,18 @@ export function nameFromId(kind: DefinitionKind, id: string): string | undefined
 
 export function definitionName(kind: DefinitionKind, id?: string | null): string {
   return knownName(id) || nameFromId(kind, id ?? "") || displayName({ kind });
+}
+
+/** Name any library document. Notes, facts and procedures drop the prefix and date that saving adds to the ID. */
+export function documentName({ id, type, title }: { id: string; type?: string | null; title?: string | null }): string {
+  const chosen = title && !opaqueTitle(title, id) ? title.trim() : undefined;
+  // The team map leaves out inactive and expired definitions, so their title comes from the document.
+  if (type === "role" || type === "policy" || type === "workflow") return savedName(id) ?? chosen ?? definitionName(type, id);
+  if (chosen) return chosen;
+  const slug = id.trim().toLowerCase().replace(/^(?:note|fact|proposal)-/, "").replace(/-\d{8}$/, "");
+  const name = /[a-z]/.test(slug) ? nameFromId("workflow", slug) : undefined;
+  return name ? name[0] + name.slice(1).split(" ").map(word => word === word.toUpperCase() ? word : word.toLowerCase()).join(" ")
+    : displayName({ kind: type || "document" });
 }
 
 // A proposal can reference new definitions without a catalog title yet.

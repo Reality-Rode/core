@@ -5,7 +5,7 @@ import { Copy, Search, SlidersHorizontal } from "@/components/icons";
 import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { ChipList, Drawer, SubTabs } from "@/components/ui";
 import { RecordType, typeClass } from "@/components/RecordType";
-import { definitionName, displayName } from "@/lib/displayNames";
+import { documentName } from "@/lib/displayNames";
 import { useTeamScope } from "@/lib/teamScope";
 import {
   loadKnowledgeResult,
@@ -15,9 +15,6 @@ import {
 } from "@/lib/api";
 
 type KnowledgeTab = "docs" | "proposals";
-
-const documentName = (row: KnowledgeRow) => row.type === "role" || row.type === "policy" || row.type === "workflow"
-  ? definitionName(row.type, row.id) : displayName({ kind: row.type || "document", id: row.id });
 
 export function KnowledgePage() {
   const [searchParams, setSearchParams] = useSearchParams();
