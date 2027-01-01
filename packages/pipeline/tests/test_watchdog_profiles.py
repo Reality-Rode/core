@@ -150,6 +150,15 @@ def test_only_recorded_codex_forks_warn_about_inherited_history(codex_test_home,
         "unknown": "within limits; inherited history unknown"}[forked]
 
 
+@pytest.mark.parametrize("source, ident", [("claude-code", "a"), ("claude-code", ""), ("grok-build", "a"), ("unavailable", "a")])
+def test_a_hook_can_report_inherited_history(tmp_path, source, ident):
+    state = {"meter": {"source": source, "id": ident}, "claude_usage": {"session": "a", "agent": None, "since": 0}}
+    assert "forked" not in watchdog.meter_telemetry(state, tmp_path)
+    state["claude_usage"]["inherited"] = True
+    found = watchdog.meter_telemetry(state, tmp_path)
+    assert watchdog.update_watchdog({}, found)["reason"].startswith("session contains forked or inherited history")
+
+
 def test_snapshot_motion_is_retryable_not_role_fault(org, monkeypatch):
     options = dict(knowledge_dir=org.knowledge_dir, data_dir=org.data_dir)
     assert hook.admit_session("job", "plan an asset", **options)["ok"]

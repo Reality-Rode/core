@@ -178,6 +178,9 @@ class Adapter(AskInChat):
             raise claude_hook.HookError(
                 f"{exc}. Repeat steps 2 to 4 of the RealityRode guide for Codex, trust the hooks again and start a new session") from exc
 
+    def inherits(self, event: dict[str, Any]) -> bool:
+        return False  # The harness reads this from Codex's own log.
+
     def title(self, event: dict[str, Any]) -> object:
         return None  # Nothing says whether the user or the app wrote a thread's name.
 

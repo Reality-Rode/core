@@ -1,9 +1,10 @@
-"""Token use of Claude Code sessions, from its telemetry or a `claude -p` result, and of OpenCode sessions.
+"""Token use of Claude Code sessions, from its telemetry or a `claude -p` result, and of OpenCode and Grok Build sessions.
 
 Claude Code can send one event per model request to a local receiver. Only the counts, model,
 session, agent and time are kept. Everything else in the telemetry, such as the account's email
 address, is dropped before anything is saved. Transcripts are never read. RealityRode's OpenCode
-plugin passes the counts of each reply, which are kept in the same form in another folder.
+plugin passes the counts of each reply, and Grok Build saves those of each turn in a file of its own.
+Both are kept in the same form in other folders.
 """
 from __future__ import annotations
 
@@ -19,6 +20,8 @@ from typing import Any, Iterable
 
 SOURCE = "claude-code"
 OPENCODE = "opencode"
+GROK = "grok-build"
+_FOLDERS = {SOURCE: "claude-usage", OPENCODE: "opencode-usage", GROK: "grok-usage"}
 PORT = 4319
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,119}")
@@ -29,12 +32,17 @@ _CONVERSATION = ("repl_main_thread", "sdk")
 
 
 def source(session: str) -> str:
-    """Return the application of a session. OpenCode's IDs start with `ses_`, and Claude Code's are UUIDs."""
-    return OPENCODE if session.startswith("ses_") else SOURCE
+    """Return the application of a session. OpenCode's IDs start with `ses_`, and the others are UUIDs."""
+    return OPENCODE if session.startswith("ses_") else GROK if session.startswith("grok_") else SOURCE
+
+
+def grok_session(session: str) -> str:
+    """Return the name that Grok Build's session has here, because its own looks like one of Claude Code."""
+    return f"grok_{session}"
 
 
 def folder(data: Path, application: str = SOURCE) -> Path:
-    return Path(data) / ("opencode-usage" if application == OPENCODE else "claude-usage")
+    return Path(data) / _FOLDERS[application]
 
 
 def meter_id(session: str, agent: str | None) -> str:
@@ -150,6 +158,64 @@ def save_replies(data: Path, session: str, agent: str | None, replies: Iterable[
         _append(folder(data, OPENCODE) / f"{session}.jsonl", lines)
 
 
+def save_turns(data: Path, session: str, own: Any, agents: dict[str, Any]) -> None:
+    """Save Grok Build's counts for the finished turns of a session and its agents.
+
+    `own` and each agent's value are what Grok Build keeps in `usage.json`. The session's turn also counts the agents
+    that finished during it, so their use is taken out of it. The caller holds a lock.
+    """
+    name = grok_session(session)
+    saved = {(item["at"], item["sequence"]): item for item in requests(data, name)}
+    used = {key: item for key, item in saved.items() if item["agent"]}  # An agent's file can be gone or half written by now.
+    used.update({(item["at"], item["sequence"]): item for agent in agents for item in _turns(agents[agent], agent)})
+    turns, found, seen = _turns(own, None), [], set()
+    # The IDs start with the time. A resumed agent also has the turns of the earlier one. What is saved stays where it is.
+    for item in sorted(used.values(), key=lambda item: ((item["at"], item["sequence"]) not in saved, item["agent"], item["at"])):
+        if (key := (item["at"], item["model"])) in seen:
+            continue
+        seen.add(key)
+        end = min((turn["at"] for turn in turns if turn["at"] >= item["at"]), default=None)
+        if end is not None:
+            holder = next((turn for turn in turns if (turn["at"], turn["model"]) == (end, item["model"])), None)
+            if not holder or any(holder[name] < item[name] for name in _COUNTS):
+                continue  # It can't be told apart, so it stays in the session's turn.
+            holder.update({name: holder[name] - item[name] for name in _COUNTS})
+        found.append(item)
+    lines = [json.dumps(item, separators=(",", ":")) + "\n" for item in [*turns, *found]
+             if (known := saved.get((item["at"], item["sequence"]))) != item and (known or item["calls"])]
+    if lines:
+        folder(data, GROK).mkdir(parents=True, exist_ok=True)
+        _append(folder(data, GROK) / f"{name}.jsonl", lines)
+
+
+_COUNTS = ("input", "cached", "cache_write", "output", "reasoning", "calls")
+
+
+def _turns(value: Any, agent: str | None) -> list[dict[str, Any]]:
+    """Return one item for each turn and model. A turn has several requests, so its input is not the size of the conversation."""
+    found = []
+    turns = value.get("turns") if isinstance(value, dict) else None
+    for turn in turns if isinstance(turns, list) else []:
+        try:
+            # Python reads at most six digits of a second.
+            at = datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", turn["endedAt"])).timestamp()
+            models = turn["modelUsage"].items()
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        for model, used in models:
+            try:
+                counts = _usage(0, 0, used.get("cacheCreationTokens") or 0, 0, 0, used["outputTokens"])
+                name = model if _MODEL.fullmatch(model) else "unknown"
+                found.append({
+                    "at": at, "sequence": int(hashlib.sha256(f"{agent}/{model}".encode()).hexdigest()[:12], 16), "agent": agent,
+                    "conversation": False, "model": name, "provider": "xai" if name.startswith("grok") else "unknown", "fast": False,
+                    **counts, "input": _count(used["inputTokens"]), "cached": _count(used.get("cachedReadTokens") or 0),
+                    "reasoning": _count(used.get("reasoningTokens") or 0), "calls": _count(used["modelCalls"])})
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue
+    return found
+
+
 def save_result(data: Path, result: Any) -> str:
     """Save the totals of a `claude -p` run. A resumed session reports its whole total again, so the last one counts."""
     from .usage import atomic
@@ -205,7 +271,7 @@ def context_tokens(data: Path, session: str, agent: str | None, after: float = 0
 
 
 def bind(state: dict[str, Any], data: Path) -> dict[str, Any] | None:
-    """Return the meter for a session that the hook of Claude Code or OpenCode admitted."""
+    """Return the meter for a session that the hook of Claude Code, OpenCode or Grok Build admitted."""
     owner = state.get("claude_usage")
     if not owner:
         return None
@@ -246,7 +312,7 @@ def _row(ident: str, items: list[dict[str, Any]], names: list[str], at: float, s
         "model": first["model"], "provider": first["provider"], "tier": "fast" if first["fast"] else None,
         "created": datetime.fromtimestamp(at, timezone.utc).isoformat(), "calls": calls, "status": status,
         # Some models cost more for a long prompt. A result does not say how long each one was.
-        "longest_prompt": max(item["input"] for item in items) if calls else None,
+        "longest_prompt": max(item["input"] for item in items) if calls == len(items) else None,
         "usage": {**total, "uncached": total["input"] - total["cached"], "reasoning": thought, "other_output": total["output"] - (thought or 0),
                   "total": total["input"] + total["output"]},
     }
@@ -274,13 +340,16 @@ def rows(tasks: list[dict[str, Any]], folders: Iterable[Path]) -> list[dict[str,
         parts = defaultdict(list)
         for key in sorted(measured):
             item = measured[key]
+            if source(session) == GROK and item["at"] < group[0]["since"]:
+                continue  # A fork also has the turns of the chat it came from.
             # A subagent that was not admitted counts toward the main session.
             owners = [task for task in group if task["agent"] == item["agent"]] or [task for task in group if not task["agent"]]
             if owners:
                 owner = next((task for task in reversed(owners) if task["since"] <= item["at"]), owners[0])
                 parts[(owner["name"], owner["done"])].append(item)
         for (name, done), items in parts.items():
-            output.extend(_row(name, same, [name], same[0]["at"], "final" if done else "live", len(same)) for same in _group(items))
+            output.extend(_row(name, same, [name], same[0]["at"], "final" if done else "live",
+                               sum(item.get("calls", 1) for item in same)) for same in _group(items))
     return output
 
 

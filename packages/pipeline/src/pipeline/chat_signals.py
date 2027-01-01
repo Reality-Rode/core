@@ -33,6 +33,7 @@ KEEP_SECONDS = 7 * 24 * 3600
 NAME_LIMIT = 90
 _ENTRY_BYTES = 4096
 _BUSY_SECONDS = 1
+_NAME_SECONDS = 5  # No prompt waits for a name, and a lost one is not sent again.
 
 
 # Storage
@@ -48,9 +49,9 @@ def _path(data: Path, folder: str, key: str) -> Path:
     return data / folder / f"{entry_name(key)}.json"
 
 
-def _when_free(action: Callable) -> Any:
+def _when_free(action: Callable, seconds: float = _BUSY_SECONDS) -> Any:
     """Windows refuses to read or replace a file for the moment another process has it open."""
-    deadline = time.monotonic() + _BUSY_SECONDS
+    deadline = time.monotonic() + seconds
     while True:
         try:
             return action()
@@ -87,7 +88,7 @@ def _write(path: Path, entry: dict[str, Any]) -> None:
 
 
 @contextmanager
-def _alone(path: Path) -> Iterator[None]:
+def _alone(path: Path, seconds: float = _BUSY_SECONDS) -> Iterator[None]:
     """Keep two hooks from changing an entry at the same moment. Each keeps part of what it read."""
     from .orgs import _TRY
     from .session_management import session_file_lock
@@ -101,7 +102,7 @@ def _alone(path: Path) -> Iterator[None]:
             _TRY.once = False
         return lock
 
-    lock = _when_free(take)
+    lock = _when_free(take, seconds)
     try:
         yield
     finally:
@@ -170,7 +171,7 @@ def save_names(data: Path, session: str, app: str, *, title: object = None, name
         return entry if entry != old and any(entry[key] for key in ("title", "name", "branch")) else None
 
     if changed():  # Most replies add nothing.
-        with _alone(path):
+        with _alone(path, _NAME_SECONDS):
             if entry := changed():
                 _write(path, entry)
     return bool(short)

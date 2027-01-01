@@ -271,7 +271,8 @@ class Adapter:
         """
         _require_version()
         state = {"harness_session": key, "parent": parent, "project": project, "org": self.org, "tasks": 1,
-                 "turn": 0, "open": False, **({"own_role": own_role} if own_role else {})}
+                 "turn": 0, "open": False, **({"own_role": own_role} if own_role else {}),
+                 **({"inherited": True} if self.inherits(event) or (self.folder(key) / "forked").is_file() else {})}
         # After an interruption the harness may already know this session. Keep its role.
         reply = self.harness("show", f"--session={key}", f"--repo={project}")
         if reply.get("ok") is True:
@@ -289,6 +290,10 @@ class Adapter:
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 state["default_role"] = _place(reply)  # `context` saves it.
         return _context_reply(event, self.context(key, state, self.own(key, state, reply)))
+
+    def inherits(self, event: dict[str, Any]) -> bool:
+        """Return whether this new session or agent started with a copy of another conversation."""
+        return event.get("source") == "fork" or event["hook_event_name"] == "SubagentStart" and event.get("agent_type") == "fork"
 
     def choose_later(self, key: str, state: dict[str, Any], prompt: str) -> str | None:
         """Give a chat that only has the default role the one that this message clearly asks for, once.
@@ -376,7 +381,7 @@ class Adapter:
     def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
         return ["admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
                 f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
-                *self.measured(key, state)]
+                *self.measured(key, state), *(["--inherited-history"] if state.get("inherited") else [])]
 
     def run_id(self, key: str, state: dict[str, Any]) -> str:
         """Name the run of this task. An agent works in the run of the session that started it."""
@@ -562,7 +567,11 @@ class Adapter:
         reply = {}
         with self.lock(key):
             (self.folder(key) / "ended").unlink(missing_ok=True)
-            if state := self.load(key):
+            state = self.load(key)
+            if not state and self.inherits(event):  # Only this event says so, and the first prompt admits the session.
+                self.folder(key).mkdir(parents=True, exist_ok=True)
+                (self.folder(key) / "forked").touch()
+            if state:
                 if event.get("source") == "compact":
                     self.reset_size(state)
                 self.save(key, state)  # A resumed session is active again.

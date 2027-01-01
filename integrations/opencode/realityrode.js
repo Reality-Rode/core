@@ -10,6 +10,7 @@ const READING = new Set(["codesearch", "glob", "grep", "invalid", "list", "list_
 // What a chat waits for. The dashboard shows it.
 const NOTICES = { "permission.asked": "permission_prompt", "permission.replied": "permission_closed",
   "question.asked": "question_asked", "question.replied": "question_closed", "question.rejected": "question_closed" }
+const FORKED = / \(fork #\d+\)$/ // OpenCode marks a copied chat only in its title.
 const STEP = 10_000 // Tokens. The size of the conversation is checked again after this much growth.
 const POSIX = /(^|[\\/])(ba|z)?sh(\.exe)?$/i
 const quoted = (part, posix) => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", posix ? `'"'"'` : "''")}'`
@@ -64,7 +65,7 @@ export const create = (launcher) => async ({ client, directory }) => {
     for (;;) {
       const { data } = await client.session.get({ path: { id } })
       if (!data) return
-      if (!data.parentID) return id
+      if (!data.parentID) return { id, forked: FORKED.test(data.title) }
       id = data.parentID
     }
   }
@@ -74,7 +75,7 @@ export const create = (launcher) => async ({ client, directory }) => {
     // OpenCode does not wait for events. An old size that is read during a compaction would bring the warning back.
     if (name !== "SessionStart") await session.compacting
     const usage = session.usage.splice(0)
-    const reply = await hook(name, { ...named(id, session), ...event, usage })
+    const reply = await hook(name, { ...named(id, session), forked: session.forked, ...event, usage })
     if (!reply.usage_saved) session.usage.unshift(...usage)
     return reply
   }
@@ -125,7 +126,8 @@ export const create = (launcher) => async ({ client, directory }) => {
       let session = sessions.get(id)
       const first = !session?.owner
       if (first) {
-        sessions.set(id, session = { owner: await owner(id), usage: [] })
+        const main = await owner(id)
+        sessions.set(id, session = { owner: main?.id, forked: main?.forked, usage: [] })
       }
       if (!session.owner) {
         session.notice = "RealityRode is not active: OpenCode did not return this session. Tell the user, who can send the message again."
