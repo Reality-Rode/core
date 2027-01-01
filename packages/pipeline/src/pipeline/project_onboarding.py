@@ -31,7 +31,7 @@ If Python cannot find pipeline, ask the owner to check Project instructions in S
 For local sessions, run `{hook} admit --session <unique-id> --task "<short non-sensitive summary>" --auto-role --provider <name>`.
 The summary chooses the role. Start it with the user's own verb and keep any limit they set, such as "dry run only".
 Add `--feature "<name or ID>"` with the feature this work belongs to. `{hook} features` lists them.
-Add `--new-feature` only when none fits. When you review another session's work, add `--reviews "<its session ID>"`.
+Only when none fits, start one with `--feature "<new name>" --new-feature`. When you review another session's work, add `--reviews "<its session ID>"`.
 In Claude Code, also add `--claude-session=<chat ID>`. The chat ID is in the `CLAUDE_CODE_SESSION_ID` environment variable.
 Use the provider name for the application you are running in:
 - Codex: `openai`

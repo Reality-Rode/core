@@ -433,6 +433,10 @@ def test_a_reviewer_can_check_and_complete_but_not_change_its_role(fire):
     reply = fire("UserPromptSubmit", prompt="Review the login form")
     commands = [line.split("`")[1] for line in reply["hookSpecificOutput"]["additionalContext"].splitlines() if "codex_hook" in line]
     complete, new_task, role, _ = commands
+    feature = complete.split(" complete ")[0] + f' feature --session {SESSION} --name "Login form" --new'
+    assert _refusal(fire, _shell(feature)) is None
+    for extra in ("; touch x", " && touch x", " > x", " $name", " `pwd`"):
+        assert _refusal(fire, _shell(feature + extra))
     complete = complete.replace("<passed|failed|unknown>", "passed").replace("<short-name-with-dashes>", "login-form")
     assert _refusal(fire, _shell(complete)) is None
     assert "allow" in _refusal(fire, _shell(new_task)) and "allow" in _refusal(fire, _shell(role))
@@ -483,10 +487,24 @@ def test_handoff_uses_installed_agent_or_reports_fallback(fire, capsys, installe
     state = json.loads(Path(_saved(fire)["session_file"]).read_text())
     if installed:
         assert "rr-tester" in output and "Run checks" in output and "role_changes" not in state
+        assert codex_hook.main([*options, "feature", f"--session={SESSION}", "--name=Login form", "--new"]) == 0
         fire("SubagentStart", agent_id=AGENT, agent_type="rr-tester")
         child = json.loads(Path(_saved(fire, f"{SESSION}-{AGENT}")["session_file"]).read_text())
         assert child["role_id"] == "role-tester" and child["step"] == 3
         assert child["workflow_run_id"] == SESSION and "role_changes" not in child
+        assert child["feature"]["name"] == "Login form"
     else:
         assert "Continue in place" in output and state["role_id"] == "role-tester"
         assert state["role_changes"][-1]["cause"] == "handoff"
+
+
+def test_new_task_keeps_the_chat_feature(fire, capsys):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    options = [f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}"]
+    assert codex_hook.main([*options, "feature", "--session", SESSION, "--name", "Login form", "--new"]) == 0
+    assert codex_hook.main([*options, "new-task", "--session", SESSION, "--task", "Implement validation"]) == 0
+    assert "feature --session" not in capsys.readouterr().out
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+    for key in (SESSION, f"{SESSION}-{AGENT}"):
+        session = Path(_saved(fire, key)["session_file"])
+        assert json.loads(session.read_text(encoding="utf-8"))["feature"]["name"] == "Login form"

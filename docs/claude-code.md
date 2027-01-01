@@ -68,7 +68,7 @@ Type your task. The first message that asks for something chooses a role, such a
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files. RealityRode asks you before they run a command that could change something, including tests. Allow it if you expected it.
 - In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
 - **A refused edit** names the rule that stopped it. Ask Claude to change the role and allow the command, or use `/realityrode:start` to begin a new task.
-- **A finished task** is recorded by Claude with its outcome. To do it yourself, use `/realityrode:complete`. A task that is never completed is saved later with an unknown outcome.
+- **A finished task** is recorded by Claude with its outcome. To do it yourself, use `/realityrode:complete`. If a chat ends or goes quiet for a day with an unfinished task, another chat saves it with an unknown outcome after one of its replies.
 - **Another role** can take over with `/realityrode:handoff`, or ask Claude to use an agent such as `realityrode:rr-reviewer`. In a game project, an agent without its own role takes the chat's role. An agent may edit the chat's folders if its role allows that.
 
 The [plugin guide](../integrations/claude-code/README.md) explains every command, agents for your own roles and common problems.
@@ -81,7 +81,7 @@ When you start a session by hand, use `--feature` to group its work on the Proje
 python -m pipeline.session_hook admit --session settler-1 --task "Plan the character" --feature "Settler character" --new-feature
 ```
 
-Later sessions can use the same name or ID. Run `python -m pipeline.session_hook features` to find an ID. If a hook already started the session, use `feature --session <id> --feature <name>` instead of `admit`.
+Later sessions can use the same name or ID. Run `python -m pipeline.session_hook features` to find an ID. If a hook started the chat, Claude can run the `feature --session <key> --name "<name or id>"` command in its session notes once at the start, adding `--new` to create a feature.
 
 ## 5. Optional extras
 
