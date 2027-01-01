@@ -17,5 +17,5 @@ A record needs an outcome and the evidence for it.
 
 1. Name the evidence: the command or observation, and its result. A finished edit or your own review is not evidence that it works.
 2. If the user asked for `passed` and there is no evidence, say what is missing. Offer to run the check, or use `unknown`.
-3. Run the `complete` command from the RealityRode session notes with that outcome. If those notes are missing, RealityRode is not active here. Say so and suggest `$realityrode:check`. Do not make up a role or a session ID.
+3. Run the `complete` command from the RealityRode session notes with that outcome and a short name for the work. If those notes are missing, RealityRode is not active here. Say so and suggest `$realityrode:check`. Do not make up a role or a session ID.
 4. Tell the user the recorded outcome and its evidence. If the command fails, report that the task was not recorded.

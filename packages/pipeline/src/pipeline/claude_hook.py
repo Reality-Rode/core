@@ -72,7 +72,8 @@ MIN_VERSION = (2, 1, 295)
 _LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|grok|opencode|session)_hook|realityrode\.py", re.IGNORECASE)
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
-_SIGNAL_EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop", "SessionEnd")
+_SIGNAL_EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop", "StopCancelled", "SessionEnd")
+_STARTED = time.time()
 
 
 class HookError(Exception):
@@ -81,10 +82,15 @@ class HookError(Exception):
 
 class Adapter:
     app = "Claude Code"
+    app_id = "claude-code"
     provider = "anthropic"
     module = "pipeline.claude_hook"
     drafts = "claude-sessions"
     events = EVENTS
+    # Events that only say what the chat waits for. Claude Code's plugin sends its own to `chat_signals`.
+    notices: tuple[str, ...] = ()
+    question_tool: str | None = "AskUserQuestion"  # The tool that shows the user a question.
+    reports_answers = False  # Whether notices also say that a prompt or question was answered.
     other_tools = _OTHER_TOOLS
     context_limit: int | None = None
 
@@ -326,23 +332,22 @@ class Adapter:
             notes = "RealityRode records this agent when it finishes. Do not run admit or record yourself."
         else:
             session = f"--session {key}"
-            named = ["--name <short-name-with-dashes>"] if _has_signals(self) else []
             notes = (
                 "RealityRode admitted this session and records it. Do not run admit or record yourself.\n"
                 "- The first message chose this role. If it does not fit the user's task, change the role before you start.\n"
-                f"- When the task is finished, run `{self.command('complete', session, '--outcome <passed|failed|unknown>', *named)}`. "
+                f"- When the task is finished, run `{self.command('complete', session, '--outcome <passed|failed|unknown>', '--name <short-name-with-dashes>')}`. "
                 "Use passed only if you checked the result.\n"
                 f"- For a new, unrelated task, run `{self.command('new-task', session, '--task \"<short summary>\"')}`.\n"
                 f"- To change role, run `{self.command('role', session, '--role <role-id>')}`.\n"
                 "- To hand off to the next role, run "
                 f"`{self.command('handoff', session, '--outcome <passed|unknown>', '--assigned-paths \"<paths>\"', '--text \"<notes>\"')}`."
             )
-            if _has_signals(self):
-                notes += (
-                    "\n- To show the user a picture, video or HTML page you made, run the first command with "
-                    f"`share {session} --file <path> --caption \"<text>\"` in place of `complete ...`.\n"
-                    "- Ask questions with AskUserQuestion. If you end a reply with a question instead, first run it with "
-                    f"`waiting {session}`.")
+            ask = (f"Ask questions with {self.question_tool}. If you end a reply with a question instead,"
+                   if self.question_tool else "If you end a reply with a question,")
+            notes += (
+                "\n- To show the user a picture, video or HTML page you made, run the first command with "
+                f"`share {session} --file <path> --caption \"<text>\"` in place of `complete ...`.\n"
+                f"- {ask} first run it with `waiting {session}`.")
         if not state["parent"] and reply.get("shared_checkout_note"):
             notes += f"\n- Tell the user: {reply['shared_checkout_note']}"
         if outside := reply.get("outside_role"):
@@ -385,6 +390,10 @@ class Adapter:
         return _when_free(lambda: json.loads(path.read_text(encoding="utf-8")), (PermissionError, ValueError))
 
     # Events
+
+    def title(self, event: dict[str, Any]) -> object:
+        """Return the title that the application shows for the chat, if there is one to use."""
+        return event.get("session_title")
 
     def prepare(self, event: dict[str, Any]) -> dict[str, Any]:
         """Adjust the application's input to what the other methods expect."""
@@ -561,7 +570,7 @@ class Adapter:
         return command == self.command("check").removeprefix("& ") or any(
             command.startswith(own) and _PLAIN_ARGUMENTS.fullmatch(command.removeprefix(own)) is not None
             for own in (self.command(name).removeprefix("& ") + " "
-                        for name in ("complete", *(["waiting"] if _has_signals(self) else []))))
+                        for name in ("complete", "waiting")))
 
     def _own_call(self, command: str) -> bool:
         """Leave this adapter's own commands out of the record, but not a command chained to one."""
@@ -691,7 +700,7 @@ class Adapter:
     def complete(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
-            named = self._finished(args, state) if _has_signals(self) else ""
+            named = self._finished(args, state)
             if not state["open"] and not self.actions(args.session):
                 return "Nothing new to record." + named
             outcome = self.finalize(args.session, state, args.outcome)
@@ -706,7 +715,7 @@ class Adapter:
             if data:
                 chat_signals.clear_wait(data, args.session, chat_signals.MAYBE)
             if not args.name or data and not chat_signals.left_out(state) and chat_signals.save_names(
-                    data, state["harness_session"], "claude-code", name=args.name):
+                    data, state["harness_session"], self.app_id, name=args.name):
                 return ""
         except (OSError, ValueError):
             pass
@@ -726,11 +735,11 @@ class Adapter:
                 raise HookError("The folder with this session's records can't be found")
             if chat_signals.left_out(state):
                 raise HookError("Sessions of experiments are not listed on the dashboard")
-            chat_signals.put_wait(data, args.session, state["harness_session"], "claude-code", "question")
+            chat_signals.put_wait(data, args.session, state["harness_session"], self.app_id, "question")
         except (OSError, ValueError):  # Its message can name a local folder.
             raise HookError("The wait could not be saved. Try again") from None
         try:
-            named = not args.name or chat_signals.save_names(data, state["harness_session"], "claude-code", name=args.name)
+            named = not args.name or chat_signals.save_names(data, state["harness_session"], self.app_id, name=args.name)
         except (OSError, ValueError):
             named = False
         return "The dashboard shows that this chat waits for the user." + ("" if named else " The name was not saved.")
@@ -883,19 +892,18 @@ def fit_pack(reply: dict[str, Any], room: int, file: Path) -> str:
     return text
 
 
-def _has_signals(adapter: Adapter | type[Adapter]) -> bool:
-    """The other applications reuse this adapter and don't have chat names and waits yet."""
-    return adapter.app == Adapter.app
-
-
 def _signal(adapter: Adapter, event: dict[str, Any]) -> None:
     """Keep the dashboard's view of this chat up to date. A failure must never reach the chat."""
-    if not _has_signals(adapter) or event["hook_event_name"] not in _SIGNAL_EVENTS:
+    name = event["hook_event_name"]
+    if name not in (*_SIGNAL_EVENTS, *adapter.notices, "PreToolUse"):
         return
     try:
         from . import chat_signals
 
-        chat_signals.after(adapter, event)
+        if name in _SIGNAL_EVENTS:
+            chat_signals.after(adapter, event)
+        elif name in adapter.notices or event.get("tool_name") in chat_signals.QUESTION_TOOLS:
+            chat_signals.signal(adapter.folder(_identifier(event, "session_id")), event, _STARTED, adapter.app_id)
     except Exception:
         pass
 
@@ -1111,6 +1119,9 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
         if not isinstance(event, dict) or event.get("hook_event_name") != args.event:
             raise HookError(f"The input is not a {args.event} event")
         event = adapter.prepare(event)
+        if args.event in adapter.notices:
+            _signal(adapter, event)
+            return {}
         adapter.note(event)
         project = _project(event)
         if Path(project).is_dir():
@@ -1119,11 +1130,13 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
             "SessionStart": adapter.session_start, "UserPromptSubmit": adapter.prompt,
             "PreToolUse": adapter.policy, "PostToolUse": adapter.tool, "PostToolUseFailure": adapter.tool,
             "SubagentStart": adapter.subagent_start, "SubagentStop": adapter.subagent_stop,
-            "PostCompact": adapter.compacted, "Stop": adapter.stop, "SessionEnd": adapter.session_end,
+            "PostCompact": adapter.compacted, "Stop": adapter.stop, "StopCancelled": lambda _event: {}, "SessionEnd": adapter.session_end,
         }[args.event](event)
         _signal(adapter, event)
         adapter.recovered(event)
     except Exception as exc:  # A silent failure would look like a working session.
+        if args.event in args.adapter.notices:
+            return {}  # Only the dashboard misses something.
         reply = _failure(adapter, args.event, exc, project)
     if adapter:
         reply.update(adapter.extra)
@@ -1140,7 +1153,7 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--knowledge-dir", type=Path)
     commands = parser.add_subparsers(dest="event", required=True)
-    for name in adapter_type.events:
+    for name in (*adapter_type.events, *adapter_type.notices):
         commands.add_parser(name, help=f"{adapter_type.app} hook event. Reads JSON on stdin")
     complete = commands.add_parser("complete", help="Record the current task")
     complete.add_argument("--outcome", choices=("passed", "failed", "unknown"), required=True)
@@ -1152,21 +1165,18 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     handoff.add_argument("--outcome", choices=("passed", "unknown"), required=True)
     handoff.add_argument("--text", required=True)
     handoff.add_argument("--assigned-paths")
-    own = [complete, new_task, role, handoff]
-    if _has_signals(adapter_type):
-        waiting = commands.add_parser("waiting", help="Show that the chat waits for an answer")
-        for command in (complete, waiting):
-            command.add_argument("--name", help="A few words for the work, joined with dashes")
-        share = commands.add_parser("share", help="Show a picture, video or HTML page on the Projects page")
-        share.add_argument("--file", required=True)
-        share.add_argument("--caption", default="")
-        own += [waiting, share]
-    for command in own:
+    waiting = commands.add_parser("waiting", help="Show that the chat waits for an answer")
+    for command in (complete, waiting):
+        command.add_argument("--name", help="A few words for the work, joined with dashes")
+    share = commands.add_parser("share", help="Show a picture, video or HTML page on the Projects page")
+    share.add_argument("--file", required=True)
+    share.add_argument("--caption", default="")
+    for command in (complete, new_task, role, handoff, waiting, share):
         command.add_argument("--session", required=True)
     commands.add_parser("check", help="Check that the harness answers")
     args = parser.parse_args(argv)
     args.launcher, args.adapter = launcher, adapter_type
-    if args.event in adapter_type.events:
+    if args.event in (*adapter_type.events, *adapter_type.notices):
         return _run_event(args)
     try:
         adapter = args.adapter(args)

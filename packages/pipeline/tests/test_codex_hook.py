@@ -179,7 +179,7 @@ def test_setup_replaces_only_its_own_folder(tmp_path):
     codex_plugin.build(folder, launcher)
     codex_plugin.build(folder, launcher)
     hooks = json.loads((folder / "plugins/realityrode/hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
-    assert set(hooks) == set(codex_hook.Adapter.events)
+    assert set(hooks) == {*codex_hook.Adapter.events, "PermissionRequest"}
     assert hooks["Stop"][0]["hooks"][0]["command"] == "'/a python' -I /realityrode.py hook Stop"
     assert hooks["Stop"][0]["hooks"][0]["commandWindows"] == '"/a python" -I /realityrode.py hook Stop'
     (folder / codex_plugin._MARK).unlink()
@@ -293,7 +293,8 @@ def test_a_reviewer_can_check_and_complete_but_not_change_its_role(fire):
     reply = fire("UserPromptSubmit", prompt="Review the login form")
     commands = [line.split("`")[1] for line in reply["hookSpecificOutput"]["additionalContext"].splitlines() if "codex_hook" in line]
     complete, new_task, role, _ = commands
-    assert _refusal(fire, _shell(complete.replace("<passed|failed|unknown>", "passed"))) is None
+    complete = complete.replace("<passed|failed|unknown>", "passed").replace("<short-name-with-dashes>", "login-form")
+    assert _refusal(fire, _shell(complete)) is None
     assert "allow" in _refusal(fire, _shell(new_task)) and "allow" in _refusal(fire, _shell(role))
 
 
