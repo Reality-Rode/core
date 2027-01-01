@@ -81,7 +81,7 @@ When you start a session by hand, use `--feature` to group its work on the Proje
 python -m pipeline.session_hook admit --session settler-1 --task "Plan the character" --feature "Settler character" --new-feature
 ```
 
-Later sessions can use the same name or ID. Run `python -m pipeline.session_hook features` to find an ID. If a hook already started the session, use `feature --session <id> --feature <name>` instead of `admit`.
+Later sessions can use the same name or ID. Run `python -m pipeline.session_hook features` to find an ID. If a hook started the chat, Claude can run the `feature --session <key> --name "<name or id>"` command in its session notes once at the start, adding `--new` to create a feature.
 
 ## 5. Optional extras
 

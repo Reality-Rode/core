@@ -432,7 +432,11 @@ def test_the_user_can_allow_one_command_for_one_task(fire):
 def test_a_reviewer_can_check_and_complete_but_not_change_its_role(fire):
     reply = fire("UserPromptSubmit", prompt="Review the login form")
     commands = [line.split("`")[1] for line in reply["hookSpecificOutput"]["additionalContext"].splitlines() if "codex_hook" in line]
-    complete, new_task, role, _ = commands
+    complete, new_task, role, _, feature = commands
+    feature = feature.replace("<name or id>", "Login form") + " --new"
+    assert _refusal(fire, _shell(feature)) is None
+    for extra in ("; touch x", " && touch x", " > x", " $name", " `pwd`"):
+        assert _refusal(fire, _shell(feature + extra))
     complete = complete.replace("<passed|failed|unknown>", "passed").replace("<short-name-with-dashes>", "login-form")
     assert _refusal(fire, _shell(complete)) is None
     assert "allow" in _refusal(fire, _shell(new_task)) and "allow" in _refusal(fire, _shell(role))
@@ -467,3 +471,15 @@ def test_setup_refuses_a_misplaced_organization():
 
 def test_codex_shell_calls_are_noted():
     assert session_hook.map_tool_action("exec_command", "")[1] is True
+
+
+def test_new_task_keeps_the_chat_feature(fire, capsys):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    options = [f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}"]
+    assert codex_hook.main([*options, "feature", "--session", SESSION, "--name", "Login form", "--new"]) == 0
+    assert codex_hook.main([*options, "new-task", "--session", SESSION, "--task", "Implement validation"]) == 0
+    assert "feature --session" not in capsys.readouterr().out
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+    for key in (SESSION, f"{SESSION}-{AGENT}"):
+        session = Path(_saved(fire, key)["session_file"])
+        assert json.loads(session.read_text(encoding="utf-8"))["feature"]["name"] == "Login form"
