@@ -3,24 +3,27 @@ _Requested by **Benjamin** · [project thread](https://claude.ai/code/project/ch
 
 ## Summary
 
-The session gate now also requires a feature. A Claude Code chat in a project that uses the gate can't make changes until its open session names the feature it belongs to. Builds on #268.
+A handoff in Claude Code or Codex now gives the next role's work to a fresh agent with a short brief, instead of changing the role inside the same chat.
 
 ## Changes
 
-- An open session without a feature is refused, with two ready-to-run commands: one lists the features, one assigns a feature to the session.
-- The suggested `admit` command fills in the chat's last feature, also for its subagents. It says how to name another one, start a new one, or link a review with `--reviews`.
-- A check in `_CHANGE_CHECKS` gets a third argument that builds the full command for an action, so its refusal can show a command that runs as is.
-- The Claude Code guide and the integration README describe the new step.
+- The handoff reply names the agent to start and gives its brief: role, feature, task, acceptance criteria, assigned paths, method or guide, and the reviewed session for a review. Details that aren't saved are left out.
+- The agent gets its own session, role pack and record for the next step of the same workflow run.
+- The chat that handed off can't edit for the next role. Its `role` command takes the work back. Follow-ups go to the same agent.
+- If no agent is installed for the role, the chat continues in place as before and says so.
+- When a role changes inside a chat, the session and its run record save the old role, the new role, the cause and the time. Nothing is blocked for it.
+- `handoff` accepts `--acceptance`, and the Codex plugin gets a handoff skill.
 
 ## Why
 
-The gate makes each chat start a session, but many sessions without a feature still don't show what one feature cost or which roles worked on it.
+When one chat plays several roles, each role also sees the messages and files of the roles before it. A new agent starts with only the context meant for it.
 
 ## Subsystem Impact
 
-- **Session gate:** projects that already set it up need a feature for each new session. Projects without the gate see no change.
-- **Speed:** in a test with 450 records of about 300 KB each, a checked tool call with an open session took about 1.1 seconds. The very first call took 18 seconds, before #268 limited how many records a start reads.
-- Not tried in a live Claude Code chat yet.
+- **Claude Code and Codex hooks:** a handoff needs the app to start the named agent, because a hook can't open a chat.
+- **Studio projects and manual sessions:** these still continue in place. Manual `session_hook handoff` adds the brief to its reply.
+- **Codex:** the docs say that a clean context can't be guaranteed for its helper agents.
+- Not tried in a live chat yet.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 

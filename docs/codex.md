@@ -55,6 +55,14 @@ If an `AGENTS.md` file tells Codex to run `session_hook admit` and `record`, rem
 - **Agents** that Codex starts get their own role and record. In a game project, an agent without its own role takes the chat's role. An agent may edit the chat's folders if its role allows that. See [role agents](#role-agents) to choose the role by name.
 - **A session that grows too large** gets a warning during the work, by default at 100,000 and 150,000 tokens. You and Codex both see it. Compacting clears it.
 
+## Handoffs
+
+Use `$realityrode:handoff` after checking the work. The hook records the current role and returns a brief for the next named agent. The host has to start the agent. Hooks cannot open a new top-level chat, and RealityRode cannot guarantee a clean context for Codex helpers. Give the agent only the brief and any missing task details. Leave its edits to it. Send follow-ups to the same agent.
+
+The agent receives its own session, role pack and record in the same workflow run. The coordinator can use its handoff command again after the agent finishes. If the role has no installed agent, the command says so and returns the pack in place. A role change after delivery appears in `role_changes` in the session and its next run record.
+
+Manual `session_hook handoff` still advances in place. Its JSON includes `brief`. Both commands accept `--acceptance` for checks to pass on with this handoff.
+
 ## Role agents
 
 You can give a project one Codex agent for each role, such as `rr-reviewer`, with the role's suggested model. Run the command from step 2 of the install, but replace `setup` with `agents --project "<your project folder>"`. It shows what it would write. Add `--write` to save the files.
