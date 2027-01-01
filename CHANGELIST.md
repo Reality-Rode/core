@@ -1,29 +1,31 @@
 <!-- claude-projects-attribution: {"github_login":"Blhester"} -->
-_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6WgKSaVsAqU7yYnfEzdstDrJZ)_
+_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6WgV5ZYNVYxjBRHjazpYp8MMv)_
 
 ## Summary
 
-A chat that opens with a problem and ends with "Please fix it" now starts with a role that can fix it. Two needless or unclear refusals in chats with a limited role are gone too. All three came up in the first real Codex test.
+One feature is built by many sessions and roles, and nothing connected them. A session can now name its feature when it starts, and the Projects page groups by it.
 
 ## Changes
 
-- A first message whose last sentence is a short request, such as "Please fix it" or "Can you fix this bug?", counts as a request for a change. The existing doubts still apply, so "Tell me why, then fix it" keeps the ordinary role choice.
-- Roles that may not edit can list branches and remotes, such as `git branch -a` and `git remote -v`. Any form that names a branch or remote is still refused.
-- When the chat app asks to change its own role, the message says so in plain words, instead of talking about a command that could go around limits. The user still decides.
+- `admit --feature "<name or ID>"` joins a feature. An unknown name is refused with a list of likely matches, unless `--new-feature` is given, so a spelling difference does not split a feature.
+- Without `--feature`, a new session takes the last feature of its chat, a helper agent takes its chat's, and a reviewer admitted with `--reviews` takes the author's.
+- `session_hook features` lists the features. `session_hook feature --session <id> --feature <name or ID>` sets or corrects one on a session that already exists, such as one that a hook started.
+- The Projects page uses a session's own feature before its run or branch. A move made on the page still comes first.
 
 ## Why
 
-"One of the unit tests fails because the last price is skipped. Please fix it." started in the planner role, which may not edit. Codex's first look at the repository was then refused because of `git branch -a` and `git remote`. When Codex tried to change its role, the message advised the user to allow only calls that change nothing, which was the wrong advice for that step.
+In one organization, 393 of 456 sessions had no workflow run ID, so the cost and the roles of a feature could not be seen. The run ID could not be used for this, because a run ID that differs from the session ID marks an agent's session and changes its role choice.
 
-Checks on Linux: 634 affected tests passed and 3 were skipped. All 25 tests in the real Codex 0.180.0 passed.
+A session with recorded turns cannot change feature through `admit`, because its cost cannot be split.
 
 ## Subsystem Impact
 
-- **All chat apps and `session_hook`:** the role choice for a first message, the list of reading commands and the text for a role change.
-- **Organizations with Studio roles:** the role choice stays the same, because Studio assigns roles itself.
-- **Codex plugin:** its own files do not change, so its setup does not have to be repeated and its hooks stay trusted.
-- **Dashboard and records:** not affected.
+- **`session_hook` and the hooks that use it:** one more saved field. Roles, limits and steps stay the same.
+- **Projects page:** its cache is rebuilt once.
+- **Cost and efficiency, Activity:** not changed here. Cost by feature follows separately.
+
+Checks on Linux after merging main: 1061 affected tests passed and 1 was skipped. On Windows before that merge, 2174 passed and 2 failed; both also fail without this change.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
-https://claude.ai/code/session_01Cg5gefby4bS7i4DUAXRyG6
+https://claude.ai/code/session_01Cg5geeQpZaABgZYYiKWfLC

@@ -368,9 +368,21 @@ class Adapter:
         `next_role` is the role that the caller switches to, with `unsure` only if the text suggests none.
         """
         state.pop("default_role", None)
-        reply = self.harness(
-            *self._admission(key, state, label, text),
-            *([f"--next-role={next_role}", *(["--next-if-unsure"] if unsure else [])] if next_role else []))
+        command = self._admission(key, state, label, text)
+        if next_role:
+            command.append(f"--next-role={next_role}")
+            if unsure:
+                command.append("--next-if-unsure")
+        if (parent := state["parent"]) and (owner := self.load(parent)):
+            limits = self.limits(parent, owner)
+            paths = limits.get("assigned_paths")
+            if paths and _assignable(limits) and all("," not in path for path in paths):
+                # An out-of-scope specialist ticket can select a workflow role instead.
+                claim = "--assigned-paths=" + ",".join(paths)
+                check = self.harness(*command, claim, "--check-only")
+                if check.get("ok") and check.get("role_id") == next_role and check.get("may_edit"):
+                    command.append(claim)
+        reply = self.harness(*command)
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
         self._check(reply, replaced=next_role is not None)
@@ -461,8 +473,12 @@ class Adapter:
             notes += f"\n- Tell the user: {reply['role_suggestion_note']}"
         if "assigned_paths" in reply:
             editable = reply["assigned_paths"] and ("edit-code" not in reply.get("forbidden", ()) or reply.get("docs_only"))
-            notes += (f"\n- Edit only these assigned paths: {json.dumps(reply['assigned_paths'])}" if editable
-                      else "\n- This session is read-only. Do not edit project files.")
+            if editable:
+                notes += f"\n- Edit only these assigned paths: {json.dumps(reply['assigned_paths'])}"
+            elif reply.get("studio_mode") == "ticket" and not reply["assigned_paths"] and "edit-code" not in reply.get("forbidden", ()):
+                notes += f"\n- No folders are assigned to this chat yet. If the task needs edits, ask for them first. {self._assign_hint(key)}"
+            else:
+                notes += "\n- This session is read-only. Do not edit project files."
         frame = f"{heading}\n{{}}\n\n## RealityRode session\n{notes}{suffix}"
         pack = reply["pack_text"]
         file = self.folder(key) / "role-pack.md"
@@ -638,21 +654,38 @@ class Adapter:
         limits = self.limits(key, state) if state else {}
         scopes = [limits]
         # An agent has its own role, but it works inside the paths of the session that started it.
-        if state and state["parent"] and (owner := self.load(state["parent"])):
-            scopes.append(self.limits(state["parent"], owner))
+        parent_blocked = False
+        if state and state["parent"]:
+            owner = self.load(state["parent"])
+            parent = self.limits(state["parent"], owner) if owner else {}
+            scopes.append(parent)
+            if limits.get("studio_project"):
+                parent_blocked = (not parent.get("role_id") or parent.get("completed")
+                                  or "edit-code" in (str(item).strip().lower() for item in parent.get("forbidden") or []))
         role = limits.get("role_id")
         lost = state and state.get("own_role") not in (None, role)
         assigned = [scope for scope in scopes if scope.get("assigned_paths")]
-        read_only = (not state or lost or refusal(limits.get("provider_preference")) or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
-                     or any(scope.get("cancelled") is True or scope.get("studio_project") and not scope.get("assigned_paths")
-                            for scope in scopes)
-                     # The last step was handed off.
-                     or any(scope.get("completed") and not scope.get("role_id") for scope in scopes))
-        if not read_only and not assigned:
+        unassigned = [scope for scope in scopes if scope.get("studio_project") and not scope.get("assigned_paths")]
+        blocked = (not state or lost or parent_blocked or refusal(limits.get("provider_preference"))
+                   or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
+                   or any(scope.get("cancelled") or scope.get("completed") and not scope.get("role_id")
+                          for scope in scopes))
+        read_only = blocked or bool(unassigned)
+        command = str(arguments.get("command") or "") if tool in _SHELL_TOOLS else ""
+        normalized = re.sub(r"[\"'`^\\]", "", command)
+        assigning = re.search(r"\bassign\b", normalized, re.IGNORECASE) and (
+            _LIMIT_CHANGE.search(normalized)
+            or command.strip().removeprefix("& ").startswith(self.command("assign").removeprefix("& ")))
+        if not read_only and not assigned and (not assigning or _only_reads(command)):
             return {}
         who = f"An agent that did not get its role {state['own_role']}" if lost else f"The role {role}" if role else "A session that RealityRode has not admitted"
         if tool in _EDIT_TOOLS:
-            if read_only and limits.get("docs_only") is not True:
+            if unassigned and not blocked and all(_assignable(scope) for scope in unassigned):
+                scope = unassigned[-1]
+                hint = self._assign_hint(key if scope is limits else state["parent"])
+                return _decision("deny", f"The role {scope['role_id']} may not edit files yet, because no folders are "
+                                         f"assigned to this chat. {hint}")
+            if read_only and (limits.get("docs_only") is not True or unassigned):
                 instead = ("Describe the change in your reply, or ask the user whether to change the role." if role
                            else f"Ask the user to send a new message, or run `{self.command('check')}`.")
                 return _decision("deny", f"{who} may not edit files. {instead}")
@@ -660,14 +693,19 @@ class Adapter:
                             if not _assigned(path, event, state, scope)), None)
             if outside is None:
                 return {}
-            return _decision("deny", f"{who} may edit only {json.dumps(outside.get('assigned_paths') or [])}. Work inside "
-                                     "these paths, or ask the user to assign this one.")
+            instead = "Work inside these paths, or ask the user to assign this one."
+            if _assignable(outside):
+                instead = self._assign_hint(key if outside is limits else state["parent"])
+            return _decision("deny", f"{who} may edit only {json.dumps(outside.get('assigned_paths') or [])}. {instead}")
         if tool in _SHELL_TOOLS:
-            command = str(arguments.get("command") or "")
-            # Changing the role or task can lift the limits, so the user decides.
-            if self._only_records(command) or (
-                    _only_reads(command) if read_only else not _LIMIT_CHANGE.search(re.sub(r"[\"'`^\\]", "", command))):
+            # Changing the role, paths or task can lift the limits, so the user decides.
+            if self._only_records(command) or (not assigning and (
+                    _only_reads(command) if read_only else not _LIMIT_CHANGE.search(normalized))):
                 return {}
+            if paths := self._new_paths(command, [key, state["parent"]] if state else []):
+                folders = paths[0] if len(paths) == 1 else ", ".join(paths[:-1]) + " and " + paths[-1]
+                return self.ask(event, state, f"{self.app} wants to edit files in {folders} for this chat. "
+                                              "Allow this only if the task needs these paths.")
             if new := self._new_role(command):
                 return self.ask(event, state, f"{self.app} wants to change this chat's role to {new}. Its edit limits would "
                                               "then be those of the new role, so the user decides.")
@@ -691,6 +729,21 @@ class Adapter:
             command.startswith(own) and _PLAIN_ARGUMENTS.fullmatch(command.removeprefix(own)) is not None
             for own in (self.command(name).removeprefix("& ") + " "
                         for name in ("complete", "waiting")))
+
+    def _assign_hint(self, key: str) -> str:
+        call = self.command("assign", "--session", key, '--paths "<folder/>"')
+        return f"Run `{call}` with the smallest folders that the task needs. The user decides."
+
+    def _new_paths(self, command: str, keys: list[str | None]) -> list[str] | None:
+        """Name the paths if this is only the adapter's own command to assign them to one of these sessions."""
+        command, own = command.strip().removeprefix("& "), self.command("assign").removeprefix("& ") + " "
+        if not command.startswith(own):
+            return None
+        found = re.fullmatch(r"""--session ([\w-]+) --paths (?:(["'])([\w., /-]+)\2|([\w.,/-]+))""", command[len(own):])
+        if not found or found[1] not in keys:
+            return None
+        paths = [part.strip() for part in (found[3] or found[4]).split(",")]
+        return paths if all(paths) else None
 
     def _new_role(self, command: str) -> str | None:
         """Name the role if this is only the adapter's own command to change it."""
@@ -741,10 +794,16 @@ class Adapter:
                 self.save(key, state)
                 return _context_reply(event, self.context(key, state, self.own(key, state, self.show(key, state))))
             owner = self.load(parent) or {}
-            role = self.limits(parent, owner).get("role_id") if owner else None  # A handoff may have changed it.
+            limits = self.limits(parent, owner) if owner else {}  # A handoff may have changed the role.
+            role = limits.get("role_id")
             kind = str(event.get("agent_type") or "agent")
+            label = _summary(f"{self.app} agent: {kind}")
+            own = role_of(kind)
+            if limits.get("studio_project") and (own or role):
+                # Studio roles are fixed at admission until a handoff or rework.
+                return self.begin(event, key, parent, owner["project"], label, f"Assign {own or role}", own_role=own or role)
             return self.begin(event, key, parent, owner.get("project") or _project(event),
-                              _summary(f"{self.app} agent: {kind}"), kind, role, role_of(kind))
+                              label, kind, role, own)
 
     def subagent_stop(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _actor(event)
@@ -899,6 +958,18 @@ class Adapter:
         with self.lock(args.session):
             state = self._admitted(args.session)
             return self.change_role(args.session, state, args.role)
+
+    def assign(self, args: argparse.Namespace) -> str:
+        with self.lock(args.session):
+            state = self._admitted(args.session)
+            reply = self.harness("assign", f"--session={state['harness_session']}", f"--repo={state['project']}",
+                                 f"--assigned-paths={args.paths}")
+            self._check(reply)
+            self.save_assignment(args.session, state)
+            return f"The role {reply['role_id']} may now edit {', '.join(reply['assigned_paths'])}."
+
+    def save_assignment(self, key: str, state: dict[str, Any]) -> None:
+        self.save(key, state)
 
     def handoff(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
@@ -1149,6 +1220,16 @@ def _only_finds(words: list[str], part: str) -> bool:
             and all(word in _FIND_TESTS for word in words[1:] if word.startswith("-")))
 
 
+def _assignable(scope: dict[str, Any]) -> bool:
+    """Only suggest adding paths when the saved role can use them."""
+    watchdog = scope.get("watchdog") or {}
+    return bool(scope.get("studio_project") and scope.get("studio_mode") == "ticket" and scope.get("role_id")
+                and not scope.get("completed") and not scope.get("cancelled") and not scope.get("docs_only")
+                and not watchdog.get("reset_required") and not (watchdog.get("intervention") or {}).get("acknowledged")
+                and not refusal(scope.get("provider_preference"))
+                and "edit-code" not in (str(item).strip().lower() for item in scope.get("forbidden") or []))
+
+
 def _assigned(path: str, event: dict[str, Any], state: dict[str, Any], limits: dict[str, Any]) -> bool:
     """Compare the file that would really change with the assigned paths, as the Git check does."""
     from .git_enforcement import path_allowed
@@ -1325,6 +1406,8 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     new_task.add_argument("--task", required=True)
     role = commands.add_parser("role", help="Record the work so far and change role")
     role.add_argument("--role", required=True)
+    assign = commands.add_parser("assign", help="Add files or folders to a Studio ticket")
+    assign.add_argument("--paths", required=True)
     handoff = commands.add_parser("handoff", help="Record the work so far and continue as the next role")
     handoff.add_argument("--outcome", choices=("passed", "unknown"), required=True)
     handoff.add_argument("--text", required=True)
@@ -1337,7 +1420,7 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     share = commands.add_parser("share", help="Show a picture, video or HTML page on the Projects page")
     share.add_argument("--file", required=True)
     share.add_argument("--caption", default="")
-    for command in (complete, new_task, role, handoff, waiting, share):
+    for command in (complete, new_task, role, assign, handoff, waiting, share):
         command.add_argument("--session", required=True)
     commands.add_parser("check", help="Check that the harness answers")
     args = parser.parse_args(argv)
@@ -1346,12 +1429,13 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
         return _run_event(args)
     try:
         adapter = args.adapter(args)
-        if args.event != "check":
+        # An agent key joins two identifiers and can exceed the length of a single one.
+        if args.event != "check" and not (args.event == "assign" and re.fullmatch(f"{_ID.pattern}-{_ID.pattern}", args.session)):
             _identifier({"session": args.session}, "session")
         if getattr(args, "provider_exception", None):
             os.environ[EXCEPTION_VARIABLE] = args.provider_exception  # For this command only. The harness reads it.
         print({"complete": adapter.complete, "new-task": adapter.new_task, "waiting": adapter.waiting, "share": adapter.share,
-               "role": adapter.role, "handoff": adapter.handoff, "check": adapter.check}[args.event](args))
+               "role": adapter.role, "assign": adapter.assign, "handoff": adapter.handoff, "check": adapter.check}[args.event](args))
     except (HookError, OSError, ValueError) as exc:
         from .redaction import redact_text
 

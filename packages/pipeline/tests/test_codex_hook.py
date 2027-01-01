@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-from pipeline import claude_hook, codex_hook, codex_plugin, session_hook
+from pipeline import claude_hook, codex_hook, codex_plugin, session_hook, team_directories
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -16,6 +16,7 @@ AGENT = "01a2caef-60ff-7ce0-8523-650e9e85fcdb"
 
 @pytest.fixture
 def fire(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(team_directories, "_registry_path", lambda root: tmp_path / "profile/team-directories/test.json")
     project = tmp_path / "project"
     project.mkdir()
     monkeypatch.setenv("HOME", str(tmp_path))

@@ -47,11 +47,12 @@ If an `AGENTS.md` file tells Codex to run `session_hook admit` and `record`, rem
 
 - **Your first message chooses a role**, and Codex is told its rules. Later messages keep the role.
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
-- **Other commands, including tests, need your permission** in these roles. Codex shows you the command and a code. Reply with only `allow <code>` if you expected it. For a tool from another server, this allows every call to that tool. This lasts until the task or role changes.
+- **Other commands, including tests, need your permission** in these roles. Codex shows you the command and a code. Reply with only `allow <code>` if you expected it. For a tool from another server, this allows every call to that tool. This lasts until the task, role or assigned paths change.
+- In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
 - **If a role has assigned paths**, patches to other files are stopped. Other shell commands can still write there, and the record reports it.
 - **A finished task** is recorded by Codex with its outcome, or with `$realityrode:complete`. Codex may ask you to allow the command, because it saves outside your project. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask Codex. Its session notes hold the commands.
-- **Agents** that Codex starts get their own role and record. See [role agents](#role-agents) to choose the role by name.
+- **Agents** that Codex starts get their own role and record. In a game project, an agent without its own role takes the chat's role. An agent may edit the chat's folders if its role allows that. See [role agents](#role-agents) to choose the role by name.
 - **A session that grows too large** gets a warning during the work, by default at 100,000 and 150,000 tokens. You and Codex both see it. Compacting clears it.
 
 ## Role agents
