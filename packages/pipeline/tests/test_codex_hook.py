@@ -54,6 +54,17 @@ def test_the_session_is_admitted_for_openai_in_the_folder_codex_names(fire):
     assert record["provider"] == "openai" and record["task"] == "Codex session"
 
 
+def test_session_end_recovers_an_older_task_if_stop_did_not_run(fire):
+    fire("UserPromptSubmit", prompt="Review the login diff")
+    fire("SessionEnd")
+    fire("SessionStart", session_id=AGENT)
+    fire("UserPromptSubmit", session_id=AGENT, prompt="Review the tests")
+    runs = fire.data / "role-runs.jsonl"
+    assert not runs.exists()
+    fire("SessionEnd", session_id=AGENT)
+    assert json.loads(runs.read_text(encoding="utf-8"))["id"] == f"run-{SESSION}-1"
+
+
 @pytest.fixture
 def pack(monkeypatch):
     harness = codex_hook.Adapter.harness

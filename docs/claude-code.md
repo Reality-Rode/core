@@ -66,7 +66,7 @@ Type your task. The first message that asks for something chooses a role, such a
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files. RealityRode asks you before they run a command that could change something, including tests. Allow it if you expected it.
 - In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
 - **A refused edit** names the rule that stopped it. Ask Claude to change the role and allow the command, or use `/realityrode:start` to begin a new task.
-- **A finished task** is recorded by Claude with its outcome. To do it yourself, use `/realityrode:complete`. A task that is never completed is saved later with an unknown outcome.
+- **A finished task** is recorded by Claude with its outcome. To do it yourself, use `/realityrode:complete`. If a chat ends or goes quiet for a day with an unfinished task, another chat saves it with an unknown outcome after a reply or when that chat ends.
 - **Another role** can take over with `/realityrode:handoff`, or ask Claude to use an agent such as `realityrode:rr-reviewer`. In a game project, an agent without its own role takes the chat's role. An agent may edit the chat's folders if its role allows that.
 
 The [plugin guide](../integrations/claude-code/README.md) explains every command, agents for your own roles and common problems.

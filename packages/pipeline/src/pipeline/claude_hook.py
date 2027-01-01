@@ -19,7 +19,7 @@ Tool events run on every call, so the harness is imported only when it is needed
 from __future__ import annotations
 
 import argparse
-from contextlib import chdir, redirect_stdout
+from contextlib import chdir, nullcontext, redirect_stdout
 import hashlib
 import io
 import json
@@ -48,7 +48,7 @@ CONTEXT_LIMIT = 9_000
 TASK_LIMIT = 200
 IDLE_SECONDS = 24 * 3600
 KEEP_SECONDS = 30 * 24 * 3600
-SWEEP_SECONDS = 5  # The user waits for a session to start.
+SWEEP_SECONDS = 5
 SWEEP_ATTEMPTS = 3
 FILE_WAIT_SECONDS = 2
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -215,6 +215,8 @@ class Adapter:
         earlier = state.get("recording")
         if not earlier:
             state["recording"] = {"outcome": outcome, "actions": [path.name for path in actions]}
+            if late:
+                state["recording"]["late"] = True
             self.save(key, state)
         sent: list[dict[str, str]] = []
         for item in actions.values():
@@ -227,12 +229,7 @@ class Adapter:
         gone = not Path(state["project"]).is_dir()
         if gone and (late or (self.folder(state["parent"] or key) / "ended").exists()):
             skip = ["--no-git-check", "--git-check-note=Git check skipped: the project folder no longer exists"]
-        elif late and (current := _snapshot(state["project"])) != state.get("snapshot"):
-            # Later changes in the project are not evidence about an abandoned task.
-            reason = ("the session ended before its files could be checked" if current and not state.get("snapshot")
-                      else "the project changed after the session's last reply")
-            skip = ["--no-git-check", f"--git-check-note=Git check skipped: {reason}"]
-        reply = self._record(state, command, skip)
+        reply = self._record(state, command, skip, late=late)
         if "unexpected_turn" in reply:
             if earlier:
                 # The earlier attempt did record. Clear only what it covered.
@@ -240,18 +237,21 @@ class Adapter:
                             reply["unexpected_turn"])
                 return self.finalize(key, state, outcome, late=late) if self.has_work(key, state) else earlier["outcome"]
             state["turn"] = reply["unexpected_turn"]
-            reply = self._record(state, command, skip)
+            reply = self._record(state, command, skip, late=late)
         if reply.get("ok") is False and not reply.get("cancelled"):
             raise HookError(f"The task could not be recorded: {reply.get('error') or 'unknown error'}")
         self._clear(key, state, list(actions), int(reply["id"].rsplit("-", 1)[1]) if "id" in reply else state["turn"])
         return outcome
 
-    def _record(self, state: dict[str, Any], command: list[str], skip: list[str]) -> dict[str, Any]:
+    def _record(self, state: dict[str, Any], command: list[str], skip: list[str], *, late: bool) -> dict[str, Any]:
+        from .session_hook import late_record
+
         command = [*command, f"--expected-turn={state.get('turn', 0)}"]
-        reply = self.harness(*command, *skip)
-        if skip and "require Git checks" in str(reply.get("error")):
-            reply = self.harness(*command)
-        return reply
+        with late_record(state.get("snapshot")) if late else nullcontext():
+            reply = self.harness(*command, *skip)
+            if skip and "require Git checks" in str(reply.get("error")):
+                reply = self.harness(*command)
+            return reply
 
     def _clear(self, key: str, state: dict[str, Any], actions: list[Path], turn: int) -> None:
         for path in actions:
@@ -588,11 +588,13 @@ class Adapter:
                 self.folder(key).mkdir(parents=True, exist_ok=True)
                 (self.folder(key) / "forked").touch()
             if state:
+                state.pop("stopped", None)
+                (state.get("recording") or {}).pop("late", None)
                 if event.get("source") == "compact":
                     self.reset_size(state)
                 self.save(key, state)  # A resumed session is active again.
                 reply = _context_reply(event, self.context(key, state, self.show(key, state)))
-        return self.recover(key, reply)
+        return reply
 
     def reset_size(self, state: dict[str, Any]) -> None:
         """A compaction made the conversation small again."""
@@ -628,6 +630,9 @@ class Adapter:
                 limited = rules_out_edits(text := _OWN_COMMAND.sub(". ", prompt))
                 return self.begin(event, key, None, _project(event), f"{self.app} session",
                                   redact_text(text if limited else _request(prompt)), limited=limited)
+            state.pop("stopped", None)
+            (state.get("recording") or {}).pop("late", None)
+            self.save(key, state)  # A new message is activity even if the role stays the same.
             if not event.get("agent_id") and (chosen := self.choose_later(key, state, prompt)) is not None:
                 return _context_reply(event, chosen)
             if not state.get("delivered"):
@@ -814,22 +819,24 @@ class Adapter:
         return {}
 
     def stop(self, event: dict[str, Any]) -> dict[str, Any]:
-        """Save progress only. The end of a reply is not the end of the task."""
+        """Save this reply before recovering other sessions."""
         key = _identifier(event, "session_id")
         with self.lock(key):
             if state := self.load(key):
                 state["snapshot"] = _snapshot(state["project"])
+                state["stopped"] = True
                 self.save(key, state)
-        return {}
+        return self.recover(key, {})
 
     def compacted(self, event: dict[str, Any]) -> dict[str, Any]:
         """Claude Code and Codex start the session again instead, with `compact` as its source."""
         return {}
 
     def session_end(self, event: dict[str, Any]) -> dict[str, Any]:
-        """Leave a mark. Claude Code allows too little time here to record."""
-        session_end.mark(self.folder(_identifier(event, "session_id")))
-        return {}
+        """Mark first, so another chat can recover this one even if time runs out."""
+        key = _identifier(event, "session_id")
+        session_end.mark(self.folder(key))
+        return {} if (self.load(key) or {}).get("stopped") else self.recover(key, {})
 
     def sweep(self, current: str) -> tuple[int, int]:
         """Record drafts whose session ended or went quiet. Count failures to retry and to give up on."""
@@ -868,7 +875,7 @@ class Adapter:
                         self.save(key, state)
                         os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))  # A retry is not activity.
                     except OSError:
-                        pass  # Counted above. The next start tries again.
+                        pass  # Counted above. The next sweep tries again.
                 finally:
                     self.org = own
         return retry, stopped
@@ -878,7 +885,8 @@ class Adapter:
         folder = self.folder(key)
         idle = time.time() - max(item.stat().st_mtime for item in (folder / "state.json", folder / "actions") if item.exists())
         ended = (self.folder(state["parent"] or key) / "ended").exists()
-        if idle < IDLE_SECONDS and not (ended and Path(state["project"]).is_dir()):
+        interrupted = (state.get("recording") or {}).get("late")
+        if not interrupted and idle < IDLE_SECONDS and not (ended and Path(state["project"]).is_dir()):
             return None  # A missing folder can come back, and only then can its files be checked.
         if state.get("failures", 0) < SWEEP_ATTEMPTS and self.has_work(key, state):
             return "record"
