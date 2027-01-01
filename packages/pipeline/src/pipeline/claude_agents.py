@@ -43,9 +43,9 @@ def role_of(agent_type: str) -> str | None:
 
 def describe(source: str) -> tuple[dict, str, str, bool]:
     """Return a role definition with its agent's description and instructions, and whether it may edit."""
-    from .injector import _parse_frontmatter  # Every hook imports this module.
+    from .injector import _extract_body, _parse_frontmatter  # Every hook imports this module.
 
-    role, body = _parse_frontmatter(source), source.split("---", 2)[2]
+    role, body = _parse_frontmatter(source), _extract_body(source)
     ident = str(role["id"])
     if role_of(agent_name(ident)) != ident:
         raise ValueError(f"The role ID {ident} must start with role- and use only a-z, 0-9 and hyphens")
@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
 
         name_of_app, project_folder, suffix = APPS[args.app]
         if args.plugin and args.app != "claude-code":
-            raise ValueError(f"The {name_of_app} plugin has no agents. Use --project")
+            raise ValueError(f"The {name_of_app} plugin has no agents here. Use --project")
         org = resolve_org(find_code_root(), args.org or "default")
         if args.plugin and org.manifest:
             raise ValueError("The plugin is shared. Use --project for an organization's roles")

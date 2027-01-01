@@ -23,10 +23,15 @@ PLUGIN = "realityrode"
 TESTED_VERSION = "1.0.122"
 
 
-def agents(org_id: str | None) -> dict[str, str]:
-    """Return the file name and content of the agent for each active role."""
-    return {f"{claude_agents.agent_name(ident)}.md": claude_agents.render(path, "grok-build")
-            for ident, path in claude_agents.active_roles(org_id).items()}
+def agents(org_id: str | None) -> tuple[dict[str, str], list[str]]:
+    """Return the file name and content of the agent for each active role, and why others have none."""
+    files, problems = {}, []
+    for ident, path in claude_agents.active_roles(org_id).items():
+        try:
+            files[f"{claude_agents.agent_name(ident)}.md"] = claude_agents.render(path, "grok-build")
+        except ValueError as exc:
+            problems.append(str(exc))
+    return files, problems
 
 
 def build(folder: Path, launcher: list[str], roles: dict[str, str]) -> None:
@@ -60,10 +65,13 @@ def setup(argv: list[str], launcher: list[str]) -> int:
     folder = record_root(find_code_root()) / "data" / "grok-plugin"
     try:
         org = next((part.removeprefix("--org=") for part in launcher if part.startswith("--org=")), None)
-        build(folder, launcher, agents(org))
+        roles, problems = agents(org)
+        build(folder, launcher, roles)
     except (claude_hook.HookError, OSError, ValueError) as exc:
         print(f"RealityRode: {exc}", file=sys.stderr)
         return 1
+    for problem in problems:
+        print(f"RealityRode: a role gets no agent. {problem}", file=sys.stderr)
     print(f"Wrote the Grok Build plugin for this computer to {folder}.\nGrok Build itself has not been changed. "
           f"To install the plugin, run:\n\n  grok plugin install {_quoted(str(folder))} --trust\n\n"
           "Then start Grok Build in your project, trust the folder, send a message and run /realityrode:check.")
@@ -84,11 +92,13 @@ def _grok(grok: str | None) -> claude_doctor.Check:
 
 def _agents(org_id: str | None) -> claude_doctor.Check:
     try:
-        wanted = agents(org_id)
+        wanted, problems = agents(org_id)
         folder = record_root(find_code_root()) / "data" / "grok-plugin" / "agents"
         found = {path.name: path.read_text(encoding="utf-8") for path in folder.glob("*.md")}
     except (OSError, ValueError) as exc:
         return "FAIL", "Role agents", f"They could not be checked: {exc}."
+    if problems:
+        return "NOTE", "Role agents", f"{len(problems)} roles have none. {problems[0]}."
     return ("OK", "Role agents", f"{len(found)} available, such as realityrode:rr-reviewer.") if found == wanted else (
         "NOTE", "Role agents", "The roles changed since the plugin was set up. Repeat the setup to update their agents.")
 

@@ -64,7 +64,7 @@ def normalize(value: Any) -> list[dict[str, Any]]:
             raise ValueError("require in provider_preferences must be true or false")
         if reason is not None and (not isinstance(reason, str) or len(reason) > MAX_REASON or not reason.isprintable()
                                    or "---" in reason):
-            # Roles are read by splitting at `---`. Everything after one in a value would be lost, such as forbidden actions.
+            # Older installations read a role by splitting at `---`. They would lose every field after one, such as forbidden actions.
             raise ValueError(f"reason in provider_preferences must be one line of at most {MAX_REASON} characters, without ---")
         if decided is not None:
             try:
