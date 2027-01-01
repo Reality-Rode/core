@@ -41,7 +41,7 @@ The plugin also connects the RealityRode knowledge server. If your settings alre
 
 ## Update
 
-Run `git pull` in the RealityRode folder, repeat the `pip install` command and restart OpenCode. Repeat steps 2 and 3 only if you move the RealityRode folder or its Python program.
+Follow [the update steps](claude-code.md#update), then restart OpenCode. Repeat steps 2 and 3 only if you move the RealityRode folder or its Python program.
 
 ## Remove
 
