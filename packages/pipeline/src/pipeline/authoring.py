@@ -1185,6 +1185,15 @@ def get_proposal(
                 return {**result, f"{channel}_review_error": str(exc)}
     if include_preview and meta["kind"] == "workflow" and not artifact.strip():
         raise ValueError("The workflow proposal has no definition to validate")
+    if include_preview and meta["kind"] == "workflow":
+        _add_order(result, knowledge_dir, org)
+        if result.get("order", {}).get("missing"):
+            # It can't be validated without them, but the owner must still be able to read, edit or discard it.
+            kdir = Path(knowledge_dir).resolve()
+            relpath = str(meta["target_relpath"])
+            target = _confined_path(kdir, relpath)
+            diff = _unified_diff(relpath, target.read_text(encoding="utf-8") if target.is_file() else "", artifact)
+            return {**result, "diffs": {relpath: diff} if diff else {}}
     if include_preview and artifact:
         prev = preview_proposal(
             kind=meta["kind"],
@@ -1396,6 +1405,9 @@ def _promote_proposal(
     channel = "manager" if manager else "policy"
     if reviewed and (not revision or confirm_security_weakening):
         raise ValueError("This proposal requires owner approval of the reviewed revision in local Studio")
+    from .proposal_order import require_ready
+
+    require_ready(kdir, proposal_id, org)
     bundle = get_proposal(kdir, proposal_id, evals_dir=edir, include_preview=True, org=org)
     meta = dict(bundle["proposal"])
     if not reviewed and (
@@ -1427,10 +1439,6 @@ def _promote_proposal(
             "warnings": bundle.get("warnings") or [],
             "proposal": meta,
         }
-
-    from .proposal_order import require_ready
-
-    require_ready(kdir, proposal_id, org)
 
     relpath = str(meta.get("target_relpath") or default_target_relpath(meta["kind"], meta["target_id"]))
     live_target = _confined_path(kdir, relpath)

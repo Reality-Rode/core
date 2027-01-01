@@ -14,10 +14,10 @@ async function fixture(root) {
   for (const org of ["alpha", "beta"]) {
     const folder = knowledge(root, org);
     await mkdir(path.join(folder, "workflows"), { recursive: true });
-    await writeFile(path.join(root, "orgs", org, "org.yaml"), `id: ${org}\nname: ${org}\nactive_roles: [role-one]\n`);
+    await writeFile(path.join(root, "orgs", org, "org.yaml"), `id: ${org}\nname: ${org}\nactive_roles: [${org === "alpha" ? "role-one" : ""}]\n`);
     await mkdir(path.join(root, "orgs", org, "data"));
     for (const id of safe) await cp(path.join(root, "shared", "policies", id, "1.0.0.md"), path.join(folder, id + ".md"));
-    await writeFile(path.join(folder, "role-one.md"), doc(role("role-one")));
+    if (org === "alpha") await writeFile(path.join(folder, "role-one.md"), doc(role("role-one")));
     // Written as an older version staged them, without a recorded live document.
     const staged = [
       ["workflow", "flow-new", "workflows/flow-new.md", { ...base("flow-new", "workflow"), steps: ["role-new"] }],
@@ -86,6 +86,12 @@ async function check(root, origin, cdp, evaluate) {
   await visible("Number 2 of 3 to approve");
   await click("Promote to Live");
   await until("the role to be live", async () => await status("alpha", "role-new") === "promoted");
+
+  // With no live role, a workflow can already be written for the proposed one.
+  await cdp("Page.navigate", { url: origin + "/o/beta/studio?tab=workflows" });
+  await visible("Proposal Editor (workflow)");
+  await until("the proposed role to be enough", () => evaluate(() => document.body.innerText.includes("No workflows yet") &&
+    !document.body.innerText.includes("A workflow needs at least one active role")));
 
   // All together, and at phone width.
   await cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });

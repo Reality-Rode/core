@@ -416,5 +416,4 @@ def workflow_draft(knowledge_dir: Path, payload: dict) -> dict:
 
     mode = {"mode": "session", "fixed_order": bool(_fixed_game_order(knowledge_dir, target_id))} if session else {}
     return {"ok": True, **mode, "artifact_markdown": markdown, "draft": draft,
-            "roles": sorted(roles), "policies": sorted(policies),
-            "proposed_roles": sorted(roles & {key for kind, key in proposed if kind == "role"})}
+            "roles": sorted(roles), "policies": sorted(policies)}

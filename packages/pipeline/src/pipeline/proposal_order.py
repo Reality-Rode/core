@@ -1,5 +1,8 @@
 """Order staged proposals so that policies come before the roles, and roles before the workflows, that use them.
 
+One exception avoids a conflict. Attaching a policy adds a line to a live role, so an edit of that whole role goes
+first. The other way round, the older edit would take the policy off again.
+
 The order is worked out from the staged documents each time, so it can't drift from them. Only the owner's own
 moves are saved. Callers that change anything hold the organization's authoring lock.
 """
@@ -37,6 +40,8 @@ def references(kind: str, frontmatter: object) -> set[Ref]:
                 roles.update(_strings([step.get("role_id")]))
                 policies.update(_strings(step.get("required_policy_ids")))
         roles.update(_strings(frontmatter.get("ticket_roles")))
+        if isinstance(frontmatter.get("watchdog"), dict):
+            roles.update(_strings([frontmatter["watchdog"].get("role")]))
     return {("policy", item) for item in policies} | {("role", item) for item in roles}
 
 
@@ -93,6 +98,17 @@ def _saved_order(kdir: Path) -> list[str]:
         return []  # Without the owner's moves, the default order still respects every dependency.
 
 
+def _attaches_after(kdir: Path, policy: dict[str, Any], role: dict[str, Any]) -> bool:
+    """Whether the policy adds itself to a role that the other proposal replaces."""
+    return (
+        policy["kind"] == "policy" and role["kind"] == "role" and role["target_id"] in (policy.get("attach_roles") or [])
+        # These are tied to the exact role they were based on, so either order needs a new proposal.
+        and not policy.get("manager_scope") and not policy.get("policy_scope")
+        and ("policy", policy["target_id"])
+        not in references("role", _frontmatter(kdir / "proposals" / role["id"] / "artifact.md"))
+    )
+
+
 def _arrange(kdir: Path, staged: list[dict[str, Any]], waits: dict[str, list[str]]) -> list[str]:
     def default(meta):
         return _RANK[meta["kind"]], str(meta.get("created_at") or ""), meta["id"]
@@ -103,8 +119,10 @@ def _arrange(kdir: Path, staged: list[dict[str, Any]], waits: dict[str, list[str
     for meta in sorted(staged, key=default):
         if meta["id"] not in placed:
             rank = _RANK[meta["kind"]]
-            after = [index for index, pid in enumerate(order) if _RANK[metas[pid]["kind"]] <= rank]
-            order.insert(after[-1] + 1 if after else 0, meta["id"])
+            after = [index for index, pid in enumerate(order)
+                     if _RANK[metas[pid]["kind"]] <= rank or _attaches_after(kdir, meta, metas[pid])]
+            before = [index for index, pid in enumerate(order) if _attaches_after(kdir, metas[pid], meta)]
+            order.insert(before[0] if before else after[-1] + 1 if after else 0, meta["id"])
     # A later edit can add a dependency that the saved order does not respect.
     result: list[str] = []
     while order:

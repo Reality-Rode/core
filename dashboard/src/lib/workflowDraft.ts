@@ -33,8 +33,6 @@ export type WorkflowDraftResult = {
   artifact_markdown: string;
   roles: string[];
   policies: string[];
-  /** Roles in the list above that are still proposals. */
-  proposed_roles?: string[];
 } & ({ mode: "session"; draft: SessionWorkflowDraft; fixed_order?: boolean } | { mode?: "managed"; draft: WorkflowDraft });
 
 export const workflowModes = {

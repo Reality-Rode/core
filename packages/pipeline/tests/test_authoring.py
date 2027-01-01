@@ -495,7 +495,7 @@ def test_session_proposal_preserves_source_and_rechecks_roles_on_promotion(tmp_p
     role = kdir / "roles" / "role-coordinator.md"
     original = role.read_bytes()
     role.unlink()
-    with pytest.raises(ValueError, match="active role"):
+    with pytest.raises(ValueError, match="neither live nor proposed: role role-coordinator"):
         promote_proposal(kdir, pid, evals_dir=args["evals_dir"])
     assert not live.exists()
     role.write_bytes(original)

@@ -36,9 +36,10 @@ export function approvalOrder(a: AuthoringProposal, b: AuthoringProposal) {
 export function holdReasons(
   items: AuthoringProposal[], reviews: Record<string, BulkReview>, organization: string,
   nameOf: (proposal: AuthoringProposal) => string, recordName: (kind: AuthoringProposal["kind"], id: string) => string,
+  approved: Iterable<string> = [],
 ) {
   const holds = new Map<string, string | null>();
-  const ahead = new Set<string>();
+  const ahead = new Set(approved);
   for (const item of [...items].sort(approvalOrder)) {
     const review = reviews[item.id];
     const hold = review ? holdReason(review, items, organization, nameOf, recordName, ahead) : null;

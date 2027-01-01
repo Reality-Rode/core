@@ -432,8 +432,12 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const preferred = searchParams.get("edit") ?? catalog?.workflow.default_workflow;
   const workflows = useMemo(() => deliveryChoices(scopedDefinitions(catalogWorkflows, map?.workflows), preferred),
     [catalogWorkflows, map, preferred]);
-  const defaults = useMemo(() => studioDraftDefaults(scopedDefinitions(roles, activeRoles), policies, map), [roles, activeRoles, policies, map]);
   const [proposals, setProposals] = useState<AuthoringProposal[] | null>(null);
+  // A first workflow can use a role that is still a proposal. Teams list only live roles.
+  const proposedRoles = useMemo(() => map || roles.length ? [] : (proposals ?? [])
+    .filter(row => row.status === "staged" && row.kind === "role").map(row => ({ id: row.target_id })), [map, roles, proposals]);
+  const defaults = useMemo(() => studioDraftDefaults([...scopedDefinitions(roles, activeRoles), ...proposedRoles], policies, map),
+    [roles, activeRoles, proposedRoles, policies, map]);
   const [proposalsError, setProposalsError] = useState<string | null>(null);
   const [configuredProviders, setConfiguredProviders] = useState<DrafterProvider[]>([]);
   const [providersError, setProvidersError] = useState<string | null>(null);
@@ -654,7 +658,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const isMockDraft = Boolean(draftModel.configured?.local);
   const mockDraftUnavailable = isMockDraft &&
     (draftKind === "role" && !defaults.mockRoleAvailable || draftKind === "workflow" && !defaults.mockWorkflowAvailable);
-  const canGenerateDraft = catalogReady && (draftKind !== "workflow" || canDraftWorkflow) && !mockDraftUnavailable;
+  const canGenerateDraft = catalogReady && (draftKind !== "workflow" || (canDraftWorkflow && !proposedRoles.length)) && !mockDraftUnavailable;
 
   const proposalListRequest = useRef<AbortController | null>(null);
   const refreshProposals = useCallback(async () => {
@@ -672,14 +676,14 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   }, [authoringEnabled]);
 
   useEffect(() => {
-    if (activeTab !== "proposals") return;
+    if (activeTab !== "proposals" && !(activeTab === "workflows" && catalogReady && !map && !roles.length)) return;
     let current = true;
     queueMicrotask(() => { if (current) void refreshProposals(); });
     return () => {
       current = false;
       proposalListRequest.current?.abort();
     };
-  }, [activeTab, refreshProposals]);
+  }, [activeTab, catalogReady, map, roles.length, refreshProposals]);
 
   const needsProviders = draftOpen || (proposalDetail?.proposal.status === "staged" && !ownerReview);
   useEffect(() => {
@@ -1537,7 +1541,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 className="rounded-control border border-border bg-page p-2.5 text-sm"
               />
             </label>
-            {catalogReady && draftKind === "workflow" && !canDraftWorkflow ? (
+            {catalogReady && draftKind === "workflow" && (!canDraftWorkflow || proposedRoles.length > 0) ? (
               <p className="mt-2 text-xs text-secondary">Create and promote a role before starting a workflow draft.</p>
             ) : catalogReady && mockDraftUnavailable ? (
               <p className="mt-2 text-xs text-secondary">Mock uses starter definitions that are unavailable in this scope. Use the manual editor or choose another provider.</p>
@@ -1597,7 +1601,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             {selectable.length > 0 && <BulkProposalBar total={selectable.length} selected={selection.length} disabled={busy}
               onAction={action => setBulkReview({ action, proposals: selection })} onClear={() => setSelectedProposals([])} />}
             {stagedOrder.length > 0 && <p className="text-sm text-secondary">Approve staged proposals from number 1 down.
-              Policies come first, then the roles that use them, then the workflows that use those roles.</p>}
+              Policies come first, then the roles that use them, then the workflows that use those roles.
+              An edit to a live role goes before a policy that will be added to it.</p>}
             <p role={orderStatus?.failed ? "alert" : "status"} className={orderStatus ? `text-sm ${orderStatus.failed ? "text-fail" : "text-secondary"}` : "sr-only"}>
               {orderStatus?.text}</p>
             <div className="overflow-x-auto rounded-control border border-border bg-surface">
@@ -1885,7 +1890,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             ) : newWorkflowIdTaken ? (
               <p role="alert" className="text-sm text-warn">That ID is already in use. Choose a new ID or open the existing definition from its list.</p>
             ) : catalogReady && editorKind === "workflow" && !canDraftWorkflow ? (
-              <p role="status" className="text-sm text-secondary">A workflow needs at least one active role. {map ? "Switch to the organization view to create and promote a role." : "Create and promote a role from the Roles tab first."}</p>
+              <p role="status" className="text-sm text-secondary">A workflow needs at least one active role. {map ? "Switch to the organization view to create and promote a role." : "Create and stage a role from the Roles tab first."}</p>
             ) : null}
 
             {shadowAvailable && (

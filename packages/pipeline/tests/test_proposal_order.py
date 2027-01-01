@@ -11,7 +11,7 @@ import pytest
 from pipeline.authoring import discard_proposal, get_proposal, main, promote_proposal, stage_proposal
 from pipeline.org_context import resolve_org
 from pipeline.orgs import create
-from pipeline.proposal_order import listed, move_proposal, plan
+from pipeline.proposal_order import listed, move_proposal, plan, references
 
 
 @pytest.fixture
@@ -105,11 +105,52 @@ def test_approving_a_policy_marks_the_older_role_edit_as_changed(org):
     edit = stage(org, "role", "role-live", "Better text.")
     other = stage(org, "role", "role-other")
     policy = stage(org, "policy", "policy-new", attach=["role-live"])
-    assert order(org)[0] == policy
     assert not any(place["changed"] for place in plan(org.knowledge_dir, org).values())
     assert approve(org, policy)["ok"]
     places = plan(org.knowledge_dir, org)
     assert places[edit]["changed"] and not places[other]["changed"]
+
+
+def test_a_role_edit_goes_before_a_policy_that_will_be_attached_to_it(org):
+    assert approve(org, stage(org, "role", "role-live"))["ok"]
+    org = resolve_org(org.code_root, org.org_id)
+    policy = stage(org, "policy", "policy-new", attach=["role-live"])
+    free = stage(org, "policy", "policy-free")
+    edit = stage(org, "role", "role-live", "Better text.")
+    other = stage(org, "role", "role-other")
+    assert order(org).index(edit) < order(org).index(policy)
+    assert order(org)[-1] == other and free in order(org)[:3]
+    for pid in order(org):
+        assert not plan(org.knowledge_dir, org)[pid]["changed"]
+        assert approve(org, pid)["ok"]
+    live = (org.knowledge_dir / "roles" / "role-live.md").read_text(encoding="utf-8")
+    assert "policy-new" in live and "Better text." in live
+
+
+def test_the_owner_can_put_the_policy_first_again(org):
+    assert approve(org, stage(org, "role", "role-live"))["ok"]
+    org = resolve_org(org.code_root, org.org_id)
+    edit = stage(org, "role", "role-live", "Better text.")
+    policy = stage(org, "policy", "policy-new", attach=["role-live"])
+    assert order(org) == [edit, policy]
+    assert move_proposal(org.knowledge_dir, policy, 1, [edit, policy], org) == order(org) == [policy, edit]
+
+
+def test_a_workflow_that_lost_its_role_can_still_be_opened(org):
+    role = stage(org, "role", "role-new")
+    flow = stage(org, "workflow", "flow-new", steps=["role-new"])
+    discard_proposal(org.knowledge_dir, role)
+    review = get_proposal(org.knowledge_dir, flow, include_preview=True, org=org)
+    assert review["order"]["missing"] == [{"kind": "role", "target_id": "role-new"}]
+    assert "role-new" in review["diffs"]["workflows/flow-new.md"] and "review_revision" not in review
+    with pytest.raises(ValueError, match="neither live nor proposed: role role-new"):
+        promote_proposal(org.knowledge_dir, flow, org=org)
+    assert discard_proposal(org.knowledge_dir, flow)["ok"]
+
+
+def test_a_workflow_waits_for_its_watchdog_role():
+    workflow = {"steps": ["role-a"], "watchdog": {"role": "role-b"}, "required_ids": ["policy-a"]}
+    assert references("workflow", workflow) == {("role", "role-a"), ("role", "role-b"), ("policy", "policy-a")}
 
 
 def test_the_owner_can_reorder_but_not_ahead_of_a_dependency(org):

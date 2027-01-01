@@ -57,6 +57,8 @@ test("a proposal waits for the ones it needs, and is held with them", () => {
   assert.deepEqual(all.map(item => item.proposal).sort(approvalOrder).map(item => item.id), ["rule", "role", "flow", "free"]);
   assert.deepEqual(check(all), { rule: null, role: null, flow: null, free: null });
   assert.match(check([flow, free]).flow, /Approve the role “ROLE” first/);
+  assert.equal(holdReasons([role.proposal], { role: { detail: role, blockers: clear } }, "alpha", nameOf, (_, id) => id, ["rule"]).get("role"), null,
+    "one approved earlier in this batch no longer holds back those that need it");
   const unsafe = check([flow, role, { ...rule, security_weakening_detected: true }, free]);
   assert.match(unsafe.role, /“RULE” first/);
   assert.match(unsafe.flow, /“ROLE” first/);
