@@ -17,9 +17,13 @@ import sys
 from types import SimpleNamespace
 from typing import Any
 
+import yaml
+
+from . import studio_worktrees
 from .claude_hook import Adapter, HookError
 from .org_context import resolve_org
 from .org_resolver import find_code_root, select_org
+from .orgs import GAME_STUDIO_TEMPLATE
 from .redaction import redact_text
 
 _LABEL = 120
@@ -49,11 +53,30 @@ def _new_file(path: Path, name: str, project: Path) -> Path:
     return path
 
 
-def _check_organization(selected: str | None, project: Path) -> None:
-    """A named organization always checks its own repository, so a job elsewhere would go unchecked."""
-    name = select_org(selected, pointer=Path.home() / ".reality-rode" / "active-org")
-    if name != "default" and (target := resolve_org(find_code_root(), name).target_repo_root.resolve()) != project:
-        raise ValueError(f"The organization {name} checks edits only in {target}. Use that folder as --repo")
+def _check_organization(selected: str | None, repo: Path, project: Path) -> str | None:
+    """A named organization checks its own repository, or a Studio project's worktree. A job elsewhere would go unchecked.
+
+    Return a warning if the folder's team belongs to another organization than the saved one. Admission follows the team.
+    """
+    from .session_hook import _session_route
+
+    root, asked = find_code_root(), selected or os.environ.get("RR_ORG")
+    saved = name = select_org(selected, pointer=Path.home() / ".reality-rode" / "active-org")
+    if route := _session_route(root, repo, asked):
+        if asked and asked != route.org_id:
+            raise ValueError(f"This folder belongs to the organization {route.org_id}, not {asked}")
+        name = route.org_id
+    if name == "default":
+        return None
+    org = resolve_org(root, name)
+    target = org.target_repo_root.resolve()
+    studio = org.manifest and org.manifest.template and org.manifest.template.id == GAME_STUDIO_TEMPLATE
+    if target != project and not (studio and studio_worktrees.find(target, project) == project):
+        places = f"{target} and its Git worktrees" if studio else target
+        raise ValueError(f"The organization {name} checks edits only in {places}. Use such a folder as --repo")
+    if saved not in ("default", name):
+        return f"This folder belongs to the organization {name}, so the job is recorded there and not in {saved}."
+    return None
 
 
 def _limits(reply: dict[str, Any]) -> str:
@@ -140,7 +163,7 @@ def write(args: argparse.Namespace) -> dict[str, Any]:
     out, result = _new_file(args.out, "--out", project), _new_file(args.result, "--result", project)
     if os.path.normcase(out) == os.path.normcase(result):
         raise ValueError("--out and --result must be different files")
-    _check_organization(args.org, project)
+    other_organization = _check_organization(args.org, args.repo, project)
 
     adapter = Adapter(SimpleNamespace(
         org=args.org, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, launcher=None))
@@ -171,7 +194,7 @@ def write(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError(f"The job was admitted, but the file was not saved: {exc.strerror}. "
                          "Try again with a new session name") from None
 
-    warnings = []
+    warnings = [other_organization] if other_organization else []
     if args.limit is not None and len(text) > args.limit:
         warnings.append(f"The file has {len(text)} characters, over your limit of {args.limit}. It may be cut off. "
                         "Send the short `message` instead of its text.")
@@ -181,7 +204,7 @@ def write(args: argparse.Namespace) -> dict[str, Any]:
         warnings.append("This role may edit any file in the project. Use --assigned-paths to limit it.")
     if note := reply.get("shared_checkout_note"):
         warnings.append(note)
-    return {"session": args.session, "role_id": reply["role_id"], "model_hint": reply.get("model_hint"),
+    return {"session": args.session, "org_id": reply["org_id"], "role_id": reply["role_id"], "model_hint": reply.get("model_hint"),
             "message": pointer(out, result), "file": str(out), "characters": len(text),
             "last_line": text.splitlines()[-1], "result": str(result), "commit": commit, "warnings": warnings}
 
@@ -209,6 +232,9 @@ def main(argv: list[str] | None = None) -> int:
         out = write(args)
     except (HookError, ValueError) as exc:
         print(json.dumps({"ok": False, "error": redact_text(str(exc))}))
+        return 1
+    except yaml.YAMLError:
+        print(json.dumps({"ok": False, "error": "An organization's settings file is not valid YAML"}))
         return 1
     print(json.dumps({"ok": True, **out}, indent=2))
     return 0

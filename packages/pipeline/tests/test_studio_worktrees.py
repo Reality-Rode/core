@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from pipeline import claude_hook, guide_cli, orgs, session_hook, studio_worktrees, usage
+from pipeline import claude_hook, guide_cli, orgs, session_hook, studio_worktrees, task_file, usage
 from test_studio_docs import routed_studio  # noqa: F401
 from test_studio_handoff import studio  # noqa: F401
 from test_team_admission import harness  # noqa: F401
@@ -302,3 +302,76 @@ def test_guides_work_from_a_worktree(routed_tree, harness, monkeypatch):  # noqa
     monkeypatch.setattr("sys.stdout", SimpleNamespace(buffer=(sent := io.BytesIO())))
     assert guide_cli.main(["--session", "s", "--assignment", "a"]) == 0
     assert json.loads(sent.getvalue()) == {"org": "example"}
+
+
+@pytest.mark.parametrize("named", (True, False))
+def test_a_task_file_can_use_a_worktree(routed_tree, harness, tmp_path, monkeypatch, capsys, named):  # noqa: F811
+    cli, project, one = routed_tree
+    monkeypatch.setattr(task_file, "find_code_root", lambda: harness[0])
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    git(tmp_path, "clone", "-q", str(project), "clone")
+
+    def job(session, folder):
+        code = task_file.main([
+            "--session", session, "--provider", "xai", "--task", "Review the total function", "--repo", str(folder),
+            "--out", str(tmp_path / f"{session}.md"), "--result", str(tmp_path / f"{session}-result.md"),
+            *(("--org", "example") if named else ()),
+        ])
+        return code, json.loads(capsys.readouterr().out)
+
+    code, reply = job("grok", one)
+    assert code == 0, reply
+    assert f"Project folder: `{one}`" in (tmp_path / "grok.md").read_text(encoding="utf-8")
+    write(one, "src/a.py")
+    result = cli("record", "--session", "grok", "--actions", "read_file", "--outcome", "passed", "--repo", str(one))
+    assert not result["passed"] and result["git_check"]["changed"] == ["src/a.py"]
+    if named:
+        code, reply = job("copy", tmp_path / "clone")
+        assert code == 1 and "and its Git worktrees" in reply["error"]
+
+
+def test_a_task_file_follows_the_folders_team_and_not_the_saved_organization(routed_tree, harness, tmp_path, monkeypatch, capsys):  # noqa: F811
+    _, project, one = routed_tree
+    root = harness[0]
+    other = tmp_path / "other"
+    shutil.copytree(project, other)
+    shutil.copytree(root / "orgs" / "example" / "knowledge", root / "orgs" / "bee" / "knowledge")
+    manifest = yaml.safe_load((root / "orgs" / "example" / "org.yaml").read_text(encoding="utf-8"))
+    settings = root / "orgs" / "bee" / "org.yaml"
+    monkeypatch.setattr(task_file, "find_code_root", lambda: root)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    write(tmp_path / "home", ".reality-rode/active-org", "bee")
+
+    def job(session, folder, target):
+        manifest.update(id="bee", name="Bee", target_repo={"path": str(target), "default_branch": "main"})
+        settings.write_text(yaml.safe_dump(manifest), encoding="utf-8")
+        task_file.main(["--session", session, "--provider", "xai", "--task", "Review the total function", "--repo", str(folder),
+                        "--out", str(tmp_path / f"{session}.md"), "--result", str(tmp_path / f"{session}-result.md")])
+        return json.loads(capsys.readouterr().out)
+
+    # Both organizations use the repository, and the folder is assigned to the other one.
+    reply = job("shared", one, project)
+    assert reply["ok"] and reply["org_id"] == "example"
+    assert reply["warnings"] == ["This folder belongs to the organization example, so the job is recorded there and not in bee."]
+    # A worktree of the saved organization's project, inside a folder that is assigned to the other one.
+    git(other, "worktree", "prune")
+    git(other, "worktree", "add", "-q", str(project / "inside"), "-b", "inside")
+    reply = job("inside", project / "inside", other)
+    assert "The organization example checks edits only in" in reply["error"]
+    sessions = [path.name for path in root.glob("orgs/*/data/role-sessions/*.json")]
+    assert sessions == ["shared.json"] and not (tmp_path / "inside.md").exists()
+
+
+def test_a_task_file_reports_broken_settings(routed_tree, harness, tmp_path, monkeypatch, capsys):  # noqa: F811
+    _, _, one = routed_tree
+    monkeypatch.setattr(task_file, "find_code_root", lambda: harness[0])
+    monkeypatch.chdir(tmp_path)
+    (harness[0] / "orgs" / "example" / "org.yaml").write_text("id: [PRIVATE", encoding="utf-8")
+    assert task_file.main(["--session", "s", "--provider", "xai", "--task", "Review it", "--repo", str(one), "--org", "example",
+                           "--out", str(tmp_path / "o.md"), "--result", str(tmp_path / "r.md")]) == 1
+    reply = json.loads(capsys.readouterr().out)
+    assert not reply["ok"] and "PRIVATE" not in reply["error"]

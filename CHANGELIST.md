@@ -1,28 +1,29 @@
 ## Summary
 
-Named organizations now get cost estimates. Their token use was counted, but the cost stayed empty, because the daily price lists are saved only for the default organization.
+A task file for Grok Bot or another assistant can now use a Git worktree of a Studio project when the organization is named.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/economics.py:L27`](https://github.com/Reality-Rode/core/blob/fix/org-price-lists/packages/pipeline/src/pipeline/economics.py#L27) reads each provider's published prices from the organization's own folder or the default organization's. The newest price of each model wins. An organization's own price now also applies to Claude and Gemini models when it is saved without the provider's name. It is never mixed with published prices, so without cache write prices the cost of a Claude session that writes to the cache is unknown.
-- [`packages/pipeline/src/pipeline/usage.py:L207`](https://github.com/Reality-Rode/core/blob/fix/org-price-lists/packages/pipeline/src/pipeline/usage.py#L207) uses those prices for the token ledger, and names their source and date on the page.
-- [`packages/pipeline/src/pipeline/export_ui.py:L130`](https://github.com/Reality-Rode/core/blob/fix/org-price-lists/packages/pipeline/src/pipeline/export_ui.py#L130) does the same for routed runs.
-- [`docs/reviewed-routing.md`](https://github.com/Reality-Rode/core/blob/fix/org-price-lists/docs/reviewed-routing.md) says which prices are shared.
+- `task_file.py` accepts the project folder's registered worktrees for a Studio organization. Separate clones are still refused, and the message now names the worktrees as an option.
+- The command now checks the organization that the job will be recorded in, which is the one the folder is assigned to. Before, it checked the saved one. If they differ, the reply has a warning. A folder that the assigned organization can't check is refused before a session is created.
+- The reply names the organization in `org_id`. A settings file with broken YAML gives a normal error reply.
+- `docs/other-assistants.md` says which organizations accept a worktree.
 
 ## Why
 
-On Benjamin's computer, three RTS Studio sessions showed tokens but no cost. That organization has no price list, and the updater never writes one there.
+Studio sessions accept worktrees since [#198](https://github.com/Reality-Rode/core/pull/198), but the task file command still refused them with `--org`. Without `--org`, it already accepted one through the project's assigned team. A review of the Promethea project noticed that the guide disagreed with this.
 
 ## Subsystem Impact
 
-Pipeline exports only. Only published list prices are shared. An organization's own prices in `routing-prices.json` stay with that organization and still come first. Review experiments still read prices only from their own organization.
+Only the task file command. Other named organizations still accept only their own repository folder. As before, no file is written if the job would be checked in another folder.
 
 ## Verification
 
 On Linux with Python 3.13:
 
-- On the first version of this change, `pytest packages/pipeline/tests`: 4,067 passed, 72 skipped, 9 failed. The same 9 fail without the change, because this container runs as root and lacks some packages. `test_injection_ci_gate.py` and `test_run_cases.py` could not be loaded here for the same reason.
-- Level with `main` at aee5025, after the review fixes: the related tests pass (pricing, usage, routing, exports and live catalog).
-- A new test collects a named organization's usage and gets the hand-worked cost. It fails without the fix. Another checks that the newest list is used, that an organization's own prices come first and that another organization's own prices are never read.
-- Not checked: the dashboard on screen, and Benjamin's own records with this version. The current formula gives a cost for each of the three sessions when it is given the default organization's list.
-- Separate code reviews found cases where the wrong price won. All are fixed and tested, except one that is intended and now documented: an organization's own price without `max_prompt` applies to prompts of any length.
+- A new test uses a real worktree, with and without `--org`. It checks that an edit there is reported when the job is recorded, and that a clone is refused.
+- New tests cover two organizations that share a repository, a worktree inside another organization's folder, and broken settings.
+- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 4,353 passed, 73 skipped.
+- An independent review ran the command on Windows with made-up projects. It found that the wrong organization could be checked, which is fixed.
+
+**Not run:** nothing was sent to Grok Bot, and nothing was tried on Promethea's real project.

@@ -50,7 +50,7 @@ The command prints a reply with these fields:
 
 - `message` is the short text to send. It tells the assistant where to read the task file and where to save the result.
 - `last_line` is the end of the task file. A result that starts with the same line shows that the assistant read the whole file.
-- `role_id`, `model_hint` and `warnings` need a look before you send it. The model is only a suggestion, so choose it in the assistant yourself.
+- `org_id`, `role_id`, `model_hint` and `warnings` need a look before you send it. A folder that is assigned to a team uses that team's organization. The model is only a suggestion, so choose it in the assistant yourself.
 
 ## 3. Send it
 
@@ -80,5 +80,6 @@ If you used `--org` in step 2, use it here too.
 
 ## Limits
 
-- **A named organization checks edits only in its own repository folder**, so the command refuses a separate worktree. Use that folder as `--repo` and leave it alone until the job is recorded.
+- **A Studio project accepts its own [Git worktrees](studio-worktrees.md)**, so each job can have a separate one. Keep the worktree until the job is recorded. A separate clone is refused.
+- **Any other named organization checks edits only in its own repository folder**, so the command refuses a separate worktree. Use that folder as `--repo` and leave it alone until the job is recorded.
 - Organizations that use managed workflows can't use task files.
