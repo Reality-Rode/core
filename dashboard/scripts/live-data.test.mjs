@@ -619,7 +619,7 @@ test("project board, preview, waiting chat and chat name writes are not telemetr
   assert.equal((await replaced).status, 404);
 });
 
-function studioRecords(t) {
+function studioRecords(t, { added = false } = {}) {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rr-records-test-")));
   const studio = path.join(home, "orgs", "studio");
   // Whole seconds, which utimes can restore exactly. Each write gets a later time.
@@ -629,7 +629,7 @@ function studioRecords(t) {
     fs.writeFileSync(path.join(studio, file), text);
     fs.utimesSync(path.join(studio, file), seconds, ++seconds);
   };
-  write("org.yaml", "id: studio");
+  if (!added) write("org.yaml", "id: studio");
   write("knowledge/roles/editor.md", "first");
   write("data/teams.yaml", "teams: []");
   write("data/role-sessions/session.json", "{}");
@@ -701,6 +701,25 @@ test("every kind of edit to a file that was read still discards the result", asy
   }
   assert.equal(app.exports("studio").length, edits.length + 1);
 });
+
+for (const added of [false, true]) {
+  test(`a late notice of an edited manifest refreshes the list${added ? " for an added organization" : ""}`, async t => {
+    const { app, write } = studioRecords(t, { added });
+    if (added) write("org.yaml", "id: studio");
+    const list = app.request("/api/orgs");
+    app.lists()[0].finish(null, JSON.stringify(currentOrgs));
+    await list;
+    write("org.yaml", "id: studio\nname: Renamed");
+    app.request("/data/orgs/studio/metrics.json").catch(() => {});
+    await nextTurn();
+    assert.equal(app.lists().length, 1);
+    app.event("orgs", "studio/org.yaml");
+    const renamed = app.request("/api/orgs");
+    assert.equal(app.lists().length, 2);
+    app.lists()[1].finish(null, JSON.stringify([{ id: "studio", name: "Renamed", valid: true }]));
+    assert.equal(JSON.parse((await renamed).text)[0].name, "Renamed");
+  });
+}
 
 test("reading a session record does not start another export", async t => {
   const { app, write, readFile } = studioRecords(t);

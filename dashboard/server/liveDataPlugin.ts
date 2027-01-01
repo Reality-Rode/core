@@ -225,7 +225,8 @@ export default function liveDataPlugin(): Plugin {
           remember(path.join(recordsDir(repoRoot, "data"), "teams.yaml"));
         } else {
           const folder = path.join(recordsDir(repoRoot, "orgs"), org);
-          rememberTree(folder, ["data", "traces"]);
+          // The organization list may have read an older org.yaml, so an unknown one counts as edited.
+          rememberTree(folder, ["data", "traces", "org.yaml"]);
           remember(path.join(folder, "data", "teams.yaml"));
         }
       };
