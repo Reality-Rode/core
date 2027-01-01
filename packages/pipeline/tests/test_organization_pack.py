@@ -44,6 +44,7 @@ def repo(tmp_path):
     write(source, "role-artist", "role", "Use meters and put the pivot at the base. See policy-first.",
           required_ids=["policy-second", "policy-first", "policy-secrets"], allowed_tags=["art"],
           forbidden=["publish"], model_hints={"openai": "openai/example#medium"},
+          provider_preferences=[{"use": ["xai"], "reason": "Test", "decided": "2026-12-31"}],
           output_contract="Editable model and source files", routing_exclusions=["code review"])
     write(source, "policy-optional", tags=["art"])
     write(source / "proposals", "policy-pending")
@@ -80,6 +81,7 @@ def test_artist_round_trip_and_conflict_reuse(repo):
     assert request(root, "dest", "apply", content=content, token=preview["token"]) == preview
     manifest = yaml.safe_load((dest.parent / "org.yaml").read_text(encoding="utf-8"))
     assert manifest["active_roles"] == ["role-artist"]
+    assert "provider_preferences" in next(dest.rglob("role-artist.md")).read_text(encoding="utf-8")
     assert "teams" not in manifest
     assert "This team uses another local rule." in (dest / "policy-first.md").read_text(encoding="utf-8")
     assert snapshot(source.parent) == source_before

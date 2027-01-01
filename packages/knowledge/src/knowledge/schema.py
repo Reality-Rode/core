@@ -5,6 +5,8 @@ from typing import Annotated, Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
+from .provider_preferences import normalize as normalize_provider_preferences
+
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _NonEmptyString = Annotated[str, Field(min_length=1)]
 
@@ -80,6 +82,7 @@ class KnowledgeDoc(BaseModel):
     forbidden: list[str] = Field(default_factory=list)
     model_hint: Optional[str] = None
     model_hints: dict[str, str] = Field(default_factory=dict)
+    provider_preferences: list[dict[str, Any]] = Field(default_factory=list)
     watchdog: Optional[WatchdogConfig] = None
     output_contract: Optional[str] = None
     schema_version: StrictInt | None = None
@@ -96,6 +99,11 @@ class KnowledgeDoc(BaseModel):
             return {(k.strip().lower() if isinstance(k, str) else k): val for k, val in v.items()}
         return v
 
+    @field_validator("provider_preferences", mode="before")
+    @classmethod
+    def check_provider_preferences(cls, v):
+        return normalize_provider_preferences(v)
+
     @field_validator("effective_to")
     @classmethod
     def validate_dates(cls, v, info):
@@ -105,6 +113,8 @@ class KnowledgeDoc(BaseModel):
 
     @model_validator(mode="after")
     def validate_workflow_fields(self) -> "KnowledgeDoc":
+        if self.provider_preferences and self.type != "role":
+            raise ValueError("Only a role can have provider_preferences")
         if self.type == "workflow" and self.schema_version is not None:
             if self.schema_version != 2:
                 raise ValueError("unsupported workflow schema version")

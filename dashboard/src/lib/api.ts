@@ -210,6 +210,14 @@ export type WorkflowAlignment = {
   missing_required?: string[];
 };
 
+export type ProviderPreference = {
+  status: "followed" | "alternative" | "different" | "exception" | "unknown" | "unknown-size" | "invalid";
+  provider?: string | null;
+  preferred?: string;
+  required?: boolean;
+  note?: string;
+};
+
 export type WorkflowSession = {
   ambiguous_scope?: boolean;
   team_id?: string;
@@ -221,6 +229,7 @@ export type WorkflowSession = {
   step: number | string;
   role_id: string | null;
   model_hint?: string | null;
+  provider_preference?: ProviderPreference;
   turn: number;
   completed: boolean;
   cancelled?: boolean;
