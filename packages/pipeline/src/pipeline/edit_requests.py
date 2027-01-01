@@ -146,13 +146,73 @@ def asks_for_a_change(text: str) -> bool:
     return bool(found and ("?" not in text or found["ask"]) or _CLOSING_FIX.fullmatch(text))
 
 
+# A free-form tail could hide a condition or a second instruction. Keep names short
+# and require a known noun at the end of a compound name.
+_NOUN = (r"(?:buttons?|menus?|headers?|footers?|forms?|pages?|files?|columns?|fields?|links?|icons?|labels?|"
+         r"tests?|bar|text|layout|screen|dialog|config|function|code|readme|title|invoice|export|docs)")
+_NAME = rf"[a-z]+(?: {_NOUN})?"
+_NAMED = rf"(?:the|my|our) {_NAME}"
+# A destination must name a concrete thing. "In the morning" and "on my signal" delay edits.
+_DESTINATION = rf"(?:the|my|our) (?:[a-z]+ )?{_NOUN}"
+_TARGET = re.compile(
+    rf"(?:it|this|that|them|these|those|{_NAMED}(?: (?:to|in|from|on) {_DESTINATION})?)"
+    r"(?:,? (?:please|thanks|thank you))?[.!?]?", re.IGNORECASE)
+
+
+# One or two short observations, with no room for quoted text, paths or log syntax.
+_STATEMENT = re.compile(
+    r"(?:the|my|our|this|these|it|there's|there (?:is|are)|when i|i(?:'m getting| found| see| noticed)|"
+    r"[a-z]+s|[a-z]+(?= (?:is|are|has|have|[a-z]+s)\b))"
+    r"(?: [a-z0-9]+(?:n't)?){1,30}", re.ASCII | re.IGNORECASE)
+# These have a descriptive meaning here, but still raise doubt in the request.
+_OBSERVATION = re.compile(
+    r"n't\b|\b(?:no|not|nothing|only|hard to read|search results|first row|the list|confirmation email|"
+    r"after i (?:click|open|sign in|press|tap))\b", re.I)
+_UNCLEAR = re.compile(
+    r"^(?:\w*errors?|warn\w*|info|debug|trace\w*|fatal|exception|notice|logs?|output|status|failed|failure|"
+    r"what|where|who|which|is|are|do|does|can|could)\b|"
+    r"\b(?:you|we|they|he|she|someone|people|users?|team|boss|manager|developer|colleague|client|customer|codex|claude|"
+    r"said|says?|told|wrote|reads|asked|asks|wants?|requested|please|would|could|will|shall|going to|"
+    r"according|instruct\w*|insists?|promis\w*|intends?|wishes|requests?|needs? to|"
+    r"if|unless|once|provided|assuming|pending|permission|confirms?|confirmed|allowed|permitted|forbidden|"
+    r"prohibited|off limits|restricted|not now|for now|no changes?|"
+    r"when(?! i (?:click|open|sign in|press|tap|hit|resize)\b)|"
+    r"at \d+(?! percent)|in \d+|\d+(?:am|pm)|tomorrow|tonight|next|morning|evening|week\w*|future|"
+    r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|"
+    r"january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"edits?|editing|modify|touch|check|inspect|diagnos\w*|advice|discuss\w*|then|but|and|"
+    r"sign(?:ed)? off|signoff|frozen|freeze|locked|questions?|examples?)\b", re.I)
+
+
+def _description_then_change(line: str) -> bool:
+    parts = re.split(r"[.,;!] (?!(?:thanks|please|thank you)[.!?]?$)", line, flags=re.I)
+    if len(parts) not in (2, 3):
+        return False
+    request = parts.pop()
+    found = _CHANGE.match(request)
+    if not (found and not _DOUBT.search(request) and ("?" not in request or found["ask"])
+            and _TARGET.fullmatch(request, found.end())):
+        return False
+    for part in parts:
+        if not _STATEMENT.fullmatch(part) or _UNCLEAR.search(part) or _DOUBT.search(_OBSERVATION.sub("", part)):
+            return False
+        if any(_CHANGE.match(part, word.start()) for word in re.finditer(r"\b\w+", part)):
+            return False
+    return not rules_out_edits(line)
+
+
 def opens_with_a_change(text: str) -> bool:
-    """True if the message starts by asking for an edit. Limits are left to `rules_out_edits`."""
-    text = " ".join(_flat(text).split())
-    if lead := _LEAD.match(text):
-        text = text[lead.end():]
-    found = _CHANGE.match(text)
-    return bool(found and ("?" not in text or found["ask"]) or "?" not in text and _BUILD.match(text))
+    """Try the original direct request first, then a description with a final request."""
+    line = " ".join(_flat(text).split())
+    direct = line
+    if lead := _LEAD.match(direct):
+        direct = direct[lead.end():]
+    found = _CHANGE.match(direct)
+    if found and ("?" not in direct or found["ask"]) or "?" not in direct and _BUILD.match(direct):
+        return True
+    # choose_later slices at 1,000 characters. A limit may have been cut off.
+    return (len(text) < 1_000 and len(text.splitlines()) == 1 and "`" not in text
+            and _description_then_change(line))
 
 
 def first_line(text: str) -> str:
