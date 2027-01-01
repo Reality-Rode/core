@@ -3,30 +3,26 @@ _Requested by **Benjamin** · [project thread](https://claude.ai/code/project/ch
 
 ## Summary
 
-One feature is built by many sessions and roles, and nothing connected them. A session can now name its feature when it starts, and the Projects page groups by it.
+The dashboard now shows what each feature cost and which roles worked on it. Before, a feature built over many sessions appeared only as separate entries. This builds on #268, which lets a session name its feature.
 
 ## Changes
 
-- `admit --feature "<name or ID>"` joins a feature. An unknown name is refused with a list of likely matches, unless `--new-feature` is given, so a spelling difference does not split a feature.
-- Without `--feature`, a new session takes the last feature of its chat, a helper agent takes its chat's, and a reviewer admitted with `--reviews` takes the author's.
-- `session_hook features` lists the features. `session_hook feature --session <id> --feature <name or ID>` sets or corrects one on a session that already exists, such as one that a hook started.
-- The Projects page uses a session's own feature before its run or branch. A move made on the page still comes first.
+- **Cost and efficiency** opens with **Cost by feature**: estimated cost, tokens, sessions, top roles and last activity. Expand a feature for the cost of each role. **Recent work** is grouped by feature.
+- **Activity history** opens on a **Features** view, with a feature filter that stays in the address.
+- A feature's page in **Projects** shows estimated cost and tokens for each role.
+- Work that belongs to several features counts once, under **Shared with other work**. It is left out of each feature's total.
+- Each row says how many of its sessions have token records. A cost is marked **At least** when some prices are missing.
+- Features with the same name show a date so you can tell them apart.
 
 ## Why
 
-In one organization, 393 of 456 sessions had no workflow run ID, so the cost and the roles of a feature could not be seen. The run ID could not be used for this, because a run ID that differs from the session ID marks an agent's session and changes its role choice.
-
-A session with recorded turns cannot change feature through `admit`, because its cost cannot be split.
+An owner could not see the cost of a feature without adding up its sessions by hand.
 
 ## Subsystem Impact
 
-- **`session_hook` and the hooks that use it:** one more saved field. Roles, limits and steps stay the same.
-- **Projects page:** its cache is rebuilt once.
-- **Cost and efficiency, Activity:** not changed here. Cost by feature follows separately.
-
-Reading session records for this is limited to the 64 newest unread ones per start, so a chat does not wait long in a large organization.
-
-This replaces #266 with one signed commit. All 18 GitHub checks passed there.
+- Dashboard: Cost and efficiency, Activity history, Projects and the move dialog.
+- Pipeline: the project board answers a new read-only request for each feature's sessions. Saved records do not change.
+- Without the local board, such as in a published snapshot, these pages keep their earlier views.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 

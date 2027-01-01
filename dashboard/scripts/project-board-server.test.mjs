@@ -111,7 +111,7 @@ test("the index carries an ETag, answers 304 and shares one read between simulta
 test("progress on a first read is passed on without a version", async t => {
   const reading = { reading: { done: 4, total: 9 } };
   const app = setup(t, () => ok(reading));
-  for (const url of ["/api/orgs/default/projects", "/api/orgs/default/projects/needs",
+  for (const url of ["/api/orgs/default/projects/sessions", "/api/orgs/default/projects", "/api/orgs/default/projects/needs",
     "/api/orgs/default/projects/items?feature=f-1"]) {
     const reply = await app.request(url, { "if-none-match": '"v1"' });
     assert.deepEqual([reply.status, reply.json, reply.headers.ETag], [200, reading, undefined]);
@@ -142,6 +142,21 @@ test("needs you has its own ETag and follows the same host and organization rule
   assert.deepEqual(app.requests, [{ kind: "needs", org: "studio" }, { kind: "needs", org: "studio", version: "n1" }]);
   assert.equal((await app.request(url, { host: "other.invalid" })).status, 403);
   assert.equal((await app.request("/api/orgs/missing/projects/needs")).status, 404);
+  assert.equal((await app.request(url, {}, "POST")).status, "next");
+  assert.equal(app.requests.length, 2);
+});
+
+test("sessions has its own ETag and follows the same host and organization rules", async t => {
+  const sessions = { version: "n1", features: [] };
+  const app = setup(t, request => ok(request.version === "n1" ? { unchanged: true } : sessions));
+  const url = "/api/orgs/studio/projects/sessions";
+  const first = await app.request(url);
+  assert.deepEqual([first.status, first.json, first.headers.ETag], [200, sessions, '"n1"']);
+  const cached = await app.request(url, { "if-none-match": '"n1"' });
+  assert.deepEqual([cached.status, cached.json, cached.headers.ETag], [304, undefined, '"n1"']);
+  assert.deepEqual(app.requests, [{ kind: "sessions", org: "studio" }, { kind: "sessions", org: "studio", version: "n1" }]);
+  assert.equal((await app.request(url, { host: "other.invalid" })).status, 403);
+  assert.equal((await app.request("/api/orgs/missing/projects/sessions")).status, 404);
   assert.equal((await app.request(url, {}, "POST")).status, "next");
   assert.equal(app.requests.length, 2);
 });

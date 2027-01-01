@@ -8,7 +8,7 @@ import {
 
 // The first read parses every record once, which can take a while.
 const TIMEOUT_MS = 120_000;
-const ROUTE = /^\/api\/orgs\/([^/]+)\/projects(?:\/(items|needs))?$/;
+const ROUTE = /^\/api\/orgs\/([^/]+)\/projects(?:\/(items|needs|sessions))?$/;
 const QUEUE_LIMIT = 32;
 const ORG_ID = /^[a-z0-9][a-z0-9-]*$/;
 

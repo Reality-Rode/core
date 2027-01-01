@@ -284,6 +284,60 @@ def test_choices_survive_a_new_process_and_records_are_never_changed(root):
     assert _records(data) == before
 
 
+def test_sessions_use_saved_names_without_expanding_index(root):
+    path = _session(root / "data", "saved_name", session_id="another:id", workflow_run_id="job", task="Make a map")
+    before = path.read_bytes()
+    boards = {}
+    request = {"kind": "sessions", "org": "default"}
+    reply = project_board._request(root, boards, request)
+    feature, = reply["features"]
+    index = _index(root)
+    assert index["features"][0]["sessions"] == 1
+    assert "saved_name" not in json.dumps(index)
+    assert feature["project_id"] == index["projects"][0]["id"]
+    assert feature["sessions"] == ["saved_name"]
+    assert _items(root, feature=feature["id"])[0]["file_stem"] == "saved_name"
+    with pytest.raises(ValueError):
+        project_board._request(root, boards, {**request, "request": {"action": "move"}})
+    assert path.read_bytes() == before
+
+
+def test_same_filename_in_distinct_worktrees_is_shared(root):
+    _repository(root)
+    linked = root.parent / "code-linked"
+    _git(root, "worktree", "add", "-q", str(linked))
+    _session(root / "data", "chat_1", session_id="chat:1", workflow_run_id="job")
+    _session(linked / "data", "chat_1", session_id="chat_1")
+    reply = project_board._request(root, {}, {"kind": "sessions", "org": "default"})
+    feature, = reply["features"]
+    assert feature["shared_sessions"] == ["chat_1"]
+    assert _items(root, feature=feature["id"])[0]["shared_stem"]
+
+
+def test_sessions_follow_moves_and_merges(root):
+    for name in ("one", "two", "three"):
+        _session(root / "data", name, workflow_run_id=name)
+    boards = {}
+    request = {"kind": "sessions", "org": "default"}
+
+    def read(**extra):
+        return project_board._request(root, boards, {**request, **extra})
+
+    first = read()
+    assert first["version"] == _index(root)["version"]
+    assert read(version=first["version"]) == {"unchanged": True}
+    ids = {f["sessions"][0]: f["id"] for f in first["features"]}
+    key = _items(root, feature=ids["one"])[0]["key"]
+    _save(root, "move", items=[key], feature_id=ids["two"])
+    moved = read(version=first["version"])
+    assert any(set(f["sessions"]) == {"one", "two"} for f in moved["features"])
+    _save(root, "merge", feature_id=ids["two"], into=ids["three"])
+    final = read(version=moved["version"])
+    target = next(f for f in final["features"] if f["id"] == ids["three"])
+    assert set(target["sessions"]) == set(ids)
+    assert target["managed_runs"] == []
+
+
 def test_merge_chains_and_cycles(root):
     for name in "abc":
         _session(root / "data", name, workflow_run_id=name)
@@ -508,6 +562,9 @@ def test_managed_runs_group_by_run_and_hide_their_compatibility_sessions(root):
     assert (feature["managed_runs"], feature["sessions"], feature["name"]) == (1, 0, "managed")
     assert index["projects"][0]["name"] == "target"
     item, = _items(root, feature=feature["id"])
+    reply = project_board._request(root, {}, {"org": "default", "kind": "sessions"})
+    assert reply["features"][0]["managed_runs"] == ["managed-run"]
+    assert reply["features"][0]["sessions"] == []
     assert (item["kind"], item["run_id"], item["session_id"]) == ("managed_run", "managed-run", None)
     assert "Private managed" not in json.dumps([index, item])
 
@@ -749,6 +806,15 @@ def _slow_reads(monkeypatch, delay):
 
     monkeypatch.setattr(project_board, "_read_snapshot", slow)
     return opened
+
+
+def test_sessions_first_read_reports_progress(root, monkeypatch):
+    _many_sessions(root / "data")
+    monkeypatch.setattr(project_board, "_BUDGET_SECONDS", 0)
+    _slow_reads(monkeypatch, lambda name: 0.02)
+    reply = project_board._request(root, {}, {"kind": "sessions", "org": "default"})
+    assert set(reply) == {"reading"}
+    assert reply["reading"]["total"] == 40
 
 
 def _until_board(root, boards):

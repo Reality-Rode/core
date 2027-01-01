@@ -2,25 +2,25 @@ import { useRef } from "react";
 import { Link } from "react-router-dom";
 import { EmptyState } from "@/components/shell";
 import {
-  countWords, agoWords, featureStatus, FEATURE_LIMIT, groupBoard, resultWords,
+  agoWords, featureStatus, FEATURE_LIMIT, groupBoard, resultWords,
   projectName, type Board as BoardData, type BoardFeature, type BoardFilter, type ProjectGroup, type SaveChange, type StatusKey,
 } from "@/lib/projectBoard";
+import { featureTitles, workCount } from "@/lib/featureUse";
 import { mediaCount } from "@/lib/showcase";
 import { Cover } from "./Previews";
 import { buttonClass, fieldClass, linkClass, projectsLink, RenameForm, roleName, StatusMark } from "./shared";
 
-function FeatureCard({ organization, feature, now, to }: { organization: string; feature: BoardFeature; now: number; to: string }) {
+function FeatureCard({ organization, feature, title, now, to }: { title: string; organization: string; feature: BoardFeature; now: number; to: string }) {
   const status = featureStatus(feature, now);
   return <li className="min-w-0">
     <Link to={to} className="rr-focus flex h-full items-start gap-3 rounded-control border border-border bg-surface p-4 hover:border-border-strong">
       <span className="flex min-w-0 flex-1 flex-col items-start gap-2">
-        <span className="max-w-full break-words font-semibold">{feature.name}</span>
+        <span className="max-w-full break-words font-semibold">{title}</span>
         <StatusMark status={status} />
         <span className="text-sm text-secondary">{status.time}</span>
         {status.note && <span className="text-sm text-secondary">{status.note}</span>}
         <span className="text-xs text-muted">
-          {countWords(feature.sessions, "session")}
-          {feature.managed_runs > 0 && ` · ${countWords(feature.managed_runs, "managed run")}`}
+          {workCount(feature.sessions, feature.managed_runs)}
           {` · ${resultWords(feature.last_result)} · Working role: ${roleName(feature.role_id)}`}
           {Boolean(feature.previews) && ` · ${mediaCount(feature.previews!)}`}
         </span>
@@ -41,6 +41,7 @@ function ProjectSection({ organization, group, now, scopeQuery, expanded, onExpa
 }) {
   const { project, features } = group;
   const shown = expanded ? features : features.slice(0, FEATURE_LIMIT);
+  const titles = featureTitles(shown);
   const headingId = `project-${project.id}`;
   const list = useRef<HTMLUListElement>(null);
   function showAll() {
@@ -56,7 +57,7 @@ function ProjectSection({ organization, group, now, scopeQuery, expanded, onExpa
         onSave={async name => (await save({ action: "rename_project", project_id: project.id, name })).error} />}
     </div>
     {shown.length > 0 && <ul ref={list} className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-      {shown.map(feature => <FeatureCard key={feature.id} organization={organization} feature={feature} now={now}
+      {shown.map(feature => <FeatureCard title={titles.get(feature.id) ?? feature.name} key={feature.id} organization={organization} feature={feature} now={now}
         to={projectsLink(scopeQuery, { feature: feature.id })} />)}
     </ul>}
     {shown.length < features.length && <button type="button" className={`${buttonClass} mt-3`} onClick={showAll}>
