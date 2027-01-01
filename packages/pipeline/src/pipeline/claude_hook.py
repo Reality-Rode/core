@@ -772,7 +772,7 @@ class Adapter:
                                  f"--provider={self.provider}", f"--repo={state['project']}",
                                  *([f"--assigned-paths={args.assigned_paths}"] if args.assigned_paths else []))
             if reply.get("ok") is not True:
-                raise HookError(f"{reply.get('error') or 'the harness refused the handoff'}. The work so far is already recorded "
+                raise HookError(f"{str(reply.get('error') or 'the harness refused the handoff').removesuffix('.')}. The work so far is already recorded "
                                 "with its outcome")
             if reply.get("completed"):
                 return "The workflow is complete. Start a new task before you edit anything else."

@@ -38,9 +38,10 @@ def _command(name, *more, key=None):
     def step(request):
         if request.result(key or name):
             return _done(request)
-        label = {"role": "- To change role", "handoff": "- To hand off", "complete": "- When the task is finished"}[name]
+        label = {"role": "- To change role", "handoff": "- To hand off", "complete": "- When the task is finished",
+                 "new-task": "- For a new, unrelated task"}[name]
         line = [line for line in request.sent.splitlines() if line.startswith(label)][-1]
-        command = re.split(" --(?:role|outcome) ", line.split("`")[1])[0]
+        command = re.split(" --(?:role|outcome|task) ", line.split("`")[1])[0]
         return [call(key or name, "exec_command", cmd=" ".join([command, *more]))]
     return step
 
@@ -70,6 +71,19 @@ def test_a_role_change_and_a_handoff_are_checked(codex, checkout, installed):
     run = codex.run("Go on", _command("role", "--role role-reviewer --provider-exception 'Allowed once'", key="again"), resume=session)
     assert "as an exception: Allowed once" in run.requests[-1].result("again")
     assert _sessions(installed)[session]["role_id"] == "role-reviewer"
+
+
+def test_an_exception_covers_one_step(codex, checkout, installed):
+    session = codex.run("Implement the login form", _done).session
+    for role in ("role-implementer", "role-reviewer", "role-tester"):
+        _prefer(checkout, role, {"use": ["anthropic"], "require": True})
+    refused, allowed = "Start this work with anthropic", "as an exception: Once"
+    task, handoff, exception = "--task 'Implement the logout form'", "--outcome unknown --text 'Done'", "--provider-exception 'Once'"
+    steps = [("new-task", task, refused), ("new-task", f"{task} {exception}", allowed), ("new-task", task, refused),
+             ("handoff", handoff, refused), ("handoff", f"{handoff} {exception}", allowed)]
+    for number, (name, arguments, expected) in enumerate(steps):
+        run = codex.run("Go on", _command(name, arguments, key=f"step{number}"), resume=session)
+        assert expected in run.requests[-1].result(f"step{number}")
 
 
 def test_a_role_agent_uses_the_preferred_model_and_records_it(codex, checkout, installed):
