@@ -18,6 +18,7 @@ _PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to):[^\S\n]*(
 _POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
 _KNOWLEDGE = "realityrode-knowledge_"
 _NO_TITLE = re.compile(r"(New|Child) session - \d{4}-")  # Until OpenCode has written one.
+_FORKED = re.compile(r" \(fork #\d+\)$")
 
 
 class Adapter(codex_hook.AskInChat):
@@ -41,6 +42,10 @@ class Adapter(codex_hook.AskInChat):
         if len(prompt) > 1 and prompt[0] == prompt[-1] == '"' and '"' not in prompt[1:-1]:
             event = {**event, "prompt": prompt[1:-1]}
         return event
+
+    def inherits(self, event: dict[str, Any]) -> bool:
+        # OpenCode says it only in the title. An agent never starts with a copy.
+        return not event.get("agent_id") and bool(_FORKED.search(str(event.get("session_title") or "")))
 
     def title(self, event: dict[str, Any]) -> object:
         title = str(event.get("session_title") or "")

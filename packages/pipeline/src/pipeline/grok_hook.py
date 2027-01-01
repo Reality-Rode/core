@@ -111,14 +111,13 @@ class Adapter(claude_hook.Adapter):
     def _is_agent(event: dict[str, Any]) -> bool:
         return bool(event.get("agent_type"))
 
+    def inherits(self, event: dict[str, Any]) -> bool:
+        return not self._is_agent(event) and bool(_summary(event).get("parent_session_id"))
+
     def title(self, event: dict[str, Any]) -> object:
         """Return the title that the user gave the chat. Grok Build's own can repeat the first message."""
-        try:
-            path = Path(str(event.get("transcript_path") or "")).with_name("summary.json")
-            summary = json.loads(path.read_text(encoding="utf-8"))
-            return summary.get("generated_title") if summary.get("title_is_manual") is True else None
-        except (AttributeError, OSError, ValueError):
-            return None
+        summary = _summary(event)
+        return summary.get("generated_title") if summary.get("title_is_manual") is True else None
 
     # The role pack waits for a tool result
 
@@ -243,6 +242,16 @@ def _full(path: str, event: dict[str, Any]) -> str:
         path = url2pathname(urlsplit(path).path)
     file = Path(path)
     return str(Path(str(event.get("cwd") or ".")) / (file.expanduser() if file.parts[:1] == ("~",) else file))
+
+
+def _summary(event: dict[str, Any]) -> dict[str, Any]:
+    """Return what Grok Build's own list of chats says about this one."""
+    try:
+        path = Path(str(event.get("transcript_path") or "")).with_name("summary.json")
+        found = json.loads(path.read_text(encoding="utf-8"))
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def _counts(path: Path) -> Any:

@@ -165,6 +165,11 @@ def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict
     meter = state.get("meter") or {}
     source = meter.get("source")
     ident = meter.get("id")
+    owner = state.get("claude_usage") or {}
+    # The hook of Claude Code, OpenCode or Grok Build said so when it admitted the session.
+    forked = {"forked": True} if owner.get("inherited") is True else {}
+    if forked and source not in (claude_usage.SOURCE, claude_usage.OPENCODE):
+        return forked
     if not ident or source not in {"codex", "routing", claude_usage.SOURCE, claude_usage.OPENCODE}:
         return {}
     try:
@@ -181,9 +186,8 @@ def meter_telemetry(state: dict[str, Any], data_dir: Path | None = None) -> dict
             return {}
 
         if source in (claude_usage.SOURCE, claude_usage.OPENCODE):
-            owner = state["claude_usage"]
             size = claude_usage.context_tokens(data_dir, owner["session"], owner["agent"], owner.get("compacted", 0)) if data_dir else None
-            return {"context_tokens": normalize_tokens(size)}
+            return {"context_tokens": normalize_tokens(size), **forked}
 
         thread = os.getenv("CODEX_THREAD_ID", "")
         if not re.fullmatch("[0-9a-fA-F-]{36}", thread):

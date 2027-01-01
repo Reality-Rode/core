@@ -2002,6 +2002,7 @@ def admit_session(
     feedback_scope: dict[str, str | None] | None = None,
     label: str | None = None,
     claude_session: str | None = None,
+    inherited_history: bool = False,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes."""
     core_root = find_core_root()
@@ -2246,7 +2247,8 @@ def admit_session(
     if claude_session and "claude_usage" not in state:
         # Requests from here on belong to this task. One session can hold several tasks.
         owner, _, agent = claude_session.partition("/")
-        state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"]}
+        state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"],
+                                 **({"inherited": True} if inherited_history else {})}
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
@@ -4064,7 +4066,8 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--label", default=None, help="Save this instead of the task text")
-    p_admit.add_argument("--claude-session", default=None, help="The Claude Code or OpenCode session, or session/agent, to measure")
+    p_admit.add_argument("--claude-session", default=None, help="The Claude Code, OpenCode or Grok Build session, or session/agent, to measure")
+    p_admit.add_argument("--inherited-history", action="store_true", help="The measured session started with a copy of another one")
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
@@ -4468,6 +4471,7 @@ def main(argv: list[str] | None = None) -> int:
             feedback_scope=feedback_scope,
             label=args.label,
             claude_session=args.claude_session,
+            inherited_history=args.inherited_history,
         )
         if args.claude_session and out.get("ok"):
             from .claude_receiver import start_if_approved

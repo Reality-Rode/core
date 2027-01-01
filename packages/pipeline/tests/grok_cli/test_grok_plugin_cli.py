@@ -202,6 +202,8 @@ def test_a_fork_does_not_repeat_the_token_use(grok, installed):
     fork = grok.run("Implement another file", _done, "-r", first.session, "--fork-session", used=lambda number: 30)
     found = {row["sessions"][0]: row["usage"]["input"] for row in usage.collect(installed.parent, org_id="default", data_dir=installed)["rows"]}
     assert found == {first.session: 1_000, fork.session: 30}
+    saved = _sessions(installed)
+    assert [saved[run.session]["claude_usage"].get("inherited") for run in (first, fork)] == [None, True]
 
 
 def test_an_edit_in_the_first_reply_waits_too(grok, installed):
