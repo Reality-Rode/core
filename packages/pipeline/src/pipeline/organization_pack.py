@@ -204,7 +204,7 @@ def _validate_portable(doc: Definition) -> None:
 def _render(doc: Definition) -> str:
     markdown = authoring._render_doc(dict(sorted(doc.meta.items())), doc.body)
     frontmatter = _FRONTMATTER.match(markdown)
-    # The live injector treats every triple hyphen as a frontmatter separator.
+    # An older installation that imports the pack ends the frontmatter at any triple hyphen.
     if frontmatter is None or "---" in frontmatter[1]:
         raise ValueError("Pack frontmatter cannot contain a triple hyphen")
     return markdown

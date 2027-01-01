@@ -1,20 +1,20 @@
 ## Summary
 
-A reviewer, planner or tester in Codex can now read files the way Codex usually does. Before, RealityRode refused commands such as `Get-Content file | Select-Object -First 80`, `sed -n '1,80p' file` and `find . -name '*.py'`, and the user had to answer `allow <code>` for each one.
+A role, policy or workflow keeps all its fields when one of them contains `---`. Before, RealityRode stopped reading at the first `---`, so a description such as `Checks --- then reports` removed the forbidden actions that came after it.
 
 ## Changes
 
-- `claude_hook.py` accepts more PowerShell commands that only select, sort, measure or show what another command read.
-- `sed` passes only as `sed -n` with plain line numbers and file names. `find` passes only with tests for name, path, type and depth.
-- An option hidden behind a comma or a caret, such as `a,-i`, is refused for every reading command. PowerShell would pass it on as an option of its own.
-- Everything else still goes to the user, including `sed -i`, `find -delete`, `find -exec`, `Out-File` and unquoted patterns that could turn into an option.
+- `injector.py` has one function, `split_frontmatter`, that ends the fields at a line of their own. Role packs, session admission, generated Claude agents and accepted notes now use it instead of four separate splits.
+- A file with a loosely written closing line, such as `----`, is read as before, also when its body has a `---` rule.
+- A role whose fields are all indented, or whose YAML is not valid, keeps a plain list of forbidden actions with one item a line. Before, that list was lost.
+- New tests cover `---` in a description, a comment, a quoted value and a multi-line value, with both line endings.
 
 ## Why
 
-Codex has no separate tool for reading a file, so it reads through the shell. In a role that only reads, most of its first steps were stopped.
+`forbidden` decides if a role may edit. Studio, the proposal checks and the knowledge store already read these files correctly, so a role could pass every check and still run without its limits.
 
 ## Subsystem Impact
 
-The check before a tool call, for roles without edit rights. Claude Code, Codex, OpenCode and Grok Build share it. Roles that may edit work as before.
+Reading of roles, policies and workflows. Files without `---` inside their fields read the same.
 
-Not changed: tests, `git -C`, variables and multi-line commands still need permission in these roles.
+Organization packs, role tags and provider preferences still refuse `---`, because an older installation can read the same file.
