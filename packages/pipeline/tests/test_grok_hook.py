@@ -279,7 +279,7 @@ def test_setup_keeps_a_folder_it_did_not_create(tmp_path):
     folder = tmp_path / "plugin"
     grok_plugin.build(folder, ["python", "a file.py"])
     hooks = json.loads((folder / "hooks" / "hooks.json").read_text())["hooks"]
-    assert set(hooks) == set(grok_hook.Adapter.events)
+    assert set(hooks) == {*grok_hook.Adapter.events, "Notification"}
     assert [name for name, [group] in hooks.items() if group["hooks"][0].get("failClosed")] == ["PreToolUse"]
     grok_plugin.build(folder, ["python", "a file.py"])
     (folder / "generated-by-realityrode").unlink()

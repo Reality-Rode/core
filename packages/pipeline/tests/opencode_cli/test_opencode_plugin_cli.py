@@ -83,6 +83,7 @@ def _has(request, pack):
 def _command(request, name, **values):
     """Take one of RealityRode's own commands from the session notes."""
     line = next(line for line in request.system.splitlines() if f" {name} --session " in line)
+    values["short-name-with-dashes"] = "login-form"
     return re.sub(r"<([^>]*)>", lambda found: values[found[1].split("|")[0]], line.split("`")[1])
 
 

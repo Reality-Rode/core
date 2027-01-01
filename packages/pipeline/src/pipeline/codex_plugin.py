@@ -49,10 +49,11 @@ def build(folder: Path, launcher: list[str]) -> None:
     _write(plugin / ".mcp.json", {"mcpServers": {
         "realityrode-knowledge": {"command": launcher[0], "args": [*launcher[1:], "knowledge"]}}})
     hooks = {}
-    for event in codex_hook.Adapter.events:
+    for event in (*codex_hook.Adapter.events, *codex_hook.Adapter.notices):
         command = [*launcher, "hook", event]
         hook = {"type": "command", "command": shlex.join(command), "commandWindows": subprocess.list2cmdline(command),
-                "timeout": 3 if event == "SessionEnd" else 60}  # Codex allows no more there.
+                # Codex allows no more at the end. It shows a permission prompt only after that hook.
+                "timeout": {"SessionEnd": 3, "PermissionRequest": 10}.get(event, 60)}
         if event in ("SessionStart", "UserPromptSubmit", "SubagentStart"):
             hook["additionalContextLimit"] = codex_hook.CONTEXT_TOKENS
         hooks[event] = [{"hooks": [hook]}]

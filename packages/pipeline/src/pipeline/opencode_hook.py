@@ -11,16 +11,20 @@ import re
 import sys
 from typing import Any
 
-from . import claude_hook, claude_usage, codex_hook
+from . import chat_signals, claude_hook, claude_usage, codex_hook
 
 # OpenCode needs no space after the colon. The check before an edit also counts lines that start with spaces.
 _PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to):[^\S\n]*(\S.*?)\s*$", re.MULTILINE)
 _POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
 _KNOWLEDGE = "realityrode-knowledge_"
+_NO_TITLE = re.compile(r"(New|Child) session - \d{4}-")  # Until OpenCode has written one.
 
 
 class Adapter(codex_hook.AskInChat):
     app = "OpenCode"
+    app_id = "opencode"
+    notices = ("Notification",)  # The plugin sends these for OpenCode's own questions and permission prompts.
+    question_tool = "question"
     provider = "opencode"  # The plugin names the provider of each session's model.
     module = "pipeline.opencode_hook"
     drafts = "opencode-sessions"
@@ -37,6 +41,10 @@ class Adapter(codex_hook.AskInChat):
         if len(prompt) > 1 and prompt[0] == prompt[-1] == '"' and '"' not in prompt[1:-1]:
             event = {**event, "prompt": prompt[1:-1]}
         return event
+
+    def title(self, event: dict[str, Any]) -> object:
+        title = str(event.get("session_title") or "")
+        return None if _NO_TITLE.match(title) else title
 
     def admit(self, key: str, state: dict[str, Any], label: str, text: str) -> dict[str, Any]:
         self.provider = state.setdefault("provider", self.provider)
@@ -96,7 +104,11 @@ class Adapter(codex_hook.AskInChat):
             reply = {**reply, "hookSpecificOutput": {**output, "additionalContext": notice}} if notice else {
                 name: value for name, value in reply.items() if name != "hookSpecificOutput"}
         path = self.folder(key) / "context.md"
-        return {**reply, "context_file": str(path)} if path.is_file() else reply
+        if not path.is_file():
+            return reply
+        # The plugin removes this file when OpenCode closes, because a hook would be stopped then.
+        waiting = chat_signals.wait_file(path.parent)
+        return {**reply, "context_file": str(path), **({"waiting_file": str(waiting)} if waiting else {})}
 
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         tool = str(event.get("tool_name") or "")

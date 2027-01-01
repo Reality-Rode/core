@@ -1,32 +1,32 @@
 ## Summary
 
-Staged proposals in Studio now have order numbers. Policies come first, then the roles that use them, then the workflows that use those roles, and a proposal can't be approved before what it needs. Closes #203.
+The Projects page now shows the names of Codex, OpenCode and Grok Build chats, and lists those that wait for you. Until now only Claude Code chats had this. Part of #162.
 
 ## Changes
 
-- `proposal_order.py` works out the order from the staged documents each time. Only the owner's own moves are saved, in `knowledge/proposals/order.json`.
-- A role that requires a proposed policy, and a workflow that uses a proposed role, can now be staged and wait for review together. This also works for drafts from the Organization Manager.
-- The service refuses a proposal that waits for another one, or that needs something neither live nor proposed, and names it. It checks this while it holds the approval lock, so Studio, bulk approval, phone approval and the command line follow the same rule.
-- Studio shows the number, what a proposal waits for and whether it needs another look. Arrows move a proposal, but not ahead of something it needs.
-- Bulk approval follows the order. If one is held back or fails, those that need it are not approved and the others continue.
-- A role is tested together with the proposed policies it adds.
-- The phone page lists proposals by number and holds back a proposal that is blocked or out of date.
-- A workflow proposal whose role was discarded, or is not active yet, can still be opened and discarded. It shows why it can't be approved.
-- `pipeline.authoring list` includes each staged proposal's `order`, and `pipeline.authoring order` moves one.
-- `docs/policy-review.md` explains the order.
+- `chat_signals.py` saves waits and names for all four applications. `claude_hook.py` holds the shared part, so `complete --name`, `waiting` and `share` now work in every plugin.
+- **Codex:** the plugin has a new hook for permission prompts. Questions in plan mode show too. The name is the thread's own name.
+- **OpenCode:** the plugin passes on questions, permission prompts and their answers. The name is the chat's title, which OpenCode writes from your first message.
+- **Grok Build:** the plugin has new hooks for notices and cancelled turns. Only a title that you gave the chat is used, because Grok Build's own title can repeat your first message.
+- `project_board.py` names a chat without a title after its application, such as "Codex chat (reviewer)".
+- The assistants' notes at the start name the three commands. This adds about 400 characters to each main chat.
+- The guides say what is saved, and `docs/provider-parity.md` has the new results.
 
 ## Why
 
-Proposals had no order and did not know about each other. The owner had to work out which one to approve first, and a workflow could not wait for review together with its new role.
+A chat that waits for an answer was easy to miss in every application except Claude Code.
 
 ## Subsystem Impact
 
-Proposal authoring, Organization Manager and the approval screens.
+The four plugins, their hook adapters and the Projects page.
 
-- An edit to a live role goes before a policy that will be attached to it. Otherwise the older edit would take the policy off again.
-- A reviewed policy change goes before a change to a role that uses it, because it is tied to that exact role.
-- A new policy can't be attached to a role that is still a proposal. The message says to add it to that role's required policies instead.
-- Proposals that don't need each other can still be approved in any order.
-- In a team's own view, a new workflow can only use the team's live roles. Use **All teams** for a workflow with a proposed role.
-- Studio's AI drafting still offers only live roles.
-- Proposals staged before this change are numbered without being staged again.
+- **Repeat the setup of the Codex and Grok Build plugins after the update.** They keep their own copy of the hooks. Codex asks you to trust the new one. Until then these chats work as before, without permission prompts on the page.
+- OpenCode loads its plugin from the checkout and needs only a new session.
+- No prompt, question or command is saved. Only the application, the session, the kind of wait and the time are.
+- RealityRode's own question about a call is a normal reply in Codex and OpenCode, so such a chat shows under **May be waiting**.
+
+## Testing
+
+- New tests run the real Codex 0.180.0, OpenCode 1.19.6 and Grok Build 1.0.122 offline. Each holds a permission prompt and a question open, checks the saved wait, answers and checks that it is gone.
+- The full pipeline suite on Linux ran 4,556 tests without a fault. Seven others failed: five only had an outdated placeholder and pass now, with all 54 tests of the three applications. Two can't run as root, which this computer requires.
+- Not tested: real accounts and models, macOS, the Codex desktop app and the terminal windows of the three applications.

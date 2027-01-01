@@ -227,14 +227,19 @@ def _name_facts(payload: bytes, stem: str) -> dict | None:
     return {"session": entry["session"], "title": title or name, "branch": (repository, branch) if known else None}
 
 
+# What the hooks call a session or an agent until something better is known.
+_SESSION_TITLES = {f"{app} session".casefold(): app for key, app in APPS.items() if key != "other"}
+_AGENT_TITLES = tuple(f"{app} agent: " for key, app in APPS.items() if key != "other")
+
+
 def _chat_title(facts: dict, named: dict | None) -> tuple[str, bool]:
     """A session's title, and whether it says nothing about the work."""
     if named and named["title"]:
         return named["title"], False
-    if facts["title"].casefold() == "claude code session":
+    if (app := _SESSION_TITLES.get(facts["title"].casefold())):
         role = _text(facts["role"]).removeprefix("role-").replace("-", " ")
-        return f"Claude Code chat ({role})" if role else "Claude Code chat", True
-    return facts["title"], facts["title"].startswith("Claude Code agent: ")
+        return f"{app} chat ({role})" if role else f"{app} chat", True
+    return facts["title"], facts["title"].startswith(_AGENT_TITLES)
 
 
 def _run_log_facts(payload: bytes, org_id: str) -> dict:
@@ -1109,9 +1114,9 @@ def _waiting_chats(waits: list[dict], records: list[dict], now: float) -> tuple[
     chats, maybe = [], []
     for wait in waits:
         record, since, age = sessions.get(wait["session"]), _time(wait["at"]), now - wait["at"]
-        # Newer work in the record means that the chat went on. Claude Code's hooks end a question themselves,
+        # Newer work in the record means that the chat went on. Hooks end a question themselves,
         # and a chat can record its task between asking and ending the reply.
-        hooked = wait["app"] == "claude-code" and wait["reason"] == "question"
+        hooked = wait["app"] != "other" and wait["reason"] == "question"
         newer = not hooked and (record and record["updated"] or "") > (since or "")
         if not record or record["ended"] or not since or newer or age > KEEP_SECONDS:
             continue

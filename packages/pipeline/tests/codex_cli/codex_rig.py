@@ -1,7 +1,8 @@
 """Run the real Codex CLI against a local stand-in for the Responses API. No account is used."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -101,9 +102,9 @@ class Codex:
         assert done.returncode == 0, done.stdout + done.stderr
         return done.stdout
 
-    def run(self, prompt: str, script: Script, *arguments: str, resume: str | None = None, trust_hooks: bool = True,
-            used: Callable[[int], int] = lambda number: 100) -> Run:
-        """Run one `codex exec`. `used` gives the input tokens to report for each request."""
+    @contextmanager
+    def model(self, script: Script, used: Callable[[int], int] = lambda number: 100) -> Iterator[tuple[int, list[Request]]]:
+        """Answer as the model on a local port."""
         requests: list[Request] = []
         errors: list[str] = []
         lock = threading.Lock()
@@ -139,26 +140,38 @@ class Codex:
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        settings = {
-            "model": "offline", "model_provider": "offline", "approval_policy": "never", "sandbox_mode": "danger-full-access",
-            "model_providers.offline.name": "offline", "model_providers.offline.wire_api": "responses",
-            "model_providers.offline.env_key": "OFFLINE_KEY",
-            "model_providers.offline.base_url": f"http://127.0.0.1:{server.server_port}/v1",
-        }
-        command = [*self.command, "exec", *(["resume"] if resume else []), "--json", "--skip-git-repo-check",
-                   *(["--dangerously-bypass-hook-trust"] if trust_hooks else []),
-                   *(part for name, value in settings.items() for part in ("-c", f"{name}={json.dumps(value)}")),
-                   *arguments, *([resume] if resume else []), "-"]
         try:
-            done = subprocess.run(command, cwd=self.project, env=self.environment, input=prompt, capture_output=True,
-                                  text=True, encoding="utf-8", timeout=120)
+            yield server.server_port, requests
         finally:
             server.shutdown()
             server.server_close()
         assert not errors, errors
+
+    def run(self, prompt: str, script: Script, *arguments: str, resume: str | None = None, trust_hooks: bool = True,
+            used: Callable[[int], int] = lambda number: 100) -> Run:
+        """Run one `codex exec`. `used` gives the input tokens to report for each request."""
+        with self.model(script, used) as (port, requests):
+            settings = ("approval_policy=\"never\"", "sandbox_mode=\"danger-full-access\"")
+            command = [*self.command, "exec", *(["resume"] if resume else []), "--json", "--skip-git-repo-check",
+                       *(["--dangerously-bypass-hook-trust"] if trust_hooks else []), *self.offline(port),
+                       *(part for setting in settings for part in ("-c", setting)),
+                       *arguments, *([resume] if resume else []), "-"]
+            done = subprocess.run(command, cwd=self.project, env=self.environment, input=prompt, capture_output=True,
+                                  text=True, encoding="utf-8", timeout=120)
         events = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
         assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
         return Run(done.returncode, events, done.stderr, requests)
+
+    @staticmethod
+    def offline(port: int) -> list[str]:
+        """Return the options that make Codex use the stand-in."""
+        settings = {
+            "model": "offline", "model_provider": "offline",
+            "model_providers.offline.name": "offline", "model_providers.offline.wire_api": "responses",
+            "model_providers.offline.env_key": "OFFLINE_KEY",
+            "model_providers.offline.base_url": f"http://127.0.0.1:{port}/v1",
+        }
+        return [part for name, value in settings.items() for part in ("-c", f"{name}={json.dumps(value)}")]
 
 
 def _events(number: int, items: list[dict[str, Any]], used: int) -> bytes:

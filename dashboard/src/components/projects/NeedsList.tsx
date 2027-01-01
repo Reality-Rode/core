@@ -9,7 +9,7 @@ import { readingWords } from "@/lib/projectBoard";
 import { cn } from "@/lib/cn";
 import { buttonClass, linkClass, projectsLink } from "./shared";
 
-const CHATS_COVERED = "Only Claude Code chats that use RealityRode can be listed. Other chats may be waiting too.";
+const CHATS_COVERED = "Only Claude Code, Codex, OpenCode and Grok Build chats that use RealityRode can be listed. Other chats may be waiting too.";
 
 export function ProjectsTabs({ view, needs, scopeQuery }: { view: "projects" | "needs"; needs: NeedsYou; scopeQuery: string }) {
   const tab = (active: boolean) => cn("rr-focus inline-flex min-h-11 items-center border-b-2 px-3 text-sm font-semibold",

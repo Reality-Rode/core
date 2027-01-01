@@ -1,12 +1,15 @@
 // The OpenCode side of RealityRode. It passes events to `pipeline.opencode_hook` and adds the role to each request.
 import { execFile } from "node:child_process"
-import { readFileSync, statSync, writeFileSync } from "node:fs"
+import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 const TOOLS = { bash: "Bash", edit: "Edit", write: "Write" }
 // Built-in tools that change nothing need no check and no record. An agent that `task` starts has its own role.
 const READING = new Set(["codesearch", "glob", "grep", "invalid", "list", "list_mcp_resource_templates", "list_mcp_resources",
   "lsp", "plan_enter", "plan_exit", "question", "read", "read_mcp_resource", "skill", "task", "todoread", "todowrite", "webfetch", "websearch"])
+// What a chat waits for. The dashboard shows it.
+const NOTICES = { "permission.asked": "permission_prompt", "permission.replied": "permission_closed",
+  "question.asked": "question_asked", "question.replied": "question_closed", "question.rejected": "question_closed" }
 const STEP = 10_000 // Tokens. The size of the conversation is checked again after this much growth.
 const POSIX = /(^|[\\/])(ba|z)?sh(\.exe)?$/i
 const quoted = (part, posix) => /^[\w@%+=:,./-]+$/.test(part) ? part : `'${part.replaceAll("'", posix ? `'"'"'` : "''")}'`
@@ -61,7 +64,7 @@ export const create = (launcher) => async ({ client, directory }) => {
     for (;;) {
       const { data } = await client.session.get({ path: { id } })
       if (!data) return
-      if (!data.parentID) return id
+      if (!data.parentID) return { id, title: data.title }
       id = data.parentID
     }
   }
@@ -71,7 +74,7 @@ export const create = (launcher) => async ({ client, directory }) => {
     // OpenCode does not wait for events. An old size that is read during a compaction would bring the warning back.
     if (name !== "SessionStart") await session.compacting
     const usage = session.usage.splice(0)
-    const reply = await hook(name, { ...named(id, session), ...event, usage })
+    const reply = await hook(name, { ...named(id, session), session_title: session.title, ...event, usage })
     if (!reply.usage_saved) session.usage.unshift(...usage)
     return reply
   }
@@ -121,7 +124,10 @@ export const create = (launcher) => async ({ client, directory }) => {
       const command = commands.delete(id)
       let session = sessions.get(id)
       const first = !session?.owner
-      if (first) sessions.set(id, session = { owner: await owner(id), usage: [] })
+      if (first) {
+        const main = await owner(id)
+        sessions.set(id, session = { owner: main?.id, title: main?.title, usage: [] })
+      }
       if (!session.owner) {
         session.notice = "RealityRode is not active: OpenCode did not return this session. Tell the user, who can send the message again."
         return show({ systemMessage: session.notice })
@@ -135,6 +141,7 @@ export const create = (launcher) => async ({ client, directory }) => {
           : { agent_type: message.agent }),
       })
       session.file = reply.context_file ?? session.file
+      session.waiting = reply.waiting_file ?? session.waiting
       session.notice = reply.hookSpecificOutput?.additionalContext ?? (reply.context_file ? undefined : reply.systemMessage)
       session.noticed = written(session)
       await show(reply)
@@ -185,6 +192,13 @@ export const create = (launcher) => async ({ client, directory }) => {
       const session = sessions.get(id)
       if (!session?.owner) return
       const main = session.owner === id
+      if (event.type === "session.updated" && main && info?.title) session.title = info.title
+      if (NOTICES[event.type]) {
+        // One after another, so that a quick answer cannot be overtaken by its question.
+        const notice = { ...named(id, session), notification_type: NOTICES[event.type] }
+        session.notices = Promise.resolve(session.notices).then(() => hook("Notification", notice))
+        await session.notices
+      }
       if (event.type === "message.updated") measure(session, info)
       if (event.type === "session.compacted") {
         session.size = session.watched = 0
@@ -206,6 +220,9 @@ export const create = (launcher) => async ({ client, directory }) => {
       for (const [id, session] of sessions) {
         // The next session then records unfinished work. A resumed session removes this mark.
         if (session.owner !== id || !session.file) continue
+        try {
+          if (session.waiting) rmSync(session.waiting, { force: true }) // A closed chat waits for nothing.
+        } catch {}
         try {
           writeFileSync(join(dirname(session.file), "ended"), "")
         } catch {} // The folder may have been removed. The other sessions still need their mark.
