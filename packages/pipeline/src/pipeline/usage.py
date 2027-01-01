@@ -201,10 +201,11 @@ def _child_receipts(receipts):
 
 
 def collect(root, *, org_id=None, data_dir=None):
-    from .economics import load_prices, price
+    from .economics import load_prices, price, published_prices
     from .redaction import redact_text
     data = Path(data_dir) if data_dir is not None else record_root(root)/"data"
-    rates = load_prices(data)
+    shared = record_root(root)/"data"
+    rates = load_prices(data, shared)
     cache = data/"experiments"/"usage"
     labels = defaultdict(list)
     roles = {}
@@ -398,11 +399,8 @@ def collect(root, *, org_id=None, data_dir=None):
         missing.extend(names)
     pricing = []
     for provider in ("openai", "openrouter", "anthropic", "google"):
-        try:
-            published = json.loads((data/"experiments"/("pricing-"+provider+".json")).read_text(encoding="utf8"))
+        if published := published_prices(data, provider, shared):
             pricing.append({"provider": provider, "fetched_at": published.get("fetched_at"), "source": published.get("source")})
-        except (OSError, ValueError):
-            continue
     return dict(rows=sorted(rows, key=lambda r:r["created"], reverse=True),
                 missing=sorted(set(missing)), pricing=pricing)
 
