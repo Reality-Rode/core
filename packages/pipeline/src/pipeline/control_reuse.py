@@ -1,8 +1,12 @@
-"""Reuse built-in control results while the code and fixtures they test stay the same."""
+"""Reuse built-in control results while the code and fixtures they test stay the same.
+
+Run as `python -m pipeline.control_reuse FOLDER [export_ui options]`. The code is hashed here before any
+of it is imported. Hashing later could file the result of old code under the hash of a newer version.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date
 import hashlib
 import json
@@ -10,20 +14,13 @@ from pathlib import Path
 import sys
 from typing import Any
 
-from .usage import atomic
-
 Rows = list[dict[str, Any]]
 
 
-def fingerprint(fixtures: Iterable[Path] = ()) -> str | None:
-    """Identify what the controls test: every package source file, the fixtures, Python and the day."""
-    packages = Path(__file__).resolve().parents[3]
-    sources = sorted(path for path in packages.glob("*/src/**/*") if path.suffix != ".pyc" and path.is_file())
-    if Path(__file__).resolve() not in sources:
-        return None  # An installed copy has another layout.
-    found = hashlib.sha256(f"{sys.version}\n{date.today()}\n".encode())
+def _digest(head: str, paths: Iterable[Path]) -> str | None:
+    found = hashlib.sha256(head.encode())
     try:
-        for path in [*sources, *fixtures]:
+        for path in paths:
             found.update(f"{path}\n".encode())
             found.update(hashlib.sha256(path.read_bytes()).digest())
     except OSError:
@@ -31,12 +28,25 @@ def fingerprint(fixtures: Iterable[Path] = ()) -> str | None:
     return found.hexdigest()
 
 
+def code_digest() -> str | None:
+    """Identify Python and every package source file, or return None for an installed copy with another layout."""
+    packages = Path(__file__).resolve().parents[3]
+    sources = sorted(path for path in packages.glob("*/src/**/*") if path.suffix != ".pyc" and path.is_file())
+    return _digest(f"{sys.version}\n", sources) if Path(__file__).resolve() in sources else None
+
+
 class ControlReuse:
     """Keep passing results in a folder that belongs to one dashboard server. Failed controls always run again."""
 
-    def __init__(self, folder: Path | None, fixtures: Iterable[Path] = ()) -> None:
+    def __init__(self, folder: Path | None = None, code: str | None = None) -> None:
         self._folder = folder
-        self._key = fingerprint(fixtures) if folder is not None else None
+        self._code = code
+        self._key: str | None = None
+
+    def for_fixtures(self, fixtures: Iterable[Path]) -> ControlReuse:
+        if self._code is not None:
+            self._key = _digest(f"{self._code}\n{date.today()}\n", sorted(fixtures))
+        return self
 
     def rows(self, name: str, run: Callable[[], Rows]) -> Rows:
         if self._folder is None or self._key is None:
@@ -50,8 +60,22 @@ class ControlReuse:
             pass
         rows = run()
         if rows and all(row["passed"] is True for row in rows):
+            from .usage import atomic
+
             try:
                 atomic(saved, {"key": self._key, "rows": rows})
             except OSError:
                 pass  # The next export runs this control again.
         return rows
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    folder, *options = sys.argv[1:] if argv is None else argv
+    reuse = ControlReuse(Path(folder), code_digest())
+    from .export_ui import main as export
+
+    return export(options, control_reuse=reuse)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

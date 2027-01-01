@@ -97,7 +97,8 @@ function setup(t) {
     watcher: (dir) => watchers.get(dir).watcher,
     event: (dir, file, event = "change") => watchers.get(dir).listener(event, file),
     tick: (elapsed) => t.mock.timers.tick(elapsed),
-    exports: (org) => calls.filter((call) => call.command === "pipeline.export_ui" && call.org === org),
+    exports: (org) => calls.filter((call) =>
+      ["pipeline.export_ui", "pipeline.control_reuse"].includes(call.command) && call.org === org),
     workers,
     projections: (kind, org) => calls.filter(call => call.command === kind && call.org === org),
     lists: () => calls.filter((call) => call.command === "orgs"),
@@ -450,9 +451,9 @@ test("usage and economics share a snapshot independent of the full report", asyn
   const legacyReviewed = app.request("/data/economics.json");
   const [reports, usageExport] = app.exports("default");
   assert.ok(reports.parameters.includes("--skip-usage"));
-  const controls = reports.parameters[reports.parameters.indexOf("--control-cache") + 1];
+  const controls = reports.parameters[reports.parameters.indexOf("pipeline.control_reuse") + 1];
   assert.equal(path.dirname(controls), path.dirname(reports.dest));
-  assert.ok(!usageExport.parameters.includes("--control-cache"));
+  assert.ok(!usageExport.parameters.includes("pipeline.control_reuse"));
   assert.ok(usageExport.parameters.includes("--usage-only"));
   assert.ok(usageExport.parameters.includes("--include-economics"));
   assert.equal(app.exports("default").length, 2);

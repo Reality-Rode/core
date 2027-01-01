@@ -107,7 +107,7 @@ def export_ui(
     startup: bool = False,
     skip_usage: bool = False,
     outcome_keys: WriterKeys | None = None,
-    control_cache: Path | None = None,
+    control_reuse: ControlReuse | None = None,
 ) -> dict[str, Any]:
     """Write Dashboard v2 JSON files under dest."""
     data_dir_overridden = data_dir is not None
@@ -271,7 +271,7 @@ def export_ui(
                 from .independent_trials import controls as trial_controls
 
                 role_feedback = repo_root / "evals" / "role_feedback"
-                reuse = ControlReuse(control_cache, role_feedback.glob("*.json"))
+                reuse = (control_reuse or ControlReuse()).for_fixtures(role_feedback.glob("*.json"))
                 add_controls("recovery", reuse.rows("recovery", workflow_recovery_controls))
                 add_controls("memory", reuse.rows("memory", creative_memory_controls))
                 add_controls("approval", reuse.rows("approval", action_approval_controls))
@@ -559,7 +559,7 @@ def export_ui(
     }
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, control_reuse: ControlReuse | None = None) -> int:
     parser = argparse.ArgumentParser(description="Export Reality Rode pipeline outputs to dashboard JSON files.")
     parser.add_argument(
         "--out",
@@ -585,8 +585,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-economics", action="store_true", help="Include economics.json with --usage-only")
     parser.add_argument("--startup", action="store_true", help="Include a fresh default-org startup dev screen")
     parser.add_argument("--repo", type=Path, default=None, help="RealityRode code root")
-    parser.add_argument("--control-cache", type=Path, default=None,
-                        help="Reuse passing built-in controls saved here while the code they test is unchanged")
     usage_mode = parser.add_mutually_exclusive_group()
     usage_mode.add_argument("--skip-usage", action="store_true", help="Export reports without usage.json")
     usage_mode.add_argument("--usage-only", action="store_true", help="Export only usage.json")
@@ -617,7 +615,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(exc))
         export_ui(
             dest, outcome_keys=keys, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, org=org,
-            startup=args.startup, skip_usage=args.skip_usage, control_cache=args.control_cache,
+            startup=args.startup, skip_usage=args.skip_usage, control_reuse=control_reuse,
         )
     print(f"Wrote UI data to {dest}")
     return 0
