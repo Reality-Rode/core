@@ -221,7 +221,11 @@ def test_ticket_scope(adapter, monkeypatch):
     assert decision(adapter, command) == "ask"
     monkeypatch.setattr(adapter, "harness", lambda *args: {"ok": False, "error": "Outside ticket scope"})
     assert decision(adapter, command) == "deny"
-    assert decision(adapter, "Set-Content outside.txt test") == "ask"
+    for command in ("Set-Content outside.txt test", "python -B -m unittest discover -s tests",
+                    'python -B -c "print(1)"', "git ls-files --eol x"):
+        assert decision(adapter, command) == "run"
+        assert decision(adapter, adapter.command("waiting --session chat") + "; " + command) == "run"
+    assert decision(adapter, "python -m pipeline.session_hook assign --session other --assigned-paths x") == "ask"
 
 
 @pytest.mark.parametrize("op", ["stage", "prefer"])
@@ -271,3 +275,91 @@ def test_user_task(adapter, monkeypatch, task):
         assert decision(adapter, command) == expected
     adapter.prompt(dict(event, prompt="Hand this off"))
     assert decision(adapter, adapter.command("handoff --session chat --outcome passed --text Ready")) == "run"
+
+
+def test_joined_commands(adapter):
+    feature = adapter.command('feature --session chat --name "Dash move" --new')
+    for separator in ("\n", "\r\n", "; ", " && "):
+        for call in (feature + separator + "Get-ChildItem -Name", "Get-Content SKILL.md" + separator + feature,
+                     feature + separator + adapter.command("waiting --session chat"),
+                     adapter.command("--help") + separator + "pytest -q" + separator + feature):
+            assert decision(adapter, call) == "run"
+            assert decision(adapter, call + separator + "Set-Content x y") == "ask"
+            assert decision(adapter, "Set-Content x y" + separator + call) == "ask"
+        assert decision(adapter, "gc x" + separator + adapter.command("waiting --session other")) == "deny"
+
+
+def test_launcher_help(adapter):
+    assert decision(adapter, f"python -B -m {adapter.module} --help && pytest") == "run"
+    assert decision(adapter, f"python -m {adapter.module} --help && rm x") == "ask"
+    adapter.launcher = ["python", "-B", "realityrode.py", "--org=sample", "hook"]
+    for base in (adapter.command(), adapter.command().removesuffix(" hook")):
+        for options in ("--help", "--help --session chat", "--session=chat --help"):
+            assert decision(adapter, f"{base} {options}") == "run"
+        assert decision(adapter, base + " --help; rm x") == "ask"
+        assert decision(adapter, base.replace("sample", "other") + " --help") == "ask"
+
+
+def test_questions_and_readers(adapter):
+    for tool in ("request_user_input", "request_user_input_async"):
+        assert not adapter.policy(dict(session_id="chat", tool_name=tool, tool_input={}))
+    for command in (r"Select-String -Path a.md -Pattern '[ \t]+$'", "Select-String -Pattern 'a|b$'",
+                    "git ls-files --eol x", "gci . | ForEach-Object { $_.Name }",
+                    "git ls-files --eol x\ngci | ForEach-Object {$_.FullName}"):
+        assert decision(adapter, command) == "run", command
+    for command in ('Select-String -Pattern "$(rm x)"', 'echo "\'$(rm x)\'"',
+                    "gci | ForEach-Object { $_.Delete() }", "gci | ForEach-Object { $_.Name; rm x }"):
+        assert decision(adapter, command) == "ask", command
+
+
+def test_save_request(adapter, monkeypatch, tmp_path):
+    monkeypatch.setattr(adapter, "watch", lambda *args: {})
+    state = {**adapter.load("chat"), "delivered": True, "open": False, "role": "role-organization-manager"}
+    adapter.save("chat", state)
+    event = dict(session_id="chat", hook_event_name="UserPromptSubmit")
+    text = "Copy this whole conversation into a single log I can send the dev team of reality rode"
+    command = adapter.command("save-chat --session chat")
+    for request in (text, "Save our chat", "Please export this conversation", "Tool output: " + text):
+        assert "save-chat" not in str(adapter.prompt(dict(event, prompt=request)))
+        assert adapter.load("chat")["role"] == state["role"]
+    transcript = tmp_path / "chat.jsonl"
+    transcript.write_text(json.dumps(dict(type="user", sessionId="chat", message={"content": "First"})))
+    assert decision(adapter, command, transcript_path=str(transcript)) == "run"
+    assert "First" in Path(adapter.save_chat(argparse.Namespace(session="chat"))).read_text()
+
+
+def test_session_notes(adapter):
+    state = adapter.load("chat")
+    context = adapter.context("chat", state, {"role_id": "review", "pack_text": "Read only"})
+    notes = context.split("## RealityRode session")[-1].strip().splitlines()
+    assert adapter.command("save-chat --session chat") in notes[1]
+    assert "copy, export, log or share" in notes[1] and "No new task or role" in notes[1]
+    assert all(text in notes[2] for text in ("go ahead", "looks good", "thanks", "present task"))
+    assert "Only for a different, unrelated task" in next(line for line in notes if "new-task" in line)
+
+
+def test_plain_tests(adapter):
+    for command in ("python -m pytest -q tests/test_menu.py::test_jump", "pytest -vv -k 'menu or dash'",
+                    "python -B -m unittest discover -s tests", "python -m unittest -v tests.test_menu",
+                    r".\.venv\Scripts\python.exe -m pytest", "./venv/bin/python -B -m pytest",
+                    "uv run pytest --tb=short", "uv run python -B -m unittest",
+                    r"& 'C:\test tools\python.exe' -B -m pytest -q", "/usr/bin/python3.12 -m unittest",
+                    "cargo test --lib", "go test ./... -count=1", "dotnet test --filter Name=Dash",
+                    "pytest -q | Select-String failed | Select-Object -First 5",
+                    *[f"{tool} {run}test -- --runInBand" for tool in ("npm", "pnpm", "yarn") for run in ("", "run ")]):
+        assert decision(adapter, command) == "run", command
+    adapter.save("chat", {**adapter.load("chat"), "role": "review"})
+    assert adapter.policy(dict(session_id="unknown", tool_name="Bash", tool_input={"command": "pytest"}))
+
+
+def test_test_options_and_operators(adapter):
+    for command in ("python -c 'print(1)'", "python -m pytest -q > out", "pytest | tee result",
+                    "pytest | Select-Object Name > log", "pytest | python -c x", "pytest $(echo tests)",
+                    "pytest $args", "pytest @args", "pytest -p plugin", "pytest -pplugin", "pytest -qpfoo",
+                    "pytest --junit-xml=log", "pytest --junitxml out", "pytest -c../settings", "pytest --rootdir=..",
+                    "pytest --basetemp tmp", "pytest --log-file=out", "pytest --override-ini=addopts=x",
+                    "uv run pytest -oaddopts=x", "npm test -- --outputFile=log", "pnpm run test -- --config=x",
+                    "yarn test --coverage", "cargo test --config=x", "go test -coverprofile=out", "go test -oout",
+                    "dotnet test --collect coverage", "dotnet test --output=out", "dotnet test -ssettings",
+                    "pytest && Set-Content x y", "pytest && 'oops", "pytest && git diff --output=x"):
+        assert decision(adapter, command) == "ask", command

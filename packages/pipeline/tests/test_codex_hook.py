@@ -351,9 +351,12 @@ def test_check_only_separates_clear_reads(fire, assigned):
     if assigned:
         _limit(fire, assigned_paths=["src/"])
     else:
-        assert _refusal(fire, _shell("git status\ngit diff"), launcher=_LAUNCHER)
+        assert not _refusal(fire, _shell("git status\ngit diff"), launcher=_LAUNCHER)
     assert _refusal(fire, _shell(f"{_READ}\n\n{_DOCTOR} --session {SESSION}; git diff"), launcher=_LAUNCHER) is None
-    for other in ("Remove-Item x", "Set-Content x y", "git push", "unknown", "cat 'a;git status'",
+    assert not _refusal(fire, _shell(f"{_DOCTOR} && pytest -q"), launcher=_LAUNCHER)
+    for other in ("Remove-Item x", "Set-Content x y", "git push", "unknown"):
+        assert bool(_refusal(fire, _shell(f"{other}\n{_DOCTOR}"), launcher=_LAUNCHER)) == (not assigned)
+    for other in ("cat 'a;git status'",
                   'cat "a && git diff"', "cat 'a\ngit diff'", "cat 'open", 'cat @"here"@', "cat $(pwd)",
                   "cat x # comment", "cat x \\", "cat x ^", "cat x `"):
         assert _refusal(fire, _shell(f"{other}\n{_DOCTOR}"), launcher=_LAUNCHER), other
@@ -383,7 +386,7 @@ def test_a_session_with_assigned_paths_cannot_go_around_them(fire):
     assert not any(_refusal(fire, _shell(command)) for command in commands)
     _limit(fire, assigned_paths=["src/"])
     assert all("cannot be checked" in _refusal(fire, _shell(command)) for command in commands)
-    assert _refusal(fire, _shell("pytest -q"))
+    assert not _refusal(fire, _shell("pytest -q"))
     assert _refusal(fire, _shell(f"python -m pipeline.codex_hook new-task --session {SESSION} --task x"))
     assert _refusal(fire, _shell(f"python -m pipeline.opencode_hook new-task --session {SESSION} --task x"))
 
@@ -397,9 +400,6 @@ def test_a_handoff_ends_the_users_permissions(fire):
     options = [f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}"]
     codex_hook.main([*options, "complete", f"--session={SESSION}", "--outcome=passed"])
     fire("UserPromptSubmit", prompt="allow " + reason.split("`allow ")[1][:8])
-    reason = _refusal(fire, tool)
-    assert "allow " in reason  # Completing the task expired the first request.
-    fire("UserPromptSubmit", prompt=reason.split("`")[-2])
     assert _refusal(fire, tool) is None
     assert codex_hook.main([*options, "handoff", f"--session={SESSION}", "--outcome=passed", "--text=Ready"]) == 0
     assert _refusal(fire, tool)
@@ -419,26 +419,27 @@ def test_a_documentation_session_can_patch_documents(fire):
 
 def test_the_user_can_allow_one_command_for_one_task(fire):
     fire("UserPromptSubmit", prompt="Review the login form")
-    reason = _refusal(fire, _shell("pytest -q"))
+    reason = _refusal(fire, _shell("pytest -q -p example"))
     code = reason.split("`allow ")[1][:8]
     # An agent, or a pasted log, does not speak for the user.
     fire("UserPromptSubmit", agent_id=AGENT, agent_type="default", prompt=f"allow {code}")
     fire("UserPromptSubmit", prompt=f"What does this mean? {reason}")
-    assert _refusal(fire, _shell("pytest -q"))
+    assert _refusal(fire, _shell("pytest -q -p example"))
     assert "Make the same call again" in json.dumps(fire("UserPromptSubmit", prompt=f"allow {code}"))
-    assert _refusal(fire, _shell("pytest -q")) is None
-    assert _refusal(fire, _shell("pytest -q; touch a.py")) and _refusal(fire, _patch("*** Add File: a.py", "+x"))
-    assert _refusal(fire, _shell("pytest -q"), cwd=str(fire.project.parent))
+    assert _refusal(fire, _shell("pytest -q -p example")) is None
+    assert _refusal(fire, _shell("pytest -q -p example; touch a.py")) and _refusal(fire, _patch("*** Add File: a.py", "+x"))
+    assert _refusal(fire, _shell("pytest -q -p example"), cwd=str(fire.project.parent))
     codex_hook.main([f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}", "new-task", f"--session={SESSION}",
                      "--task=Review the menu"])
-    assert _refusal(fire, _shell("pytest -q"))
+    assert _refusal(fire, _shell("pytest -q -p example"))
 
 
 def test_a_reviewer_can_check_and_complete_but_not_change_its_role(fire):
     reply = fire("UserPromptSubmit", prompt="Review the login form")
     commands = [line.split("`")[1] for line in reply["hookSpecificOutput"]["additionalContext"].splitlines() if "codex_hook" in line]
-    complete, new_task, role, _ = commands
-    feature = complete.split(" complete ")[0] + f' feature --session {SESSION} --name "Login form" --new'
+    save, complete, new_task, role, _, create = commands
+    assert save.endswith(f" save-chat --session {SESSION}")
+    feature = create.replace("<name or id>", "Login form")
     assert _refusal(fire, _shell(feature)) is None
     for extra in ("; touch x", " && touch x", " > x", " $name", " `pwd`"):
         assert _refusal(fire, _shell(feature + extra))
@@ -528,3 +529,30 @@ def test_approval_spelling_and_actor(fire, message):
     fire("UserPromptSubmit", session_id="chat-agent", prompt=message.format(code))
     assert not _refusal(fire, tool, session_id="chat-agent")
     assert _refusal(fire, tool, session_id="chat", agent_id="agent")
+
+
+@pytest.mark.parametrize("record", ["none", "pending", "allowed"])
+def test_permission_survives_a_reply_and_its_record(fire, record):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    tool = _shell("pytest --junitxml=results.xml")
+    code = _refusal(fire, tool).split("`allow ")[1][:8]
+    fire("Stop")
+    assert code in _saved(fire)["pending"]
+    options = [f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}"]
+    if record == "pending":
+        assert codex_hook.main([*options, "complete", "--session", SESSION, "--outcome", "unknown"]) == 0
+        assert _saved(fire)["turn"] == 1
+    reply = fire("UserPromptSubmit", prompt="allow " + code)
+    assert "Make the same call again" in str(reply) and "new-task" not in str(reply)
+    assert code not in _saved(fire)["pending"]
+    if record == "allowed":
+        fire("Stop")
+        assert codex_hook.main([*options, "complete", "--session", SESSION, "--outcome", "unknown"]) == 0
+        fire("UserPromptSubmit", prompt="go ahead")
+    assert not _refusal(fire, tool)
+    fire("PostToolUse", tool_use_id="one", **tool)
+    fire("Stop")
+    assert not _refusal(fire, tool)
+    assert _refusal(fire, _shell("python -B -c other"))
+    assert codex_hook.main([*options, "new-task", "--session", SESSION, "--task", "Review the menu"]) == 0
+    assert not _saved(fire).get("pending") and _refusal(fire, tool)

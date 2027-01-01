@@ -68,7 +68,8 @@ class Host:
     def assign(self, paths):
         """Hand the session to an implementer with these paths, as a coordinator does."""
         self.prompt()
-        assert self.command("role", "--session", SESSION, "--role", "role-coordinator")[0] == 0
+        code, output = self.command("role", "--session", SESSION, "--role", "role-coordinator")
+        assert code == 0, output.err
         assert session_hook.main([*self.options(), "handoff", f"--session={SESSION}", "--text=Build it", f"--repo={self.project}",
                                   f"--assigned-paths={paths}"]) == 0
         assert self.session()["role_id"] == "role-implementer"
@@ -273,6 +274,19 @@ def test_resume_and_compaction_add_the_pack_again(host):
     host.prompt()
     for source in ("compact", "resume"):
         assert host.session()["pack_text"] in context(host.fire("SessionStart", source=source))
+
+
+def test_long_launcher_keeps_the_save_command_and_required_policies(host):
+    host.prompt()
+    adapter = host.adapter()
+    adapter.launcher = ["python", "-B", "tools/" + "long folder/" * 60 + "realityrode.py", "hook"]
+    state = adapter.load(SESSION)
+    reply = {"role_id": "role-reviewer", "pack_text": "Required policy " + "x" * 4200}
+    text = adapter.context(SESSION, state, reply)
+    assert len(text) <= claude_hook.CONTEXT_LIMIT
+    assert reply["pack_text"] in text
+    assert adapter.command("save-chat", "--session", SESSION) in text
+    assert "replace `complete`" in text
 
 
 def test_a_long_handoff_moves_to_a_file_and_policies_stay(host, capsys):
@@ -1150,7 +1164,7 @@ def test_a_reviewer_can_read_through_the_shell(host, command):
     "Get-Content a | Select-Object { rm b }", "Get-Content a | Out-File b", "sort -o a b",
     "sed -n 1p a,-i", "sed -n 1p 'a',-i", "sed -n 1p a,'-i'", "find .,-delete", "find . -name a,-delete", "git diff a,--output=b",
     "rg x a,--pre=b", "sed -n 1p ^-i a", "find . ^-delete", "git diff --o^utput=a", "git diff ^--output=a",
-    "pytest", "cat a 2>b", "cat a 2>&1x", "Get-Content a | Set-Content b", "ls (rm a)", "& rm a",
+    "pytest -p example", "cat a 2>b", "cat a 2>&1x", "Get-Content a | Set-Content b", "ls (rm a)", "& rm a",
     # Quotes that end earlier in one shell than in another, or that still run something.
     'echo \\"; rm x; echo "a"', 'echo "a\u201d; rm x; echo \u201cb"', 'echo "$(rm x)"', 'echo "a" ; rm x ; echo "b"',
     "echo \"it's\"; rm x; echo 'a'", 'git log --% "a\' | rm x \'"', "git branch new", "git branch --show-current new",
@@ -1283,7 +1297,7 @@ def test_a_shell_write_outside_the_assigned_paths_is_reported(host):
     host.git("init", "-q")
     host.git("commit", "-q", "--allow-empty", "-m", "start")
     host.assign("src/")
-    assert host.policy("Bash", command="make")[0] == "ask"
+    assert host.policy("Bash", command="make")[0] is None
     (host.project / "other.py").write_text("written through the shell")
     host.command("complete", "--session", SESSION, "--outcome", "unknown")
     run = host.runs()[-1]
@@ -1432,7 +1446,7 @@ def test_a_request_for_two_reviews_tells_the_user_about_the_second(host):
 
 def test_chat_feature(host):
     hint = f'feature --session {SESSION} --name "<name or id>"'
-    assert hint in context(host.prompt())
+    assert hint + " --new" in context(host.prompt())
     assert "feature --session" not in context(host.fire("SubagentStart"))
     command = ("feature", "--session", SESSION, "--name")
     code, result = host.command(*command, "Login form", "--new")

@@ -91,8 +91,6 @@ class AskInChat(claude_hook.Adapter):
         if not shell:
             reason = (f"RealityRode does not know whether {tool} can change files. "
                       "Approval covers this tool until the task or role changes.")
-        elif "apply_patch" in command and "*** Begin Patch" in command:
-            reason = "This form of a patch cannot be checked against assigned paths."
         elif "could go around" in reason:
             shown = claude_hook.redact_text(command).replace("`", "'").replace("\r", "\\r").replace("\n", "\\n")
             reason = f"{self.app} wants to run `{shown}`, which could go around this role's edit limits."
@@ -107,29 +105,8 @@ class AskInChat(claude_hook.Adapter):
             return False
         doctor = plain(" ".join([*self.launcher[:-1], "doctor"]))
 
-        def matches(text: str) -> bool:
-            rest = plain(text).removeprefix(doctor)
-            return rest != plain(text) and re.fullmatch(r"(?: --session [\w-]+)?", rest) is not None
-
-        if matches(command):
-            return True
-
-        # Codex can read the check skill and run doctor in one call. Quotes must close within each part.
-        parts = re.split(r"\r?\n|;|(?<!&)&&(?!&)", command)
-        if len(parts) == 1:
-            return False
-        found = False
-        for part in parts:
-            if not part.strip():
-                continue
-            if (re.search(r"""[#`\r]|[@\\^]["']|[\\^]\s*$|--%|[\u2018-\u201f]""", part)
-                    or not re.fullmatch(r"""(?:[^"']|"[^"]*"|'[^']*')*""", part)):
-                return False
-            if matches(part):
-                found = True
-            elif not claude_hook._only_reads(part):
-                return False
-        return found
+        rest = plain(command).removeprefix(doctor)
+        return rest != plain(command) and re.fullmatch(r"(?: --session [\w-]+)?", rest) is not None
 
     # A permission ends with the task or role it was given for.
 
@@ -144,28 +121,17 @@ class AskInChat(claude_hook.Adapter):
         return super().admit(key, state, label, text, next_role, unsure=unsure)
 
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
-        self._forget_permissions(state)
+        if state.get("role") != role:
+            self._forget_permissions(state)
         return super().switch(key, state, role)
 
-    def save_assignment(self, key: str, state: dict[str, Any]) -> None:
-        self._forget_permissions(state)
-        super().save_assignment(key, state)
-        # The user's answer for an agent arrives in the parent chat.
-        if parent := state["parent"]:
-            with self.lock(parent):
-                if (owner := self.load(parent)) and self._forget_permissions(owner):
-                    self.save(parent, owner)
-
     def handoff(self, args: argparse.Namespace) -> str:
+        result = super().handoff(args)
         with self.lock(args.session):
             state = self._admitted(args.session)
             if self._forget_permissions(state):
                 self.save(args.session, state)
-        return super().handoff(args)
-
-    def _clear(self, key: str, state: dict[str, Any], actions: list[Path], turn: int) -> None:
-        self._forget_permissions(state)
-        super()._clear(key, state, actions, turn)
+        return result
 
 
 class Adapter(AskInChat):
@@ -182,7 +148,7 @@ class Adapter(AskInChat):
     # Tools that cannot change project files themselves. An agent they start has its own role.
     other_tools = (
         "create_goal", "get_goal", "list_agent_models", "list_mcp_resource_templates", "list_mcp_resources",
-        "read_mcp_resource", "request_user_input", "spawn_agent", "update_goal", "update_plan", "view_image", "web_search",
+        "read_mcp_resource", "spawn_agent", "update_goal", "update_plan", "view_image", "web_search",
         # Codex 0.180.0 puts the group in front of these names, but not of the others.
         "multi_agent_v1close_agent", "multi_agent_v1resume_agent", "multi_agent_v1send_input", "multi_agent_v1wait_agent",
     )
@@ -278,11 +244,17 @@ class Adapter(AskInChat):
             (folder / EDIT_CHECK).touch()  # Shows the doctor that this session's calls are checked.
         command = str((event.get("tool_input") or {}).get("command") or "")
         if event.get("tool_name") == "Bash":
-            if self._is_doctor(command):
-                return {}
             patch = _SHELL_PATCH.fullmatch(command)
             if patch and f"\n{patch[2]}\n" not in f"\n{patch[3]}":
                 event = {**event, "tool_name": "apply_patch", "tool_input": {"command": patch[3]}}
+            elif re.search(r"apply_?patch", command) and "*** Begin Patch" in command:
+                # Codex can report an edit as a shell call instead of a patch.
+                reply = super().policy(event)
+                if reply or not super().policy({**event, "tool_name": "apply_patch", "tool_input": {}}):
+                    return reply
+                return self.ask(event, self.load(claude_hook._actor(event)), (
+                    "This form of a patch cannot be checked against assigned paths. "
+                    "Send it as `apply_patch <<'EOF'` with nothing before or after it."))
         return super().policy(event)
 
     def watch(self, event: dict[str, Any], key: str) -> dict[str, Any]:

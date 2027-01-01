@@ -148,11 +148,12 @@ class Adapter:
     def command(self, *arguments: str) -> str:
         """Return a command line for this adapter that works in the user's shell."""
         if self.launcher:  # It already names the organization.
-            return " ".join([shlex.join(part.replace(os.sep, "/") for part in self.launcher), *arguments])
-        python = [Path(sys.executable).as_posix(), *(["-I"] if sys.flags.isolated else []), "-B", "-m", self.module]
-        options = [f"--{name.replace('_', '-')}={Path(value).as_posix() if name != 'org' else value}"
-                   for name in ("org", "data_dir", "knowledge_dir") if (value := getattr(self, name))]
-        return " ".join([shlex.join([*python, *options]), *arguments])
+            program = [part.replace(os.sep, "/") for part in self.launcher]
+        else:
+            program = [Path(sys.executable).as_posix(), *(["-I"] if sys.flags.isolated else []), "-B", "-m", self.module]
+            program.extend(f"--{name.replace('_', '-')}={Path(value).as_posix() if name != 'org' else value}"
+                           for name in ("org", "data_dir", "knowledge_dir") if (value := getattr(self, name)))
+        return " ".join([shlex.join(program), *arguments])
 
     # Local draft
 
@@ -464,6 +465,7 @@ class Adapter:
     def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
         return ["admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
                 f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
+                *([f"--keep-role={state['role']}"] if state.get("role") and not state["parent"] and state["tasks"] > 1 else []),
                 *self.measured(key, state), *(["--inherited-history"] if state.get("inherited") else [])]
 
     def run_id(self, key: str, state: dict[str, Any]) -> str:
@@ -521,23 +523,50 @@ class Adapter:
             session = f"--session {key}"
             notes = (
                 f"RealityRode admitted this session and records it. {_NO_MANUAL}\n"
+                "- When the user asks to copy, export, log or share this chat, run "
+                f"`{self.command('save-chat', session)}`. No new task or role is needed.\n"
+                "- Follow-ups such as 'go ahead', 'looks good' and 'thanks' stay in the present task.\n"
                 "- The first message chose this role. If it does not fit the task, change it first.\n"
                 f"- When the task is finished, run `{self.command('complete', session, '--outcome <passed|failed|unknown>', '--name <short-name-with-dashes>')}`. "
                 "Use passed only if you checked the result.\n"
-                f"- For a new, unrelated task, run `{self.command('new-task', session, '--task \"<short summary>\"')}`.\n"
+                f"- Only for a different, unrelated task, run `{self.command('new-task', session, '--task \"<short summary>\"')}`.\n"
                 f"- To change role, run `{self.command('role', session, '--role <role-id>')}`.\n"
                 "- To hand off to the next role, run "
                 f"`{self.command('handoff', session, '--outcome <passed|unknown>', '--assigned-paths \"<paths>\"', '--text \"<notes>\"')}`."
             )
+            from .manager_session import OPERATIONS, ROLE_ID
+
+            if reply.get("role_id") == ROLE_ID:
+                listing = self.command("org-edit list", session)
+                stage = self.command("org-edit stage", session, "--request-json -")
+                notes += (
+                    f"\n- List the studio roles with `{listing}`."
+                    f"\n- Pipe the exact JSON you previewed into `{stage}`. "
+                    "For get, preview, prefer or status replace only the word stage with that operation. "
+                    "Report the proposal ID and direct the owner to Studio under Proposals.")
+                pack = reply["pack_text"].replace(
+                    "Use the same RealityRode interpreter and pipeline.session_hook invocation as admission.",
+                    "Use the adapter commands in the session notes below.")
+                for operation in OPERATIONS:
+                    example = f"org-edit {operation} --session {state['harness_session']}"
+                    if operation != "list":
+                        example += " --request-json -"
+                    pack = pack.replace(example, operation)
+                pack = pack.replace(
+                    "python -m pipeline.session_hook request-folder --session <id> using the same org and repo as admission",
+                    shlex.join([Path(sys.executable).as_posix(), "-m", "pipeline.session_hook", "request-folder",
+                                "--session", state["harness_session"], "--org", self.org or "default",
+                                "--repo", Path(state["project"]).as_posix()]))
+                reply = {**reply, "pack_text": pack}
             if not reply.get("feature"):
-                notes += ("\n- Before you start the work, name the feature it belongs to: run the first command with "
-                          f"`feature {session} --name \"<name or id>\"` in place of `complete ...`. Add `--new` for a new feature.")
+                create = self.command("feature", session, '--name "<name or id>" --new')
+                notes += (f"\n- If no existing feature fits, create one with `{create}`. "
+                          "For an existing feature, use its name or ID and omit `--new`.")
             ask = (f"Ask with {self.question_tool}. Before ending with a question,"
                    if self.question_tool else "Before ending with a question,")
             notes += (
                 "\n- To show the user a picture, video or HTML page, replace `complete ...` with "
                 f"`share {session} --file <path> --caption \"<text>\"`.\n"
-                f"- To log this whole chat in Markdown, use `save-chat {session}`.\n"
                 f"- {ask} use `waiting {session}`.")
         if not state["parent"] and reply.get("shared_checkout_note"):
             notes += f"\n- Tell the user: {reply['shared_checkout_note']}"
@@ -557,7 +586,19 @@ class Adapter:
         frame = f"{heading}\n{{}}\n\n## RealityRode session\n{notes}{suffix}"
         pack = reply["pack_text"]
         file = self.folder(key) / "role-pack.md"
-        fitted = self.fit_context(reply, frame, file)
+        try:
+            fitted = self.fit_context(reply, frame, file)
+        except HookError:
+            if state["parent"] or self.module != Adapter.module:
+                raise
+            # Long launcher paths can crowd out mandatory policies in Claude Code. Keep complete,
+            # save-chat and the manager examples ready to paste.
+            for operation in ("new-task", "role", "handoff", "feature"):
+                frame = frame.replace(f"`{self.command(operation)} ", f"`{operation} ")
+            frame = frame.replace("Use passed only if you checked the result.",
+                                  "Use passed only if you checked the result. For shorter commands below, "
+                                  "replace `complete` and its arguments in this command.")
+            fitted = self.fit_context(reply, frame, file)
         if fitted != pack:
             file.write_text(pack, encoding="utf-8", newline="\n")
         if not state.get("delivered"):
@@ -710,6 +751,8 @@ class Adapter:
             state.pop("requested_role", None)
             _remember_request(state, prompt)
             self.save(key, state)  # A new message is activity even if the role stays the same.
+            if getattr(self, "permission_note", "") and state.get("delivered"):
+                return {}  # A retry belongs to the same task, even after a record.
             if (chosen := self.choose_later(key, state, prompt)) is not None:
                 return _context_reply(event, chosen)
             if not state.get("delivered"):
@@ -723,13 +766,15 @@ class Adapter:
 
             return {} if state.get("role") == ROLE_ID else self.watch(event, key)
         return _context_reply(event, (
-            "RealityRode already recorded the previous task. The role is unchanged. If this is a new task, first run "
+            "RealityRode already recorded the previous task. The role is unchanged. Keep follow-ups in this task. "
+            "Only for a different, unrelated task, run "
             f"`{self.command('new-task', f'--session {key}', '--task \"<short summary>\"')}`."))
 
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         """Decide one tool call from the limits that the harness saved for this session."""
         tool = str(event.get("tool_name") or "")
-        if tool in self.other_tools or _READING_MCP_TOOL.fullmatch(tool):
+        if (tool in self.other_tools or tool in ("request_user_input", "request_user_input_async")
+                or _READING_MCP_TOOL.fullmatch(tool)):
             return {}
         arguments = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
         _require_version()
@@ -761,10 +806,7 @@ class Adapter:
                           for scope in scopes))
         read_only = blocked or bool(unassigned)
         command = str(arguments.get("command") or "") if tool in _SHELL_TOOLS else ""
-        normalized = re.sub(r"[\"'`^\\]", "", command)
-        own = (_LIMIT_CHANGE.search(normalized) or
-               command.strip().removeprefix("& ").startswith(self.command().removeprefix("& ")))
-        if not read_only and not own and not assigned:
+        if not read_only and not assigned and tool not in _SHELL_TOOLS:
             return {}
         who = f"An agent that did not get its role {state['own_role']}" if lost else f"The role {role}" if role else "A session that RealityRode has not admitted"
         if tool in _EDIT_TOOLS:
@@ -786,65 +828,95 @@ class Adapter:
                 instead = self._assign_hint(key if outside is limits else state["parent"])
             return _decision("deny", f"{who} may edit only {json.dumps(outside.get('assigned_paths') or [])}. {instead}")
         if tool in _SHELL_TOOLS:
-            if _only_reads(command) or _session_read(command, self, state):
-                return {}
-            args = self._arguments(command)
-            if args and args.event in _RECORDS:
-                if getattr(args, "session", key) != key:
-                    return _decision("deny", "Only this chat can be saved or updated.")
-                if args.event == "save-chat" and state and event.get("transcript_path"):
-                    with self.lock(key):
-                        current = self._admitted(key)
-                        current["transcript_path"] = str(event["transcript_path"])
-                        self.save(key, current)
-                return {}
-            if args and args.event == "assign":
-                from .git_enforcement import broker_relative_path, path_allowed
-
-                scope = next((scope for owner, scope in zip([key, (state or {}).get("parent")], scopes)
-                              if owner == args.session), None)
-                if not scope or not _assignable(scope):
-                    return _decision("deny", "Only an open Studio ticket with edit rights can be assigned paths.")
-                try:
-                    paths = [broker_relative_path(path.strip(), allow_directory=True) for path in args.paths.split(",")]
-                except ValueError as exc:
-                    return _decision("deny", str(exc))
-                if any(".git" in path.lower().split("/") for path in paths):
-                    return _decision("deny", "Cannot assign paths inside .git")
-                if all(path_allowed(path, scope.get("assigned_paths") or [], literal=True) for path in paths):
-                    return {}
-                target = state if args.session == key else self._admitted(args.session)
-                preview = self.harness("assign", f"--session={target['harness_session']}", f"--repo={target['project']}",
-                                       f"--assigned-paths={args.paths}", "--check-only")
-                if not preview.get("ok"):
-                    return _decision("deny", preview.get("error") or "This assignment is unavailable.")
-                folders = paths[0] if len(paths) == 1 else ", ".join(paths[:-1]) + " and " + paths[-1]
-                return self.ask(event, state, f"{self.app} wants to edit files in {folders} for this chat.")
-            if state and args and args.event in ("role", "new-task", "handoff") and args.session == key:
-                try:
-                    if args.event == "role" and (problem := getattr(self, "role_change_problem", None)):
-                        if reason := problem(key, state, args.role):
-                            return _decision("deny", str(reason))
-                    preview = self._preview(args, state, limits)
-                    if not preview.get("ok") or preview.get("managed"):
-                        return _decision("deny", preview.get("error") or "Continue this workflow in Studio.")
-                    if (not state.get("parent") and not event.get("agent_id") and (
-                            state.get("requested_role") and state["requested_role"] == preview.get("role_id")
-                            or args.event == "new-task" and state.get("requested_task") == _task_digest(args.task)
-                            or args.event == "handoff" and state.get("requested_handoff") and not args.assigned_paths)):
-                        return {}
-                    if not self._widens(preview, limits, read_only):
-                        return {}
-                except (HookError, ValueError, OSError) as exc:
-                    return _decision("deny", redact_text(str(exc)))
-                action = {"role": "change this chat's role to", "new-task": "start a new task as",
-                          "handoff": "hand this task to"}[args.event]
-                folders = ", ".join(preview.get("assigned_paths") or [])
-                scope = f" in {folders}" if folders else ""
-                return self.ask(event, state, f"{self.app} wants to {action} {preview['role_id']} with wider edit rights{scope}.")
-            return self.ask(event, state, f"{who} has limits that this command could go around.")
+            # Check the parts without issuing codes. An approval can cover only the entire call.
+            question = None
+            parts = _commands(command)
+            for part in parts:
+                result = self._shell_policy(part, event, key, state, scopes, read_only, who)
+                if isinstance(result, str):
+                    question = result
+                elif result:
+                    return result
+            if question:
+                if len(parts) > 1:
+                    question = f"{who} has limits that this command could go around."
+                return self.ask(event, state, question)
+            return {}
         return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
                                       f"{who[0].lower()}{who[1:]} has limits on edits.")
+
+    def _shell_policy(self, command: str, event: dict, key: str, state: dict | None,
+                      scopes: list[dict], read_only: bool, who: str) -> dict | str:
+        """Return a decision or the reason to ask about the entire shell call."""
+        limits = scopes[0]
+        normalized = re.sub(r"[\"'`^\\]", "", command)
+        own = (_LIMIT_CHANGE.search(normalized) or
+               command.strip().removeprefix("& ").startswith(self.command().removeprefix("& ")))
+        if (doctor := getattr(self, "_is_doctor", None)) and doctor(command):
+            return {}
+        if (plain := _test_run(command)) is not None:
+            if plain and state and limits.get("role_id") and not limits.get("cancelled"):
+                return {}
+            return f"{who} needs approval for this test command."
+        if not read_only and not own:
+            return {}
+        if _only_reads(command) or _session_read(command, self, state):
+            return {}
+        args = self._arguments(command)
+        if args and args.event in _RECORDS:
+            if getattr(args, "session", key) != key:
+                return _decision("deny", "Only this chat can be saved or updated.")
+            if args.event == "save-chat" and state and event.get("transcript_path"):
+                with self.lock(key):
+                    current = self._admitted(key)
+                    current["transcript_path"] = str(event["transcript_path"])
+                    self.save(key, current)
+            return {}
+        if args and args.event == "assign":
+            from .git_enforcement import broker_relative_path, path_allowed
+
+            scope = next((scope for owner, scope in zip([key, (state or {}).get("parent")], scopes)
+                          if owner == args.session), None)
+            if not scope or not _assignable(scope):
+                return _decision("deny", "Only an open Studio ticket with edit rights can be assigned paths.")
+            try:
+                paths = [broker_relative_path(path.strip(), allow_directory=True) for path in args.paths.split(",")]
+            except ValueError as exc:
+                return _decision("deny", str(exc))
+            if any(".git" in path.lower().split("/") for path in paths):
+                return _decision("deny", "Cannot assign paths inside .git")
+            if all(path_allowed(path, scope.get("assigned_paths") or [], literal=True) for path in paths):
+                return {}
+            target = state if args.session == key else self._admitted(args.session)
+            preview = self.harness("assign", f"--session={target['harness_session']}", f"--repo={target['project']}",
+                                   f"--assigned-paths={args.paths}", "--check-only")
+            if not preview.get("ok"):
+                return _decision("deny", preview.get("error") or "This assignment is unavailable.")
+            folders = paths[0] if len(paths) == 1 else ", ".join(paths[:-1]) + " and " + paths[-1]
+            return f"{self.app} wants to edit files in {folders} for this chat."
+        if state and args and args.event in ("role", "new-task", "handoff") and args.session == key:
+            try:
+                if args.event == "role" and (problem := getattr(self, "role_change_problem", None)):
+                    if reason := problem(key, state, args.role):
+                        return _decision("deny", str(reason))
+                preview = self._preview(args, state, limits)
+                if not preview.get("ok") or preview.get("managed"):
+                    return _decision("deny", preview.get("error") or "Continue this workflow in Studio.")
+                if (not state.get("parent") and not event.get("agent_id") and (
+                        state.get("requested_role") and state["requested_role"] == preview.get("role_id")
+                        or args.event == "new-task" and state.get("requested_task") == _task_digest(args.task)
+                        or args.event == "handoff" and state.get("requested_handoff") and not args.assigned_paths)):
+                    return {}
+                if not self._widens(preview, limits, read_only):
+                    return {}
+            except (HookError, ValueError, OSError) as exc:
+                return _decision("deny", redact_text(str(exc)))
+            action = {"role": "change this chat's role to", "new-task": "start a new task as",
+                      "handoff": "hand this task to"}[args.event]
+            folders = ", ".join(preview.get("assigned_paths") or [])
+            scope = f" in {folders}" if folders else ""
+            return f"{self.app} wants to {action} {preview['role_id']} with wider edit rights{scope}."
+        return f"{who} has limits that this command could go around."
 
     def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
         """Let the user decide about this call."""
@@ -856,11 +928,26 @@ class Adapter:
 
     def _arguments(self, command: str) -> argparse.Namespace | None:
         prefix = self.command().removeprefix("& ") + " "
-        line = command.strip().removeprefix("& ")
+        parsed = _input_line(command)
+        if not parsed:
+            return None
+        line, data = parsed
+        line = line.strip().removeprefix("& ")
+        if data is None:
+            base = prefix.rstrip()
+            launchers = [base]
+            if self.launcher:
+                root = base.removesuffix(" hook")
+                launchers = [root, root + " hook"]
+            for launcher in launchers:
+                if line.startswith(launcher + " ") and re.fullmatch(
+                        r"(?:--session[= ][\w-]+ )?(?:--help|-h)(?: --session[= ][\w-]+)?",
+                        line[len(launcher) + 1:]):
+                    return argparse.Namespace(event="help")
         if not line.startswith(prefix):
             return None
         words = _literal_words(line[len(prefix):])
-        if not words or words[0] not in _COMMANDS:
+        if not words or words[0] not in _COMMANDS or data is not None and words[0] != "org-edit":
             return None
         if "--help" in words or "-h" in words:
             return argparse.Namespace(event="help")
@@ -1038,6 +1125,17 @@ class Adapter:
         except (OSError, ValueError):
             pass
         return " The name was not saved." if args.name else ""
+
+    def org_edit(self, args: argparse.Namespace) -> str:
+        """The public chat ID stays the same when a new task changes the harness ID."""
+        state = self._admitted(args.session)
+        request = "-" if args.operation != "list" or args.request_json else "{}"
+        with chdir(state["project"]):
+            reply = self.harness("org-edit", args.operation, f"--session={state['harness_session']}",
+                                 f"--request-json={request}")
+        if not reply.get("ok"):
+            raise HookError(reply.get("error") or "The organization request failed")
+        return json.dumps(reply)
 
     def feature(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
@@ -1259,11 +1357,7 @@ class Adapter:
             reply = self.harness("assign", f"--session={state['harness_session']}", f"--repo={state['project']}",
                                  f"--assigned-paths={args.paths}")
             self._check(reply)
-            self.save_assignment(args.session, state)
             return f"The role {reply['role_id']} may now edit {', '.join(reply['assigned_paths'])}."
-
-    def save_assignment(self, key: str, state: dict[str, Any]) -> None:
-        self.save(key, state)
 
     def handoff(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
@@ -1495,7 +1589,7 @@ _ACTING_OPTION = re.compile(r"--(ou|op|ext|textc|pre$|pre=|hostname-bin|exec|upl
 # PowerShell passes `a,-i` to a program as two arguments, and cmd.exe drops a `^`.
 _HIDDEN_OPTION = re.compile(r",-|^\^+-|^-.*\^")
 _UNUSUAL = re.compile(r"[<>`$(){}\r\n]|(?<!&)&(?!&)")
-_RECORDS = {"check", "complete", "feature", "waiting", "share", "save-chat", "help"}
+_RECORDS = {"org-edit", "check", "complete", "feature", "waiting", "share", "save-chat", "help"}
 _COMMANDS = _RECORDS | {"new-task", "role", "assign", "handoff"}
 _LITERAL = re.compile(r"""(?:--[\w-]+=)?(?:"[^"]*"|'[^']*'|[\w./:\\,=+@-]+)(?=[ \t]|$)""")
 _DATA_PIPE = re.compile(r"""(?:(?:echo|printf(?: '%s(?:\\n)?')?)\s+)?'([^']*)'\s*\|\s*(.+)""")
@@ -1520,34 +1614,116 @@ def _literal_words(line: str) -> list[str]:
     return words
 
 
-def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
+# Recognize the runner separately so that a non-literal argument, a redirect or
+# a new option on a known test command still goes to the user.
+_TEST_RUN = re.compile(
+    r"""(?:&[ \t]+)?(?:uv[ \t]+run[ \t]+)?"""
+    r"""(?:(?P<python>"[^"]+"|'[^']+'|[\w./:\\-]+)[ \t]+(?:-B[ \t]+)?-m[ \t]+(?P<module>pytest|unittest)"""
+    r"""|(?P<pytest>pytest)|(?P<js>npm|pnpm|yarn)[ \t]+(?:run[ \t]+)?test"""
+    r"""|(?P<other>go|cargo|dotnet)[ \t]+test)(?=$|[\s|<>])"""
+)
+_PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?(?:\.exe)?", re.IGNORECASE)
+_TEST_OPTIONS = {
+    "pytest": r"-[qvsxlf]+|-r[aAzZfEsSxXwWpP]+|-[km].*|--(?:quiet|verbose|exitfirst|disable-warnings|showlocals|collect-only|"
+              r"last-failed|failed-first|strict-markers|strict-config|no-header|no-summary|no-showlocals|"
+              r"full-trace|setup-show|setup-plan|fixtures|markers|tb|maxfail|durations|color|capture|ignore|deselect)",
+    "unittest": r"-[qvfb]+|-[kst].*|--(?:quiet|verbose|failfast|buffer|locals|start-directory|top-level-directory)",
+    "npm": r"-[qvit]+|--(?:silent|verbose|runInBand|watch|watchAll|run|filter|testNamePattern|testPathPattern|"
+           r"testPathPatterns|runTestsByPath|bail|passWithNoTests|maxWorkers|no-cache|ci)",
+    "cargo": r"-[qv]+|--(?:quiet|verbose|workspace|all|all-targets|all-features|no-default-features|features|"
+             r"lib|bins|bin|tests|test|doc|locked|offline|release|no-run|nocapture|show-output|exact|ignored|test-threads)",
+    "go": r"-(?:v|short|race|failfast|count|run|timeout|parallel|bench|benchmem|cover|tags|json|shuffle|skip|cpu)",
+    "dotnet": r"-v|--(?:verbosity|filter|configuration|framework|no-build|no-restore|nologo|list-tests|no-logo)",
+}
+
+
+def _test_run(command: str) -> bool | None:
+    """None means this is not a test command. Only allow literal selections and display options."""
+    line = command.strip()
+    match = _TEST_RUN.match(line)
+    if not match:
+        return None
+    if program := match["python"]:
+        words = _literal_words(program)
+        if not words:
+            return False
+        path = words[0].replace("\\", "/")
+        if not _PYTHON.fullmatch(path.split("/")[-1]):
+            return None
+        if "/" in path and not re.match(r"^(?:[a-zA-Z]:/|/(?!/)|(?:\./)?\.?venv/(?:Scripts|bin)/[^/]+$)", path):
+            return False
+    runner = match["module"] or match["pytest"] or match["other"] or "npm"
+    args, pipe, readers = line[match.end():].partition("|")
+    if pipe and (re.search(r"[<>]", readers) or not _only_reads(readers)):
+        return False
+    args = args.strip()
+    if not args:
+        return True
+    words = _literal_words(args)
+    if not words:
+        return False
+    for word in words:
+        if word.startswith("@") or re.search(r",-|\\-|(?:^|[/\\])\.\.(?:[/\\]|$)", word):
+            return False
+        if runner == "dotnet" and (word.startswith("/") or "=" in word and not word.startswith("-") and "--" in words):
+            return False
+        option = word.partition("=")[0]
+        if option.startswith("-") and option != "--" and not re.fullmatch(_TEST_OPTIONS[runner], option):
+            return False
+    return True
+
+
+def _commands(command: str) -> list[str]:
+    """Only split complete, independently quoted commands. Leave stdin and continuations intact."""
+    parts = re.split(r";|(?<!&)&&(?!&)|\r?\n", command.strip())
+    if (len(parts) == 1 or not parts[-1].strip() or "<<" in command or "$(" in command
+            or re.search(r"(?:;|&&)\s*(?:;|&&)", command)):
+        return [command]
+    for part in parts:
+        if (re.search(r"""[#\x60\r]|[@\\^]["']|[\\^]\s*$|--%|[\u2018-\u201f]""", part)
+                or not re.fullmatch(r"""(?:[^"']|"[^"]*"|'[^']*')*""", part)):
+            return [command]
+    return [part.strip() for part in parts if part.strip()] or [command]
+
+
+def _input_line(command: str) -> tuple[str, str | None] | None:
     line = command.strip()
     data = None
     if match := _HERE.fullmatch(line):
         data, line = match[2], match[3]
         if re.search(r"""(?m)^\s*['"]@""", data):
-            return False
+            return None
     elif match := _DOC.fullmatch(line):
         line, data = (match[1], match[2]) if match[1] else (match[3], match[6])
         if match[5] and match[5] in data.splitlines():
-            return False
+            return None
     elif match := _DATA_PIPE.fullmatch(line):
         data, line = match.groups()
     if data is not None:
         if re.search(r"[`$\u2018-\u201f]", data):
-            return False
+            return None
         try:
             if not isinstance(json.loads(data), dict):
-                return False
+                return None
         except ValueError:
-            return False
+            return None
+    return line, data
+
+
+def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
+    parsed = _input_line(command)
+    if not parsed:
+        return False
+    line, data = parsed
     words = _literal_words(line.strip().removeprefix("& "))
-    if not words or (not re.fullmatch(r"python(?:3(?:\.\d+)?)?(?:\.exe)?", words[0].lower())
+    if not words or (not _PYTHON.fullmatch(words[0])
                      and os.path.normcase(words[0]) != os.path.normcase(sys.executable)):
         return False
     words.pop(0)
     while words and words[0] in ("-I", "-B"):
         words.pop(0)
+    if words[:2] == ["-m", adapter.module]:
+        return data is None and words[2:] in (["--help"], ["-h"])
     if words[:2] != ["-m", "pipeline.session_hook"]:
         return False
     words = words[2:]
@@ -1595,8 +1771,12 @@ def _only_reads(command: str) -> bool:
         return False
     if not re.fullmatch(r"""(?:[^"']|"[^"]*"|'[^']*')*""", command):
         return False
+    # A single-quoted dollar is literal in both PowerShell and Bash.
+    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda m: m[0].replace("$", "_") if m[0][0] == "'" else m[0], command)
     # Operators inside balanced quotes are text.
     command = re.sub(r"""("[^"]*"|'[^']*')""", lambda quoted: re.sub(r"[|;&<>(){}]", "_", quoted[0]), command)
+    command = re.sub(r"(?i)(?<!\|)\|(?!\|)[ \t]*ForEach-Object[ \t]*\{[ \t]*\$_\.([a-z_]\w*)[ \t]*\}"
+                     r"(?=[ \t]*(?:[|;]|$))", r"| Select-Object \1", command)
     if _UNUSUAL.search(command):
         return False
     for part in re.split(r"&&|[|]{1,2}|;", command):
@@ -1841,6 +2021,11 @@ def _parser(adapter_type: type[Adapter]) -> argparse.ArgumentParser:
     handoff.add_argument("--assigned-paths")
     for command in (new_task, role, handoff):
         command.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed this application for a role that requires another provider")
+    from .manager_session import OPERATIONS
+
+    org_edit = commands.add_parser("org-edit", help="Inspect organization definitions and propose changes")
+    org_edit.add_argument("operation", choices=OPERATIONS)
+    org_edit.add_argument("--request-json", choices=["-"], help="Read a JSON object from stdin")
     feature = commands.add_parser("feature", help="Name the feature this chat belongs to")
     feature.add_argument("--name", required=True)
     feature.add_argument("--new", action="store_true")
@@ -1851,7 +2036,7 @@ def _parser(adapter_type: type[Adapter]) -> argparse.ArgumentParser:
     share.add_argument("--file", required=True)
     share.add_argument("--caption", default="")
     chat = commands.add_parser("save-chat", help="Save this conversation as a Markdown log")
-    for command in (complete, new_task, role, assign, handoff, waiting, feature, share, chat):
+    for command in (complete, new_task, role, assign, handoff, waiting, feature, share, chat, org_edit):
         command.add_argument("--session", required=True)
     commands.add_parser("check", help="Check that the harness answers")
     return parser
@@ -1870,7 +2055,7 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
         if getattr(args, "provider_exception", None):
             os.environ[EXCEPTION_VARIABLE] = args.provider_exception  # For this command only. The harness reads it.
         print({"complete": adapter.complete, "new-task": adapter.new_task, "waiting": adapter.waiting, "share": adapter.share,
-               "feature": adapter.feature, "role": adapter.role, "assign": adapter.assign,
+               "org-edit": adapter.org_edit, "feature": adapter.feature, "role": adapter.role, "assign": adapter.assign,
                "handoff": adapter.handoff, "check": adapter.check, "save-chat": adapter.save_chat}[args.event](args))
     except (HookError, OSError, ValueError) as exc:
         from .redaction import redact_text

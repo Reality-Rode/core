@@ -1,10 +1,13 @@
 """Explicit user assignments take precedence over the work described after them."""
+import io
 import json
-from types import SimpleNamespace
+import shlex
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from pipeline import claude_hook, codex_hook, manager_session, named_role
 from test_claude_hook import SESSION, host
@@ -178,32 +181,66 @@ def test_unassigned_chat(studio, monkeypatch, tmp_path, adapter_type):
 
 
 @pytest.mark.parametrize("adapter_type", [claude_hook.Adapter, codex_hook.Adapter])
-def test_draft_from_chat(studio, monkeypatch, tmp_path, adapter_type):
+def test_draft_from_chat(studio, monkeypatch, tmp_path, adapter_type, capsys):
     from test_organization_manager import markdown
     from test_needless_codes import decision
 
     _, project, assigned = studio
     monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-    adapter = adapter_type(SimpleNamespace(org="game", data_dir=None, knowledge_dir=None, launcher=None))
-    adapter.root = tmp_path / "drafts"
+    monkeypatch.setattr(claude_hook, "record_root", lambda _: tmp_path)
+    launcher = [str(tmp_path / "test tools/python.exe"), "-B", str(tmp_path / "hook scripts/realityrode.py"),
+                "--org=game", "hook"]
+    adapter = adapter_type(SimpleNamespace(org="game", data_dir=None, knowledge_dir=None, launcher=launcher))
     event = dict(session_id="chat", cwd=str(assigned), hook_event_name="UserPromptSubmit")
+    adapter.prompt(dict(event, prompt="Be the producer"))
     reply = adapter.prompt(dict(event, prompt="Draft a role for a sound designer"))
     assert MANAGER in str(reply) and "Proposals" in str(reply)
+    assert adapter.load("chat")["harness_session"] == "chat-task-2"
+    notes = reply["hookSpecificOutput"]["additionalContext"]
+    listing = adapter.command("org-edit list --session chat")
+    stage = adapter.command("org-edit stage --session chat --request-json -")
+    assert listing in notes and stage in notes
+    assert "same interpreter" not in notes and "as admission" not in notes
+    assert "org-edit list --session chat-task" not in notes
+    if sys.platform == "win32":
+        # Codex uses PowerShell on Windows, Claude Code uses Bash.
+        start = "& '" if adapter_type is codex_hook.Adapter else "'"
+        assert listing.startswith(start) and stage.startswith(start)
+    assert adapter.command("save-chat --session chat") in notes.split("## RealityRode session")[-1].splitlines()[2]
+    assert decision(adapter, listing.replace("--session chat", "--session other")) == "deny"
+    assert decision(adapter, stage.replace("--session chat", "--session other")) == "deny"
     denied = adapter.policy(dict(event, tool_name="Edit", tool_input={"file_path": "menu.txt"}))
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
     request = dict(kind="role", target_id="role-sound-designer", artifact_markdown=markdown(
         "role", "role-sound-designer", title="Sound Designer"))
     (project / "unrelated.txt").write_text("other chat")
-    for operation, payload in [("list", {}), ("preview", request), ("prefer", {
-            "roles": {"role-producer": [{"use": ["openai"]}]}}), ("stage", request)]:
+
+    def run(operation, payload):
         data = json.dumps(payload)
-        command = f"@'\n{data}\n'@ | python -m pipeline.session_hook org-edit {operation} --session chat --request-json -"
-        assert decision(adapter, command) == "run", operation
-        result = adapter.harness("org-edit", operation, "--session=chat", "--request-json=" + data)
+        command = listing if operation == "list" else stage.replace("stage", operation)
+        shell = command if operation == "list" else f"@'\n{data}\n'@ | {command}"
+        assert decision(adapter, shell) == "run", operation
+        monkeypatch.setattr(sys, "stdin", io.StringIO(data))
+        args = ["--org=game", *shlex.split(command.split(" hook ")[1])]
+        assert claude_hook.main(args, launcher=launcher, adapter_type=adapter_type) == 0
+        result = json.loads(capsys.readouterr().out)
         assert result["ok"], result
+        return result
+
+    assert any(doc["target_id"] == "role-producer" for doc in run("list", {})["documents"])
+    run("get", {"kind": "role", "target_id": "role-producer"})
+    run("preview", request)
+    run("prefer", {"roles": {"role-producer": [{"use": ["openai"]}]}})
+    result = run("stage", request)
+    assert run("status", {"id": result["proposal"]["id"]})["proposal"] == result["proposal"]
     assert result["proposal"]["id"] and result["proposal"]["owner_review_required"]
     assert result["proposal"]["id"] in result["review"] and "Proposals" in result["review"]
-    assert adapter.harness("record", "--session=chat", "--actions=read_file", "--outcome=passed")["passed"]
+    assert adapter.harness("record", "--session=chat-task-2", "--actions=read_file", "--outcome=passed")["passed"]
+    save = adapter.prompt(dict(event, prompt="Copy this whole conversation into a single log I can send the dev team of reality rode"))
+    assert "save-chat" not in str(save)
+    assert adapter.load("chat")["role"] == MANAGER
+    reply = adapter.prompt(dict(event, session_id="other", prompt="List the roles in our studio"))
+    assert MANAGER in str(reply) and adapter.command("org-edit list --session other") in reply["hookSpecificOutput"]["additionalContext"]
 
 
 ORDINARY = [
@@ -300,3 +337,50 @@ def test_ordinary_be_request_can_start_a_task(host):
 
     command = adapter.command("new-task", "--session", SESSION, '--task "Please be brief and fix the menu"')
     assert host.policy("Bash", command=command)[0] != "deny"
+
+
+@pytest.mark.parametrize("adapter_type", [claude_hook.Adapter, codex_hook.Adapter])
+def test_template_specialists(studio, monkeypatch, tmp_path, adapter_type):
+    from test_team_admission import _document
+    from test_needless_codes import decision
+    from pipeline import session_hook
+
+    root, project, assigned = studio
+    monkeypatch.setattr(claude_hook, "find_code_root", lambda: root)
+    org = root / "orgs/game"
+    knowledge = org / "knowledge"
+    manifest = yaml.safe_load((org / "org.yaml").read_text(encoding="utf-8"))
+    artists = {"role-3d-character-artist": ["Characters/"], "role-3d-environment-artist": ["World/"]}
+    for role in artists:
+        _document(knowledge, role, "role", title=role[5:].replace("-", " ").title(),
+                  required_ids=["policy-assigned-paths"])
+    _document(knowledge, "role-writer", "role", title="Technical Writer", forbidden=["edit-code"])
+    manifest["active_roles"].extend([*artists, "role-writer"])
+    (org / "org.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
+    _document(knowledge, "game-delivery", "workflow", steps=session_hook.STUDIO_STEPS, ticket_roles=artists,
+              docs_editors={"game-dev-studio": ["role-writer", "role-producer"]})
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    adapter = adapter_type(SimpleNamespace(org="game", data_dir=None, knowledge_dir=None, launcher=None))
+    adapter.root = tmp_path / "drafts"
+    event = dict(session_id="chat", cwd=str(assigned), hook_event_name="UserPromptSubmit")
+    first = adapter.prompt(dict(event, prompt="be the 3d charcter artist"))
+    limits = adapter.limits("chat", adapter.load("chat"))
+    assert limits["role_id"] == "role-3d-character-artist", first
+    assert limits["studio_mode"] == "ticket" and not limits.get("assigned_paths")
+    assert decision(adapter, adapter.command("assign --session chat --paths Characters/")) == "ask"
+    assert decision(adapter, adapter.command("assign --session chat --paths World/")) == "deny"
+    adapter.prompt(dict(event, prompt="Switch to environment artist"))
+    assert adapter.load("chat")["role"] == "role-3d-environment-artist"
+    assert "role-3d-character-artist" in adapter.role(SimpleNamespace(session="chat", role="role-3d-character-artist"))
+    adapter.prompt(dict(event, prompt="Switch to technical writer"))
+    assert adapter.load("chat")["role"] == "role-writer"
+    adapter.prompt(dict(event, prompt="Switch to gameplay engineer"))
+    adapter.prompt(dict(event, prompt="you're right, go ahead"))
+    args = SimpleNamespace(session="chat", task="you're right, go ahead", event="new-task", provider_exception=None)
+    state = adapter.load("chat")
+    assert adapter._preview(args, state, adapter.limits("chat", state))["role_id"] == "role-gameplay-engineer"
+    adapter.new_task(args)
+    assert adapter.load("chat")["role"] == "role-gameplay-engineer"
+    args.task = "Be the QA tester"
+    adapter.new_task(args)
+    assert adapter.load("chat")["role"] == "role-qa-tester"

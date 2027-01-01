@@ -1026,7 +1026,7 @@ def _role_feedback_instructions(state: dict[str, Any]) -> str:
         '`self` only when “you” clearly refers to the current admitted role. '
         "Ask one short question if the target or reusable rule is unclear. Skip one-time directions, "
         "opt-outs, quoted or pasted material, logs, tool outputs, agent messages and handoffs. "
-        "Use the same interpreter, environment and directory as admission. Run "
+        "Run "
         f"`{command}`, reusing admission's --repo argument if supplied. Send one JSON "
         "object on stdin with these three required fields "
         '`{"role":"Reviewer","rule":"Include a minimal example for each bug finding.",'
@@ -1627,6 +1627,8 @@ def suggest_role(
         found, all_scores = wide.get("suggested_role"), wide.get("scores") or {}
         inside = max((all_scores.get(role, 0.0) for role in scores), default=0.0)
         workflow = workflow_id or _default_workflow(kdir)
+        # Only a routed team can infer a specialist ticket from task keywords.
+        tickets = tickets and team is not None
         if tickets and _asks_for_specialist_review(task):
             reviewer = _specialist_reviewer(task, kdir, workflow, team)
             if reviewer:
@@ -1705,7 +1707,7 @@ def _role_offer(knowledge_dir: Path, workflow_id: str, role: str, team: _TeamAdm
     folders = []
     if ticket:
         path = _workflow_path(knowledge_dir, workflow_id)
-        folders = _parse_frontmatter(path.read_text(encoding="utf-8"))["ticket_roles"][role]
+        folders = _parse_frontmatter(path.read_text(encoding="utf-8")).get("ticket_roles", {}).get(role, [])
     return {"role_id": role, "ticket_folders": folders, "workflows": workflows}
 
 
@@ -2078,7 +2080,7 @@ def _studio_start_role(
         return suggestion
 
     # Code about a specialist's subject is still a programmer's work.
-    tickets = tickets and not any(_phrase_in(_norm_text(text), phrase) for phrase in _PROGRAMMING)
+    tickets = tickets and team is not None and not any(_phrase_in(_norm_text(text), phrase) for phrase in _PROGRAMMING)
     steps = load_workflow_steps(kdir, workflow, team=team)
     editors = {role for role, allowed in _roles_that_may_edit(kdir, team).items()
                if allowed and (role in steps or tickets and _ticket_allowed(kdir, workflow, role, team, []))}
@@ -2226,6 +2228,7 @@ def admit_session(
     provider_exception: str | None = None,
     next_role: str | None = None,
     next_if_unsure: bool = False,
+    keep_role: str | None = None,
     workflow_run_id: str | None = None,
     org_id: str = "default",
     managed_access: Any = None,
@@ -2380,6 +2383,21 @@ def admit_session(
         tickets = auto_role and project is not None and not existing_studio
         suggestion = choose_start_role(task, kdir, effective_wf, team=team, may_edit=may_edit, tickets=tickets)
         chosen = suggestion.get("suggested_role")
+        if (keep_role and auto_role and suggestion.get("ok") and not suggestion.get("named_role")
+                and not suggestion.get("role_problem") and not suggestion.get("requested_roles")
+                and not any(signal.startswith("name:") for signal in suggestion["matched_signals"])):
+            editors = _roles_that_may_edit(kdir, team)
+            eligible = keep_role in steps or tickets and _ticket_allowed(kdir, effective_wf, keep_role, team, [], project)
+            # Keep ordinary work with its owner. Respect read-only requests, explicit reviews
+            # and changes that need a writer when the current role cannot edit.
+            edit = asks_for_a_change(task)
+            review = re.match(r"(?i)^(?:please )?(?:review|audit|test|run the tests)\b", task.strip())
+            if (eligible and keep_role in editors and not review
+                    and not (rules_out_edits(task) and editors[keep_role])
+                    and (editors[keep_role] or not edit and not editors.get(chosen))):
+                chosen = keep_role
+                suggestion = {"ok": True, "suggested_role": chosen, "confidence": 1.0,
+                              "matched_signals": ["existing-assignment"]}
         # Without a matching ticket for the assigned paths, the task gets a workflow role, as before.
         if tickets and suggestion.get("ok") and (
                 _SEVERAL in suggestion["matched_signals"] and parsed_assigned
@@ -2420,9 +2438,7 @@ def admit_session(
         if specialist and specialist not in steps:
             if not use_auto_role:
                 return {"ok": False, "error": "A specialist ticket requires --auto-role and one explicit role ID"}
-            # Pin a no-path assignment as read-only, including for documentation.
-            parsed_assigned = parsed_assigned or []
-            if not _ticket_allowed(kdir, effective_wf, specialist, team, parsed_assigned, project):
+            if not _ticket_allowed(kdir, effective_wf, specialist, team, parsed_assigned or [], project):
                 return {"ok": False, "error": "Assigned paths are outside the specialist ticket scope"}
         state["studio_mode"] = "ticket" if use_auto_role else "workflow"
         target = _studio_target(_studio_manifest(kdir))
@@ -2561,8 +2577,8 @@ def admit_session(
         return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
     _remember_suggestion(state, suggestion)
     if project is not None and not existing_studio:
-        if suggestion.get("named_role") and parsed_assigned is None:
-            parsed_assigned = state["assigned_paths"] = []
+        if parsed_assigned is None and (suggestion.get("named_role") or role_id not in steps):
+            state["assigned_paths"] = []
         _assign_studio_docs(kdir, state, team, parsed_assigned)
         git_attribution.start_step(state, state.get("assigned_paths"))
         session_commits.start(state, project)
@@ -4239,13 +4255,18 @@ def _ticket_allowed(
     project: Path | None = None,
 ) -> bool:
     """Check an explicit Studio specialist without adding it to workflow gates."""
-    if (team is None or workflow_id != STUDIO_WORKFLOW_ID or not _studio_manifest(kdir)
-            or role not in team.route.role_ids or role in team.excluded_ids
+    if (workflow_id != STUDIO_WORKFLOW_ID or not _studio_manifest(kdir)
+            or team is not None and (role not in team.route.role_ids or role in team.excluded_ids)
             or role not in (_org_active_roles(kdir) or set())):
         return False
     path = _workflow_path(kdir, STUDIO_WORKFLOW_ID)
-    tickets = _parse_frontmatter(path.read_text(encoding="utf-8")).get("ticket_roles")
+    workflow = _parse_frontmatter(path.read_text(encoding="utf-8"))
+    tickets = workflow.get("ticket_roles")
     roots = tickets.get(role) if isinstance(tickets, dict) else None
+    editors = workflow.get("docs_editors")
+    enrolled = editors.get(team.route.team_id) if team and isinstance(editors, dict) else None
+    if roots is None and isinstance(enrolled, list) and role in enrolled:
+        return not claims and _roles_that_may_edit(kdir, team).get(role) is False
     if not isinstance(roots, list) or not roots or not isinstance(claims, list):
         return False
     try:
@@ -4266,7 +4287,7 @@ def _ticket_allowed(
 def _existing_ticket_allowed(kdir: Path, state: dict, team: _TeamAdmission) -> bool:
     return (state.get("studio_mode") == "ticket" and not state.get("completed")
             and _ticket_allowed(kdir, state.get("workflow_id"), state.get("role_id"), team,
-                                state.get("assigned_paths"), _studio_folder(state)))
+                                [] if state.get("docs_only") else state.get("assigned_paths"), _studio_folder(state)))
 
 
 def _check_team_session(
@@ -4551,6 +4572,7 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
     p_admit.add_argument("--check-only", action="store_true", help="Report whether the new session would be refused, and change nothing")
+    p_admit.add_argument("--keep-role", help="Keep the previous role for a compatible new task")
     p_admit.add_argument("--next-role", help="The role that the caller switches to right after this, whose provider is checked instead")
     p_admit.add_argument("--next-if-unsure", action="store_true", help="The caller switches only if the task suggests no role")
     p_admit.add_argument("--task", required=True)
@@ -4985,7 +5007,7 @@ def main(argv: list[str] | None = None) -> int:
             experiment_id=args.experiment_id,
             provider=args.provider,
             provider_exception=args.provider_exception,
-            next_role=args.next_role,
+            next_role=args.next_role, keep_role=args.keep_role,
             next_if_unsure=args.next_if_unsure,
             workflow_run_id=args.workflow_run_id,
             org_id=selected,
