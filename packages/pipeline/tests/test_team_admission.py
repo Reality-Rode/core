@@ -462,6 +462,19 @@ def test_studio_starts_plain_changes_with_an_editor(artist_org):
     assert choose("Import the walls from the branch")["suggested_role"] == "role-gameplay-engineer"
 
 
+def test_studio_chooses_the_specialist_with_a_clear_lead(artist_org):
+    org, route = artist_org
+    knowledge = org / "knowledge"
+    team = session_hook._TeamAdmission(route, (), frozenset())
+    _document(knowledge, "role-character", "role", tags=["militia"], routing_keywords=["militia figure"],
+              output_contract="Export the figure", required_ids=["policy-assigned-paths"])
+    _document(knowledge, "role-environment", "role", tags=["blender"], routing_keywords=["export"],
+              required_ids=["policy-assigned-paths"])
+    task = "Model the new militia figure in Blender and export it"
+    assert session_hook._SEVERAL in session_hook.suggest_role(task, knowledge, team=team)["matched_signals"]
+    assert session_hook.choose_start_role(task, knowledge, team=team)["suggested_role"] == "role-character"
+
+
 def test_plain_import_outside_studio_keeps_the_suggestion():
     task = "Import the walls from the branch"
     assert session_hook.choose_start_role(task, ROOT / "knowledge") == session_hook.suggest_role(task, ROOT / "knowledge")

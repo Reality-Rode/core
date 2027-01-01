@@ -1970,12 +1970,12 @@ def _match_opening(
     return opening if gains and not studio else whole  # Studio limits edits by assigned paths, not by the role.
 
 
-
 def _studio_start_role(
     task: str, kdir: Path, workflow: str, team: _TeamAdmission | None, tickets: bool, suggestion: dict[str, Any],
 ) -> dict[str, Any]:
+    """Choose an editor for a Studio change, leaving closely matched specialists to the planning step."""
     signals = suggestion["matched_signals"]
-    if _SEVERAL in signals or any(item.startswith("name:") for item in signals):
+    if any(item.startswith("name:") for item in signals):
         return suggestion
     text = _sanitize_task_for_routing(without_paste(task)).strip()
     if not (asks_for_a_change(task) or _MAKES_RE.match(text) or _STUDIO_EDIT_RE.match(text)):
@@ -1997,12 +1997,13 @@ def _studio_start_role(
     inside = max((scores.get(role, 0.0) for role in steps), default=0.0)
     offered = [role for role, score in scores.items()
                if role not in steps and round(score - inside, 3) >= _CLEARLY_HIGHER]
-    if len(offered) > 1:
+    # _best_role returns scores in descending order.
+    if len(offered) > 1 and round(scores[offered[0]] - scores[offered[1]], 3) < _CLEARLY_HIGHER:
         return suggestion | {"suggested_role": steps[0], "confidence": SUGGESTION_THRESHOLD, "matched_signals": [_SEVERAL]}
     found = match.get("suggested_role")
     # As in suggest_role, a partial role name alone cannot select a specialist ticket.
     if match.get("confidence", 0.0) >= SUGGESTION_THRESHOLD and (
-            found in steps or offered == [found] and any(
+            found in steps or found in offered and any(
                 item.startswith("routing_keyword:") for item in match["matched_signals"])):
         return match
     return match | {"suggested_role": fallback, "confidence": SUGGESTION_THRESHOLD, "matched_signals": ["request:edit"]}
