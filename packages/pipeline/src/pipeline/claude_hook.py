@@ -31,7 +31,7 @@ import shutil
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Callable
 
 from . import session_end
 from .claude_agents import role_of
@@ -106,6 +106,10 @@ class Adapter:
     reports_answers = False  # Whether notices also say that a prompt or question was answered.
     other_tools = _OTHER_TOOLS
     context_limit: int | None = None
+
+    @staticmethod
+    def add_arguments(parser: argparse.ArgumentParser) -> None:
+        """Add options specific to this application."""
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.org = args.org
@@ -419,7 +423,7 @@ class Adapter:
         if not replaced and (refused := refusal(reply.get("provider_preference"))):
             raise HookError(refused["error"])
 
-    def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
+    def context(self, key: str, state: dict[str, Any], reply: dict[str, Any], *, suffix: str = "") -> str:
         """Return the role pack and session notes, within the application's limit."""
         _require_version()
         heading = f"RealityRode is active. Session: {state['harness_session']}\n"
@@ -454,10 +458,10 @@ class Adapter:
             editable = reply["assigned_paths"] and ("edit-code" not in reply.get("forbidden", ()) or reply.get("docs_only"))
             notes += (f"\n- Edit only these assigned paths: {json.dumps(reply['assigned_paths'])}" if editable
                       else "\n- This session is read-only. Do not edit project files.")
-        frame = f"{heading}\n{{}}\n\n## RealityRode session\n{notes}"
+        frame = f"{heading}\n{{}}\n\n## RealityRode session\n{notes}{suffix}"
         pack = reply["pack_text"]
         file = self.folder(key) / "role-pack.md"
-        fitted = fit_pack(reply, (self.context_limit or CONTEXT_LIMIT) - len(frame) + 2, file)
+        fitted = self.fit_context(reply, frame, file)
         if fitted != pack:
             file.write_text(pack, encoding="utf-8", newline="\n")
         if not state.get("delivered"):
@@ -465,6 +469,9 @@ class Adapter:
             self.save(key, state)
         self.last_problem(state["project"]).unlink(missing_ok=True)
         return frame.replace("{}", fitted, 1)
+
+    def fit_context(self, reply: dict[str, Any], frame: str, file: Path) -> str:
+        return fit_pack(reply, (self.context_limit or CONTEXT_LIMIT) - len(frame) + 2, file)
 
     def show(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
         reply = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
@@ -947,7 +954,7 @@ class Adapter:
         raise HookError("This session is not admitted")
 
 
-def fit_pack(reply: dict[str, Any], room: int, file: Path) -> str:
+def fit_pack(reply: dict[str, Any], room: int, file: Path, measure: Callable[[str], int] = len) -> str:
     """Shorten a role pack by pointing optional parts to a file.
 
     The role, forbidden actions and required policies always stay. If they do not fit,
@@ -983,15 +990,15 @@ def fit_pack(reply: dict[str, Any], room: int, file: Path) -> str:
             heading = f"### {item}\n"
             optional.append((heading, text[start + len(heading):stop].strip()))
     for heading, body in optional:
-        if len(text) <= room:
+        if measure(text) <= room:
             break
         # The same heading inside another note would make its text look optional.
         if text.count("\n" + heading) != 1:
             continue
         pointer = f"Moved to {file} to save space. Read it if you need this part."
-        if len(body) > len(pointer):
+        if measure(body) > measure(pointer):
             text = text.replace(heading + body, heading + pointer, 1)
-    if len(text) > room:
+    if measure(text) > room:
         raise HookError("The role and its required policies are too long to add to the conversation")
     return text
 
@@ -1288,6 +1295,7 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     parser.add_argument("--org")
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--knowledge-dir", type=Path)
+    adapter_type.add_arguments(parser)
     commands = parser.add_subparsers(dest="event", required=True)
     for name in (*adapter_type.events, *adapter_type.notices):
         commands.add_parser(name, help=f"{adapter_type.app} hook event. Reads JSON on stdin")

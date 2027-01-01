@@ -50,12 +50,13 @@ def build(folder: Path, launcher: list[str]) -> None:
         "realityrode-knowledge": {"command": launcher[0], "args": [*launcher[1:], "knowledge"]}}})
     hooks = {}
     for event in (*codex_hook.Adapter.events, *codex_hook.Adapter.notices):
-        command = [*launcher, "hook", event]
+        full = event in ("SessionStart", "UserPromptSubmit", "SubagentStart")
+        command = [*launcher, "hook", *(["--full-context"] if full else []), event]
         hook = {"type": "command", "command": shlex.join(command), "commandWindows": subprocess.list2cmdline(command),
                 # Codex allows no more at the end. It shows a permission prompt only after that hook.
                 "timeout": {"SessionEnd": 3, "PermissionRequest": 10}.get(event, 60)}
-        if event in ("SessionStart", "UserPromptSubmit", "SubagentStart"):
-            hook["additionalContextLimit"] = codex_hook.CONTEXT_TOKENS
+        if full:
+            hook.update(additionalContextLimit=0, timeout=180)
         hooks[event] = [{"hooks": [hook]}]
     _write(plugin / "hooks" / "hooks.json", {"hooks": hooks})
     doctor = " ".join(_quoted(part) for part in [*launcher, "doctor"])
