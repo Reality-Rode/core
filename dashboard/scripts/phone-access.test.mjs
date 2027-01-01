@@ -363,6 +363,19 @@ test("approving publishes exactly what was read", async t => {
   assert.deepEqual(writes, []);
 });
 
+test("the phone lists proposals by number", async t => {
+  const order = position => ({ position, total: 2, changed: false, missing: [], waiting_on: [] });
+  const { ask, connect } = await setup(t, { details: {
+    one: reviewed({ ...proposal("one"), order: order(2) }, { order: order(2), review_revision: REVISION }),
+    two: reviewed({ ...proposal("two"), order: order(1) }, { order: order(1), review_revision: REVISION }),
+  } });
+  const cookie = await connect();
+  const [, studio] = (await ask("/api/proposals", { cookie })).data.organizations;
+  assert.deepEqual(studio.proposals.map(item => [item.id, item.position]), [["two", 1], ["one", 2]]);
+  const { position, total } = (await ask(target, { cookie })).data;
+  assert.deepEqual([position, total], [2, 2]);
+});
+
 test("proposals that need the PC can't be approved, even by a direct request", async t => {
   const { ask, connect, state, writes } = await setup(t);
   const cookie = await connect();
@@ -383,6 +396,13 @@ test("proposals that need the PC can't be approved, even by a direct request", a
   await refused(/review is incomplete/);
   state.all.one = { ...ready, proposal: { ...ready.proposal, status: "promoted" } };
   await refused(/already promoted/);
+  state.all.one = { ...ready, live_changed: true };
+  await refused(/changed after this was staged/);
+  const order = { position: 2, total: 2, changed: false, missing: [], waiting_on: [{ id: "two", kind: "role", target_id: "role-two" }] };
+  state.all.one = { ...ready, order };
+  await refused(/Approve the role “[^”]+” first/);
+  state.all.one = { ...ready, order: { ...order, waiting_on: [], missing: [{ kind: "policy", target_id: "policy-gone" }] } };
+  await refused(/not live and not proposed/);
   state.all.one = ready;
   state.blockers = { runs: [{}], sessions: [] };
   await refused(/still uses it/);

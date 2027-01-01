@@ -1,6 +1,8 @@
 // The phone page's server uses these rules too, so nothing here may load browser code.
 import type { AuthoringProposal, AuthoringProposalDetail } from "./api.ts";
 
+import { orderHold } from "./proposalOrder.ts";
+
 export type Blockers = { runs: number; sessions: number };
 export type BulkReview = { detail: AuthoringProposalDetail; blockers: Blockers | null } | { error: string };
 
@@ -11,6 +13,7 @@ export function isOwnerReviewed(proposal: AuthoringProposal) {
 /** Why this proposal cannot be approved with the others, or null when it can. */
 export function holdReason(
   review: BulkReview, included: AuthoringProposal[], organization: string, nameOf: (proposal: AuthoringProposal) => string,
+  recordName: (kind: AuthoringProposal["kind"], id: string) => string = (_, id) => id, ahead?: ReadonlySet<string>,
 ): string | null {
   if ("error" in review) return "Could not load this proposal. " + review.error;
   const { detail, blockers } = review;
@@ -18,6 +21,8 @@ export function holdReason(
   if (proposal.status !== "staged") return `This proposal is already ${proposal.status}.`;
   const reviewError = detail.feedback_review_error ?? detail.manager_review_error ?? detail.policy_review_error;
   if (reviewError) return reviewError;
+  const outOfOrder = orderHold(detail.order, recordName, ahead);
+  if (outOfOrder) return outOfOrder;
   if (detail.hidden_text) return "Part of it looks like a secret and is hidden, so it cannot be reviewed in full here.";
   if (detail.security_weakening_detected ?? proposal.security_weakening_detected) {
     return isOwnerReviewed(proposal) ? "It removes a safeguard, so it cannot be approved."

@@ -553,6 +553,15 @@ export type AuthoringRevision = {
   summary: string;
 };
 
+export type ProposalOrder = {
+  position: number;
+  total: number;
+  /** The live document is no longer the one this proposal was based on. */
+  changed: boolean;
+  waiting_on: { id: string; kind: string; target_id: string }[];
+  missing: { kind: string; target_id: string }[];
+};
+
 export type AuthoringProposal = {
   id: string;
   status: "staged" | "promoted" | "discarded";
@@ -570,6 +579,8 @@ export type AuthoringProposal = {
   security_weakening_detected: boolean;
   dry_run_summary?: AuthoringDryRunSummary;
   revision_history?: AuthoringRevision[];
+  /** Only in the list, for staged proposals. */
+  order?: ProposalOrder;
   manager_scope?: { organization_id: string; team_id: string; session_id: string; assign_workflow?: boolean };
   feedback_scope?: {
     organization_id: string;
@@ -602,6 +613,7 @@ export type AuthoringProposalDetail = {
   policy_review_revision?: string;
   policy_review_error?: string;
   review_revision?: string;
+  order?: ProposalOrder;
   live_changed?: boolean;
   restore_outdated?: boolean;
   hidden_text?: boolean;
@@ -778,6 +790,14 @@ export async function listAuthorProposals(status?: string, signal?: AbortSignal)
     `/api/author/proposals${qs}`, { signal },
   );
   return out.proposals || [];
+}
+
+/** Saves a new place for one proposal. The service refuses it if the order is not the one shown. */
+export async function moveAuthorProposal(id: string, position: number, order: string[]): Promise<AuthoringProposal[]> {
+  const out = await authorFetch<{ ok: boolean; proposals: AuthoringProposal[] }>("/api/author/order", {
+    method: "POST", body: JSON.stringify({ id, position, order }),
+  });
+  return out.proposals;
 }
 
 export async function getAuthorProposal(id: string, preview = true, signal?: AbortSignal, organization?: string): Promise<AuthoringProposalDetail> {

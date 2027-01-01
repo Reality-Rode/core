@@ -72,7 +72,8 @@ export function WorkflowEditor({ id, path, markdown, evalYaml, expectedMode, wor
   }, [id, markdown, expectedMode]);
 
   const mode = draft ? draft.mode ?? "managed" : expectedMode;
-  const roles = (source?.roles ?? []).filter(role => !allowedRoles || allowedRoles.includes(role));
+  const roles = (source?.roles ?? []).filter(role => !allowedRoles || allowedRoles.includes(role) ||
+    source?.proposed_roles?.includes(role));
   const invalid = draft?.mode === "session" ? sessionWorkflowErrors(draft.draft, roles) :
     draft ? managedWorkflowErrors(draft.draft, roles, draft.policies) : [];
   const changed = draft && JSON.stringify(source?.draft) !== JSON.stringify(draft.draft);

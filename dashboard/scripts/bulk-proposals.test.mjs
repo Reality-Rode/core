@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
-  changedSinceReview, holdReason, reviewedApproval, roleChangedWarning, runInOrder, sameChange,
+  approvalOrder, changedSinceReview, holdReason, holdReasons, reviewedApproval, roleChangedWarning, runInOrder, sameChange,
 } from "../src/lib/bulkProposals.ts";
 
 const role = "role-example.md";
@@ -41,6 +41,28 @@ test("a proposal is held back unless its whole review allows approval", () => {
   assert.match(hold(detail("one", { live_changed: true })), /changed after this was staged/);
   const rival = detail("two", { proposal: { target_relpath: "policy-one.md" } });
   assert.match(hold(detail("one"), [rival]), /“two” replaces the same policy/);
+});
+
+test("a proposal waits for the ones it needs, and is held with them", () => {
+  const place = (position, kind, id, needs, rest = {}) => detail(id, {
+    proposal: { kind, target_id: id, target_relpath: id + ".md", attach_roles: [], order: { position } }, diffs: {},
+    order: { position, total: 4, changed: false, missing: [], waiting_on: needs.map(need => ({ id: need, kind: "role", target_id: need })) },
+    ...rest,
+  });
+  const check = all => Object.fromEntries(holdReasons(all.map(item => item.proposal),
+    Object.fromEntries(all.map(item => [item.proposal.id, { detail: item, blockers: clear }])), "alpha", nameOf, (_, id) => id.toUpperCase()));
+  const [flow, role, rule, free] = [place(3, "workflow", "flow", ["role"]), place(2, "role", "role", ["rule"]),
+    place(1, "policy", "rule", []), place(4, "workflow", "free", [])];
+  const all = [flow, role, rule, free];
+  assert.deepEqual(all.map(item => item.proposal).sort(approvalOrder).map(item => item.id), ["rule", "role", "flow", "free"]);
+  assert.deepEqual(check(all), { rule: null, role: null, flow: null, free: null });
+  assert.match(check([flow, free]).flow, /Approve the role “ROLE” first/);
+  const unsafe = check([flow, role, { ...rule, security_weakening_detected: true }, free]);
+  assert.match(unsafe.role, /“RULE” first/);
+  assert.match(unsafe.flow, /“ROLE” first/);
+  assert.equal(unsafe.free, null);
+  role.order.missing = [{ kind: "policy", target_id: "gone" }];
+  assert.match(check([role]).role, /needs the policy “GONE”, which is not live and not proposed/);
 });
 
 test("owner-reviewed proposals need their own organization and a current review", () => {

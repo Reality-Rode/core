@@ -5,7 +5,7 @@ import { RecordType } from "@/components/RecordType";
 import { Drawer } from "@/components/ui";
 import { discardAuthorProposal, getAuthorProposal, listProposalBlockers, type AuthoringProposal } from "@/lib/api";
 import {
-  approvalOrder, approveReviewedProposal, holdReason, isOwnerReviewed, reviewedApproval, runInOrder, type BatchFiles, type BulkResult, type BulkReview,
+  approvalOrder, approveReviewedProposal, holdReasons, isOwnerReviewed, reviewedApproval, runInOrder, type BatchFiles, type BulkResult, type BulkReview,
 } from "@/lib/bulkProposals";
 
 export type BulkAction = "approve" | "discard";
@@ -101,10 +101,7 @@ export function BulkProposalDrawer({ action, proposals, organization, organizati
 
   const pending = items.filter(item => !results[item.id]);
   const checking = approving && pending.some(item => !reviews[item.id]);
-  const holds = new Map(pending.map(item => {
-    const review = reviews[item.id];
-    return [item.id, approving && review ? holdReason(review, pending, organization, nameOf) : null];
-  }));
+  const holds = approving ? holdReasons(pending, reviews, organization, nameOf, recordName) : new Map<string, string | null>();
   const ready = checking ? [] : pending.filter(item => !holds.get(item.id));
   const failing = ready.filter(item => {
     const review = reviews[item.id];
@@ -159,7 +156,7 @@ export function BulkProposalDrawer({ action, proposals, organization, organizati
     subtitle={`${count(items.length)} selected`}>
     <div className="space-y-4 text-sm">
       <p className="text-secondary">{approving
-        ? "Approving publishes each change to the whole organization, one at a time. Read the changes below first."
+        ? "Approving publishes each change to the whole organization, one at a time in the order shown. Read the changes below first."
         : "Discarding closes these proposals without changing anything live. A discarded proposal cannot be reopened."}</p>
       <ul className="space-y-3">
         {items.map(item => {
@@ -170,7 +167,7 @@ export function BulkProposalDrawer({ action, proposals, organization, organizati
           const tests = detail?.dry_run_summary;
           return <li key={item.id} className="space-y-2 rounded-control border border-border bg-surface p-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
-              <h3 className="min-w-0 flex-1 break-words font-semibold">{nameOf(item)}</h3>
+              <h3 className="min-w-0 flex-1 break-words font-semibold">{item.order && <span className="num text-muted">{item.order.position}. </span>}{nameOf(item)}</h3>
               {!running && !result && <button type="button" className="rr-focus -my-2.5 min-h-10 text-xs underline"
                 aria-label={`Leave out ${nameOf(item)}`}
                 onClick={() => setItems(all => all.filter(other => other.id !== item.id))}>Leave out</button>}

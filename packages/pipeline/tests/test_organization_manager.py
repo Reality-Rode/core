@@ -283,14 +283,18 @@ def test_owner_publishes_policy_role_and_workflow_in_order(scope):
     with pytest.raises(ValueError, match="unavailable"):
         manager_request(org, scope[1], "another-session", "status", {"id": policy})
     with pytest.raises(ValueError, match="active policies"):
-        stage(scope, "role", "role-builder", required_ids=["policy-context"])
+        stage(scope, "role", "role-builder", required_ids=["policy-unknown"])
+    # All three can wait for review together, and only approval needs the right order.
+    role = stage(scope, "role", "role-builder", required_ids=["policy-context"])
+    flow = stage(scope, "workflow", "team-delivery", steps=["role-builder"])
+    for proposal, needed in ((flow, "role role-builder"), (role, "policy policy-context")):
+        with pytest.raises(ValueError, match=f"needs first: {needed}"):
+            approve(org, proposal)
     assert approve(org, policy)["proposal"]["revision_history"][-1]["action"] == "owner-approved"
     assert not issue(scope, "status", id=policy)["proposal"]["owner_review_required"]
 
-    role = stage(scope, "role", "role-builder", required_ids=["policy-context"])
     assert approve(org, role)["ok"]
     assert "role-builder" in resolve_org(org.code_root, org.org_id).manifest.active_roles
-    flow = stage(scope, "workflow", "team-delivery", steps=["role-builder"])
     assert approve(org, flow)["ok"]
     assert issue(scope, "get", kind="workflow", target_id="team-delivery")["markdown"].endswith("Guidance.\n")
 

@@ -637,8 +637,13 @@ def test_promoting_blank_org_roles_activates_them_at_promotion(tmp_path, capsys)
     assert not (org.knowledge_dir / first["target_relpath"]).exists()
     workflow = dict(kind="workflow", target_id="custom-route", knowledge_dir=org.knowledge_dir,
                     artifact_markdown=_managed_route().replace("role-coordinator", "role-first").replace("[policy-auth]", "[]"))
+    # It can be staged while the role is a proposal, but not approved before it.
+    waiting = stage_proposal(**workflow)["proposal"]["id"]
+    with pytest.raises(ValueError, match="needs first: role role-first"):
+        promote_proposal(org.knowledge_dir, waiting, org=org)
+    discard_proposal(org.knowledge_dir, waiting)
     with pytest.raises(ValueError, match="Choose an active role"):
-        preview_proposal(**workflow)
+        preview_proposal(**{**workflow, "artifact_markdown": workflow["artifact_markdown"].replace("role-first", "role-unknown")})
 
     assert authoring_main(["--repo", str(tmp_path), "--org", "blank", "promote", "--id", first["id"]]) == 0
     assert json.loads(capsys.readouterr().out)["ok"]
@@ -673,8 +678,7 @@ def test_promoting_starter_org_role_exposes_it_to_workflow_authoring(tmp_path, c
     proposal = _stage_blank_org_role(org, "role-studio-artist")
     workflow = dict(kind="workflow", target_id="custom-route", knowledge_dir=kdir,
                     artifact_markdown=_managed_route().replace("role-coordinator", "role-studio-artist"))
-    with pytest.raises(ValueError, match="Choose an active role"):
-        preview_proposal(**workflow)
+    assert preview_proposal(**workflow)["ok"]
 
     assert authoring_main(["--repo", str(tmp_path), "--org", "studio", "promote", "--id", proposal["id"]]) == 0
     assert json.loads(capsys.readouterr().out)["ok"]

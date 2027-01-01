@@ -31,6 +31,17 @@ Open the active policy in Studio and stage a new proposal. The original approval
 
 In a directory assigned to an external project team, Organization Manager can use `org-edit get`, `org-edit preview` and `org-edit stage` with the same session. Provide `kind` and `target_id` for reads. For preview and stage add the full `artifact_markdown`, an optional `summary` and optional `attach_roles` array of exact team role IDs for policies. Use `--session <id> --request-json -` and send the JSON on standard input. The manager may revise an existing owner-approved chat ID. Only the chat capture path can allocate a new one. The local Studio owner reviews and approves the revision.
 
+## Approve proposals in order
+
+Each staged proposal in an organization has a number. Policies come first, then the roles that use them, then the workflows that use those roles. Within each group, the oldest comes first. Studio, bulk approval and phone approval show the same numbers. They are worked out again whenever a proposal is staged, edited, approved or discarded.
+
+- **A proposal can wait for another.** You can stage a role that requires a proposed policy, or a workflow that uses a proposed role. It can't be approved until what it needs is live. Proposals that don't need each other can be approved in any order.
+- **Something can be missing.** If you discard a proposal that another one needs, the other one names what is missing and stays blocked until you stage it again or remove the reference.
+- **You can move a proposal.** Use the arrows in the list. A proposal can't go ahead of one it needs.
+- **A new policy for a new role:** add the policy to the role's `required_ids`. A policy can only be attached to a role that is already live.
+
+On the command line, `pipeline.authoring list` shows each staged proposal's `order`.
+
 ## When the live version changed first
 
 A proposal holds the whole document, so approving it replaces the live one. If the live document changed after the proposal was staged, Studio shows a warning and the new difference, and names each required policy that the role would lose. Bulk and phone approval hold the proposal back. Open it in Studio and read the difference before you approve it.

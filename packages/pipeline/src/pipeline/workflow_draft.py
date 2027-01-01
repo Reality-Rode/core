@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Set
 from datetime import date
 from math import isfinite
 from pathlib import Path
@@ -109,7 +110,7 @@ def _content_end(node: Node) -> int:
 
 
 def _scope(knowledge_dir: Path, *, editing: str | None = None,
-           team_id: str | None = None) -> tuple[str, set[str], set[str]]:
+           team_id: str | None = None, proposed: Set[tuple[str, str]] = frozenset()) -> tuple[str, set[str], set[str]]:
     root = Path(knowledge_dir).resolve()
     manifest_path = root.parent / "org.yaml"
     if manifest_path.is_symlink():
@@ -128,6 +129,9 @@ def _scope(knowledge_dir: Path, *, editing: str | None = None,
     if manifest:
         roles.intersection_update(manifest.active_roles)
     policies = {doc["id"] for doc in docs if doc["type"] == "policy"}
+    usable = {ref for ref in proposed if not manifest or ref[1] not in manifest.excluded_ids}
+    roles.update(key for kind, key in usable if kind == "role")
+    policies.update(key for kind, key in usable if kind == "policy")
     if editing:
         # A fixed team would lose this workflow from its map if the picker
         # offered a participant outside its roster. Derived teams follow steps.
@@ -262,7 +266,8 @@ def _validate_ticket_roles(tickets: object, roles: set[str]) -> None:
 
 
 def validate_authoring_workflow(knowledge_dir: Path, target_id: str, markdown: str,
-                                *, team_id: str | None = None) -> WorkflowSpec:
+                                *, team_id: str | None = None,
+                                proposed: Set[tuple[str, str]] = frozenset()) -> WorkflowSpec:
     """Apply the editor's format and roster checks to raw proposals and promotion too."""
     match = _FRONTMATTER.match(markdown)
     if not match:
@@ -270,7 +275,7 @@ def validate_authoring_workflow(knowledge_dir: Path, target_id: str, markdown: s
     frontmatter, _ = _parse_sections(match["yaml"], index_edits=False)
     session = "schema_version" not in frontmatter
     _check_identity(frontmatter, target_id, session=session)
-    scope = _scope(knowledge_dir, editing=target_id, team_id=team_id)
+    scope = _scope(knowledge_dir, editing=target_id, team_id=team_id, proposed=proposed)
     if session:
         return _validate_session(knowledge_dir, frontmatter, scope)
     return _validate_candidate(frontmatter, scope)
@@ -358,6 +363,8 @@ def _read_editable(frontmatter: dict) -> dict:
 
 def workflow_draft(knowledge_dir: Path, payload: dict) -> dict:
     """Load or apply a structured workflow draft without writing to disk."""
+    from .proposal_order import proposed_ids
+
     if not isinstance(payload, dict) or payload.keys() - {"target_id", "artifact_markdown", "draft"}:
         raise ValueError("Expected target_id, artifact_markdown and optional draft")
     markdown = payload.get("artifact_markdown")
@@ -370,7 +377,8 @@ def workflow_draft(knowledge_dir: Path, payload: dict) -> dict:
     target_id = payload.get("target_id")
     session = "schema_version" not in frontmatter
     _check_identity(frontmatter, target_id, session=session)
-    scope = _scope(knowledge_dir, editing=target_id)
+    proposed = proposed_ids(Path(knowledge_dir))
+    scope = _scope(knowledge_dir, editing=target_id, proposed=proposed)
     organization_id, roles, policies = scope
     _check_organization(frontmatter, organization_id)
     draft = {"steps": _session_steps(frontmatter)} if session else _read_editable(frontmatter)
@@ -408,4 +416,5 @@ def workflow_draft(knowledge_dir: Path, payload: dict) -> dict:
 
     mode = {"mode": "session", "fixed_order": bool(_fixed_game_order(knowledge_dir, target_id))} if session else {}
     return {"ok": True, **mode, "artifact_markdown": markdown, "draft": draft,
-            "roles": sorted(roles), "policies": sorted(policies)}
+            "roles": sorted(roles), "policies": sorted(policies),
+            "proposed_roles": sorted(roles & {key for kind, key in proposed if kind == "role"})}
