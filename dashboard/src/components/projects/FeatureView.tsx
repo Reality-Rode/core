@@ -75,10 +75,12 @@ function FeatureEditing({ board, feature, scopeQuery, save }: {
   </section>;
 }
 
-export function FeatureView({ organization, board, feature, held, now, scopeQuery, save }: {
+export function FeatureView({ organization, board, feature, opened, held, now, scopeQuery, save }: {
   organization: string;
   board: Board;
   feature: BoardFeature;
+  // The ID the page was opened with. It stays while the feature's own can change, so what is open stays too.
+  opened: string;
   // Missing from the latest read only, so what is on screen stays.
   held: boolean;
   now: number;
@@ -88,7 +90,7 @@ export function FeatureView({ organization, board, feature, held, now, scopeQuer
   const version = useRef(board.version);
   if (!held) version.current = board.version;
   const { items, previews, error, reading, retry } = useWorkItems(organization,
-    new URLSearchParams({ feature: feature.id }).toString(), version.current);
+    new URLSearchParams({ feature: opened }).toString(), version.current);
   const status = featureStatus(feature, now);
   const project = board.projects.find(item => item.id === feature.project_id);
   return <div className="flex flex-col gap-5">
@@ -105,7 +107,7 @@ export function FeatureView({ organization, board, feature, held, now, scopeQuer
       </dl>
     </section>
     {save && <FeatureEditing board={board} feature={feature} scopeQuery={scopeQuery} save={save} />}
-    <TokenUse feature={feature.id} items={items} noItems={error && !items} />
+    <TokenUse feature={opened} items={items} noItems={error && !items} />
     {items && <PreviewSection organization={organization} previews={previews} now={now} onChanged={retry} />}
     <section aria-labelledby="recent-work">
       <h2 id="recent-work" className="mb-2 text-sm font-semibold">Recent work</h2>

@@ -9,6 +9,7 @@ import tempfile
 
 from . import claude_usage
 from .records_location import record_root
+from .session_records import read_session_record
 
 FIELDS = ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens")
 _UNMETERED_CODEX_RECORD = re.compile(
@@ -200,10 +201,11 @@ def _child_receipts(receipts):
 
 
 def collect(root, *, org_id=None, data_dir=None):
-    from .economics import load_prices, price
+    from .economics import load_prices, price, published_prices
     from .redaction import redact_text
     data = Path(data_dir) if data_dir is not None else record_root(root)/"data"
-    rates = load_prices(data)
+    shared = record_root(root)/"data"
+    rates = load_prices(data, shared)
     cache = data/"experiments"/"usage"
     labels = defaultdict(list)
     roles = {}
@@ -221,7 +223,7 @@ def collect(root, *, org_id=None, data_dir=None):
     recorded_roles_by_file = {}
     for file in session_files:
         try:
-            state = json.loads(file.read_bytes())
+            state = read_session_record(file)
         except (OSError, ValueError):
             continue
         if not isinstance(state, dict) or (org_id is not None and state.get("org_id", "default") != org_id):
@@ -397,11 +399,8 @@ def collect(root, *, org_id=None, data_dir=None):
         missing.extend(names)
     pricing = []
     for provider in ("openai", "openrouter", "anthropic", "google"):
-        try:
-            published = json.loads((data/"experiments"/("pricing-"+provider+".json")).read_text(encoding="utf8"))
+        if published := published_prices(data, provider, shared):
             pricing.append({"provider": provider, "fetched_at": published.get("fetched_at"), "source": published.get("source")})
-        except (OSError, ValueError):
-            continue
     return dict(rows=sorted(rows, key=lambda r:r["created"], reverse=True),
                 missing=sorted(set(missing)), pricing=pricing)
 

@@ -158,11 +158,11 @@ def test_full_rework_to_forward_progression_and_git_baseline_reset(tmp_path: Pat
     assert h_sec["step"] == 5
 
 
-def _review_assignment(tmp_path: Path, *, request_id: str = "request-1") -> tuple[dict, str]:
+def _review_assignment(tmp_path: Path, *, request_id: str = "request-1", **places) -> tuple[dict, str]:
     from pipeline.review_events import open_request
     from pipeline.session_hook import _load_state, switch_session
 
-    options = {"knowledge_dir": KNOWLEDGE_DIR, "data_dir": tmp_path}
+    options = {"knowledge_dir": KNOWLEDGE_DIR, "data_dir": tmp_path, **places}
     for session_id, role in (("author", "role-implementer"), ("reviewer", "role-reviewer")):
         assert admit_session(session_id, "Build feature", workflow_run_id="pilot-run", **options)["ok"]
         assert switch_session(session_id, role, **options)["ok"]
@@ -199,6 +199,22 @@ def test_structured_record_and_rework_share_one_return(tmp_path: Path) -> None:
     assert row["findings"][0]["severity"] == "low"
     assert row["repair_destination"] == "role-implementer"
     assert triage(tmp_path, "default")["legacy_unlinked"] == []
+    assert len((tmp_path / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()) == 1
+
+
+def test_review_rework_first_records_what_the_reviewer_may_not_edit(tmp_path: Path) -> None:
+    from pipeline.review_events import load_reviews
+
+    repo = _init_git_repo(tmp_path)
+    options, digest = _review_assignment(tmp_path, repo=repo)
+    (repo / "app.py").write_text("x = 9\n", encoding="utf-8")
+    command = {"review_request_id": "request-1", "submission_digest": digest, **options}
+    returned = rework_session("reviewer", "Retry save", **command)
+    assert returned["ok"], returned
+    earlier = returned["previous_role_record"]
+    assert earlier["role_id"] == "role-reviewer" and not earlier["compliant"]
+    assert rework_session("reviewer", "Retry save", **command)["review_retry"]
+    assert load_reviews(tmp_path, "default")[0]["decision"] == "return"
     assert len((tmp_path / "role-runs.jsonl").read_text(encoding="utf-8").splitlines()) == 1
 
 

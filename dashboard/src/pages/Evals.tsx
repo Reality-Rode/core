@@ -93,21 +93,22 @@ export function EvalsPage() {
   const matrixFilter: MatrixFilter = expected && actual ? { expected, actual } : null;
 
   useEffect(() => {
-    let active = true;
-    void loadEvalsResult().then((value) => { if (active) setEvals(value); });
-    void loadInjectionBenchmarkResult().then(({ data, error }) => {
-      if (!active) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void loadEvalsResult(signal).then((value) => { if (!signal.aborted) setEvals(value); });
+    void loadInjectionBenchmarkResult(signal).then(({ data, error }) => {
+      if (signal.aborted) return;
       if (error) setBenchError(error);
       else if (isInjectionBenchmarkError(data)) setBenchError(data.error);
       else setReport(data);
       setBenchLoaded(true);
     });
-    void loadHistoryResult().then(({ data, error }) => {
-      if (!active) return;
+    void loadHistoryResult(signal).then(({ data, error }) => {
+      if (signal.aborted) return;
       setHistoryError(error);
       setHistory(historyPoints(data));
     });
-    return () => { active = false; };
+    return () => controller.abort();
   }, []);
 
   const records = useMemo(() => !evals?.error ? evals?.data ?? null : null, [evals]);

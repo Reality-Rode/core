@@ -66,7 +66,7 @@ def project_knowledge(
                     "owner": getattr(doc, "owner", ""),
                     "confidence": getattr(doc, "confidence", 0.0),
                     "tags": getattr(doc, "tags", []),
-                    **({"title": redact_text(doc.title)} if doc.type == "policy" and doc.title else {}),
+                    **({"title": redact_text(doc.title)} if doc.title else {}),
                     **({"description": redact_text(doc.description)}
                        if doc.type == "policy" and doc.description else {}),
                     "source": getattr(doc, "source", ""),

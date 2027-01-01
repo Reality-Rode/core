@@ -31,11 +31,15 @@ export function CorrelationPage() {
     const q = searchParams.get("q") || "";
     setFilter(q);
     setPage(1);
-    loadMetricsResult().then(({ data, error: err }) => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    loadMetricsResult(signal).then(({ data, error: err }) => {
+      if (signal.aborted) return;
       setMetrics(data);
       setError(err);
       setLoaded(true);
     });
+    return () => controller.abort();
   }, [searchParams]);
 
   const scatter = metrics?.correlation_scatter ?? [];

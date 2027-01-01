@@ -23,7 +23,7 @@ On Linux with Python 3.13:
 
 - A new test uses a real worktree, with and without `--org`. It checks that an edit there is reported when the job is recorded, and that a clone is refused.
 - New tests cover two organizations that share a repository, a worktree inside another organization's folder, and broken settings.
-- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: @@RESULT@@
+- `pytest` in `packages/pipeline`, installed as in GitHub's checks and run as an ordinary user: 4,353 passed, 73 skipped.
 - An independent review ran the command on Windows with made-up projects. It found that the wrong organization could be checked, which is fixed.
 
 **Not run:** nothing was sent to Grok Bot, and nothing was tried on Promethea's real project.

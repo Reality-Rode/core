@@ -61,6 +61,24 @@
             "onFailure": "block"
           }
         ]
+      },
+      {
+        "matcher": "^(AskUserQuestion|ExitPlanMode)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "signal"
+            ],
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -179,6 +197,26 @@
               "SessionEnd"
             ],
             "timeout": 60
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt|elicitation_dialog|elicitation_url_dialog|elicitation_complete|elicitation_response",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "${user_config.python}",
+            "args": [
+              "-I",
+              "-B",
+              "${CLAUDE_PLUGIN_ROOT}/realityrode.py",
+              "--checkout=${user_config.checkout}",
+              "--org=${user_config.organization}",
+              "signal"
+            ],
+            "timeout": 10
           }
         ]
       }

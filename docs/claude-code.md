@@ -110,4 +110,4 @@ Then repeat the `pip install` command from section 2 and start a new Claude Code
 
 - The checks guide a cooperative agent. They are not a security sandbox, and shell commands that write files are only checked afterwards. Review the work as you normally would.
 - Role instructions use some of your Claude tokens in every session.
-- Records stay on your computer. They include a short task name, the actions taken and the names of changed files.
+- Records stay on your computer. They include a short task name, the actions taken and the names of changed files. They also include the chat's title, its Git branch and whether it is waiting for you, which the dashboard's Projects page shows. Your messages are not saved.
