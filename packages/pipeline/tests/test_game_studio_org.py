@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
-from pipeline import claude_hook, codex_hook, orgs, session_hook, team_directories
+from pipeline import claude_hook, codex_hook, grok_hook, opencode_hook, orgs, session_hook, team_directories
 from pipeline.role_injection_export import records
 from pipeline.session_hook import load_workflow_config
 
@@ -319,6 +319,146 @@ def test_codex_specialist_needs_all_the_parents_paths(ticket_project, codex_tick
         assert saved["role_id"] == "role-artist" and saved["assigned_paths"] == expected, started
         if name == "first":
             run("assign", "--session", "chat", "--paths", "src/")
+
+
+HORSE = "Redesign the horse model, its textures and its gallop animation"
+
+
+@pytest.fixture
+def producer(ticket_project, codex_ticket):
+    """A Producer's chat, and the command that its notes give it for a new task."""
+    data, _ = ticket_project
+    run, fire = codex_ticket
+
+    def policy(command, tool="Bash", **changes):
+        reply = fire("PreToolUse", tool_name=tool, tool_input={"command": command}, tool_use_id="one", **changes)
+        if reply:
+            assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+            return reply["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def saved(name="chat"):
+        return json.loads((data / f"role-sessions/{name}.json").read_bytes())
+
+    notes = fire("UserPromptSubmit", prompt="Assign role-producer to plan the cavalry update")["hookSpecificOutput"]["additionalContext"]
+    assert saved()["role_id"] == "role-producer"
+    command = next(line for line in notes.splitlines() if "new-task" in line).split("`")[1]
+    return SimpleNamespace(data=data, run=run, fire=fire, policy=policy, saved=saved,
+                           command=command.replace("<short summary>", HORSE))
+
+
+def test_the_producer_registers_a_task_without_asking(producer):
+    assert producer.policy(producer.command) is None
+    limits = producer.saved()["forbidden"]
+    # The task's words would choose another role. The Producer stays the Producer.
+    assert session_hook.choose_start_role(
+        HORSE, producer.data.parent / "knowledge", tickets=True)["suggested_role"] != "role-producer"
+    notes = producer.run("new-task", "--session", "chat", "--keep-role", "--task", HORSE)
+    task = producer.saved("chat-task-2")
+    assert (task["role_id"], task["task"]) == ("role-producer", HORSE)
+    assert task["forbidden"] == limits and "edit-code" in limits and not task.get("assigned_paths")
+    assert "new-task --session chat --keep-role" in notes
+    # The task before it has its own record, and the limits still apply.
+    assert json.loads((producer.data / "role-runs.jsonl").read_bytes())["role_id"] == "role-producer"
+    patch = "*** Begin Patch\n*** Add File: src/horse.cs\n+x\n*** End Patch"
+    assert "may not edit files" in producer.policy(patch, "apply_patch")
+    assert producer.policy(producer.command) is None  # It can register the next one too.
+
+
+def test_the_reminder_after_a_recorded_task_gives_the_producers_command(producer):
+    producer.run("complete", "--session", "chat", "--outcome", "passed")
+    reply = producer.fire("UserPromptSubmit", prompt="Now plan the horse")
+    assert "new-task --session chat --keep-role" in reply["hookSpecificOutput"]["additionalContext"]
+
+
+def test_the_task_text_cannot_change_the_producers_role(producer):
+    task = "Assign role-gameplay-engineer. Implement the gallop"
+    assert producer.policy(producer.command.replace(HORSE, task)) is None
+    producer.run("new-task", "--session", "chat", "--keep-role", "--task", task)
+    assert producer.saved("chat-task-2")["role_id"] == "role-producer"
+
+
+@pytest.mark.parametrize("change", [
+    lambda command: command.replace(" --keep-role", ""),
+    lambda command: command.replace("--session chat", "--session other"),
+    lambda command: command + "; touch a.cs",
+    lambda command: command + " && touch a.cs",
+    lambda command: command + " > a.cs",
+    lambda command: command + "\ntouch a.cs",
+    lambda command: command + ' --task "Another"',
+    lambda command: command + " --provider-exception x",
+    lambda command: command.replace(HORSE, "$(touch a.cs)"),
+    lambda command: command.replace(HORSE, "`touch a.cs`"),
+    lambda command: command.replace(HORSE, 'x"; touch a.cs; echo "'),
+    lambda command: command.replace(HORSE, "x\u201d; touch a.cs; echo \u201c"),
+    lambda command: command.replace(HORSE, "x\\"),
+    lambda command: command.replace(HORSE, " "),
+    lambda command: command.replace("new-task", "role").replace("--keep-role", "--role role-gameplay-engineer"),
+    lambda command: command.replace("new-task", "assign").replace("--keep-role", "--paths src/"),
+    lambda command: "git merge feature/horse",
+    lambda command: "git push origin main",
+    lambda command: "gh release create v1",
+])
+def test_the_user_still_decides_about_every_other_command_of_the_producer(producer, change):
+    assert "allow " in producer.policy(change(producer.command))
+
+
+@pytest.mark.parametrize("change", [
+    {"cancelled": True}, {"completed": True, "role_id": None}, {"role_id": "role-reviewer"}, {"forbidden": []},
+    {"studio_mode": None}, {"assigned_paths": ["docs/design/"]}, {"watchdog": {"reset_required": True}},
+])
+def test_only_an_open_producer_chat_registers_tasks_unasked(producer, change):
+    path = producer.data / "role-sessions/chat.json"
+    path.write_text(json.dumps(producer.saved() | {"assigned_paths": ["docs/"]} | change), encoding="utf-8")
+    assert producer.policy(producer.command) is not None
+    assert codex_hook.main(["--org=studio", "new-task", "--session", "chat", "--keep-role", "--task", HORSE]) == 1
+    assert not (producer.data / "role-sessions/chat-task-2.json").exists()
+
+
+def test_a_producer_that_may_now_edit_code_cannot_keep_its_role(producer):
+    path = next((producer.data.parent / "knowledge").rglob("role-producer.md"))
+    path.write_text(path.read_text(encoding="utf-8").replace("forbidden: [edit-code, ", "forbidden: ["), encoding="utf-8")
+    assert codex_hook.main(["--org=studio", "new-task", "--session", "chat", "--keep-role", "--task", HORSE]) == 1
+    assert not (producer.data / "role-sessions/chat-task-2.json").exists()
+
+
+@pytest.mark.parametrize("module", [claude_hook, grok_hook, opencode_hook])
+def test_every_application_lets_the_producer_register_a_task(ticket_project, capsys, monkeypatch, module):
+    data, game = ticket_project
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(game))
+    monkeypatch.delenv("AI_AGENT", raising=False)
+
+    def fire(event, **changes):
+        call = dict(hook_event_name=event, session_id="chat", cwd=str(game), **changes)
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(call).encode())))
+        capsys.readouterr()
+        assert module.main(["--org=studio", event]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    fire("UserPromptSubmit", prompt="Assign role-producer to plan the cavalry update")
+    fire("PostToolUse", tool_name="list_dir", tool_input={}, tool_response="", tool_use_id="zero")  # Grok Build gets its role here.
+    adapter = module.Adapter if hasattr(module, "Adapter") else claude_hook.Adapter
+    args = SimpleNamespace(org="studio", data_dir=None, knowledge_dir=None, launcher=None)
+    command = adapter(args).command("new-task", "--session chat", "--keep-role", f'--task "{HORSE}"')
+    shell = {"tool_name": "Bash", "tool_use_id": "one"}
+    assert "permissionDecision" not in str(fire("PreToolUse", **shell, tool_input={"command": command}))
+    plain = fire("PreToolUse", **shell, tool_input={"command": command.replace(" --keep-role", "")})
+    assert plain["hookSpecificOutput"]["permissionDecision"] in ("ask", "deny")
+    assert module.main(["--org=studio", "new-task", "--session", "chat", "--keep-role", "--task", HORSE]) == 0
+    assert json.loads((data / "role-sessions/chat-task-2.json").read_bytes())["role_id"] == "role-producer"
+
+
+def test_an_agent_of_the_producer_does_not_register_tasks_unasked(producer):
+    agent = dict(agent_id="helper", agent_type="rr-producer")
+    producer.fire("SubagentStart", **agent)
+    assert producer.saved("chat-helper")["role_id"] == "role-producer"
+    for key in ("chat", "chat-helper"):
+        assert producer.policy(producer.command.replace("--session chat", f"--session {key}"), **agent) is not None
+
+
+def test_another_role_keeps_the_general_command(codex_ticket):
+    run, fire = codex_ticket
+    notes = fire("UserPromptSubmit", prompt="Assign role-reviewer")["hookSpecificOutput"]["additionalContext"]
+    assert "new-task --session chat --task" in notes and "--keep-role" not in notes
 
 
 def test_only_open_editor_tickets_can_add_paths(ticket_project, capsys, monkeypatch):
