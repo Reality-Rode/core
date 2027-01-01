@@ -23,7 +23,7 @@ export type BoardFeature = {
 };
 export type Board = { version: string; revision: number; projects: BoardProject[]; features: BoardFeature[] };
 export type WorkItem = {
-  key: string; kind: "session" | "managed_run"; session_id: string | null; run_id: string | null;
+  key: string; kind: "session" | "managed_run"; session_id: string | null; file_stem?: string; shared_stem?: boolean; run_id: string | null;
   title: string; role_id: string | null; workflow_id: string | null; provider: string | null;
   updated_at: string | null; last_result: CheckResult | null; sent_back_at: string | null; moved: boolean;
 };
@@ -161,7 +161,7 @@ export function groupBoard(board: Board, now: number, { query, status }: BoardFi
 
 export type UsageData = {
   rows: {
-    id: string; sessions?: string[]; workflow_run_ids?: string[]; status?: string; usage_status?: string;
+    id: string; cost?: number | null; roles?: string[]; sessions?: string[]; workflow_run_ids?: string[]; status?: string; usage_status?: string;
     usage: { total: number } | null;
   }[];
   missing: string[];
@@ -171,7 +171,7 @@ export type TokenUse =
   | { recorded: number; pieces: number; total: number; partial: boolean };
 
 // Usage records name sessions by their saved file name.
-const fileStem = (session: string) => session.trim().replace(/[^A-Za-z0-9._-]/g, "_");
+export const fileStem = (session: string) => session.trim().replace(/[^A-Za-z0-9._-]/gu, "_");
 
 export function tokenUse(items: WorkItem[], usage: UsageData): TokenUse {
   const bySession = new Map<string, UsageData["rows"]>();

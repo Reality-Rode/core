@@ -1,5 +1,8 @@
-import { useSavedNames } from "@/lib/teamScope";
-import { orgDataUrl } from "@/lib/api";
+import { FeatureCosts } from "@/components/FeatureCosts";
+import { groupWork, hasCounts, membership, outside, useSessionBoard } from "@/lib/featureUse";
+import { readingWords } from "@/lib/projectBoard";
+import { useTeamScope } from "@/lib/teamScope";
+import { isAuthoringAvailable, orgDataUrl } from "@/lib/api";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { definitionName, displayName, timeLabel } from "@/lib/displayNames";
@@ -76,7 +79,11 @@ async function loadReport<T>(file: string, signal: AbortSignal): Promise<T> {
 }
 
 export function EconomicsPage() {
-  useSavedNames();
+  const { organizationId, scopeQuery, preview } = useTeamScope();
+  const { board, reading, error } = useSessionBoard(preview || !isAuthoringAvailable() ? null : organizationId);
+  const [single, setSingle] = useState(false);
+  const index = board && membership(board.features);
+  const grouped = index && !single;
   const [reviewed,setReviewed] = useState<Run[]>();
   const [reviewedError,setReviewedError] = useState(false);
   const [ledger,setLedger] = useState<TokenLedgerData>();
@@ -127,58 +134,59 @@ export function EconomicsPage() {
       roles:[...new Set([...(old.roles ?? []),...(row.roles ?? [])])],
     } : row);
   }
-  const workflowGroups = new Map<string,Direct[]>();
+  const directGroups = new Map<string,Direct[]>();
   const standalone:Direct[] = [];
   for (const row of directById.values()) {
-    const ids = row.workflow_run_ids ?? [];
-    if (ids.length === 1) workflowGroups.set(ids[0],[...(workflowGroups.get(ids[0]) ?? []),row]);
-    else standalone.push(row);
+    const ids = board ? row.sessions : row.workflow_run_ids ?? [];
+    if (ids.length !== 1) standalone.push(row);
+    else {
+      if (!directGroups.has(ids[0])) directGroups.set(ids[0], []);
+      directGroups.get(ids[0])!.push(row);
+    }
   }
   const directHistory:HistoryItem[] = [
-    ...[...workflowGroups.entries()].map(([workflowRunId,rows])=>{
-      const title=displayName({kind:"workflow", title:rows.flatMap(r=>r.tasks ?? [])[0], id:workflowRunId, timestamp:rows[0].created});
+    ...[...directGroups.entries()].map(([id,rows])=>{
+      const workflowRunId = board ? undefined : id;
+      const title=displayName({kind:board ? "session" : "workflow", title:rows.flatMap(r=>r.tasks ?? [])[0], id, timestamp:rows[0].created});
       const date=rows.map(row=>row.created).sort().at(-1) ?? "";
-      const searchText=[workflowRunId,title,...rows.flatMap(row=>[row.id,...row.sessions,...(row.tasks ?? []),...(row.roles ?? [])])].join(" ");
-      return {key:"workflow-"+workflowRunId,date,title,searchText,kind:"direct" as const,row:rows[0],rows,workflowRunId};
+      const searchText=[id,title,...rows.flatMap(row=>[row.id,...row.sessions,...(board ? row.workflow_run_ids ?? [] : []),...(row.tasks ?? []),...(row.roles ?? [])])].join(" ");
+      return {key:(board ? "session-" : "workflow-")+id,date,title,searchText,kind:"direct" as const,row:rows[0],rows,workflowRunId};
     }),
     ...standalone.map(row=>{
       const title=displayName({kind:"session",title:row.tasks?.[0],id:row.id,timestamp:row.created});
       return {key:"direct-"+row.id,date:row.created,title,searchText:[title,row.id,...(row.tasks ?? []),...row.sessions,...(row.roles ?? []),...(row.workflow_run_ids ?? [])].join(" "),kind:"direct" as const,row,rows:[row]};
     }),
   ];
+  function groupId(item: HistoryItem) {
+    if (!index) return outside;
+    return item.run ? index.reviewed(item.run.id) : index.group(item.row?.sessions ?? []);
+  }
   const history:HistoryItem[] = [
     ...directHistory,
     ...routed.map(run => ({key:"run-"+run.id,date:run.created,title:displayName({kind:"run",title:run.task,id:run.id,timestamp:run.created}),searchText:run.task+" "+run.id,kind:"routed" as const,run})),
-  ].filter(item => (kind === "all" || item.kind === kind) && (item.searchText).toLowerCase().includes(query.toLowerCase()))
+  ].filter(item => (kind === "all" || item.kind === kind) && (item.searchText + (index ? " " + index.title(groupId(item)) : "")).toLowerCase().includes(query.toLowerCase()))
    .sort((a,b)=>b.date.localeCompare(a.date));
-  const safePage = Math.min(page, Math.max(1, Math.ceil(history.length/10)));
+  const groups = grouped ? groupWork(history, groupId) : null;
+  const total = groups?.length ?? history.length;
+  const safePage = Math.min(page, Math.max(1, Math.ceil(total/10)));
   const historyLoaded = (kind === "direct" || Boolean(reviewed && !reviewedError)) &&
     (kind === "routed" || Boolean(ledger && !ledgerError));
   const reviewedStatus = reviewedError
     ? reviewed ? "Reviewed work refresh failed. Showing previous results." : "Reviewed work unavailable."
     : !reviewed ? "Loading reviewed work…" : !routed.length ? "No reviewed work yet." : "";
-  return <Page title="Cost and efficiency" lede="Explore completed work, repeated attempts and estimated model charges.">
-    {reviewedStatus && <p role="status" className="mb-3 text-sm text-secondary">{reviewedStatus}</p>}
-    {reviewed && <ErrorBoundary variant="panel" name="Cost and retries"><ReviewedEfficiency runs={reviewed} /></ErrorBoundary>}
-    <div className="my-5"><ErrorBoundary variant="panel" name="Token ledger"><TokenLedger data={ledger} error={ledgerError} /></ErrorBoundary></div>
-    <div className="mb-4 flex flex-wrap items-end gap-3">
-      <div className="mr-auto"><h2 className="text-lg font-semibold">Recent work</h2><p className="text-sm text-secondary">Direct sessions and reviewed runs, newest first. Expand an entry for details.</p></div>
-      <label className="text-sm">Search <input className="ml-2 rounded-control border border-border p-2" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} placeholder="Task or session ID" /></label>
-      <label className="text-sm">Type <select className="ml-2 rounded-control border border-border p-2" value={kind} onChange={e=>{setKind(e.target.value);setPage(1);}}><option value="all">All work</option><option value="direct">Direct sessions</option><option value="routed">Reviewed runs</option></select></label>
-    </div>
-    {history.slice((safePage-1)*10,safePage*10).map(item => item.row ? (() => {
+  const renderEntry = (item: HistoryItem) => item.row ? (() => {
       const receipts=item.rows ?? [item.row!];
-      const measured=receipts.filter(receipt=>receipt.usage && !isUsageUnavailable(receipt));
+      const measured=receipts.filter(receipt=>board ? hasCounts(receipt) : receipt.usage && !isUsageUnavailable(receipt));
       const tokens=measured.reduce((total,receipt)=>total+(receipt.usage?.total ?? 0),0);
       const measuredLabel=measured.length ? fmt(tokens)+" measured tokens"+(measured.length<receipts.length ? " · measured only" : "") : "Usage unavailable";
-      const ambiguous=item.row!.workflow_run_ids && item.row!.workflow_run_ids.length>1 ? item.row!.workflow_run_ids : [];
+      const ambiguous=!board && item.row!.workflow_run_ids && item.row!.workflow_run_ids.length>1 ? item.row!.workflow_run_ids : [];
       return <details key={item.key} className="mb-2 rounded-lg border border-border bg-surface p-4">
         <summary className="cursor-pointer"><span className="font-medium"><RecordType kind={item.workflowRunId ? "workflow" : "session"} compact /> {item.title}</span> <span className="text-sm text-secondary">· {timeLabel(item.date)} · {receipts.length} unique receipt{receipts.length===1?"":"s"} · {measuredLabel}</span></summary>
         {item.workflowRunId && <p className="mt-2 text-xs text-muted">Feature workflow run {item.workflowRunId}</p>}
         {ambiguous.length>1 && <p className="mt-2 text-sm text-warn">Ambiguous receipt link: {ambiguous.join(", ")}. Kept as a standalone entry.</p>}
         <div className="mt-3 space-y-2">{receipts.map(receipt=>{
           const unavailable = isUsageUnavailable(receipt);
-          const usage = unavailable ? null : receipt.usage;
+          const usage = unavailable || (board && !hasCounts(receipt)) ? null : receipt.usage;
           return <div key={receipt.id} className="rounded border border-border p-3">
             <p className="font-medium">{receipt.roles?.length ? receipt.roles.map(id=>definitionName("role",id)).join(", ") : "Role unrecorded"} <span className="text-sm font-normal text-secondary">· {receipt.stage==="direct" ? "Direct receipt" : receipt.stage} · {timeLabel(receipt.created)} · {unavailable ? "Unavailable" : receipt.status}</span></p>
             {receipt.tasks?.map(task=><p key={task} className="mt-1 text-sm text-secondary">{task}</p>)}
@@ -200,8 +208,32 @@ export function EconomicsPage() {
         <RunCard run={run}/>
         <div className="space-y-3">{runs.filter(r => r.baseline && r.pair===run.pair).sort((a,b)=>(a.item??0)-(b.item??0)).map(r => <RunCard key={r.id} run={r}/>)}</div>
       </div>
-    </section>; })()}</details>)}
+    </section>; })()}</details>;
+  return <Page title="Cost and efficiency" lede="Explore completed work, repeated attempts and estimated model charges.">
+    {reviewedStatus && <p role="status" className="mb-3 text-sm text-secondary">{reviewedStatus}</p>}
+    {reviewed && <ErrorBoundary variant="panel" name="Cost and retries"><ReviewedEfficiency runs={reviewed} /></ErrorBoundary>}
+    <div className="my-5"><ErrorBoundary variant="panel" name="Token ledger"><TokenLedger byFeature={Boolean(board)} data={ledger} error={ledgerError} /></ErrorBoundary></div>
+    {reading && <p role="status">{readingWords(reading)}</p>}
+    {error && <p role="status">{error}</p>}
+    {board && ledger && <ErrorBoundary variant="panel" name="Cost by feature">
+      <FeatureCosts features={board.features} ledger={ledger} scope={scopeQuery} />
+    </ErrorBoundary>}
+    <div className="mb-4 flex flex-wrap items-end gap-3">
+      {board && <label className="text-sm">Show <select className="rounded-control border border-border bg-surface p-2"
+        value={single ? "sessions" : "features"} onChange={e => { setSingle(e.target.value === "sessions"); setPage(1); }}>
+        <option value="features">Features</option><option value="sessions">Single sessions</option>
+      </select></label>}
+      <div className="mr-auto"><h2 className="text-lg font-semibold">Recent work</h2><p className="text-sm text-secondary">Direct sessions and reviewed runs, newest first. Expand an entry for details.</p></div>
+      <label className="text-sm">Search <input className="ml-2 rounded-control border border-border p-2" value={query} onChange={e=>{setQuery(e.target.value);setPage(1);}} placeholder="Task or session ID" /></label>
+      <label className="text-sm">Type <select className="ml-2 rounded-control border border-border p-2" value={kind} onChange={e=>{setKind(e.target.value);setPage(1);}}><option value="all">All work</option><option value="direct">Direct sessions</option><option value="routed">Reviewed runs</option></select></label>
+    </div>
+    {groups && index ? groups.slice((safePage-1)*10, safePage*10).map(([id, entries]) =>
+      <details key={id} className="mb-2 rounded-control border border-border p-3 [overflow-wrap:anywhere]">
+        <summary className="cursor-pointer py-2 font-semibold">{index.title(id)} ({entries.length})</summary>
+        {entries.map(renderEntry)}
+      </details>
+    ) : history.slice((safePage-1)*10, safePage*10).map(renderEntry)}
     {historyLoaded && !history.length && <p className="py-4 text-sm text-secondary">No work matches these filters.</p>}
-    <PaginationBar total={history.length} page={safePage} pageSize={10} onPageChange={setPage} />
+    <PaginationBar total={total} page={safePage} pageSize={10} onPageChange={setPage} />
   </Page>;
 }

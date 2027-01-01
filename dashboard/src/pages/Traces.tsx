@@ -1,3 +1,5 @@
+import { activityLink, activityView, featureTitle, groupWork, membership, outside, useSessionBoard } from "@/lib/featureUse";
+import { readingWords } from "@/lib/projectBoard";
 import {RecordType} from "@/components/RecordType";
 import {Layers} from "@/components/icons";
 import { useEffect, useMemo, useState } from "react";
@@ -20,7 +22,7 @@ import {
   SubTabs,
 } from "@/components/ui";
 import { TraceDetailView, activitySource, activityTitle, roleTitle } from "@/pages/TraceInspector";
-import { loadTracesResult, type TraceRow, type TraceSource } from "@/lib/api";
+import { isAuthoringAvailable, loadTracesResult, type TraceRow, type TraceSource } from "@/lib/api";
 import { useTeamScope } from "@/lib/teamScope";
 import { activityWorkflowIds, scopedActivity, scopedTraceRows } from "@/lib/teamMap";
 import { activeManagedStep, liveManagedRun, managedMessageTotal, runStatus } from "@/lib/execution";
@@ -36,14 +38,8 @@ import {
   traceTurn,
 } from "@/lib/tracePatterns";
 
-type ViewMode = "sessions" | "groups" | "all";
 type StatusFilter = "all" | "pass" | "fail" | "unknown";
 type SourceFilter = "all" | TraceSource;
-
-function parseView(val: string | null): ViewMode {
-  if (val === "groups" || val === "all") return val;
-  return "sessions";
-}
 
 function parseStatus(val: string | null): StatusFilter {
   if (val === "pass" || val === "fail" || val === "unknown") return val;
@@ -216,12 +212,14 @@ export function TracesPage() {
   const groupId = searchParams.get("group");
   const workflowId = searchParams.get("flow");
   const scope = { organizationId, groupId, groups, preview };
-  const activityQuery = new URLSearchParams(scopeQuery);
-  if (workflowId) activityQuery.set("flow", workflowId);
-  const activitySearch = activityQuery.size ? `?${activityQuery}` : "";
   const sessions = snapshot.payload?.sessions ?? [];
   const teamRuns = scopedActivity(snapshot.payload?.managed_runs ?? [], scope);
-  const managedRuns = scopedActivity(snapshot.payload?.managed_runs ?? [], scope, workflowId);
+  const { board, reading, error: boardError } = useSessionBoard(preview || !isAuthoringAvailable() ? null : organizationId);
+  const activitySearch = activityLink(scopeQuery, searchParams, Boolean(board));
+  const index = useMemo(() => board && membership(board.features), [board]);
+  const feature = index ? searchParams.get("feature") : null;
+  const managedRuns = scopedActivity(snapshot.payload?.managed_runs ?? [], scope, workflowId)
+    .filter(run => !feature || (index?.runs.get(run.run_id) ?? outside) === feature);
   managedRuns.sort((a, b) => Number(liveManagedRun(b)) - Number(liveManagedRun(a)));
   const workflows = activityWorkflowIds(scopeQuery ? map : snapshot.payload?.team_maps?.current,
     [...scopedActivity(sessions, scope), ...teamRuns]);
@@ -229,7 +227,8 @@ export function TracesPage() {
     { organizationId, groupId, groups, preview }, workflowId),
   [allTraces, snapshot.payload?.sessions, organizationId, groupId, groups, preview, workflowId]);
 
-  const view = parseView(searchParams.get("view"));
+  const requested = searchParams.get("view");
+  const view = activityView(Boolean(board), requested);
   const q = searchParams.get("q") ?? "";
   const agentFilter = searchParams.get("agent") ?? "all";
   const statusFilter = parseStatus(searchParams.get("status"));
@@ -256,7 +255,7 @@ export function TracesPage() {
     for (const [k, v] of Object.entries(patch)) {
       if (v == null || v === "") {
         next.delete(k);
-      } else if (k === "view" && v === "sessions") {
+      } else if (k === "view" && v === "sessions" && !board) {
         next.delete(k);
       } else if (allSentinels.has(k) && v === "all") {
         next.delete(k);
@@ -306,6 +305,7 @@ export function TracesPage() {
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
     return traces.filter((t) => {
+      if (feature && index?.group([traceSessionId(t) ?? ""]) !== feature) return false;
       if (agentFilter !== "all" && (t.agent_id ?? "") !== agentFilter) return false;
       const src = traceSource(t);
       if (sourceFilter !== "all" && src !== sourceFilter) return false;
@@ -319,7 +319,7 @@ export function TracesPage() {
       }
       return true;
     });
-  }, [traces, q, agentFilter, statusFilter, sourceFilter, names]);
+  }, [traces, q, agentFilter, statusFilter, sourceFilter, names, index, feature]);
 
   const { sessionGroups, unassignedLive, nonSessionCounts } = useMemo(() => {
     const bySession = new Map<string, TraceRow[]>();
@@ -430,7 +430,8 @@ export function TracesPage() {
     return groups;
   }, [filtered]);
 
-  const activeTotal =
+  const byFeature = index ? groupWork(sessionGroups, session => index.group([session.sessionId])) : [];
+  const activeTotal = view === "features" ? byFeature.length :
     view === "sessions"
       ? sessionGroups.length
       : view === "groups"
@@ -439,7 +440,10 @@ export function TracesPage() {
   const totalPages = Math.max(1, Math.ceil(activeTotal / pageSize));
   const safePage = Math.min(page, totalPages);
 
-  const pagedSessions = sessionGroups.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const start = (safePage - 1) * pageSize;
+  const pagedSessions = sessionGroups.slice(start, start + pageSize);
+  const sections: [string, SessionGroup[]][] = view === "features"
+    ? byFeature.slice(start, start + pageSize) : [["", pagedSessions]];
   const pagedPatterns = patternGroups.slice((safePage - 1) * pageSize, safePage * pageSize);
   const pagedAll = filtered.slice((safePage - 1) * pageSize, safePage * pageSize);
 
@@ -535,12 +539,14 @@ export function TracesPage() {
         </button>
       </div>
 
-      {/* View switcher */}
+      {reading && <p role="status">{readingWords(reading)}</p>}
+      {boardError && <p role="status">{boardError}</p>}
       <SubTabs
         ariaLabel="Trace view mode"
         active={view}
         onChange={(id) => updateParams({ view: id }, true)}
         tabs={[
+          ...(board ? [{ id: "features", label: "Features", count: byFeature.length }] : []),
           { id: "sessions", label: "Sessions", count: sessionGroups.length },
           { id: "groups", label: "Similar groups", count: patternGroups.length },
           { id: "all", label: "All activity", count: filtered.length },
@@ -603,10 +609,19 @@ export function TracesPage() {
           <option value="unknown">Unknown</option>
         </select>
 
-        {(q || agentFilter !== "all" || statusFilter !== "all" || sourceFilter !== "all") ? (
+        {board && <select aria-label="Filter by feature" value={feature ?? ""}
+          className="max-w-full rounded-control border border-border bg-page px-2.5 py-1.5 text-xs text-fg"
+          onChange={e => updateParams({ feature: e.target.value }, true)}>
+          <option value="">All features</option>
+          {board.features.map(f => <option key={f.id} value={f.id}>{featureTitle(f)}</option>)}
+          {feature && feature !== outside && !board.features.some(f => f.id === feature) &&
+            <option value={feature}>Feature no longer available</option>}
+          <option value={outside}>{outside}</option>
+        </select>}
+        {(feature || q || agentFilter !== "all" || statusFilter !== "all" || sourceFilter !== "all") ? (
           <button
             type="button"
-            onClick={() => updateParams({ q: null, agent: null, status: null, source: null }, true)}
+            onClick={() => updateParams({ q: null, agent: null, status: null, source: null, ...(board && { feature: null }) }, true)}
             className="rounded-control border border-border px-2.5 py-1.5 text-xs text-secondary hover:bg-page"
           >
             Reset
@@ -621,7 +636,7 @@ export function TracesPage() {
           title="No matching activity"
           hint="Clear the filters or check when activity was last updated."
         />
-      ) : view === "sessions" ? (
+      ) : view === "sessions" || view === "features" ? (
         <div className="space-y-4">
           {/* Non-session source pills */}
           {(nonSessionCounts.injector_eval > 0 || nonSessionCounts.runtime_span > 0) ? (
@@ -662,18 +677,21 @@ export function TracesPage() {
           ) : (
             <>
               <div className="space-y-3">
-                {pagedSessions.map((sg) => (
+                {sections.map(([id, members]) => {
+                  const content = members.map((sg) => (
                   <CollapsibleSection
                     key={sg.sessionId}
                     title={activityTitle(sg.turns[0])}
                     icon={Layers}
-                    defaultOpen={pagedSessions.length <= 3}
+                    defaultOpen={members.length <= 3}
                     summary={
                       <>
                         <span className="num rounded bg-page px-1.5 py-0.5 text-[11px] font-medium text-secondary">
                           {sg.passedCount}/{sg.turns.length} passed
                         </span>
-                        <ChipList items={sg.roles.map(roleTitle)} limit={3} />
+                        {board
+                          ? <span className="min-w-0 text-xs [overflow-wrap:anywhere]">{sg.roles.map(roleTitle).join(", ")}</span>
+                          : <ChipList items={sg.roles.map(roleTitle)} limit={3} />}
                         <span className="num text-[11px] text-muted">
                           {sg.totalSpans} {sg.totalSpans === 1 ? "step" : "steps"}
                         </span>
@@ -722,7 +740,12 @@ export function TracesPage() {
                       })}
                     </ol>
                   </CollapsibleSection>
-                ))}
+                  ));
+                  return id ? <CollapsibleSection className="[overflow-wrap:anywhere]" key={id} title={index!.title(id)}
+                    defaultOpen={sections.length <= 3} summary={<span>{members.length} {members.length === 1 ? "session" : "sessions"}</span>}>
+                    <div className="space-y-3">{content}</div>
+                  </CollapsibleSection> : content;
+                })}
               </div>
 
               {unassignedLive.length > 0 ? (
@@ -757,9 +780,9 @@ export function TracesPage() {
                 </CollapsibleSection>
               ) : null}
 
-              {sessionGroups.length > pageSize ? (
+              {activeTotal > pageSize ? (
                 <PaginationBar
-                  total={sessionGroups.length}
+                  total={activeTotal}
                   page={safePage}
                   pageSize={pageSize}
                   onPageChange={(p) => updateParams({ page: p > 1 ? String(p) : null })}

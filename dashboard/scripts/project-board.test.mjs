@@ -1,3 +1,5 @@
+import { activityLink, activityView, costLabel, coverage, featureUse, groupWork, itemRoster,
+  membership, sessionPoller, shared, sortFeatureUse, outside, totals, uniqueUsage } from "../src/lib/featureUse.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -323,4 +325,191 @@ test("a second save is not sent while one is in flight", async () => {
   unsubscribe();
   assert.equal(sends, 1);
   assert.deepEqual(states, [true, false]);
+});
+
+const roster = [
+  { id: "a", sessions: ["chat_1", "helper", "silent"], managed_runs: ["run"] },
+  { id: "b", sessions: ["other"], managed_runs: [] },
+];
+const receipt = (id, sessions, total, cost, roles = ["maker"]) => ({
+  id, sessions, usage: total == null ? null : { total }, cost, roles,
+});
+
+test("exclusive, shared and outside work reconcile to unique measured receipts", () => {
+  const rows = [
+    receipt("one", ["chat_1"], 10, 1),
+    receipt("one", ["helper"], 10, 1, ["reviewer"]),
+    receipt("two", ["helper"], 20, null),
+    receipt("three", ["helper", "other"], 30, 3),
+    receipt("four", ["other", "loose"], 40, 4),
+    receipt("five", ["loose"], 50, 5),
+    receipt("six", [], 60, 6),
+    receipt("seven", ["silent"], null, null),
+    { ...receipt("eight", ["other"], 100, 5), status: "unavailable" },
+  ];
+  const report = featureUse(roster, { rows, missing: ["silent", "lost"] });
+  const [a, b] = report.features;
+  assert.deepEqual([a.sessions, a.recorded, a.tokens, a.cost, a.unpriced], [3, 2, 30, 1, true]);
+  assert.deepEqual(a.roles.map(r => [r.role, r.tokens, r.sessions]), [["Several roles", 10, 2], ["maker", 20, 2]]);
+  assert.equal(b.measured, 0);
+  assert.deepEqual([a.shared.tokens, b.shared.tokens, report.shared.tokens], [30, 70, 70]);
+  assert.deepEqual([report.outside.tokens, report.outside.sessions], [110, 2]);
+  const parts = [a, b, report.shared, report.outside];
+  assert.equal(parts.reduce((n, part) => n + part.tokens, 0), 210);
+  assert.equal(parts.reduce((n, part) => n + part.cost, 0), 19);
+  const ledger = totals(uniqueUsage(rows));
+  assert.deepEqual(report.total, ledger);
+  for (const field of ["tokens", "cost", "measured", "priced"]) {
+    assert.equal(parts.reduce((sum, part) => sum + part[field], 0), ledger[field]);
+  }
+  assert.equal(costLabel(report.total), "At least $19.0000");
+  assert.equal(coverage(a), "Recorded for 2 of 3 sessions");
+  assert.equal(coverage(b), "Not recorded");
+  assert.equal(costLabel(b), "Not recorded");
+});
+
+test("membership changes reclassify usage and history without changing receipts", () => {
+  const data = { rows: [receipt("one", ["chat_1", "other"], 10, 1)], missing: [] };
+  const index = membership(roster);
+  assert.equal(index.group(["chat:1"]), "a");
+  assert.equal(index.group(["chat_1", "other"]), shared);
+  assert.equal(index.group(["unknown"]), outside);
+  assert.equal(index.runs.get("run"), "a");
+  assert.equal(featureUse(roster, data).shared.tokens, 10);
+  const merged = [{ ...roster[0], sessions: ["chat_1", "other"] }];
+  assert.equal(featureUse(merged, data).features[0].tokens, 10);
+  assert.equal(membership(merged).group(["other"]), "a");
+});
+
+test("session membership stays absent on static and network copies", async t => {
+  for (const response of [new Response("<html>"), new Response(null, { status: 404 })]) {
+    const states = [];
+    const poll = sessionPoller("default", state => states.push(state), async () => response, () => true);
+    t.after(poll.stop);
+    await poll.refresh();
+    assert.equal(states.at(-1).missing, true);
+    assert.equal(states.at(-1).board, null);
+  }
+});
+
+test("session membership waits for a complete board and retries progress promptly", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const states = [];
+  const replies = [json({ reading: { done: 1, total: 3 } }), json({ version: "v", features: roster }, '"v"')];
+  const poll = sessionPoller("default", state => states.push(state), async url => {
+    assert.equal(url, "/api/orgs/default/projects/sessions");
+    return replies.shift();
+  }, () => true);
+  t.after(poll.stop);
+  await poll.refresh();
+  assert.equal(states.at(-1).board, null);
+  assert.equal(states.at(-1).reading.done, 1);
+  t.mock.timers.tick(READING_MS);
+  await settle();
+  assert.deepEqual(states.at(-1).board.features, roster);
+});
+
+test("missing prices, missing counts and measured zero have different labels", () => {
+  const unpriced = receipt("one", ["helper"], 15, null, ["maker", "reviewer"]);
+  const zero = receipt("zero", ["chat_1"], 0, 0);
+  const missing = { ...receipt("missing", ["silent"], 10, 10), usage: { total: null } };
+  const unavailable = { ...receipt("absent", ["other"], 10, 10), usage_status: "unavailable" };
+  const report = featureUse(roster, { rows: [unpriced, zero, missing, unavailable], missing: [] });
+  const [a, b] = report.features;
+  assert.equal(costLabel(totals([unpriced])), "Price unavailable");
+  assert.equal(costLabel(totals([zero])), "$0.0000");
+  assert.equal(costLabel(totals([missing])), "Not recorded");
+  assert.equal(coverage(a), "Recorded for 2 of 3 sessions");
+  assert.equal(coverage(b), "Not recorded");
+  assert.equal(a.roles.find(r => r.role === "Several roles").tokens, 15);
+  assert.equal(report.total.tokens, 15);
+  assert.equal(report.total.cost, 0);
+  assert.equal(costLabel(report.total), "Price unavailable");
+});
+
+test("a single feature page excludes the same shared rows as the complete board", () => {
+  const items = [{ session_id: "different:id", file_stem: "chat_1" },
+    { session_id: "helper" }, { session_id: "silent" }, { run_id: "run" }];
+  const data = { rows: [receipt("one", ["chat_1", "helper"], 8, 2),
+    receipt("two", ["helper", "other"], 5, 1), receipt("three", ["helper", "loose"], 4, 1)], missing: [] };
+  const { features: [detail] } = featureUse([itemRoster("a", items)], data);
+  const { features: [all] } = featureUse(roster, data);
+  assert.deepEqual([detail.tokens, detail.shared.tokens, detail.recorded, detail.sessions], [8, 9, 2, 3]);
+  assert.deepEqual(detail.shared, all.shared);
+  assert.deepEqual(detail.roles, all.roles);
+  assert.deepEqual(itemRoster("a", [{ session_id: "a\u{1f303}b" }]).sessions, ["a_b"]);
+});
+
+test("reviewed and managed runs, sessions and shared work group once in activity order", () => {
+  const index = membership([...roster, { id: "c", sessions: ["route-abc"], managed_runs: [] }]);
+  assert.equal(index.reviewed("route-abc"), "c");
+  assert.equal(index.reviewed("run"), "a");
+  assert.equal(index.reviewed("missing"), outside);
+  const sessions = ["helper", "other", "chat:1", "loose"];
+  assert.deepEqual(groupWork(sessions, sid => index.group([sid])),
+    [["a", ["helper", "chat:1"]], ["b", ["other"]], [outside, ["loose"]]]);
+  const collision = [...roster, { id: "other", sessions: ["helper"], managed_runs: [] }];
+  const report = featureUse(collision, { rows: [receipt("one", ["helper"], 7, 1)], missing: [] });
+  assert.deepEqual(report.features.map(f => f.shared.tokens), [7, 0, 7]);
+  assert.equal(report.shared.tokens, 7);
+  const detail = itemRoster("a", [{ file_stem: "helper", shared_stem: true }]);
+  const result = featureUse([detail], { rows: [receipt("one", ["helper"], 7, 1)], missing: [] });
+  assert.equal(result.features[0].shared.tokens, 7);
+  assert.equal(result.features[0].measured, 0);
+});
+
+test("feature views preserve explicit links and filters through the trace inspector", () => {
+  assert.equal(activityView(true, null), "features");
+  assert.equal(activityView(false, null), "sessions");
+  assert.equal(activityView(false, "features"), "sessions");
+  for (const mode of ["sessions", "groups", "all"]) {
+    for (const board of [true, false]) assert.equal(activityView(board, mode), mode);
+  }
+  const query = new URLSearchParams("feature=a&view=features&flow=delivery&trace=one");
+  const link = activityLink("group=team", query, true);
+  assert.equal(link, "?group=team&flow=delivery&feature=a&view=features");
+  assert.equal(activityLink("group=team", new URLSearchParams(link), true), link);
+  assert.equal(activityLink("group=team", query, false), "?group=team&flow=delivery");
+});
+
+test("the rendered feature report orders costs, labels gaps and links to the scoped project", async () => {
+  const { runnerImport, normalizePath } = await import("vite");
+  const { fileURLToPath } = await import("node:url");
+  const { createElement: h } = await import("react");
+  const { MemoryRouter } = await import("react-router-dom");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const src = normalizePath(fileURLToPath(new URL("../src", import.meta.url)));
+  const { module: { FeatureCosts } } = await runnerImport(src + "/components/FeatureCosts.tsx", {
+    configFile: false, envDir: false, resolve: { alias: { "@": src } },
+  });
+  const features = roster.map((f, i) => ({ ...f, name: i ? "Map" : "Road", project: "City" }));
+  const ledger = { rows: [receipt("one", ["helper"], 10, 1), receipt("two", ["other"], 11, 4),
+    receipt("three", ["helper"], 12, null, ["maker", "tester"]),
+    receipt("four", ["helper", "other"], 13, 2)], missing: ["silent"] };
+  const { module: { TokenUse } } = await runnerImport(src + "/components/projects/TokenUse.tsx", {
+    configFile: false, envDir: false, resolve: { alias: { "@": src } },
+  });
+  const panel = noItems => renderToStaticMarkup(h(TokenUse, { feature: "a", items: null, noItems }));
+  assert.match(panel(false), /Loading cost and tokens/);
+  assert.match(panel(true), /Cost and tokens are unavailable/);
+  const html = renderToStaticMarkup(h(MemoryRouter, null, h(FeatureCosts, { features, ledger, scope: "group=city" })));
+  assert.ok(html.indexOf("Map (City)") >= 0 && html.indexOf("Map (City)") < html.indexOf("Road (City)"));
+  assert.match(html, /At least \$7\.0000/);
+  assert.match(html, /Recorded for 1 of 3 sessions/);
+  assert.match(html, /<caption[^>]*>Recorded work by role/);
+  assert.match(html, /<th scope="row"[^>]*>Several roles/);
+  assert.match(html, /Price unavailable/);
+  assert.match(html, /Shared with other work/);
+  assert.match(html, /Not in a feature/);
+  assert.match(html, /href="\/projects\?group=city&amp;feature=a"/);
+  assert.equal(html.match(/public prices/g).length, 1);
+});
+
+test("all four sorts use numeric totals and absolute activity times", () => {
+  const features = roster.map((f, i) => ({ ...f, last_activity: i ? "2027-01-01T02:00:00Z" : "2027-01-01T03:00:00+05:00" }));
+  const report = featureUse(features, { rows: [receipt("one", ["helper"], 100, 2),
+    receipt("two", ["other"], 9, 10)], missing: [] });
+  const first = key => sortFeatureUse(report.features, key)[0].feature.id;
+  assert.deepEqual(["cost", "tokens", "sessions", "activity"].map(first), ["b", "a", "a", "b"]);
+  assert.equal(report.features[0].feature.id, "a");
 });
