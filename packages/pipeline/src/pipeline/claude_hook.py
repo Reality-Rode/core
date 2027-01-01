@@ -276,8 +276,7 @@ class Adapter:
         """
         reply = self.harness(
             *self._admission(key, state, label, text),
-            *([f"--next-role={next_role}", *(["--next-if-unsure"] if unsure else [])] if next_role else []),
-            *self.measured(key, state))
+            *([f"--next-role={next_role}", *(["--next-if-unsure"] if unsure else [])] if next_role else []))
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
         self._check(reply, replaced=next_role is not None)
@@ -287,7 +286,8 @@ class Adapter:
 
     def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
         return ["admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
-                f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}"]
+                f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
+                *self.measured(key, state)]
 
     def run_id(self, key: str, state: dict[str, Any]) -> str:
         """Name the run of this task. An agent works in the run of the session that started it."""
@@ -319,6 +319,8 @@ class Adapter:
         if reply.get("ok") is not True:
             reason = str(reply.get("error") or "the harness refused it").removesuffix(".")
             raise HookError(f"{reason}. Nothing changed, and the work so far is not recorded yet")
+        if reply.get("managed"):
+            raise HookError("This task belongs to a managed workflow. Start it in Studio. The work so far is not recorded yet")
 
     def _check(self, reply: dict[str, Any], *, replaced: bool = False) -> None:
         if reply.get("ok") is not True:

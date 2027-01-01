@@ -7,6 +7,7 @@ import yaml
 from knowledge.provider_preferences import ALIASES, normalize
 
 from pipeline import authoring, injector, provider_preference
+from pipeline.claude_hook import Adapter
 from pipeline.organization_manager import manager_request
 from test_claude_hook import SESSION, context, host  # noqa: F401
 from test_organization_manager import approve, install, scope  # noqa: F401
@@ -395,14 +396,18 @@ def test_an_agent_recovers_its_role_after_a_failed_switch(host, monkeypatch):  #
     assert "role-reviewer" in context(host.fire("SubagentStart", agent_id="one", agent_type="rr-reviewer"))
 
 
+def _require_xai(host, role):  # noqa: F811
+    host.knowledge = shutil.copytree(host.knowledge, host.project.parent / "knowledge")
+    path = next(host.knowledge.rglob(f"{role}.md"))
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "type: role\n", "type: role\nprovider_preferences:\n  - use: [xai]\n    require: true\n", 1), encoding="utf-8")
+
+
 @pytest.mark.parametrize("command", [
     ("role", "--role", "role-reviewer"), ("role", "--role", "role-none"), ("new-task", "--task", "Review the login form"),
 ])
 def test_a_refused_change_keeps_the_work_open_for_its_real_outcome(host, command):  # noqa: F811
-    host.knowledge = shutil.copytree(host.knowledge, host.project.parent / "knowledge")
-    path = next(host.knowledge.rglob("role-reviewer.md"))
-    path.write_text(path.read_text(encoding="utf-8").replace(
-        "type: role\n", "type: role\nprovider_preferences:\n  - use: [xai]\n    require: true\n", 1), encoding="utf-8")
+    _require_xai(host, "role-reviewer")
     host.prompt()
     host.edit()
     before = host.session()
@@ -412,3 +417,43 @@ def test_a_refused_change_keeps_the_work_open_for_its_real_outcome(host, command
     assert host.command("complete", "--session", SESSION, "--outcome", "passed")[0] == 0
     [record] = host.runs()
     assert (record["outcome"], record["role_id"]) == ("passed", "role-implementer")
+
+
+@pytest.mark.parametrize("role,code", [("role-implementer", 1), ("role-planner", 0)])
+def test_the_check_chooses_the_same_role_as_the_new_task(host, role, code):  # noqa: F811
+    """Without the session of the task, the harness would take it for an agent's and choose the planner."""
+    _require_xai(host, role)
+    host.prompt("Review the diff")
+    host.edit()
+    assert host.command("new-task", "--session", SESSION, "--task", "Change the button color")[0] == code
+    assert len(host.runs()) == 1 - code
+    if not code:
+        assert host.session(f"{SESSION}-task-2")["role_id"] == "role-implementer"
+
+
+def test_a_new_task_continues_after_an_interruption(host, monkeypatch):  # noqa: F811
+    host.prompt()
+    host.edit()
+    real = Adapter.save
+
+    def save(self, key, state):
+        if state["tasks"] == 2:
+            raise OSError("interrupted")
+        real(self, key, state)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Adapter, "save", save)
+        assert host.command("new-task", "--session", SESSION, "--task", "Add a button")[0] == 1
+    assert host.session(f"{SESSION}-task-2")
+    host.edit("call-2")
+    assert host.command("new-task", "--session", SESSION, "--task", "Add a button")[0] == 0
+
+
+def test_a_moved_repository_is_noticed_before_the_work_is_recorded(host):  # noqa: F811
+    host.git("init", "-q")
+    host.git("commit", "-qm", "first", "--allow-empty")
+    host.prompt()
+    host.edit()
+    (host.project / ".git").rename(host.project.parent / "moved")
+    assert host.command("role", "--session", SESSION, "--role", "role-reviewer")[0] == 1
+    assert host.runs() == []

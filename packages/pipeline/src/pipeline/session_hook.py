@@ -2038,7 +2038,7 @@ def admit_session(
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes.
 
-    With `check_only`, report whether a new session would be refused, and change nothing.
+    With `check_only`, report whether a new session would be refused, and change nothing. An existing one always passes.
     """
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -2128,7 +2128,7 @@ def admit_session(
         return {"ok": False, "error": str(exc)}
 
     if check_only and state is not None:
-        return {"ok": False, "error": "Only a new session can be checked before it is admitted"}
+        return {"ok": True}  # An interrupted command already admitted it. The real command continues there.
     existing_studio = project is not None and state is not None
     new_session = state is None
     previous_role = state.get("role_id") if state else None
@@ -2456,8 +2456,6 @@ def switch_session(
             repo=_resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir or sessions_dir),
             exception=provider_exception, step_roles=steps, knowledge_dir=kdir):
         return refused
-    if check_only:
-        return {"ok": True, "role_id": target}
 
     sanitized_handoff = pack.get("handoff")
     pack_text = started["pack_text"] if started else build_pack_text(
@@ -2474,6 +2472,8 @@ def switch_session(
     mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
+    if check_only:
+        return {"ok": True, "role_id": target}
     earlier = None
     if prev_role is not None and target != prev_role:
         try:
@@ -4042,6 +4042,8 @@ def _organization_management(
     args: argparse.Namespace, org: Any, team: _TeamAdmission | None, state: dict | None,
     *, repo_override: Path | None,
 ) -> dict:
+    if getattr(args, "check_only", False):
+        raise ValueError("--check-only is not available for Organization Manager")
     route = team.route if team else None
     project = manager_session.validate_scope(org, route)
     if (repo_override is not None or args.org is not None or args.experiment_id is not None
@@ -4589,7 +4591,7 @@ def main(argv: list[str] | None = None) -> int:
             claude_session=args.claude_session,
             check_only=args.check_only,
         )
-        if args.claude_session and out.get("ok"):
+        if args.claude_session and out.get("ok") and not args.check_only:
             from .claude_receiver import start_if_approved
 
             start_if_approved(selected, args.data_dir or canonical_data,

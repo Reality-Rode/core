@@ -5,7 +5,7 @@ If a role change or a new task is refused, the work before it stays open. It can
 ## Changes
 
 - The plugins for Claude Code, Codex, OpenCode and Grok ask whether a `role` or `new-task` command would be refused before they record the work so far. Before, they recorded it with the outcome `unknown` first, and `complete` could not change that.
-- `session_hook admit` and `switch` have `--check-only`. It reports a refusal and changes nothing. `admit --check-only` works only for a new session.
+- `session_hook admit` and `switch` have `--check-only`. It reports a refusal and changes nothing. `admit --check-only` is for a new session: an existing one always passes, and it is not available for the Organization Manager.
 - This covers every refusal, such as an unknown role, not only a provider preference.
 
 ## Why
