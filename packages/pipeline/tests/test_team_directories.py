@@ -141,3 +141,23 @@ def test_session_export_keeps_team_identity(tmp_path):
     assert {row["session_id"]: row.get("team_id") for row in exported} == {
         "first": "first", "second": "second", "None": None,
     }
+
+
+def test_match_rechecks_replaced_folder(harness, tmp_path, monkeypatch):
+    project = tmp_path / "project"
+    project.mkdir()
+    entries = {"first": {"design": [str(project)]}}
+    monkeypatch.setattr(routing, "_prepare", lambda path: True)
+    monkeypatch.setattr(routing.store, "_load", lambda path, scope: entries)
+    header = "type: policy\nid: policy-recheck"
+    (harness / "orgs/first/knowledge/policy-recheck.md").write_text(f"---\n{header}\n---\n")
+    calls = []
+    load = yaml.safe_load
+    monkeypatch.setattr(yaml, "safe_load", lambda text: calls.append(text) or load(text))
+    assert routing.match_team(harness, project)
+    assert routing.match_team(harness, project)
+    project.rmdir()
+    project.touch()
+    with pytest.raises(ValueError, match="Cannot safely resolve"):
+        routing.match_team(harness, project)
+    assert calls.count(header) == 1

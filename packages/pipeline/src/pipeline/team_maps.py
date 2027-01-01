@@ -14,7 +14,7 @@ from typing import Any
 import yaml
 from knowledge.org_schema import OrgTeam, TeamDirectory
 
-from .injector import _superseded_targets
+from .injector import _load_yaml, _superseded_targets
 from .operator_store import _stat
 from .records_location import record_root
 from .redaction import redact_text
@@ -125,7 +125,7 @@ def _documents(kdir: Path, organization_id: str) -> Iterator[tuple[dict, str]]:
                 match = _FRONTMATTER.match(text)
                 if not match:
                     continue
-                fm = yaml.safe_load(match[1])
+                fm = _load_yaml(match[1])
                 if (not isinstance(fm, dict) or not isinstance(fm.get("type"), str)
                         or fm["type"] not in _KINDS or not _safe_id(fm.get("id"))
                         or fm.get("organization_id", organization_id) != organization_id

@@ -334,3 +334,76 @@ def test_only_active_sessions_in_the_same_checkout_count(tmp_path):
     admit("task", claude_session="claude")
     assert "shared_checkout" not in admit("agent", claude_session="claude/agent")
     assert "shared_checkout" in admit("someone-else", claude_session="other")
+
+
+def test_checkout_cache(tmp_path, monkeypatch):
+    sessions = tmp_path / "role-sessions"
+    sessions.mkdir()
+    path = sessions / "other.json"
+    cache = tmp_path / ".shared-checkout.cache"
+    state = dict(session_id="me", git_baseline={"worktree_root": "repo"})
+    other = dict(state, session_id="other", role_id=WRITER, turn=1, task="secret",
+                 pack="secret", handoff="secret", claude_usage={"session": "agent", "text": "secret"})
+    path.write_text(json.dumps(other))
+    reads = []
+    read = type(path).read_text
+
+    def counted(file, **kwargs):
+        if file.parent == sessions:
+            reads.append(file.name)
+        return read(file, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", counted)
+
+    def check():
+        return session_hook._shared_checkout(tmp_path, state)
+
+    expected = check()
+    assert expected["shared_checkout"] == [{"session_id": "other", "role_id": WRITER}]
+    assert check() == expected
+    assert reads == ["other.json"]
+    assert b"secret" not in cache.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "time", lambda: path.stat().st_mtime + session_hook._ACTIVE_SECONDS + 1)
+        assert check() == {}
+    assert reads == ["other.json"]
+    for damage in (b"broken", b"[]", cache.read_bytes().replace(b"other", b"wrong")):
+        cache.write_bytes(damage)
+        assert check() == expected
+    cache.unlink()
+    cache.mkdir()
+    assert check() == expected
+    cache.rmdir()
+    assert check() == expected
+    path.write_text(json.dumps(dict(other, role_id="reader")))
+    assert check()["shared_checkout"][0]["role_id"] == "reader"
+    path.write_text(json.dumps(dict(other, completed=True)))
+    assert check() == {}
+    path.unlink()
+    assert check() == {}
+    assert b"other.json" not in cache.read_bytes()
+
+
+def test_checkout_cache_uses_stat_before_read(tmp_path, monkeypatch):
+    state = dict(session_id="me", git_baseline={"worktree_root": "repo"})
+    path = session_hook._session_path(tmp_path, "other")
+    path.parent.mkdir()
+    other = dict(state, session_id="other", role_id=WRITER)
+    path.write_text(json.dumps(other))
+    read = type(path).read_text
+
+    reads = []
+
+    def replace(file, **kwargs):
+        text = read(file, **kwargs)
+        if file == path:
+            reads.append(file.name)
+            if len(reads) == 1:
+                path.write_text(json.dumps(dict(other, cancelled=True)))
+        return text
+
+    monkeypatch.setattr(type(path), "read_text", replace)
+    assert session_hook._shared_checkout(tmp_path, state)
+    assert not session_hook._shared_checkout(tmp_path, state)
+    assert not session_hook._shared_checkout(tmp_path, state)
+    assert reads == ["other.json", "other.json"]
