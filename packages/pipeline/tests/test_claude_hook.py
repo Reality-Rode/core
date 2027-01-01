@@ -161,6 +161,36 @@ def test_completion_records_the_stated_outcome_once(host):
     assert run["outcome"] == "passed" and run["passed"]
 
 
+@pytest.mark.parametrize("local", [False, True])
+def test_complete_reports_other_worktree_edits(host, tmp_path, local):
+    from pipeline.dashboard_export import load_live_runs
+
+    host.git("init", "-q")
+    host.git("commit", "-q", "--allow-empty", "-m", "start")
+    other = tmp_path / "other tree"
+    removed = tmp_path / "removed"
+    host.git("worktree", "add", "--detach", str(other))
+    host.git("worktree", "add", "--detach", str(removed))
+    unrelated = tmp_path / "unrelated"
+    host.git("init", "-q", str(unrelated))
+    host.prompt()
+    paths = [other / "src/a file.py", unrelated / "b.py", tmp_path / "c.py", removed / "d.py"]
+    if local:
+        paths.append(host.project / "local.py")
+    for path in paths:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("change", encoding="utf-8")
+        host.edit(path.name, path)
+    host.git("worktree", "remove", "--force", str(removed))
+    assert host.command("complete", "--session", SESSION, "--outcome", "passed")[0] == 0
+    [run] = host.runs()
+    check = run["git_check"]
+    assert check["changed"] == (["local.py"] if local else [])
+    assert check["reported_worktree_edits"] == [{"worktree": "other tree", "path": "src/a file.py"}]
+    assert load_live_runs([host.data])[0]["git_check"] == check
+    assert session_hook.show_session(SESSION, data_dir=host.data)["last_git_check"] == check
+
+
 def test_an_edit_after_completion_is_not_lost(host):
     host.prompt()
     host.command("complete", "--session", SESSION, "--outcome", "passed")

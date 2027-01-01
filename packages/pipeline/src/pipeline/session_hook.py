@@ -3434,6 +3434,8 @@ def record_session(
     if manager and git_check.get("active") and (candidate or {}).get("head_sha") != state["git_baseline"]["head_sha"]:
         git_check["violations"].append("edit-code")
         git_check["reasons"].append("Organization Manager requires HEAD to stay at its baseline")
+    if edits := studio_worktrees.reported_edits(repo_root, write_resources):
+        git_check["reported_worktree_edits"] = edits
     state["last_git_check"] = git_check
     state["git_check_step"] = state.get("git_attribution_started_at")
 
@@ -4278,7 +4280,7 @@ def _record_command(
         if not isinstance(actions, list):
             actions = [actions]
     except (ValueError, RecursionError):
-        actions = [args.actions]
+        actions = [part.strip() for part in args.actions.split(",") if part.strip()]
     return record_session(
         args.session, actions, shell_ran=args.shell_ran, outcome=args.outcome,
         pack_unavailable=args.pack_unavailable, data_dir=args.data_dir,
