@@ -36,7 +36,7 @@ The first rule that fits applies. If a job has no assigned files, or has an assi
 
 **What happens.** When a role starts, by admission, handoff, role change or rework, its session is told if it runs on another provider. A session also learns which other roles in its workflow belong elsewhere. Each record shows the preferred provider, the one used and the model if the application reported it. Otherwise the model is unknown. A change applies from the next task or step.
 
-**Exceptions.** To allow a required role on another provider, start the work with `--provider-exception "<reason>"`. For an application with a plugin, set `REALITY_RODE_PROVIDER_EXCEPTION` to the reason before you start it. The reason is recorded.
+**Exceptions.** To allow a required role on another provider, start the work with `--provider-exception "<reason>"`. In Claude Code or Codex, tell the session that you allow it when it changes role, hands off or starts a new task. It adds the same option to its command. That covers only this step. An agent that the session starts is still checked for its own role. To allow the first message of a chat, set `REALITY_RODE_PROVIDER_EXCEPTION` to the reason before you start the application. That allows **every** role in it until you restart it without the variable. The reason is recorded.
 
 **Limits**
 - RealityRode can't see whether a provider is set up or has usage left. Use the next allowed alternative yourself. It is recorded as an alternative.

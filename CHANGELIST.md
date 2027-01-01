@@ -1,33 +1,35 @@
 ## Summary
 
-RealityRode now notes when a Claude Code, OpenCode or Grok Build chat started with a copy of another one, as it already did for Codex. The newer features were also checked for all four applications. Part of #162. This branch starts from #238 and must be merged after it.
+Grok Build gets role agents and shows its token use. RealityRode notes when a chat started as a copy of another one. A proposal's preview has no false alarm any more, and a chat's name is no longer lost on a busy computer. Part of #162. This combines #238, #239, #246 and #247.
 
 ## Changes
 
-- **Inherited history:** the hook adapters see a fork and tell the harness once, when the session is admitted (`admit --inherited-history`). The watchdog then gives the same warning in the session's record as for Codex.
-  - Claude Code names a forked chat and a `fork` agent in its hook events.
-  - OpenCode marks a forked chat only in its title, such as "Login form (fork #1)".
-  - Grok Build names the source in its own file about the chat.
+- **Grok Build, role agents:** the plugin has an agent for each active role, such as `realityrode:rr-reviewer`, with the role's suggested model and effort. Roles that must not edit get no edit tools. A role that can't become an agent is left out with a message.
+- **Grok Build, token use:** the usage report counts each session and agent once, from the counts that Grok Build saves itself. Replies that a forked chat repeats are left out.
+- **Inherited history:** the hooks of Claude Code, OpenCode and Grok Build see a forked chat and tell the harness when the session is admitted (`admit --inherited-history`). The session's record then has the same warning as for Codex.
 - **Newer features:** `test_every_application.py` runs four of them through each application's own adapter: role choice for a specialist, forbidden edits before a role change, a deleted folder and files that tools write.
-- `docs/provider-parity.md` has both results, and one gap less.
+- **Preview of a proposal:** it tests only the organization's active roles and the proposed role, as the dashboard does.
+- **Chat names:** `chat_signals.py` waits up to 5 seconds for its turn to save a name, not 1.
+- The guides and `docs/provider-parity.md` have the new results.
 
 ## Why
 
-It was not known whether these applications say that history was inherited. They do.
+These were the last gaps of the provider check that need no account. The preview counted a check for a workflow that the game studio template leaves out on purpose. Two updates to a chat's name at the same moment lost one of them once in 40 runs on a busy Windows computer.
 
 ## Subsystem Impact
 
-The shared hook adapter, the session harness and the watchdog.
+The Grok Build plugin, the shared hook adapter, the harness, the watchdog, the usage report, Studio's proposals and the Projects page.
 
-- A forked session's record can now have the verdict "warn" with the reason "session contains forked or inherited history". Nothing is stopped.
-- Ordinary agents start without their parent's history and get no warning.
+- **Repeat the setup of the Grok Build plugin after the update** to get its role agents. Everything else works without it. The other plugins need no new setup.
+- A forked session's record can have the verdict "warn". Nothing is stopped.
+- Only counts, the model's name and the time are kept of Grok Build's use. Its cost stays empty, because RealityRode has no price list for Grok models. The last reply shows after the next message.
+- If an account does not have a role's model, Grok Build uses the session's model and says nothing.
 - An OpenCode fork that got another title before its first message is missed. An ordinary chat whose title ends like "(fork #1)" gets the warning too.
 - A Claude Code fork would be missed if its first message were handled before its start. No run showed this.
-- No plugin setup needs repeating for this.
+- A preview can miss a failure in a role that the organization doesn't use.
 
 ## Testing
 
-- The real Claude Code 2.1.358, OpenCode 1.19.6 and Grok Build 1.0.122 ran offline on Linux. Each told a forked chat from an ordinary one, and Claude Code also told a `fork` agent from an ordinary agent.
-- 363 tests of the hooks, plugins and watchdog passed. One other can't run as root, which this computer requires.
-- The 16 new tests across the four applications passed.
+- The real Claude Code, OpenCode, Grok Build and Codex ran offline on Linux. New tests cover role agents, token use, forks, the preview and a held lock.
+- Each part had an independent review on Windows. Its findings are fixed, or listed above. One is left: a routed session with copied history gets no warning.
 - Not tested: real accounts and models, macOS and the applications' windows.

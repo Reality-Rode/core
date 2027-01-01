@@ -36,7 +36,7 @@ from typing import Any
 from . import session_end
 from .claude_agents import role_of
 from .claude_usage import context_tokens
-from .provider_preference import refusal
+from .provider_preference import EXCEPTION_VARIABLE, refusal
 from .org_resolver import find_code_root
 from .records_location import record_root, superseded
 from .redaction import redact_text
@@ -288,16 +288,19 @@ class Adapter:
         `next_role` is the role that the caller switches to, with `unsure` only if the text suggests none.
         """
         reply = self.harness(
-            "admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
-            f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
-            *([f"--next-role={next_role}", *(["--next-if-unsure"] if unsure else [])] if next_role else []),
-            *self.measured(key, state), *(["--inherited-history"] if state.get("inherited") else []))
+            *self._admission(key, state, label, text),
+            *([f"--next-role={next_role}", *(["--next-if-unsure"] if unsure else [])] if next_role else []))
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
         self._check(reply, replaced=next_role is not None)
         state.update(open=True, delivered=False, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
+
+    def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
+        return ["admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
+                f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
+                *self.measured(key, state), *(["--inherited-history"] if state.get("inherited") else [])]
 
     def run_id(self, key: str, state: dict[str, Any]) -> str:
         """Name the run of this task. An agent works in the run of the session that started it."""
@@ -313,12 +316,24 @@ class Adapter:
         return [state["parent"], key.removeprefix(f"{state['parent']}-")] if state["parent"] else [key]
 
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
-        reply = self.harness("switch", f"--session={state['harness_session']}", f"--role={role}",
-                             f"--provider={self.provider}", f"--repo={state['project']}")
+        reply = self.harness(*self._change(state, role))
         self._check(reply)
         state.update(open=True, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
+
+    def _change(self, state: dict[str, Any], role: str) -> list[str]:
+        return ["switch", f"--session={state['harness_session']}", f"--role={role}", f"--provider={self.provider}",
+                f"--repo={state['project']}"]
+
+    def _ask_first(self, *command: str) -> None:
+        """Refuse before the work so far is recorded, so that it can still be completed with its real outcome."""
+        reply = self.harness(*command, "--check-only")
+        if reply.get("ok") is not True:
+            reason = str(reply.get("error") or "the harness refused it").removesuffix(".")
+            raise HookError(f"{reason}. Nothing changed, and the work so far is not recorded yet")
+        if reply.get("managed"):
+            raise HookError("This task belongs to a managed workflow. Start it in Studio. The work so far is not recorded yet")
 
     def _check(self, reply: dict[str, Any], *, replaced: bool = False) -> None:
         if reply.get("ok") is not True:
@@ -766,12 +781,14 @@ class Adapter:
     def new_task(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
-            if self.has_work(args.session, state):
-                self.finalize(args.session, state)
             # A separate harness session keeps one record and one Git baseline per task.
-            state["tasks"] += 1
-            state.update(harness_session=f"{args.session}-task-{state['tasks']}", turn=0)
-            reply = self.admit(args.session, state, _summary(args.task), redact_text(args.task))
+            task = {"tasks": state["tasks"] + 1, "harness_session": f"{args.session}-task-{state['tasks'] + 1}", "turn": 0}
+            label, text = _summary(args.task), redact_text(args.task)
+            if self.has_work(args.session, state):
+                self._ask_first(*self._admission(args.session, {**state, **task}, label, text))
+                self.finalize(args.session, state)
+            state.update(task)
+            reply = self.admit(args.session, state, label, text)
             return self.context(args.session, state, reply)
 
     def role(self, args: argparse.Namespace) -> str:
@@ -779,6 +796,7 @@ class Adapter:
             state = self._admitted(args.session)
             # Work so far is judged under the role that did it.
             if self.has_work(args.session, state):
+                self._ask_first(*self._change(state, args.role))
                 self.finalize(args.session, state)
             return self.context(args.session, state, self.switch(args.session, state, args.role))
 
@@ -792,7 +810,7 @@ class Adapter:
                                  f"--provider={self.provider}", f"--repo={state['project']}",
                                  *([f"--assigned-paths={args.assigned_paths}"] if args.assigned_paths else []))
             if reply.get("ok") is not True:
-                raise HookError(f"{reply.get('error') or 'the harness refused the handoff'}. The work so far is already recorded "
+                raise HookError(f"{str(reply.get('error') or 'the harness refused the handoff').removesuffix('.')}. The work so far is already recorded "
                                 "with its outcome")
             if reply.get("completed"):
                 return "The workflow is complete. Start a new task before you edit anything else."
@@ -1109,7 +1127,7 @@ def _failure(adapter: Adapter | None, name: str, problem: Exception, project: st
     if name == "PreToolUse":
         return _decision("deny", f"The role limits could not be checked: {reason}. Tell the user.{check}")
     if name in ("SessionStart", "UserPromptSubmit", "SubagentStart"):
-        notice = f"RealityRode is not active for this session: {reason}. No role or policies were added.{check}"
+        notice = f"RealityRode is not active for this session: {reason.removesuffix('.')}. No role or policies were added.{check}"
         return {"systemMessage": notice, **_context_reply({"hook_event_name": name}, notice)}
     return {"systemMessage": f"RealityRode could not save this session's progress: {reason}.{check}"}
 
@@ -1176,6 +1194,8 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     handoff.add_argument("--outcome", choices=("passed", "unknown"), required=True)
     handoff.add_argument("--text", required=True)
     handoff.add_argument("--assigned-paths")
+    for command in (new_task, role, handoff):
+        command.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed this application for a role that requires another provider")
     waiting = commands.add_parser("waiting", help="Show that the chat waits for an answer")
     for command in (complete, waiting):
         command.add_argument("--name", help="A few words for the work, joined with dashes")
@@ -1193,6 +1213,8 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
         adapter = args.adapter(args)
         if args.event != "check":
             _identifier({"session": args.session}, "session")
+        if getattr(args, "provider_exception", None):
+            os.environ[EXCEPTION_VARIABLE] = args.provider_exception  # For this command only. The harness reads it.
         print({"complete": adapter.complete, "new-task": adapter.new_task, "waiting": adapter.waiting, "share": adapter.share,
                "role": adapter.role, "handoff": adapter.handoff, "check": adapter.check}[args.event](args))
     except (HookError, OSError, ValueError) as exc:
