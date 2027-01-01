@@ -668,6 +668,9 @@ class Adapter:
             if self._only_records(command) or (
                     _only_reads(command) if read_only else not _LIMIT_CHANGE.search(re.sub(r"[\"'`^\\]", "", command))):
                 return {}
+            if new := self._new_role(command):
+                return self.ask(event, state, f"{self.app} wants to change this chat's role to {new}. Its edit limits would "
+                                              "then be those of the new role, so the user decides.")
             return self.ask(event, state, f"{who} has limits that this command could go around. Allow it only if it "
                                           "changes nothing the role may not change.")
         return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
@@ -688,6 +691,12 @@ class Adapter:
             command.startswith(own) and _PLAIN_ARGUMENTS.fullmatch(command.removeprefix(own)) is not None
             for own in (self.command(name).removeprefix("& ") + " "
                         for name in ("complete", "waiting")))
+
+    def _new_role(self, command: str) -> str | None:
+        """Name the role if this is only the adapter's own command to change it."""
+        command, own = command.strip().removeprefix("& "), self.command("role").removeprefix("& ") + " "
+        found = command.startswith(own) and re.fullmatch(r"--session [\w-]+ --role ([a-z0-9-]+)", command.removeprefix(own))
+        return found[1] if found else None
 
     def _own_call(self, command: str) -> bool:
         """Leave this adapter's own commands out of the record, but not a command chained to one."""
@@ -1085,6 +1094,8 @@ _READING_COMMANDS = {
 _LINES = re.compile(r"\d+(,\d+)?p")
 _FIND_TESTS = {"-iname", "-ipath", "-maxdepth", "-mindepth", "-name", "-not", "-o", "-path", "-print", "-type"}
 _READING_GIT = {"blame", "diff", "grep", "log", "ls-files", "ls-tree", "merge-base", "rev-parse", "show", "status"}
+# These can also change branches and remotes, so only their listing forms count, without any name.
+_LISTING_GIT = re.compile(r"branch(?: (?:--show-current|--all|--remotes|--list|-[arv]+))+|remote(?: -v| --verbose)?")
 # Options that write a file or start another program. Git accepts shortened option names.
 _ACTING_OPTION = re.compile(r"--(ou|op|ext|textc|pre$|pre=|hostname-bin)|-O")
 # PowerShell passes `a,-i` to a program as two arguments, and cmd.exe drops a `^`.
@@ -1110,7 +1121,7 @@ def _only_reads(command: str) -> bool:
         if words[0] == "git":
             if words[1:2] == ["--no-pager"]:
                 del words[1]
-            if words[1:] == ["branch", "--show-current"]:
+            if _LISTING_GIT.fullmatch(" ".join(words[1:])):
                 continue
             if len(words) < 2 or words[1] not in _READING_GIT:
                 return False

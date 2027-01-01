@@ -323,6 +323,17 @@ def test_check_alone_allows_a_hash_in_the_launcher_path(fire):
     assert _refusal(fire, _shell(command), launcher=launcher) is None
 
 
+def test_a_role_change_asks_for_approval_in_plain_words(fire):
+    context = fire("UserPromptSubmit", prompt="Review the login form")["hookSpecificOutput"]["additionalContext"]
+    line = next(line for line in context.splitlines() if line.startswith("- To change role"))
+    command = line.split("`")[1].replace("<role-id>", "role-implementer")
+    reason = _refusal(fire, _shell(command))
+    assert "Codex wants to change this chat's role to role-implementer" in reason and "go around" not in reason
+    assert "go around" in _refusal(fire, _shell(f"{command}; rm x"))
+    fire("UserPromptSubmit", prompt=reason.split("`")[-2])
+    assert _refusal(fire, _shell(command)) is None
+
+
 @pytest.mark.parametrize("separator", ["\n", "\r\n", "; ", " && "])
 @pytest.mark.parametrize("first", [True, False])
 def test_check_may_run_with_a_read(fire, separator, first):
