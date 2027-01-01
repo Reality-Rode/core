@@ -1,33 +1,27 @@
 <!-- claude-projects-attribution: {"github_login":"Blhester"} -->
-_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6WgV5ZYNVYxjBRHjazpYp8MMv)_
+_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6Wg1FkG42Z7gtEjZVPvqUQ2Mt)_
 
 ## Summary
 
-One feature is built by many sessions and roles, and nothing connected them. A session can now name its feature when it starts, and the Projects page groups by it.
+The session gate now also requires a feature. A Claude Code chat in a project that uses the gate can't make changes until its open session names the feature it belongs to. Builds on #268.
 
 ## Changes
 
-- `admit --feature "<name or ID>"` joins a feature. An unknown name is refused with a list of likely matches, unless `--new-feature` is given, so a spelling difference does not split a feature.
-- Without `--feature`, a new session takes the last feature of its chat, a helper agent takes its chat's, and a reviewer admitted with `--reviews` takes the author's.
-- `session_hook features` lists the features. `session_hook feature --session <id> --feature <name or ID>` sets or corrects one on a session that already exists, such as one that a hook started.
-- The Projects page uses a session's own feature before its run or branch. A move made on the page still comes first.
+- An open session without a feature is refused, with two ready-to-run commands: one lists the features, one assigns a feature to the session.
+- The suggested `admit` command fills in the chat's last feature, also for its subagents. It says how to name another one, start a new one, or link a review with `--reviews`.
+- A check in `_CHANGE_CHECKS` gets a third argument that builds the full command for an action, so its refusal can show a command that runs as is.
+- The Claude Code guide and the integration README describe the new step.
 
 ## Why
 
-In one organization, 393 of 456 sessions had no workflow run ID, so the cost and the roles of a feature could not be seen. The run ID could not be used for this, because a run ID that differs from the session ID marks an agent's session and changes its role choice.
-
-A session with recorded turns cannot change feature through `admit`, because its cost cannot be split.
+The gate makes each chat start a session, but many sessions without a feature still don't show what one feature cost or which roles worked on it.
 
 ## Subsystem Impact
 
-- **`session_hook` and the hooks that use it:** one more saved field. Roles, limits and steps stay the same.
-- **Projects page:** its cache is rebuilt once.
-- **Cost and efficiency, Activity:** not changed here. Cost by feature follows separately.
-
-Reading session records for this is limited to the 64 newest unread ones per start, so a chat does not wait long in a large organization.
-
-This replaces #266 with one signed commit. All 18 GitHub checks passed there.
+- **Session gate:** projects that already set it up need a feature for each new session. Projects without the gate see no change.
+- **Speed:** in a test with 450 records of about 300 KB each, a checked tool call with an open session took about 1.1 seconds. The very first call took 18 seconds, before #268 limited how many records a start reads.
+- Not tried in a live Claude Code chat yet.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
-https://claude.ai/code/session_01Cg5geeQpZaABgZYYiKWfLC
+https://claude.ai/code/session_01Cg5gedqEUYxLR7qqoMFDq5
