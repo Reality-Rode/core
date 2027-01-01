@@ -29,8 +29,8 @@ def agents(org_id: str | None) -> tuple[dict[str, str], list[str]]:
     for ident, path in claude_agents.active_roles(org_id).items():
         try:
             files[f"{claude_agents.agent_name(ident)}.md"] = claude_agents.render(path, "grok-build")
-        except ValueError as exc:
-            problems.append(str(exc))
+        except (KeyError, IndexError, ValueError) as exc:  # Such as a role file without an ID.
+            problems.append(str(exc) if type(exc) is ValueError else f"{ident} can't be read")
     return files, problems
 
 

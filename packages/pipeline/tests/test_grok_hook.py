@@ -343,9 +343,12 @@ def test_a_model_with_unknown_counts_leaves_the_others(fire):
 def test_a_role_that_cannot_be_an_agent_leaves_the_others(monkeypatch, tmp_path):
     reviewer = ROOT / "knowledge" / "roles" / "role-reviewer.md"
     (tmp_path / "odd.md").write_text("---\nid: role-Odd_Name\n---\nOdd.\n", encoding="utf-8")
-    monkeypatch.setattr(grok_plugin.claude_agents, "active_roles", lambda org: {"role-Odd_Name": tmp_path / "odd.md", "role-reviewer": reviewer})
-    files, [problem] = grok_plugin.agents(None)
-    assert list(files) == ["rr-reviewer.md"] and "role-Odd_Name" in problem
+    (tmp_path / "empty.md").write_text("---\ntype: role\n---\nNo ID.\n", encoding="utf-8")
+    monkeypatch.setattr(grok_plugin.claude_agents, "active_roles", lambda org: {
+        "role-Odd_Name": tmp_path / "odd.md", "role-empty": tmp_path / "empty.md", "role-reviewer": reviewer})
+    files, problems = grok_plugin.agents(None)
+    assert list(files) == ["rr-reviewer.md"]
+    assert len(problems) == 2 and "role-Odd_Name" in problems[0] and "role-empty" in problems[1]
 
 
 def test_use_that_cannot_be_told_apart_stays_with_the_session(fire):

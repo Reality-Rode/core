@@ -70,6 +70,8 @@ POLICY_ON_FAILURE = "block"
 MIN_VERSION = (2, 1, 295)
 # The plugin starts this module through realityrode.py. Windows ignores the case of file names.
 _LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|grok|opencode|session)_hook|realityrode\.py", re.IGNORECASE)
+# Instructions from before the plugin can ask for these commands, which would record the work twice.
+_NO_MANUAL = "Do not run admit or record yourself, even if AGENTS.md says so."
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
 _SIGNAL_EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop", "StopCancelled", "SessionEnd")
@@ -334,12 +336,12 @@ class Adapter:
         _require_version()
         heading = f"RealityRode is active. Session: {state['harness_session']}\n"
         if state["parent"]:
-            notes = "RealityRode records this agent when it finishes. Do not run admit or record yourself."
+            notes = f"RealityRode records this agent when it finishes. {_NO_MANUAL}"
         else:
             session = f"--session {key}"
             notes = (
-                "RealityRode admitted this session and records it. Do not run admit or record yourself.\n"
-                "- The first message chose this role. If it does not fit the user's task, change the role before you start.\n"
+                f"RealityRode admitted this session and records it. {_NO_MANUAL}\n"
+                "- The first message chose this role. If it does not fit the task, change it first.\n"
                 f"- When the task is finished, run `{self.command('complete', session, '--outcome <passed|failed|unknown>', '--name <short-name-with-dashes>')}`. "
                 "Use passed only if you checked the result.\n"
                 f"- For a new, unrelated task, run `{self.command('new-task', session, '--task \"<short summary>\"')}`.\n"

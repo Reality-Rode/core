@@ -148,7 +148,7 @@ class Adapter(AskInChat):
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
         text = super().context(key, state, reply)
         return text if state["parent"] else (
-            f"{text}\n- These commands save records outside the project. If the sandbox stops one, ask the user to allow it.")
+            f"{text}\n- These commands write outside the project. If the sandbox stops one, ask the user to allow it.")
 
     def inherits(self, event: dict[str, Any]) -> bool:
         return False  # The harness reads this from Codex's own log.
