@@ -1,32 +1,32 @@
 ## Summary
 
-The Projects page now shows the names of Codex, OpenCode and Grok Build chats, and lists those that wait for you. Until now only Claude Code chats had this. Part of #162.
+Grok Build gets one agent for each role, and its token use shows in the usage report. Part of #162. This branch starts from #237 and must be merged after it.
 
 ## Changes
 
-- `chat_signals.py` saves waits and names for all four applications. `claude_hook.py` holds the shared part, so `complete --name`, `waiting` and `share` now work in every plugin.
-- **Codex:** the plugin has a new hook for permission prompts. Questions in plan mode show too. The name is the thread's own name.
-- **OpenCode:** the plugin passes on questions, permission prompts and their answers. The name is the chat's title, which OpenCode writes from your first message.
-- **Grok Build:** the plugin has new hooks for notices and cancelled turns. Only a title that you gave the chat is used, because Grok Build's own title can repeat your first message.
-- `project_board.py` names a chat without a title after its application, such as "Codex chat (reviewer)".
-- The assistants' notes at the start name the three commands. This adds about 400 characters to each main chat.
-- The guides say what is saved, and `docs/provider-parity.md` has the new results.
+- **Role agents:** the Grok Build plugin now has an agent for each active role, such as `realityrode:rr-reviewer`, with the role's suggested model and effort. Roles that must not edit get no edit tools.
+- **Token use:** `grok_hook.py` copies the counts that Grok Build saves for each finished reply into `grok-usage` in the data folder. `claude_usage.py` puts them in the same report as the other applications.
+- Grok Build adds an agent's use to its session's reply. RealityRode takes it out there, so nothing counts twice. If it can't be told apart, it stays with the session.
+- A forked chat repeats the earlier replies of its source. Those are left out.
+- The check (`/realityrode:check`) says when the roles changed since the plugin was set up.
+- The guide and `docs/provider-parity.md` have the new results.
 
 ## Why
 
-A chat that waits for an answer was easy to miss in every application except Claude Code.
+These were the last two features marked as missing for Grok Build.
 
 ## Subsystem Impact
 
-The four plugins, their hook adapters and the Projects page.
+The Grok Build plugin and the usage report.
 
-- **Repeat the setup of the Codex and Grok Build plugins after the update.** They keep their own copy of the hooks. Codex asks you to trust the new one. Until then these chats work as before, without permission prompts on the page.
-- OpenCode loads its plugin from the checkout and needs only a new session.
-- No prompt, question or command is saved. Only the application, the session, the kind of wait and the time are.
-- RealityRode's own question about a call is a normal reply in Codex and OpenCode, so such a chat shows under **May be waiting**.
+- **Repeat the setup of the Grok Build plugin after the update.** Without it there are no role agents. Token use works without it.
+- Only counts, the model's name and the time are kept, no text.
+- The last reply of an open chat shows after the next message, because Grok Build saves its counts after the last hook.
+- The cost stays empty, because RealityRode has no price list for Grok models. An organization can add its own prices.
+- If an account does not have a role's model, Grok Build uses the session's model and says nothing.
 
 ## Testing
 
-- New tests run the real Codex 0.180.0, OpenCode 1.19.6 and Grok Build 1.0.122 offline. Each holds a permission prompt and a question open, checks the saved wait, answers and checks that it is gone.
-- The full pipeline suite on Linux ran 4,556 tests without a fault. Seven others failed: five only had an outdated placeholder and pass now, with all 54 tests of the three applications. Two can't run as root, which this computer requires.
-- Not tested: real accounts and models, macOS, the Codex desktop app and the terminal windows of the three applications.
+- New tests run the real Grok Build 1.0.122 offline. A role agent got its role, model, effort and no edit tools, and the use of the session, its agent and a fork was counted once.
+- 135 tests for Grok Build, OpenCode, Claude Code's usage, the report and the role agents passed on Linux.
+- Not tested: a real account or model, the terminal window, the desktop app and macOS.

@@ -14,7 +14,7 @@ import shutil
 import subprocess
 import sys
 
-from . import claude_doctor, claude_hook, grok_hook
+from . import claude_agents, claude_doctor, claude_hook, grok_hook
 from .codex_plugin import _MARK, _quoted, _write
 from .org_resolver import find_code_root
 from .records_location import RecordsLocationError, record_root
@@ -23,7 +23,13 @@ PLUGIN = "realityrode"
 TESTED_VERSION = "1.0.122"
 
 
-def build(folder: Path, launcher: list[str]) -> None:
+def agents(org_id: str | None) -> dict[str, str]:
+    """Return the file name and content of the agent for each active role."""
+    return {f"{claude_agents.agent_name(ident)}.md": claude_agents.render(path, "grok-build")
+            for ident, path in claude_agents.active_roles(org_id).items()}
+
+
+def build(folder: Path, launcher: list[str], roles: dict[str, str]) -> None:
     """Replace the generated plugin in this folder."""
     if folder.exists() and not (folder / _MARK).is_file():
         raise claude_hook.HookError(f"{folder} was not created by this command. Move it away first")
@@ -45,14 +51,17 @@ def build(folder: Path, launcher: list[str]) -> None:
     for skill in (find_code_root() / "integrations" / "grok" / "skills").glob("*/SKILL.md"):
         text = skill.read_text(encoding="utf-8").replace("{doctor}", doctor)
         _write(folder / "skills" / skill.parent.name / "SKILL.md", text)
+    for name, text in roles.items():
+        _write(folder / "agents" / name, text)
 
 
 def setup(argv: list[str], launcher: list[str]) -> int:
     argparse.ArgumentParser(prog="realityrode.py [--org=ORG] setup", description="Write the Grok Build plugin").parse_args(argv)
     folder = record_root(find_code_root()) / "data" / "grok-plugin"
     try:
-        build(folder, launcher)
-    except claude_hook.HookError as exc:
+        org = next((part.removeprefix("--org=") for part in launcher if part.startswith("--org=")), None)
+        build(folder, launcher, agents(org))
+    except (claude_hook.HookError, OSError, ValueError) as exc:
         print(f"RealityRode: {exc}", file=sys.stderr)
         return 1
     print(f"Wrote the Grok Build plugin for this computer to {folder}.\nGrok Build itself has not been changed. "
@@ -71,6 +80,17 @@ def _grok(grok: str | None) -> claude_doctor.Check:
         return "NOTE", "Grok Build", "No version found, because `grok` is not on the PATH."
     return ("OK", "Grok Build", found[0]) if found[0] == TESTED_VERSION else (
         "NOTE", "Grok Build", f"{found[0]}. RealityRode was tested with {TESTED_VERSION}.")
+
+
+def _agents(org_id: str | None) -> claude_doctor.Check:
+    try:
+        wanted = agents(org_id)
+        folder = record_root(find_code_root()) / "data" / "grok-plugin" / "agents"
+        found = {path.name: path.read_text(encoding="utf-8") for path in folder.glob("*.md")}
+    except (OSError, ValueError) as exc:
+        return "FAIL", "Role agents", f"They could not be checked: {exc}."
+    return ("OK", "Role agents", f"{len(found)} available, such as realityrode:rr-reviewer.") if found == wanted else (
+        "NOTE", "Role agents", "The roles changed since the plugin was set up. Repeat the setup to update their agents.")
 
 
 def doctor(argv: list[str], launcher: list[str]) -> int:
@@ -100,5 +120,6 @@ def doctor(argv: list[str], launcher: list[str]) -> int:
         claude_doctor._harness(find_code_root()),
         claude_doctor._organization(adapter, project),
         claude_doctor._knowledge(launcher),
+        _agents(args.org),
         last,
     ], args.json)

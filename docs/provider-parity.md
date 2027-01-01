@@ -46,8 +46,8 @@ Grok Build was added after this check. It was tested on its own, offline, with v
 | Edits checked against the role before they happen | **Works.** A failing check stops the call. Run: `test_grok_plugin_cli.py` |
 | A role chosen from the first message and kept | **Works.** Run |
 | Agents get their own role and record | **Works.** Run |
-| Each role available as its own agent | **Missing** |
-| Token use | **Missing.** It shows as unavailable |
+| Each role available as its own agent | **Works.** The plugin adds `realityrode:rr-<role>` with the role's model and effort, and without edit tools. Run: `test_grok_plugin_cli.py` |
+| Token use | **Works** for each finished reply, for the session and each agent. Grok Build counts an agent in its session's reply too, and RealityRode takes it out there. Run: `test_grok_plugin_cli.py` |
 | Large-session warning during the work | **Works.** Run |
 | Chat names and waiting chats on the Projects page | **Works.** Only a title that you gave the chat is used. Run: `grok_cli/test_grok_chat_signals_cli.py` |
 | Knowledge server | **Works.** Run |

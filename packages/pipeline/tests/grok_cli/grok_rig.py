@@ -26,6 +26,14 @@ base_url = "http://127.0.0.1:{port}/v1"
 api_key = "offline-test-key"
 api_backend = "chat_completions"
 context_window = 400000
+
+[model."grok-4.7"]
+model = "grok-4.7"
+base_url = "http://127.0.0.1:{port}/v1"
+api_key = "offline-test-key"
+api_backend = "chat_completions"
+context_window = 400000
+supports_reasoning_effort = true
 """
 
 
@@ -138,7 +146,7 @@ class Grok:
                 except Exception as exc:  # Reported below, not lost in a server thread.
                     errors.append(repr(exc))
                     items = [text("script error")]
-                self._send(200, _events(number, items, used(number)), "text/event-stream")
+                self._send(200, _events(number, items, used(number), request.body["model"]), "text/event-stream")
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
@@ -172,14 +180,14 @@ class Grok:
             settings.write_text(kept, encoding="utf-8")
 
 
-def _events(number: int, items: list[dict[str, Any]], used: int) -> bytes:
+def _events(number: int, items: list[dict[str, Any]], used: int, model: str = "offline") -> bytes:
     calls = [{"index": index, **item} for index, item in enumerate(item for item in items if "function" in item)]
     said = "".join(item["content"] for item in items if "content" in item)
     delta = {"role": "assistant", **({"content": said} if said else {}), **({"tool_calls": calls} if calls else {})}
     usage = {"prompt_tokens": used, "completion_tokens": 7, "total_tokens": used + 7}
     chunks = [{"choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
               {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if calls else "stop"}], "usage": usage}]
-    common = {"id": f"response_{number}", "object": "chat.completion.chunk", "created": 1, "model": "offline"}
+    common = {"id": f"response_{number}", "object": "chat.completion.chunk", "created": 1, "model": model}
     return "".join(f"data: {json.dumps({**common, **chunk})}\n\n" for chunk in chunks).encode() + b"data: [DONE]\n\n"
 
 

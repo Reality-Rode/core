@@ -39,12 +39,12 @@ The plugin is on in every project. To turn it off, run `grok plugin disable real
 - **If a role has assigned paths**, edits to other files are stopped. Other shell commands can still write there, and the record reports it.
 - **A finished task** is recorded by Grok with its outcome, or with `/realityrode:complete`. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask Grok. Its session notes hold the commands.
-- **Agents** that Grok starts get their own role and record.
+- **Agents** that Grok starts get their own role and record. The plugin adds one agent for each role, with the role's suggested model. Ask, for example, "Use rr-reviewer to check this change". If your account does not have the model, Grok Build uses the one of your session.
 - **A session that grows too large** gets a warning during the work, by default at 100,000 and 150,000 tokens. Compacting clears it.
 
 ## Update
 
-Follow [the update steps](claude-code.md#update), then start a new session. If the release notes mention the Grok Build plugin, also repeat steps 2 and 3. Grok Build keeps its own copy of the plugin's files.
+Follow [the update steps](claude-code.md#update), then start a new session. If the release notes mention the Grok Build plugin, or you changed your organization's roles, also repeat steps 2 and 3. Grok Build keeps its own copy of the plugin's files.
 
 ## Remove
 
@@ -67,6 +67,6 @@ Your session records stay in the `data` folder. Remove the plugin before you mov
 
 - **If RealityRode fails, edits and commands are stopped.** To work without it, turn the plugin off.
 - **Grok Build also loads plugins that you turned on in Claude Code.** RealityRode's Claude Code plugin can't work there and stops every tool call. This Grok Build plugin has the same name and replaces it, so you can use both applications. Without this plugin, turn the other one off as described under [Remove](#remove).
-- Token use shows as unavailable in the usage report. There are no role agents yet.
+- Token use is measured without extra setup, also for each agent. RealityRode reads the counts that Grok Build saves at the end of a reply, and keeps them in `grok-usage` in the `data` folder. So the last reply of an open chat shows after your next message. The report leaves the cost empty if it has no price for the model.
 - Role instructions use some of your Grok usage in every session.
 - Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. They also hold a title that you gave the chat, the chat's Git branch and whether it is waiting for you, which the dashboard's [Projects page](ui-spec.md#needs-you) shows. The name of a new task is the short summary Grok gives it.

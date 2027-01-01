@@ -8,7 +8,7 @@ import sys
 import threading
 import time
 
-from pipeline import claude_hook, grok_hook, grok_plugin
+from pipeline import claude_hook, claude_usage, grok_hook, grok_plugin
 from pipeline.session_management import session_file_lock
 import pytest
 
@@ -277,11 +277,57 @@ def test_the_size_comes_from_the_end_of_the_log(tmp_path):
 
 def test_setup_keeps_a_folder_it_did_not_create(tmp_path):
     folder = tmp_path / "plugin"
-    grok_plugin.build(folder, ["python", "a file.py"])
+    grok_plugin.build(folder, ["python", "a file.py"], {"rr-planner.md": "x"})
     hooks = json.loads((folder / "hooks" / "hooks.json").read_text())["hooks"]
     assert set(hooks) == {*grok_hook.Adapter.events, "Notification"}
     assert [name for name, [group] in hooks.items() if group["hooks"][0].get("failClosed")] == ["PreToolUse"]
-    grok_plugin.build(folder, ["python", "a file.py"])
+    grok_plugin.build(folder, ["python", "a file.py"], {"rr-planner.md": "x"})
     (folder / "generated-by-realityrode").unlink()
     with pytest.raises(claude_hook.HookError, match="was not created"):
-        grok_plugin.build(folder, ["python"])
+        grok_plugin.build(folder, ["python"], {})
+
+
+def _turn(second, input=0, calls=1, model="grok-4.7", **counts):
+    # Grok Build writes nine digits.
+    return {"endedAt": f"2027-01-01T04:00:{second:02}.123456789+00:00", "modelUsage": {model: {
+        "inputTokens": input, "outputTokens": 7 * calls, "cachedReadTokens": 0, "reasoningTokens": 0, "modelCalls": calls, **counts}}}
+
+
+def _saved(fire):
+    found = claude_usage.requests(fire.data, claude_usage.grok_session(SESSION))
+    return [(item["agent"], item["input"], item["calls"]) for item in found]
+
+
+def test_an_agents_token_use_counts_once(fire):
+    folder = Path.home() / ".grok" / "sessions" / "a project"
+    def write(session, *turns):
+        (folder / session).mkdir(parents=True, exist_ok=True)
+        (folder / session / "usage.json").write_text(json.dumps({"turns": turns}), encoding="utf-8")
+
+    for name in (AGENT, NESTED):
+        (folder / SESSION / "subagents" / name).mkdir(parents=True)
+    write(SESSION, _turn(5, 100))
+    write(AGENT, _turn(8, 1_000))
+    fire("Stop")
+    assert _saved(fire) == [(None, 100, 1), (AGENT, 1_000, 1)]  # The turn that counts the agent has not ended.
+    write(SESSION, _turn(5, 100), _turn(20, 31_010, 4))
+    # The second agent continued the first one, so it repeats that turn.
+    write(NESTED, _turn(8, 1_000), _turn(9, 30_000, 2))
+    for _ in range(2):
+        fire("Stop")
+    assert _saved(fire) == [(None, 100, 1), (AGENT, 1_000, 1), (NESTED, 30_000, 2), (None, 10, 1)]
+    assert len((fire.data / "grok-usage" / f"grok_{SESSION}.jsonl").read_text().splitlines()) == 4
+
+
+def test_use_that_cannot_be_told_apart_stays_with_the_session(fire):
+    agent = {"turns": [_turn(8, 1_000)]}
+    claude_usage.save_turns(fire.data, SESSION, {"turns": [_turn(9, 999)]}, {AGENT: agent})
+    assert _saved(fire) == [(None, 999, 1)]
+
+
+@pytest.mark.parametrize("content", ["", "[]", '{"turns": 1}', '{"turns": [{"endedAt": "x"}, 3]}'])
+def test_unknown_counts_do_not_stop_the_event(fire, content):
+    folder = Path.home() / ".grok" / "sessions" / "a project" / SESSION
+    folder.mkdir(parents=True)
+    (folder / "usage.json").write_text(content, encoding="utf-8")
+    assert fire("Stop") == {} and not (fire.data / "grok-usage").exists()
