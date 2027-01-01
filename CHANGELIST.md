@@ -9,7 +9,7 @@ Starting a chat in a project with many saved sessions now takes about half as lo
 
 - The check for other sessions in the same checkout keeps a small cache, `.shared-checkout.cache`, in the organization's data folder. It reads a session file again only when that file's date or size has changed.
 - The cache holds session IDs, roles, checkout folders, file dates and file sizes. It holds no task or chat text. If it is missing, damaged or can't be written, the check reads the session files as before.
-- Knowledge file headers with the same text are parsed once per run. Each reader gets its own copy.
+- Knowledge file headers with the same text are parsed once per session command. Each reader gets its own copy, and nothing is kept afterwards.
 - The safety checks on team folders still run on every call.
 - A role with limits may run the plugin's check command together with commands that only read, in one call. Anything else joined to it is still refused.
 

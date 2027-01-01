@@ -2,7 +2,6 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from functools import lru_cache
 import datetime
 import math
 import os
@@ -25,6 +24,7 @@ _frontmatter_cache: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
     "frontmatter_cache", default=None,
 )
 
+_yaml_cache: ContextVar[dict[str, Any] | None] = ContextVar("yaml_cache", default=None)
 _knowledge_cache: ContextVar[dict[tuple[str, Path], Any] | None] = ContextVar("knowledge_cache", default=None)
 _T = TypeVar("_T")
 
@@ -41,12 +41,13 @@ _STOPWORDS = frozenset({
 
 @contextmanager
 def reuse_frontmatter() -> Iterator[None]:
-    """Share parsed frontmatter across one synchronous export."""
-    token = _frontmatter_cache.set({})
+    """Share parsed frontmatter across one synchronous export or session command."""
+    token, yaml_token = _frontmatter_cache.set({}), _yaml_cache.set({})
     try:
         yield
     finally:
         _frontmatter_cache.reset(token)
+        _yaml_cache.reset(yaml_token)
 
 
 @contextmanager
@@ -94,14 +95,14 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
     return at_first
 
 
-@lru_cache(maxsize=1024)
-def _cached_yaml(text: str) -> Any:
-    return yaml.safe_load(text)
-
-
 def _load_yaml(text: str) -> Any:
-    """Share successful parses only. Each reader owns its nested values."""
-    return deepcopy(_cached_yaml(text))
+    """Share successful parses within `reuse_frontmatter`. Each reader owns its nested values."""
+    cache = _yaml_cache.get()
+    if cache is None:
+        return yaml.safe_load(text)
+    if text not in cache:
+        cache[text] = yaml.safe_load(text)
+    return deepcopy(cache[text])
 
 
 def _is_mapping(header: str) -> bool:

@@ -31,6 +31,7 @@ from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_p
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import (
+    reuse_frontmatter,
     _extract_body, _parse_frontmatter, build_pack, injection_tags, normalize_provider, read_knowledge_once, resolve_model_hint_source,
     runtime_document, sanitize_handoff,
 )
@@ -4205,6 +4206,7 @@ def _record_command(
     )
 
 
+@reuse_frontmatter()
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.session_hook")
     parser.add_argument("--knowledge-dir", type=Path, default=None)

@@ -5,6 +5,7 @@ import pytest
 import yaml
 
 from pipeline import team_directories as routing
+from pipeline.injector import reuse_frontmatter
 
 
 @pytest.fixture
@@ -154,10 +155,11 @@ def test_match_rechecks_replaced_folder(harness, tmp_path, monkeypatch):
     calls = []
     load = yaml.safe_load
     monkeypatch.setattr(yaml, "safe_load", lambda text: calls.append(text) or load(text))
-    assert routing.match_team(harness, project)
-    assert routing.match_team(harness, project)
-    project.rmdir()
-    project.touch()
-    with pytest.raises(ValueError, match="Cannot safely resolve"):
-        routing.match_team(harness, project)
+    with reuse_frontmatter():
+        assert routing.match_team(harness, project)
+        assert routing.match_team(harness, project)
+        project.rmdir()
+        project.touch()
+        with pytest.raises(ValueError, match="Cannot safely resolve"):
+            routing.match_team(harness, project)
     assert calls.count(header) == 1
