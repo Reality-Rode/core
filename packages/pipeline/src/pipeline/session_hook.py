@@ -1317,10 +1317,13 @@ _PROGRAMMING = (
     "crash", "program", "script", "scripts", "class", "function", "logic", "api", "endpoint", "service", "database", "playtest",
     "component", "loader", "spawner", "system", "report", "explain", "tell me",
 )
-_MAKES_RE = re.compile(
+_MAKE_PREFIX = (
     r"(?:^|[:.;!\n]|\b(?:and|then) )[^\S\n]*(?:[-*] )?(?:please |now |let['\u2019]?s |(?:can|could) you (?:please )?|"
     r"(?:we|i) (?:need|want)(?: you)? to )?"
-    r"(?:add|animate|build|compose|create|draw|make|model|paint|produce|rig|sculpt|texture) ", re.IGNORECASE)
+)
+_STUDIO_EDIT_RE = re.compile(_MAKE_PREFIX + r"(?:edit|modify|import|export|merge) ", re.IGNORECASE)
+_MAKES_RE = re.compile(
+    _MAKE_PREFIX + r"(?:add|animate|build|compose|create|draw|make|model|paint|produce|rig|sculpt|texture) ", re.IGNORECASE)
 
 _REVIEWS_RE = re.compile(
     r"(?:^|[:.;!\n])[^\S\n]*(?:[-*] )?(?:please |now |let['\u2019]?s |(?:can|could) you (?:please )?|"
@@ -1640,6 +1643,7 @@ def _role_offer(knowledge_dir: Path, workflow_id: str, role: str, team: _TeamAdm
 def _best_role(
     task: str, knowledge_dir: Path | None, workflow_id: str | None,
     *, team: _TeamAdmission | None, outside_steps: bool = False, only: set[str] | None = None,
+    editors: bool = False,
 ) -> dict[str, Any]:
     """Match the task to a role. The scores are returned only when a role was matched by its metadata."""
     from .role_injection_export import discover_active_docs
@@ -1789,7 +1793,10 @@ def _best_role(
 
         seen_intent_keys: set[tuple[str, ...]] = set()
         intent_hits = 0
-        for fam in sorted(_role_families(r)):
+        families = _role_families(r)
+        if editors:  # "Fix" or "add" says nothing about which editor has the right specialty.
+            families.discard("implementation")
+        for fam in sorted(families):
             for phrase in INTENT_BOOSTS.get(fam, []):
                 if not _phrase_in(norm_task, phrase):
                     continue
@@ -1963,6 +1970,44 @@ def _match_opening(
     return opening if gains and not studio else whole  # Studio limits edits by assigned paths, not by the role.
 
 
+
+def _studio_start_role(
+    task: str, kdir: Path, workflow: str, team: _TeamAdmission | None, tickets: bool, suggestion: dict[str, Any],
+) -> dict[str, Any]:
+    signals = suggestion["matched_signals"]
+    if _SEVERAL in signals or any(item.startswith("name:") for item in signals):
+        return suggestion
+    text = _sanitize_task_for_routing(without_paste(task)).strip()
+    if not (asks_for_a_change(task) or _MAKES_RE.match(text) or _STUDIO_EDIT_RE.match(text)):
+        return suggestion
+    if "?" in text and not re.match(r"(?:can|could) you ", text, re.IGNORECASE):
+        return suggestion
+    if re.search(r"\b(?:plans?|review|tests?|security check|audit|explain|explanation|make sure|check whether)\b",
+                 text, re.IGNORECASE):
+        return suggestion
+
+    steps = load_workflow_steps(kdir, workflow, team=team)
+    editors = {role for role, allowed in _roles_that_may_edit(kdir, team).items()
+               if allowed and (role in steps or tickets and _ticket_allowed(kdir, workflow, role, team, []))}
+    fallback = next((role for role in steps if role in editors), None)
+    if not fallback:
+        return suggestion
+    match = _best_role(task, kdir, workflow, team=team, outside_steps=True, only=editors, editors=True)
+    scores = match.pop("scores", {})
+    inside = max((scores.get(role, 0.0) for role in steps), default=0.0)
+    offered = [role for role, score in scores.items()
+               if role not in steps and round(score - inside, 3) >= _CLEARLY_HIGHER]
+    if len(offered) > 1:
+        return suggestion | {"suggested_role": steps[0], "confidence": SUGGESTION_THRESHOLD, "matched_signals": [_SEVERAL]}
+    found = match.get("suggested_role")
+    # As in suggest_role, a partial role name alone cannot select a specialist ticket.
+    if match.get("confidence", 0.0) >= SUGGESTION_THRESHOLD and (
+            found in steps or offered == [found] and any(
+                item.startswith("routing_keyword:") for item in match["matched_signals"])):
+        return match
+    return match | {"suggested_role": fallback, "confidence": SUGGESTION_THRESHOLD, "matched_signals": ["request:edit"]}
+
+
 def choose_start_role(
     task: str, knowledge_dir: Path | None = None, workflow_id: str | None = None,
     *, team: _TeamAdmission | None = None, may_edit: bool = True, tickets: bool = True,
@@ -1974,10 +2019,15 @@ def choose_start_role(
     """
     suggestion = _match_opening(task, knowledge_dir, workflow_id, team, tickets)
     limited = rules_out_edits(task)
-    if not suggestion.get("ok") or not (limited or may_edit and asks_for_a_change(task)):
+    if not suggestion.get("ok") or not (limited or may_edit):
         return suggestion
     kdir = Path(knowledge_dir) if knowledge_dir is not None else find_core_root() / "knowledge"
-    if _studio_manifest(kdir):  # Studio assigns roles and paths itself.
+    if _studio_manifest(kdir):
+        workflow = workflow_id or _default_workflow(kdir)
+        if limited or workflow != STUDIO_WORKFLOW_ID:
+            return suggestion
+        return _studio_start_role(task, kdir, workflow, team, tickets, suggestion)
+    if not limited and not asks_for_a_change(task):
         return suggestion
     steps = load_workflow_steps(kdir, workflow_id or _default_workflow(kdir), team=team)
     can_edit = _roles_that_may_edit(kdir, team)
