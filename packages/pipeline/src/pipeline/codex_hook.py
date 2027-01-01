@@ -58,15 +58,27 @@ class AskInChat(claude_hook.Adapter):
         if not state:
             return claude_hook._decision("deny", f"{reason} Ask the user to send a new message, which admits the session.")
         tool = event["tool_name"]
-        # A command is allowed word for word and in one folder. Another tool is allowed as a whole.
+        # A retry of an adapter command can spell the same options differently. Keep all
+        # values, the destination role and the working folder in the permission.
         shell = tool in claude_hook._SHELL_TOOLS
-        call = [tool, event["tool_input"].get("command"), event.get("call_folder")] if shell else [tool]
-        code = hashlib.sha256(json.dumps(call).encode()).hexdigest()[:8]
+        call = [tool]
+        if shell:
+            command = event["tool_input"].get("command") or ""
+            args = self._arguments(command)
+            if args and args.event in ("assign", "role", "new-task", "handoff"):
+                call.extend([self.command(), vars(args), reason])
+            else:
+                call.append(command)
+            call.append(event.get("call_folder"))
+        code = hashlib.sha256(json.dumps(call, sort_keys=True).encode()).hexdigest()[:8]
         if any(code in (known or {}).get("allowed", ()) for known in (state, state["parent"] and self.load(state["parent"]))):
             return {}
-        scope = "this call" if shell else f"every {tool} call"
-        return claude_hook._decision("deny", (
-            f"{reason} Show the user this call and stop. They can allow {scope} by sending only `allow {code}`."))
+        if not shell:
+            reason = f"{self.app} wants permission for every {tool} call until the task or role changes."
+        elif "could go around" in reason:
+            shown = claude_hook.redact_text(command).replace("`", "'").replace("\r", "\\r").replace("\n", "\\n")
+            reason = f"{self.app} wants to run `{shown}`, which could go around this role's edit limits."
+        return claude_hook._decision("deny", f"{reason}\nSend only `allow {code}` to approve.")
 
     def _is_doctor(self, command: str) -> bool:
         """The check that the user runs through the plugin."""
