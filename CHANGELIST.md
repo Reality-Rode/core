@@ -20,7 +20,7 @@ A chat that waits for an answer was easy to miss in every application except Cla
 
 The four plugins, their hook adapters and the Projects page.
 
-- **Repeat the setup of the Codex and Grok Build plugins after the update.** They keep their own copy of the hooks. Codex asks you to trust the new one. Until then these chats work as before, without permission prompts on the page.
+- **Repeat the setup of the Codex and Grok Build plugins after the update.** They keep their own copy of the hooks. In Codex, trust all RealityRode hooks again in `/hooks`: it skips them until you do, so chats have no role and no edit check meanwhile. Until you repeat the setup, chats work as before, without permission prompts on the page.
 - OpenCode loads its plugin from the checkout and needs only a new session.
 - No prompt, question or command is saved. Only the application, the session, the kind of wait and the time are.
 - RealityRode's own question about a call is a normal reply in Codex and OpenCode, so such a chat shows under **May be waiting**.
