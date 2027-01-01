@@ -368,9 +368,21 @@ class Adapter:
         `next_role` is the role that the caller switches to, with `unsure` only if the text suggests none.
         """
         state.pop("default_role", None)
-        reply = self.harness(
-            *self._admission(key, state, label, text),
-            *([f"--next-role={next_role}", *(["--next-if-unsure"] if unsure else [])] if next_role else []))
+        command = self._admission(key, state, label, text)
+        if next_role:
+            command.append(f"--next-role={next_role}")
+            if unsure:
+                command.append("--next-if-unsure")
+        if (parent := state["parent"]) and (owner := self.load(parent)):
+            limits = self.limits(parent, owner)
+            paths = limits.get("assigned_paths")
+            if paths and _assignable(limits) and all("," not in path for path in paths):
+                # An out-of-scope specialist ticket can select a workflow role instead.
+                claim = "--assigned-paths=" + ",".join(paths)
+                check = self.harness(*command, claim, "--check-only")
+                if check.get("ok") and check.get("role_id") == next_role and check.get("may_edit"):
+                    command.append(claim)
+        reply = self.harness(*command)
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
         self._check(reply, replaced=next_role is not None)
@@ -642,13 +654,19 @@ class Adapter:
         limits = self.limits(key, state) if state else {}
         scopes = [limits]
         # An agent has its own role, but it works inside the paths of the session that started it.
-        if state and state["parent"] and (owner := self.load(state["parent"])):
-            scopes.append(self.limits(state["parent"], owner))
+        parent_blocked = False
+        if state and state["parent"]:
+            owner = self.load(state["parent"])
+            parent = self.limits(state["parent"], owner) if owner else {}
+            scopes.append(parent)
+            if limits.get("studio_project"):
+                parent_blocked = (not parent.get("role_id") or parent.get("completed")
+                                  or "edit-code" in (str(item).strip().lower() for item in parent.get("forbidden") or []))
         role = limits.get("role_id")
         lost = state and state.get("own_role") not in (None, role)
         assigned = [scope for scope in scopes if scope.get("assigned_paths")]
         unassigned = [scope for scope in scopes if scope.get("studio_project") and not scope.get("assigned_paths")]
-        blocked = (not state or lost or refusal(limits.get("provider_preference"))
+        blocked = (not state or lost or parent_blocked or refusal(limits.get("provider_preference"))
                    or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
                    or any(scope.get("cancelled") or scope.get("completed") and not scope.get("role_id")
                           for scope in scopes))
@@ -776,10 +794,16 @@ class Adapter:
                 self.save(key, state)
                 return _context_reply(event, self.context(key, state, self.own(key, state, self.show(key, state))))
             owner = self.load(parent) or {}
-            role = self.limits(parent, owner).get("role_id") if owner else None  # A handoff may have changed it.
+            limits = self.limits(parent, owner) if owner else {}  # A handoff may have changed the role.
+            role = limits.get("role_id")
             kind = str(event.get("agent_type") or "agent")
+            label = _summary(f"{self.app} agent: {kind}")
+            own = role_of(kind)
+            if limits.get("studio_project") and (own or role):
+                # Studio roles are fixed at admission until a handoff or rework.
+                return self.begin(event, key, parent, owner["project"], label, f"Assign {own or role}", own_role=own or role)
             return self.begin(event, key, parent, owner.get("project") or _project(event),
-                              _summary(f"{self.app} agent: {kind}"), kind, role, role_of(kind))
+                              label, kind, role, own)
 
     def subagent_stop(self, event: dict[str, Any]) -> dict[str, Any]:
         key = _actor(event)
