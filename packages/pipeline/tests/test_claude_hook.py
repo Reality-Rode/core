@@ -1394,7 +1394,12 @@ def test_incomplete_role_diagnostics(host, pending, actor, monkeypatch):
     for command in ("git status", adapter.command("check"), adapter.command("waiting", "--session", actor),
                     adapter.command("complete", "--session", actor, "--outcome passed")):
         assert adapter.policy(dict(event, tool_input={"command": command})) == {}
-    for command in ("git status && touch file", adapter.command("role", "--session", actor, "--role role-reviewer")):
+    denied = ["git status && touch file"]
+    if actor == CHILD:
+        for key in (SESSION, CHILD):
+            denied.extend([adapter.command("role", "--session", key, "--role role-reviewer"),
+                           adapter.command("new-task", "--session", key, "--task review")])
+    for command in denied:
         decision = adapter.policy(dict(event, tool_input={"command": command}))["hookSpecificOutput"]
         assert decision["permissionDecision"] == "deny"
         reason = decision["permissionDecisionReason"]
@@ -1421,3 +1426,43 @@ def test_blocked_exchange_keeps_long_role_pending(host, long_role):
     assert context(json.loads(replies.pop("--parts"))).startswith("RealityRode part 1 of 4")
     assert not any(replies.values()) and not host.adapter().load(SESSION)["delivered"]
     assert host.policy("Edit", file_path="a.py")[0] == "deny"
+
+
+def test_oversized_role_recovery(host, long_role):
+    with (host.knowledge / "roles/role-implementer.md").open("a", encoding="utf-8") as stream:
+        stream.write(long_role + "\n")
+    replies = plugin_event(host)
+    assert "too long" in json.loads(replies.pop("--parts"))["systemMessage"] and not any(replies.values())
+    decision, reason = host.policy("Edit", file_path="a.py")
+    template = host.adapter().command("role", "--session", SESSION, "--role <role-id>")
+    assert decision == "deny" and template in reason
+    command = template.replace("<role-id>", "role-reviewer")
+    assert host.policy("Bash", command=command)[0] == "ask"
+    code, output = host.command("role", "--session", SESSION, "--role", "role-reviewer")
+    assert code == 0 and "Role: role-reviewer" in output.out
+    decision, reason = host.policy("Edit", file_path="a.py")
+    assert decision == "deny" and "role-reviewer may not edit" in reason
+    assert host.policy("Bash", command="make")[0] == "ask"
+
+
+@pytest.mark.parametrize("name,option", [("role", "--role role-reviewer"), ("new-task", "--task review")])
+def test_incomplete_role_recovery_requires_one_exact_session(host, name, option):
+    adapter = host.adapter()
+    adapter.launcher = ["python", "a folder/realityrode.py", "hook"]
+    adapter.save(SESSION, {"harness_session": SESSION + "-task-2", "parent": None, "delivered": False})
+
+    def decision(command):
+        reply = adapter.policy({"session_id": SESSION, "tool_name": "PowerShell", "tool_input": {"command": command}})
+        return reply["hookSpecificOutput"]["permissionDecision"]
+
+    own = adapter.command(name)
+    command = f"{own} --session {SESSION} {option}"
+    assert decision(command) == "ask"
+    assert decision(f"& {own} {option} --session={SESSION}") == "ask"
+    for invalid in (command + "; echo x", command + " && make", command + " > result", command + "\nmake",
+                    command.replace(SESSION, f'"{SESSION}"'), command.replace(option, f"'{option}'"),
+                    command.replace(own, own + "-copy"), command.replace("realityrode.py", "other.py"),
+                    f"{own} {option}", command.replace(SESSION, SESSION + "-task-2"),
+                    command.replace(SESSION, SESSION[:-1] + "2"), command + f" --session={SESSION}",
+                    command + " --session other", command + " --sess=other", command.replace("--session", "--sess")):
+        assert decision(invalid) == "deny", invalid

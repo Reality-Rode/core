@@ -698,13 +698,14 @@ class Adapter:
         key = _actor(event)
         state = self.load(key)
         if type(self) is Adapter and state and not state.get("delivered"):
-            return self._incomplete_role(tool, arguments, agent=bool(state["parent"]))
+            session = None if state["parent"] or event.get("agent_id") else key
+            return self._incomplete_role(tool, arguments, session=session)
         limits = self.limits(key, state) if state else {}
         scopes = [limits]
         # An agent has its own role, but it works inside the paths of the session that started it.
         if state and state["parent"] and (owner := self.load(state["parent"])):
             if type(self) is Adapter and not owner.get("delivered"):
-                return self._incomplete_role(tool, arguments, agent=True)
+                return self._incomplete_role(tool, arguments, session=None)
             scopes.append(self.limits(state["parent"], owner))
         role = limits.get("role_id")
         lost = state and state.get("own_role") not in (None, role)
@@ -739,14 +740,43 @@ class Adapter:
         return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
                                       f"{who[0].lower()}{who[1:]} has limits on edits.")
 
-    def _incomplete_role(self, tool: str, arguments: dict[str, Any], *, agent: bool) -> dict[str, Any]:
+    def _incomplete_role(self, tool: str, arguments: dict[str, Any], *, session: str | None) -> dict[str, Any]:
         if tool in _SHELL_TOOLS:
             command = str(arguments.get("command") or "")
             if self._only_records(command) or _only_reads(command):
                 return {}
-        recovery = ("The agent must stop. The main chat must start it again." if agent else
-                    "If RealityRode reported an error, fix it first. Then send another prompt.")
+            if session and self._recovery_command(command, session):
+                return _decision("ask", "The role did not arrive whole. Allow this command to change the role or start a new task?")
+        if session:
+            change = self.command("role", "--session", session, "--role <role-id>")
+            recovery = f"If RealityRode reported an error, fix it first. Send another prompt or change roles with `{change}`."
+        else:
+            recovery = "The agent must stop. The main chat must start it again."
         return _decision("deny", f"The role did not arrive whole. {recovery}")
+
+    def _recovery_command(self, command: str, session: str) -> bool:
+        """Only this launcher and this chat. Reject duplicate or abbreviated options."""
+        command = command.strip().removeprefix("& ")
+        for name, required in (("role", "--role"), ("new-task", "--task")):
+            prefix = self.command(name).removeprefix("& ") + " "
+            if not command.startswith(prefix):
+                continue
+            arguments = command.removeprefix(prefix)
+            if not _PLAIN_ARGUMENTS.fullmatch(arguments):
+                return False
+            words = iter(arguments.split())
+            options = {}
+            for word in words:
+                flag, equals, value = word.partition("=")
+                if flag not in ("--session", required, "--provider-exception") or flag in options:
+                    return False
+                if not equals:
+                    value = next(words, "")
+                if not value or value.startswith("-"):
+                    return False
+                options[flag] = value
+            return options.get("--session") == session and required in options
+        return False
 
     def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
         """Let the user decide about this call."""
