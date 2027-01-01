@@ -16,7 +16,7 @@ python -B -m pipeline.showcase add --repo <dashboard-checkout> --session <sessio
 python -B -m pipeline.showcase list --repo <dashboard-checkout> --session <session-id>
 ```
 
-In a Claude Code chat with the [plugin](claude-code.md), Claude gets a shorter command for this at the start and needs no session ID or checkout from you. Ask it to share the file.
+In a [Claude Code](claude-code.md), [Codex](codex.md), [OpenCode](opencode.md) or [Grok Build](grok-build.md) chat with the plugin, the assistant gets a shorter command for this at the start and needs no session ID or checkout from you. Ask it to share the file.
 
 `--file` is a path inside the session's project folder, either absolute or relative to that folder. The reply is one JSON object. If `ok` is false, the command exits with code 1 and `error` says why. A `note` explains a missing copy or thumbnail, or that the share shows only in a dashboard that runs from this checkout.
 

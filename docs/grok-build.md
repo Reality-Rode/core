@@ -69,4 +69,4 @@ Your session records stay in the `data` folder. Remove the plugin before you mov
 - **Grok Build also loads plugins that you turned on in Claude Code.** RealityRode's Claude Code plugin can't work there and stops every tool call. This Grok Build plugin has the same name and replaces it, so you can use both applications. Without this plugin, turn the other one off as described under [Remove](#remove).
 - Token use shows as unavailable in the usage report. There are no role agents yet.
 - Role instructions use some of your Grok usage in every session.
-- Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. The name of a new task is the short summary Grok gives it.
+- Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. They also hold a title that you gave the chat, the chat's Git branch and whether it is waiting for you, which the dashboard's [Projects page](ui-spec.md#needs-you) shows. The name of a new task is the short summary Grok gives it.

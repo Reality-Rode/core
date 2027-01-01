@@ -142,7 +142,8 @@ def refusal(found: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     return {"ok": False, "role_id": found["role_id"], "provider_preference": found, "error": (
         f"{found['note']} Start this work with {' or '.join(_split(item)[0] for item in found['allowed'])}. If the owner allows "
-        f"an exception, repeat this with --provider-exception \"<reason>\" or set {EXCEPTION_VARIABLE}.")}
+        f"an exception, repeat the command with --provider-exception \"<reason>\". If the first message of a chat was refused, set "
+        f"{EXCEPTION_VARIABLE} to the reason and restart the application.")}
 
 
 def section(found: dict[str, Any] | None) -> str:

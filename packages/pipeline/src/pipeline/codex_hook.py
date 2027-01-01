@@ -98,10 +98,13 @@ class AskInChat(claude_hook.Adapter):
 
 class Adapter(AskInChat):
     app = "Codex"
+    app_id = "codex"
+    notices = ("PermissionRequest",)
+    question_tool = None  # Codex offers its own only in plan mode.
     provider = "openai"
     module = "pipeline.codex_hook"
     drafts = "codex-sessions"
-    context_limit = 16_000  # Leaves room for longer characters.
+    context_limit = 16_500  # Leaves room for longer characters.
     events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
 
     # Tools that cannot change project files themselves. An agent they start has its own role.
@@ -145,7 +148,10 @@ class Adapter(AskInChat):
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
         text = super().context(key, state, reply)
         return text if state["parent"] else (
-            f"{text}\n- These commands save records outside the project. If the sandbox stops one, ask the user to allow it.")
+            f"{text}\n- These commands write outside the project. If the sandbox stops one, ask the user to allow it.")
+
+    def title(self, event: dict[str, Any]) -> object:
+        return None  # Nothing says whether the user or the app wrote a thread's name.
 
     def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
         if event.get("source") != "compact":  # The user may have stopped trusting the hook since.

@@ -1,7 +1,8 @@
 """Run the real Grok Build CLI against a local stand-in for a chat completions API. No account is used."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -102,8 +103,9 @@ class Grok:
         assert done.returncode == 0, done.stdout + done.stderr
         return done.stdout
 
-    def run(self, prompt: str, script: Script, *arguments: str, used: Callable[[int], int] = lambda number: 100) -> Run:
-        """Run one `grok -p`. `used` gives the input tokens to report for each request that offers tools."""
+    @contextmanager
+    def model(self, script: Script, used: Callable[[int], int] = lambda number: 100) -> Iterator[tuple[int, list[Request]]]:
+        """Answer as the model on a local port."""
         requests: list[Request] = []
         errors: list[str] = []
         lock = threading.Lock()
@@ -141,21 +143,33 @@ class Grok:
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        settings = self.home / ".grok" / "config.toml"
-        kept = settings.read_text(encoding="utf-8") if settings.exists() else ""
-        # Installing a plugin adds its own section, which stays.
-        settings.write_text(_SETTINGS.format(port=server.server_port) + kept, encoding="utf-8")
         try:
-            done = subprocess.run([*self.command, "-p", prompt, "--output-format", "json", "--always-approve", *arguments],
-                                  cwd=self.project, env=self.environment, stdin=subprocess.DEVNULL, capture_output=True,
-                                  text=True, encoding="utf-8", timeout=120)
+            yield server.server_port, requests
         finally:
-            settings.write_text(kept, encoding="utf-8")
             server.shutdown()
             server.server_close()
         assert not errors, errors
+
+    def run(self, prompt: str, script: Script, *arguments: str, used: Callable[[int], int] = lambda number: 100) -> Run:
+        """Run one `grok -p`. `used` gives the input tokens to report for each request that offers tools."""
+        with self.model(script, used) as (port, requests), self.offline(port):
+            done = subprocess.run([*self.command, "-p", prompt, "--output-format", "json", "--always-approve", *arguments],
+                                  cwd=self.project, env=self.environment, stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, encoding="utf-8", timeout=120)
         assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
         return Run(done.returncode, json.loads(done.stdout[done.stdout.index("{"):]), requests)
+
+    @contextmanager
+    def offline(self, port: int) -> Iterator[None]:
+        """Make Grok Build use the stand-in."""
+        settings = self.home / ".grok" / "config.toml"
+        kept = settings.read_text(encoding="utf-8") if settings.exists() else ""
+        # Installing a plugin adds its own section, which stays.
+        settings.write_text(_SETTINGS.format(port=port) + kept, encoding="utf-8")
+        try:
+            yield
+        finally:
+            settings.write_text(kept, encoding="utf-8")
 
 
 def _events(number: int, items: list[dict[str, Any]], used: int) -> bytes:

@@ -2,7 +2,7 @@
 
 RealityRode gives each Codex session a role with rules, stops edits that the role does not allow and keeps a record of the work. You run no RealityRode commands for this.
 
-It was tested offline with Codex 0.180.0 on Linux and Windows, with scripted replies instead of a real model. It has not been tested on a Mac.
+It was tested offline with Codex 0.180.0 on Linux and Windows, with scripted replies instead of a real model. The desktop app's window and a Mac have not been tested.
 
 ## Install
 
@@ -25,8 +25,12 @@ It was tested offline with Codex 0.180.0 on Linux and Windows, with scripted rep
 
    For another organization, put `--org=<organization>` before `setup`.
 3. Run the two `codex plugin` commands it prints.
-4. Start `codex` in your project. Run `/hooks`, review the RealityRode hooks and trust them. **Codex skips them until you do.**
-5. Send a message, then ask Codex to use `$realityrode:check`. It must end with "RealityRode is active". If not, it names each problem and its fix.
+4. Review the RealityRode hooks and trust them. **Codex skips them until you do.**
+   - **In a terminal:** start `codex` in your project and run `/hooks`.
+   - **In the desktop app:** restart the app and open **Settings > Hooks**.
+
+   Both use the same settings, so you do this once.
+5. Start a new chat in your project and send a message. Then ask Codex to use `$realityrode:check`. It must end with "RealityRode is active". If not, it names each problem and its fix.
 
 Codex turns the plugin on for every project. To choose projects instead, set `enabled = false` under `[plugins."realityrode@realityrode-local"]` in `~/.codex/config.toml`. Then add this to `.codex/config.toml` in each project you want:
 
@@ -36,6 +40,8 @@ enabled = true
 ```
 
 If you set up the RealityRode knowledge server by hand, remove that entry. The plugin has its own.
+
+If an `AGENTS.md` file tells Codex to run `session_hook admit` and `record`, remove those lines. The plugin does this, and doing both records the work twice. The plugin also tells Codex to skip them.
 
 ## Work as usual
 
@@ -58,7 +64,7 @@ The plugin must be installed, because an agent file can't remove Codex's edit to
 
 ## Update
 
-Follow [the update steps](claude-code.md#update), then start a new Codex session. If the release notes mention the Codex plugin, also repeat steps 2 to 4. Codex keeps its own copy of the plugin's files.
+Follow [the update steps](claude-code.md#update), then start a new Codex session. If the release notes mention the Codex plugin, also close your Codex sessions and repeat steps 2 to 4. Codex then skips all RealityRode hooks until you trust them again. It keeps its own copy of the plugin's files.
 
 ## Remove
 
@@ -76,4 +82,4 @@ Remove the plugin before you move or delete the RealityRode folder. Codex blocks
 - **The check can miss an edit.** Codex runs a call if the hook takes longer than a minute or its Python program is gone. The record still reports changed files that the role does not allow.
 - Token use appears in the usage report only for sessions inside the RealityRode folder. For other projects it shows as unavailable.
 - Role instructions use some of your Codex usage in every session.
-- Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. The name of a new task is the short summary Codex gives it.
+- Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. They also hold the chat's Git branch and whether it is waiting for you, which the dashboard's [Projects page](ui-spec.md#needs-you) shows. The name of a new task is the short summary Codex gives it.
