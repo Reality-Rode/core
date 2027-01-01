@@ -3,6 +3,7 @@ import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
+import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -616,4 +617,133 @@ test("project board, preview, waiting chat and chat name writes are not telemetr
   assert.equal(app.lists().length, 2);
   app.lists()[1].finish(null, JSON.stringify(currentOrgs.slice(0, 1)));
   assert.equal((await replaced).status, 404);
+});
+
+function studioRecords(t) {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rr-records-test-")));
+  const studio = path.join(home, "orgs", "studio");
+  // Whole seconds, which utimes can restore exactly. Each write gets a later time.
+  let seconds = 1_700_000_000;
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(studio, file)), { recursive: true });
+    fs.writeFileSync(path.join(studio, file), text);
+    fs.utimesSync(path.join(studio, file), seconds, ++seconds);
+  };
+  write("org.yaml", "id: studio");
+  write("knowledge/roles/editor.md", "first");
+  write("data/teams.yaml", "teams: []");
+  write("data/role-sessions/session.json", "{}");
+  for (const folder of ["knowledge", "knowledge/roles"]) fs.utimesSync(path.join(studio, folder), seconds, seconds);
+  const read = fs.readFileSync;
+  const readMock = t.mock.method(fs, "readFileSync", (file, ...rest) =>
+    String(file).endsWith(".records-location.json") ? JSON.stringify({ home }) : read(file, ...rest));
+  const app = setup(t);
+  t.after(() => {
+    readMock.mock.restore();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  // Windows reports a file as changed when reading it updates its access time.
+  const readFile = file => {
+    const { mtime } = fs.statSync(path.join(studio, file));
+    fs.utimesSync(path.join(studio, file), new Date(), mtime);
+    app.event("orgs", `studio/${file}`);
+  };
+  return { app, studio, write, readFile };
+}
+
+test("files that an export only reads do not discard its result", async t => {
+  const { app, readFile } = studioRecords(t);
+  const report = app.request("/data/orgs/studio/metrics.json");
+  const activity = app.request("/data/orgs/studio/workflow.json");
+  app.lists()[0].finish(null, JSON.stringify(currentOrgs));
+  await nextTurn();
+  for (const file of ["org.yaml", "knowledge", "knowledge/roles", "knowledge/roles/editor.md", "data/teams.yaml"]) readFile(file);
+  const [call] = app.exports("studio");
+  writeFiles(call, "only");
+  call.finish();
+  app.projections("workflow", "studio")[0].finish(null, '{"revision":"activity"}');
+  assert.equal(await revision(report), "only");
+  assert.equal(await revision(activity), "activity");
+  assert.equal(app.exports("studio").length, 1);
+  assert.equal(app.lists().length, 1);
+});
+
+test("every kind of edit to a file that was read still discards the result", async t => {
+  const { app, studio, write, readFile } = studioRecords(t);
+  const role = "knowledge/roles/editor.md";
+  const edits = [
+    () => { write(role, "a longer text"); app.event("orgs", `studio/${role}`); },
+    () => { write(role, "another  text"); app.event("orgs", `studio/${role}`); }, // The same size.
+    () => { write("knowledge/new.md", "new"); app.event("orgs", "studio/knowledge/new.md", "rename"); },
+    () => { fs.rmSync(path.join(studio, "knowledge/new.md")); app.event("orgs", "studio/knowledge/new.md", "rename"); },
+    () => { write("data/teams.yaml", "teams: [one]"); app.event("orgs", "studio/data/teams.yaml"); },
+    () => { write("org.yaml", "id: studio\nname: Studio"); app.event("orgs", "studio/org.yaml"); },
+    // The notice of an edit can be late, after the file was read again.
+    () => { write(role, "late"); app.event("orgs", `studio/${role}`); },
+  ];
+  const finish = async (name) => {
+    for (const list of app.lists().filter(call => call.pending)) list.finish(null, JSON.stringify(currentOrgs));
+    await nextTurn();
+    const call = app.exports("studio").at(-1);
+    writeFiles(call, name);
+    call.finish();
+    await nextTurn();
+  };
+  let report = app.request("/data/orgs/studio/metrics.json");
+  await finish("start");
+  assert.equal(await revision(report), "start");
+  for (const [index, edit] of edits.entries()) {
+    readFile(role);
+    edit();
+    report = app.request("/data/orgs/studio/metrics.json");
+    await finish(`edit ${index}`);
+    assert.equal(await revision(report), `edit ${index}`);
+  }
+  assert.equal(app.exports("studio").length, edits.length + 1);
+});
+
+test("reading a session record does not start another export", async t => {
+  const { app, write, readFile } = studioRecords(t);
+  const record = "data/role-sessions/session.json";
+  const report = app.request("/data/orgs/studio/metrics.json");
+  app.lists()[0].finish(null, JSON.stringify(currentOrgs));
+  await nextTurn();
+  readFile(record); // Not known yet, so it counts as new.
+  const [first] = app.exports("studio");
+  writeFiles(first, "first");
+  first.finish();
+  assert.equal(await revision(report), "first");
+  app.tick(1200);
+  const second = app.exports("studio")[1];
+  for (let i = 0; i < 3; i += 1) readFile(record);
+  writeFiles(second, "second");
+  second.finish();
+  await nextTurn();
+  app.tick(1200);
+  assert.equal(app.exports("studio").length, 2);
+  write(record, '{"turn":1}');
+  app.event("orgs", `studio/${record}`);
+  app.tick(1200);
+  assert.equal(app.exports("studio").length, 3);
+});
+
+test("a load that definitions keep interrupting is logged without private details", async t => {
+  const app = setup(t);
+  const report = app.request("/data/orgs/studio/metrics.json");
+  app.lists()[0].finish(null, JSON.stringify(currentOrgs));
+  await nextTurn();
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const call = app.exports("studio").at(-1);
+    app.event("orgs", "studio/knowledge/private-name.md");
+    for (const list of app.lists().filter(item => item.pending)) list.finish(null, JSON.stringify(currentOrgs));
+    writeFiles(call, "discarded");
+    call.finish();
+    for (let i = 0; i < 3; i += 1) {
+      await nextTurn();
+      for (const list of app.lists().filter(item => item.pending)) list.finish(null, JSON.stringify(currentOrgs));
+    }
+  }
+  assert.equal((await report).status, 503);
+  assert.ok(app.diagnostics.includes("[rr-live-data] export_invalidated_during_request org=studio"));
+  assert.ok(app.diagnostics.every(line => !line.includes("private-name")));
 });
