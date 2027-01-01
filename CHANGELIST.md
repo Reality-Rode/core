@@ -1,28 +1,17 @@
 ## Summary
 
-A role can now say which provider and model its owner prefers, for every job or only small ones. RealityRode tells each session about a difference, can refuse it, and records what was used. Refs #209.
+If a role change or a new task is refused, the work before it stays open. It can still be completed with its real outcome.
 
 ## Changes
 
-- `knowledge/provider_preferences.py` defines and checks the new role field `provider_preferences`. An unknown provider or a badly formed model is refused.
-- `provider_preference.py` compares the preference with the session's provider, and after the work with the model that the application reported.
-- `session_hook.py` checks it at admission, handoff, role change and rework. A difference is a warning. With `require: true` the step is refused unless an exception with a reason is given.
-- A session also learns which other roles in its workflow belong to another provider, and `suggest-role` names the preferred one.
-- The Organization Manager has a new `org-edit prefer` operation. It previews or stages one decision as a proposal for each affected role. It also recognizes requests such as "send Grok the code reviews and small coding jobs".
-- Claude Code and Codex role agents use the preferred model. An agent is checked for its own role, not for the one that its text suggests.
-- The dashboard's session details show the preference, and organization packs keep it.
-- `docs/organization-manager.md` explains the field and its limits.
+- The plugins for Claude Code, Codex, OpenCode and Grok ask whether a `role` or `new-task` command would be refused before they record the work so far. Before, they recorded it with the outcome `unknown` first, and `complete` could not change that.
+- `session_hook admit` and `switch` have `--check-only`. It reports a refusal and changes nothing. `admit --check-only` works only for a new session.
+- This covers every refusal, such as an unknown role, not only a provider preference.
 
 ## Why
 
-A decision such as "Grok does the code reviews" stayed in the chat where it was made. Later sessions did not know it, and nothing reported when it was not followed.
+A refused role change from an implementer that had finished its work left only a record with the outcome `unknown`.
 
 ## Subsystem Impact
 
-Role definitions, session admission and the Organization Manager. Roles without a preference work as before, and no shipped role has one.
-
-- The preference is in the role, not in a file for the organization. It then uses the existing proposals, order and approval, and can be moved later.
-- A small job is one whose assigned files are all named and at most `max_files`. Without assigned files the size is unknown, and the rule is only mentioned.
-- `grok` and `grok-build` now mean the provider `xai`.
-
-Not included: managed workflow runs do not check preferences, and RealityRode can't see whether a provider is set up or has usage left. An exception is a recorded note, not a security check.
+The `role` and `new-task` commands of the plugins. A command that is allowed records the same as before. A handoff already takes the outcome of the work, so it is unchanged.

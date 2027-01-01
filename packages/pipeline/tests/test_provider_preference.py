@@ -8,7 +8,7 @@ from knowledge.provider_preferences import ALIASES, normalize
 
 from pipeline import authoring, injector, provider_preference
 from pipeline.organization_manager import manager_request
-from test_claude_hook import context, host  # noqa: F401
+from test_claude_hook import SESSION, context, host  # noqa: F401
 from test_organization_manager import approve, install, scope  # noqa: F401
 from test_team_admission import _document, artist_project, harness  # noqa: F401
 
@@ -393,3 +393,22 @@ def test_an_agent_recovers_its_role_after_a_failed_switch(host, monkeypatch):  #
         patch.setattr(Adapter, "switch", busy)
         assert "lock busy" in context(host.fire("SubagentStart", agent_id="one", agent_type="rr-reviewer"))
     assert "role-reviewer" in context(host.fire("SubagentStart", agent_id="one", agent_type="rr-reviewer"))
+
+
+@pytest.mark.parametrize("command", [
+    ("role", "--role", "role-reviewer"), ("role", "--role", "role-none"), ("new-task", "--task", "Review the login form"),
+])
+def test_a_refused_change_keeps_the_work_open_for_its_real_outcome(host, command):  # noqa: F811
+    host.knowledge = shutil.copytree(host.knowledge, host.project.parent / "knowledge")
+    path = next(host.knowledge.rglob("role-reviewer.md"))
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "type: role\n", "type: role\nprovider_preferences:\n  - use: [xai]\n    require: true\n", 1), encoding="utf-8")
+    host.prompt()
+    host.edit()
+    before = host.session()
+    code, output = host.command(command[0], "--session", SESSION, *command[1:])
+    assert code == 1 and "the work so far is not recorded yet" in output.err
+    assert host.session() == before and host.runs() == []
+    assert host.command("complete", "--session", SESSION, "--outcome", "passed")[0] == 0
+    [record] = host.runs()
+    assert (record["outcome"], record["role_id"]) == ("passed", "role-implementer")

@@ -275,8 +275,7 @@ class Adapter:
         `next_role` is the role that the caller switches to, with `unsure` only if the text suggests none.
         """
         reply = self.harness(
-            "admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
-            f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
+            *self._admission(key, state, label, text),
             *([f"--next-role={next_role}", *(["--next-if-unsure"] if unsure else [])] if next_role else []),
             *self.measured(key, state))
         if reply.get("managed"):
@@ -285,6 +284,10 @@ class Adapter:
         state.update(open=True, delivered=False, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
+
+    def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
+        return ["admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
+                f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}"]
 
     def run_id(self, key: str, state: dict[str, Any]) -> str:
         """Name the run of this task. An agent works in the run of the session that started it."""
@@ -300,12 +303,22 @@ class Adapter:
         return [state["parent"], key.removeprefix(f"{state['parent']}-")] if state["parent"] else [key]
 
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
-        reply = self.harness("switch", f"--session={state['harness_session']}", f"--role={role}",
-                             f"--provider={self.provider}", f"--repo={state['project']}")
+        reply = self.harness(*self._change(state, role))
         self._check(reply)
         state.update(open=True, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
+
+    def _change(self, state: dict[str, Any], role: str) -> list[str]:
+        return ["switch", f"--session={state['harness_session']}", f"--role={role}", f"--provider={self.provider}",
+                f"--repo={state['project']}"]
+
+    def _ask_first(self, *command: str) -> None:
+        """Refuse before the work so far is recorded, so that it can still be completed with its real outcome."""
+        reply = self.harness(*command, "--check-only")
+        if reply.get("ok") is not True:
+            reason = str(reply.get("error") or "the harness refused it").removesuffix(".")
+            raise HookError(f"{reason}. Nothing changed, and the work so far is not recorded yet")
 
     def _check(self, reply: dict[str, Any], *, replaced: bool = False) -> None:
         if reply.get("ok") is not True:
@@ -746,12 +759,14 @@ class Adapter:
     def new_task(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
-            if self.has_work(args.session, state):
-                self.finalize(args.session, state)
             # A separate harness session keeps one record and one Git baseline per task.
-            state["tasks"] += 1
-            state.update(harness_session=f"{args.session}-task-{state['tasks']}", turn=0)
-            reply = self.admit(args.session, state, _summary(args.task), redact_text(args.task))
+            task = {"tasks": state["tasks"] + 1, "harness_session": f"{args.session}-task-{state['tasks'] + 1}", "turn": 0}
+            label, text = _summary(args.task), redact_text(args.task)
+            if self.has_work(args.session, state):
+                self._ask_first(*self._admission(args.session, {**state, **task}, label, text))
+                self.finalize(args.session, state)
+            state.update(task)
+            reply = self.admit(args.session, state, label, text)
             return self.context(args.session, state, reply)
 
     def role(self, args: argparse.Namespace) -> str:
@@ -759,6 +774,7 @@ class Adapter:
             state = self._admitted(args.session)
             # Work so far is judged under the role that did it.
             if self.has_work(args.session, state):
+                self._ask_first(*self._change(state, args.role))
                 self.finalize(args.session, state)
             return self.context(args.session, state, self.switch(args.session, state, args.role))
 
