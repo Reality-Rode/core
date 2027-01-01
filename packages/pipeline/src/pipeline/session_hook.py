@@ -106,6 +106,14 @@ def _studio_manifest(knowledge_dir: Path):
     return manifest if manifest.template and manifest.template.id == STUDIO_TEMPLATE else None
 
 
+def _tool_files(knowledge_dir: Path | None) -> list[str]:
+    """Return the files that the organization's owner listed as written by the project's tools."""
+    if knowledge_dir is None or not _custom_org(knowledge_dir):
+        return []
+    from knowledge.org_schema import load_manifest
+    return load_manifest(Path(knowledge_dir).parent / "org.yaml").tool_written_files
+
+
 def _default_workflow(knowledge_dir: Path) -> str:
     if not _custom_org(knowledge_dir):
         return DEFAULT_WORKFLOW_ID
@@ -706,6 +714,7 @@ def _check_studio_assignment(state: dict[str, Any], assigned: list[str] | None) 
 
 def _check_session_git(
     state: dict[str, Any], repo: Path, *, studio: bool, data: Path | None = None, reports_write: bool = False,
+    knowledge: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     # A record by another session never explains a path that this one reports writing.
     declared = state.get("git_declared_writes") or []
@@ -729,6 +738,7 @@ def _check_session_git(
             else attributed_paths
         ),
         declared=declared,
+        tool_files=() if reports_write else _tool_files(knowledge),
     )
     current = checked
     if studio:
@@ -765,9 +775,9 @@ def _check_session_git(
 
 
 def _check_transition_git(
-    state: dict[str, Any], repo: Path, *, studio: bool, data: Path,
+    state: dict[str, Any], repo: Path, *, studio: bool, data: Path, knowledge: Path | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    git_check, current = _check_session_git(state, repo, studio=studio, data=data)
+    git_check, current = _check_session_git(state, repo, studio=studio, data=data, knowledge=knowledge)
     if git_check.get("violations"):
         # The refusal saves nothing else. Without this, the writer could repeat its record and hide the change.
         if state.get("git_disputed") and (saved := _load_state(data, state["session_id"])) is not None:
@@ -792,7 +802,7 @@ def _record_before_role_change(
     saved = _load_state(data, session_id)
     if not saved or saved.get("completed") or not saved.get("role_id") or saved.get("git_baseline") is None:
         return None
-    check, _ = _check_session_git(copy.deepcopy(saved), repo, studio=False, data=data)
+    check, _ = _check_session_git(copy.deepcopy(saved), repo, studio=False, data=data, knowledge=knowledge)
     if "worktree-mismatch" in check["violations"] or (
             not check.get("active") and (saved["git_baseline"] or {}).get("head_sha")):
         raise ValueError("; ".join(check.get("reasons") or ["git check: could not compare the work with its baseline"]))
@@ -2503,7 +2513,7 @@ def handoff_session(
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     current = None
     if check_git or project is not None:
-        git_refusal, current = _check_transition_git(state, repo_root, studio=project is not None, data=ddir)
+        git_refusal, current = _check_transition_git(state, repo_root, studio=project is not None, data=ddir, knowledge=kdir)
         if git_refusal is not None:
             return git_refusal
     if project is not None:
@@ -2789,7 +2799,7 @@ def rework_session(
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     if project is not None:
-        git_refusal, baseline = _check_transition_git(state, repo_root, studio=True, data=ddir)
+        git_refusal, baseline = _check_transition_git(state, repo_root, studio=True, data=ddir, knowledge=kdir)
         if git_refusal is not None:
             return git_refusal
     else:
@@ -3176,6 +3186,7 @@ def record_session(
     else:
         git_check, candidate = _check_session_git(
             state, repo_root, studio=project is not None, data=ddir, reports_write=reports_write,
+            knowledge=None if manager else knowledge_dir,
         )
     if state.get("studio_worktree") and (stray := studio_worktrees.writes_elsewhere(project, write_resources)):
         git_check["violations"].append("edit-code" if "edit-code" in forbidden else "assigned-paths")

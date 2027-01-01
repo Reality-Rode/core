@@ -1,28 +1,29 @@
 ## Summary
 
-A short Grok Build run on Windows now records the work of the session before it. Until now it sometimes left that work for a later session.
+An organization's owner can list files that the project's tools write by themselves, such as Unity's settings files. A change to one of them is still shown in the record, but no longer fails a session.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/grok_hook.py:L131`](https://github.com/Reality-Rode/core/blob/fix/grok-late-record/packages/pipeline/src/pipeline/grok_hook.py#L131) records earlier sessions with a new session's first prompt, no longer when it starts. If that fails, the user gets a warning and the session stays active. A session that was already admitted still does it when it is resumed.
-- [`packages/pipeline/src/pipeline/orgs.py:L120`](https://github.com/Reality-Rode/core/blob/fix/grok-late-record/packages/pipeline/src/pipeline/orgs.py#L120) looks at a taken lock every 20 ms on Windows, no longer once a second. It still gives up after ten seconds.
+- [`packages/knowledge/src/knowledge/org_schema.py:L84`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/knowledge/src/knowledge/org_schema.py#L84) adds `tool_written_files` to `org.yaml`: up to 50 exact files. Folders, patterns, links out of the project and names that Windows reads differently are refused.
+- [`packages/pipeline/src/pipeline/git_enforcement.py:L670`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/pipeline/src/pipeline/git_enforcement.py#L670) puts a changed file from the list under `external.tool_written` and names it in the reason.
+- [`packages/pipeline/src/pipeline/session_hook.py:L109`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/pipeline/src/pipeline/session_hook.py#L109) reads the list for records, handoffs and rework.
+- `docs/tool-written-files.md` explains the list and its limits.
 
 ## Why
 
-Grok Build runs its start hook and its first prompt hook at the same time, and both need the same lock. If the start hook came second, it waited a whole second or more on Windows. Grok Build does not wait for the start hook, so a short run could end before that hook had recorded the earlier session.
-
-This made `test_a_session_is_admitted_and_recorded_without_manual_commands` fail at times on Windows. In timed runs on Windows, 19 of 56 failed this way. The mark that the earlier session had ended was there every time, so [#221](https://github.com/Reality-Rode/core/pull/221) did not fix this failure.
+Unity writes some settings files when it first opens a project. No session reports that change, so it failed every open session that is not allowed to change those files. People then had to undo the change and record again.
 
 ## Subsystem Impact
 
-- The first prompt of a new Grok Build session takes longer when there is earlier work to record, usually under a second. No new record starts after five seconds, but one that is slow can take longer. The role is saved first.
-- A new session that never gets a prompt no longer records earlier work. The next one does.
-- The faster lock check applies to every part that uses this lock on Windows. Linux and macOS don't change.
-- Nothing is recorded twice, and no work was lost before.
+- **This loosens a check.** A session that changes a listed file without reporting it now passes. The record still names the file.
+- Without a list, nothing changes. This pull request lists no files for any organization.
+- These still fail: a change to any other file, a change that the session reports making outside its assigned folders, and a listed file that was deleted or replaced by a link.
+- A handoff still needs a new record if a listed file changed after the last one.
+- The Organization Manager's own sessions don't use the list.
+- An older version refuses an `org.yaml` that has the list. Update every copy that reads the organization before adding it.
 
 ## Verification
 
-- New tests check that the first prompt records the earlier session, that a resumed session still does it, that a damaged earlier session does not stop the new one, and that a waiting hook continues soon after the lock is free.
-- The tests for all four adapters, organizations and backups pass on Linux, with the real Grok Build 1.0.122.
-- The same steps passed in all 56 timed runs on Windows with this change.
-- The failing test itself is unchanged.
+- New tests cover sessions with and without assigned folders, new and committed files, other changes, reported changes in several spellings, deleted and linked files, handoffs and refused names.
+- The full pipeline suite passes on Linux: 4,231 passed, 73 skipped. The knowledge package passes too: 69 passed.
+- Not tried with a real Unity project.

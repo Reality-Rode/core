@@ -641,8 +641,9 @@ def _document_changes_outside_scope(
 def _external_changes(
     root: Path, baseline: dict[str, Any], current: dict[str, Any], paths: list[str],
     attributed_paths: Callable[[dict[str, Any], list[str]], set[str]] | None, *, passive: bool, upstream: bool,
+    tool_files: Iterable[str] = (),
 ) -> dict[str, list[str]]:
-    """Explain observed changes without granting exemptions by path alone."""
+    """Explain observed changes. Only the files that the organization's owner listed are excused by their path alone."""
     index = "index" if passive else "worktree_index"
     if not paths or any(not isinstance(s.get(index), dict) for s in (baseline, current)):
         return {}
@@ -665,10 +666,21 @@ def _external_changes(
         authorized = remaining.intersection(attributed_paths(current, sorted(remaining)))
         if authorized:
             external["authorized_writer"] = sorted(authorized)
+            remaining.difference_update(authorized)
+    if listed := sorted(path for path in remaining.intersection(tool_files) if _is_plain_file(root, path)):
+        external["tool_written"] = listed
     # Do not explain away a later overwrite or a racing HEAD/index update.
     if external and snapshot(root, passive=passive) != current:
         return {}
     return external
+
+
+def _is_plain_file(root: Path, path: str) -> bool:
+    """A deleted file, or a link in its place, is not what a tool writes."""
+    try:
+        return inspect_broker_path(root, path)
+    except (OSError, ValueError):
+        return False
 
 
 def is_declared(path: str, declared: Iterable[str]) -> bool:
@@ -720,10 +732,12 @@ def check_turn_with_snapshot(
     docs_only: bool = False,
     attributed_paths: Callable[[dict[str, Any], list[str]], set[str]] | None = None,
     declared: Iterable[str] = (),
+    tool_files: Iterable[str] = (),
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return the evaluation and the actual snapshot it compared against the baseline.
 
     Declared paths are those the checked session reports writing. Other unexplained changes have an unknown author.
+    Tool files are those that the organization's tools write by themselves. Reporting one as a write keeps it checked.
     """
     if docs_only and not passive:
         raise ValueError("Docs-only edits require passive Git enforcement")
@@ -759,11 +773,13 @@ def check_turn_with_snapshot(
     violations: list[str] = []
     reasons: list[str] = []
     evidence: dict[str, Any] = {}
+    declared = list(declared)
+    tool_files = [path for path in tool_files if not is_declared(path, declared)]
 
     def without_external(paths: list[str], *, upstream: bool = False) -> list[str]:
         """Leave out changes that Git or another session's record explains."""
         external = {} if current is None else _external_changes(
-            root, baseline, current, paths, attributed_paths, passive=passive, upstream=upstream,
+            root, baseline, current, paths, attributed_paths, passive=passive, upstream=upstream, tool_files=tool_files,
         )
         if external:
             evidence["external"] = external
@@ -771,6 +787,9 @@ def check_turn_with_snapshot(
                 reasons.append("Git verified an upstream fast-forward during this turn.")
             if "authorized_writer" in external:
                 reasons.append("Another authorized session recorded matching file changes.")
+            if "tool_written" in external:
+                reasons.append("Changed files that the project's tools write, which do not fail a session: "
+                               + ", ".join(external["tool_written"]))
         return sorted(set(paths).difference(*external.values()))
 
     if "edit-code" in forb_set:

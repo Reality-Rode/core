@@ -1,0 +1,118 @@
+"""Files that the project's tools write do not fail a session, if the organization's owner listed them."""
+import os
+
+import pytest
+import yaml
+
+from knowledge.org_schema import OrgManifest
+from test_studio_handoff import studio  # noqa: F401
+from test_studio_worktrees import ENGINEER, REVIEWER, git, record, state, trees, write  # noqa: F401
+
+LISTED = "ProjectSettings/PackageManagerSettings.asset"
+OTHER = "ProjectSettings/TagManager.asset"
+
+
+@pytest.fixture
+def listed(trees):  # noqa: F811
+    cli, project, org, _ = trees
+    for path in (LISTED, OTHER):
+        write(project, path, "old")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "Settings")
+    allow(org, LISTED)
+    return cli, project, org
+
+
+def allow(org, *paths):
+    path = org / "org.yaml"
+    path.write_text(yaml.safe_dump(yaml.safe_load(path.read_text(encoding="utf-8")) | {"tool_written_files": list(paths)}),
+                    encoding="utf-8")
+
+
+@pytest.mark.parametrize("role, actions, own", ((ENGINEER, "edit_file src/a.py", "src/a.py"), (REVIEWER, "read_file a", None)))
+def test_a_listed_file_is_shown_and_does_not_fail(listed, role, actions, own):
+    cli, project, _ = listed
+    cli("admit", *role, session="s")
+    write(project, LISTED, "new")
+    if own:
+        write(project, own)
+    result = record(cli, "s", actions)
+    assert result["passed"] and result["git_check"]["external"] == {"tool_written": [LISTED]}
+    assert LISTED in result["git_check"]["changed"] and f"do not fail a session: {LISTED}" in result["reason"]
+
+
+def test_a_new_listed_file_and_a_committed_one(listed):
+    cli, project, org = listed
+    allow(org, LISTED, "ProjectSettings/New.asset")
+    cli("admit", *ENGINEER, session="s")
+    write(project, "ProjectSettings/New.asset")
+    write(project, LISTED, "new")
+    git(project, "add", "-A")
+    git(project, "commit", "-qm", "Tool files")
+    assert record(cli, "s", "read_file a")["passed"]
+
+
+@pytest.mark.parametrize("role", (ENGINEER, REVIEWER))
+def test_any_other_change_still_fails(listed, role):
+    cli, project, _ = listed
+    cli("admit", *role, session="s")
+    write(project, LISTED, "new")
+    write(project, OTHER, "new")
+    result = record(cli, "s", "read_file a")
+    assert not result["passed"] and result["git_check"]["ambiguous"] == [OTHER]
+
+
+@pytest.mark.parametrize("role", (ENGINEER, REVIEWER))
+@pytest.mark.parametrize("report", (LISTED, LISTED.lower(), "ProjectSettings/", "{project}/" + LISTED, "ProjectSettings/*.asset"))
+def test_a_session_that_reports_the_change_is_still_responsible(listed, role, report):
+    cli, project, _ = listed
+    cli("admit", *role, session="s")
+    write(project, LISTED, "new")
+    result = record(cli, "s", "edit_file " + report.format(project=project.as_posix()))
+    assert not result["passed"] and "tool_written" not in result["git_check"].get("external", {})
+    # Leaving it out of the next report does not take it back.
+    assert not record(cli, "s", "read_file a")["passed"]
+
+
+@pytest.mark.parametrize("change", ("delete", "link"))
+def test_a_deleted_or_replaced_file_still_fails(listed, change):
+    cli, project, _ = listed
+    cli("admit", *ENGINEER, session="s")
+    (project / LISTED).unlink()
+    if change == "link":
+        try:
+            os.symlink(project / OTHER, project / LISTED)
+        except OSError:
+            pytest.skip("Links need a permission here")
+    assert not record(cli, "s", "read_file a")["passed"]
+
+
+def test_it_covers_handoffs_and_follows_the_current_list(listed):
+    cli, project, org = listed
+    allow(org)
+    cli("admit", "--task", "Dash brief")
+    write(project, LISTED, "new")
+    assert not record(cli, "build", "read_file a")["passed"]
+    allow(org, LISTED)
+    assert record(cli, "build", "read_file a")["passed"]
+    # The next role must receive exactly what was recorded, so a later change needs a new record.
+    write(project, LISTED, "newer")
+    assert "Record the current candidate again" in cli("handoff", "--text", "Checked", ok=False)["error"]
+    assert record(cli, "build", "read_file a")["passed"]
+    assert cli("handoff", "--text", "Checked")["ok"]
+
+
+@pytest.mark.parametrize("path", (
+    "", "/etc/a", "../a", "a/../b", "a//b", "a/", "./a", "*.asset", "a[1]", "C:/a", "a\\b", ".git/config", "a ", "con", "a\nb",
+    "progra~1/a",
+))
+def test_only_exact_files_can_be_listed(path):
+    with pytest.raises(ValueError):
+        OrgManifest(id="a", name="A", tool_written_files=[path])
+
+
+def test_the_list_is_short_and_has_no_repeats():
+    assert OrgManifest(id="a", name="A", tool_written_files=[LISTED, "My folder/b.txt"]).tool_written_files[0] == LISTED
+    for paths in (["a", "A"], [f"f{number}" for number in range(51)]):
+        with pytest.raises(ValueError):
+            OrgManifest(id="a", name="A", tool_written_files=paths)
