@@ -1,28 +1,29 @@
+<!-- claude-projects-attribution: {"github_login":"Blhester"} -->
+_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6WgKSaVsAqU7yYnfEzdstDrJZ)_
+
 ## Summary
 
-Set the version of RealityRode, its packages and its plugins to 0.3.0 for the next release.
-
-**Merge this last, after the other changes for 0.3.0.** It stays a draft until then.
+A chat that opens with a problem and ends with "Please fix it" now starts with a role that can fix it. Two needless or unclear refusals in chats with a limited role are gone too. All three came up in the first real Codex test.
 
 ## Changes
 
-- The workspace, the six packages, and the Claude Code, Codex and Grok Build plugins say 0.3.0.
-- [`packages/pipeline/tests/claude_code/test_claude_plugin_cli.py:L98`](https://github.com/Reality-Rode/core/blob/chore/version-0.3.0/packages/pipeline/tests/claude_code/test_claude_plugin_cli.py#L98) updates the plugin to a made-up version, so this test no longer changes with each release.
-- [`docs/opencode.md`](https://github.com/Reality-Rode/core/blob/chore/version-0.3.0/docs/opencode.md#update) points to the shared update steps. `git pull` doesn't work on a release checkout.
+- A first message whose last sentence is a short request, such as "Please fix it" or "Can you fix this bug?", counts as a request for a change. The existing doubts still apply, so "Tell me why, then fix it" keeps the ordinary role choice.
+- Roles that may not edit can list branches and remotes, such as `git branch -a` and `git remote -v`. Any form that names a branch or remote is still refused.
+- When the chat app asks to change its own role, the message says so in plain words, instead of talking about a command that could go around limits. The user still decides.
 
 ## Why
 
-The release tag, the packages and the plugins should name the same version.
+"One of the unit tests fails because the last price is skipped. Please fix it." started in the planner role, which may not edit. Codex's first look at the repository was then refused because of `git branch -a` and `git remote`. When Codex tried to change its role, the message advised the user to allow only calls that change nothing, which was the wrong advice for that step.
+
+Checks on Linux: 634 affected tests passed and 3 were skipped. All 25 tests in the real Codex 0.180.0 passed.
 
 ## Subsystem Impact
 
-Version numbers and one line of the OpenCode guide. No behavior changes.
+- **All chat apps and `session_hook`:** the role choice for a first message, the list of reading commands and the text for a role change.
+- **Organizations with Studio roles:** the role choice stays the same, because Studio assigns roles itself.
+- **Codex plugin:** its own files do not change, so its setup does not have to be repeated and its hooks stay trusted.
+- **Dashboard and records:** not affected.
 
-## Verification
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
-An update from 0.2.1 in a clean copy on Linux, offline, with the real Claude Code 2.1.358 and Codex 0.180.0 and scripted replies:
-
-- The installed Claude Code plugin loaded 0.3.0 in the next session without a plugin command. A reviewer's edit was still refused.
-- The Codex plugin kept working with its 0.2.1 copy. After its setup was repeated it said 0.3.0, was skipped until its hooks were trusted, and then worked.
-- All earlier sessions were kept, and the dashboard showed them.
-- The Update button's code moved a 0.2.1 release checkout and a local `main` at 0.2.1 to 0.3.0.
+https://claude.ai/code/session_01Cg5gefby4bS7i4DUAXRyG6

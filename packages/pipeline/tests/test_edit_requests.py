@@ -36,6 +36,10 @@ def may_edit(reply):
 
 
 CHANGES = [
+    # The problem comes first, and its words match another role.
+    "One of the unit tests fails because the last price is skipped. Please fix it.",
+    "The cart test fails on Windows! Can you fix this?",
+    "The regression tests are red. So fix the bug, please.",
     "Rename this function",
     "Rename the discount function to apply_discount everywhere.",
     "Write tests for the total function.",
@@ -165,6 +169,10 @@ UNCLEAR = [
     "Set out the options for caching",
     "Can you delete things?",
     "Convert 5 miles to km",
+    "The unit test fails. Did anyone fix it?",
+    "The unit tests fail. Tell me why, then fix it.",
+    "Run the unit tests. The team will fix it.",
+    "The unit test says fix it.",
 ]
 
 

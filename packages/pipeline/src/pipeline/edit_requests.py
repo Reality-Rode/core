@@ -18,6 +18,11 @@ _CHANGE = re.compile(
 _LEAD = re.compile(
     r"(?:(?:(?:hi|hello|hey)(?: (?:there|again|claude|codex|grok))?|ok|okay|yes|great|good|thanks|thank you|now|then|so|and|please|"
     r"i want you to|i need you to|i(?:'d| would) like you to|let'?s|we need to|go ahead and)[,.!]* )+", re.IGNORECASE)
+# "The last price is skipped. Please fix it." describes the problem first. The request must be the whole last sentence.
+_CLOSING_FIX = re.compile(
+    r"[^?]*[.!;] (?:(?:so|and|then|now) )?(?:please |(?:can|could) you (?:please )?)?(?:go ahead and )?(?:fix|correct|repair) "
+    r"(?:it|this|that|them|these|(?:the|this|that) (?:bug|code|error|failure|fault|issue|mistake|problem|test|typo))(?:,? please)?[.!?]*",
+    re.IGNORECASE)
 _BUILD = re.compile(r"build (?:a|an|the|this|my|our|me) (?!fails|failed|is|was)", re.IGNORECASE)
 # Limits, questions and requests for an answer. A word too many only means that the user is asked before edits.
 _DOUBT = re.compile(
@@ -131,12 +136,14 @@ def _flat(text: str) -> str:
 
 
 def asks_for_a_change(text: str) -> bool:
-    """True if the message opens by asking for an edit and nothing in it raises a doubt."""
+    """True if the message opens by asking for an edit, or ends with "fix it", and nothing in it raises a doubt."""
     if len(text) > _LONGEST_REQUEST:
         return False
     text = " ".join(_flat(text).split())
+    if _DOUBT.search(text):
+        return False
     found = _CHANGE.match(text)
-    return bool(found and not _DOUBT.search(text) and ("?" not in text or found["ask"]))
+    return bool(found and ("?" not in text or found["ask"]) or _CLOSING_FIX.fullmatch(text))
 
 
 def opens_with_a_change(text: str) -> bool:
