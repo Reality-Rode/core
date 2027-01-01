@@ -3,26 +3,27 @@ _Requested by **Benjamin** · [project thread](https://claude.ai/code/project/ch
 
 ## Summary
 
-A chat that opens with a problem and ends with "Please fix it" now starts with a role that can fix it. Two needless or unclear refusals in chats with a limited role are gone too. All three came up in the first real Codex test.
+A game project's chat can now edit files in the folders that the user approves. Before, a role such as gameplay engineer started without folders, every edit was refused, and nothing in the chat could change that.
 
 ## Changes
 
-- A first message whose last sentence is a short request, such as "Please fix it" or "Can you fix this bug?", counts as a request for a change. The existing doubts still apply, so "Tell me why, then fix it" keeps the ordinary role choice.
-- Roles that may not edit can list branches and remotes, such as `git branch -a` and `git remote -v`. Any form that names a branch or remote is still refused.
-- When the chat app asks to change its own role, the message says so in plain words, instead of talking about a command that could go around limits. The user still decides.
+- A new `assign` command adds files or folders to an open Studio ticket. It keeps the role and the task.
+- It refuses workflow sessions, roles that may not edit code, paths outside the project, in `.git` or behind links, and folders outside a specialist's limits. It first checks the work so far, so an approval never covers an earlier edit.
+- The chat's notes and a refused edit name the exact command. The user decides about every call: Claude Code shows its question, and Codex asks for `allow <code>`. The question lists the paths.
+- In Codex, earlier `allow` answers end when folders are added.
+- The guides say that an unattended chat stops there until the user answers.
+
+Workflow sessions still get folders only on a handoff or rework. The files of the Codex plugin don't change, so nobody has to repeat its setup or trust its hooks again.
 
 ## Why
 
-"One of the unit tests fails because the last price is skipped. Please fix it." started in the planner role, which may not edit. Codex's first look at the repository was then refused because of `git branch -a` and `git remote`. When Codex tried to change its role, the message advised the user to allow only calls that change nothing, which was the wrong advice for that step.
-
-Checks on Linux: 634 affected tests passed and 3 were skipped. All 25 tests in the real Codex 0.180.0 passed.
+In a game project every chat starts as a ticket, and a ticket could get folders only when it started. Hooks start the chat, so no folders were ever given.
 
 ## Subsystem Impact
 
-- **All chat apps and `session_hook`:** the role choice for a first message, the list of reading commands and the text for a role change.
-- **Organizations with Studio roles:** the role choice stays the same, because Studio assigns roles itself.
-- **Codex plugin:** its own files do not change, so its setup does not have to be repeated and its hooks stay trusted.
-- **Dashboard and records:** not affected.
+- **Pipeline:** `session_hook.py` has the command, `claude_hook.py` and `codex_hook.py` ask for it.
+- **Documentation:** the Codex and Claude Code guides.
+- **Tests:** the whole route through the Codex hook in an organization from the game template, each refusal, and an agent under a chat without folders. The new tests fail on the old code. The affected tests and the tests with the real Codex CLI pass.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 

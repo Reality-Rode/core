@@ -59,11 +59,12 @@ class AskInChat(claude_hook.Adapter):
             return claude_hook._decision("deny", f"{reason} Ask the user to send a new message, which admits the session.")
         tool = event["tool_name"]
         # A command is allowed word for word and in one folder. Another tool is allowed as a whole.
-        call = [tool, event["tool_input"].get("command"), event.get("call_folder")] if tool == "Bash" else [tool]
+        shell = tool in claude_hook._SHELL_TOOLS
+        call = [tool, event["tool_input"].get("command"), event.get("call_folder")] if shell else [tool]
         code = hashlib.sha256(json.dumps(call).encode()).hexdigest()[:8]
         if any(code in (known or {}).get("allowed", ()) for known in (state, state["parent"] and self.load(state["parent"]))):
             return {}
-        scope = "this call" if tool == "Bash" else f"every {tool} call"
+        scope = "this call" if shell else f"every {tool} call"
         return claude_hook._decision("deny", (
             f"{reason} Show the user this call and stop. They can allow {scope} by sending only `allow {code}`."))
 
@@ -110,6 +111,15 @@ class AskInChat(claude_hook.Adapter):
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
         state.pop("allowed", None)
         return super().switch(key, state, role)
+
+    def save_assignment(self, key: str, state: dict[str, Any]) -> None:
+        state.pop("allowed", None)
+        super().save_assignment(key, state)
+        # The user's answer for an agent arrives in the parent chat.
+        if parent := state["parent"]:
+            with self.lock(parent):
+                if (owner := self.load(parent)) and owner.pop("allowed", None):
+                    self.save(parent, owner)
 
     def handoff(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):

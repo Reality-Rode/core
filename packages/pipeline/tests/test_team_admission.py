@@ -459,6 +459,7 @@ def test_specialist_ticket_requires_explicit_role_and_bounded_paths(artist_proje
         assert not cli(*args, "--auto-role", "--assigned-paths", "Art/World/a", ok=False)["ok"]
     assert not (org / "data" / "role-sessions" / "check.json").exists()
     assert cli(*args, "--auto-role")["role_id"] == "role-environment"
+    assert not cli("assign", "--session", "check", "--assigned-paths", "Art/Cast/", ok=False)["ok"]
     shown = cli("show", "--session", "check")
     assert shown["assigned_paths"] == [] and "This ticket is read-only" in shown["pack_text"]
     (project / "unexpected.txt").write_text("unassigned", encoding="utf-8")

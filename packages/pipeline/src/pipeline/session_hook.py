@@ -992,6 +992,9 @@ def _write_access_notice(state: dict[str, Any]) -> str:
             "for a documentation assignment. That needs an enrolled role and only .md or .txt files or folders under docs/. "
             "Write a new folder with a dot in its name with a final \"/\"."
         )
+    if editor and unit == "ticket":
+        return ("\n\n## Read-only\nThis ticket is read-only. No project paths are assigned for editing. "
+                "Ask the user to approve the smallest folders needed with `assign` before editing.")
     notice = (f"\n\n## Read-only\nThis {unit} is read-only. No project paths are assigned for editing. "
               f"Paths can be set only when a {unit} starts, with `--assigned-paths`.")
     if not editor:
@@ -2404,6 +2407,69 @@ def _remember_suggestion(state: dict[str, Any], suggestion: dict[str, Any]) -> N
     state["suggested_role"] = suggestion.get("suggested_role")
     state["suggestion_confidence"] = suggestion.get("confidence")
     state["suggestion_signals"] = list(suggestion.get("matched_signals") or [])
+
+
+@_session_mutation(update_dependencies=True)
+def assign_session(
+    session_id: str, assigned_paths: str | list[str] | tuple[str, ...], *,
+    knowledge_dir: Path | None = None, data_dir: Path | None = None, worktree: Path | None = None,
+    repo: Path | None = None, org_id: str = "default", team: _TeamAdmission | None = None,
+) -> dict[str, Any]:
+    """Extend an open Studio ticket after checking the work under its old limits."""
+    kdir = knowledge_dir or (find_core_root() / "knowledge")
+    ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
+    if managed := _managed_refusal(ddir, session_id):
+        return managed
+    state = _load_state(ddir, session_id)
+    if refusal := _studio_resume_refusal(state) or _reset_refusal(state):
+        return refusal
+    try:
+        if not state or state.get("studio_mode") != "ticket" or state.get("completed"):
+            raise ValueError("Only an open Studio ticket can be assigned paths")
+        if state.get("org_id", "default") != org_id:
+            raise ValueError("Session organization does not match selected organization")
+        _check_team_session(state, team, kdir, refresh=False)
+        role = state.get("role_id")
+        editors = _roles_that_may_edit(kdir, team)
+        if role not in editors:
+            raise ValueError("Current organization role is missing or inactive")
+        if (not editors[role] or state.get("docs_only")
+                or "edit-code" in {item.strip().lower() for item in _as_list(state.get("forbidden"))}):
+            raise ValueError("This role may not edit code")
+        parsed = _parse_assigned_paths(assigned_paths)
+        count = assigned_paths.count(",") + 1 if isinstance(assigned_paths, str) else len(assigned_paths or [])
+        if not parsed or len(parsed) != count:
+            raise ValueError("Assigned paths must not be empty")
+        claims = [*(state.get("assigned_paths") or []), *parsed]
+        paths = list(dict.fromkeys(git_enforcement.broker_relative_path(claim, allow_directory=True) for claim in claims))
+        project = _studio_project(kdir, state, repo or worktree, paths)
+        if project is None:
+            raise ValueError("Only an open Studio ticket can be assigned paths")
+        for path in paths:
+            if ".git" in path.lower().split("/"):
+                raise ValueError("Cannot assign paths inside .git")
+            _check_claim_links(project, path)
+        workflow = state["workflow_id"]
+        if (role not in _session_workflow(kdir, workflow, state, team=team)["steps"]
+                and not _ticket_allowed(kdir, workflow, role, team, paths, project)):
+            raise ValueError("Assigned paths are outside this ticket role's folders")
+        if mismatch := git_enforcement.worktree_mismatch(state.get("git_baseline"), project, passive=True):
+            raise ValueError(mismatch)
+        pack = {key: state.get(key) for key in _PACK_FIELDS}
+        if refused := _check_provider(
+                state, pack, role, state.get("provider"), started=False, assigned=paths, repo=project,
+                exception=None, step_roles=[], knowledge_dir=kdir):
+            return refused
+        refusal, baseline = _check_transition_git(state, project, studio=True, data=ddir, knowledge=kdir)
+        if refusal:
+            return refusal
+        state.update(assigned_paths=paths, git_baseline=baseline, **{key: pack[key] for key in (
+            "model_hint", "model_hint_source", "provider_preference", "other_providers")})
+        git_attribution.start_step(state, paths)
+        _save_state(ddir, session_id, state, atomic=True)
+        return _assignment_response(state, kdir, ddir)
+    except (ValueError, OSError) as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 @_session_mutation(update_dependencies=True)
@@ -3941,6 +4007,18 @@ def _team_workflow(
     return workflow_id
 
 
+def _check_claim_links(project: Path, path: str) -> None:
+    # Reject aliases even when they point elsewhere inside this project.
+    # The role may be creating the remaining directories or files.
+    current = project
+    parts = path.rstrip("/").split("/")
+    for index, part in enumerate(parts):
+        current /= part
+        directory = index < len(parts) - 1 or path.endswith("/") or current.is_dir()
+        if not git_enforcement._broker_path_stat(current, directory=directory):
+            break
+
+
 def _ticket_allowed(
     kdir: Path, workflow_id: str | None, role: str, team: _TeamAdmission | None, claims: list[str],
     project: Path | None = None,
@@ -3964,15 +4042,7 @@ def _ticket_allowed(
             if not (path.rstrip("/") + "/").startswith(directories):
                 return False
             if project is not None:
-                # Reject aliases even when they point elsewhere inside this project.
-                # The artist may be creating the remaining directories or files.
-                current = project
-                parts = path.rstrip("/").split("/")
-                for index, part in enumerate(parts):
-                    current /= part
-                    directory = index < len(parts) - 1 or path.endswith("/") or current.is_dir()
-                    if not git_enforcement._broker_path_stat(current, directory=directory):
-                        break
+                _check_claim_links(project, path)
         return True
     except ValueError:
         return False
@@ -4253,6 +4323,11 @@ def main(argv: list[str] | None = None) -> int:
     p_suggest.add_argument("--repo", type=Path, default=None)
     p_suggest.add_argument("--workflow", default=None)
 
+    p_assign = sub.add_parser("assign")
+    p_assign.add_argument("--session", required=True)
+    p_assign.add_argument("--assigned-paths", required=True)
+    p_assign.add_argument("--repo", type=Path)
+
     p_switch = sub.add_parser("switch")
     p_switch.add_argument("--session", required=True)
     p_switch.add_argument("--provider", default=None)
@@ -4368,7 +4443,7 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider for the step that is dispatched")
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 
-    for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion,
+    for command_parser in (p_admit, p_suggest, p_assign, p_switch, p_handoff, p_rework, p_completion,
                            p_record, p_watchdog, p_show, p_workflow,
                            p_review, p_resolve, p_triage, p_folder, p_feedback, p_method, p_org_edit):
         command_parser.add_argument("--org", default=None)
@@ -4688,6 +4763,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(out, indent=2))
         studio = org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE
         return 1 if (team is not None or studio) and not out.get("ok") else 0
+    elif args.cmd == "assign":
+        out = assign_session(
+            args.session, args.assigned_paths, knowledge_dir=args.knowledge_dir, data_dir=args.data_dir,
+            worktree=args.worktree, repo=args.repo, org_id=selected, team=team,
+        )
     elif args.cmd == "switch":
         out = switch_session(
             args.session,

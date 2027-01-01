@@ -64,6 +64,7 @@ Repeat this section for each project.
 Type your task. The first message that asks for something chooses a role, such as implementer or reviewer, and Claude is told its rules. Until then, after a check or a greeting, the chat has the workflow's first role and its limits. To get a role that may edit files later in the chat, start your message with the change, such as "Fix the total function". You run no RealityRode commands for this.
 
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files. RealityRode asks you before they run a command that could change something, including tests. Allow it if you expected it.
+- In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
 - **A refused edit** names the rule that stopped it. Ask Claude to change the role and allow the command, or use `/realityrode:start` to begin a new task.
 - **A finished task** is recorded by Claude with its outcome. To do it yourself, use `/realityrode:complete`. A task that is never completed is saved later with an unknown outcome.
 - **Another role** can take over with `/realityrode:handoff`, or ask Claude to use an agent such as `realityrode:rr-reviewer`.
