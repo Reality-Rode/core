@@ -1,17 +1,24 @@
 ## Summary
 
-If a role change or a new task is refused, the work before it stays open. It can still be completed with its real outcome.
+A chat that starts with a check or a greeting no longer stays in the planner role. The first message that clearly asks for something chooses the role.
 
 ## Changes
 
-- The plugins for Claude Code, Codex, OpenCode and Grok ask whether a `role` or `new-task` command would be refused before they record the work so far. Before, they recorded it with the outcome `unknown` first, and `complete` could not change that.
-- `session_hook admit` and `switch` have `--check-only`. It reports a refusal and changes nothing. `admit --check-only` is for a new session: an existing one always passes, and it is not available for the Organization Manager.
-- This covers every refusal, such as an unknown role, not only a provider preference.
+- A role that was only the default, because no message suggested one, now lasts until a later message clearly suggests another. Its limits apply until then, and it changes only once.
+- A role that may edit files needs a message that starts with a request for a change, such as "Fix the total function", and sets no limit.
+- Pasted text in tags or code fences, quoted lines and notices do not choose a role. A chat that scheduled messages to itself keeps the role it has.
+- RealityRode's own commands, such as the check, no longer count as the request. A limit written next to one still counts.
+- A role that a message, the user, a workflow or a handoff chose does not change.
+- If the later change is refused, the work so far stays open for its real outcome, as it does for the `role` command.
 
 ## Why
 
-A refused role change from an implementer that had finished its work left only a record with the outcome `unknown`.
+The setup guides say to run the check first. That chose the planner role for the whole chat, so the first real request was refused.
 
 ## Subsystem Impact
 
-The `role` and `new-task` commands of the plugins. A command that is allowed records the same as before. A handoff already takes the outcome of the work, so it is unchanged.
+Role choice in the hooks of Claude Code, Codex, OpenCode and Grok Build. The Codex plugin's files do not change.
+
+## Verification
+
+Tests cover each provider's first messages, limits, pasted text, scheduled messages and large messages.

@@ -43,7 +43,7 @@ If you already set up the RealityRode knowledge server or hooks by hand, remove 
 | `/realityrode:repair` | Repair the token setup, asking before each change |
 | `/realityrode:workflow` | Preview and run a managed workflow |
 
-You do not need `start` for a normal task. The first message admits the session.
+You do not need `start` for a normal task. The first message admits the session, and the first one that asks for something chooses its role.
 
 ### What the dashboard shows
 

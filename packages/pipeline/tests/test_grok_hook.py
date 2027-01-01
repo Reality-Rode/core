@@ -62,6 +62,24 @@ def _assign(fire, *paths, key=SESSION):
     path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "assigned_paths": paths}), encoding="utf-8")
 
 
+@pytest.mark.parametrize("first", ["/realityrode:check", "hi"])
+def test_the_check_or_a_greeting_does_not_fix_the_role(fire, first):
+    assert "Role: role-planner" in _start(fire, first)
+    fire("UserPromptSubmit", prompt="Fix the total function in old.py")
+    # The new role's instructions come with the next result, like the first ones.
+    assert _decision(fire, "write", tool_input={"file_path": "old.py"}) == "deny"
+    assert "Role: role-implementer" in _tool(fire, "PostToolUse", "list_dir")["additionalContext"]
+    assert _decision(fire, "write", tool_input={"file_path": "old.py"}) is None
+
+
+def test_a_chat_that_schedules_messages_keeps_its_role(fire):
+    _start(fire, "hi")
+    _tool(fire, "PostToolUse", "scheduler_create", tool_input={"prompt": IMPLEMENT})
+    fire("UserPromptSubmit", prompt=IMPLEMENT)
+    _tool(fire, "PostToolUse", "list_dir")
+    assert _decision(fire, "write", tool_input={"file_path": "old.py"}) == "deny"
+
+
 def test_the_role_pack_waits_for_the_first_result(fire):
     fire("SessionStart", source="new")
     assert "hookSpecificOutput" not in fire("UserPromptSubmit", prompt=IMPLEMENT)
