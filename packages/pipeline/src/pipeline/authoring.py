@@ -49,6 +49,10 @@ except ImportError:  # pragma: no cover
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 VALID_KINDS = frozenset({"policy", "role", "workflow"})
+LIVE_CHANGED_WARNING = "The live {kind} changed after this was staged. Approving replaces it with this version."
+RESTORE_OUTDATED = (
+    "The live definition changed after this restore was staged, so it cannot be approved. Discard it and restore again."
+)
 VALID_STATUSES = frozenset({"staged", "promoted", "discarded"})
 MANAGER_PROPOSAL_PREFIX = "manager-"
 FEEDBACK_PREFIX = "feedback-"
@@ -437,6 +441,19 @@ def _detect_security_weakening(
     return bool(warnings), warnings
 
 
+def _removed_policies(kind: str, old_markdown: str, new_fm: dict[str, Any]) -> list[str]:
+    """Name each required policy that a role edit drops. Protected ones have their own warning."""
+    if kind != "role" or not old_markdown:
+        return []
+    try:
+        old_fm, _ = _parse_doc(old_markdown)
+    except Exception:
+        return []
+    old, new = ({str(item) for item in fm.get("required_ids") or []} for fm in (old_fm, new_fm))
+    return [f"This edit removes {policy} from the role's required policies."
+            for policy in sorted(old - new - PROTECTED_SECURITY_POLICIES)]
+
+
 def _unified_diff(relpath: str, old_text: str, new_text: str) -> str:
     # A last line without a line break must not run into the next one.
     return "".join(
@@ -652,6 +669,7 @@ def preview_proposal(
 
     old_text = live_target.read_text(encoding="utf-8") if live_target.is_file() else ""
     weakened, warnings = _detect_security_weakening(old_text if old_text else None, new_fm)
+    warnings.extend(_removed_policies(kind, old_text, new_fm))
     if title_warning:
         warnings.append(title_warning)
     required_roles = set()
@@ -998,6 +1016,11 @@ def stage_proposal(
         meta["expected_base"] = _manager_base(target)
     elif "expected_base" in existing_meta:
         meta["expected_base"] = existing_meta["expected_base"]
+    # Editing a stale draft does not bring in what changed since, so it keeps its first base.
+    if not existing_meta:
+        meta["staged_base"] = _staged_base(target)
+    elif "staged_base" in existing_meta:
+        meta["staged_base"] = existing_meta["staged_base"]
 
     try:
         _atomic_write_text(pdir / "artifact.md", artifact)
@@ -1034,6 +1057,24 @@ def _manager_read_base(target: Path) -> bytes | None:
 def _manager_base(target: Path) -> str | None:
     content = _manager_read_base(target)
     return hashlib.sha256(content).hexdigest() if content is not None else None
+
+
+def _staged_base(target: Path) -> str | None:
+    return hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else None
+
+
+def _live_changed(kdir: Path, meta: dict[str, Any]) -> bool:
+    """Whether the live document changed after this proposal was staged."""
+    relpath = str(meta.get("target_relpath") or default_target_relpath(meta["kind"], meta["target_id"]))
+    if "staged_base" in meta:
+        return _staged_base(_confined_path(kdir, relpath)) != meta["staged_base"]
+    # Older proposals did not record it. A later approval that wrote the same document shows the change.
+    return any(
+        str(other.get("updated_at") or "") >= str(meta.get("created_at") or "")
+        and (other.get("target_relpath") == relpath
+             or (meta["kind"] == "role" and meta["target_id"] in (other.get("attach_roles") or [])))
+        for other in list_proposals(kdir, status="promoted")
+    )
 
 
 def _manager_revision(meta: dict, artifact: str, diffs: dict | None = None) -> str:
@@ -1161,6 +1202,14 @@ def get_proposal(
             result["review_revision"] = _manager_revision({**meta, "eval_yaml": eval_yaml}, artifact, prev["diffs"])
         result["dry_run_summary"] = prev["dry_run_summary"]
         result["warnings"] = prev["warnings"]
+        kdir = Path(knowledge_dir).resolve()
+        if (meta.get("status") == "staged" and "expected_base" in meta
+                and _manager_base(_confined_path(kdir, meta["target_relpath"])) != meta["expected_base"]):
+            result["restore_outdated"] = True
+            result["warnings"] = [*prev["warnings"], RESTORE_OUTDATED]
+        elif meta.get("status") == "staged" and not review_channel and _live_changed(kdir, meta):
+            result["live_changed"] = True
+            result["warnings"] = [*prev["warnings"], LIVE_CHANGED_WARNING.format(kind=meta["kind"])]
         result["security_weakening_detected"] = prev["security_weakening_detected"]
         if "workflow" in prev:
             result["workflow"] = prev["workflow"]
@@ -1291,6 +1340,7 @@ def promote_proposal(
     """Atomically promote a staged proposal into live knowledge/ and evals/.
 
     With reviewed_revision, refuse a proposal that is no longer exactly what was reviewed.
+    It is required once the live document has changed since the proposal was staged.
     """
     from .session_management import direct_session_lock
 
@@ -1367,7 +1417,11 @@ def _promote_proposal(
     relpath = str(meta.get("target_relpath") or default_target_relpath(meta["kind"], meta["target_id"]))
     live_target = _confined_path(kdir, relpath)
     if "expected_base" in meta and _manager_base(live_target) != meta["expected_base"]:
-        raise ValueError("The live definition changed after this restore was staged. Review it again.")
+        raise ValueError(RESTORE_OUTDATED)
+    if bundle.get("live_changed") and reviewed_revision is None:
+        raise ValueError(
+            f"The live {meta['kind']} changed after this was staged. Review the new difference before approving."
+        )
     if org is not None and org.manifest is not None and kdir != org.knowledge_dir:
         raise ValueError("Promotion does not match the organization knowledge directory")
     if org is not None and kdir == org.knowledge_dir:
@@ -1782,6 +1836,7 @@ def main(argv: list[str] | None = None) -> int:
             payload = _read_stdin_json() if not args.id else {}
             pid = args.id or str(payload["id"])
             allow_weak = bool(args.allow_security_weakening or payload.get("confirm_security_weakening"))
+            policy_revision = pid.startswith(POLICY_REVISION_PREFIX)
             out = promote_proposal(
                 kdir,
                 pid,
@@ -1789,8 +1844,8 @@ def main(argv: list[str] | None = None) -> int:
                 confirm_security_weakening=allow_weak,
                 author=str(payload.get("author") or "studio"),
                 org=org,
-                reviewed_policy_revision=args.revision or payload.get("reviewed_policy_revision"),
-                reviewed_revision=payload.get("reviewed_revision"),
+                reviewed_policy_revision=(args.revision if policy_revision else None) or payload.get("reviewed_policy_revision"),
+                reviewed_revision=(None if policy_revision else args.revision) or payload.get("reviewed_revision"),
             )
         elif args.cmd == "discard":
             payload = _read_stdin_json() if not args.id else {}

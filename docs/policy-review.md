@@ -31,6 +31,12 @@ Open the active policy in Studio and stage a new proposal. The original approval
 
 In a directory assigned to an external project team, Organization Manager can use `org-edit get`, `org-edit preview` and `org-edit stage` with the same session. Provide `kind` and `target_id` for reads. For preview and stage add the full `artifact_markdown`, an optional `summary` and optional `attach_roles` array of exact team role IDs for policies. Use `--session <id> --request-json -` and send the JSON on standard input. The manager may revise an existing owner-approved chat ID. Only the chat capture path can allocate a new one. The local Studio owner reviews and approves the revision.
 
+## When the live version changed first
+
+A proposal holds the whole document, so approving it replaces the live one. If the live document changed after the proposal was staged, Studio shows a warning and the new difference, and names each required policy that the role would lose. Bulk and phone approval hold the proposal back. Open it in Studio and read the difference before you approve it.
+
+On the command line, `pipeline.authoring promote` refuses such a proposal. Read `get --id <id> --preview`, then pass its `review_revision` as `promote --id <id> --revision <revision>`.
+
 ## How selection works
 
 * A roleâ€™s `required_ids` and workflow requirements supply mandatory policies.

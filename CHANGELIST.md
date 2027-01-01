@@ -1,30 +1,20 @@
 ## Summary
 
-An organization's owner can list files that the project's tools write by themselves, such as Unity's settings files. A change to one of them is still shown in the record, but no longer fails a session.
+Approving an older role edit no longer silently removes a policy that was added to the role after the edit was staged. Part of #203.
 
 ## Changes
 
-- [`packages/knowledge/src/knowledge/org_schema.py:L84`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/knowledge/src/knowledge/org_schema.py#L84) adds `tool_written_files` to `org.yaml`: up to 50 exact files. Patterns, paths that leave the project and names that Windows reads differently are refused.
-- [`packages/pipeline/src/pipeline/git_enforcement.py:L672`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/pipeline/src/pipeline/git_enforcement.py#L672) puts a changed file from the list under `external.tool_written` and names it in the reason. The file must be a plain file on disk and in Git.
-- [`packages/pipeline/src/pipeline/session_hook.py:L114`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/pipeline/src/pipeline/session_hook.py#L114) reads the list for records, handoffs and rework. Only files that were listed when the session started count.
-- [`packages/pipeline/src/pipeline/git_attribution.py:L120`](https://github.com/Reality-Rode/core/blob/feat/tool-written-files/packages/pipeline/src/pipeline/git_attribution.py#L120) finds reported writes that don't say where. A session that reports one can't use the list until its next step. Other Windows spellings of a listed file count as reporting it, and a refused record still keeps what it reported. If a report names several files, each must be clear.
-- `docs/tool-written-files.md` explains the list and its limits.
+- Staging records which version of the live document a proposal was based on (`staged_base` in `authoring.py`).
+- If the live document has changed since, the service refuses approval unless the caller passes the revision of the difference that was reviewed.
+- Studio now always sends the revision it showed. Bulk and phone approval hold a changed proposal back and ask the owner to open it in Studio.
+- A role edit that drops a required policy now has a warning that names the policy.
+- `promote --id <id> --revision <revision>` works for ordinary proposals on the command line, as it already did for policy revisions.
+- `docs/policy-review.md` explains what to do when the live version changed first.
 
 ## Why
 
-Unity writes some settings files when it first opens a project. No session reports that change, so it failed every open session that is not allowed to change those files. People then had to undo the change and record again.
+A proposal holds the whole document. Staging a role edit, approving a new policy for that role, then approving the older edit replaced the role with a copy that lacked the policy. Both approvals succeeded with no warning.
 
 ## Subsystem Impact
 
-- **This loosens a check.** A session that changes a listed file without reporting it now passes. The record still names the file.
-- Without a list, nothing changes. This pull request lists no files for any organization.
-- These still fail: a change to any other file, a change that the session reports making outside its assigned folders, and a listed file that was deleted, replaced by a link or made executable, on disk or in Git.
-- A handoff still needs a new record if a listed file changed after the last one.
-- The Organization Manager's own sessions don't use the list.
-- An older version refuses an `org.yaml` that has the list. Update every copy that reads the organization before adding it.
-
-## Verification
-
-- New tests cover sessions with and without assigned folders, new and committed files, other changes, reported changes in several spellings, unclear reports, files deleted, linked or made executable on disk or in Git, a list changed during a session, handoffs and refused names.
-- The full pipeline suite passes on Linux: 4,445 passed, 73 skipped. The knowledge package passes too: 69 passed.
-- Not tried with a real Unity project.
+Proposal authoring and the approval screens. Chat and Organization Manager proposals already had their own check and are unchanged. Proposals staged before this change have no recorded version, so a later approval that wrote the same document marks them as changed. An edit made to the live file by hand is not noticed for those older ones.

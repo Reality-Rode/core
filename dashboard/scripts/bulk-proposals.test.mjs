@@ -37,6 +37,8 @@ test("a proposal is held back unless its whole review allows approval", () => {
   assert.match(hold(detail("one", { security_weakening_detected: true })), /Open it to confirm/);
   assert.match(hold(detail("one"), [], null), /Could not check/);
   assert.match(hold(detail("one"), [], { runs: 0, sessions: 1 }), /in progress/);
+  assert.match(hold(detail("one", { restore_outdated: true })), /Discard it and restore again/);
+  assert.match(hold(detail("one", { live_changed: true })), /changed after this was staged/);
   const rival = detail("two", { proposal: { target_relpath: "policy-one.md" } });
   assert.match(hold(detail("one"), [rival]), /“two” replaces the same policy/);
 });
