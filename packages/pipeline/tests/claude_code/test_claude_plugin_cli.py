@@ -155,3 +155,14 @@ def test_missing_settings_stop_edits_and_say_why(cli, space, claude, checkout):
     run = _session(cli, space, "Implement the login form", "a.py")
     assert not (space.project / "a.py").exists()
     assert "isn't set" in run.api.requests[-1].result("write")
+
+
+def test_long_role_reaches_model_whole(cli, space, claude, checkout):
+    lines = [f"Long role instruction {n:03} " + "x" * 74 for n in range(260)]
+    with (checkout / "knowledge/roles/role-implementer.md").open("a", encoding="utf-8") as stream:
+        stream.write("\n" + "\n".join(lines) + "\n")
+    _install(claude, checkout)
+    run = _session(cli, space, "Implement the login form", "a.py")
+    sent = run.api.requests[0].sent
+    assert all(sent.count(f"RealityRode part {n} of 4") == 1 for n in range(1, 5))
+    assert all(sent.count(line) == 1 for line in lines)

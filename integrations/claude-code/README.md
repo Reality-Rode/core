@@ -85,6 +85,10 @@ These agents get their role when another session starts them. If you start one d
 - **Every edit is refused.** A setting is missing or wrong. Run `/plugin configure realityrode@realityrode-local`.
 - **The knowledge server is missing.** The Python program in the settings lacks the RealityRode packages.
 
+## Long roles
+
+Claude may receive up to four numbered parts in any order. If Claude reports a missing part, send another message. RealityRode refuses calls covered by the role limits until it can send the whole role again. If the message asks for a plugin update, update the plugin and restart Claude Code.
+
 ## Update
 
 Update the checkout with Git, then start a new Claude Code session. Claude Code reads the plugin from the checkout, so there is nothing to download.
