@@ -85,6 +85,10 @@ _NO_REQUEST = re.compile(r"\s*(?:(?:please|use|run|now) )*")
 _BLOCK = re.compile(r"^[ \t]*(?:(```|~~~)|<([A-Za-z][\w-]*)|>[^\n]*)", re.MULTILINE)
 # With these a chat can send itself a message later, which looks like the user's.
 _SCHEDULERS = ("CronCreate", "ScheduleWakeup", "scheduler_create")
+# The role that plans a game project's work and gives it to the others. It may not edit code.
+_PLANNER = "role-producer"
+# A task in quotes that Bash and PowerShell read the same way. PowerShell also ends a string at a curly quote.
+_KEPT_TASK = re.compile(r'--session ([\w-]+) --keep-role --task "([^"$`\\\r\n\u201c-\u201f]*[^"$`\\\s\u201c-\u201f])"')
 _SIGNAL_EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop", "StopCancelled", "SessionEnd")
 _STARTED = time.time()
 
@@ -453,7 +457,7 @@ class Adapter:
                 "- The first message chose this role. If it does not fit the task, change it first.\n"
                 f"- When the task is finished, run `{self.command('complete', session, '--outcome <passed|failed|unknown>', '--name <short-name-with-dashes>')}`. "
                 "Use passed only if you checked the result.\n"
-                f"- For a new, unrelated task, run `{self.command('new-task', session, '--task \"<short summary>\"')}`.\n"
+                f"{self._new_task_note(key, reply)}\n"
                 f"- To change role, run `{self.command('role', session, '--role <role-id>')}`.\n"
                 "- To hand off to the next role, run "
                 f"`{self.command('handoff', session, '--outcome <passed|unknown>', '--assigned-paths \"<paths>\"', '--text \"<notes>\"')}`."
@@ -490,6 +494,17 @@ class Adapter:
             self.save(key, state)
         self.last_problem(state["project"]).unlink(missing_ok=True)
         return frame.replace("{}", fitted, 1)
+
+    def _new_task_command(self, key: str, limits: dict[str, Any]) -> str:
+        keep = ["--keep-role"] if _plans_only(limits) else []
+        return self.command("new-task", f"--session {key}", *keep, '--task "<short summary>"')
+
+    def _new_task_note(self, key: str, limits: dict[str, Any]) -> str:
+        command = self._new_task_command(key, limits)
+        if not _plans_only(limits):
+            return f"- For a new, unrelated task, run `{command}`."
+        return (f"- To register a new task, run `{command}`. You keep this role and its limits. Without `--keep-role` the task "
+                "chooses the role, so the user decides.")
 
     def fit_context(self, reply: dict[str, Any], frame: str, file: Path) -> str:
         return fit_pack(reply, (self.context_limit or CONTEXT_LIMIT) - len(frame) + 2, file)
@@ -634,13 +649,14 @@ class Adapter:
                 return _context_reply(event, self.context(key, state, self.show(key, state)))
             known = state["open"] or state.get("prompted")
             if not known:
+                command = self._new_task_command(key, self.show(key, state) if state.get("role") == _PLANNER else {})
                 state["prompted"] = True
                 self.save(key, state)
         if known:
             return self.watch(event, key)
         return _context_reply(event, (
             "RealityRode already recorded the previous task. The role is unchanged. If this is a new task, first run "
-            f"`{self.command('new-task', f'--session {key}', '--task \"<short summary>\"')}`."))
+            f"`{command}`."))
 
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         """Decide one tool call from the limits that the harness saved for this session."""
@@ -699,7 +715,7 @@ class Adapter:
             return _decision("deny", f"{who} may edit only {json.dumps(outside.get('assigned_paths') or [])}. {instead}")
         if tool in _SHELL_TOOLS:
             # Changing the role, paths or task can lift the limits, so the user decides.
-            if self._only_records(command) or (not assigning and (
+            if self._only_records(command) or self._keeps_role(command, key, state, limits) or (not assigning and (
                     _only_reads(command) if read_only else not _LIMIT_CHANGE.search(normalized))):
                 return {}
             if paths := self._new_paths(command, [key, state["parent"]] if state else []):
@@ -709,8 +725,11 @@ class Adapter:
             if new := self._new_role(command):
                 return self.ask(event, state, f"{self.app} wants to change this chat's role to {new}. Its edit limits would "
                                               "then be those of the new role, so the user decides.")
+            hint = ""
+            if state and not state["parent"] and _plans_only(limits) and re.search(r"\bnew-task\b", normalized):
+                hint = f" To register a task in this role, `{self._new_task_command(key, limits)}` needs no permission."
             return self.ask(event, state, f"{who} has limits that this command could go around. Allow it only if it "
-                                          "changes nothing the role may not change.")
+                                          f"changes nothing the role may not change.{hint}")
         return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
                                       f"{who[0].lower()}{who[1:]} has limits on edits.")
 
@@ -729,6 +748,14 @@ class Adapter:
             command.startswith(own) and _PLAIN_ARGUMENTS.fullmatch(command.removeprefix(own)) is not None
             for own in (self.command(name).removeprefix("& ") + " "
                         for name in ("complete", "waiting")))
+
+    def _keeps_role(self, command: str, key: str, state: dict[str, Any] | None, limits: dict[str, Any]) -> bool:
+        """Accept only the adapter's own command that gives a planner's chat a new task in the same role."""
+        if not state or state["parent"] or not _plans_only(limits):
+            return False
+        command, own = command.strip().removeprefix("& "), self.command("new-task").removeprefix("& ") + " "
+        found = command.startswith(own) and _KEPT_TASK.fullmatch(command.removeprefix(own))
+        return bool(found) and found[1] == key
 
     def _assign_hint(self, key: str) -> str:
         call = self.command("assign", "--session", key, '--paths "<folder/>"')
@@ -947,6 +974,16 @@ class Adapter:
             # A separate harness session keeps one record and one Git baseline per task.
             task = {"tasks": state["tasks"] + 1, "harness_session": f"{args.session}-task-{state['tasks'] + 1}", "turn": 0}
             label, text = _summary(args.task), redact_text(args.task)
+            if args.keep_role:
+                self.show(args.session, state)  # Finds the harness's file again if the records moved.
+                limits = self.limits(args.session, state)
+                if state["parent"] or not _plans_only(limits):
+                    raise HookError("Only the chat of an open game project's Producer can keep its role for a new task. Nothing changed")
+                # The task's own words could choose a role with other limits.
+                text = f"Assign {limits['role_id']}"
+                check = self.harness(*self._admission(args.session, {**state, **task}, label, text), "--check-only")
+                if check.get("ok") is True and (check.get("role_id") != limits["role_id"] or check.get("may_edit") is not False):
+                    raise HookError(f"A new task would not keep the limits of {limits['role_id']}. Nothing changed")
             if self.has_work(args.session, state):
                 self._ask_first(*self._admission(args.session, {**state, **task}, label, text))
                 self.finalize(args.session, state)
@@ -1230,6 +1267,17 @@ def _assignable(scope: dict[str, Any]) -> bool:
                 and "edit-code" not in (str(item).strip().lower() for item in scope.get("forbidden") or []))
 
 
+def _plans_only(scope: dict[str, Any]) -> bool:
+    """A Producer's open chat in a game project. Another task in the same role gives it no more rights."""
+    return bool(scope.get("studio_mode") and scope.get("role_id") == _PLANNER
+                and not scope.get("completed") and not scope.get("cancelled")
+                and not (scope.get("watchdog") or {}).get("reset_required")
+                and not refusal(scope.get("provider_preference"))
+                # A new task may get all of docs/, which is more than a part of it.
+                and (scope.get("assigned_paths") or ["docs/"]) == ["docs/"]
+                and "edit-code" in (str(item).strip().lower() for item in scope.get("forbidden") or []))
+
+
 def _assigned(path: str, event: dict[str, Any], state: dict[str, Any], limits: dict[str, Any]) -> bool:
     """Compare the file that would really change with the assigned paths, as the Git check does."""
     from .git_enforcement import path_allowed
@@ -1404,6 +1452,7 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     complete.add_argument("--outcome", choices=("passed", "failed", "unknown"), required=True)
     new_task = commands.add_parser("new-task", help="Record the current task and admit another")
     new_task.add_argument("--task", required=True)
+    new_task.add_argument("--keep-role", action="store_true", help="Stay the Producer of a game project")
     role = commands.add_parser("role", help="Record the work so far and change role")
     role.add_argument("--role", required=True)
     assign = commands.add_parser("assign", help="Add files or folders to a Studio ticket")
