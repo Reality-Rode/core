@@ -1217,8 +1217,20 @@ def test_a_handoff_records_the_work_and_applies_the_next_roles_limits(host):
                                 "--assigned-paths", "src/")
     assert code == 0 and "Build it" in output.out and '["src/"]' in output.out
     assert host.runs()[before]["role_id"] == "role-coordinator" and host.runs()[before]["outcome"] == "passed"
-    assert host.session()["role_id"] == "role-implementer"
-    assert host.policy("Edit", file_path="src/a.py")[0] is None and host.policy("Edit", file_path="a.py")[0] == "deny"
+    assert "realityrode:rr-implementer" in output.out and "## Injected Notes" not in output.out
+    assert host.session()["role_id"] == "role-coordinator"
+    assert host.policy("Edit", file_path="src/a.py")[0] == "deny"
+    agent = {"agent_type": "realityrode:rr-implementer", "agent_id": AGENT}
+    assert "Build it" in context(host.fire("SubagentStart", **agent))
+    child = host.session(CHILD)
+    assert child["role_id"] == "role-implementer" and child["step"] == 2
+    assert child["workflow_run_id"] == SESSION and child["assigned_paths"] == ["src/"]
+    assert "role_changes" not in child
+    call = {"tool_name": "Edit", "cwd": str(host.project), **agent}
+    assert host.fire("PreToolUse", tool_input={"file_path": "src/a.py"}, **call) == {}
+    assert host.fire("PreToolUse", tool_input={"file_path": "a.py"}, **call)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    host.fire("SubagentStop", **agent)
+    assert host.runs()[-1]["role_id"] == "role-implementer" and CHILD in host.runs()[-1]["id"]
 
 
 def test_the_last_handoff_publishes_nothing_and_ends_edit_rights(host, monkeypatch):
@@ -1231,6 +1243,8 @@ def test_the_last_handoff_publishes_nothing_and_ends_edit_rights(host, monkeypat
         assert code == 0, output.err
         if "workflow is complete" in output.out:
             break
+        role = host.session()["delegated"]["role"]
+        assert host.command("role", "--session", SESSION, "--role", role)[0] == 0
     assert host.session()["completed"] and set(calls) <= {"dry_run"}
     assert host.policy("Edit", file_path="a.py")[0] == "deny"
     assert host.command("new-task", "--session", SESSION, "--task", "Implement the next form")[0] == 0
@@ -1259,7 +1273,8 @@ def test_a_completed_workflow_also_stops_the_sessions_agents(host):
     call = {"tool_name": "Edit", "tool_input": {"file_path": "a.py"}, **agent}
     assert host.fire("PreToolUse", **call) == {}
     while "workflow is complete" not in host.command("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Next")[1].out:
-        pass
+        role = host.session()["delegated"]["role"]
+        assert host.command("role", "--session", SESSION, "--role", role)[0] == 0
     assert host.fire("PreToolUse", **call)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
@@ -1281,3 +1296,116 @@ def test_a_request_for_two_reviews_tells_the_user_about_the_second(host):
     text = context(host.prompt("Code review and security review of PR 12"))
     assert host.session()["role_id"] == "role-security-reviewer"
     assert "Tell the user" in text and "Start another session for role-reviewer" in text
+
+def test_delivery_marks_only_changes_in_this_chat(host):
+    host.prompt("hi")
+    host.prompt(FIRST_REQUEST)
+    assert host.session()["role_changes"][-1]["cause"] == "automatic"
+    host.command("role", "--session", SESSION, "--role", "role-reviewer")
+    assert host.runs()[-1]["role_changes"][-1]["cause"] == "automatic"
+    assert host.session()["role_changes"][-1]["cause"] == "role"
+    before = host.session()["role_changes"]
+    host.prompt("One more detail")
+    assert host.command("role", "--session", SESSION, "--role", "role-missing")[0] != 0
+    assert host.session()["role_changes"] == before
+    assert host.command("new-task", "--session", SESSION, "--task", FIRST_REQUEST)[0] == 0
+    [change] = host.session(SESSION + "-task-2")["role_changes"]
+    assert change["previous_role"] == "role-reviewer" and change["cause"] == "new-task"
+
+
+def test_named_agent_correction_precedes_delivery(host):
+    host.prompt()
+    host.fire("SubagentStart", agent_type="realityrode:rr-reviewer", agent_id=AGENT)
+    assert host.session(CHILD)["delivered_role"] == "role-reviewer"
+    assert "role_changes" not in host.session(CHILD)
+
+
+def test_delegated_feature_and_followup_stay_with_the_worker(host):
+    host.prompt()
+    session = Path(host.adapter().load(SESSION)["session_file"])
+    source = host.session()
+    source["feature"] = {"id": "f-" + "a" * 20, "name": "Search"}
+    session.write_text(json.dumps(source), encoding="utf-8")
+    command = ("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Run tests")
+    code, output = host.command(*command)
+    assert code == 0 and "rr-tester" in output.out
+    agent = {"agent_id": AGENT, "agent_type": "rr-tester"}
+    host.fire("SubagentStart", **agent)
+    host.fire("SubagentStop", **agent)
+    assert CHILD in context(host.prompt("Also check the edge case"))
+    host.fire("SubagentStart", **agent)
+    assert host.session(CHILD)["feature"] == source["feature"]
+    assert "role_changes" not in host.session(CHILD)
+    host.fire("SubagentStop", **agent)
+    code, output = host.command(*command)
+    assert code == 0 and "rr-reviewer" in output.out and CHILD in output.out
+    host.fire("SubagentStart", agent_id="review", agent_type="rr-reviewer")
+    reviewer = host.session(SESSION + "-review")
+    assert reviewer["feature"] == source["feature"] and reviewer["step"] == 4
+    assert reviewer["workflow_run_id"] == SESSION and "role_changes" not in reviewer
+
+
+def test_handoff_retry_waits_for_the_named_agent(host):
+    host.prompt()
+    command = ("handoff", "--session", SESSION, "--outcome", "passed")
+    assert "rr-tester" in host.command(*command, "--text", "First", "--assigned-paths", "src/")[1].out
+    runs = host.runs()
+    code, output = host.command(*command, "--text", "Second", "--acceptance", "Check", "--assigned-paths", "tests/")
+    assert code == 0 and "rr-tester" in output.out
+    brief = json.loads(output.out.splitlines()[-1])
+    assert brief["handoff"] == "Second" and brief["acceptance"] == "Check"
+    assert brief["assigned_paths"] == ["tests/"]
+    assert json.loads(host.command(*command)[1].out.splitlines()[-1]) == brief
+    assert host.runs() == runs
+    agent = {"agent_id": AGENT, "agent_type": "rr-tester"}
+    host.fire("SubagentStart", **agent)
+    assert host.session(CHILD)["handoff"] == "Second" and host.session(CHILD)["assigned_paths"] == ["tests/"]
+    host.fire("SubagentStop", **agent)
+    assert "rr-reviewer" in host.command(*command, "--text", "Ready")[1].out
+    assert "rr-reviewer" in host.command(*command, "--text", "Retry review")[1].out
+    assert host.session(CHILD)["delegated"]["handoff"] == "Retry review"
+
+
+def test_role_takes_back_delegated_edits(host):
+    host.assign("src/")
+    assert host.command("role", "--session", SESSION, "--role", "role-coordinator")[0] == 0
+    assert host.command("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Build")[0] == 0
+    decision, reason = host.policy("Edit", file_path="src/a.py")
+    assert decision == "deny" and "rr-implementer" in reason
+    assert "Start" in reason and "follow-up" in reason and "`role`" in reason
+    assert host.command("role", "--session", SESSION, "--role", "role-implementer")[0] == 0
+    assert host.policy("Edit", file_path="src/a.py")[0] is None
+    assert host.policy("Edit", file_path="other.py")[0] == "deny"
+    change = host.session()["role_changes"][-1]
+    assert change["cause"] == "role" and change["previous_role"] == "role-coordinator"
+    assert change["new_role"] == "role-implementer"
+
+
+def test_direct_child_handoff_locks_parent_before_child(host, monkeypatch):
+    from contextlib import contextmanager
+
+    host.prompt()
+    host.fire("SubagentStart", agent_id=AGENT, agent_type="rr-tester")
+    lock, save = claude_hook.Adapter.lock, claude_hook.Adapter.save
+    held = []
+
+    @contextmanager
+    def checked_lock(adapter, key):
+        if key == SESSION and SESSION not in held:
+            assert CHILD not in held
+        with lock(adapter, key):
+            held.append(key)
+            try:
+                yield
+            finally:
+                held.pop()
+
+    def checked_save(adapter, key, state):
+        assert key in held
+        save(adapter, key, state)
+
+    monkeypatch.setattr(claude_hook.Adapter, "lock", checked_lock)
+    monkeypatch.setattr(claude_hook.Adapter, "save", checked_save)
+    assert host.command("handoff", "--session", CHILD, "--outcome", "passed", "--text", "Review")[0] == 0
+    assert host.adapter().load(SESSION)["handoff_source"] == CHILD
+    assert "rr-reviewer" in host.policy("Edit", file_path="src/a.py")[1]

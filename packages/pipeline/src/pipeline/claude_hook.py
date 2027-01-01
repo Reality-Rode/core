@@ -19,7 +19,7 @@ Tool events run on every call, so the harness is imported only when it is needed
 from __future__ import annotations
 
 import argparse
-from contextlib import chdir, redirect_stdout
+from contextlib import chdir, nullcontext, redirect_stdout
 import hashlib
 import io
 import json
@@ -34,7 +34,7 @@ import time
 from typing import Any, Callable
 
 from . import session_end
-from .claude_agents import role_of
+from .claude_agents import agent_name, role_of
 from .claude_usage import context_tokens
 from .provider_preference import EXCEPTION_VARIABLE, refusal
 from .org_resolver import find_code_root
@@ -118,6 +118,8 @@ class Adapter:
         self.data = Path(args.data_dir or record_root(find_code_root()) / "data").absolute()
         self.root = self.data / self.drafts
         self.launcher = args.launcher
+        self.assignment = None
+        self.project = None
         self.damaged = 0
         self.extra: dict[str, Any] = {}  # Added to the reply, also after a failure.
 
@@ -137,13 +139,30 @@ class Adapter:
         output = io.StringIO()
         try:
             with redirect_stdout(output):
-                session_hook.main([*options, *command, *organization])
+                options = [*options, *command, *organization]
+                if command[0] in ("admit", "switch", "handoff"):
+                    session_hook.main(options, hook=True, assignment=self.assignment, agent_for=self.agent_for)
+                else:
+                    session_hook.main(options)
         except SystemExit:
             raise HookError("The harness did not accept the request") from None
         reply = json.loads(output.getvalue())
         if not isinstance(reply, dict):
             raise HookError("The harness returned an unexpected reply")
         return reply
+
+    def agent_for(self, role: str) -> str | None:
+        name = agent_name(role)
+        if role_of(name) != role:
+            return None
+        if self.app == "Codex":
+            return name if (Path(self.project) / ".codex/agents" / f"{name}.toml").is_file() else None
+        if self.app == "Claude Code":
+            if (find_code_root() / "integrations/claude-code/agents" / f"{name}.md").is_file():
+                return f"realityrode:{name}"
+            if (Path(self.project) / ".claude/agents" / f"{name}.md").is_file():
+                return name
+        return None
 
     def command(self, *arguments: str) -> str:
         """Return a command line for this adapter that works in the user's shell."""
@@ -342,6 +361,7 @@ class Adapter:
         if not role:
             return None
         try:
+            state["cause"] = "automatic"
             return self.change_role(key, state, role)
         except HookError as exc:
             if state.get("role") == role:
@@ -350,11 +370,17 @@ class Adapter:
                     "Tell the user.")
 
     def change_role(self, key: str, state: dict[str, Any], role: str) -> str:
+        if state.get("delivered"):
+            state.setdefault("delivered_role", state.get("role") or "unknown")
         # Work so far is judged under the role that did it.
         if self.has_work(key, state):
             self._ask_first(*self._change(state, role))
             self.finalize(key, state)
-        return self.context(key, state, self.switch(key, state, role))
+        reply = self.switch(key, state, role)
+        state.pop("worker", None)
+        state.pop("handoff_source", None)
+        state.pop("handoff_agent", None)
+        return self.context(key, state, reply)
 
     def own(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
         """Give a role agent its role if it has another one."""
@@ -373,7 +399,11 @@ class Adapter:
             command.append(f"--next-role={next_role}")
             if unsure:
                 command.append("--next-if-unsure")
-        if (parent := state["parent"]) and (owner := self.load(parent)):
+        if self.assignment:
+            command.append(f"--workflow={self.assignment['workflow_id']}")
+            if self.assignment["assigned_paths"] is not None:
+                command.append("--assigned-paths=" + ",".join(self.assignment["assigned_paths"]))
+        elif (parent := state["parent"]) and (owner := self.load(parent)):
             limits = self.limits(parent, owner)
             paths = limits.get("assigned_paths")
             if paths and _assignable(limits) and all("," not in path for path in paths):
@@ -391,8 +421,9 @@ class Adapter:
         return reply
 
     def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
+        run = self.assignment["workflow_run_id"] if self.assignment else self.run_id(key, state)
         return ["admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
-                f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
+                f"--provider={self.provider}", f"--workflow-run-id={run}", f"--repo={state['project']}",
                 *self.measured(key, state), *(["--inherited-history"] if state.get("inherited") else [])]
 
     def run_id(self, key: str, state: dict[str, Any]) -> str:
@@ -455,7 +486,7 @@ class Adapter:
                 "Use passed only if you checked the result.\n"
                 f"- For a new, unrelated task, run `{self.command('new-task', session, '--task \"<short summary>\"')}`.\n"
                 f"- To change role, run `{self.command('role', session, '--role <role-id>')}`.\n"
-                "- To hand off to the next role, run "
+                "- To hand off to a fresh agent for the next role, run "
                 f"`{self.command('handoff', session, '--outcome <passed|unknown>', '--assigned-paths \"<paths>\"', '--text \"<notes>\"')}`."
             )
             ask = (f"Ask questions with {self.question_tool}. If you end a reply with a question instead,"
@@ -486,6 +517,13 @@ class Adapter:
         if fitted != pack:
             file.write_text(pack, encoding="utf-8", newline="\n")
         if not state.get("delivered"):
+            from .session_hook import hook_delivery
+
+            previous = state.get("delivered_role")
+            if state.get("session_file"):
+                hook_delivery(state["session_file"], state["harness_session"], reply["role_id"],
+                              state.pop("cause", "role"), previous)
+            state["delivered_role"] = reply["role_id"]
             state["delivered"] = True
             self.save(key, state)
         self.last_problem(state["project"]).unlink(missing_ok=True)
@@ -638,6 +676,8 @@ class Adapter:
                 self.save(key, state)
         if known:
             return self.watch(event, key)
+        if worker := state.get("worker"):
+            return _context_reply(event, f"Keep follow-ups with agent {worker}. Do not make its edits here.")
         return _context_reply(event, (
             "RealityRode already recorded the previous task. The role is unchanged. If this is a new task, first run "
             f"`{self.command('new-task', f'--session {key}', '--task \"<short summary>\"')}`."))
@@ -666,7 +706,9 @@ class Adapter:
         lost = state and state.get("own_role") not in (None, role)
         assigned = [scope for scope in scopes if scope.get("assigned_paths")]
         unassigned = [scope for scope in scopes if scope.get("studio_project") and not scope.get("assigned_paths")]
-        blocked = (not state or lost or parent_blocked or refusal(limits.get("provider_preference"))
+        pending = limits.get("delegated")
+        delegated = (state or {}).get("handoff_agent") or (pending and (pending.get("agent") or agent_name(pending["role"])))
+        blocked = (not state or delegated or lost or parent_blocked or refusal(limits.get("provider_preference"))
                    or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
                    or any(scope.get("cancelled") or scope.get("completed") and not scope.get("role_id")
                           for scope in scopes))
@@ -680,6 +722,10 @@ class Adapter:
             return {}
         who = f"An agent that did not get its role {state['own_role']}" if lost else f"The role {role}" if role else "A session that RealityRode has not admitted"
         if tool in _EDIT_TOOLS:
+            if delegated:
+                return _decision("deny", f"The next step is assigned to {delegated}. Start that agent or send it "
+                                         "the follow-up. Use the session notes' `role` command to take the work "
+                                         "back into this chat.")
             if unassigned and not blocked and all(_assignable(scope) for scope in unassigned):
                 scope = unassigned[-1]
                 hint = self._assign_hint(key if scope is limits else state["parent"])
@@ -788,7 +834,7 @@ class Adapter:
 
     def subagent_start(self, event: dict[str, Any]) -> dict[str, Any]:
         key, parent = _actor(event), _identifier(event, "session_id")
-        with self.lock(key):
+        with self.lock(parent), self.lock(key):
             if state := self.load(key):
                 state["open"] = True
                 self.save(key, state)
@@ -799,6 +845,23 @@ class Adapter:
             kind = str(event.get("agent_type") or "agent")
             label = _summary(f"{self.app} agent: {kind}")
             own = role_of(kind)
+            if own and (source := owner.get("handoff_source")):
+                sender = self._admitted(source)
+                saved = self.limits(source, sender)
+                pending = saved.get("delegated")
+                if pending and pending["role"] == own:
+                    self.assignment = dict(pending, workflow_id=saved["workflow_id"],
+                                           workflow_plan=saved.get("workflow_plan"),
+                                           workflow_run_id=saved["workflow_run_id"])
+                    task = redact_text(saved.get("task") or label)
+                    try:
+                        result = self.begin(event, key, parent, owner["project"], task, task, own_role=own)
+                    finally:
+                        self.assignment = None
+                    owner.pop("handoff_source", None)
+                    owner["worker"] = key
+                    self.save(parent, owner)
+                    return result
             if limits.get("studio_project") and (own or role):
                 # Studio roles are fixed at admission until a handoff or rework.
                 return self.begin(event, key, parent, owner["project"], label, f"Assign {own or role}", own_role=own or role)
@@ -950,7 +1013,12 @@ class Adapter:
             if self.has_work(args.session, state):
                 self._ask_first(*self._admission(args.session, {**state, **task}, label, text))
                 self.finalize(args.session, state)
-            state.update(task)
+            state.pop("worker", None)
+            state.pop("handoff_source", None)
+            state.pop("handoff_agent", None)
+            if state.get("delivered"):
+                state.setdefault("delivered_role", state.get("role") or "unknown")
+            state.update(task, cause="new-task")
             reply = self.admit(args.session, state, label, text)
             return self.context(args.session, state, reply)
 
@@ -959,8 +1027,13 @@ class Adapter:
             state = self._admitted(args.session)
             return self.change_role(args.session, state, args.role)
 
+    def _parent_lock(self, key: str):
+        # Parent identity is fixed at admission. Re-read mutable state under both locks.
+        parent = self._admitted(key)["parent"]
+        return self.lock(parent) if parent else nullcontext()
+
     def assign(self, args: argparse.Namespace) -> str:
-        with self.lock(args.session):
+        with self._parent_lock(args.session), self.lock(args.session):
             state = self._admitted(args.session)
             reply = self.harness("assign", f"--session={state['harness_session']}", f"--repo={state['project']}",
                                  f"--assigned-paths={args.paths}")
@@ -972,22 +1045,58 @@ class Adapter:
         self.save(key, state)
 
     def handoff(self, args: argparse.Namespace) -> str:
-        with self.lock(args.session):
+        with self._parent_lock(args.session), self.lock(args.session):
             state = self._admitted(args.session)
+            # SubagentStart replaces the pending sender with the worker only after admission.
+            source = state.get("worker") or state.get("handoff_source")
+            if source and source != args.session:
+                return self.handoff(argparse.Namespace(**{**vars(args), "session": source}))
+            self.project = state["project"]
+            if args.text is None:
+                pending = self.limits(args.session, state).get("delegated")
+                if not pending:
+                    raise HookError("Supply --text for the next role")
+                args.text = pending.get("handoff") or ""
             if self.has_work(args.session, state):
                 self.finalize(args.session, state, args.outcome)
             # The dry run is for the last step: a hook must never publish anything when a workflow ends.
             reply = self.harness("handoff", f"--session={state['harness_session']}", f"--text={args.text}", "--dry-run",
                                  f"--provider={self.provider}", f"--repo={state['project']}",
-                                 *([f"--assigned-paths={args.assigned_paths}"] if args.assigned_paths else []))
+                                 *([f"--acceptance={args.acceptance}"] if args.acceptance is not None else []),
+                                 *([f"--assigned-paths={args.assigned_paths}"] if args.assigned_paths is not None else []))
             if reply.get("ok") is not True:
                 raise HookError(f"{str(reply.get('error') or 'the harness refused the handoff').removesuffix('.')}. The work so far is already recorded "
                                 "with its outcome")
             if reply.get("completed"):
+                if parent := state["parent"]:
+                    owner = self._admitted(parent)
+                    if owner.get("worker") == args.session:
+                        owner.pop("worker")
+                        owner.pop("handoff_agent", None)
+                        self.save(parent, owner)
                 return "The workflow is complete. Start a new task before you edit anything else."
-            state.update(open=True, role=reply["role_id"])
+            if reply.get("agent"):
+                parent = state["parent"] or args.session
+                owner = self._admitted(parent)
+                owner.pop("worker", None)
+                owner["handoff_source"] = args.session
+                owner["handoff_agent"] = reply["agent"]
+                self.save(parent, owner)
+                return (f"Coordinator: start a fresh {reply['agent']} agent. Do not edit for it. "
+                        "Supply missing task details and acceptance criteria. Pass only this brief, without chat history. "
+                        "Keep follow-ups with that agent.\n" + json.dumps(reply["brief"], ensure_ascii=False))
+            changed = state.get("role") != reply["role_id"]
+            if state.get("delivered"):
+                state.setdefault("delivered_role", state.get("role") or "unknown")
+            if state.get("own_role"):
+                state["own_role"] = reply["role_id"]
+            state.update(open=True, delivered=False, cause="handoff", role=reply["role_id"])
             self.save(args.session, state)
-            return self.context(args.session, state, reply)
+            fallback = ("No role agent available. Continue in place.\n"
+                        if changed and not self.limits(args.session, state).get("studio_project") else "")
+            if state["parent"]:
+                fallback = f"Pass this pack to the same agent {args.session}. Do not make its edits here.\n" + fallback
+            return fallback + self.context(args.session, state, reply)
 
     def last_hook(self, project: str) -> Path:
         name = hashlib.sha256(os.path.normcase(os.path.realpath(project)).encode()).hexdigest()[:32]
@@ -1408,9 +1517,10 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     role.add_argument("--role", required=True)
     assign = commands.add_parser("assign", help="Add files or folders to a Studio ticket")
     assign.add_argument("--paths", required=True)
-    handoff = commands.add_parser("handoff", help="Record the work so far and continue as the next role")
+    handoff = commands.add_parser("handoff", help="Record the work so far and hand off to the next role")
     handoff.add_argument("--outcome", choices=("passed", "unknown"), required=True)
-    handoff.add_argument("--text", required=True)
+    handoff.add_argument("--text", help="Notes for the next role. Omit to reuse pending notes.")
+    handoff.add_argument("--acceptance")
     handoff.add_argument("--assigned-paths")
     for command in (new_task, role, handoff):
         command.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed this application for a role that requires another provider")

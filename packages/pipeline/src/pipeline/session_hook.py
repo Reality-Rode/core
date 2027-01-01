@@ -1114,6 +1114,59 @@ def _load_state(data_dir: Path, session_id: str) -> dict[str, Any] | None:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+def _delivered(data, state, cause, previous=None):
+    """Manual commands deliver immediately. Hook adapters confirm delivery after fitting the pack."""
+    role = state["role_id"]
+    usage = state.get("claude_usage") or {}
+    if usage.get("session"):
+        identity = json.dumps([usage["session"], usage.get("agent")]).encode()
+        name = ".last-role-" + hashlib.sha256(identity).hexdigest()
+        index = data / "chat-roles" / name
+        index.parent.mkdir(exist_ok=True)
+        cached = _checkout_cache(index if index.exists() else data / name, lambda row: isinstance(row, str))
+        previous = cached.get("role", previous)
+        _save_checkout_cache(index, {"role": role})
+    if previous and previous != role:
+        state.setdefault("role_changes", []).append({
+            "previous_role": previous, "new_role": role, "cause": cause, "time": _utc_now(),
+            "turn": state.get("turn", 0) + 1,
+        })
+    state["delivered_role"] = role
+
+
+def hook_delivery(file, session, role, cause, previous):
+    data = Path(file).parent.parent
+    with session_file_lock(data, Path(file).name.casefold()):
+        state = _load_state(data, session)
+        if state and state.get("role_id") == role and not state.get("cancelled"):
+            _delivered(data, state, cause, previous)
+            _save_state(data, session, state, atomic=True)
+
+
+def _guide_reference(brief, response):
+    """Pass only the receiving assignment's citation, never a Guide excerpt or session cursor."""
+    if guide := response.get("guide_context"):
+        citation = {"guide_id": guide["guide_id"], "revision": guide["revision"]}
+        if section := guide.get("reference", {}).get("section_id"):
+            citation["section_id"] = section
+        brief["guide"] = redact_obj(citation)
+    return brief
+
+
+def _brief(state, role, text, acceptance, paths, reviewed=None):
+    method = (state.get("methods_used") or {}).get(role)
+    fields = {"role": role, "task": state.get("task"), "feature": features.saved(state),
+              "workflow_run_id": state.get("workflow_run_id"), "assigned_paths": paths,
+              "method": {key: method[key] for key in ("method_id", "revision") if key in method} if method else None,
+              "acceptance": sanitize_handoff(acceptance) if acceptance else None,
+              "handoff": sanitize_handoff(text), "reviewed_session": reviewed}
+    brief = redact_obj({k: v for k, v in fields.items() if v is not None and v != ""})
+    for key in ("task", "acceptance", "handoff"):
+        if len(brief.get(key, "")) > 2000:
+            brief[key] = brief[key][:2000] + " [truncated, coordinator must supply the rest]"
+    return brief
+
+
 def _cancelled_refusal(state: dict | None) -> dict[str, Any] | None:
     if (state or {}).get("cancelled") is True:
         return {"ok": False, "cancelled": True, "error": "This session was closed in Studio. Use a new session ID."}
@@ -2147,6 +2200,8 @@ def admit_session(
     feature: str | None = None,
     new_feature: bool = False,
     reviews: str | None = None,
+    hook: bool = False,
+    assignment: dict | None = None,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes.
 
@@ -2220,7 +2275,8 @@ def admit_session(
         was_open = state is not None and not state.get("completed")
         # The same task continues. A different one is new work, which uses the current role and workflow.
         continues = was_open and (refresh or state.get("task") == (label or task))
-        plan = _session_workflow(kdir, effective_wf, state, team=team, new_task=not continues)
+        plan = _session_workflow(kdir, effective_wf, assignment or state, team=team,
+                                 new_task=not continues and not assignment)
         steps = plan["steps"]
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
@@ -2245,6 +2301,9 @@ def admit_session(
         managed_access.org if managed_access else None, ddir, state, feature, new_feature,
         chat=claude_session, reviews=reviews, check_only=check_only, root=core_root, org_id=org_id,
     )
+    if assignment:
+        # An unrelated chat feature must never replace the sender's explicit assignment.
+        choice = features.shown(assignment)
     if "error" in choice:
         return choice
     if check_only and state is not None:
@@ -2273,7 +2332,13 @@ def admit_session(
     if workflow_run_id:
         state["workflow_run_id"] = workflow_run_id
 
-    if refresh and not state.get("completed"):
+    if assignment:
+        step = assignment["step"]
+        if not new_session or project is not None or steps[step:step + 1] != [next_role]:
+            return {"ok": False, "error": "The delegated workflow step is no longer available"}
+        state.update(step=step, role_id=next_role, handoff=assignment["handoff"])
+        suggestion = {"ok": True, "suggested_role": next_role, "confidence": 1.0, "matched_signals": ["handoff"]}
+    elif refresh and not state.get("completed"):
         # A refresh is bound to the original assignment, including specialist tickets.
         task = state["task"]
         suggestion = {"ok": True, "suggested_role": state["role_id"], "confidence": 1.0,
@@ -2473,6 +2538,9 @@ def admit_session(
     _keep_workflow(state, plan)
     if not started:
         _remember_session_pack(state, team, pack)
+    if not hook:
+        previous = None if new_session else state.get("delivered_role", previous_role or "unknown")
+        _delivered(ddir, state, "automatic" if continues else "new-task", previous)
     _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
     return (_attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id) | _shared_checkout(ddir, state)
             | choice | ({"previous_role_record": earlier} if earlier else {}))
@@ -2564,6 +2632,7 @@ def switch_session(
     org_id: str = "default",
     team: _TeamAdmission | None = None,
     check_only: bool = False,
+    hook: bool = False,
 ) -> dict[str, Any]:
     """Switch a session to an active role without advancing the workflow via /handoff."""
     from .role_injection_export import discover_roles
@@ -2602,6 +2671,7 @@ def switch_session(
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
     prev_role = state.get("role_id") if state is not None else None
+    previous = (state.get("delivered_role") or prev_role or "unknown") if state else None
     if state is None:
         state = {
             "session_id": session_id,
@@ -2705,6 +2775,9 @@ def switch_session(
     _keep_workflow(state, plan)
     if not started:
         _remember_session_pack(state, team, pack)
+    state.pop("delegated", None)
+    if not hook:
+        _delivered(ddir, state, "switch", previous)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
     resp = _assignment_response(state, kdir, ddir)
     resp["switched_to"] = target
@@ -2718,6 +2791,8 @@ def handoff_session(
     session_id: str,
     text: str,
     *,
+    acceptance: str | None = None,
+    agent_for=None,
     knowledge_dir: Path | None = None,
     data_dir: Path | None = None,
     workflow_id: str = DEFAULT_WORKFLOW_ID,
@@ -2744,6 +2819,7 @@ def handoff_session(
     if managed is not None:
         return managed
     state = _load_state(ddir, session_id)
+    previous = (state.get("delivered_role") or state.get("role_id") or "unknown") if state else None
     if reviewer_session is not None or submission is not None:
         if not reviewer_session or submission is None or not state:
             return {"ok": False, "error": "Review handoff requires an author, reviewer session and submission"}
@@ -2825,6 +2901,10 @@ def handoff_session(
             )}
             return {
                 "ok": True, "review_request": receipt,
+                "brief": _guide_reference(
+                    _brief(reviewer, reviewer["role_id"], text, acceptance, reviewer.get("assigned_paths"), session_id),
+                    _assignment_response(reviewer, kdir, ddir),
+                ) if receipt["status"] == "open" else {},
                 "handoff": sanitize_handoff(text) if receipt["status"] == "open" else None,
             }
         except (ValueError, OSError, sqlite3.Error) as exc:
@@ -2840,7 +2920,14 @@ def handoff_session(
     noted = {"previous_role_record": earlier} if earlier else {}
 
     wf_id = state.get("workflow_id", workflow_id)
-    next_step = int(state.get("step", 0)) + 1
+    pending = state.pop("delegated", {})
+    # Until the host starts the agent, this sender still owns the preceding step.
+    next_step = int(pending["step"]) if pending else int(state.get("step", 0)) + 1
+    if pending:
+        if assigned_paths is None:
+            parsed_assigned = pending.get("assigned_paths")
+        if acceptance is None:
+            acceptance = pending.get("acceptance")
 
     if state.get("completed") or next_step >= len(steps):
         state.update(
@@ -2870,7 +2957,7 @@ def handoff_session(
             state.pop("assigned_paths", None)
         state.pop("git_writer", None)
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
-        resp = _pack_response(state) | noted
+        resp = _pack_response(state) | noted | {"brief": {}}
         if project is None:
             resp["_on_session_complete"] = lambda: _execute_completion_hook(
                 kdir, wf_id, repo=repo or worktree, dry_run=dry_run,
@@ -2899,6 +2986,21 @@ def handoff_session(
         omitted_ids=pack.get("omitted_ids", []),
         handoff=sanitized_handoff,
     )
+
+    reviewed = session_id if next_role.endswith("-reviewer") else None
+    brief = _brief(state, next_role, sanitized_handoff or "", acceptance, parsed_assigned, reviewed)
+    if agent_for and project is None and next_role != state.get("role_id") and (agent := agent_for(next_role)):
+        if state.get("team_id"):
+            receiving = dict(state, role_id=next_role, step=next_step, injected_ids=pack.get("injected_ids", []))
+            _guide_reference(brief, _assignment_response(receiving, kdir, ddir))
+        # Keep the sender's pack and identity. Only the named child may take the assignment.
+        state["delegated"] = {"role": next_role, "step": next_step, "agent": agent,
+                              "acceptance": brief.get("acceptance"),
+                              "handoff": redact_text(sanitized_handoff) if sanitized_handoff else None,
+                              "assigned_paths": parsed_assigned,
+                              "feature": features.saved(state)}
+        _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
+        return {"ok": True, "agent": agent, "brief": brief, "role_id": next_role, "step": next_step} | noted
 
     baseline = current if current is not None else git_enforcement.snapshot(repo_root)
     state.update(
@@ -2933,8 +3035,11 @@ def handoff_session(
         session_commits.start(state, project)
     _keep_workflow(state, plan)
     _remember_session_pack(state, team, pack)
+    if not agent_for:
+        _delivered(ddir, state, "handoff", previous)
     _save_state(ddir, session_id, state, experiment_id=experiment_id)
-    return _assignment_response(state, kdir, ddir) | noted
+    response = _assignment_response(state, kdir, ddir)
+    return response | noted | {"brief": _guide_reference(brief, response)}
 
 
 @_session_mutation(update_dependencies=True)
@@ -3155,6 +3260,7 @@ def rework_session(
         session_commits.start(state, project)
     _keep_workflow(state, plan)
     _remember_session_pack(state, team, pack)
+    _delivered(ddir, state, "rework", from_role or "unknown")
     if review_request_id is None:
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
         return _assignment_response(state, kdir, ddir) | noted
@@ -3661,6 +3767,8 @@ def record_session(
         "git_check": git_check,
         "spans": redacted_spans,
     }
+    if changes := [change for change in state.get("role_changes", []) if change["turn"] == turn]:
+        row["role_changes"] = changes
     # Team sessions that started before pack_versions existed saved the full hashes.
     if preference:
         row["provider_preference"] = redact_obj(preference)
@@ -4384,7 +4492,7 @@ def _record_command(
 
 
 @reuse_frontmatter()
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignment=None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.session_hook")
     parser.add_argument("--knowledge-dir", type=Path, default=None)
     parser.add_argument("--data-dir", type=Path, default=None)
@@ -4445,6 +4553,7 @@ def main(argv: list[str] | None = None) -> int:
     p_handoff.add_argument("--provider", default=None)
     p_handoff.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
     p_handoff.add_argument("--text", required=True)
+    p_handoff.add_argument("--acceptance")
     p_handoff.add_argument("--reviewer-session", help="Assign to a separate admitted reviewer without switching roles")
     p_handoff.add_argument("--submission-json", help="Exact submission metadata as JSON or - for stdin")
     p_handoff.add_argument("--dry-run", action="store_true")
@@ -4833,7 +4942,7 @@ def main(argv: list[str] | None = None) -> int:
             experiment_id=args.experiment_id,
             provider=args.provider,
             provider_exception=args.provider_exception,
-            next_role=args.next_role,
+            next_role=args.next_role, hook=hook, assignment=assignment,
             next_if_unsure=args.next_if_unsure,
             workflow_run_id=args.workflow_run_id,
             org_id=selected,
@@ -4903,12 +5012,13 @@ def main(argv: list[str] | None = None) -> int:
             provider_exception=args.provider_exception,
             org_id=selected,
             team=team,
-            check_only=args.check_only,
+            check_only=args.check_only, hook=hook,
         )
     elif args.cmd == "handoff":
         out = handoff_session(
             args.session,
             args.text,
+            acceptance=args.acceptance, agent_for=agent_for,
             reviewer_session=args.reviewer_session,
             submission=submission,
             canonical_data=canonical_data,
