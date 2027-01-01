@@ -16,7 +16,7 @@ Starting a chat in the configured project folder still selects the original **se
 
 The **managed workflow** has the same ID with `-v2` appended. In **Teams and workflows**, choose **Workflow map** and **Communication** to see its permissions. Select the session workflow to see its handoff order. Explicit workflow and run links keep their original selection.
 
-Only managed runs can use message permissions. The controller currently supports offline message peers. Live agents do not automatically join these channels. Managed execution still requires local operator authorization and rollout for the organization. Creating or upgrading a team does not enable execution, start agents or change credentials. Each managed step checks for a nonempty artifact and allows three attempts. The wizard grants no filesystem write access or completion hooks.
+Only managed runs can use message permissions. An operator can assign an offline or live peer. Declaring a channel or assigning a peer makes no model request. Managed execution still requires local operator authorization and rollout for the organization. Creating or upgrading a team does not enable execution, start agents or change credentials. Each managed step checks for a nonempty artifact and allows three attempts. The wizard grants no filesystem write access or completion hooks.
 
 A channel allows only the listed message types in the indicated direction. A reply requires a permitted reverse route and a matching live question. Other messages are denied. The host limits each direction to two messages per active attempt and each message to 4,096 bytes. A handoff gives no messaging rights.
 

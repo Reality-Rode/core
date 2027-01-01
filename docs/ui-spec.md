@@ -119,7 +119,7 @@ On Default, select a starter in the team menu to explore a read-only example. En
 
 The Game Dev Studio preview opens **Game Delivery Collaborative**. The seven roles share 21 two-way connections. Select QA Tester to isolate its six connections, inspect per-direction limits or use **Show matrix** to see all 42 permissions. Each role may ask questions, answer open questions and send feedback. Messaging leaves task ownership, independent reviews and the director's final decision unchanged. **Handoffs** shows the delivery order.
 
-The [collaborative example](../templates/game-dev-studio/previews/game-delivery-collaborative.md) is available only in the preview. Studio installations use **Game Delivery** with rework to the producer. An offline rehearsal of the example passes with synthetic work: its seven roles exchange messages, the three reviews need their own evidence, and a rejected step is redone before completion. It stays a preview because only offline peers can be assigned to answer messages. A live run also needs peers from a real provider.
+The [collaborative example](../templates/game-dev-studio/previews/game-delivery-collaborative.md) is available only in the preview. Studio installations use **Game Delivery** with rework to the producer. Scripted providers have tested a worker asking a peer, receiving an answer and continuing the same assignment. Each review still needs independent evidence. No real provider has completed this exchange yet.
 
 ### Following a run
 
@@ -209,6 +209,12 @@ python -B -m pipeline.session_hook workflow preview --workflow example-v2 --task
 ```
 
 Review the steps, policies and permissions. If approved, run `workflow start` with the same arguments and a fresh `--run <id>`. The controller pins the directory's organization and team. Other managed operations remain in Studio or the operator CLI outside assigned folders. Keep operator credentials out of worker environments.
+
+For a declared question and answer channel, use these `workflow` commands outside assigned folders with `--run <id>`, the assigned `--provider` and the current `expected_version` in `--request-json`.
+
+1. Run `assign-peer` with `--model` and the peer's `step_id` in the JSON before dispatching the worker.
+2. If the worker asks a question, run `answer-peer` with the peer's provider and the question's `message_id` as `question_id` before it expires.
+3. Run `continue-worker` with the worker's provider and the same `question_id` while the assignment is current.
 
 An empty organization has no installed safety policies. Before admitting chats, add the reviewed versions of `policy-secrets` and `policy-destructive-ops` from `shared/policies/<id>/1.0.0.md` to the organization's knowledge directory. Admission checks those documents against the required versions. Engineering and Game Dev Studio already include them. The local session editor writes a role list such as `steps: [role-designer, role-reviewer]` and omits managed fields including `schema_version`. Source edits go through the same checks before staging and promotion.
 

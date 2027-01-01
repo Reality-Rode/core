@@ -3622,6 +3622,7 @@ _WORKFLOW_REQUEST_FIELDS = {
     "dispatch": {"expected_version", "worker_id"},
     "assign-peer": {"expected_version", "step_id", "worker_id"},
     "answer-peer": {"expected_version", "question_id"},
+    "continue-worker": {"expected_version", "question_id"},
     "record": {"assignment_id", "session_id", "result", "artifacts"},
     "reject": {"assignment_id", "session_id", "submission_id", "rejection"},
     "message": {"assignment_id", "session_id", "recipient_step_id", "message"},
@@ -3722,11 +3723,11 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     from .managed_providers import CODEX, PROVIDERS, connect
 
     options = {}
-    peer_answer = command == "answer-peer"
-    if command in {"dispatch", "answer-peer", "retry-dispatch"}:
+    message_turn = command in {"answer-peer", "continue-worker"}
+    if message_turn or command in {"dispatch", "retry-dispatch"}:
         def connection(binding: dict[str, Any]):
             access.require_live(binding)
-            if peer_answer and (args.provider != binding["provider_id"] or
+            if message_turn and (args.provider != binding["provider_id"] or
                                 args.model and args.model != binding["requested_model"]):
                 raise ValueError("REFUSE_PROVIDER: name the assigned live provider with --provider")
             if args.provider not in PROVIDERS:
@@ -3772,8 +3773,8 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         raise ValueError("REFUSE_REQUEST: unexpected managed workflow request fields")
     if command == "retry-dispatch":
         # The original and any audited replacement share the same immutable payload.
-        peer_answer = any(
-            effect["effect_id"] == request.get("effect_id") and effect["payload"].get("turn_kind") == "peer_answer"
+        message_turn = any(
+            effect["effect_id"] == request.get("effect_id") and "turn_kind" in effect["payload"]
             for effect in controller.store.list_outbox(args.run)
         )
     if command in {"dispatch", "assign-peer"}:
