@@ -27,7 +27,7 @@ The first look through a project's untracked files can still be slow after a res
 
 Codex often reads the check's instructions and runs the check in one call. Roles that may not edit refused that call, so the check could fail right after setup.
 
-Checks on Linux: 395 affected tests passed and 2 were skipped. All 25 tests in the real Codex 0.180.0 passed. On Windows, the new tests for the faster start fail on the old code and pass on the new code. So do 10 of the 11 new test cases for the check. The other one protects something that already worked.
+Checks on Linux: 582 affected tests passed and 3 were skipped. All 25 tests in the real Codex 0.180.0 passed. On Windows, the new tests for the faster start fail on the old code and pass on the new code. So do 10 of the 11 new test cases for the check. The other one protects something that already worked.
 
 ## Subsystem Impact
 

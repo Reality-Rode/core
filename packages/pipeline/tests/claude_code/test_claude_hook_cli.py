@@ -99,6 +99,29 @@ def test_parallel_subagents_have_separate_records_under_one_parent(cli, space, t
         assert seen and all("MAIN-TASK" not in first for first in seen)
 
 
+def test_forks_are_known_to_have_inherited_history(cli, space, tmp_path):
+    data = _install(space, tmp_path)
+
+    def script(request):
+        if request.has_result("fork") or request.has_result("fresh"):
+            return [text("done")]
+        return [tool("Agent", "fork", description="fork", prompt="CHILD-TASK", subagent_type="fork"),
+                tool("Agent", "fresh", description="fresh", prompt="CHILD-TASK", subagent_type="general-purpose")
+                ] if "MAIN-TASK" in request.sent else [text("done")]
+
+    first = run_claude(cli, space, "MAIN-TASK implement a file", script, env={**ENV, "CLAUDE_CODE_FORK_SUBAGENT": "1"})
+    _ok(first)
+    session = first.result["session_id"]
+    fork = run_claude(cli, space, "Implement another file", lambda request: [text("done")],
+                      args=("--resume", session, "--fork-session"), env=ENV)
+    _ok(fork)
+    saved = _sessions(data)
+    inherited = {name: bool(item["claude_usage"].get("inherited")) for name, item in saved.items()}
+    agents = [name for name in saved if name.startswith(f"{session}-")]
+    assert not inherited[session] and inherited[fork.result["session_id"]]
+    assert sorted(inherited[name] for name in agents) == [False, True]
+
+
 def test_the_role_is_still_in_context_after_compaction(cli, space, tmp_path):
     data = _install(space, tmp_path)
     first = run_claude(cli, space, "Implement the login form", lambda request: [text("done")], env=ENV)

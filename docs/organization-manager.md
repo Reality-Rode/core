@@ -38,8 +38,9 @@ The first rule that fits applies. If a job has no assigned files, or has an assi
 
 **Exceptions.** To allow a required role on another provider, start the work with `--provider-exception "<reason>"`. In Claude Code or Codex, tell the session that you allow it when it changes role, hands off or starts a new task. It adds the same option to its command. That covers only this step. An agent that the session starts is still checked for its own role. To allow the first message of a chat, set `REALITY_RODE_PROVIDER_EXCEPTION` to the reason before you start the application. That allows **every** role in it until you restart it without the variable. The reason is recorded.
 
+**Managed workflow runs.** `workflow preview` lists what the owner prefers for each role. `workflow dispatch` checks the step before it starts a provider. Another provider or model is a warning in the result. With `require: true`, another provider is refused and no attempt is used. An allowed exception works as above. `workflow inspect` shows the saved result of each step. A managed step runs only on Codex (`openai`) or Claude Code (`anthropic`), and a retry keeps the provider of its step. An offline `mock` step names no provider, so it is not checked. Studio shows only the code `REFUSE_PROVIDER_PREFERENCE` and has no field for an exception, so dispatch such a step from the command line.
+
 **Limits**
 - RealityRode can't see whether a provider is set up or has usage left. Use the next allowed alternative yourself. It is recorded as an alternative.
 - An exception is a note, not a security check. Anyone who can run the command can give one.
-- Managed workflow runs do not check preferences yet.
 - A preference never changes what a role may do.

@@ -2080,6 +2080,7 @@ def admit_session(
     feedback_scope: dict[str, str | None] | None = None,
     label: str | None = None,
     claude_session: str | None = None,
+    inherited_history: bool = False,
     check_only: bool = False,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes.
@@ -2360,7 +2361,8 @@ def admit_session(
     if claude_session and "claude_usage" not in state:
         # Requests from here on belong to this task. One session can hold several tasks.
         owner, _, agent = claude_session.partition("/")
-        state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"]}
+        state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"],
+                                 **({"inherited": True} if inherited_history else {})}
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
@@ -3755,6 +3757,8 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     command = args.operation
     if args.team is not None and command not in {"preview", "start"}:
         raise ValueError("REFUSE_REQUEST: --team is available for preview and start")
+    if args.provider_exception and (command != "dispatch" or args.provider == "mock"):
+        raise ValueError("REFUSE_REQUEST: --provider-exception is only for the dispatch of a step to a real provider")
     if command not in _WORKFLOW_WORKER_OPERATIONS:
         access.require_operator()
     if command in {"preview", "start", "inspect", "recovery", "pause-expired", "feedback"}:
@@ -3801,7 +3805,12 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
             {key: effect[key] for key in ("effect_id", "kind", "status")}
             for effect in controller.store.list_outbox(args.run)
         ]
-        return {"ok": True, "run": run, "effects": effects}
+        preferences = [
+            {"step_id": assignment["step_id"], "agent_id": assignment["agent_id"], "attempt": assignment["attempt"], **event["data"]["provider_preference"]}
+            for event in controller.store.list_events(args.run) if event["data"].get("provider_preference")
+            and (assignment := controller.store.get_assignment(event["data"]["assignment_id"]))
+        ]
+        return {"ok": True, "run": run, "effects": effects, **({"provider_preferences": preferences} if preferences else {})}
     if command == "complete":
         return {"ok": True, "run": controller.complete(args.run)}
     if command == "feedback":
@@ -3816,6 +3825,8 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         if args.provider == "mock":
             access.require_mock()
         request["provider"] = provider_binding(org.org_id, args.provider, args.model)
+    if args.provider_exception:
+        request["provider_exception"] = args.provider_exception
     if command in _WORKFLOW_WORKER_OPERATIONS:
         access.require_worker(args.run, request)
     method = getattr(controller, command.replace("-", "_"))
@@ -4225,7 +4236,8 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--next-if-unsure", action="store_true", help="The caller switches only if the task suggests no role")
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--label", default=None, help="Save this instead of the task text")
-    p_admit.add_argument("--claude-session", default=None, help="The Claude Code or OpenCode session, or session/agent, to measure")
+    p_admit.add_argument("--claude-session", default=None, help="The Claude Code, OpenCode or Grok Build session, or session/agent, to measure")
+    p_admit.add_argument("--inherited-history", action="store_true", help="The measured session started with a copy of another one")
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
@@ -4353,6 +4365,7 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--team", help="Installed team for workflow preview or start")
     p_workflow.add_argument("--provider", choices=["mock", "codex-local", "claude-local"])
     p_workflow.add_argument("--model")
+    p_workflow.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider for the step that is dispatched")
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 
     for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion,
@@ -4636,6 +4649,7 @@ def main(argv: list[str] | None = None) -> int:
             feedback_scope=feedback_scope,
             label=args.label,
             claude_session=args.claude_session,
+            inherited_history=args.inherited_history,
             check_only=args.check_only,
         )
         if args.claude_session and out.get("ok") and not args.check_only:

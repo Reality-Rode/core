@@ -718,7 +718,9 @@ def preview_proposal(
             for proposed_relpath, text in proposed_files(kdir, added).items():
                 _atomic_write_text(_confined_path(tmp_kdir, proposed_relpath), text)
 
-        scope = org.manifest.active_roles if kind == "policy" and org and org.manifest else None
+        scope = None  # As on the dashboard, leave out checks for parts that the organization doesn't use.
+        if org and org.manifest:
+            scope = {*org.manifest.active_roles, *([target_id] if kind == "role" else [])}
         with reuse_snapshot_docs(tmp_kdir):
             before_tr = role_traces(knowledge_dir=tmp_kdir, evals_dir=tmp_edir, active_roles=scope)
 

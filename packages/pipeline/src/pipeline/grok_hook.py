@@ -15,10 +15,11 @@ from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import claude_hook, codex_hook
+from . import claude_hook, claude_usage, codex_hook
 
 LOG_TAIL = 1_000_000  # Bytes. A long tool result can stand between two sizes.
 _EDITS = {"Delete", "EditNotebook", "StrReplace", "Write", "hashline_edit", "search_replace", "write"}
+_SAVE_USAGE = {"UserPromptSubmit", "SubagentStart", "Stop", "StopCancelled", "SessionEnd"}
 _SHELLS = {"monitor", "run_terminal_command"}
 _PATHS = ("file_path", "path", "target_file", "target_notebook")
 _KNOWLEDGE = re.compile(r"(?:mcp__)?(?:plugin_realityrode_)?realityrode[-_]knowledge__")
@@ -44,7 +45,31 @@ class Adapter(claude_hook.Adapter):
     run_id = codex_hook.Adapter.run_id
 
     def measured(self, key: str, state: dict[str, Any]) -> list[str]:
-        return []  # Token use is not read yet, so the harness reports it as unavailable.
+        owner = self.owner(key, state)
+        return [f"--claude-session={'/'.join([claude_usage.grok_session(owner[0]), *owner[1:]])}"]
+
+    def _save_usage(self, session: str) -> None:
+        """Keep the token counts of finished turns. Grok Build writes a turn's counts after the hook for its end.
+
+        A problem with the counts must not stop the event itself. The next event saves them again.
+        """
+        try:
+            root = Path(os.getenv("GROK_HOME") or Path.home() / ".grok") / "sessions"
+            folder = next(root.glob(f"*/{session}"), None)
+            if not folder:
+                return
+            # The session lists all agents, also those that an agent started. One in a worktree is saved in another folder.
+            agents = {path.name: next(root.glob(f"*/{path.name}/usage.json"), None) for path in folder.glob("subagents/*")
+                      if claude_hook._ID.fullmatch(path.name)}
+            with self.lock(f"{session}-usage"):
+                claude_usage.save_turns(self.usage_data(), session, _counts(folder / "usage.json"),
+                                        {name: _counts(path) for name, path in agents.items() if path})
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"RealityRode could not save token counts: {type(exc).__name__}", file=sys.stderr)
+
+    def finalize(self, key: str, state: dict[str, Any], *arguments: Any, **options: Any) -> Any:
+        self._save_usage(self.owner(key, state)[0])
+        return super().finalize(key, state, *arguments, **options)
 
     def command(self, *arguments: str) -> str:
         command = super().command(*arguments)
@@ -58,6 +83,8 @@ class Adapter(claude_hook.Adapter):
 
     def prepare(self, event: dict[str, Any]) -> dict[str, Any]:
         event = self._with_parent(event)
+        if event["hook_event_name"] in _SAVE_USAGE:
+            self._save_usage(claude_hook._identifier(event, "session_id"))
         arguments = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
         tool = str(event.get("tool_name") or "")
         if tool in _EDITS:
@@ -84,14 +111,13 @@ class Adapter(claude_hook.Adapter):
     def _is_agent(event: dict[str, Any]) -> bool:
         return bool(event.get("agent_type"))
 
+    def inherits(self, event: dict[str, Any]) -> bool:
+        return not (self._is_agent(event) or event.get("agent_id")) and bool(_summary(event).get("parent_session_id"))
+
     def title(self, event: dict[str, Any]) -> object:
         """Return the title that the user gave the chat. Grok Build's own can repeat the first message."""
-        try:
-            path = Path(str(event.get("transcript_path") or "")).with_name("summary.json")
-            summary = json.loads(path.read_text(encoding="utf-8"))
-            return summary.get("generated_title") if summary.get("title_is_manual") is True else None
-        except (AttributeError, OSError, ValueError):
-            return None
+        summary = _summary(event)
+        return summary.get("generated_title") if summary.get("title_is_manual") is True else None
 
     # The role pack waits for a tool result
 
@@ -216,6 +242,25 @@ def _full(path: str, event: dict[str, Any]) -> str:
         path = url2pathname(urlsplit(path).path)
     file = Path(path)
     return str(Path(str(event.get("cwd") or ".")) / (file.expanduser() if file.parts[:1] == ("~",) else file))
+
+
+def _summary(event: dict[str, Any]) -> dict[str, Any]:
+    """Return what Grok Build's own list of chats says about this one."""
+    try:
+        path = Path(str(event.get("transcript_path") or ""))
+        # A relative path would name a file of the project.
+        found = json.loads(path.with_name("summary.json").read_text(encoding="utf-8")) if path.is_absolute() else None
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _counts(path: Path) -> Any:
+    """Return Grok Build's token counts of a session. The file holds nothing else."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # No turn has ended yet, or Grok Build is writing the file.
+        return None
 
 
 def _last_size(path: Path, after: float) -> int | None:

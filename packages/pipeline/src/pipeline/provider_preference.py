@@ -56,7 +56,7 @@ def _job(rule: dict[str, Any]) -> str:
 
 def check(
     rules: list[dict[str, Any]] | dict[str, str] | None, role: str, provider: str | None, *,
-    files: int | None = None, exception: str | None = None,
+    files: int | None = None, exception: str | None = None, place: str = "session",
 ) -> dict[str, Any] | None:
     """Return what the owner prefers for this job and whether the provider fits, or None without a preference."""
     from .redaction import redact_text
@@ -73,7 +73,7 @@ def check(
     unsure = ""
     if limited:
         unsure = (f"The owner prefers {limited[0]['use'][0]} for {_job(limited[0])} by {role}. The size of this job is not "
-                  "known, because it has no assigned files.")
+                  "known, because not every file is named.")
     if rule is None:
         first = limited[0]
         return {"role_id": role, "status": "unknown-size", "provider": provider, "required": False, "job": _job(first),
@@ -90,13 +90,39 @@ def check(
     elif choice:
         status, note = "alternative", f"{wanted} {provider} is an allowed alternative.{why}"
     elif exception and (text := " ".join(redact_text(exception).split())[:300]):
-        status, note = "exception", f"{wanted} This session runs on {provider or 'an unnamed provider'} as an exception: {text}"
+        status, note = "exception", f"{wanted} This {place} runs on {provider or 'an unnamed provider'} as an exception: {text}"
         found["exception"] = text
     elif provider is None:
-        status, note = "unknown", f"{wanted} This session did not name its provider.{why}"
+        status, note = "unknown", f"{wanted} This {place} did not name its provider.{why}"
     else:
-        status, note = "different", f"{wanted} This session runs on {provider}.{why}"
+        status, note = "different", f"{wanted} This {place} runs on {provider}.{why}"
     return {**found, "status": status, "note": " ".join(filter(None, (note, unsure)))}
+
+
+def managed_step(pack: dict[str, Any], role: str, binding: dict[str, Any], paths: list[str],
+                 exception: str | None) -> dict[str, Any] | None:
+    """Check a managed workflow step that starts on a real provider. An offline step names none, so it is not checked."""
+    from .managed_providers import PROVIDERS, live_provider
+    from .redaction import redact_obj
+    from .workflow_spec import WorkflowContractError
+
+    live = live_provider(binding)
+    if live is None:
+        return None
+    # A managed path is a folder only if it ends with a slash.
+    files = None if not paths or any(path.endswith("/") for path in paths) else len(set(paths))
+    found = check(pack.get("provider_preferences"), role, live.pack_provider, files=files,
+                  exception=given_exception(exception), place="step")
+    found = redact_obj(found)  # It is saved with the run.
+    if refusal(found):
+        names = {item.pack_provider: key for key, item in PROVIDERS.items()}
+        able = [names[name] for name in (_split(item)[0] for item in found["allowed"]) if name in names]
+        raise WorkflowContractError(
+            f"REFUSE_PROVIDER_PREFERENCE: {found['note']} " + (
+                f"Dispatch this step with --provider {' or '.join(able)}." if able else
+                "A managed run can't use that provider, so do this work in an ordinary session.")
+            + " If the owner allows an exception, repeat this with --provider-exception \"<reason>\".")
+    return outcome(found, [binding["requested_model"]], used="Requested")
 
 
 def usual_choice(rules: list[dict[str, Any]] | dict[str, str] | None, provider: str | None) -> str | None:
@@ -146,6 +172,8 @@ def other_roles(knowledge_dir: Path, roles: list[str], provider: str | None) -> 
     wanted = set(roles)
     for doc in discover_roles(knowledge_dir) if wanted else []:
         rules = load(doc["frontmatter"].get("provider_preferences")) if doc["id"] in wanted else None
+        if provider is None and isinstance(rules, dict):  # No session asks, but an owner who wants to see every choice.
+            found[doc["id"]] = f"can't be used: {rules['invalid']}"
         if not isinstance(rules, list) or all(_split(rule["use"][0])[0] == provider for rule in rules):
             continue
         found[doc["id"]] = "; ".join(
@@ -184,7 +212,7 @@ def _same_model(wanted: str, used: str) -> bool:
             or wanted.isalpha() and wanted in used.split("-"))
 
 
-def outcome(found: dict[str, Any] | None, models: list[str]) -> dict[str, Any] | None:
+def outcome(found: dict[str, Any] | None, models: list[str], used: str = "Used") -> dict[str, Any] | None:
     """Complete the saved result with the model that did the work, for the record."""
     if not found:
         return None
@@ -194,5 +222,5 @@ def outcome(found: dict[str, Any] | None, models: list[str]) -> dict[str, Any] |
         if not models:
             result.update(status="unknown", note=f"{found['provider']} was used, but it did not report its model. Preferred: {found['choice']}.")
         elif not all(_same_model(model, name) for name in models):
-            result.update(status="different", note=f"The owner prefers {found['choice']} for {found['role_id']}. Used: {', '.join(models)}.")
+            result.update(status="different", note=f"The owner prefers {found['choice']} for {found['role_id']}. {used}: {', '.join(models)}.")
     return result
