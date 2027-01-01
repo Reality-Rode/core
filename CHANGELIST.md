@@ -10,6 +10,7 @@ A plain request for work in a game project now starts in a role that can do it. 
 - When the first message asks to make, change, fix, import, export or merge something, the chat starts in the best match among the roles that may edit: the workflow's steps and the specialists with tickets.
 - If several specialists fit, the one that is clearly ahead gets the work. If none is ahead, the first step still gets it, as before.
 - If no editing role stands out, the chat starts in the first step that may edit code.
+- Programming work stays with the workflow's own roles, also when it mentions a specialist's subject, such as "Fix the bug where units walk through walls".
 - Messages that name a role, ask for a plan, review, test, security check or explanation, or rule out edits keep the present choice. Other organizations choose as before.
 
 The role still starts without folders, so the user approves those first. The files of the Codex plugin don't change, so nobody has to repeat its setup or trust its hooks again.

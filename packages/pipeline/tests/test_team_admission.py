@@ -458,6 +458,8 @@ def test_studio_starts_plain_changes_with_an_editor(artist_org):
         "Merge the checked kiln branch into the baseline": "role-gameplay-engineer",
         "Can you make the storm look better in Unity?": "role-gameplay-engineer",
         "Export the portrait": "role-character",
+        "Write a script to import the walls": "role-gameplay-engineer",
+        "Fix the bug where units walk through walls": "role-gameplay-engineer",
         "Fix the dash trail": "role-ui-effects-artist",
     }
     assert {task: choose(task)["suggested_role"] for task in requests} == requests

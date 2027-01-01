@@ -1989,6 +1989,8 @@ def _studio_start_role(
                  text, re.IGNORECASE):
         return suggestion
 
+    # Code about a specialist's subject is still a programmer's work.
+    tickets = tickets and not any(_phrase_in(_norm_text(text), phrase) for phrase in _PROGRAMMING)
     steps = load_workflow_steps(kdir, workflow, team=team)
     editors = {role for role, allowed in _roles_that_may_edit(kdir, team).items()
                if allowed and (role in steps or tickets and _ticket_allowed(kdir, workflow, role, team, []))}
@@ -2008,8 +2010,11 @@ def _studio_start_role(
     if match.get("confidence", 0.0) >= SUGGESTION_THRESHOLD and (
             found in steps or found in offered and any(
                 item.startswith("routing_keyword:") for item in match["matched_signals"])):
-        return match
-    return match | {"suggested_role": fallback, "confidence": SUGGESTION_THRESHOLD, "matched_signals": ["request:edit"]}
+        if found not in steps:
+            return match
+    else:
+        match |= {"suggested_role": fallback, "confidence": SUGGESTION_THRESHOLD, "matched_signals": ["request:edit"]}
+    return match | {key: suggestion[key] for key in ("outside_role",) if key in suggestion}
 
 
 def choose_start_role(
