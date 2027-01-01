@@ -243,8 +243,8 @@ class _RoleTagSource:
 
 
 def _role_tag_frontmatter(source: str) -> _RoleTagSource:
-    # Routing and injection split on the first opening and closing delimiter,
-    # even when a separator-like string appears inside the YAML or a comment.
+    # Older installations end the frontmatter at any triple hyphen, even inside
+    # a value or a comment, so the tag editor does not write such a role.
     if "---" in source:
         raise ValueError("Remove '---' from the role YAML before editing Studio tags")
     loader = None
