@@ -761,15 +761,16 @@ def test_a_rule_in_the_body_is_not_taken_for_a_loosely_written_closing_line(clos
     assert "First" in _extract_body(source) and "Second" in _extract_body(source)
 
 
-def test_indented_fields_keep_forbidden_actions():
-    source = "---\n  id: role-x\n  type: role\n  forbidden:\n  - edit-code\n---\nBody\n"
+@pytest.mark.parametrize("blank", ["", "\n", "\t\n", " \u00a0\r\n\n"])
+def test_indented_fields_and_blank_lines_keep_forbidden_actions(blank):
+    source = f"---\n{blank}  id: role-x\n  type: role\n  forbidden: [  # no edits\n    edit-code ]\n---\nBody\n"
     assert _parse_frontmatter(source) == {"id": "role-x", "type": "role", "forbidden": ["edit-code"]}
 
 
 @pytest.mark.parametrize("has_yaml", [True, False])
 def test_fields_that_yaml_cannot_read_keep_forbidden_actions(monkeypatch, has_yaml):
     monkeypatch.setattr("pipeline.injector.HAS_YAML", has_yaml)
-    source = "---\nid: role-x\ndescription: a: b\nforbidden:\n- edit-code\n  - \"publish\"\nowner: me\n---\nBody\n"
+    source = "---\nid: role-x\ndescription: a: b\nforbidden:\n- edit-code  # no edits\n  - \"publish\"\nowner: me\n---\nBody\n"
     for text in (source, source.replace("a: b", "a --- b: c")):
         fields = _parse_frontmatter(text)
         assert (fields["forbidden"], fields["owner"]) == (["edit-code", "publish"], "me")

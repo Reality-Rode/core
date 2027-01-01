@@ -103,9 +103,9 @@ def _is_mapping(header: str) -> bool:
 
 
 def _yaml_text(header: str) -> str:
-    """Drop the rest of the opening line, but keep the indentation of the first field: all fields can share it."""
-    opening, _, fields = header.partition("\n")
-    return header.strip() if opening.strip() else fields.rstrip()
+    """Drop blank lines at the start, but keep the indentation of the first field: all fields can share it."""
+    blank = re.match(r"\s*\n", header)
+    return header[blank.end():].rstrip() if blank else header.strip()
 
 
 def _parse_frontmatter(text: str) -> dict[str, Any]:
@@ -136,7 +136,8 @@ def _load_frontmatter(fm: str) -> dict[str, Any]:
         # A list with one item a line, such as the forbidden actions, must not be lost.
         item = re.match(r"\s*-\s+(.+)", line)
         if item and last and (data[last] == "" or isinstance(data[last], list)):
-            data[last] = [*(data[last] or []), item.group(1).strip().strip('"' + "'")]
+            value = re.sub(r"\s+#.*", "", item.group(1)).strip()
+            data[last] = [*(data[last] or []), value.strip('"' + "'")]
             continue
         if in_model_hints and line[:1].isspace() and ":" in line:
             k, v = line.split(":", 1)

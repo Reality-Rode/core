@@ -6,7 +6,7 @@ A role, policy or workflow keeps all its fields when one of them contains `---`.
 
 - `injector.py` has one function, `split_frontmatter`, that ends the fields at a line of their own. Role packs, session admission, generated Claude agents and accepted notes now use it instead of four separate splits.
 - A file with a loosely written closing line, such as `----`, is read as before, also when its body has a `---` rule.
-- A role whose fields are all indented, or whose YAML is not valid, keeps a list of forbidden actions that has one item a line. Before, that list was lost.
+- A role whose fields are all indented, or whose YAML is not valid, keeps a plain list of forbidden actions with one item a line. Before, that list was lost.
 - New tests cover `---` in a description, a comment, a quoted value and a multi-line value, with both line endings.
 
 ## Why
