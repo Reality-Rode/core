@@ -103,6 +103,10 @@ For a source checkout, run `python -I -B integrations/claude-code/realityrode.py
 
 Claude gets an admission command at the start of the chat, on prompts and when a change is blocked. Choose a new, unique session ID because a used ID stays linked to its first chat. Fill in the task and assigned paths. Run the command on its own. The gate refuses chained commands before admission. A subagent can use the chat's open session or its own.
 
+Changes require an open session with a feature. The suggested `admit` command uses the chat's last feature ID, including for subagents. Name another feature if the work belongs elsewhere. Run `python -m pipeline.session_hook features --org demo` to list choices, or add `--new-feature` with a new name. For review work, add `--reviews "<reviewed session>"` and use the author's feature.
+
+If the session already exists without a feature, the gate gives you two commands. Run the first to list features, then fill in the name or ID in the second to assign it to the open session. Run each command separately.
+
 Recognized reads and standalone session commands pass. Edit tools can also change scratch files when every target is outside the project and its linked Git worktrees. A shell command that writes files requires a session even if it writes only outside the project.
 
 The gate also accepts one literal input for `method` or `lesson`. In PowerShell, pipe a single-quoted string or single-quoted here-string to the command. In Bash or Monitor, pipe one quoted literal with `echo` or `printf '%s'`, or use a quoted here-document with the closing marker on the last line.

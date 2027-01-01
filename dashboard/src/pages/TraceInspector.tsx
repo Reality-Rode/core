@@ -13,7 +13,8 @@ import {
   spanKindOf,
   type LegendItem,
 } from "@/components/ui";
-import { loadTracesResult, type TraceRow, type TraceSpan } from "@/lib/api";
+import { activityLink } from "@/lib/featureUse";
+import { isAuthoringAvailable, loadTracesResult, type TraceRow, type TraceSpan } from "@/lib/api";
 import { useTeamScope } from "@/lib/teamScope";
 import { scopedTraceRows } from "@/lib/teamMap";
 import {
@@ -378,8 +379,7 @@ export function TraceInspectorPage() {
   };
   const trace = unique(id);
   const compareTrace = compareId ? unique(compareId) : null;
-  const activityQuery = new URLSearchParams(scopeQuery);
-  if (workflowId) activityQuery.set("flow", workflowId);
+  const activitySearch = activityLink(scopeQuery, searchParams, !preview && isAuthoringAvailable());
 
   useEffect(() => {
     const controller = new AbortController();
@@ -426,7 +426,7 @@ export function TraceInspectorPage() {
       <ErrorBanner message={error} />
 
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Link to={`/traces${activityQuery.size ? `?${activityQuery}` : ""}`} className="text-sm text-accent-mid hover:underline">
+        <Link to={`/traces${activitySearch}`} className="text-sm text-accent-mid hover:underline">
           ← Activity history
         </Link>
 

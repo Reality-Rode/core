@@ -3,6 +3,7 @@ import argparse
 from collections.abc import Callable
 from contextlib import contextmanager
 from copy import deepcopy
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -12,13 +13,12 @@ import sys
 import tempfile
 import time
 
-from . import claude_hook as hook
+from . import claude_hook as hook, features
 from .org_resolver import find_code_root, validate_slug
 from .session_management import session_file_lock
 from .session_records import read_session_record
 
 _EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "Stop")
-_CHANGE_CHECKS: list[Callable[[Path, dict], str | None]] = []
 _VARIABLE = re.compile(r"\$(?:(?:env:)?CLAUDE_CODE_SESSION_ID|env:LOCALAPPDATA)\b", re.I)
 _COMMAND = re.compile(
     r"(?:\S+[/\\])?python(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+(?:-[IBP]+\s+)*"
@@ -191,10 +191,19 @@ def _open(data: Path, chat: str, agent: str | None, saved: dict, *, stopping: bo
             checked.add(name)
             if entry := match(records / name):
                 return entry
+    # On a miss we already visit every path. Reuse the chat's last lookup
+    # until records change, including when the lookup found no feature.
+    count = latest = 0
     for path in records.glob("*.json"):
-        if path.name not in checked and path.stat().st_mtime_ns >= saved["since"]:
+        modified = path.stat().st_mtime_ns
+        count += 1
+        latest = max(latest, modified)
+        if path.name not in checked and modified >= saved["since"]:
             if entry := match(path):
                 return entry
+    if not stopping and saved.get("feature_records") != [count, latest]:
+        saved["feature"] = features.inherited(data, chat, None)
+        saved["feature_records"] = [count, latest]
     return None
 
 
@@ -208,10 +217,24 @@ def _command(org: str, launcher: list[str] | None, action: str, *, bash: bool = 
     return command
 
 
-def _admission(org: str, launcher: list[str] | None, owner: str, bash: bool) -> str:
-    return (f"{_command(org, launcher, 'admit', bash=bash)} "
+def _require_feature(data: Path, state: dict, command: Callable[[str], str]) -> str | None:
+    if features.saved(state):
+        return None
+    return ("This session needs a feature. Run each command on its own. "
+            "Add --new-feature to the second command to start a new feature.\n"
+            f"{command('features')}\n"
+            f"{command('feature')} --session {shlex.quote(state['session_id'])} "
+            '--feature "<name or id>"')
+
+
+_CHANGE_CHECKS = [_require_feature]
+
+
+def _admission(command: Callable[[str], str], owner: str, feature: dict | None) -> str:
+    choice = feature["id"] if feature else '"<feature name or id>"'
+    return (f"{command('admit')} "
             '--session "<new unique session ID>" --task "<task>" --provider anthropic --auto-role '
-            f'--claude-session={owner} --assigned-paths "<paths>"')
+            f'--claude-session={owner} --assigned-paths "<paths>" --feature {choice}')
 
 
 def _record(org: str, launcher: list[str] | None, entry: dict) -> str:
@@ -260,6 +283,7 @@ def _reply(name: str, org: str, launcher: list[str] | None) -> dict:
         return {}
     if name == "Stop" and event.get("stop_hook_active"):
         return {}
+    shell_command = partial(_command, org, launcher, bash=event.get("tool_name") in ("Bash", "Monitor"))
     exempt = name == "PreToolUse" and _exempt(event)
     try:
         from .org_context import resolve_org
@@ -279,7 +303,7 @@ def _reply(name: str, org: str, launcher: list[str] | None) -> dict:
                     return _stop(org, launcher, entry)
                 if name == "PreToolUse":
                     for check in _CHANGE_CHECKS:
-                        reason = check(data, state)
+                        reason = check(data, state, shell_command)
                         if reason is not None:
                             return hook._decision("deny", reason)
                     entry["changed"] = True
@@ -288,17 +312,25 @@ def _reply(name: str, org: str, launcher: list[str] | None) -> dict:
                 return {}
             if name == "Stop":
                 return {}
+            feature = features.saved(saved)
     except Exception:
         if exempt:
             return {}
         raise
 
     owner = f"{chat}/{agent}" if agent else chat
-    command = _admission(org, launcher, owner, event.get("tool_name") in ("Bash", "Monitor"))
-    note = ("This project requires a RealityRode session before changes. Run this command on its own. "
-            "Chained commands are refused.\n" + command)
+    command = _admission(shell_command, owner, feature)
+    hint = "Name another feature if the work belongs elsewhere. " if feature else ""
+    guidance = (f"{hint}Use --new-feature to start a new feature. "
+                'For review work, add --reviews "<reviewed session>".\n')
+    note = ("Changes require a session with a feature. Run each command on its own. "
+            "Chained commands are refused. " + guidance
+            + "List features:\n" + shell_command("features") + "\nAdmit:\n" + command)
     if name == "PreToolUse":
         return hook._decision("deny", note)
+    if len(note) > 600:
+        listing = "session features" if launcher else "session_hook features"
+        note = f"Run alone. List with {listing}. " + guidance + command
     if len(note) > 600:
         note = "Session required before changes. Run alone.\n" + command
     if len(note) > 600:

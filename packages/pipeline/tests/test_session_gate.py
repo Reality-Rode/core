@@ -60,10 +60,11 @@ class Project:
         event.update(fields)
         return self.run("-m", "pipeline.session_gate", "--org", org, name, event=event)
 
-    def admit(self, session="one", chat=CHAT):
+    def admit(self, session="one", chat=CHAT, *, feature=True):
         self.run("-m", "pipeline.session_hook", "admit", "--org", "demo", "--session", session,
                  "--task", "Implement the login form", "--assigned-paths", "src", "--auto-role",
-                 "--provider", "anthropic", "--claude-session", chat)
+                 "--provider", "anthropic", "--claude-session", chat,
+                 *(("--feature", "Login form", "--new-feature") if feature else ()))
 
 
 @pytest.fixture
@@ -87,6 +88,7 @@ def test_manual_lifecycle(project):
     for name in ("SessionStart", "UserPromptSubmit"):
         note = project.fire(name)["hookSpecificOutput"]["additionalContext"]
         assert len(note) <= 600 and CHAT in note
+        assert note.endswith('--feature "<feature name or id>"')
     assert not project.fire("UserPromptSubmit", prompt="<task-notification>done")
     reason = denied(project.fire())
     for part in (Path(sys.executable).as_posix(), "pipeline.session_hook", "--org", "demo", "admit",
@@ -244,7 +246,8 @@ def test_stop_only_after_a_change(project):
     assert "decision" not in failure and "systemMessage" in failure
 
 
-def test_generated_commands(project):
+@pytest.fixture
+def execute(project):
     # Give -I a real executable with spaces and an isolated package path. No pip or installation.
     env = project.root / "python with spaces"
     venv.EnvBuilder(with_pip=False).create(env)
@@ -257,14 +260,74 @@ def test_generated_commands(project):
         "import pipeline.workflow_access as access; "
         "access._profile_directory = lambda: __import__('pathlib').Path.home() / '.reality-rode'", ""]), encoding="utf-8")
 
-    def execute(command):
+    def execute(command, *, unknown=False):
         tool = "PowerShell" if command.startswith("& ") else "Bash"
         assert not project.fire(tool=tool, args={"command": command})
         args = shlex.split(command.removeprefix("& "))
         assert Path(args[0]) == Path(project.python)
+        if tool == "PowerShell":
+            args = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command + "\nexit $LASTEXITCODE"]
         result = subprocess.run(args, cwd=project.folder, capture_output=True, text=True)
-        assert result.returncode == 0, result.stdout + result.stderr
+        if unknown:
+            assert result.returncode != 0 and "Unknown feature" in result.stdout + result.stderr
+        else:
+            assert result.returncode == 0, result.stdout + result.stderr
 
+    return execute
+
+
+def test_feature_required(project, execute):
+    denied(project.fire())
+    project.admit(feature=False)
+    call = {"command": "touch main.py"}
+    reason = denied(project.fire(tool="Bash", args=call))
+    assert "--new-feature" in reason
+    listing, assign = reason.splitlines()[-2:]
+    assert "pipeline.session_hook features" in listing
+    assert 'feature --org demo --session one --feature "<name or id>"' in assign
+    assert not project.fire("Stop")
+    execute(listing)
+    if os.name == "nt":
+        ps = denied(project.fire(tool="PowerShell", args=call))
+        assert ps.splitlines()[-2:] == ["& " + listing, "& " + assign]
+        assert not project.fire(tool="Bash", args={"command": assign})
+        listing, assign = ps.splitlines()[-2:]
+        execute(listing)
+    execute(assign.replace("<name or id>", "Login form") + " --new-feature")
+    assert not project.fire()
+
+
+def test_feature_suggestions(project, execute):
+    reason = denied(project.fire())
+    assert ' --feature "<feature name or id>"' in reason
+    assert "session_hook features" in reason and "--new-feature" in reason
+    assert '--reviews "<reviewed session>"' in reason
+
+    def fill(note, session):
+        return (note.splitlines()[-1].replace("<new unique session ID>", session)
+                .replace("<task>", "Implement the login form").replace("<paths>", "src"))
+
+    admit = fill(reason, "first").replace("<feature name or id>", "Login form")
+    execute(admit, unknown=True)
+    denied(project.fire())
+    execute(admit + " --new-feature")
+    assert not project.fire()
+    path = project.data / "role-sessions/first.json"
+    fid = json.loads(path.read_bytes())["feature"]["id"]
+    project.run("-m", "pipeline.session_hook", "record", "--org", "demo", "--session", "first", "--actions", "[]")
+    for fields in ({}, {"agent_id": "child"}):
+        suggestion = denied(project.fire(**fields))
+        assert fid in suggestion and "another feature" in suggestion
+    other = denied(project.fire(session_id="other"))
+    assert fid not in other and "<feature name or id>" in other
+    project.cache.unlink()
+    command = fill(denied(project.fire(agent_id="child")), "child-task")
+    assert fid in command and CHAT + "/child" in command
+    execute(command)
+    assert not project.fire(agent_id="child")
+
+
+def test_generated_commands(project, execute):
     call = {"command": "touch main.py"}
     reason = denied(project.fire(tool="Bash", args=call))
     assert "on its own" in reason and "unique" in reason
@@ -273,7 +336,7 @@ def test_generated_commands(project):
     if os.name == "nt":
         assert denied(project.fire(tool="PowerShell", args=call)).splitlines()[-1] == "& " + admit
     execute(admit.replace("<new unique session ID>", "new-task").replace("<task>", "Implement the login form")
-            .replace("<paths>", "src"))
+            .replace("<paths>", "src").replace("<feature name or id>", "Login form") + " --new-feature")
     assert not project.fire(tool="PowerShell", args={"command": "Set-Content main.py hi"})
     assert not project.fire(tool="Bash", args=call)
     assert not project.fire(tool="PowerShell", args={"command": "git status"})
@@ -384,7 +447,7 @@ reads = []
 def counted(path):
     reads.append(path)
     return read(path)
-def check(data, record):
+def check(data, record, command):
     assert reads == [data / 'role-sessions/one.json']
     assert data == Path.cwd().parent / 'orgs/demo/data'
     return 'temporary reason for ' + record['session_id']

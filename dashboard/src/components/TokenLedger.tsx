@@ -1,3 +1,4 @@
+import { costLabel, dollars, hasCounts, totals, uniqueUsage } from "@/lib/featureUse";
 import { RecordType } from "./RecordType";
 import { definitionName, displayName, timeLabel } from "@/lib/displayNames";
 import { useState } from "react";
@@ -14,32 +15,21 @@ export const isUsageUnavailable = (row: TokenLedgerRow) => row.status === "unava
 const fmt = (n:number) => n.toLocaleString("en-US");
 const sum = (rows:TokenLedgerRow[], key:keyof Usage = "total") =>
   rows.reduce((total,r) => total + (r.usage?.[key] ?? 0),0);
-const usageSummary = (rows:TokenLedgerRow[]) => {
-  const measured = rows.filter(r=>r.usage && !isUsageUnavailable(r));
+const usageSummary = (rows:TokenLedgerRow[], byFeature?: boolean) => {
+  const measured = rows.filter(r=>byFeature ? hasCounts(r) : r.usage && !isUsageUnavailable(r));
   if (!measured.length) return "Unavailable · "+rows.length+" receipts";
   const unavailable = rows.length - measured.length;
   return fmt(sum(measured))+" measured tokens"+(unavailable ? " · measured only ("+unavailable+" unavailable)" : "")+" · "+rows.length+" receipts";
 };
 
-export function TokenLedger({data,error}: {data?:TokenLedgerData; error:boolean}) {
+export function TokenLedger({data,error,byFeature}: {data?:TokenLedgerData; error:boolean; byFeature?:boolean}) {
   const [filter,setFilter] = useState("");
   const [page,setPage] = useState(1);
   if (!data) return <p role="status">{error ? "Usage records unavailable." : "Loading usage records…"}</p>;
   const workflowRuns = [...new Set(data.rows.flatMap(r=>r.workflow_run_ids ?? []))].sort();
   // Collapse duplicate receipt IDs before totals or rendering. Shared receipts
   // linked to multiple runs appear once in a separate ambiguity group.
-  const uniqueById = new Map<string,TokenLedgerRow>();
-  for (const r of data.rows) {
-    const old = uniqueById.get(r.id);
-    if (!old) uniqueById.set(r.id,r);
-    else uniqueById.set(r.id,{
-      ...old,...r,
-      sessions:[...new Set([...old.sessions,...r.sessions])],
-      workflow_run_ids:[...new Set([...(old.workflow_run_ids ?? []),...(r.workflow_run_ids ?? [])])],
-      roles:[...new Set([...(old.roles ?? []),...(r.roles ?? [])])],
-    });
-  }
-  const uniqueRows = [...uniqueById.values()];
+  const uniqueRows = uniqueUsage(data.rows);
   const names = new Map<string,string>();
   for (const r of uniqueRows) for (const id of r.workflow_run_ids ?? []) {
     if (!names.has(id)) names.set(id,displayName({kind:"workflow", id, title:r.tasks?.[0], timestamp:r.created}) + " · " + (names.size+1));
@@ -52,7 +42,7 @@ export function TokenLedger({data,error}: {data?:TokenLedgerData; error:boolean}
   const partial = rows.filter(r=>!isUsageUnavailable(r) && (!r.usage || r.status==="incomplete")).length;
   const missingOther = filter ? 0 : data.missing.filter(name=>!unavailableNames.has(name)).length;
   const missing = unavailableRows.length + missingOther + partial;
-  const measured = rows.filter(r=>r.usage && !isUsageUnavailable(r));
+  const measured = rows.filter(r=>byFeature ? hasCounts(r) : r.usage && !isUsageUnavailable(r));
   const measuredCost = measured.reduce((s,r)=>s+(r.cost ?? 0),0);
   const measuredPriced = measured.length > 0 && measured.every(r=>r.cost != null && r.status !== "incomplete");
   const retry = sum(measured.filter(r=>(r.attempt??1)>1));
@@ -81,10 +71,12 @@ export function TokenLedger({data,error}: {data?:TokenLedgerData; error:boolean}
     </div>
     <p className="mt-1 text-sm text-secondary">This filter applies only to the usage breakdown. {measured.length} of {rows.length} usage records have measurements. Current runs include usage so far.</p>
     {(missing>0 || error) && <p role="status" className="mt-2 text-warn">{error ? "Refresh failed. Showing previous usage records. " : ""}{missing>0 && <>{unavailableRows.length} unavailable records · {missingOther} missing · {partial} incomplete. Figures cover measured work only.</>}</p>}
-    <p className="mt-3 font-semibold">{measuredPriced ? "Estimated model charges $" + measuredCost.toFixed(4) + (missing ? " · measured work only" : "") : measured.length ? "Total cost unavailable. Prices or measurements are incomplete." : "Cost unavailable. No usage was measured."}</p>
+    <p className="mt-3 font-semibold">{byFeature
+      ? "Estimated cost · " + costLabel(totals(rows))
+      : measuredPriced ? "Estimated model charges $" + measuredCost.toFixed(4) + (missing ? " · measured work only" : "") : measured.length ? "Total cost unavailable. Prices or measurements are incomplete." : "Cost unavailable. No usage was measured."}</p>
     <details className="my-3 text-sm text-secondary">
       <summary className="cursor-pointer font-medium text-accent-mid">Usage units and pricing</summary>
-      <p className="mt-2">Tokens measure text processed by a model. Each record counts once, including those linked to multiple workflows. Current model rates can differ from invoices, subscription charges and historical prices. A Claude subscription does not charge this amount for a session.</p>
+      <p className="mt-2">Tokens measure text processed by a model. Each record counts once, including those linked to multiple workflows.{!byFeature && " Current model rates can differ from invoices, subscription charges and historical prices. A Claude subscription does not charge this amount for a session."}</p>
       <p className="mt-1 text-xs">{Array.isArray(data.pricing) && data.pricing.length ? data.pricing.map(p=><span key={p.provider} className="mr-3"><a href={p.source} target="_blank" rel="noreferrer" className="text-accent underline">{p.provider}</a> updated {new Date(p.fetched_at*1000).toLocaleString()}{Date.now()/1000-p.fetched_at > 172800 ? " · stale" : ""}</span>) : "Published pricing unavailable."}</p>
       <div className="my-3 grid grid-cols-2 gap-4 lg:grid-cols-4">
         {["total","direct","worker","reviewer"].map((stage,i)=>{
@@ -104,21 +96,21 @@ export function TokenLedger({data,error}: {data?:TokenLedgerData; error:boolean}
           roleGroups.set(role,[...(roleGroups.get(role) ?? []),r]);
         }
         return <details key={key} className="rounded border border-border p-3">
-          <summary className="cursor-pointer font-medium"><RecordType kind="receipt" compact /> {group.title}<span className="ml-2 text-sm text-secondary">{usageSummary(group.rows)}</span></summary>
+          <summary className="cursor-pointer font-medium"><RecordType kind="receipt" compact /> {group.title}<span className="ml-2 text-sm text-secondary">{usageSummary(group.rows, byFeature)}</span></summary>
           {!key.startsWith("__") && <p className="mt-2 break-all text-xs text-muted">Workflow reference · {key}</p>}
           <div className="mt-3 space-y-2">{[...roleGroups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([role,receipts])=><details key={role} className="rounded bg-page p-2">
-            <summary className="cursor-pointer text-sm">{role}<span className="ml-2 text-secondary">{usageSummary(receipts)}</span></summary>
+            <summary className="cursor-pointer text-sm">{role}<span className="ml-2 text-secondary">{usageSummary(receipts, byFeature)}</span></summary>
             <table className="mt-2 w-full whitespace-nowrap text-right text-xs tabular-nums">
               <thead className="text-secondary"><tr>{["Session / turn","Recorded role · stage","Model · effort","Uncached","Cached","Reasoning","Other out","Total","Est. USD","Status"].map(h=><th className="p-1 first:text-left" key={h}>{h}</th>)}</tr></thead>
               <tbody>{receipts.map(r=>{
                 const unavailable = isUsageUnavailable(r);
-                const usage = unavailable ? null : r.usage;
+                const usage = unavailable || (byFeature && !hasCounts(r)) ? null : r.usage;
                 return <tr key={r.id} className="border-t border-border">
                   <td className="p-1 text-left" title={r.id}>{r.sessions.join(", ") || r.id.slice(-8)}<div className="text-muted">{timeLabel(r.created)}</div>{(r.workflow_run_ids?.length ?? 0)>1 ? <div className="text-warn">Also linked to {r.workflow_run_ids?.filter(id=>id!==key).join(", ")}</div> : null}</td>
                   <td className="p-1">{r.roles?.length ? r.roles.join(", ") : "Role unrecorded"} · {r.stage === "direct" ? "Originating agent" : r.stage} {r.attempt ? "#"+r.attempt : ""}</td>
                   <td className="p-1">{unavailable ? "No token receipt" : (r.provider || "unknown provider") + " · " + (r.model || "unknown model") + " · " + (r.tier || "unknown effort")}</td>
                   {(["uncached","cached","reasoning","other_output","total"] as const).map(k=><td key={k} className="p-1">{!usage ? "Unavailable" : usage[k] == null ? "Not reported" : fmt(usage[k])}</td>)}
-                  <td className="p-1">{!usage ? "Unavailable" : r.cost != null ? "$"+r.cost.toFixed(4) : "Unpriced"}</td>
+                  <td className="p-1">{!usage ? "Unavailable" : r.cost != null ? (byFeature ? dollars(r.cost) : "$"+r.cost.toFixed(4)) : "Unpriced"}</td>
                   <td className={!unavailable && r.status==="final" ? "p-1 text-pass" : "p-1 text-warn"}>{unavailable ? "Unavailable" : r.status}</td>
                 </tr>;
               })}</tbody>
