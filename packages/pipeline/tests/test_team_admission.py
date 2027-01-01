@@ -392,8 +392,7 @@ def test_directory_controller_rejects_scope_and_authorization_changes(managed_pr
     assert not (org / "data" / "role-sessions").exists()
 
 
-@pytest.fixture
-def artist_org(harness, tmp_path):
+def _artist_org(harness, tmp_path):
     from test_studio_handoff import git_project
 
     root, _ = harness
@@ -416,9 +415,14 @@ def artist_org(harness, tmp_path):
 
 
 @pytest.fixture
-def artist_project(artist_org, harness, monkeypatch):
+def artist_org(harness, tmp_path):
+    return _artist_org(harness, tmp_path)
+
+
+@pytest.fixture
+def artist_project(harness, tmp_path, monkeypatch):
     root, cli = harness
-    org, route = artist_org
+    org, route = _artist_org(harness, tmp_path)
     project = route.directory
     _assign(root, "games", "art", project)
     monkeypatch.chdir(project)
