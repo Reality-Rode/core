@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 import datetime
 import hashlib
 import re
@@ -12,7 +13,9 @@ from pathlib import Path
 from typing import Any
 
 from .alignment import score_alignment
-from .injector import _parse_frontmatter, build_pack, injection_tags, normalize_model_hints
+from .injector import (
+    _parse_frontmatter, build_pack, injection_tags, normalize_model_hints, read_knowledge_once,
+)
 from .managed_providers import LIVE_TRANSPORTS
 from .org_resolver import confined_path
 from .redaction import redact_text
@@ -208,6 +211,11 @@ def _date_iso(value: Any) -> str:
 def discover_active_docs(knowledge_dir: Path | None = None) -> list[dict[str, Any]]:
     """Scan knowledge_dir/**/*.md and return active docs (skipping superseded and expired)."""
     kdir = Path(knowledge_dir) if knowledge_dir is not None else _find_knowledge_dir()
+    # Callers add to these documents, so each one gets its own copy.
+    return deepcopy(read_knowledge_once("active", kdir, lambda: _read_active_docs(kdir)))
+
+
+def _read_active_docs(kdir: Path) -> list[dict[str, Any]]:
     if not kdir.exists():
         return []
 

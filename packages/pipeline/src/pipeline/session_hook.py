@@ -31,8 +31,8 @@ from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_p
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import (
-    _parse_frontmatter, build_pack, injection_tags, normalize_provider, resolve_model_hint_source, runtime_document,
-    sanitize_handoff,
+    _parse_frontmatter, build_pack, injection_tags, normalize_provider, read_knowledge_once, resolve_model_hint_source,
+    runtime_document, sanitize_handoff,
 )
 from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, session_commits, studio_worktrees
 from .pr_changelist_hook import run_on_complete
@@ -98,11 +98,16 @@ _NOT_THE_PROJECT = (
 )
 
 
+def _org_manifest(knowledge_dir: Path):
+    from knowledge.org_schema import load_manifest
+    path = Path(knowledge_dir).parent / "org.yaml"
+    return read_knowledge_once("manifest", path, lambda: load_manifest(path))
+
+
 def _studio_manifest(knowledge_dir: Path):
     if not _custom_org(knowledge_dir):
         return None
-    from knowledge.org_schema import load_manifest
-    manifest = load_manifest(Path(knowledge_dir).parent / "org.yaml")
+    manifest = _org_manifest(knowledge_dir)
     return manifest if manifest.template and manifest.template.id == STUDIO_TEMPLATE else None
 
 
@@ -117,8 +122,7 @@ def _tool_files(knowledge_dir: Path | None) -> list[str]:
 def _default_workflow(knowledge_dir: Path) -> str:
     if not _custom_org(knowledge_dir):
         return DEFAULT_WORKFLOW_ID
-    from knowledge.org_schema import load_manifest
-    manifest = load_manifest(Path(knowledge_dir).parent / "org.yaml")
+    manifest = _org_manifest(knowledge_dir)
     return manifest.default_workflow
 
 
@@ -136,8 +140,7 @@ def _workflow_path(knowledge_dir: Path, workflow_id: str) -> Path:
 def _org_active_roles(knowledge_dir: Path) -> set[str] | None:
     if not _custom_org(knowledge_dir):
         return None
-    from knowledge.org_schema import load_manifest
-    return set(load_manifest(Path(knowledge_dir).parent / "org.yaml").active_roles)
+    return set(_org_manifest(knowledge_dir).active_roles)
 
 
 @dataclass(frozen=True)
