@@ -1255,7 +1255,7 @@ def _session_mutation(*, update_dependencies: bool = False, missing_read_only: b
                         if update_dependencies or not path.exists():
                             stack.enter_context(direct_session_lock(data))
                         names = {path.name.casefold()}
-                        for other in (kwargs.get("reviewer_session"), kwargs.get("reviews")):
+                        for other in (kwargs.get("reviewer_session"), kwargs.get("reviews"), kwargs.get("claim_from")):
                             if other is not None:
                                 names.add(_session_path(data, other).name.casefold())
                         for name in sorted(names):
@@ -2292,6 +2292,15 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
         resp["role_suggestion_note"] = note
     return resp
 
+
+def _child_id(sender, offer):
+    # Bind the command to this offer and the sender's original workflow position.
+    context = [sender.get(k) for k in ("session_id", "workflow_id", "workflow_run_id", "workflow_plan",
+                                       "step", "role_id", "task", "feature", "assigned_paths")]
+    body = json.dumps([context, {k: v for k, v in offer.items() if k != "child_session"}], sort_keys=True)
+    return "helper-" + hashlib.sha256(body.encode()).hexdigest()[:24]
+
+
 @_session_mutation(update_dependencies=True, admission=True)
 def admit_session(
     session_id: str,
@@ -2326,6 +2335,7 @@ def admit_session(
     hook: bool = False,
     assignment: dict | None = None,
     feature_from: str | None = None,
+    claim_from: str | None = None,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes.
 
@@ -2342,6 +2352,59 @@ def admit_session(
         require_complete_library(kdir)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
+    if claim_from is not None:
+        sender = _load_state(ddir, claim_from) or {}
+        offer = sender.get("delegated") or {}
+        if (not offer.get("child_session") or sender.get("session_id") != claim_from
+                or sender.get("org_id", "default") != org_id or sender.get("team_id") != (team.route.team_id if team else None)
+                or sender.get("completed") or sender.get("cancelled") or sender.get("studio_mode")):
+            return {"ok": False, "error": "No waiting manual handoff from that session"}
+        if offer.get("taken_by"):
+            return {"ok": False, "error": "This handoff was already taken"}
+        if session_id != offer["child_session"]:
+            return {"ok": False, "error": "Use the child session ID from the handoff"}
+        chat, _, agent = (claude_session or "").partition("/")
+        usage = sender.get("claude_usage") or {}
+        if chat != usage.get("session") or chat != offer.get("chat"):
+            return {"ok": False, "error": "This handoff belongs to another chat"}
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", agent) or agent == usage.get("agent"):
+            return {"ok": False, "error": "Supply the fresh helper's agent ID after the chat ID"}
+        if session_id != _child_id(sender, offer) or reviews != offer["reviews"]:
+            return {"ok": False, "error": "The assignment changed. Use the current handoff command"}
+        if reviews:
+            try:
+                review_links.check_author(sender, reviews, session_id, org_id=org_id, team_id=sender.get("team_id"))
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+        if state is not None:
+            if (state.get("claimed_from") != claim_from or state.get("session_id") != session_id
+                    or state.get("claude_usage", {}).get("agent") != agent
+                    or state.get("claude_usage", {}).get("session") != chat or state.get("completed")
+                    or any(state.get(k) != offer[k] for k in ("step", "assigned_paths", "feature"))
+                    or state.get("role_id") != offer["role"]):
+                return {"ok": False, "error": "The child session is already in use"}
+            result = _assignment_response(state, kdir, ddir)
+        else:
+            result = admit_session(
+                session_id, sender["task"], knowledge_dir=kdir, data_dir=ddir, repo=repo, worktree=worktree,
+                workflow_id=sender["workflow_id"], workflow_run_id=sender.get("workflow_run_id") or claim_from,
+                next_role=offer["role"], assigned_paths=offer["assigned_paths"], provider=offer["provider"],
+                assignment={**offer, "workflow_id": sender["workflow_id"], "workflow_plan": sender.get("workflow_plan")},
+                org_id=org_id, team=team, managed_access=managed_access, managed_path_override=managed_path_override,
+                feedback_scope=feedback_scope, claude_session=claude_session, reviews=reviews, check_only=check_only)
+        if check_only or not result.get("ok") or result.get("managed"):
+            return result
+        if reviews:
+            try:
+                linked = _link_review(ddir, managed_access.org.data_dir if managed_access else ddir, team, org_id,
+                                      repo or core_root, session_id, reviews, None, None)
+                result.update({k: linked[k] for k in ("pack_text", "review_assignment")})
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                return {"ok": False, "admitted": True, "error": f"{redact_text(str(exc))}. Retry the same claim."}
+        offer["taken_by"] = agent
+        _save_state(ddir, claim_from, sender, atomic=True)
+        return result
+
     refresh = state is not None and team is not None
     if state is not None and state.get("team_id") != (team.route.team_id if team else None):
         return {"ok": False, "error": "Session team does not match the directory team"}
@@ -2461,6 +2524,8 @@ def admit_session(
         if not new_session or project is not None or steps[step:step + 1] != [next_role]:
             return {"ok": False, "error": "The delegated workflow step is no longer available"}
         state.update(step=step, role_id=next_role, handoff=assignment["handoff"])
+        if assignment.get("child_session"):
+            state["claimed_from"] = assignment["sender"]
         suggestion = {"ok": True, "suggested_role": next_role, "confidence": 1.0, "matched_signals": ["handoff"]}
     elif refresh and not state.get("completed"):
         # A refresh is bound to the original assignment, including specialist tickets.
@@ -2941,6 +3006,7 @@ def handoff_session(
     *,
     acceptance: str | None = None,
     agent_for=None,
+    in_place: bool = False,
     knowledge_dir: Path | None = None,
     data_dir: Path | None = None,
     workflow_id: str = DEFAULT_WORKFLOW_ID,
@@ -3069,6 +3135,13 @@ def handoff_session(
 
     wf_id = state.get("workflow_id", workflow_id)
     pending = state.pop("delegated", {})
+    if pending.get("taken_by"):
+        return {"ok": False, "error": f"Handoff already taken. Continue with --session {pending['child_session']}"}
+    child_exists = pending.get("child_session") and _session_path(ddir, pending["child_session"]).exists()
+    if in_place and child_exists:
+        return {"ok": False, "error": "The child session exists. Retry the claim to finish the handoff"}
+    if pending.get("child_session") and pending["child_session"] != _child_id(state, pending):
+        return {"ok": False, "error": "The waiting handoff assignment changed"}
     # Until the host starts the agent, this sender still owns the preceding step.
     next_step = int(pending["step"]) if pending else int(state.get("step", 0)) + 1
     if pending:
@@ -3137,16 +3210,43 @@ def handoff_session(
 
     reviewed = session_id if next_role.endswith("-reviewer") else None
     brief = _brief(state, next_role, sanitized_handoff or "", acceptance, parsed_assigned, reviewed)
-    if agent_for and project is None and next_role != state.get("role_id") and (agent := agent_for(next_role)):
+    chat = (state.get("claude_usage") or {}).get("session")
+    # A direct CLI handoff can also target an existing plugin draft.
+    manual = (chat and not agent_for and not in_place and project is None
+              and not (ddir / "claude-sessions" / _safe_session_filename(session_id) / "state.json").is_file())
+    agent = agent_for(next_role) if agent_for and project is None and next_role != state.get("role_id") else None
+    if project is None and next_role != state.get("role_id") and (manual or agent):
         if state.get("team_id"):
             receiving = dict(state, role_id=next_role, step=next_step, injected_ids=pack.get("injected_ids", []))
             _guide_reference(brief, _assignment_response(receiving, kdir, ddir))
-        # Keep the sender's pack and identity. Only the named child may take the assignment.
+        # Keep the sender's pack and identity.
         state["delegated"] = {"role": next_role, "step": next_step, "agent": agent,
                               "acceptance": brief.get("acceptance"),
                               "handoff": redact_text(sanitized_handoff) if sanitized_handoff else None,
                               "assigned_paths": parsed_assigned,
                               "feature": features.saved(state)}
+        if manual:
+            from .session_gate import _claim_command, _command
+            offer = state["delegated"]
+            if pending.get("child_session") and all(
+                    offer[key] == pending.get(key) for key in ("handoff", "acceptance", "assigned_paths")):
+                offer = pending
+            elif child_exists:
+                return {"ok": False, "error": "The child session exists. Retry the claim to finish the handoff"}
+            else:
+                brief.setdefault("workflow_run_id", session_id)
+                offer.update(sender=session_id, chat=chat, reviews=reviewed, provider=active_provider,
+                             nonce=os.urandom(8).hex(), brief=brief)
+                offer["child_session"] = _child_id(state, offer)
+                _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
+
+            def command(bash):
+                return _claim_command(_command(org_id, None, "admit", bash=bash), offer, "<AGENT_ID>")
+            return {"ok": True, "brief": offer["brief"], "role_id": next_role, "step": next_step,
+                    "child_session": offer["child_session"], "admit": command(True), "admit_powershell": command(False),
+                    "note": "The next role's edits belong to a fresh helper. Its gate refusal supplies the filled command. "
+                            "Without the gate, replace <AGENT_ID> with the helper ID from the host. "
+                            "If unavailable, repeat handoff with --in-place."} | noted
         _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         return {"ok": True, "agent": agent, "brief": brief, "role_id": next_role, "step": next_step} | noted
 
@@ -4709,6 +4809,7 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
     p_admit.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
     p_admit.add_argument("--check-only", action="store_true", help="Report whether the new session would be refused, and change nothing")
     p_admit.add_argument("--keep-role", help="Keep the previous role for a compatible new task")
+    p_admit.add_argument("--claim-from", help="Take the waiting manual handoff from this session")
     p_admit.add_argument("--next-role", help="The role that the caller switches to right after this, whose provider is checked instead")
     p_admit.add_argument("--next-if-unsure", action="store_true", help="The caller switches only if the task suggests no role")
     p_admit.add_argument("--task", required=True)
@@ -4752,6 +4853,7 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
     p_handoff.add_argument("--session", required=True)
     p_handoff.add_argument("--provider", default=None)
     p_handoff.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
+    p_handoff.add_argument("--in-place", action="store_true", help="Deliver the next role in this session")
     p_handoff.add_argument("--text", required=True)
     p_handoff.add_argument("--acceptance")
     p_handoff.add_argument("--reviewer-session", help="Assign to a separate admitted reviewer without switching roles")
@@ -4858,6 +4960,8 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
                            p_review, p_resolve, p_triage, p_folder, p_feedback, p_method, p_org_edit):
         command_parser.add_argument("--org", default=None)
     args = parser.parse_args(argv)
+    if args.cmd == "admit" and args.claim_from and (args.work_item or args.submission or args.auto_role):
+        parser.error("Use the handoff claim without role or review overrides")
     if args.cmd == "admit" and args.new_feature and args.feature is None:
         parser.error("--new-feature requires --feature")
 
@@ -5109,7 +5213,7 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
         reviews = getattr(args, "reviews", None)
         if args.cmd == "admit" and reviews is None and (args.work_item or args.submission):
             raise ValueError("--work-item and --submission describe a review. Add --reviews")
-        if args.cmd == "admit" and reviews is not None:
+        if args.cmd == "admit" and reviews is not None and not args.claim_from:
             if args.worktree is not None or args.experiment_id is not None:
                 raise ValueError("Review commands require organization-local paths")
             args.data_dir = args.data_dir or org.data_dir
@@ -5145,6 +5249,7 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
             provider=args.provider,
             provider_exception=args.provider_exception,
             next_role=args.next_role, keep_role=args.keep_role, hook=hook, assignment=assignment,
+            claim_from=args.claim_from,
             next_if_unsure=args.next_if_unsure,
             workflow_run_id=args.workflow_run_id,
             org_id=selected,
@@ -5168,7 +5273,7 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
             out["worktree_note"] = (
                 f"This session works in the project folder {org.target_repo_root}, not in the worktree you ran this from. "
                 f"To work in the worktree, start a new session with --repo {here}")
-        if args.reviews is not None and not args.check_only and out.get("ok") and not out.get("managed"):
+        if args.reviews is not None and not args.claim_from and not args.check_only and out.get("ok") and not out.get("managed"):
             try:
                 linked = _link_review(
                     args.data_dir, canonical_data, team, selected,
@@ -5220,7 +5325,7 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
         out = handoff_session(
             args.session,
             args.text,
-            acceptance=args.acceptance, agent_for=agent_for,
+            acceptance=args.acceptance, agent_for=agent_for, in_place=args.in_place,
             reviewer_session=args.reviewer_session,
             submission=submission,
             canonical_data=canonical_data,

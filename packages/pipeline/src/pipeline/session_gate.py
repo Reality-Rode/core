@@ -153,18 +153,27 @@ def _chat_state(data: Path, chat: str):
             raise
 
 
-def _open(data: Path, chat: str, agent: str | None, saved: dict, *, stopping: bool) -> tuple[dict, dict] | None:
+def _open(data: Path, chat: str, agent: str | None, saved: dict, *, stopping: bool,
+          offers: list[dict] | None = None) -> tuple[dict, dict] | None:
     records = data / "role-sessions"
     owners = saved["owners"]
     owner = f"{chat}/{agent}" if agent else chat
     cached = owners.get(owner, {}).get("path")
 
-    def match(path: Path) -> tuple[dict, dict] | None:
+    def match(path: Path, *, offers_only: bool = False) -> tuple[dict, dict] | None:
         try:
             state = hook._when_free(lambda: read_session_record(path))
             usage = state.get("claude_usage") or {}
-            if (usage.get("session") != chat or usage.get("agent") != agent or not state.get("role_id")
+            if (usage.get("session") != chat or not state.get("role_id")
                     or state.get("completed") or state.get("cancelled")):
+                return None
+            if usage.get("agent") != agent:
+                offer = state.get("delegated") or {}
+                if (offers is not None and offer.get("child_session") and not offer.get("taken_by")
+                        and offer.get("chat") == chat and offer.get("sender") == state["session_id"]):
+                    offers.append(offer)
+                return None
+            if offers_only:
                 return None
             current = dict(path=path.name, session=state["session_id"],
                            admitted=state["admitted_at"], turn=state["turn"])
@@ -189,6 +198,7 @@ def _open(data: Path, chat: str, agent: str | None, saved: dict, *, stopping: bo
             return entry
     # On a miss we already visit every path. Reuse the chat's last lookup
     # until records change, including when the lookup found no feature.
+    older = []
     count = latest = 0
     for path in records.glob("*.json"):
         modified = path.stat().st_mtime_ns
@@ -197,6 +207,11 @@ def _open(data: Path, chat: str, agent: str | None, saved: dict, *, stopping: bo
         if path.name != cached and modified >= saved["since"]:
             if entry := match(path):
                 return entry
+        elif path.name != cached and offers is not None:
+            older.append(path)
+    # Only a helper miss needs offers from before the gate started.
+    for path in older:
+        match(path, offers_only=True)
     if not stopping and saved.get("feature_records") != [count, latest]:
         saved["feature"] = features.inherited(data, chat, None)
         saved["feature_records"] = [count, latest]
@@ -224,6 +239,14 @@ def _require_feature(data: Path, state: dict, command: Callable[[str], str]) -> 
 
 
 _CHANGE_CHECKS = [_require_feature]
+
+
+def _claim_command(prefix: str, offer: dict, agent: str) -> str:
+    sender = shlex.quote(offer["sender"])
+    identity = shlex.quote(offer["chat"] + "/" + agent)
+    review = f" --reviews {sender}" if offer["reviews"] else ""
+    return (f"{prefix} --session {offer['child_session']} --claim-from {sender} "
+            f"--task handoff --claude-session={identity}{review}")
 
 
 def _admission(command: Callable[[str], str], owner: str, feature: dict | None) -> str:
@@ -296,7 +319,9 @@ def _reply(name: str, org: str, launcher: list[str] | None) -> dict:
         with _chat_state(data, chat) as saved:
             if exempt:
                 return {}
-            opened = _open(data, chat, agent, saved, stopping=name == "Stop")
+            offers = []
+            opened = _open(data, chat, agent, saved, stopping=name == "Stop",
+                           offers=offers if agent and name == "PreToolUse" else None)
             if opened:
                 entry, state = opened
                 if name == "Stop":
@@ -324,7 +349,11 @@ def _reply(name: str, org: str, launcher: list[str] | None) -> dict:
     guidance = (f"{hint}Use --new-feature to start a new feature. "
                 'For review work, add --reviews "<reviewed session>".\n')
     if name == "PreToolUse" and agent:
-        return hook._decision("deny", "The chat's session doesn't cover helpers.\n"
+        claims = "".join(
+            f"If you were given the handoff from {offer['sender']}, claim it with this command alone.\n"
+            + _claim_command(shell_command("admit"), offer, agent) + "\n" for offer in offers
+        )
+        return hook._decision("deny", claims + "The chat's session doesn't cover helpers.\n"
                               "Run this command alone and record your session before you finish. "
                               + guidance
                               + ("" if feature else "List features:\n" + shell_command("features") + "\nAdmit:\n")

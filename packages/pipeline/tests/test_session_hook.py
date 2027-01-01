@@ -695,3 +695,72 @@ def test_brief_includes_only_the_next_guide_citation(tmp_path, monkeypatch):
     brief = handoff_session("guide", "Next", **opts)["brief"]
     assert brief["guide"] == {"guide_id": "review", "revision": 3, "section_id": "checks"}
     assert "private" not in json.dumps(brief)
+
+
+def test_manual_claim_retry_and_fallback(tmp_path):
+    opts = dict(knowledge_dir=_find_knowledge_dir(Path(__file__)), data_dir=tmp_path)
+    admit_session("sender", "plan", claude_session="chat", workflow_run_id="run", **opts)
+    offer = handoff_session("sender", "ready", **opts)
+    child = offer["child_session"]
+    path = tmp_path / "role-sessions/sender.json"
+    pending = path.read_bytes()
+
+    def claim(chat="chat/helper", session=child):
+        return admit_session(session, "ignored", claim_from="sender", claude_session=chat, **opts)
+
+    assert "chat" in claim("other/helper")["error"]
+    assert "agent" in claim("chat")["error"]
+    assert "session" in claim(session="bad")["error"]
+    changed = json.loads(pending)
+    changed["delegated"]["assigned_paths"] = ["other"]
+    path.write_text(json.dumps(changed))
+    assert "changed" in claim()["error"]
+    path.write_bytes(pending)
+    assert claim()["workflow_run_id"] == "run"
+    assert "taken" in claim()["error"]
+    assert not handoff_session("sender", "again", **opts)["ok"]
+    path.write_bytes(pending)  # Interrupted between the child and sender writes.
+    assert not claim("chat/other")["ok"]
+    assert handoff_session("sender", "ready", **opts)["admit"] == offer["admit"]
+    assert "child session exists" in handoff_session("sender", "corrected", **opts)["error"]
+    assert path.read_bytes() == pending
+    assert not handoff_session("sender", "next", in_place=True, **opts)["ok"]
+    assert claim()["ok"]
+    assert "taken" in claim()["error"]
+    admit_session("inline", "plan", claude_session="other", **opts)
+    handoff_session("inline", "next", **opts)
+    assert handoff_session("inline", "next", in_place=True, **opts)["ok"]
+    assert json.loads((tmp_path / "role-sessions/inline.json").read_bytes())["role_changes"][0]["cause"] == "handoff"
+
+
+def test_correct_pending_manual_handoff(tmp_path):
+    opts = dict(knowledge_dir=_find_knowledge_dir(Path(__file__)), data_dir=tmp_path)
+    admit_session("sender", "plan", claude_session="chat", **opts)
+    path = tmp_path / "role-sessions/sender.json"
+
+    def handoff(text, **changes):
+        return handoff_session("sender", text, **changes, **opts)
+
+    def claim(offer):
+        return admit_session(offer["child_session"], "handoff", claim_from="sender",
+                             claude_session="chat/helper", **opts)
+
+    fields = dict(acceptance="Check login", assigned_paths="src")
+    offer = handoff("Ready", **fields)
+    assert handoff("Ready", **fields) == offer
+    assert handoff("Ready") == offer
+    for changes in ({}, {"acceptance": "Check logout"}, {"assigned_paths": "tests"}):
+        previous = offer
+        nonce = json.loads(path.read_bytes())["delegated"]["nonce"]
+        offer = handoff("Again", **changes)
+        fields.update(changes)
+        assert offer["step"] == previous["step"] and offer["role_id"] == previous["role_id"]
+        assert offer["brief"]["handoff"] == "Again"
+        assert offer["brief"]["acceptance"] == fields["acceptance"]
+        assert offer["brief"]["assigned_paths"] == [fields["assigned_paths"]]
+        assert json.loads(path.read_bytes())["delegated"]["nonce"] != nonce
+        for key in ("child_session", "admit", "admit_powershell"):
+            assert offer[key] != previous[key]
+        assert "child session ID" in claim(previous)["error"]
+        assert handoff("Again") == offer
+    assert claim(offer)["ok"]

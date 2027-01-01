@@ -496,3 +496,94 @@ gate.main(['--org', 'demo', 'PreToolUse'])
     reason = denied(project.run("-c", code, event=dict(session_id=CHAT, tool_name="Edit")))
     assert "temporary reason for one" in reason
     assert not project.fire("Stop")
+
+
+def test_manual_fresh_chain(project, execute):
+    def cli(action, session, *args):
+        return project.run("-m", "pipeline.session_hook", action, "--org", "demo", "--session", session, *args)
+
+    def state(session):
+        return json.loads((project.data / f"role-sessions/{session}.json").read_bytes())
+
+    denied(project.fire())
+    project.admit()
+    denied(project.fire(agent_id="ordinary"))
+    before = state("one")
+    assert before["role_id"] == "role-implementer"
+    index, = (project.data / "chat-roles").glob(".last-role-*")
+    original = index.read_bytes()
+    (project.folder / "src").mkdir()
+    (project.folder / "src/app.py").write_text("pass")
+    sender = "one"
+    for step, agent in enumerate(("tester", "reviewer"), 3):
+        offer = cli("handoff", sender, "--text", "Ready", "--assigned-paths", "src")
+        assert offer["step"] == step and offer["role_id"] == "role-" + agent
+        assert offer["admit"] == cli("handoff", sender, "--text", "Ready")["admit"]
+        assert "<AGENT_ID>" in offer["admit"]
+        if step == 3:
+            assert not project.fire()
+            once = """from pipeline import session_gate as gate
+read = gate.read_session_record
+seen = []
+def counted(path):
+    seen.append(path.name)
+    return read(path)
+gate.read_session_record = counted
+gate.main(['--org', 'demo', 'PreToolUse'])
+assert seen == ['one.json'], seen
+"""
+            reply = project.run("-c", once, event=dict(session_id=CHAT, agent_id=agent, tool_name="Edit"))
+            assert "--claim-from one" in denied(reply)
+        else:
+            assert "--reviews " + sender in offer["admit"]
+        for tool in ("PowerShell", "Bash"):
+            reason = denied(project.fire(agent_id=agent, tool=tool, args={"command": "touch x"}))
+            assert f"If you were given the handoff from {sender}, claim it" in reason
+            command, = [line for line in reason.splitlines() if "--claim-from" in line]
+            assert "--auto-role" in reason.splitlines()[-1] and f"--claim-from {sender} " in command
+            assert f"--claude-session={CHAT}/{agent}" in command
+            for line in (command, offer["admit" if tool == "Bash" else "admit_powershell"]):
+                assert not project.fire(agent_id=agent, tool=tool, args={"command": line})
+        execute(command if step == 3 else offer["admit_powershell"].replace("<AGENT_ID>", agent),
+                agent_id=agent)
+        assert not project.fire(agent_id=agent)
+        if step == 3:
+            cached = once.replace("one.json", offer["child_session"] + ".json")
+            assert not project.run("-c", cached, event=dict(session_id=CHAT, agent_id=agent, tool_name="Edit"))
+        assert "--claim-from" not in denied(project.fire(agent_id="ordinary"))
+        assert not project.fire()
+        sender = offer["child_session"]
+        child = state(sender)
+        assert child["feature"] == before["feature"] and child["workflow_run_id"] == "one"
+        assert child["assigned_paths"] == ["src"] and child["step"] == step
+        assert child["role_id"] == "role-" + agent and child["claude_usage"]["agent"] == agent
+        if step == 4:
+            assert child["review_assignment"]["author_session"] == offer["brief"]["reviewed_session"]
+        cli("record", sender, "--actions", "[]")
+        denied(project.fire(agent_id=agent))
+    assert state("one")["role_id"] == before["role_id"] and not state("one").get("role_changes")
+    assert index.read_bytes() == original
+
+
+def test_parallel_handoffs_leave_ordinary_admission_last(project, execute):
+    denied(project.fire())
+    for sender, owner in (("one", CHAT), ("two", CHAT + "/other")):
+        project.admit(sender, owner)
+        project.run("-m", "pipeline.session_hook", "handoff", "--org", "demo", "--session", sender,
+                    "--text", "Ready", "--assigned-paths", "src")
+    records = project.data / "role-sessions"
+    os.utime(records / "one.json", (1, 1))  # Even an old record can carry a waiting offer.
+    reason = denied(project.fire(agent_id="unrelated", tool="Bash", args={"command": "touch x"}))
+    claims = [line for line in reason.splitlines() if "--claim-from" in line]
+    assert len(claims) == 2 and all(f"--claude-session={CHAT}/unrelated" in line for line in claims)
+    assert all(any(f"--claim-from {sender} " in line for line in claims) for sender in ("one", "two"))
+    ordinary = reason.splitlines()[-1]
+    assert "--auto-role" in ordinary and "--claim-from" not in ordinary
+    execute(ordinary.replace("<new unique session ID>", "own").replace("<task>", "Implement login")
+            .replace("<paths>", "src"), agent_id="unrelated")
+    assert not project.fire(agent_id="unrelated")
+    assert denied(project.fire(agent_id="fresh")).count("--claim-from") == 2
+    for sender, flag in (("one", "completed"), ("two", "cancelled")):
+        path = records / f"{sender}.json"
+        path.write_text(json.dumps({**json.loads(path.read_bytes()), flag: True}))
+    assert "--claim-from" not in denied(project.fire(agent_id="fresh"))
