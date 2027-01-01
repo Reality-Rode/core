@@ -45,13 +45,14 @@ If an `AGENTS.md` file tells Codex to run `session_hook admit` and `record`, rem
 
 ## Work as usual
 
-- **Your first message chooses a role**, and Codex is told its rules. Later messages keep the role.
+- **Name a role to get it**, at the start or later: "Start as the producer", "switch to QA", "be the 3D character artist". Small typos are fine. This also works for "Organization Manager" in a folder that is assigned to a team. Otherwise your first message chooses a role. Later messages keep it.
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
-- **Other commands, including tests, need your permission** in these roles. Codex shows you the command and a code. Reply with only `allow <code>` if you expected it. For a tool from another server, this allows every call to that tool. This lasts until the task, role or assigned paths change.
+- **Reading, plain test runs and RealityRode's own commands run without a question** in these roles. Tests run your project's code, and the record reports files that they change. For any other command, Codex shows you the command and a code. Reply with only `allow <code>` if you expected it. For a tool from another server, this allows every call to that tool. This lasts until the task or role changes.
 - In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
 - **If a role has assigned paths**, patches to other files are stopped. Other shell commands can still write there, and the record reports it.
 - **A finished task** is recorded by Codex with its outcome, or with `$realityrode:complete`. Codex may ask you to allow the command, because it saves outside your project. If a chat ends or goes quiet for a day with an unfinished task, another chat saves it with an unknown outcome after one of its replies.
-- **For a new task or another role**, ask Codex. Its session notes hold the commands.
+- **For a new task**, ask Codex.
+- **To keep or send a chat**, ask Codex to copy it into a log. It saves your messages and its replies as one Markdown file in the RealityRode records, without tool output. Known forms of secrets are removed, but read the file before you send it.
 - **Agents** that Codex starts get their own role and record. In a game project, an agent without its own role takes the chat's role. An agent may edit the chat's folders if its role allows that. See [role agents](#role-agents) to choose the role by name.
 - **A session that grows too large** gets a warning during the work, by default at 100,000 and 150,000 tokens. You and Codex both see it. Compacting clears it.
 

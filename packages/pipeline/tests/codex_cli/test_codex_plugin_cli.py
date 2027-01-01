@@ -308,11 +308,13 @@ def _write(call_id, path):
 def test_a_reviewers_edits_are_stopped_until_the_user_allows_one(codex, checkout, installed):
     doctor = re.search(r"```\n(.+)\n```", next(codex.home.rglob("skills/check/SKILL.md")).read_text(encoding="utf-8"))[1]
     run = codex.run("Review the login form", _calls(
-        patch("patch", "*** Add File: patch.txt", "+x"), _write("shell", "shell.txt"), call("read", "exec_command", cmd="git log --oneline"),
+        patch("patch", "*** Add File: patch.txt", "+x"), _write("first", "shell.txt"), _write("shell", "shell.txt"),
+        call("read", "exec_command", cmd="git log --oneline"),
         call("check", "exec_command", cmd=doctor)))
     last = run.requests[-1]
     assert "may not edit files" in last.result("patch") and "first" in last.result("read")
     assert "RealityRode is active" in last.result("check")
+    assert "these need no approval" in last.result("first").lower() and "allow " not in last.result("first")
     assert [path.name for path in codex.project.glob("*.txt")] == []
     codex.run(re.search("allow [0-9a-f]{8}", last.result("shell"))[0], _calls(_write("again", "shell.txt"), _write("other", "other.txt")),
               resume=run.session)

@@ -68,7 +68,8 @@ class Host:
     def assign(self, paths):
         """Hand the session to an implementer with these paths, as a coordinator does."""
         self.prompt()
-        assert self.command("role", "--session", SESSION, "--role", "role-coordinator")[0] == 0
+        code, output = self.command("role", "--session", SESSION, "--role", "role-coordinator")
+        assert code == 0, output.err
         assert session_hook.main([*self.options(), "handoff", f"--session={SESSION}", "--text=Build it", f"--repo={self.project}",
                                   f"--assigned-paths={paths}"]) == 0
         assert self.session()["role_id"] == "role-implementer"
@@ -110,6 +111,8 @@ def test_first_prompt_admits_and_returns_the_pack_in_the_wrapper(host):
     saved = host.session()
     assert reply["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert saved["pack_text"] in context(reply)
+    assert "Roles that the user can name:" in context(reply)
+    assert "Roles that the user can name:" not in context(host.fire("SubagentStart"))
     assert saved["role_id"] == "role-implementer" and saved["provider"] == "anthropic"
     assert saved["workflow_run_id"] == SESSION
     assert "systemMessage" not in reply and host.runs() == []
@@ -273,6 +276,19 @@ def test_resume_and_compaction_add_the_pack_again(host):
     host.prompt()
     for source in ("compact", "resume"):
         assert host.session()["pack_text"] in context(host.fire("SessionStart", source=source))
+
+
+def test_long_launcher_keeps_the_save_command_and_required_policies(host):
+    host.prompt()
+    adapter = host.adapter()
+    adapter.launcher = ["python", "-B", "tools/" + "long folder/" * 60 + "realityrode.py", "hook"]
+    state = adapter.load(SESSION)
+    reply = {"role_id": "role-reviewer", "pack_text": "Required policy " + "x" * 4200}
+    text = adapter.context(SESSION, state, reply)
+    assert len(text) <= claude_hook.CONTEXT_LIMIT
+    assert reply["pack_text"] in text
+    assert adapter.command("save-chat", "--session", SESSION) in text
+    assert "replace `complete`" in text
 
 
 def test_a_long_handoff_moves_to_a_file_and_policies_stay(host, capsys):
@@ -1133,7 +1149,7 @@ def test_paths_are_relative_to_the_top_of_the_repository(host):
     "find src -maxdepth 2 -type f | head", "git diff HEAD^ -- src", "Get-Content -Raw src/a.py | Select-Object -First 80",
     "Get-ChildItem -Recurse -File | Sort-Object Length | Select-Object FullName,Length | Format-Table",
     "git status --short --branch; git branch -a; git remote; git ls-files | Select-Object -First 50",
-    "git branch -vv --all", "git branch --list", "git remote -v",
+    "git -C . status", "git branch", "git branch -vv --all", "git branch --list", "git remote -v",
 ])
 def test_a_reviewer_can_read_through_the_shell(host, command):
     host.prompt(REVIEW)
@@ -1142,7 +1158,7 @@ def test_a_reviewer_can_read_through_the_shell(host, command):
 
 
 @pytest.mark.parametrize("command", [
-    "echo x > a.py", "git commit -m x", "git -C . status", "git diff --output=a", "git diff --outp a", 'git diff "--out"put=a',
+    "echo x > a.py", "git commit -m x", "git diff --output=a", "git diff --outp a", 'git diff "--out"put=a',
     "git diff --out\\put=a", "git diff --ext-diff", "git grep -Oless x", "git grep --open-files-in-pager=x y", "rg --pre x y",
     "cat a | tee b", "cat a & rm b", "cat $(rm a)", "cat `rm a`", "cat a\nrm b", "ls;", "", "sed -i s/a/b/ a", "find . -delete",
     "sed -n 1p -i a", "sed -n '1p' \"-\"i a", "sed -n '1,5w b' a", "sed -n 1e a", "sed -n -f a b", "sed -n 1p *", "sed 1p a", "sed -n",
@@ -1150,12 +1166,12 @@ def test_a_reviewer_can_read_through_the_shell(host, command):
     "Get-Content a | Select-Object { rm b }", "Get-Content a | Out-File b", "sort -o a b",
     "sed -n 1p a,-i", "sed -n 1p 'a',-i", "sed -n 1p a,'-i'", "find .,-delete", "find . -name a,-delete", "git diff a,--output=b",
     "rg x a,--pre=b", "sed -n 1p ^-i a", "find . ^-delete", "git diff --o^utput=a", "git diff ^--output=a",
-    "pytest", "cat a 2>b", "cat a 2>&1x", "Get-Content a | Set-Content b", "ls (rm a)", "& rm a",
+    "pytest -p example", "cat a 2>b", "cat a 2>&1x", "Get-Content a | Set-Content b", "ls (rm a)", "& rm a",
     # Quotes that end earlier in one shell than in another, or that still run something.
     'echo \\"; rm x; echo "a"', 'echo "a\u201d; rm x; echo \u201cb"', 'echo "$(rm x)"', 'echo "a" ; rm x ; echo "b"',
     "echo \"it's\"; rm x; echo 'a'", 'git log --% "a\' | rm x \'"', "git branch new", "git branch --show-current new",
     "git branch -D old", "git branch -a -d old", "git branch -m new", "git branch -r -d origin/old", "git branch -av new",
-    "git remote add x y", "git remote -v update", "git remote prune origin", "git branch", "git branch --edit-description",
+    "git remote add x y", "git remote -v update", "git remote prune origin", "git branch --edit-description",
     "git --no-pager commit", 'git diff "--output=a|b"', 'echo "a; rm x',
 ])
 def test_the_user_decides_about_other_shell_commands(host, command):
@@ -1176,7 +1192,8 @@ def test_a_limited_session_can_finish_but_not_lift_its_limits(host):
         assert host.policy("Bash", command=command)[0] == "ask"
     host.command("complete", "--session", SESSION, "--outcome", "passed")
     host.assign("src/")
-    assert host.policy("Bash", command=lift)[0] == "ask"
+    assert host.policy("Bash", command=lift)[0] is None  # Already the implementer in src/.
+    assert host.policy("Bash", command=lift.replace("role-implementer", "role-reviewer"))[0] is None
     assert host.policy("Bash", command="pytest > log")[0] is None
 
 
@@ -1238,11 +1255,11 @@ def test_a_read_only_session_is_told_so_in_its_notes(host):
     assert "Edit only these" in adapter.context(SESSION, state, reply | paths | {"docs_only": True})
 
 
-def test_assign_always_asks_and_requires_a_studio_ticket(host):
+def test_assign_requires_a_studio_ticket(host):
     host.prompt()
     command = host.adapter().command("assign", "--session", SESSION, '--paths "src/units/,tests/"')
     decision, reason = host.policy("Bash", command=command)
-    assert decision == "ask" and "src/units/ and tests/" in reason
+    assert decision == "deny" and "Studio ticket" in reason
     for other in ("$folder", "`pwd`", "src/;echo x", "src/ > file"):
         assert "could go around" in host.policy("Bash", command=command.replace("tests/", other))[1]
     assert host.policy("Bash", command="python -m pipeline.session_hook assign --session x --assigned-paths src/")[0] == "ask"
@@ -1431,7 +1448,7 @@ def test_a_request_for_two_reviews_tells_the_user_about_the_second(host):
 
 def test_chat_feature(host):
     hint = f'feature --session {SESSION} --name "<name or id>"'
-    assert hint in context(host.prompt())
+    assert hint + " --new" in context(host.prompt())
     assert "feature --session" not in context(host.fire("SubagentStart"))
     command = ("feature", "--session", SESSION, "--name")
     code, result = host.command(*command, "Login form", "--new")

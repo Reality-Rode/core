@@ -29,9 +29,9 @@ The plugin also connects the RealityRode knowledge server. If your settings alre
 
 ## Work as usual
 
-- **Your first message chooses a role**, and the model is told its rules with every request. Later messages keep the role.
+- **Name a role to get it**, at the start or later: "Start as the producer", "switch to QA", "be the 3D character artist". Small typos are fine. This also works for "Organization Manager" in a folder that is assigned to a team. Otherwise your first message chooses a role. Later messages keep it.
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
-- **Other commands, including tests, need your permission** in these roles. The model shows you the command and a code. Reply with only `allow <code>` if you expected it. For a tool from another server, this allows every call to that tool. This lasts until the task or role changes.
+- **Reading, plain test runs and RealityRode's own commands run without a question** in these roles. Tests run your project's code, and the record reports files that they change. For any other command, the model shows you the command and a code. Reply with only `allow <code>` if you expected it. For a tool from another server, this allows every call to that tool. This lasts until the task or role changes.
 - **If a role has assigned paths**, edits to other files are stopped. Other shell commands can still write there, and the record reports it.
 - **A finished task** is recorded by the model with its outcome, or with `/realityrode-complete`. A task that is never completed is saved later with an unknown outcome.
 - **For a new task or another role**, ask for it. The session notes hold the commands.

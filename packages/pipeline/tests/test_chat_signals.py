@@ -351,12 +351,14 @@ def test_a_wait_that_can_not_be_saved_names_no_local_folder(chat, monkeypatch, c
         assert reply == {"ok": False, "error": "This could not be saved. Check --org and --repo, then try again."}
 
 
-def test_a_read_only_role_can_run_waiting_but_not_share(chat):
+def test_a_read_only_role_can_run_waiting_and_share(chat):
     chat.prompt("Review the login diff")
     command = chat.adapter().command
     assert chat.policy("Bash", command=command("waiting", f"--session {SESSION}", "--name a-b"))[0] is None
     assert chat.policy("Bash", command=command("complete", f"--session {SESSION}", "--outcome passed --name a-b"))[0] is None
-    for unsure in (command("waiting", f"--session {SESSION}; rm x"), command("share", f"--session {SESSION}", "--file a.png")):
+    share = command("share", f"--session {SESSION}", "--file a.png")
+    assert chat.policy("Bash", command=share)[0] is None
+    for unsure in (command("waiting", f"--session {SESSION}; rm x"), share + "; rm x"):
         assert chat.policy("Bash", command=unsure)[0] == "ask"
 
 

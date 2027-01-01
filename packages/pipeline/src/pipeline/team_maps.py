@@ -257,7 +257,19 @@ def _legacy_flow(fm: dict, roles: dict[str, dict]) -> dict:
                 raise ValueError("Invalid legacy completion hook")
             completion = f"Final handoff runs the {hook} completion hook."
     recovery = f"Default rework returns to {target}." if returns else ""
-    return {"steps": steps, "returns": returns, "communication": None,
+    # A derived team also works with specialists outside the handoff sequence.
+    participants = {}
+    if fm.get("id") == "game-delivery":
+        tickets = fm.get("ticket_roles")
+        if isinstance(tickets, dict):
+            participants["ticket_roles"] = [role for role in tickets if role in roles]
+        editors = fm.get("docs_editors")
+        if isinstance(editors, dict):
+            participants["docs_editors"] = {
+                team: [role for role in names if isinstance(role, str) and role in roles]
+                for team, names in editors.items() if _safe_id(team) and isinstance(names, list)
+            }
+    return {**participants, "steps": steps, "returns": returns, "communication": None,
             "completion": completion, "recovery": recovery, "monitor": monitor}
 
 
@@ -296,6 +308,7 @@ def _managed_flow(fm: dict, roles: dict[str, dict], policy_ids: Collection[str],
 
 def export_teams(teams: list[OrgTeam], current_map: dict) -> list[dict]:
     current_roles = {role["id"] for role in current_map.get("roles", [])}
+    flows = {flow["id"]: flow for flow in current_map.get("workflows", [])}
     workflow_roles = {
         workflow["id"]: [step["role"] for step in workflow["steps"]]
         for workflow in current_map.get("workflows", [])
@@ -310,7 +323,10 @@ def export_teams(teams: list[OrgTeam], current_map: dict) -> list[dict]:
         ]
         if team.derive_roles:
             role_ids = list(dict.fromkeys(
-                role_id for workflow_id in workflow_ids for role_id in workflow_roles[workflow_id]
+                role_id for workflow_id in workflow_ids
+                for role_id in (*workflow_roles[workflow_id], *flows[workflow_id].get("ticket_roles", ()),
+                                *flows[workflow_id].get("docs_editors", {}).get(team.id, ()))
+                if role_id in current_roles
             ))
         else:
             role_ids = [role_id for role_id in team.role_ids if role_id in current_roles]
