@@ -1082,7 +1082,8 @@ class Adapter:
                 owner["handoff_source"] = args.session
                 owner["handoff_agent"] = reply["agent"]
                 self.save(parent, owner)
-                return (f"Coordinator: start a fresh {reply['agent']} agent. Do not edit for it. "
+                history = "Turn off inherited history if you can. " if self.app == "Codex" else ""
+                return (f"Coordinator: start a fresh {reply['agent']} agent. {history}Do not edit for it. "
                         "Supply missing task details and acceptance criteria. Pass only this brief, without chat history. "
                         "Keep follow-ups with that agent.\n" + json.dumps(reply["brief"], ensure_ascii=False))
             changed = state.get("role") != reply["role_id"]

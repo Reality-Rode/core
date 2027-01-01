@@ -12,7 +12,8 @@ A handoff in Claude Code or Codex now gives the next role's work to a fresh agen
 - The chat that handed off can't edit for the next role. Its `role` command takes the work back. Follow-ups go to the same agent.
 - If no agent is installed for the role, the chat continues in place as before and says so.
 - When a role changes inside a chat, the session and its run record save the old role, the new role, the cause and the time. Nothing is blocked for it.
-- `handoff` accepts `--acceptance`, and the Codex plugin gets a handoff skill.
+- `handoff` accepts `--acceptance` for the checks the next role must meet.
+- The project instructions that Studio writes into `AGENTS.md` tell agents to name the feature when they start a session, link reviews with `--reviews`, and add the chat ID in Claude Code. This includes #271.
 
 ## Why
 
@@ -23,6 +24,7 @@ When one chat plays several roles, each role also sees the messages and files of
 - **Claude Code and Codex hooks:** a handoff needs the app to start the named agent, because a hook can't open a chat.
 - **Studio projects and manual sessions:** these still continue in place. Manual `session_hook handoff` adds the brief to its reply.
 - **Codex:** the docs say that a clean context can't be guaranteed for its helper agents.
+- **Project instructions:** Studio offers an update for projects that already have them.
 - Not tried in a live chat yet.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

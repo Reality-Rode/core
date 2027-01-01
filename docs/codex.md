@@ -57,7 +57,7 @@ If an `AGENTS.md` file tells Codex to run `session_hook admit` and `record`, rem
 
 ## Handoffs
 
-Use `$realityrode:handoff` after checking the work. The hook records the current role and returns a brief for the next named agent. The host has to start the agent. Hooks cannot open a new top-level chat, and RealityRode cannot guarantee a clean context for Codex helpers. Give the agent only the brief and any missing task details. Leave its edits to it. Send follow-ups to the same agent.
+After checking the work, ask Codex to hand off to the next role. The handoff command in its session notes records the current role and returns a brief for the next named agent. The host has to start the agent. Hooks cannot open a new top-level chat, and RealityRode cannot guarantee a clean context for Codex helpers. Give the agent only the brief and any missing task details. Leave its edits to it. Send follow-ups to the same agent.
 
 The agent receives its own session, role pack and record in the same workflow run. The coordinator can use its handoff command again after the agent finishes. If the role has no installed agent, the command says so and returns the pack in place. A role change after delivery appears in `role_changes` in the session and its next run record.
 
