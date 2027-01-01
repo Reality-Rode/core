@@ -3,26 +3,25 @@ _Requested by **Benjamin** · [project thread](https://claude.ai/code/project/ch
 
 ## Summary
 
-A plain request for work in a game project now starts in a role that can do it. Before, "Import the walls and gates from the finished branch" started as a reviewer and "Model the new figure in Blender and export it" could start as a security reviewer. Neither may edit, and a game chat can't change its role later.
+A record now names the files that a chat changed in another worktree of the same repository. Before, a chat that started in one folder and worked in a separate worktree got a record without any changed file. A plain list of actions is also stored as separate actions now.
 
 ## Changes
 
-- When the first message asks to make, change, fix, import, export or merge something, the chat starts in the best match among the roles that may edit: the workflow's steps and the specialists with tickets.
-- If several specialists fit, the one that is clearly ahead gets the work. If none is ahead, the first step still gets it, as before.
-- If no editing role stands out, the chat starts in the first step that may edit code.
-- Programming work stays with the workflow's own roles, also when it mentions a specialist's subject, such as "Fix the bug where units walk through walls".
-- Messages that name a role, ask for a plan, review, test, security check or explanation, or rule out edits keep the present choice. Other organizations choose as before.
+- The Git check in a record has a new list, `reported_worktree_edits`, with the worktree's folder name and the path in it. The chat app reported these edits and Git did not check them, so they never change whether the check passed.
+- Files in other repositories, outside any repository or in a removed worktree are not listed. No full path is saved.
+- `session_hook record --actions "read_file,edit_file"` stores two actions instead of one. JSON input works as before.
 
-The role still starts without folders, so the user approves those first. The files of the Codex plugin don't change, so nobody has to repeat its setup or trust its hooks again.
+The dashboard loads the new list but doesn't show it yet. The files of the Codex plugin don't change, so nobody has to repeat its setup or trust its hooks again.
 
 ## Why
 
-"Model" matched the security role's `threat-model` tag, and "branch" and "merge" are review words. In other organizations a clear change request already started in a role that may edit, but a game project skipped that step.
+The Git check covers only the folder where the chat started, and the Codex app often makes a worktree for its changes. The hook already knew the edited files, but nothing used those paths.
 
 ## Subsystem Impact
 
-- **Pipeline:** the start role for a Studio organization in `session_hook.py`.
-- **Tests:** the reported messages, each exception, a clear lead, a tie, a game project without specialists and another organization. The affected tests pass.
+- **Pipeline:** `record` in `session_hook.py` and a helper in `studio_worktrees.py`. What a role may edit stays the same.
+- **Records:** old records without the list load as before.
+- **Tests:** edits in another worktree, in both places, in an unrelated repository, outside any repository and in a removed worktree, and the three forms of the action list. The affected tests pass.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 

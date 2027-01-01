@@ -57,6 +57,25 @@ def find(project: Path, folder: Path) -> Path | None:
         return None
 
 
+def reported_edits(folder: Path, resources: list[str]) -> list[dict[str, str]]:
+    """Describe edit paths in other registered worktrees without inspecting their changes."""
+    found = set()
+    for resource in resources:
+        path = folder / resource
+        if path.is_relative_to(folder) and ".." not in path.parts:
+            continue
+        try:
+            path = path.resolve()
+            if path.is_relative_to(folder):
+                continue
+            root = find(folder, path.parent)
+            if root is not None:
+                found.add((root.name, path.relative_to(root).as_posix()))
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return [{"worktree": name, "path": path} for name, path in sorted(found)]
+
+
 def writes_elsewhere(folder: Path, resources: list[str]) -> list[str]:
     """Return reported writes to the project's other checkouts, which this folder's Git check can't see."""
     found = set()
