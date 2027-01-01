@@ -23,6 +23,7 @@ export function holdReason(
   if (reviewError) return reviewError;
   const outOfOrder = orderHold(detail.order, recordName, ahead);
   if (outOfOrder) return outOfOrder;
+  if (detail.workflow_error) return detail.workflow_error;
   if (detail.hidden_text) return "Part of it looks like a secret and is hidden, so it cannot be reviewed in full here.";
   if (detail.security_weakening_detected ?? proposal.security_weakening_detected) {
     return isOwnerReviewed(proposal) ? "It removes a safeguard, so it cannot be approved."

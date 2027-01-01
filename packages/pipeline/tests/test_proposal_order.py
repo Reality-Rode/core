@@ -148,6 +148,55 @@ def test_a_workflow_that_lost_its_role_can_still_be_opened(org):
     assert discard_proposal(org.knowledge_dir, flow)["ok"]
 
 
+def test_a_closed_workflow_can_be_opened_after_its_role_was_discarded(org):
+    role = stage(org, "role", "role-new")
+    flow = stage(org, "workflow", "flow-new", steps=["role-new"])
+    for pid in (role, flow):
+        discard_proposal(org.knowledge_dir, pid)
+    review = get_proposal(org.knowledge_dir, flow, include_preview=True, org=org)
+    assert "role-new" in review["diffs"]["workflows/flow-new.md"] and "workflow_error" not in review
+
+
+def test_a_role_edit_that_waits_still_goes_before_a_policy_attached_to_it(org):
+    assert approve(org, stage(org, "role", "role-live"))["ok"]
+    org = resolve_org(org.code_root, org.org_id)
+    attached = stage(org, "policy", "policy-attached", attach=["role-live"])
+    needed = stage(org, "policy", "policy-needed")
+    edit = stage(org, "role", "role-live", "Better text.", required_ids=["policy-needed"])
+    assert order(org) == [needed, edit, attached]
+    # The owner can still put the attached policy first.
+    assert move_proposal(org.knowledge_dir, attached, 1, order(org), org) == order(org) == [attached, needed, edit]
+
+
+def test_a_workflow_cannot_use_a_proposed_role_that_starts_later(org):
+    flow_role = stage(org, "role", "role-new")
+    flow = stage(org, "workflow", "flow-new", steps=["role-new"])
+    stage(org, "role", "role-new", pid=flow_role, effective_from="2999-01-01")
+    with pytest.raises(ValueError, match="Choose an active role"):
+        stage(org, "workflow", "flow-other", steps=["role-new"])
+    for _ in range(2):  # While the role is a proposal, and after it was approved.
+        review = get_proposal(org.knowledge_dir, flow, include_preview=True, org=org)
+        assert "Choose an active role" in review["workflow_error"] and review["diffs"]
+        if review["order"]["waiting_on"]:
+            assert approve(org, flow_role)["ok"]
+            org = resolve_org(org.code_root, org.org_id)
+    with pytest.raises(ValueError, match="Choose an active role"):
+        promote_proposal(org.knowledge_dir, flow, org=org)
+
+
+def test_a_workflow_edit_waits_for_a_role_that_has_to_be_added_again(org):
+    for pid in (stage(org, "role", "role-back"), stage(org, "workflow", "flow-live", steps=["role-back"])):
+        assert approve(org, pid)["ok"]
+        org = resolve_org(org.code_root, org.org_id)
+    (org.knowledge_dir / "roles" / "role-back.md").unlink()
+    role = stage(org, "role", "role-back")
+    edit = stage(org, "workflow", "flow-live", "Better text.", steps=["role-back"])
+    assert [item["id"] for item in plan(org.knowledge_dir, org)[edit]["waiting_on"]] == [role]
+    discard_proposal(org.knowledge_dir, role)
+    assert plan(org.knowledge_dir, org)[edit]["missing"] == [{"kind": "role", "target_id": "role-back"}]
+    assert get_proposal(org.knowledge_dir, edit, include_preview=True, org=org)["diffs"]
+
+
 def test_a_workflow_waits_for_its_watchdog_role():
     workflow = {"steps": ["role-a"], "watchdog": {"role": "role-b"}, "required_ids": ["policy-a"]}
     assert references("workflow", workflow) == {("role", "role-a"), ("role", "role-b"), ("policy", "policy-a")}

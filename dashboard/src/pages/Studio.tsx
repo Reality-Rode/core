@@ -434,10 +434,12 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
     [catalogWorkflows, map, preferred]);
   const [proposals, setProposals] = useState<AuthoringProposal[] | null>(null);
   // A first workflow can use a role that is still a proposal. Teams list only live roles.
-  const proposedRoles = useMemo(() => map || roles.length ? [] : (proposals ?? [])
-    .filter(row => row.status === "staged" && row.kind === "role").map(row => ({ id: row.target_id })), [map, roles, proposals]);
-  const defaults = useMemo(() => studioDraftDefaults([...scopedDefinitions(roles, activeRoles), ...proposedRoles], policies, map),
-    [roles, activeRoles, proposedRoles, policies, map]);
+  const usableRoles = useMemo(() => scopedDefinitions(roles, activeRoles), [roles, activeRoles]);
+  const proposedRoles = useMemo(() => map || usableRoles.length ? [] : (proposals ?? [])
+    .filter(row => row.status === "staged" && row.kind === "role" && !roles.some(role => role.id === row.target_id))
+    .map(row => ({ id: row.target_id })), [map, usableRoles, roles, proposals]);
+  const defaults = useMemo(() => studioDraftDefaults([...usableRoles, ...proposedRoles], policies, map),
+    [usableRoles, proposedRoles, policies, map]);
   const [proposalsError, setProposalsError] = useState<string | null>(null);
   const [configuredProviders, setConfiguredProviders] = useState<DrafterProvider[]>([]);
   const [providersError, setProvidersError] = useState<string | null>(null);
@@ -676,14 +678,14 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   }, [authoringEnabled]);
 
   useEffect(() => {
-    if (activeTab !== "proposals" && !(activeTab === "workflows" && catalogReady && !map && !roles.length)) return;
+    if (activeTab !== "proposals" && !(activeTab === "workflows" && catalogReady && !map && !usableRoles.length)) return;
     let current = true;
     queueMicrotask(() => { if (current) void refreshProposals(); });
     return () => {
       current = false;
       proposalListRequest.current?.abort();
     };
-  }, [activeTab, catalogReady, map, roles.length, refreshProposals]);
+  }, [activeTab, catalogReady, map, usableRoles.length, refreshProposals]);
 
   const needsProviders = draftOpen || (proposalDetail?.proposal.status === "staged" && !ownerReview);
   useEffect(() => {
@@ -1186,7 +1188,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const blockersClear = checksProposalRuns && canPromoteProposal(proposalRuns.runs,
     proposalRuns.checking || proposalRuns.verifying || Boolean(proposalRuns.mutation), proposalRuns.sessions.length);
 
-  const orderBlock = orderHold(proposalDetail?.order, proposalRecordName);
+  const orderBlock = orderHold(proposalDetail?.order, proposalRecordName) ?? proposalDetail?.workflow_error;
 
   const handlePromote = async () => {
     if (!proposalDetail || busy) return;

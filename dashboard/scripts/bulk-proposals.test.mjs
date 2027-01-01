@@ -33,6 +33,7 @@ const hold = (item, others = [], blockers = clear) =>
 test("a proposal is held back unless its whole review allows approval", () => {
   assert.equal(hold(detail("one"), [detail("two")]), null);
   assert.match(holdReason({ error: "Offline" }, [], "alpha", nameOf), /Could not load.*Offline/);
+  assert.equal(hold({ ...detail("a", "workflow"), workflow_error: "Choose an active role" }), "Choose an active role");
   assert.match(hold(detail("one", { proposal: { status: "discarded" } })), /already discarded/);
   assert.match(hold(detail("one", { security_weakening_detected: true })), /Open it to confirm/);
   assert.match(hold(detail("one"), [], null), /Could not check/);

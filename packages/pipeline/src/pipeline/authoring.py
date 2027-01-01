@@ -1186,10 +1186,20 @@ def get_proposal(
     if include_preview and meta["kind"] == "workflow" and not artifact.strip():
         raise ValueError("The workflow proposal has no definition to validate")
     if include_preview and meta["kind"] == "workflow":
+        from .proposal_order import proposed_ids
+        from .workflow_draft import validate_authoring_workflow
+
         _add_order(result, knowledge_dir, org)
-        if result.get("order", {}).get("missing"):
-            # It can't be validated without them, but the owner must still be able to read, edit or discard it.
-            kdir = Path(knowledge_dir).resolve()
+        kdir = Path(knowledge_dir).resolve()
+        try:
+            validate_authoring_workflow(
+                kdir, meta["target_id"], artifact, team_id=meta.get("workflow_team_id"), proposed=proposed_ids(kdir),
+            )
+        except ValueError as exc:
+            # A role it uses can be discarded or stop being active. The owner must still be able to read,
+            # edit or discard it, and to read it after it is closed.
+            if meta.get("status") == "staged":
+                result["workflow_error"] = str(exc)
             relpath = str(meta["target_relpath"])
             target = _confined_path(kdir, relpath)
             diff = _unified_diff(relpath, target.read_text(encoding="utf-8") if target.is_file() else "", artifact)
@@ -1409,6 +1419,8 @@ def _promote_proposal(
 
     require_ready(kdir, proposal_id, org)
     bundle = get_proposal(kdir, proposal_id, evals_dir=edir, include_preview=True, org=org)
+    if "workflow_error" in bundle:
+        raise ValueError(bundle["workflow_error"])
     meta = dict(bundle["proposal"])
     if not reviewed and (
         "manager_scope" in meta or "feedback_scope" in meta or "policy_scope" in meta

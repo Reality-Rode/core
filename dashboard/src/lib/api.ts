@@ -614,6 +614,8 @@ export type AuthoringProposalDetail = {
   policy_review_error?: string;
   review_revision?: string;
   order?: ProposalOrder;
+  /** Why this workflow can't be approved as it is. Its difference is still shown. */
+  workflow_error?: string;
   live_changed?: boolean;
   restore_outdated?: boolean;
   hidden_text?: boolean;

@@ -10,12 +10,14 @@ moves are saved. Callers that change anything hold the organization's authoring 
 from __future__ import annotations
 
 import json
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from . import authoring
 from .injector import _parse_frontmatter
 from .org_resolver import OrgPaths
+from .role_injection_export import _date_iso
 
 ORDER_FILE = "order.json"
 _RANK = {"policy": 0, "role": 1, "workflow": 2}
@@ -64,13 +66,18 @@ def _live_ids(kdir: Path) -> set[str]:
 
 
 def _new_references(kdir: Path, meta: dict[str, Any]) -> set[Ref]:
-    """References this proposal adds. A reference the live version already has is not this proposal's doing."""
-    draft = kdir / "proposals" / meta["id"] / "artifact.md"
-    wanted = references(meta["kind"], _frontmatter(draft))
+    """References that must be live before approval.
+
+    One that the live version already has is not this proposal's doing. But a workflow's steps are checked as a whole
+    each time, so those always count.
+    """
+    draft = _frontmatter(kdir / "proposals" / meta["id"] / "artifact.md")
+    wanted = references(meta["kind"], draft)
     if not wanted:
         return wanted
     relpath = meta.get("target_relpath") or authoring.default_target_relpath(meta["kind"], meta["target_id"])
-    return wanted - references(meta["kind"], _frontmatter(authoring._confined_path(kdir, relpath)))
+    old = references(meta["kind"], _frontmatter(authoring._confined_path(kdir, relpath)))
+    return wanted - (old - references(meta["kind"], {"steps": draft.get("steps")}))
 
 
 def _staged(kdir: Path) -> list[dict[str, Any]]:
@@ -81,9 +88,20 @@ def _staged(kdir: Path) -> list[dict[str, Any]]:
     ]
 
 
+def _active_when_approved(draft: object) -> bool:
+    today = date.today().isoformat()
+    if not isinstance(draft, dict):
+        return False
+    start, end = _date_iso(draft.get("effective_from")), _date_iso(draft.get("effective_to"))
+    return start <= today and (not end or end >= today)
+
+
 def proposed_ids(kdir: Path) -> set[Ref]:
-    """New documents that are still proposals."""
-    staged = {(meta["kind"], meta["target_id"]) for meta in _staged(kdir)}
+    """New documents that are still proposals and can be used as soon as they are approved."""
+    staged = {
+        (meta["kind"], meta["target_id"]) for meta in _staged(kdir)
+        if _active_when_approved(_frontmatter(kdir / "proposals" / meta["id"] / "artifact.md"))
+    }
     if not staged:
         return staged
     live = _live_ids(kdir)
@@ -115,21 +133,25 @@ def _arrange(kdir: Path, staged: list[dict[str, Any]], waits: dict[str, list[str
 
     metas = {meta["id"]: meta for meta in staged}
     order = [pid for pid in _saved_order(kdir) if pid in metas]
-    placed = set(order)
+    saved = {pid: index for index, pid in enumerate(order)}
     for meta in sorted(staged, key=default):
-        if meta["id"] not in placed:
+        if meta["id"] not in saved:
             rank = _RANK[meta["kind"]]
             after = [index for index, pid in enumerate(order)
                      if _RANK[metas[pid]["kind"]] <= rank or _attaches_after(kdir, meta, metas[pid])]
             before = [index for index, pid in enumerate(order) if _attaches_after(kdir, metas[pid], meta)]
             order.insert(before[0] if before else after[-1] + 1 if after else 0, meta["id"])
+    # Role edits that should go before the policy attached to them, unless the owner put the policy first.
+    edits = {pid: {
+        other for other in order if _attaches_after(kdir, metas[pid], metas[other])
+        and not (pid in saved and other in saved and saved[pid] < saved[other])
+    } for pid in order}
     # A later edit can add a dependency that the saved order does not respect.
     result: list[str] = []
     while order:
-        done = set(result)
-        result.append(order.pop(next(
-            (index for index, pid in enumerate(order) if done.issuperset(waits[pid])), 0,
-        )))
+        ready = [pid for pid in order if set(result).issuperset(waits[pid])] or order
+        result.append(next((pid for pid in ready if edits[pid].issubset(result)), ready[0]))
+        order.remove(result[-1])
     return result
 
 

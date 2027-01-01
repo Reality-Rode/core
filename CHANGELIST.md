@@ -10,7 +10,7 @@ Staged proposals in Studio now have order numbers. Policies come first, then the
 - Studio shows the number, what a proposal waits for and whether it needs another look. Arrows move a proposal, but not ahead of something it needs.
 - Bulk approval follows the order. If one is held back or fails, those that need it are not approved and the others continue.
 - The phone page lists proposals by number and holds back a proposal that is blocked or out of date.
-- A workflow proposal whose role was discarded can still be opened and discarded.
+- A workflow proposal whose role was discarded, or is not active yet, can still be opened and discarded. It shows why it can't be approved.
 - `pipeline.authoring list` includes each staged proposal's `order`, and `pipeline.authoring order` moves one.
 - `docs/policy-review.md` explains the order.
 

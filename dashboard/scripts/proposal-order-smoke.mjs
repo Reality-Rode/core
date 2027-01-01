@@ -17,7 +17,8 @@ async function fixture(root) {
     await writeFile(path.join(root, "orgs", org, "org.yaml"), `id: ${org}\nname: ${org}\nactive_roles: [${org === "alpha" ? "role-one" : ""}]\n`);
     await mkdir(path.join(root, "orgs", org, "data"));
     for (const id of safe) await cp(path.join(root, "shared", "policies", id, "1.0.0.md"), path.join(folder, id + ".md"));
-    if (org === "alpha") await writeFile(path.join(folder, "role-one.md"), doc(role("role-one")));
+    // In beta this role is not active, so its first workflow can only use a proposed one.
+    await writeFile(path.join(folder, "role-one.md"), doc(role("role-one")));
     // Written as an older version staged them, without a recorded live document.
     const staged = [
       ["workflow", "flow-new", "workflows/flow-new.md", { ...base("flow-new", "workflow"), steps: ["role-new"] }],
