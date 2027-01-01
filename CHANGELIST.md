@@ -1,28 +1,19 @@
 ## Summary
 
-A role can now say which provider and model its owner prefers, for every job or only small ones. RealityRode tells each session about a difference, can refuse it, and records what was used. Refs #209.
+A reviewer, planner or tester in Codex can now read files the way Codex usually does. Before, RealityRode refused commands such as `Get-Content file | Select-Object -First 80`, `sed -n '1,80p' file` and `find . -name '*.py'`, and the user had to answer `allow <code>` for each one.
 
 ## Changes
 
-- `knowledge/provider_preferences.py` defines and checks the new role field `provider_preferences`. An unknown provider or a badly formed model is refused.
-- `provider_preference.py` compares the preference with the session's provider, and after the work with the model that the application reported.
-- `session_hook.py` checks it at admission, handoff, role change and rework. A difference is a warning. With `require: true` the step is refused unless an exception with a reason is given.
-- A session also learns which other roles in its workflow belong to another provider, and `suggest-role` names the preferred one.
-- The Organization Manager has a new `org-edit prefer` operation. It previews or stages one decision as a proposal for each affected role. It also recognizes requests such as "send Grok the code reviews and small coding jobs".
-- Claude Code and Codex role agents use the preferred model. An agent is checked for its own role, not for the one that its text suggests.
-- The dashboard's session details show the preference, and organization packs keep it.
-- `docs/organization-manager.md` explains the field and its limits.
+- `claude_hook.py` accepts more PowerShell commands that only select, sort, measure or show what another command read.
+- `sed` passes only as `sed -n` with plain line numbers and file names. `find` passes only with tests for name, path, type and depth.
+- Everything else still goes to the user, including `sed -i`, `find -delete`, `find -exec`, `Out-File` and unquoted patterns that could turn into an option.
 
 ## Why
 
-A decision such as "Grok does the code reviews" stayed in the chat where it was made. Later sessions did not know it, and nothing reported when it was not followed.
+Codex has no separate tool for reading a file, so it reads through the shell. In a role that only reads, most of its first steps were stopped.
 
 ## Subsystem Impact
 
-Role definitions, session admission and the Organization Manager. Roles without a preference work as before, and no shipped role has one.
+The check before a tool call, for roles without edit rights. Claude Code, Codex, OpenCode and Grok Build share it. Roles that may edit work as before.
 
-- The preference is in the role, not in a file for the organization. It then uses the existing proposals, order and approval, and can be moved later.
-- A small job is one whose assigned files are all named and at most `max_files`. Without assigned files the size is unknown, and the rule is only mentioned.
-- `grok` and `grok-build` now mean the provider `xai`.
-
-Not included: managed workflow runs do not check preferences, and RealityRode can't see whether a provider is set up or has usage left. An exception is a recorded note, not a security check.
+Not changed: tests, `git -C`, variables and multi-line commands still need permission in these roles.
