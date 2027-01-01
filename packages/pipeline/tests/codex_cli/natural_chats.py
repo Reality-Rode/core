@@ -301,6 +301,7 @@ def play(rig, number, result, options, timeout):
                     if detail.get("permissionDecision") == "deny":
                         reason = detail["permissionDecisionReason"]
                         turn["refusals"].append(reason)
+                        turn.setdefault("refused_calls", []).append({"tool": reply.get("tool"), "reason": reason})
                         # Only an actual hook denial can request a grant, never quoted model or tool text.
                         for code in ALLOW.findall(reason.lower()):
                             if code in seen:

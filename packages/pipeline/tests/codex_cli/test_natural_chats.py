@@ -111,6 +111,8 @@ def test_folder_approval_and_timeout_recovery(tmp_path, monkeypatch):
     assert failed["errors"] == ["TimeoutExpired"]
     assert passed["passed"] and passed["codes"] == 1
     assert passed["turns"][1]["message"] == "allow 1234abcd"
+    [call] = passed["turns"][0]["refused_calls"]
+    assert call["tool"] == ["Bash", {"command": "assign"}] and "edit files in src" in call["reason"]
     assert "PASS" in (tmp_path / "chats.md").read_text(encoding="utf-8")
     assert len(set(homes)) == 2 and not any(path.exists() for path in homes)
 
