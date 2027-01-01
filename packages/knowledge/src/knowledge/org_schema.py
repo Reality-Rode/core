@@ -81,6 +81,17 @@ class Completion(StrictModel):
     changelist: bool = True
 
 
+def _plain_file(value: str) -> str:
+    """Accept one exact file in the project, as Git names it. No folder, pattern or spelling that differs between systems."""
+    parts = value.split("/")
+    if len(value) > 400 or not value.isprintable() or any(
+        not part or part in (".", "..") or part.endswith((" ", ".")) or part.startswith(" ")
+        or part.split(".")[0].casefold() in _DEVICES or re.search(r'[<>:"|?*\[\]~\\]', part) for part in parts
+    ) or parts[0].casefold() == ".git":
+        raise ValueError("Name each tool-written file exactly, relative to the project and with forward slashes")
+    return value
+
+
 class OrgTeam(StrictModel):
     id: str
     name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -129,6 +140,15 @@ class OrgManifest(TeamDirectory):
     shared_policies: list[SharedPolicy] = Field(default_factory=list)
     evals: EvalSettings = Field(default_factory=EvalSettings)
     completion: Completion = Field(default_factory=Completion)
+    # Files that the project's tools write by themselves. A change to one is recorded but does not fail a session.
+    tool_written_files: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("tool_written_files")
+    @classmethod
+    def exact_files(cls, values):
+        if len({value.casefold() for value in values}) != len(values):
+            raise ValueError("Tool-written files must be unique")
+        return [_plain_file(value) for value in values]
 
     @field_validator("id")
     @classmethod

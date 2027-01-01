@@ -9,9 +9,11 @@ import fnmatch
 import hashlib
 import ntpath
 import os
+import posixpath
 import re
 import stat
 import subprocess
+import unicodedata
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Iterable
 
@@ -641,8 +643,9 @@ def _document_changes_outside_scope(
 def _external_changes(
     root: Path, baseline: dict[str, Any], current: dict[str, Any], paths: list[str],
     attributed_paths: Callable[[dict[str, Any], list[str]], set[str]] | None, *, passive: bool, upstream: bool,
+    tool_files: Iterable[str] = (),
 ) -> dict[str, list[str]]:
-    """Explain observed changes without granting exemptions by path alone."""
+    """Explain observed changes. Only the files that the organization's owner listed are excused by their path alone."""
     index = "index" if passive else "worktree_index"
     if not paths or any(not isinstance(s.get(index), dict) for s in (baseline, current)):
         return {}
@@ -665,10 +668,78 @@ def _external_changes(
         authorized = remaining.intersection(attributed_paths(current, sorted(remaining)))
         if authorized:
             external["authorized_writer"] = sorted(authorized)
+            remaining.difference_update(authorized)
+    if listed := _tool_written(root, baseline, current, sorted(remaining.intersection(tool_files)), index, passive):
+        external["tool_written"] = listed
     # Do not explain away a later overwrite or a racing HEAD/index update.
     if external and snapshot(root, passive=passive) != current:
         return {}
     return external
+
+
+_PLAIN = "100644"
+
+
+def _tool_written(
+    root: Path, baseline: dict[str, Any], current: dict[str, Any], paths: list[str], index: str, passive: bool,
+) -> list[str]:
+    """Return the listed files that are plain files on disk and in Git.
+
+    A tool only writes content. It does not delete a file, put a link in its place or make it executable.
+    """
+    if not paths:
+        return []
+    before, after = (_modes(root, ["ls-tree", "-z", state["head_sha"]], paths, passive) for state in (baseline, current))
+    on_disk = _modes(root, ["diff-index", "-z", current["head_sha"]], paths, passive)
+    if before is None or after is None or on_disk is None:
+        return []
+
+    def plain(path: str) -> bool:
+        try:
+            if not inspect_broker_path(root, path):
+                return False
+        except (OSError, ValueError):
+            return False
+        if any(modes.get(path, _PLAIN) != _PLAIN for modes in (before, after, on_disk)):
+            return False
+        entry = current[index].get(path)
+        if entry is None:
+            return path in after
+        if entry == ["??"]:
+            return path not in before and path not in after and baseline[index].get(path) in (None, ["??"])
+        return (path in after or path not in before) and len(entry) == 2 and bool(
+            re.fullmatch(r"[ MA]{2}", entry[0]) and re.fullmatch(_PLAIN + r" [0-9a-f]+ 0", entry[1]))
+
+    return [path for path in paths if plain(path)]
+
+
+def _modes(root: Path, command: list[str], paths: list[str], passive: bool) -> dict[str, str] | None:
+    """Return each file's mode in a commit (ls-tree), or its current mode if it differs from the commit (diff-index)."""
+    result = _run_git(root, [*command, "--", *paths], passive=passive, strict_encoding=True)
+    if result is None or result.returncode:
+        return None
+    if command[0] == "ls-tree":
+        return {path: entry.split(" ", 1)[0] for entry, _, path in
+                (line.partition("\t") for line in result.stdout.split("\0") if line)}
+    fields = result.stdout.split("\0")
+    return {path: entry.split(" ")[1] for entry, path in zip(fields[::2], fields[1::2])}
+
+
+def same_file_name(path: str) -> str:
+    """Return one spelling for the names that open the same file, such as "a.txt." and "a.txt::$DATA" on Windows."""
+    parts = (part.split(":")[0].rstrip(" .") for part in path.replace("\\", "/").split("/"))
+    return unicodedata.normalize("NFC", "/".join(filter(None, parts))).casefold()
+
+
+def _may_mean(path: str, declared: Iterable[str]) -> bool:
+    """Return True if a reported path covers this file, or names it without its folder or under another one."""
+    path = same_file_name(path)
+    name = posixpath.basename(path)
+    declared = [same_file_name(item) for item in declared]
+    return is_declared(path, declared) or any(
+        posixpath.basename(item) == name or ("/" not in item and is_declared(name, [item]))
+        for item in declared
+    )
 
 
 def is_declared(path: str, declared: Iterable[str]) -> bool:
@@ -720,10 +791,12 @@ def check_turn_with_snapshot(
     docs_only: bool = False,
     attributed_paths: Callable[[dict[str, Any], list[str]], set[str]] | None = None,
     declared: Iterable[str] = (),
+    tool_files: Iterable[str] = (),
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Return the evaluation and the actual snapshot it compared against the baseline.
 
     Declared paths are those the checked session reports writing. Other unexplained changes have an unknown author.
+    Tool files are those that the organization's tools write by themselves. Reporting one as a write keeps it checked.
     """
     if docs_only and not passive:
         raise ValueError("Docs-only edits require passive Git enforcement")
@@ -759,11 +832,13 @@ def check_turn_with_snapshot(
     violations: list[str] = []
     reasons: list[str] = []
     evidence: dict[str, Any] = {}
+    declared = list(declared)
+    tool_files = [path for path in tool_files if not _may_mean(path, declared)]
 
     def without_external(paths: list[str], *, upstream: bool = False) -> list[str]:
         """Leave out changes that Git or another session's record explains."""
         external = {} if current is None else _external_changes(
-            root, baseline, current, paths, attributed_paths, passive=passive, upstream=upstream,
+            root, baseline, current, paths, attributed_paths, passive=passive, upstream=upstream, tool_files=tool_files,
         )
         if external:
             evidence["external"] = external
@@ -771,6 +846,9 @@ def check_turn_with_snapshot(
                 reasons.append("Git verified an upstream fast-forward during this turn.")
             if "authorized_writer" in external:
                 reasons.append("Another authorized session recorded matching file changes.")
+            if "tool_written" in external:
+                reasons.append("Changed files that the project's tools write, which do not fail a session: "
+                               + ", ".join(external["tool_written"]))
         return sorted(set(paths).difference(*external.values()))
 
     if "edit-code" in forb_set:

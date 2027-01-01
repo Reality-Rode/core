@@ -17,6 +17,8 @@ Keep worktrees outside the project folder. If one must be inside, such as in `.c
 
 A project's team assignment also covers its worktrees. If a session starts in the project folder although you ran the command from a worktree, the reply says so.
 
+Let the project's tools finish their first start before you start the session. If a tool such as Unity changes settings files then, commit or undo those changes first. The owner can also [list such files](tool-written-files.md).
+
 ## Bring the work in
 
 1. Record the session.
