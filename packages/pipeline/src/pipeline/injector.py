@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -7,7 +7,7 @@ import math
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 try:
     import yaml
@@ -21,6 +21,9 @@ _HEADING_RE = re.compile(r"^#{1,6}\s+(.+)$", re.MULTILINE)
 _frontmatter_cache: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
     "frontmatter_cache", default=None,
 )
+
+_knowledge_cache: ContextVar[dict[tuple[str, Path], Any] | None] = ContextVar("knowledge_cache", default=None)
+_T = TypeVar("_T")
 
 _STOPWORDS = frozenset({
     "the", "and", "for", "with", "that", "this", "from", "into", "have",
@@ -41,6 +44,27 @@ def reuse_frontmatter() -> Iterator[None]:
         yield
     finally:
         _frontmatter_cache.reset(token)
+
+
+@contextmanager
+def reuse_knowledge() -> Iterator[None]:
+    """Read each knowledge folder once, for synchronous work that does not change any of them."""
+    token = _knowledge_cache.set({})
+    try:
+        yield
+    finally:
+        _knowledge_cache.reset(token)
+
+
+def read_knowledge_once(kind: str, path: Path, read: Callable[[], _T]) -> _T:
+    """Return what `read` found at this path earlier in `reuse_knowledge`. Callers must not change the result."""
+    cache = _knowledge_cache.get()
+    if cache is None:
+        return read()
+    key = (kind, path)
+    if key not in cache:
+        cache[key] = read()
+    return cache[key]
 
 
 def _parse_frontmatter(text: str) -> dict[str, Any]:
@@ -880,7 +904,10 @@ def build_pack(
         return {"ok": False, "error": "missing role"}
 
     snapshot = _snapshot_docs.get()
-    all_docs = snapshot[1] if snapshot and snapshot[0] == knowledge_dir else _read_pack_docs(knowledge_dir)
+    if snapshot and snapshot[0] == knowledge_dir:
+        all_docs = snapshot[1]
+    else:
+        all_docs = read_knowledge_once("pack", knowledge_dir, lambda: _read_pack_docs(knowledge_dir))
     if isinstance(all_docs, str):
         return {"ok": False, "error": all_docs}
     role_doc = next((doc for doc in reversed(all_docs)
