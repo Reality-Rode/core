@@ -8,6 +8,7 @@ import subprocess
 import pytest
 import yaml
 
+from pipeline.authoring import preview_proposal
 from pipeline.export_ui import main as export_main
 from pipeline.injection_benchmark import SuiteSchemaError, load_suite
 from pipeline.org_context import resolve_org
@@ -109,6 +110,18 @@ def test_studio_export_routes_real_tickets_and_evaluates_every_role(studio, tmp_
     assert all("role-implementer" not in span.get("injected_ids", []) for row in traces for span in row["spans"])
     assert "injector-feature-delivery-on-complete-pr-changelist" not in traces_by_id
     assert "private-default-trace" not in traces_by_id
+
+
+@pytest.mark.parametrize("kind, name", [("role", "role-gameplay-engineer"), ("workflow", "game-delivery"), ("role", "role-new")])
+def test_a_preview_skips_checks_for_parts_the_studio_left_out(studio, kind, name):
+    live = studio.knowledge_dir / f"{kind}s" / f"{name}.md"
+    text = live.read_text(encoding="utf-8") if live.is_file() else (
+        "---\nid: role-new\ntype: role\nsource: internal\nowner: system\nconfidence: 0.9\neffective_from: 2026-01-01\nrequired_ids: []\n---\nDo new work.\n")
+    summary = preview_proposal(kind=kind, target_id=name, artifact_markdown=text + "\nOne more line.\n",
+                               knowledge_dir=studio.knowledge_dir, evals_dir=studio.evals_dir / "roles", org=studio)["dry_run_summary"]
+    assert summary["before_passed"] == summary["before_total"]
+    assert summary["after_passed"] == summary["after_total"] and not summary["newly_failing"]
+    assert ("role-new" in summary["affected_roles"] and summary["after_total"] > summary["before_total"]) is (name == "role-new")
 
 
 def test_studio_exports_failed_checks_and_router_errors(studio, tmp_path):

@@ -1,4 +1,5 @@
 """An owner's choice of provider for a role is checked when work starts, and recorded."""
+from contextlib import contextmanager
 import json
 import shutil
 
@@ -6,11 +7,19 @@ import pytest
 import yaml
 from knowledge.provider_preferences import ALIASES, normalize
 
-from pipeline import authoring, injector, provider_preference
+from pipeline import authoring, injector, provider_preference, session_hook
+from pipeline.claude_hook import Adapter
+from pipeline.codex_provider import CodexProvider
 from pipeline.organization_manager import manager_request
-from test_claude_hook import context, host  # noqa: F401
+from pipeline.provider_preference import managed_step
+from pipeline.workflow_controller import provider_binding
+from pipeline.workflow_spec import WorkflowContractError
+from test_codex_provider import FakeAppServer, completed, item
+from test_claude_hook import SESSION, context, host  # noqa: F401
 from test_organization_manager import approve, install, scope  # noqa: F401
 from test_team_admission import _document, artist_project, harness  # noqa: F401
+from test_workflow_access import _fixture as _managed_organization
+from test_workflow_controller import FixtureConnection, managed, submit  # noqa: F401
 
 SMALL = {"use": ["xai"], "max_files": 2}
 
@@ -393,3 +402,218 @@ def test_an_agent_recovers_its_role_after_a_failed_switch(host, monkeypatch):  #
         patch.setattr(Adapter, "switch", busy)
         assert "lock busy" in context(host.fire("SubagentStart", agent_id="one", agent_type="rr-reviewer"))
     assert "role-reviewer" in context(host.fire("SubagentStart", agent_id="one", agent_type="rr-reviewer"))
+
+
+def _prefer(path, *rules):
+    source = path.read_text(encoding="utf-8")
+    path.write_text(source.replace("\n---", f"\nprovider_preferences: {json.dumps(rules)}\n---", 1), encoding="utf-8")
+
+
+def test_a_managed_step_checks_the_preference_before_it_uses_an_attempt(managed, monkeypatch):
+    controller, paths, _ = managed
+    monkeypatch.delenv(provider_preference.EXCEPTION_VARIABLE, raising=False)
+    _prefer(paths["knowledge_dir"] / "role-next.md", {"use": ["anthropic/claude-opus-5-6"], "require": True, "reason": "Best reviews"})
+    shown = controller.preview("implement managed", "managed")
+    assert shown["provider_preferences"] == {"role-next": "anthropic/claude-opus-5-6 for any job (required)"}
+    run = controller.start("live", "implement managed", "managed")
+    mock = provider_binding("default", "mock")
+    first = controller.dispatch("live", expected_version=run["version"], provider=mock)
+    assert "provider_preference" not in first
+    done = submit(controller, first["assignment"], "verified")
+    codex, claude = (provider_binding("default", name, model) for name, model in (
+        ("codex-local", "fixture"), ("claude-local", "claude-sonnet-5-6")))
+    controller.codex_connection = lambda binding: pytest.fail("The provider was opened")
+    with pytest.raises(WorkflowContractError, match="^REFUSE_PROVIDER_PREFERENCE: .*Best reviews.*--provider claude-local"):
+        controller.dispatch("live", expected_version=done["version"], provider=codex)
+    state = controller.inspect("live")
+    assert (state["version"], state["attempts"]) == (done["version"], {"first": 1})
+
+    reject = {
+        "submission_id": done["submission_id"], "affected_artifact_id": "first", "category": "fixture_failure",
+        "finding_ids": ["F-1"], "failed_check": "fixture", "expected": "match", "observed": "mismatch",
+        "evidence_digest": "sha256:" + "a" * 64, "acceptance_conditions": ["match"],
+    }
+    controller.codex_connection = lambda binding: FixtureConnection(
+        lambda: {"action": "reject", "submit": None, "reject": reject, "message": None})
+    result = controller.dispatch("live", expected_version=done["version"], provider=codex,
+                                 provider_exception="Claude is out of usage")
+    found = result["provider_preference"]
+    assert (found["status"], found["exception"], found["models"]) == ("exception", "Claude is out of usage", ["fixture"])
+    assert "This step runs on openai as an exception" in found["note"]
+    saved = [event["data"].get("provider_preference") for event in controller.store.list_events("live") if event["type"] == "assigned"]
+    assert saved == [None, found]
+    assert managed_step({"provider_preferences": normalize([{"use": ["anthropic/claude-opus-5-6"]}])}, "role-next", claude,
+                        [], None)["status"] == "different"  # The right provider with another model.
+
+
+def test_a_managed_run_says_when_it_cannot_use_the_required_provider(monkeypatch):
+    monkeypatch.delenv(provider_preference.EXCEPTION_VARIABLE, raising=False)
+    codex = provider_binding("default", "codex-local", "gpt")
+    rules = [{"use": ["xai"], "max_files": 1, "require": True}, {"use": ["openai"]}]
+    pack = {"provider_preferences": normalize(rules)}
+    with pytest.raises(WorkflowContractError, match="A managed run can't use that provider"):
+        managed_step(pack, "role-a", codex, ["src/a.py"], None)
+    assert managed_step(pack, "role-a", codex, ["src/a.py", "src/b.py"], None)["status"] == "followed"
+    assert "The size of this job is not known" in managed_step(pack, "role-a", codex, [], None)["note"]
+    assert managed_step(pack, "role-a", provider_binding("default", "mock"), ["src/a.py"], None) is None
+
+
+def test_the_command_line_allows_and_shows_an_exception_for_a_managed_step(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv(provider_preference.EXCEPTION_VARIABLE, raising=False)
+    _managed_organization(tmp_path, monkeypatch)
+    _prefer(tmp_path / "knowledge" / "role-first.md", {"use": ["anthropic"], "require": True})
+    monkeypatch.setattr(session_hook, "_cli_live_connection", lambda binding: FixtureConnection(lambda: 1 / 0))
+
+    def cli(operation, *args):
+        session_hook.main(["workflow", operation, "--org", "default", "--run", "one", *args])
+        return json.loads(capsys.readouterr().out)
+
+    cli("start", "--task", "Implement the fixture")
+    step = ("--provider", "codex-local", "--model", "fixture", "--request-json", '{"expected_version":1}')
+    assert cli("dispatch", *step)["error"].startswith("REFUSE_PROVIDER_PREFERENCE")
+    assert "provider_preferences" not in cli("inspect")
+    for refused in (("inspect",), ("recovery",), ("resume",), ("dispatch", "--provider", "mock")):
+        assert cli(*refused, "--provider-exception", "Once")["error"].startswith("REFUSE_REQUEST")
+    with pytest.raises(ZeroDivisionError):
+        cli("dispatch", *step, "--provider-exception", "Allowed once")
+    shown, = cli("inspect")["provider_preferences"]
+    assert (shown["step_id"], shown["agent_id"]) == ("first", "role-first")
+    assert (shown["step_id"], shown["attempt"], shown["status"], shown["exception"]) == ("first", 1, "exception", "Allowed once")
+
+
+def _codex(answer):
+    """Run Codex's own protocol up to a stand-in for its program, with the isolation check that comes first."""
+    fake = FakeAppServer()
+
+    @contextmanager
+    def connection(binding):
+        with CodexProvider(binding, transport_factory=lambda: fake) as client:
+            client.probe(synthetic_input="fixture", timeout_seconds=5)
+            fake.events = [item("agentMessage", thread_id="thread-2", phase="final_answer", text=json.dumps(answer)),
+                           completed(thread_id="thread-2")]
+            yield client
+
+    return fake, connection
+
+
+@pytest.mark.parametrize("rule,status", [
+    ({"use": ["codex/codex-default"]}, "followed"), ({"use": ["codex/gpt-other"]}, "different"), ({"use": ["xai"]}, "different"),
+    ({"use": ["xai"], "max_files": 1}, "unknown-size"), ({"use": ["nobody"], "require": True}, "invalid"),
+    ({"use": ["xai"], "reason": "key sk-abcdefghijklmnop1234567890"}, "different"), (None, None),
+    ({"use": ["xai"], "require": True}, "refused"),
+])
+def test_a_managed_step_runs_through_codex(managed, monkeypatch, rule, status):
+    controller, paths, _ = managed
+    monkeypatch.delenv(provider_preference.EXCEPTION_VARIABLE, raising=False)
+    if rule:
+        _prefer(paths["knowledge_dir"] / "role-first.md", rule)
+    fake, controller.codex_connection = _codex({
+        "action": "submit", "reject": None, "message": None,
+        "submit": {"artifact_id": "first", "content": "verified", "finding_dispositions": []}})
+    assert ("role-first" in controller.preview("implement managed", "managed").get("provider_preferences", {})) == bool(rule)
+    controller.start("live", "implement managed", "managed")
+    binding = provider_binding("default", "codex-local", "codex-default")
+    if status == "refused":
+        with pytest.raises(WorkflowContractError, match="^REFUSE_PROVIDER_PREFERENCE"):
+            controller.dispatch("live", expected_version=1, provider=binding)
+        assert fake.sent == [] and controller.inspect("live")["attempts"] == {}
+        return
+    result = controller.dispatch("live", expected_version=1, provider=binding)
+    assert controller.inspect("live")["active_step_id"] == "next" and fake.closed
+    found = result.get("provider_preference")
+    assert (found and found["status"]) == status
+    assert "abcdefghijklmnop" not in json.dumps([result, controller.store.list_events("live")])
+
+
+def test_a_worker_is_checked_for_its_own_files(managed, monkeypatch):
+    controller, paths, _ = managed
+    monkeypatch.delenv(provider_preference.EXCEPTION_VARIABLE, raising=False)
+    _prefer(paths["knowledge_dir"] / "role-first.md", {"use": ["xai"], "max_files": 1, "require": True}, {"use": ["openai"]})
+    workflow = paths["knowledge_dir"] / "workflows" / "managed.md"
+    spec = json.loads(workflow.read_text(encoding="utf-8").split("\n")[1])
+    spec["steps"][0].update(exclusive_paths=["Makefile", "LICENSE", "README"], workers=[
+        {"id": "one", "assigned_paths": ["Makefile"]}, {"id": "two", "assigned_paths": ["LICENSE", "README"]}])
+    workflow.write_text(f"---\n{json.dumps(spec)}\n---\nManaged workflow.", encoding="utf-8")
+    controller.start("live", "implement managed", "managed")
+    codex = provider_binding("default", "codex-local", "gpt")
+    for worker, message in (("one", "REFUSE_PROVIDER_PREFERENCE"), ("two", "REFUSE_TOOL_ISOLATION")):  # The second gets further.
+        controller.codex_connection = lambda binding: FixtureConnection()
+        with pytest.raises(WorkflowContractError, match=f"^{message}"):
+            controller.dispatch("live", expected_version=1, provider=codex, worker_id=worker)
+    pack = {"provider_preferences": normalize([{"use": ["xai"], "max_files": 1}, {"use": ["openai"]}])}
+    assert managed_step(pack, "role-a", codex, ["src/"], None)["status"] == "followed"
+
+
+def _require_xai(host, role):  # noqa: F811
+    host.knowledge = shutil.copytree(host.knowledge, host.project.parent / "knowledge")
+    path = next(host.knowledge.rglob(f"{role}.md"))
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "type: role\n", "type: role\nprovider_preferences:\n  - use: [xai]\n    require: true\n", 1), encoding="utf-8")
+
+
+@pytest.mark.parametrize("command", [
+    ("role", "--role", "role-reviewer"), ("role", "--role", "role-none"), ("new-task", "--task", "Review the login form"),
+])
+def test_a_refused_change_keeps_the_work_open_for_its_real_outcome(host, command):  # noqa: F811
+    _require_xai(host, "role-reviewer")
+    host.prompt()
+    host.edit()
+    before = host.session()
+    code, output = host.command(command[0], "--session", SESSION, *command[1:])
+    assert code == 1 and "the work so far is not recorded yet" in output.err
+    assert host.session() == before and host.runs() == []
+    assert host.command("complete", "--session", SESSION, "--outcome", "passed")[0] == 0
+    [record] = host.runs()
+    assert (record["outcome"], record["role_id"]) == ("passed", "role-implementer")
+
+
+def test_a_refused_automatic_change_keeps_the_work_open_for_its_real_outcome(host):  # noqa: F811
+    _require_xai(host, "role-implementer")
+    host.prompt("hi")
+    host.edit()
+    before = host.session()
+    assert "the work so far is not recorded yet" in context(host.prompt("Fix the total function in old.py"))
+    assert host.session() == before and host.runs() == []
+    assert host.command("complete", "--session", SESSION, "--outcome", "passed")[0] == 0
+    [record] = host.runs()
+    assert (record["outcome"], record["role_id"]) == ("passed", "role-planner")
+
+
+@pytest.mark.parametrize("role,code", [("role-implementer", 1), ("role-planner", 0)])
+def test_the_check_chooses_the_same_role_as_the_new_task(host, role, code):  # noqa: F811
+    """Without the session of the task, the harness would take it for an agent's and choose the planner."""
+    _require_xai(host, role)
+    host.prompt("Review the diff")
+    host.edit()
+    assert host.command("new-task", "--session", SESSION, "--task", "Change the button color")[0] == code
+    assert len(host.runs()) == 1 - code
+    if not code:
+        assert host.session(f"{SESSION}-task-2")["role_id"] == "role-implementer"
+
+
+def test_a_new_task_continues_after_an_interruption(host, monkeypatch):  # noqa: F811
+    host.prompt()
+    host.edit()
+    real = Adapter.save
+
+    def save(self, key, state):
+        if state["tasks"] == 2:
+            raise OSError("interrupted")
+        real(self, key, state)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Adapter, "save", save)
+        assert host.command("new-task", "--session", SESSION, "--task", "Add a button")[0] == 1
+    assert host.session(f"{SESSION}-task-2")
+    host.edit("call-2")
+    assert host.command("new-task", "--session", SESSION, "--task", "Add a button")[0] == 0
+
+
+def test_a_moved_repository_is_noticed_before_the_work_is_recorded(host):  # noqa: F811
+    host.git("init", "-q")
+    host.git("commit", "-qm", "first", "--allow-empty")
+    host.prompt()
+    host.edit()
+    (host.project / ".git").rename(host.project.parent / "moved")
+    assert host.command("role", "--session", SESSION, "--role", "role-reviewer")[0] == 1
+    assert host.runs() == []

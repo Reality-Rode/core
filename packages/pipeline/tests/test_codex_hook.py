@@ -25,11 +25,12 @@ def fire(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "another"))  # Left over from Claude Code.
     monkeypatch.chdir(project)
 
-    def send(name, **changes):
+    def send(name, *options, launcher=None, **changes):
         event = {"session_id": SESSION, "cwd": str(project), "hook_event_name": name, **changes}
         monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode())))
         capsys.readouterr()
-        assert codex_hook.main([f"--data-dir={tmp_path / 'data'}", f"--knowledge-dir={ROOT / 'knowledge'}", name]) == 0
+        args = [f"--data-dir={tmp_path / 'data'}", f"--knowledge-dir={ROOT / 'knowledge'}", *options, name]
+        assert codex_hook.main(args, launcher) == 0
         return json.loads(capsys.readouterr().out)
     send.project, send.data = project, tmp_path / "data"
     return send
@@ -50,6 +51,73 @@ def test_the_session_is_admitted_for_openai_in_the_folder_codex_names(fire):
     assert _saved(fire)["project"] == str(fire.project)
     record = json.loads((fire.data / "role-sessions" / f"{SESSION}.json").read_text(encoding="utf-8"))
     assert record["provider"] == "openai" and record["task"] == "Codex session"
+
+
+@pytest.fixture
+def pack(monkeypatch):
+    harness = codex_hook.Adapter.harness
+    reply = {"required_ids": ["policy-a"], "injected_ids": ["policy-a", "note-b"],
+             "pack_text": "Role and forbidden actions\n## Injected Notes\n### policy-a\n" + "rule " * 5_200
+             + "\n### note-b\nOptional\n\n## Not in Scope (Omitted)\n"}
+
+    def answer(self, *command):
+        result = harness(self, *command)
+        return {**result, **reply} if result.get("pack_text") else result
+
+    monkeypatch.setattr(codex_hook.Adapter, "harness", answer)
+    return reply
+
+
+def test_long_required_policies_need_the_updated_plugin(fire, pack):
+    failure = fire("UserPromptSubmit", prompt="Implement the login form")["systemMessage"]
+    assert "Repeat steps 2 to 4 of the RealityRode guide for Codex, trust the hooks again and start a new session" in failure
+    reply = fire("UserPromptSubmit", "--org=default", "--full-context", prompt="Continue")
+    assert pack["pack_text"] in reply["hookSpecificOutput"]["additionalContext"]
+
+
+@pytest.mark.parametrize("options, limit, measure", [
+    ([], 16_500, len), (["--full-context"], 36_000, lambda text: len(text.encode("utf-8")))])
+def test_the_whole_reply_counts_including_permission_and_sandbox_notes(fire, pack, options, limit, measure):
+    pack["pack_text"] = "é" * 18_000
+    assert "too long" in fire("UserPromptSubmit", *options, prompt="Implement the login form")["systemMessage"]
+
+    def allow():
+        return fire("UserPromptSubmit", *options, prompt="allow 1234abcd")["hookSpecificOutput"]["additionalContext"]
+
+    pack["pack_text"] = "é" * 10_000
+    context = allow()
+    assert "sandbox" in context and "gave that permission" in context
+    pack["pack_text"] += "x" * (limit - measure(context))
+    path = fire.data / "codex-sessions" / SESSION / "state.json"
+    pending = {**_saved(fire), "delivered": False}
+    path.write_text(json.dumps(pending), encoding="utf-8")
+    assert measure(allow()) == limit
+    pack["pack_text"] += "x"
+    path.write_text(json.dumps(pending), encoding="utf-8")
+    assert "too long" in allow()
+
+
+def test_only_optional_notes_move_to_the_file(fire, pack):
+    pack["pack_text"] = pack["pack_text"].replace("Optional", "界" * 4_000)
+    reply = fire("UserPromptSubmit", "--full-context", prompt="Implement the login form")
+    context = reply["hookSpecificOutput"]["additionalContext"]
+    assert pack["pack_text"].split("### note-b")[0] in context and "Moved to" in context
+    assert len(context.encode()) <= 36_000 and "界" not in context
+    assert (fire.data / "codex-sessions" / SESSION / "role-pack.md").read_text(encoding="utf-8") == pack["pack_text"]
+    pack["pack_text"] = pack["pack_text"].replace("rule " * 5_200, "é" * 18_001)
+    failure = fire("SessionStart", "--full-context", source="resume")["systemMessage"]
+    assert "too long" in failure and "Repeat steps" not in failure
+
+
+@pytest.mark.parametrize("command", [
+    ["role", "--role=role-reviewer"], ["handoff", "--outcome=passed", "--text=Ready"], ["new-task", "--task=Review it"]])
+def test_commands_print_long_packs_without_the_hook_option(fire, pack, command, capsys):
+    long_pack = pack["pack_text"]
+    pack["pack_text"] = "Initial role"
+    assert "Initial role" in fire("UserPromptSubmit", prompt="Implement the login form")["hookSpecificOutput"]["additionalContext"]
+    pack["pack_text"] = long_pack
+    assert codex_hook.main([f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}", *command, f"--session={SESSION}"]) == 0
+    assert pack["pack_text"] in capsys.readouterr().out
 
 
 def test_the_user_hears_about_a_second_requested_review(fire):
@@ -77,6 +145,23 @@ def test_a_later_task_can_get_a_role_that_may_edit(fire, capsys):
     runs = {json.loads(path.read_text(encoding="utf-8"))["workflow_run_id"]
             for name in (f"{SESSION}-task-2", f"{SESSION}-{AGENT}") for path in [fire.data / "role-sessions" / f"{name}.json"]}
     assert runs == {f"{SESSION}-task-2"}
+
+
+@pytest.mark.parametrize("first", [
+    "$realityrode:check", "Use $realityrode:check", "hi", "Hello, are you working?",
+    "[$realityrode:check](C:\\Program Files (x86)\\app\\skills\\check\\SKILL.md)", "[$realityrode:check](/opt/app/skills/check/SKILL.md)",
+])
+def test_the_check_or_a_greeting_does_not_fix_the_role(fire, first):
+    fire("UserPromptSubmit", prompt=first)
+    assert _saved(fire)["role"] == "role-planner"
+    assert _refusal(fire, _patch("*** Update File: old.py", "+x"))
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+    assert fire("UserPromptSubmit", agent_id=AGENT, agent_type="default", prompt="Fix the total function in old.py") == {}
+    assert _saved(fire)["role"] == "role-planner"
+    reply = fire("UserPromptSubmit", prompt="Fix the total function in old.py")
+    assert "Role: role-implementer" in reply["hookSpecificOutput"]["additionalContext"]
+    assert _refusal(fire, _patch("*** Update File: old.py", "+x")) is None
+    assert fire("UserPromptSubmit", prompt="Review the login form") == {} and _saved(fire)["role"] == "role-implementer"
 
 
 def test_the_user_hears_once_about_a_large_session(fire, monkeypatch):
@@ -180,8 +265,14 @@ def test_setup_replaces_only_its_own_folder(tmp_path):
     codex_plugin.build(folder, launcher)
     hooks = json.loads((folder / "plugins/realityrode/hooks/hooks.json").read_text(encoding="utf-8"))["hooks"]
     assert set(hooks) == {*codex_hook.Adapter.events, "PermissionRequest"}
-    assert hooks["Stop"][0]["hooks"][0]["command"] == "'/a python' -I /realityrode.py hook Stop"
-    assert hooks["Stop"][0]["hooks"][0]["commandWindows"] == '"/a python" -I /realityrode.py hook Stop'
+    for event, groups in hooks.items():
+        [hook] = groups[0]["hooks"]
+        full = event in ("SessionStart", "UserPromptSubmit", "SubagentStart")
+        tail = f"hook --full-context {event}" if full else f"hook {event}"
+        assert hook["command"] == f"'/a python' -I /realityrode.py {tail}"
+        assert hook["commandWindows"] == f'"/a python" -I /realityrode.py {tail}'
+        assert hook["timeout"] == (180 if full else {"SessionEnd": 3, "PermissionRequest": 10}.get(event, 60))
+        assert hook["additionalContextLimit"] == 0 if full else "additionalContextLimit" not in hook
     (folder / codex_plugin._MARK).unlink()
     with pytest.raises(claude_hook.HookError, match="not created by this command"):
         codex_plugin.build(folder, launcher)
@@ -218,6 +309,43 @@ def test_a_reviewer_may_read_but_not_edit(fire):
     for call in (_shell("git diff"), {"tool_name": "view_image", "tool_input": {"path": "a.png"}},
                  {"tool_name": "mcp__realityrode_knowledge__search", "tool_input": {}}):
         assert _refusal(fire, call) is None
+
+
+_LAUNCHER = [r"D:\Python\python.exe", "-I", "-B", r"D:\plugin\realityrode.py", "--org=default"]
+_DOCTOR = "& " + " ".join([*_LAUNCHER[:-1], "doctor"])
+_READ = r"Get-Content -LiteralPath 'C:\skills\check\SKILL.md'"
+
+
+def test_check_alone_allows_a_hash_in_the_launcher_path(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    launcher = [r"C:\C#\tool\python.exe", *_LAUNCHER[1:]]
+    command = "& " + " ".join([*launcher[:-1], "doctor"])
+    assert _refusal(fire, _shell(command), launcher=launcher) is None
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "; ", " && "])
+@pytest.mark.parametrize("first", [True, False])
+def test_check_may_run_with_a_read(fire, separator, first):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    command = separator.join([_DOCTOR, _READ] if first else [_READ, _DOCTOR])
+    assert _refusal(fire, _shell(command), launcher=_LAUNCHER) is None
+
+
+@pytest.mark.parametrize("assigned", [False, True])
+def test_check_only_separates_clear_reads(fire, assigned):
+    fire("UserPromptSubmit", prompt="Implement the login form" if assigned else "Review the login form")
+    if assigned:
+        _limit(fire, assigned_paths=["src/"])
+    else:
+        assert _refusal(fire, _shell("git status\ngit diff"), launcher=_LAUNCHER)
+    assert _refusal(fire, _shell(f"{_READ}\n\n{_DOCTOR} --session {SESSION}; git diff"), launcher=_LAUNCHER) is None
+    for other in ("Remove-Item x", "Set-Content x y", "git push", "unknown", "cat 'a;git status'",
+                  'cat "a && git diff"', "cat 'a\ngit diff'", "cat 'open", 'cat @"here"@', "cat $(pwd)",
+                  "cat x # comment", "cat x \\", "cat x ^", "cat x `"):
+        assert _refusal(fire, _shell(f"{other}\n{_DOCTOR}"), launcher=_LAUNCHER), other
+    for command in (f"{_READ} | {_DOCTOR}", f"{_DOCTOR} | cat", f"{_DOCTOR} > x", f"{_DOCTOR} < x",
+                    f"{_DOCTOR} & git diff", f"{_READ}; {_DOCTOR} extra", f"{_READ}; {_DOCTOR}'"):
+        assert _refusal(fire, _shell(command), launcher=_LAUNCHER), command
 
 
 def test_every_file_in_a_patch_needs_an_assigned_path(fire):

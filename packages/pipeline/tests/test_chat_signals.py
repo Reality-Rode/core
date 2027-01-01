@@ -14,6 +14,7 @@ import pytest
 
 from pipeline import chat_signals, claude_hook, codex_hook, grok_hook, opencode_hook, project_board, session_hook, showcase
 from pipeline.org_context import resolve_org
+from pipeline.session_management import session_file_lock
 from test_claude_hook import AGENT, ROOT, SESSION, Host, context
 from test_project_board import _git, _repository
 from test_showcase import png_header
@@ -651,6 +652,22 @@ def test_a_folder_without_write_access_fails_at_once(chat, folder):
         else:
             chat_signals.save_names(chat.data, SESSION, "codex", name="a-name")
     assert time.monotonic() - start < 8
+
+
+def test_a_name_waits_longer_than_a_moment_for_its_turn(chat):
+    chat.data.mkdir(exist_ok=True)
+    taken = threading.Event()
+
+    def hold():
+        with session_file_lock(chat.data, "chat-names"):
+            taken.set()
+            time.sleep(2)
+    holder = threading.Thread(target=hold)
+    holder.start()
+    taken.wait()
+    chat_signals.save_names(chat.data, SESSION, "claude-code", name="a-name")
+    holder.join()
+    assert chat.names()["name"] == "A name"
 
 
 def test_a_name_and_a_title_saved_at_once_are_both_kept(chat):

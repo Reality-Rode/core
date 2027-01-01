@@ -15,7 +15,7 @@ import re
 import sqlite3
 import tempfile
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from contextlib import ExitStack
 from functools import wraps
@@ -31,6 +31,7 @@ from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_p
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import (
+    reuse_frontmatter,
     _extract_body, _parse_frontmatter, build_pack, injection_tags, normalize_provider, read_knowledge_once, resolve_model_hint_source,
     runtime_document, sanitize_handoff,
 )
@@ -490,6 +491,44 @@ def _git_session_identity(state: dict[str, Any]) -> str:
     return os.path.normcase(_safe_session_filename(state["session_id"]))
 
 
+def _checkout_cache(path: Path) -> dict[str, list]:
+    try:
+        if not path.is_file() or path.is_symlink():
+            return {}
+        digest, _, body = path.read_bytes().partition(b"\n")
+        # Also detect damage that leaves valid, correctly typed JSON.
+        if digest != hashlib.sha256(body).hexdigest().encode():
+            return {}
+        entries = json.loads(body)
+        if isinstance(entries, dict) and all(_checkout_entry(row) for row in entries.values()):
+            return entries
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def _checkout_entry(row: list) -> bool:
+    return (isinstance(row, list) and len(row) == 7
+            and type(row[0]) is int and type(row[1]) is int and type(row[2]) is bool
+            and all(value is None or isinstance(value, str) for value in row[3:]))
+
+
+def _save_checkout_cache(path: Path, entries: dict[str, list]) -> None:
+    body = json.dumps(entries, separators=(",", ":")).encode()
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(hashlib.sha256(body).hexdigest().encode() + b"\n" + body)
+        temporary.replace(path)
+    except OSError:
+        pass
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+
+
 def _shared_checkout(data_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     """Name other sessions of this organization that are using the same checkout."""
     root = (state.get("git_baseline") or {}).get("worktree_root")
@@ -498,21 +537,36 @@ def _shared_checkout(data_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     own = _session_path(data_dir, state["session_id"]).name
     owner = (state.get("claude_usage") or {}).get("session")
     now, found = time.time(), []
+    cache = data_dir / ".shared-checkout.cache"
+    previous, current = _checkout_cache(cache), {}
     for path in (data_dir / "role-sessions").glob("*.json"):
         try:
-            age = now - path.stat().st_mtime
-            if path.name == own or age > _UNRECORDED_SECONDS:
+            info = path.stat()
+            age = now - info.st_mtime
+            if age > _UNRECORDED_SECONDS:
                 continue
-            other = json.loads(path.read_text(encoding="utf-8"))
-            if (other.get("completed") or other.get("cancelled") or not other.get("role_id")
-                    or age > _ACTIVE_SECONDS and other.get("turn")
-                    or (other.get("git_baseline") or {}).get("worktree_root") != root
+            key = [info.st_mtime_ns, info.st_size]
+            row = previous.get(path.name)
+            if row is None or row[:2] != key:
+                if path.name == own:
+                    continue
+                other = json.loads(path.read_text(encoding="utf-8"))
+                role = None if other.get("completed") or other.get("cancelled") else other.get("role_id")
+                row = [*key, bool(other.get("turn")), other.get("session_id"), role,
+                       (other.get("git_baseline") or {}).get("worktree_root"),
+                       (other.get("claude_usage") or {}).get("session")]
+            if _checkout_entry(row):
+                current[path.name] = row
+            _, _, recorded, session, role, checkout, agent = row
+            if (path.name == own or not role or session is None or age > _ACTIVE_SECONDS and recorded or checkout != root
                     # Claude Code's own agents and earlier tasks.
-                    or owner and (other.get("claude_usage") or {}).get("session") == owner):
+                    or owner and agent == owner):
                 continue
-            found.append((age, str(other["session_id"]), other["role_id"]))
+            found.append((age, str(session), role))
         except (OSError, ValueError, KeyError, AttributeError):
             continue  # Another process may be replacing the file.
+    if current != previous:
+        _save_checkout_cache(cache, current)
     if not found:
         return {}
     named = [{"session_id": session, "role_id": role} for _, session, role in sorted(found)[:_NAMED_SESSIONS]]
@@ -2026,8 +2080,13 @@ def admit_session(
     feedback_scope: dict[str, str | None] | None = None,
     label: str | None = None,
     claude_session: str | None = None,
+    inherited_history: bool = False,
+    check_only: bool = False,
 ) -> dict[str, Any]:
-    """Admit a session. A label is saved in place of the task, which then only chooses the role and notes."""
+    """Admit a session. A label is saved in place of the task, which then only chooses the role and notes.
+
+    With `check_only`, report whether a new session would be refused, and change nothing. An existing one always passes.
+    """
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
     ddir = _resolve_session_data_dir(data_dir=data_dir, worktree=worktree)
@@ -2072,6 +2131,8 @@ def admit_session(
             )
             preview = controller.preview(task, workflow_id=workflow_id)
             if not preview["workflow"]["legacy"]:
+                if check_only:
+                    return {"ok": True, "managed": True}
                 if assigned_paths is not None or workflow_run_id not in (None, session_id):
                     return {"ok": False, "error": "REFUSE_ASSIGNMENT: managed assignments are server-issued"}
                 if managed_path_override:
@@ -2113,6 +2174,8 @@ def admit_session(
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
+    if check_only and state is not None:
+        return {"ok": True}  # An interrupted command already admitted it. The real command continues there.
     existing_studio = project is not None and state is not None
     new_session = state is None
     previous_role = state.get("role_id") if state else None
@@ -2243,6 +2306,8 @@ def admit_session(
         if project is not None or not next_role or next_role == role_id or next_if_unsure and not unsure:
             return refused
         pack["provider_preference"] = refused["provider_preference"]
+    if check_only:
+        return {"ok": True, "role_id": role_id}
     earlier = None
     if was_open and project is None and previous_role != role_id:
         try:
@@ -2296,7 +2361,8 @@ def admit_session(
     if claude_session and "claude_usage" not in state:
         # Requests from here on belong to this task. One session can hold several tasks.
         owner, _, agent = claude_session.partition("/")
-        state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"]}
+        state["claude_usage"] = {"session": owner, "agent": agent or None, "since": state["admitted_at"],
+                                 **({"inherited": True} if inherited_history else {})}
     if parsed_assigned is not None:
         state["assigned_paths"] = parsed_assigned
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
@@ -2356,6 +2422,7 @@ def switch_session(
     provider_exception: str | None = None,
     org_id: str = "default",
     team: _TeamAdmission | None = None,
+    check_only: bool = False,
 ) -> dict[str, Any]:
     """Switch a session to an active role without advancing the workflow via /handoff."""
     from .role_injection_export import discover_roles
@@ -2453,6 +2520,8 @@ def switch_session(
     mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
+    if check_only:
+        return {"ok": True, "role_id": target}
     earlier = None
     if prev_role is not None and target != prev_role:
         try:
@@ -3688,6 +3757,8 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
     command = args.operation
     if args.team is not None and command not in {"preview", "start"}:
         raise ValueError("REFUSE_REQUEST: --team is available for preview and start")
+    if args.provider_exception and (command != "dispatch" or args.provider == "mock"):
+        raise ValueError("REFUSE_REQUEST: --provider-exception is only for the dispatch of a step to a real provider")
     if command not in _WORKFLOW_WORKER_OPERATIONS:
         access.require_operator()
     if command in {"preview", "start", "inspect", "recovery", "pause-expired", "feedback"}:
@@ -3734,7 +3805,12 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
             {key: effect[key] for key in ("effect_id", "kind", "status")}
             for effect in controller.store.list_outbox(args.run)
         ]
-        return {"ok": True, "run": run, "effects": effects}
+        preferences = [
+            {"step_id": assignment["step_id"], "agent_id": assignment["agent_id"], "attempt": assignment["attempt"], **event["data"]["provider_preference"]}
+            for event in controller.store.list_events(args.run) if event["data"].get("provider_preference")
+            and (assignment := controller.store.get_assignment(event["data"]["assignment_id"]))
+        ]
+        return {"ok": True, "run": run, "effects": effects, **({"provider_preferences": preferences} if preferences else {})}
     if command == "complete":
         return {"ok": True, "run": controller.complete(args.run)}
     if command == "feedback":
@@ -3749,6 +3825,8 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         if args.provider == "mock":
             access.require_mock()
         request["provider"] = provider_binding(org.org_id, args.provider, args.model)
+    if args.provider_exception:
+        request["provider_exception"] = args.provider_exception
     if command in _WORKFLOW_WORKER_OPERATIONS:
         access.require_worker(args.run, request)
     method = getattr(controller, command.replace("-", "_"))
@@ -4021,6 +4099,8 @@ def _organization_management(
     args: argparse.Namespace, org: Any, team: _TeamAdmission | None, state: dict | None,
     *, repo_override: Path | None,
 ) -> dict:
+    if getattr(args, "check_only", False):
+        raise ValueError("--check-only is not available for Organization Manager")
     route = team.route if team else None
     project = manager_session.validate_scope(org, route)
     if (repo_override is not None or args.org is not None or args.experiment_id is not None
@@ -4137,6 +4217,7 @@ def _record_command(
     )
 
 
+@reuse_frontmatter()
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m pipeline.session_hook")
     parser.add_argument("--knowledge-dir", type=Path, default=None)
@@ -4150,11 +4231,13 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--session", required=True)
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
+    p_admit.add_argument("--check-only", action="store_true", help="Report whether the new session would be refused, and change nothing")
     p_admit.add_argument("--next-role", help="The role that the caller switches to right after this, whose provider is checked instead")
     p_admit.add_argument("--next-if-unsure", action="store_true", help="The caller switches only if the task suggests no role")
     p_admit.add_argument("--task", required=True)
     p_admit.add_argument("--label", default=None, help="Save this instead of the task text")
-    p_admit.add_argument("--claude-session", default=None, help="The Claude Code or OpenCode session, or session/agent, to measure")
+    p_admit.add_argument("--claude-session", default=None, help="The Claude Code, OpenCode or Grok Build session, or session/agent, to measure")
+    p_admit.add_argument("--inherited-history", action="store_true", help="The measured session started with a copy of another one")
     p_admit.add_argument("--workflow", default=None)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
@@ -4175,6 +4258,7 @@ def main(argv: list[str] | None = None) -> int:
     p_switch.add_argument("--provider", default=None)
     p_switch.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
     p_switch.add_argument("--role", required=True)
+    p_switch.add_argument("--check-only", action="store_true", help="Report whether the change would be refused, and change nothing")
     p_switch.add_argument("--workflow", default=None)
     p_switch.add_argument("--knowledge-dir", type=Path, default=argparse.SUPPRESS)
     p_switch.add_argument("--sessions-dir", type=Path, default=None)
@@ -4281,6 +4365,7 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--team", help="Installed team for workflow preview or start")
     p_workflow.add_argument("--provider", choices=["mock", "codex-local", "claude-local"])
     p_workflow.add_argument("--model")
+    p_workflow.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider for the step that is dispatched")
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 
     for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion,
@@ -4564,8 +4649,10 @@ def main(argv: list[str] | None = None) -> int:
             feedback_scope=feedback_scope,
             label=args.label,
             claude_session=args.claude_session,
+            inherited_history=args.inherited_history,
+            check_only=args.check_only,
         )
-        if args.claude_session and out.get("ok"):
+        if args.claude_session and out.get("ok") and not args.check_only:
             from .claude_receiver import start_if_approved
 
             start_if_approved(selected, args.data_dir or canonical_data,
@@ -4597,6 +4684,7 @@ def main(argv: list[str] | None = None) -> int:
             kdir = args.knowledge_dir or find_core_root() / "knowledge"
             if wanted := provider_preference.other_roles(kdir, [out["suggested_role"]], None):
                 out["preferred_provider"] = wanted[out["suggested_role"]]
+            out["may_edit"] = _roles_that_may_edit(Path(kdir), team).get(out["suggested_role"])
         print(json.dumps(out, indent=2))
         studio = org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE
         return 1 if (team is not None or studio) and not out.get("ok") else 0
@@ -4615,6 +4703,7 @@ def main(argv: list[str] | None = None) -> int:
             provider_exception=args.provider_exception,
             org_id=selected,
             team=team,
+            check_only=args.check_only,
         )
     elif args.cmd == "handoff":
         out = handoff_session(

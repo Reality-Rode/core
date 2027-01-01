@@ -26,5 +26,3 @@ An update from 0.2.1 in a clean copy on Linux, offline, with the real Claude Cod
 - The Codex plugin kept working with its 0.2.1 copy. After its setup was repeated it said 0.3.0, was skipped until its hooks were trusted, and then worked.
 - All earlier sessions were kept, and the dashboard showed them.
 - The Update button's code moved a 0.2.1 release checkout and a local `main` at 0.2.1 to 0.3.0.
-
-This will be repeated on the final commit.

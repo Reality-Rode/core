@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 from grok_rig import Grok, VERSION, call, find_cli, shell, text
-from pipeline import grok_plugin
+from pipeline import grok_plugin, usage
 import pytest
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -170,6 +170,40 @@ def test_agents_have_their_own_roles_and_records(grok, installed):
     assert _has(child, sessions[key]["pack_text"]) and f"{ACTIVE}{key}" in child.sent
     [record] = _runs(installed)
     assert record["id"] == f"run-{key}-1"
+
+
+def test_a_role_has_its_own_agent_and_token_use(grok, installed):
+    """The plugin's agent brings the role, the role's model and effort, and no edit tools."""
+    def script(request):
+        if "CHILD-TASK" in request.sent and "MAIN-TASK" not in request.sent:
+            return _steps(LOOK)(request)
+        return _steps(LOOK, call("start", "spawn_subagent", prompt="CHILD-TASK", description="child", background=False,
+                                 subagent_type="realityrode:rr-reviewer"))(request)
+
+    # Requests 3 and 4 are the agent's.
+    run = grok.run("MAIN-TASK implement a file", script, used=lambda number: 10 ** (number + 1))
+    child = run.requests[2]
+    assert ["MAIN-TASK" in item.sent for item in run.requests] == [True, True, False, False, True] and _problems(installed) == []
+    tools = {tool["function"]["name"] for tool in child.body["tools"]}
+    assert child.body["model"] == "grok-4.7" and child.body["reasoning_effort"] == "high"
+    assert "read_file" in tools and not tools & {"write", "search_replace"}
+    sessions = _sessions(installed)
+    [key] = set(sessions) - {run.session}
+    assert sessions[key]["role_id"] == "role-reviewer" and _has(run.requests[3], sessions[key]["pack_text"])
+
+    found = {row["sessions"][0]: row for row in usage.collect(installed.parent, org_id="default", data_dir=installed)["rows"]}
+    main, agent = found.pop(run.session), found.pop(key)
+    assert found == {} and [main["usage"]["input"], agent["usage"]["input"]] == [1_000_000 + 1_100, 110_000]
+    assert [main["calls"], agent["calls"]] == [3, 2] and (agent["provider"], agent["model"]) == ("xai", "grok-4.7")
+
+
+def test_a_fork_does_not_repeat_the_token_use(grok, installed):
+    first = grok.run("Implement a file", _done, used=lambda number: 1_000)
+    fork = grok.run("Implement another file", _done, "-r", first.session, "--fork-session", used=lambda number: 30)
+    found = {row["sessions"][0]: row["usage"]["input"] for row in usage.collect(installed.parent, org_id="default", data_dir=installed)["rows"]}
+    assert found == {first.session: 1_000, fork.session: 30}
+    saved = _sessions(installed)
+    assert [saved[run.session]["claude_usage"].get("inherited") for run in (first, fork)] == [None, True]
 
 
 def test_an_edit_in_the_first_reply_waits_too(grok, installed):
