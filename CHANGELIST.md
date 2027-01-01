@@ -9,6 +9,7 @@ A chat that starts with a check or a greeting no longer stays in the planner rol
 - Pasted text in tags or code fences, quoted lines and notices do not choose a role. A chat that scheduled messages to itself keeps the role it has.
 - RealityRode's own commands, such as the check, no longer count as the request. A limit written next to one still counts.
 - A role that a message, the user, a workflow or a handoff chose does not change.
+- If the later change is refused, the work so far stays open for its real outcome, as it does for the `role` command.
 
 ## Why
 
