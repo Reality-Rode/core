@@ -1,20 +1,23 @@
 ## Summary
 
-Provider preferences are now tested in the real Codex program, and a Codex or Claude Code session can pass on an exception that the owner allowed.
+A chat that starts with a check or a greeting no longer stays in the planner role. The first message that clearly asks for something chooses the role.
 
 ## Changes
 
-- `new-task`, `role` and `handoff` of the Claude Code and Codex plugins accept `--provider-exception "<reason>"`. Before, a refusal told the session to use this option, but the plugin commands did not know it.
-- The refusal says what to do for a command and for the first message of a chat. The docs say that the environment variable allows every role until the application is restarted without it.
-- New tests run Codex 0.180.0 against a local stand-in for its model service. They cover a warning, the other roles' providers, a refusal that blocks edits, an exception, a role change, a handoff, a role agent's preferred model and the saved records.
-- `docs/organization-manager.md` explains how to allow an exception.
+- A role that was only the default, because no message suggested one, now lasts until a later message clearly suggests another. Its limits apply until then, and it changes only once.
+- A role that may edit files needs a message that starts with a request for a change, such as "Fix the total function", and sets no limit.
+- Pasted text in tags or code fences, quoted lines and notices do not choose a role. A chat that scheduled messages to itself keeps the role it has.
+- RealityRode's own commands, such as the check, no longer count as the request. A limit written next to one still counts.
+- A role that a message, the user, a workflow or a handoff chose does not change.
 
 ## Why
 
-Preferences were tested for the shared code and for Claude Code, but not in Codex itself.
+The setup guides say to run the check first. That chose the planner role for the whole chat, so the first real request was refused.
 
 ## Subsystem Impact
 
-The Claude Code and Codex plugins, only for roles that require another provider. No shipped role does. An exception is still a recorded note, not a security check.
+Role choice in the hooks of Claude Code, Codex, OpenCode and Grok Build. The Codex plugin's files do not change.
 
-Known limit, also before this change: if a role change or new task is refused, the work before it is already recorded with the outcome `unknown`, and `complete` cannot change it. A handoff keeps its outcome.
+## Verification
+
+Tests cover each provider's first messages, limits, pasted text, scheduled messages and large messages.

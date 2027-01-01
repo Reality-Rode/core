@@ -79,6 +79,23 @@ def test_a_later_task_can_get_a_role_that_may_edit(fire, capsys):
     assert runs == {f"{SESSION}-task-2"}
 
 
+@pytest.mark.parametrize("first", [
+    "$realityrode:check", "Use $realityrode:check", "hi", "Hello, are you working?",
+    "[$realityrode:check](C:\\Program Files (x86)\\app\\skills\\check\\SKILL.md)", "[$realityrode:check](/opt/app/skills/check/SKILL.md)",
+])
+def test_the_check_or_a_greeting_does_not_fix_the_role(fire, first):
+    fire("UserPromptSubmit", prompt=first)
+    assert _saved(fire)["role"] == "role-planner"
+    assert _refusal(fire, _patch("*** Update File: old.py", "+x"))
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+    assert fire("UserPromptSubmit", agent_id=AGENT, agent_type="default", prompt="Fix the total function in old.py") == {}
+    assert _saved(fire)["role"] == "role-planner"
+    reply = fire("UserPromptSubmit", prompt="Fix the total function in old.py")
+    assert "Role: role-implementer" in reply["hookSpecificOutput"]["additionalContext"]
+    assert _refusal(fire, _patch("*** Update File: old.py", "+x")) is None
+    assert fire("UserPromptSubmit", prompt="Review the login form") == {} and _saved(fire)["role"] == "role-implementer"
+
+
 def test_the_user_hears_once_about_a_large_session(fire, monkeypatch):
     fire("UserPromptSubmit", prompt="Implement the login form")
     assert fire("Stop") == {}
