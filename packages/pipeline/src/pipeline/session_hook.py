@@ -2310,6 +2310,9 @@ def admit_session(
             return refused
         pack["provider_preference"] = refused["provider_preference"]
     if check_only:
+        if project is not None:
+            forbidden = {item.strip().lower() for item in _as_list(pack.get("forbidden"))}
+            return {"ok": True, "role_id": role_id, "may_edit": "edit-code" not in forbidden}
         return {"ok": True, "role_id": role_id}
     earlier = None
     if was_open and project is None and previous_role != role_id:
