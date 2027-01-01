@@ -860,7 +860,7 @@ class Board:
                 if facts["experiment"]:
                     experiments.add(facts["sid"])
                 elif facts["sid"] not in sessions or rank(facts) >= rank(sessions[facts["sid"]]):
-                    sessions[facts["sid"]] = facts
+                    sessions[facts["sid"]] = {**facts, "file_stem": _exact(Path(path).stem)}
 
         names = {named["session"]: named for _signature, named in self.named.values() if named}
         records = []
@@ -1091,6 +1091,28 @@ class Board:
             return self.needs(request)
         result = self.index(_load_board(self.org.data_dir), _BUDGET_SECONDS)
         version = result["reply"]["version"]
+        if request["kind"] == "sessions":
+            if request.get("version") == version:
+                return {"unchanged": True}
+            reply = result["reply"]
+            projects = {p["id"]: p["name"] for p in reply["projects"]}
+            features = {
+                f["id"]: {"id": f["id"], "name": f["name"], "project_id": f["project_id"],
+                          "project": projects[f["project_id"]], "last_activity": f["last_activity"],
+                          "sessions": [], "managed_runs": []}
+                for f in reply["features"]
+            }
+            for record in result["records"]:
+                feature = features.get(record["feature"])
+                if feature is None:
+                    continue
+                if record["kind"] == "session":
+                    feature["sessions"].append(record["file_stem"])
+                    if record["shared_stem"]:
+                        feature.setdefault("shared_sessions", []).append(record["file_stem"])
+                else:
+                    feature["managed_runs"].append(_exact(record["run"]))
+            return {"version": version, "features": list(features.values())}
         if request["kind"] == "index":
             return {"unchanged": True} if request.get("version") == version else result["reply"]
         if "feature" in request:
@@ -1149,6 +1171,8 @@ def _item(record: dict) -> dict:
     return {
         "key": record["key"], "kind": record["kind"],
         "session_id": _text(record["sid"]) if session else None,
+        **({"file_stem": record["file_stem"]} if session else {}),
+        **({"shared_stem": True} if record.get("shared_stem") else {}),
         "run_id": _text(record["run"]) or None,
         "title": record["title"] or ("Unnamed session" if session else "Managed run"),
         "role_id": _text(record["role"]) or None, "workflow_id": _text(record["workflow"]) or None,
@@ -1224,6 +1248,16 @@ def _assemble(records: list[dict], board: dict, saved: list[dict], saved_digest:
         else:
             direct.setdefault(own, []).append(record)
             groups.setdefault(record["feature"], []).append(record)
+
+    # Two worktrees can save distinct sessions under the same filename. A feature
+    # detail sees only its own items, so retain ambiguity even after filtering.
+    homes: dict[str, set[str | None]] = {}
+    for record in records:
+        if record["kind"] == "session":
+            homes.setdefault(record["file_stem"], set()).add(record["feature"])
+    for record in records:
+        if record["kind"] == "session":
+            record["shared_stem"] = len(homes[record["file_stem"]]) > 1
 
     # A run's own feature gives way to its branch's, and open pages and links still name it.
     former: dict[str, str] = {}
@@ -1422,7 +1456,7 @@ def _request(root: Path, boards: dict[str, Board], request: object) -> dict:
         raise ValueError("Invalid request")
     kind = request.get("kind")
     selectors = request.keys() - {"kind", "org"}
-    if not (kind in ("index", "needs") and selectors <= {"version"}
+    if not (kind in ("index", "needs", "sessions") and selectors <= {"version"}
             or kind == "items" and selectors in ({"feature"}, {"unsorted"})
             or kind == "save" and selectors == {"request"}):
         raise ValueError("Invalid request")
