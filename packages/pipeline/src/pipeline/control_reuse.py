@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable, Sequence
 from datetime import date
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Any
@@ -31,7 +32,7 @@ def _digest(head: str, paths: Iterable[Path]) -> str | None:
 def code_digest() -> str | None:
     """Identify Python and every package source file, or return None for an installed copy with another layout."""
     packages = Path(__file__).resolve().parents[3]
-    sources = sorted(path for path in packages.glob("*/src/**/*") if path.suffix != ".pyc" and path.is_file())
+    sources = sorted(path for path in packages.glob("*/src/**/*") if "__pycache__" not in path.parts and path.is_file())
     return _digest(f"{sys.version}\n", sources) if Path(__file__).resolve() in sources else None
 
 
@@ -71,6 +72,8 @@ class ControlReuse:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # On Windows the dashboard may have the PID of the venv launcher only.
+    print(os.getpid(), flush=True)
     folder, *options = sys.argv[1:] if argv is None else argv
     reuse = ControlReuse(Path(folder), code_digest())
     from .export_ui import main as export
