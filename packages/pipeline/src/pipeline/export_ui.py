@@ -96,7 +96,6 @@ def _project_team(org: Any) -> Any:
 
 
 @reuse_frontmatter()
-@reuse_knowledge()
 @reuse_session_records()
 def export_ui(
     dest: Path,
@@ -142,7 +141,8 @@ def export_ui(
     manifest = org.manifest if org is not None else None
     role_evals_dir = confined_path(org.org_root, manifest.evals.role_evals) if manifest else None
     active_roles = manifest.active_roles if manifest else None
-    with reuse_evaluations():
+    # Later checks write and reread folders of their own, so this covers only reads.
+    with reuse_evaluations(), reuse_knowledge():
         role_evals = role_injection_records(
             knowledge_dir=kdir, evals_dir=role_evals_dir, active_roles=active_roles,
             include_trace_candidate=True,
@@ -183,9 +183,10 @@ def export_ui(
     }
     try:
         suite_dir = confined_path(org.org_root, manifest.evals.injection_suite) if manifest else None
-        bench_report = run_injection_benchmark(
-            suite_dir=suite_dir, knowledge_dir=kdir, active_roles=active_roles, team=_project_team(org),
-        )
+        with reuse_knowledge():
+            bench_report = run_injection_benchmark(
+                suite_dir=suite_dir, knowledge_dir=kdir, active_roles=active_roles, team=_project_team(org),
+            )
         write_injection_benchmark_report(bench_report, dest / "injection_benchmark.json")
         history_entry["injection_benchmark"] = {
             "gate_passed": bool(bench_report["gate"]["passed"]),

@@ -48,7 +48,7 @@ def reuse_frontmatter() -> Iterator[None]:
 
 @contextmanager
 def reuse_knowledge() -> Iterator[None]:
-    """Read each knowledge folder once across one synchronous export that does not change it."""
+    """Read each knowledge folder once, for synchronous work that does not change any of them."""
     token = _knowledge_cache.set({})
     try:
         yield
@@ -57,7 +57,7 @@ def reuse_knowledge() -> Iterator[None]:
 
 
 def read_knowledge_once(kind: str, path: Path, read: Callable[[], _T]) -> _T:
-    """Return what `read` found at this path earlier in the export. Callers must not change the result."""
+    """Return what `read` found at this path earlier in `reuse_knowledge`. Callers must not change the result."""
     cache = _knowledge_cache.get()
     if cache is None:
         return read()

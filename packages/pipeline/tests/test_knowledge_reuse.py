@@ -1,10 +1,10 @@
-"""One export reads each knowledge folder once, and still keeps its documents apart."""
+"""The injection checks in an export read each knowledge folder once, and keep its documents apart."""
 
 from pathlib import Path
 
 import pytest
 
-from pipeline import injector
+from pipeline import export_ui, injector
 from pipeline.injector import build_pack, reuse_knowledge
 from pipeline.role_injection_export import discover_active_docs, discover_workflows
 from pipeline.session_hook import _default_workflow, _org_active_roles
@@ -36,13 +36,13 @@ def _seen(folder: Path) -> tuple[str, str, str]:
     return build_pack(folder, "role-writer", "write")["injected"][0]["text"], role["text"], _default_workflow(folder)
 
 
-def test_an_export_keeps_what_it_read_first(knowledge):
+def test_reuse_keeps_what_it_read_first(knowledge):
     with reuse_knowledge():
         first = _seen(knowledge)
         (knowledge / "role-writer.md").write_text(_role("Second"), encoding="utf-8")
         _manifest(knowledge, "other")
         assert _seen(knowledge) == first
-    # Everything outside an export, and the next export, reads the current files.
+    # Everything outside it, and the next reuse, reads the current files.
     assert "Second" in _seen(knowledge)[0]
     with reuse_knowledge():
         pack, role, workflow = _seen(knowledge)
@@ -72,7 +72,7 @@ def test_changing_a_returned_document_does_not_reach_the_next_caller(knowledge):
         assert _org_active_roles(knowledge) == {"role-writer"}
 
 
-def test_an_export_parses_each_document_once_for_its_packs(knowledge, monkeypatch):
+def test_packs_parse_each_document_once(knowledge, monkeypatch):
     reads = []
     parse = injector._parse_md
     monkeypatch.setattr(injector, "_parse_md", lambda path: reads.append(path) or parse(path))
@@ -80,3 +80,28 @@ def test_an_export_parses_each_document_once_for_its_packs(knowledge, monkeypatc
         for task in ("one", "two", "three"):
             assert build_pack(knowledge, "role-writer", task)["ok"]
     assert len(reads) == 2
+
+
+def test_an_export_reuses_knowledge_only_for_its_injection_checks(tmp_path, monkeypatch):
+    # Other checks change a folder and read it again, so they must not see the first version.
+    reused = {}
+
+    def watch(name):
+        original = getattr(export_ui, name)
+
+        def wrapper(*args, **kwargs):
+            reused[name] = injector._knowledge_cache.get() is not None
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(export_ui, name, wrapper)
+
+    for name in ("role_injection_records", "role_injection_traces", "run_injection_benchmark",
+                 "project_knowledge", "outcome_evals", "finish_workflow"):
+        watch(name)
+    data = tmp_path / "data"
+    data.mkdir()
+    export_ui.export_ui(tmp_path / "out", data_dir=data, skip_usage=True)
+    assert reused == {
+        "role_injection_records": True, "role_injection_traces": True, "run_injection_benchmark": True,
+        "project_knowledge": False, "outcome_evals": False, "finish_workflow": False,
+    }
