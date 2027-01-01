@@ -73,7 +73,7 @@ At the start of a chat Claude also learns these commands. It runs them itself:
 
 In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
 
-RealityRode does not ask you before a read-only role runs `waiting` or `complete`. It does ask before `share`.
+RealityRode does not ask you before a read-only role runs `waiting`, `complete`, `share` or `save-chat`.
 
 ### Agents
 

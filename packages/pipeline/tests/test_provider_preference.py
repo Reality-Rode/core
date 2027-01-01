@@ -216,6 +216,8 @@ def test_one_decision_is_staged_for_every_role(scope):  # noqa: F811
 
     org = resolve_org(org.code_root, "sample")
     scope = org, match_team(org.code_root, scope[1].directory), scope[2]
+    reviewer = next(org.knowledge_dir.rglob("role-reviewer.md"))
+    reviewer.write_bytes(reviewer.read_text(encoding="utf-8").replace("\n", "\r\n").encode())
     before = {path: path.read_bytes() for path in org.knowledge_dir.rglob("*.md")}
     roles = {"role-reviewer": [{"use": ["grok"]}], "role-engineer": [{"use": ["grok"], "max_files": 3, "decided": "2026-12-31"}]}
 

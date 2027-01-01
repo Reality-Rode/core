@@ -125,7 +125,7 @@ def test_a_session_is_admitted_and_recorded_without_manual_commands(opencode, ch
 def test_agents_have_their_own_records(opencode, installed):
     def script(request):
         if "CHILD-TASK" in request.user:
-            return steps(shell("child", "echo x > child.txt"))(request)
+            return steps(shell("first", "echo x > child.txt"), shell("child", "echo x > child.txt"))(request)
         return steps(call("task", "task", description="A part", prompt="CHILD-TASK", subagent_type="general"))(request)
 
     run = opencode.run("Implement a file", script)
@@ -144,12 +144,13 @@ def test_a_reviewers_edits_are_stopped(opencode, installed):
         call("write", "write", filePath=str(project / "new.py"), content="x"),
         call("read", "read", filePath=str(project / "old.py")),
         call("edit", "edit", filePath=str(project / "old.py"), oldString="x = 1", newString="x = 2"),
-        shell("shell", "echo x > shell.py"), shell("look", "git status"),
+        shell("first", "echo x > shell.py"), shell("shell", "echo x > shell.py"), shell("look", "git status"),
         call("knowledge", "realityrode-knowledge_search", query="review")))
     last = run.requests[-1]
     assert all("may not edit files" in last.result(name) for name in ("write", "edit"))
     assert "On branch" in last.result("look") and "RealityRode" not in last.result("knowledge")
     assert (project / "old.py").read_text(encoding="utf-8") == "x = 1\n"
+    assert "These need no approval" in last.result("first") and "`allow " not in last.result("first")
     code = last.result("shell").split("`allow ")[1][:8]
     assert not (project / "shell.py").exists() and not (project / "new.py").exists()
 
@@ -160,7 +161,7 @@ def test_a_reviewers_edits_are_stopped(opencode, installed):
 def test_a_role_agent_has_its_role_and_cannot_edit(opencode, installed):
     def script(request):
         if "CHILD-TASK" in request.user:
-            return steps(shell("child", "echo x > child.txt"))(request)
+            return steps(shell("first", "echo x > child.txt"), shell("child", "echo x > child.txt"))(request)
         return steps(call("task", "task", description="A part", prompt="CHILD-TASK implement it", subagent_type="rr-reviewer"))(request)
 
     run = opencode.run("Implement a file", script)

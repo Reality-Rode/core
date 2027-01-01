@@ -9,7 +9,8 @@ A handoff in Claude Code or Codex now gives the next role's work to a fresh agen
 
 - The handoff reply names the agent to start and gives its brief: role, feature, task, acceptance criteria, assigned paths, method or guide, and the reviewed session for a review. Details that aren't saved are left out.
 - The agent gets its own session, role pack and record for the next step of the same workflow run.
-- The chat that handed off can't edit for the next role. Its `role` command takes the work back. Follow-ups go to the same agent.
+- The chat that handed off can't edit for the next role. Its `role` command takes the work back, and so does a user who names a role. Follow-ups go to the same agent.
+- A handoff to an agent needs no approval code, because the chat's own rights stay the same.
 - If no agent is installed for the role, the chat continues in place as before and says so.
 - When a role changes inside a chat, the session and its run record save the old role, the new role, the cause and the time. Nothing is blocked for it.
 - `handoff` accepts `--acceptance` for the checks the next role must meet.
