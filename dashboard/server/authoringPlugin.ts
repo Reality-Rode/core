@@ -848,6 +848,9 @@ export default function authoringPlugin(repoRoot = resolveRepoRoot(), userFolder
           if (pathname === "/api/author/promote") {
             return forwardPython("pipeline.authoring", [...baseAuthorArgs, "promote"], readRes.body);
           }
+          if (pathname === "/api/author/order") {
+            return forwardPython("pipeline.authoring", [...baseAuthorArgs, "order"], readRes.body);
+          }
           if (pathname === "/api/author/discard") {
             return forwardPython("pipeline.authoring", [...baseAuthorArgs, "discard"], readRes.body);
           }

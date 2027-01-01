@@ -644,11 +644,15 @@ def preview_proposal(
     if type(create_workflow) is not bool:
         raise ValueError("create_workflow must be a boolean")
     if kind == "workflow":
+        from .proposal_order import proposed_ids
         from .workflow_draft import validate_authoring_workflow
 
         if create_workflow:
             _check_new_workflow_id(kdir, target_id, live_target)
-        workflow = validate_authoring_workflow(kdir, target_id, norm_artifact, team_id=workflow_team_id)
+        # It can wait for review together with its new roles and policies. Approval still needs them live.
+        workflow = validate_authoring_workflow(
+            kdir, target_id, norm_artifact, team_id=workflow_team_id, proposed=proposed_ids(kdir),
+        )
     elif workflow_team_id is not None or create_workflow:
         raise ValueError("Workflow creation settings apply only to workflows")
     new_fm, _ = _parse_doc(norm_artifact)
@@ -706,6 +710,13 @@ def preview_proposal(
             shutil.copytree(edir, tmp_edir)
         else:
             tmp_edir.mkdir(parents=True, exist_ok=True)
+        if kind == "role":
+            from .proposal_order import proposed_files, read_frontmatter, references
+
+            # The role can't be approved before the proposed policies it adds, so test it as if they were live.
+            added = references(kind, new_fm) - references(kind, read_frontmatter(live_target))
+            for proposed_relpath, text in proposed_files(kdir, added).items():
+                _atomic_write_text(_confined_path(tmp_kdir, proposed_relpath), text)
 
         scope = org.manifest.active_roles if kind == "policy" and org and org.manifest else None
         with reuse_snapshot_docs(tmp_kdir):
@@ -1181,6 +1192,25 @@ def get_proposal(
                 return {**result, f"{channel}_review_error": str(exc)}
     if include_preview and meta["kind"] == "workflow" and not artifact.strip():
         raise ValueError("The workflow proposal has no definition to validate")
+    if include_preview and meta["kind"] == "workflow":
+        from .proposal_order import proposed_ids
+        from .workflow_draft import validate_authoring_workflow
+
+        _add_order(result, knowledge_dir, org)
+        kdir = Path(knowledge_dir).resolve()
+        try:
+            validate_authoring_workflow(
+                kdir, meta["target_id"], artifact, team_id=meta.get("workflow_team_id"), proposed=proposed_ids(kdir),
+            )
+        except ValueError as exc:
+            # A role it uses can be discarded or stop being active. The owner must still be able to read,
+            # edit or discard it, and to read it after it is closed.
+            if meta.get("status") == "staged":
+                result["workflow_error"] = str(exc)
+            relpath = str(meta["target_relpath"])
+            target = _confined_path(kdir, relpath)
+            diff = _unified_diff(relpath, target.read_text(encoding="utf-8") if target.is_file() else "", artifact)
+            return {**result, "diffs": {relpath: diff} if diff else {}}
     if include_preview and artifact:
         prev = preview_proposal(
             kind=meta["kind"],
@@ -1213,6 +1243,7 @@ def get_proposal(
         result["security_weakening_detected"] = prev["security_weakening_detected"]
         if "workflow" in prev:
             result["workflow"] = prev["workflow"]
+        _add_order(result, knowledge_dir, org)
         if org is not None and org.manifest is not None:
             try:
                 target = _confined_path(org.knowledge_dir, meta["target_relpath"])
@@ -1220,6 +1251,15 @@ def get_proposal(
             except (KeyError, OSError, ValueError, yaml.YAMLError):
                 pass  # Promotion reports it.
     return result
+
+
+def _add_order(result: dict[str, Any], knowledge_dir: Path, org: OrgPaths | None) -> None:
+    from .proposal_order import plan
+
+    if result["proposal"].get("status") == "staged":
+        place = plan(knowledge_dir, org).get(result["proposal"]["id"])
+        if place:
+            result["order"] = place
 
 
 PACK_JOURNAL = ".organization-pack-transaction.json"
@@ -1382,7 +1422,12 @@ def _promote_proposal(
     channel = "manager" if manager else "policy"
     if reviewed and (not revision or confirm_security_weakening):
         raise ValueError("This proposal requires owner approval of the reviewed revision in local Studio")
+    from .proposal_order import require_ready
+
+    require_ready(kdir, proposal_id, org)
     bundle = get_proposal(kdir, proposal_id, evals_dir=edir, include_preview=True, org=org)
+    if "workflow_error" in bundle:
+        raise ValueError(bundle["workflow_error"])
     meta = dict(bundle["proposal"])
     if not reviewed and (
         "manager_scope" in meta or "feedback_scope" in meta or "policy_scope" in meta
@@ -1428,6 +1473,11 @@ def _promote_proposal(
         from .run_management import check_publication
 
         check_publication(org, meta, bundle["artifact_markdown"])
+    if meta["kind"] == "workflow":
+        from .workflow_draft import validate_authoring_workflow
+
+        # The preview also accepts roles and policies that are still proposals.
+        validate_authoring_workflow(kdir, meta["target_id"], bundle["artifact_markdown"], team_id=meta.get("workflow_team_id"))
     manifest_update = _new_role_manifest_update(org, meta, live_target) if org and org.manifest else None
     artifact = _prepare_artifact(meta["kind"], bundle["artifact_markdown"], live_target)
     _guard_reserved_document(live_target, meta["target_id"], artifact)
@@ -1699,7 +1749,9 @@ def _panel_read(root: Path, request: dict[str, Any]) -> dict[str, Any]:
                 kdir, request["id"], evals_dir=edir, include_preview=request.get("preview") is True, org=org,
             )
         elif command == "list":
-            out = {"ok": True, "proposals": list_proposals(kdir, status=request.get("status"))}
+            from .proposal_order import listed
+
+            out = {"ok": True, "proposals": listed(kdir, org, request.get("status"))}
         else:
             raise ValueError("Invalid read command")
     except Exception as exc:
@@ -1747,6 +1799,8 @@ def main(argv: list[str] | None = None) -> int:
     p_promote.add_argument("--id", default=None)
     p_promote.add_argument("--allow-security-weakening", action="store_true")
     p_promote.add_argument("--revision", default=None)
+
+    sub.add_parser("order")
 
     p_discard = sub.add_parser("discard")
     p_discard.add_argument("--id", default=None)
@@ -1826,7 +1880,9 @@ def main(argv: list[str] | None = None) -> int:
                     org=org if kdir == org.knowledge_dir else None,
                 )
         elif args.cmd == "list":
-            out = {"ok": True, "proposals": list_proposals(kdir, status=args.status)}
+            from .proposal_order import listed
+
+            out = {"ok": True, "proposals": listed(kdir, org, args.status)}
         elif args.cmd == "get":
             out = get_proposal(kdir, args.id, evals_dir=edir, include_preview=bool(args.preview),
                                org=org if kdir == org.knowledge_dir else None)
@@ -1847,6 +1903,15 @@ def main(argv: list[str] | None = None) -> int:
                 reviewed_policy_revision=(args.revision if policy_revision else None) or payload.get("reviewed_policy_revision"),
                 reviewed_revision=(None if policy_revision else args.revision) or payload.get("reviewed_revision"),
             )
+        elif args.cmd == "order":
+            from .proposal_order import listed, move_proposal
+
+            payload = _read_stdin_json()
+            if payload.keys() != {"id", "position", "order"}:
+                raise ValueError("Provide the proposal ID, its new position and the current order")
+            with _authoring_lock(org):
+                move_proposal(kdir, payload["id"], payload["position"], payload["order"], org)
+                out = {"ok": True, "proposals": listed(kdir, org)}
         elif args.cmd == "discard":
             payload = _read_stdin_json() if not args.id else {}
             pid = args.id or str(payload["id"])

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
-  changedSinceReview, holdReason, reviewedApproval, roleChangedWarning, runInOrder, sameChange,
+  approvalOrder, changedSinceReview, holdReason, holdReasons, reviewedApproval, roleChangedWarning, runInOrder, sameChange,
 } from "../src/lib/bulkProposals.ts";
 
 const role = "role-example.md";
@@ -33,6 +33,7 @@ const hold = (item, others = [], blockers = clear) =>
 test("a proposal is held back unless its whole review allows approval", () => {
   assert.equal(hold(detail("one"), [detail("two")]), null);
   assert.match(holdReason({ error: "Offline" }, [], "alpha", nameOf), /Could not load.*Offline/);
+  assert.equal(hold({ ...detail("a", "workflow"), workflow_error: "Choose an active role" }), "Choose an active role");
   assert.match(hold(detail("one", { proposal: { status: "discarded" } })), /already discarded/);
   assert.match(hold(detail("one", { security_weakening_detected: true })), /Open it to confirm/);
   assert.match(hold(detail("one"), [], null), /Could not check/);
@@ -41,6 +42,40 @@ test("a proposal is held back unless its whole review allows approval", () => {
   assert.match(hold(detail("one", { live_changed: true })), /changed after this was staged/);
   const rival = detail("two", { proposal: { target_relpath: "policy-one.md" } });
   assert.match(hold(detail("one"), [rival]), /“two” replaces the same policy/);
+});
+
+test("a proposal waits for the ones it needs, and is held with them", () => {
+  const place = (position, kind, id, needs, rest = {}) => detail(id, {
+    proposal: { kind, target_id: id, target_relpath: id + ".md", attach_roles: [], order: { position } }, diffs: {},
+    order: { position, total: 4, changed: false, missing: [], waiting_on: needs.map(need => ({ id: need, kind: "role", target_id: need, any_of: [need, need + "-newer"] })) },
+    ...rest,
+  });
+  const check = all => Object.fromEntries(holdReasons(all.map(item => item.proposal),
+    Object.fromEntries(all.map(item => [item.proposal.id, { detail: item, blockers: clear }])), "alpha", nameOf, (_, id) => id.toUpperCase()));
+  const [flow, role, rule, free] = [place(3, "workflow", "flow", ["role"]), place(2, "role", "role", ["rule"]),
+    place(1, "policy", "rule", []), place(4, "workflow", "free", [])];
+  const all = [flow, role, rule, free];
+  assert.deepEqual(all.map(item => item.proposal).sort(approvalOrder).map(item => item.id), ["rule", "role", "flow", "free"]);
+  assert.deepEqual(check(all), { rule: null, role: null, flow: null, free: null });
+  assert.match(check([flow, free]).flow, /Approve the role “ROLE” first/);
+  assert.equal(holdReasons([role.proposal], { role: { detail: role, blockers: clear } }, "alpha", nameOf, (_, id) => id, [rule.proposal]).get("role"), null,
+    "one approved earlier in this batch no longer holds back those that need it");
+  const attaching = place(1, "policy", "rule", []);
+  attaching.proposal.attach_roles = ["role"];
+  assert.equal(check([attaching, role]).role, null, "the role already has the policy");
+  attaching.diffs = { "role.md": "@@ -1 +1 @@" };
+  assert.match(check([attaching, role]).role, /“.*” changes this role first/);
+  const reviews = { rule: { detail: attaching, blockers: clear }, role: { detail: role, blockers: clear } };
+  assert.match(holdReasons([role.proposal], reviews, "alpha", nameOf, (_, id) => id, [attaching.proposal]).get("role"),
+    /changes this role first/, "it stays held after that approval, because its review is now old");
+  const newer = place(2, "role", "role-newer", []);
+  assert.equal(check([flow, newer]).flow, null, "another proposal for the same role is enough");
+  const unsafe = check([flow, role, { ...rule, security_weakening_detected: true }, free]);
+  assert.match(unsafe.role, /“RULE” first/);
+  assert.match(unsafe.flow, /“ROLE” first/);
+  assert.equal(unsafe.free, null);
+  role.order.missing = [{ kind: "policy", target_id: "gone" }];
+  assert.match(check([role]).role, /needs the policy “GONE”, which is not live and not proposed/);
 });
 
 test("owner-reviewed proposals need their own organization and a current review", () => {

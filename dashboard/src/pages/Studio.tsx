@@ -18,7 +18,7 @@ import { EmptyState, ErrorBanner, Page } from "@/components/shell";
 import { useAIConnections } from "@/components/AIConnections";
 import { ModelPicker } from "@/components/ModelPicker";
 import { isManagedProvider, providerError, resolveModel, selectionPayload, sourceLabel, type LegacyModel } from "@/lib/modelSelection";
-import { LoaderCircle, MessagesSquare, Undo2 } from "lucide-react";
+import { ChevronDown, ChevronUp, LoaderCircle, MessagesSquare, Undo2 } from "lucide-react";
 import { PackReview, type PackReviewTarget } from "@/components/PackReview";
 import type { PackKind } from "@/lib/organizationPack";
 import { ShadowInterview } from "@/components/ShadowInterview";
@@ -43,6 +43,7 @@ import { WatchdogPanel } from "@/components/WatchdogPanel";
 import { Guides } from "@/components/Guides";
 import { BulkProposalBar, BulkProposalDrawer, type BulkAction } from "@/components/BulkProposals";
 import { approveReviewedProposal } from "@/lib/bulkProposals";
+import { inOrder, orderHold } from "@/lib/proposalOrder";
 import { pendingSections, WorkflowFields, WorkflowSetup, workflowSettings } from "@/components/WorkflowSetup";
 import { scopedDefinitions, studioDraftDefaults, unassignedRoles } from "@/lib/studioScope";
 import { deliveryChoices, type TeamMap } from "@/lib/teamMap";
@@ -61,6 +62,7 @@ import {
   isAuthoringAvailable,
   isPhoneView,
   listAuthorProposals,
+  moveAuthorProposal,
   listDrafterProviders,
   previewAuthorProposal,
   refineWithAgent,
@@ -430,8 +432,14 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const preferred = searchParams.get("edit") ?? catalog?.workflow.default_workflow;
   const workflows = useMemo(() => deliveryChoices(scopedDefinitions(catalogWorkflows, map?.workflows), preferred),
     [catalogWorkflows, map, preferred]);
-  const defaults = useMemo(() => studioDraftDefaults(scopedDefinitions(roles, activeRoles), policies, map), [roles, activeRoles, policies, map]);
   const [proposals, setProposals] = useState<AuthoringProposal[] | null>(null);
+  // A first workflow can use a role that is still a proposal. Teams list only live roles.
+  const usableRoles = useMemo(() => scopedDefinitions(roles, activeRoles), [roles, activeRoles]);
+  const proposedRoles = useMemo(() => map || usableRoles.length ? [] : (proposals ?? [])
+    .filter(row => row.status === "staged" && row.kind === "role" && !roles.some(role => role.id === row.target_id))
+    .map(row => ({ id: row.target_id })), [map, usableRoles, roles, proposals]);
+  const defaults = useMemo(() => studioDraftDefaults([...usableRoles, ...proposedRoles], policies, map),
+    [usableRoles, proposedRoles, policies, map]);
   const [proposalsError, setProposalsError] = useState<string | null>(null);
   const [configuredProviders, setConfiguredProviders] = useState<DrafterProvider[]>([]);
   const [providersError, setProvidersError] = useState<string | null>(null);
@@ -652,7 +660,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const isMockDraft = Boolean(draftModel.configured?.local);
   const mockDraftUnavailable = isMockDraft &&
     (draftKind === "role" && !defaults.mockRoleAvailable || draftKind === "workflow" && !defaults.mockWorkflowAvailable);
-  const canGenerateDraft = catalogReady && (draftKind !== "workflow" || canDraftWorkflow) && !mockDraftUnavailable;
+  const canGenerateDraft = catalogReady && (draftKind !== "workflow" || (canDraftWorkflow && !proposedRoles.length)) && !mockDraftUnavailable;
 
   const proposalListRequest = useRef<AbortController | null>(null);
   const refreshProposals = useCallback(async () => {
@@ -670,14 +678,14 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   }, [authoringEnabled]);
 
   useEffect(() => {
-    if (activeTab !== "proposals") return;
+    if (activeTab !== "proposals" && !(activeTab === "workflows" && catalogReady && !map && !usableRoles.length)) return;
     let current = true;
     queueMicrotask(() => { if (current) void refreshProposals(); });
     return () => {
       current = false;
       proposalListRequest.current?.abort();
     };
-  }, [activeTab, refreshProposals]);
+  }, [activeTab, catalogReady, map, usableRoles.length, refreshProposals]);
 
   const needsProviders = draftOpen || (proposalDetail?.proposal.status === "staged" && !ownerReview);
   useEffect(() => {
@@ -696,7 +704,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   }, [authoringEnabled, needsProviders]);
 
   const filteredProposals = useMemo(() => {
-    const rows = proposals ?? [];
+    const rows = inOrder(proposals ?? []);
     if (statusFilter === "all") return rows;
     return rows.filter((p) => p.status === statusFilter);
   }, [proposals, statusFilter]);
@@ -705,6 +713,28 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const [bulkReview, setBulkReview] = useState<{ action: BulkAction; proposals: AuthoringProposal[] } | null>(null);
   const selectable = canSelectProposals ? filteredProposals.filter(row => row.status === "staged") : [];
   const selection = selectable.filter(row => selectedProposals.includes(row.id));
+
+  const stagedOrder = useMemo(() => inOrder(proposals ?? []).filter(row => row.order), [proposals]);
+  const [orderStatus, setOrderStatus] = useState<{ text: string; failed: boolean } | null>(null);
+  const [moving, setMoving] = useState(false);
+  const handleMove = async (proposal: AuthoringProposal, position: number) => {
+    if (moving) return;
+    setMoving(true);
+    setOrderStatus(null);
+    try {
+      const rows = await moveAuthorProposal(proposal.id, position, stagedOrder.map(row => row.id));
+      if (!mounted.current) return;
+      proposalListRequest.current?.abort();
+      setProposals(rows);
+      setOrderStatus({ text: `${proposalTitle(proposal)} is now number ${position}.`, failed: false });
+    } catch (err) {
+      if (!mounted.current) return;
+      setOrderStatus({ text: err instanceof Error ? err.message : String(err), failed: true });
+      await refreshProposals();
+    } finally {
+      if (mounted.current) setMoving(false);
+    }
+  };
 
   const docLoadReqRef = useRef(0);
   const [loadingDoc, setLoadingDoc] = useState(false);
@@ -1158,12 +1188,14 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
   const blockersClear = checksProposalRuns && canPromoteProposal(proposalRuns.runs,
     proposalRuns.checking || proposalRuns.verifying || Boolean(proposalRuns.mutation), proposalRuns.sessions.length);
 
+  const orderBlock = orderHold(proposalDetail?.order, proposalRecordName) ?? proposalDetail?.workflow_error;
+
   const handlePromote = async () => {
     if (!proposalDetail || busy) return;
     const { kind, target_id, status, id } = proposalDetail.proposal;
     const promote = status === "staged";
     const team = kind === "workflow" ? (managerScope ? assignment?.manualTeam : destination) : undefined;
-    if (promote && (!blockersClear || (ownerReview && !ownerCanApprove))) return;
+    if (promote && (!blockersClear || orderBlock || (ownerReview && !ownerCanApprove))) return;
     if (!promote && (status !== "promoted" || !team)) return;
     const request = proposalRequest.current;
     setBusy(true);
@@ -1511,7 +1543,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 className="rounded-control border border-border bg-page p-2.5 text-sm"
               />
             </label>
-            {catalogReady && draftKind === "workflow" && !canDraftWorkflow ? (
+            {catalogReady && draftKind === "workflow" && (!canDraftWorkflow || proposedRoles.length > 0) ? (
               <p className="mt-2 text-xs text-secondary">Create and promote a role before starting a workflow draft.</p>
             ) : catalogReady && mockDraftUnavailable ? (
               <p className="mt-2 text-xs text-secondary">Mock uses starter definitions that are unavailable in this scope. Use the manual editor or choose another provider.</p>
@@ -1570,7 +1602,12 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             <>
             {selectable.length > 0 && <BulkProposalBar total={selectable.length} selected={selection.length} disabled={busy}
               onAction={action => setBulkReview({ action, proposals: selection })} onClear={() => setSelectedProposals([])} />}
-            <div className="overflow-hidden rounded-control border border-border bg-surface">
+            {stagedOrder.length > 0 && <p className="text-sm text-secondary">Approve staged proposals from number 1 down.
+              Policies come first, then the roles that use them, then the workflows that use those roles.
+              An edit to a live role goes before a policy that will be added to it.</p>}
+            <p role={orderStatus?.failed ? "alert" : "status"} className={orderStatus ? `text-sm ${orderStatus.failed ? "text-fail" : "text-secondary"}` : "sr-only"}>
+              {orderStatus?.text}</p>
+            <div className="overflow-x-auto rounded-control border border-border bg-surface">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-border bg-page text-xs text-muted">
                   <tr>
@@ -1582,6 +1619,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                           onChange={event => setSelectedProposals(event.target.checked ? selectable.map(row => row.id) : [])} />
                       </label>
                     </th>}
+                    {stagedOrder.length > 0 && <th className="px-2 py-2.5">Order</th>}
                     <th className="px-4 py-2.5">Proposed change</th>
                     <th className="px-4 py-2.5">Affected record</th>
                     <th className="px-4 py-2.5">Status</th>
@@ -1605,6 +1643,20 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                             }} />
                         </label>}
                       </td>}
+                      {stagedOrder.length > 0 && <td className="px-2 py-3">
+                        {p.order && <div className="flex items-center gap-1">
+                          <span className="num min-w-6 text-center font-semibold">{p.order.position}</span>
+                          {canSelectProposals && <span className="flex flex-col">
+                            {([["up", -1, ChevronUp], ["down", 1, ChevronDown]] as const).map(([label, step, Icon]) => {
+                              const to = p.order!.position + step;
+                              return <button key={label} type="button" aria-label={`Move ${proposalTitle(p)} ${label}`}
+                                disabled={moving || busy || to < 1 || to > stagedOrder.length} onClick={() => void handleMove(p, to)}
+                                className="rr-focus flex h-6 w-8 items-center justify-center rounded-control text-secondary hover:bg-surface disabled:opacity-30">
+                                <Icon size={14} /></button>;
+                            })}
+                          </span>}
+                        </div>}
+                      </td>}
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-2">
                           <button type="button" onClick={() => handleOpenProposal(p.id)} className="rr-focus min-h-10 min-w-0 break-words rounded-control text-left text-sm font-semibold underline decoration-border underline-offset-4 hover:decoration-current">{proposalTitle(p)}</button>
@@ -1617,6 +1669,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                         </div>
                         <div className="mt-1 flex items-center gap-2"><RecordType kind="proposal" compact /><span className="text-xs text-secondary">{p.feedback_scope ? "From chat"
                           : p.manager_scope ? "Organization manager" : "Previewed change"}</span></div>
+                        {orderHold(p.order, proposalRecordName) && <p className="mt-1 text-xs text-warn">{orderHold(p.order, proposalRecordName)}</p>}
+                        {p.order?.changed && <p className="mt-1 text-xs text-warn">Needs another look. The live {p.kind} changed after this was staged.</p>}
                       </td>
                       <td className="px-4 py-3"><RecordType kind={p.kind} compact /></td>
                       <td className="whitespace-nowrap px-4 py-3">
@@ -1838,7 +1892,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             ) : newWorkflowIdTaken ? (
               <p role="alert" className="text-sm text-warn">That ID is already in use. Choose a new ID or open the existing definition from its list.</p>
             ) : catalogReady && editorKind === "workflow" && !canDraftWorkflow ? (
-              <p role="status" className="text-sm text-secondary">A workflow needs at least one active role. {map ? "Switch to the organization view to create and promote a role." : "Create and promote a role from the Roles tab first."}</p>
+              <p role="status" className="text-sm text-secondary">A workflow needs at least one active role. {map ? "Switch to the organization view to create and promote a role." : "Create and stage a role from the Roles tab first."}</p>
             ) : null}
 
             {shadowAvailable && (
@@ -2121,6 +2175,15 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
               <details className="mt-3 rounded-lg border border-border p-3"><summary className="cursor-pointer text-xs font-semibold">Technical identifiers and source</summary><dl className="mt-2 grid gap-1 text-xs"><dt className="text-muted">Proposal reference</dt><dd className="num break-all">{proposalDetail.proposal.id}</dd><dt className="mt-1 text-muted">Affected record reference</dt><dd className="num break-all">{proposalDetail.proposal.target_id}</dd><dt className="mt-1 text-muted">Source path</dt><dd className="num break-all">{proposalDetail.proposal.target_relpath}</dd></dl></details>
             </section>
 
+            {proposalDetail.order && <section className="space-y-1 rounded-control border border-border bg-surface p-4">
+              <h3 className="font-semibold">Number {proposalDetail.order.position} of {proposalDetail.order.total} to approve</h3>
+              {orderBlock ? <p className="text-warn">{orderBlock}</p>
+                : <p className="text-secondary">Everything this change needs is live.</p>}
+              {proposalDetail.order.waiting_on.map(item => <button key={item.id} type="button"
+                className="rr-focus mr-3 min-h-10 font-semibold text-accent-mid underline" onClick={() => void handleOpenProposal(item.id)}>
+                Open {proposalRecordName(item.kind as ArtifactKind, item.target_id)}</button>)}
+            </section>}
+
             {checksProposalRuns && <section className="space-y-3 rounded-control border border-border bg-surface p-4">
               <RunCheckHeader title="Managed runs blocking promotion" subject="blockers" checking={proposalRuns.checking}
                 disabled={busy || proposalRuns.verifying || Boolean(proposalRuns.mutation)} refresh={proposalRuns.refresh} />
@@ -2392,9 +2455,10 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
             <ErrorBanner message={promotionError} title="Promotion error" />
             {proposalDetail.proposal.status === "staged" && (!ownerReview || canManageDocuments) ? (
               <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
-                {ownerReview && <button type="button" disabled={busy}
+                <button type="button" disabled={busy || Boolean(refinement) || Boolean(refineFeedback.trim())}
+                  title={refinement || refineFeedback.trim() ? "Refreshing would clear your refinement" : undefined}
                   className="rr-focus rounded-control border border-border px-3 py-1.5 text-xs font-medium disabled:opacity-50"
-                  onClick={() => void handleOpenProposal(proposalDetail.proposal.id)}>Refresh review</button>}
+                  onClick={() => void handleOpenProposal(proposalDetail.proposal.id)}>Refresh review</button>
                 <button
                   type="button"
                   disabled={busy || Boolean(proposalRuns.mutation)}
@@ -2406,7 +2470,7 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
                 </button>
                 <button
                   type="button"
-                  disabled={busy || !blockersClear || (ownerReview ? !ownerCanApprove : weakeningDetected && !confirmWeakening)}
+                  disabled={busy || !blockersClear || Boolean(orderBlock) || Boolean(proposalDetail.restore_outdated) || (ownerReview ? !ownerCanApprove : weakeningDetected && !confirmWeakening)}
                   onClick={handlePromote}
                   className="inline-flex items-center gap-1 rounded-control bg-accent px-3 py-1.5 text-xs font-medium text-white disabled:opacity-50"
                 >
