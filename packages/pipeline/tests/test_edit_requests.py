@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from pipeline import session_hook
-from pipeline.edit_requests import asks_for_a_change, rules_out_edits
+from pipeline.edit_requests import asks_for_a_change, opens_with_a_change, rules_out_edits
 
 ROOT = Path(__file__).resolve().parents[3]
 PROVIDERS = ("openai", "xai", "anthropic")
@@ -341,3 +341,108 @@ def test_a_long_message_is_quick(text):
     start = time.monotonic()
     session_hook.choose_start_role(text, ROOT / "knowledge")
     assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("text", [
+    "The total is rounded wrong on the invoice page, please fix it",
+    "When I click save nothing happens, can you fix that?",
+    "The login page shows a blank screen after I sign in. Please fix it.",
+    "I'm getting a 500 error on checkout, please fix it",
+    "The dark mode colors are hard to read, please change them",
+    "Login is broken, please fix it",
+    "The app crashes when I open settings, please fix this",
+    "The search results are sorted in the wrong order. Can you correct that?",
+    "Our readme still mentions the old name, please update it",
+    "The import works on desktop. It fails on mobile. Please fix that",
+    "The invoice total is off by a cent, please fix it",
+    "There are no labels on the icons, please add the labels",
+    "The sidebar jumps when I resize the window. Can you fix that?",
+    "There's a bug in the login button, please fix it",
+    "The login button doesn't work. Can you fix it?",
+    "The header overlaps the menu on mobile, fix that please",
+    "I found a typo in the readme, could you please correct it",
+    "The export is missing a date column. Please add the date to the file.",
+    "The footer is not aligned. Please fix it.",
+    "The icons are broken, fix them",
+    "Our search only works on desktop. Please fix this!",
+    "The links don\u2019t work; could you fix these?",
+    "The labels are wrong, correct those, thanks.",
+    "The dashboard crashes. Update my dashboard",
+    "My tests fail, repair our tests",
+    "The dialog won't close, please fix it",
+    "The sidebar is too wide. Please fix it",
+])
+def test_description_then_change(text):
+    assert opens_with_a_change(text)
+    assert not asks_for_a_change(text)
+
+
+@pytest.mark.parametrize("text", [
+    "The manager said the cart is broken, please fix it",
+    "Our team wants the page changed, fix it",
+    "The developer asked me to pass this along, please fix it",
+    "My boss wrote please fix it, fix it",
+    "The app is slow if traffic spikes, fix it",
+    "The cart is broken once again, fix it after I approve",
+    "The search is slow. Wait for me. Fix it",
+    "The button is broken. Explain the cause. Please fix it",
+    "The app needs a security review, fix it",
+    "The build is broken. Plan the work, fix it",
+    "The app is broken. Compare both versions, fix it",
+    "The cart is broken. Investigate this. Fix it",
+    "The checkout is broken. No edits. Fix it",
+    "The app is crashing but do not touch files, fix it",
+    "The site is down. Only discuss it, fix it",
+    "The app is slow. After I confirm, fix it",
+    "The app crashes tomorrow morning, please fix it",
+    "The total is wrong next Friday, please fix it",
+    "The page is slow pending permission, fix it",
+    "The login is broken? Please fix it",
+    "The screen says ?please fix it?, fix it",
+    "The dialog reads: please fix it, fix it",
+    "The page is broken [read only], fix it",
+    "The file is missing ? fix it",
+    "WARN Login is broken, please fix it",
+    "E502 Gateway is unavailable. Please fix it",
+    "2026-07-04 12:42 build is broken, please fix it",
+    "src/lib/page.ts is missing, fix it",
+    "The page is blank, please fix it dont edit yet",
+    "The page is blank, please fix it si puedes",
+    "Changes need my sign off, please fix it", "The code is frozen, please fix it", "The branch is locked, please fix it",
+    "It is only a question, please fix it", "This is an example of a request, please remove the files",
+    "Why is the button broken, and can you explain how to fix it?", "Should we fix it?",
+    "Review the login button and fix what you find", "Explain the bug, then fix it",
+    "The reviewer said please fix it", "Yesterday I asked Codex to fix it",
+    "The ticket says: fix the button", "My colleague will fix it", "If it breaks again, fix it",
+    "Later, please fix it", "Error: build failed, please update the config",
+    "Login failed. Please create a new account.", "Login failed. Please fix it.",
+    "INFO build failed, please fix it", "src/cart.py, fix it", "> The cart is broken. Fix it",
+    "The cart is broken: fix it", "The cart is broken? Can you fix it?",
+    "The changes are prohibited, please fix it", "The changes are forbidden, fix it",
+    "The cart is broken. The changes are prohibited. Fix it",
+    "The cart is broken\nPlease fix it",
+    "The cart is broken." + " " * 975 + "Fix it",
+    "The cart is broken." + " " * 975 + "Fix it after I confirm",
+    *("The cart is broken, " + end for end in (
+        "we could fix it", "I'll fix it", "fix a bug", "fix your cart", "fix the",
+        "please fix it, but don't change anything yet", "fix it, after I confirm",
+        "fix it - later", "fix it (no edits)", "fix it DONT EDIT YET", "fix it sin editar",
+        "fix it and explain", "fix it. Update the tests", "fix it, fix that",
+        "review it, fix it", "investigate it then fix it", "write the plan", "add the report",
+        "fix it?", "fix it if possible", "fix the cart tomorrow", "fix it \u2014 wait for me",
+        "fix the cart in the morning", "fix the cart in the future", "fix the cart on my signal",
+        "fix the cart on my go",
+        "fix it [after approval]", "fix it dont edit yet", "fix the cart sin editar")),
+    "\u201cThe cart is broken. Fix it\u201d",
+    pytest.param("The cart is broken, " + "fix it " * 20000, id="long repeated requests"),
+])
+def test_unclear_or_limited_description(text):
+    assert not opens_with_a_change(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Fix it, the total is wrong", "Fix this, it crashes on load", "Update them, they are outdated",
+    "Please fix it, after I confirm", "Hi Claude, please fix it, thanks", "Build the new page",
+])
+def test_direct_requests_keep_the_original_opening_rule(text):
+    assert opens_with_a_change(text)
