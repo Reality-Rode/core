@@ -1,13 +1,15 @@
 import hashlib
+import io
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from types import SimpleNamespace
 
 import pytest
 
-from pipeline import orgs, session_hook
+from pipeline import claude_hook, codex_hook, orgs, session_hook, team_directories
 from pipeline.role_injection_export import records
 from pipeline.session_hook import load_workflow_config
 
@@ -26,6 +28,7 @@ STUDIO_ROLES = [
 
 @pytest.fixture
 def workspace(tmp_path, monkeypatch):
+    monkeypatch.setattr(team_directories, "_registry_path", lambda root: tmp_path / "profile/team-directories/test.json")
     code = tmp_path / "code"
     shutil.copytree(ROOT / "templates", code / "templates")
     game = tmp_path / "game"
@@ -163,3 +166,106 @@ def test_specialist_sidecar_evals_are_executed_and_pass(workspace):
     for role in STUDIO_ROLES:
         assert sidecars[role, f"{role}: {contract}"]
         assert sidecars[role, f"{role}: {boundary}"]
+
+
+@pytest.fixture
+def ticket_project(workspace, monkeypatch):
+    code, game = workspace
+    subprocess.run(["git", "-C", str(game), "-c", "user.name=Test", "-c", "user.email=test@example.test",
+                    "commit", "--no-gpg-sign", "--allow-empty", "-m", "fixture"], check=True, capture_output=True)
+    orgs.create(code, "studio", "Studio", target_repo=str(game), template="game-dev-studio")
+    monkeypatch.setattr(session_hook, "find_core_root", lambda: code)
+    monkeypatch.setattr(claude_hook, "find_code_root", lambda: code)
+    monkeypatch.setenv("CODEX_HOME", str(code / ".codex"))
+    monkeypatch.setenv("CODEX_THREAD_ID", "")
+    monkeypatch.setattr(Path, "home", lambda: code / "home")
+    monkeypatch.chdir(game)
+    return code / "orgs/studio/data", game
+
+
+def test_codex_ticket_assignment(ticket_project, capsys, monkeypatch):
+    data, game = ticket_project
+
+    def run(*args):
+        assert codex_hook.main(["--org=studio", *args]) == 0
+        return capsys.readouterr().out
+
+    def fire(event, **changes):
+        call = dict(hook_event_name=event, session_id="chat", cwd=str(game), **changes)
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(call).encode())))
+        return json.loads(run(event))
+
+    def policy(command, tool="Bash"):
+        reply = fire("PreToolUse", tool_name=tool, tool_input={"command": command}, tool_use_id="one")
+        if reply:
+            assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+            return reply["hookSpecificOutput"]["permissionDecisionReason"]
+
+    started = fire("UserPromptSubmit", prompt="Assign role-gameplay-engineer to implement movement")
+    patch = "*** Begin Patch\n*** Add File: src/units/move.py\n+x\n*** End Patch"
+    denied = policy(patch, "apply_patch")
+    assert 'assign --session chat --paths "<folder/>"' in denied, started
+    command = denied.split("`")[1].replace("<folder/>", "src/units/,tests/")
+    question = policy(command)
+    assert "Codex wants to edit files in src/units/ and tests/ for this chat" in question
+    for extra in ("; echo x", " > out", " && echo x", " | cat"):
+        assert "could go around" in policy(command + extra)
+    fire("UserPromptSubmit", prompt="allow " + question.split("`allow ")[1][:8])
+    assert policy(command) is None
+    assert run("assign", "--session", "chat", "--paths", "src/units/,tests/").strip() == (
+        "The role role-gameplay-engineer may now edit src/units/, tests/.")
+    assert "allow " in policy(command)
+    assert "allow " in policy("python -m pipeline.session_hook assign --session chat --assigned-paths more/")
+    assert policy(patch, "apply_patch") is None
+    assert "assign --session chat" in policy(patch.replace("src/units/", "outside/"), "apply_patch")
+    (game / "src/units").mkdir(parents=True)
+    (game / "src/units/move.py").write_text("x", encoding="utf-8")
+    fire("PostToolUse", tool_name="apply_patch", tool_input={"command": patch}, tool_use_id="one")
+    run("complete", "--session", "chat", "--outcome", "passed")
+    row = json.loads((data / "role-runs.jsonl").read_text(encoding="utf-8"))
+    assert row["passed"] and not row["git_check"]["violations"]
+
+
+def test_only_open_editor_tickets_can_add_paths(ticket_project, capsys, monkeypatch):
+    data, game = ticket_project
+
+    def cli(cmd, *args, key="ticket", ok=True):
+        status = session_hook.main([cmd, "--org=studio", "--session", key, *args])
+        result = json.loads(capsys.readouterr().out)
+        assert status == (0 if ok else 1), result
+        return result
+
+    for key, role, flags in (("workflow", "role-producer", []), ("review", "role-reviewer", ["--auto-role"])):
+        cli("admit", "--task", f"Assign {role}", *flags, key=key)
+        cli("assign", "--assigned-paths", "src/", key=key, ok=False)
+    cli("admit", "--task", "Assign role-gameplay-engineer", "--auto-role")
+    path = data / "role-sessions/ticket.json"
+    before = path.read_bytes()
+    monkeypatch.delenv("REALITY_RODE_PROVIDER_EXCEPTION", raising=False)
+    rule = dict(max_files=1, require=True, use=["anthropic"], reason="", decided="")
+    for changes in ({"completed": True}, {"cancelled": True}, {"watchdog": {"reset_required": True}},
+                    {"role_id": "role-missing"}, {"provider_preferences": [rule], "provider": "openai"}):
+        path.write_text(json.dumps(json.loads(before) | changes), encoding="utf-8")
+        saved = path.read_bytes()
+        refused = cli("assign", "--assigned-paths", "a.py", ok=False)
+        if "provider_preferences" in changes:
+            assert refused["provider_preference"]["required"]
+        assert path.read_bytes() == saved
+    path.write_bytes(before)
+    for claim in ("", " ", "src/,,tests/", ".", "./", "/src/", "C:/src/", "../src", ".git", ".GIT/config", "a/.git/"):
+        cli("assign", "--assigned-paths", claim, ok=False)
+    with monkeypatch.context() as patch:
+        def linked(*args, **kw):
+            raise ValueError("linked directory")
+        patch.setattr(session_hook.git_enforcement, "_broker_path_stat", linked)
+        assert "linked" in cli("assign", "--assigned-paths", "alias/x", ok=False)["error"]
+    cli("assign", "--assigned-paths", "src/", "--check-only")
+    (game / "early.py").write_text("x", encoding="utf-8")
+    assert cli("assign", "--assigned-paths", "early.py", ok=False)["git_check"]["violations"]
+    assert path.read_bytes() == before
+    (game / "early.py").unlink()
+    cli("assign", "--assigned-paths", "src/")
+    assert cli("assign", "--assigned-paths", "src/,b.py,b.py")["assigned_paths"] == ["src/", "b.py"]
+    after = json.loads(path.read_bytes())
+    for field in ("role_id", "task", "turn", "step", "pack_text"):
+        assert after[field] == json.loads(before)[field]

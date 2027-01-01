@@ -57,6 +57,8 @@ At the start of a chat Claude also learns these commands. It runs them itself:
 | `waiting` | Show that a reply ends with a question for you |
 | `share` | Show a picture, video or HTML page on the [Projects page](../../docs/showcase.md) |
 
+In a game project, a ticket chat with a coding role asks once which folders it may edit. It asks again before adding folders. An unattended chat stops until you answer.
+
 RealityRode does not ask you before a read-only role runs `waiting` or `complete`. It does ask before `share`.
 
 ### Agents

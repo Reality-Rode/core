@@ -97,6 +97,7 @@ class Host:
 
 @pytest.fixture
 def host(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(team_directories, "_registry_path", lambda root: tmp_path / "profile/team-directories/test.json")
     return Host(tmp_path, monkeypatch, capsys)
 
 
@@ -1089,6 +1090,38 @@ def test_a_read_only_session_is_told_so_in_its_notes(host):
     paths = {"assigned_paths": ["docs/"], "forbidden": ["edit-code"]}
     assert "This session is read-only" in adapter.context(SESSION, state, reply | paths)
     assert "Edit only these" in adapter.context(SESSION, state, reply | paths | {"docs_only": True})
+
+
+def test_assign_always_asks_and_requires_a_studio_ticket(host):
+    host.prompt()
+    command = host.adapter().command("assign", "--session", SESSION, '--paths "src/units/,tests/"')
+    decision, reason = host.policy("Bash", command=command)
+    assert decision == "ask" and "src/units/ and tests/" in reason
+    for other in ("$folder", "`pwd`", "src/;echo x", "src/ > file"):
+        assert "could go around" in host.policy("Bash", command=command.replace("tests/", other))[1]
+    assert host.policy("Bash", command="python -m pipeline.session_hook assign --session x --assigned-paths src/")[0] == "ask"
+    before = host.session()
+    code, output = host.command("assign", "--session", SESSION, "--paths", "src/")
+    assert code == 1 and "Studio ticket" in output.err
+    assert host.session() == before and not host.runs()
+
+
+def test_agent_needs_its_parents_ticket_assignment(host):
+    host.prompt()
+    host.fire("SubagentStart", agent_type="general-purpose")
+    saved = host.data / "role-sessions" / f"{SESSION}.json"
+    parent = host.session() | {"studio_project": str(host.project), "studio_mode": "ticket", "assigned_paths": []}
+
+    def reason(**changes):
+        saved.write_text(json.dumps(parent | changes), encoding="utf-8")
+        reply = host.fire("PreToolUse", sample="PreToolUse.subagent", tool_name="Write", cwd=str(host.project),
+                          tool_input={"file_path": "a.py"})
+        return reply["hookSpecificOutput"]["permissionDecisionReason"]
+
+    assert f"assign --session {SESSION} --paths" in reason()
+    assert f"assign --session {SESSION} --paths" in reason(assigned_paths=["src/"])
+    for changes in ({"forbidden": ["edit-code"]}, {"studio_mode": "workflow"}, {"cancelled": True}):
+        assert "assign --session" not in reason(**changes)
 
 
 def test_a_studio_step_without_paths_is_read_only(host):
