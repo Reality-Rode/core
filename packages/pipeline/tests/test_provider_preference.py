@@ -19,6 +19,7 @@ SMALL = {"use": ["xai"], "max_files": 2}
     ("xai", "list of"), ([{"use": "xai"}], "needs a `use` list"), ([{"use": []}], "needs a `use` list"),
     ([{"use": ["acme/model"]}], "Unknown provider"), ([{"use": ["xai/"]}], "Badly formed"),
     ([{"use": ["xai/grok 4"]}], "Badly formed"), ([{"use": ["xai/grok#fast"]}], "Badly formed"),
+    ([{"use": ["xai/a---b"]}], "Badly formed"), ([{"use": ["xai/grok-"]}], "Badly formed"),
     ([{"use": ["codex", "openai/gpt-x"]}], "once"), ([{"use": ["xai"], "enforce": True}], "can have only"),
     ([{"use": ["xai"]}, SMALL], "must be the last"), ([SMALL, {"use": ["xai"], "max_files": 1}], "smallest"),
     ([{"use": ["xai"], "max_files": 0}], "max_files"), ([{"use": ["xai"], "max_files": True}], "max_files"),
@@ -209,6 +210,7 @@ def test_one_decision_is_staged_for_every_role(scope):  # noqa: F811
     before = {path: path.read_bytes() for path in org.knowledge_dir.rglob("*.md")}
     roles = {"role-reviewer": [{"use": ["grok"]}], "role-engineer": [{"use": ["grok"], "max_files": 3, "decided": "2026-12-31"}]}
 
+    assert request(scope, roles=roles, summary="x" * 290)["ok"]
     shown = request(scope, roles=roles, summary="Grok does reviews and small jobs")
     assert not shown["staged"] and all("xai" in json.dumps(item["diffs"]) for item in shown["roles"])
     assert not (org.knowledge_dir / "proposals").exists()
@@ -288,6 +290,7 @@ def test_other_lines_of_the_role_stay(tmp_path):
     ("Organization Manager, Grok should do the code reviews", True),
     ("Organization Manager, stop using Grok for code reviews", True),
     ("Organization Manager, send the design changes to Google Docs", False),
+    ("Organization Manager, send Grok docs changes", True),
     ("Organization Manager, send " + " " * 50_000, False),
     ("Send Grok the code reviews and small coding jobs", False),
 ])
@@ -342,6 +345,7 @@ def test_a_studio_session_is_checked_when_its_provider_changes(artist_project): 
     path = next((org / "knowledge").rglob("role-producer.md"))
     path.write_text(path.read_text(encoding="utf-8").replace(
         "type: role\n", "type: role\nprovider_preferences:\n  - use: [xai]\n    require: true\n", 1), encoding="utf-8")
+    start(cli, "b", "claude", "--next-role", "role-reviewer", ok=False)
     assert start(cli, "a", "xai")["provider_preference"]["status"] == "followed"
     assert "requires xai" in start(cli, "a", "claude", ok=False)["error"]
     moved = start(cli, "a", "claude", "--provider-exception", "Allowed")
@@ -356,7 +360,7 @@ def test_only_the_conversation_decides_the_model(monkeypatch):
         request, {**request, "conversation": False, "model": "claude-haiku-5-5"}, {**request, "at": 0.5, "model": "earlier"}])
     state = {"meter": {"source": claude_usage.SOURCE}, "claude_usage": {"session": "s", "agent": None, "since": 1.0}}
     assert provider_preference.measured_models(state, None) == ["claude-opus-5-6"]
-    for wanted, status in (("opus", "followed"), ("claude-opus-5-6[1m]", "followed"), ("sonnet", "different")):
+    for wanted, status in (("opus", "followed"), ("claude-opus-5-6[1m]", "followed"), ("claude-opus-5-6-20261101", "followed"), ("sonnet", "different")):
         found = provider_preference.check(normalize([{"use": [f"anthropic/{wanted}"]}]), "role-a", "anthropic")
         assert provider_preference.outcome(found, ["claude-opus-5-6"])["status"] == status
 
@@ -368,3 +372,24 @@ def test_comments_around_the_preference_stay():
     assert _with_preferences(text, []) == "---\nid: role-a\n# keep: why tags\ntags: [a]\n---\nBody\n"
     flow = "---\nid: role-a\nprovider_preferences: [{use: [xai]}]\n# last\n---\nBody\n"
     assert _with_preferences(flow, []) == "---\nid: role-a\n# last\n---\nBody\n"
+
+
+def test_an_agent_recovers_its_role_after_a_failed_switch(host, monkeypatch):  # noqa: F811
+    from pipeline.claude_hook import Adapter, HookError
+
+    host.prompt("Plan the next release")
+    host.knowledge = shutil.copytree(host.knowledge, host.project.parent / "knowledge")
+    path = next(host.knowledge.rglob("role-implementer.md"))
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "type: role\n", "type: role\nprovider_preferences:\n  - use: [xai]\n    require: true\n", 1), encoding="utf-8")
+    admit = Adapter.admit
+    monkeypatch.setattr(Adapter, "admit", lambda self, key, state, label, text, *role, **options: admit(
+        self, key, state, label, "Implement the form", *role, **options))
+
+    def busy(*_):
+        raise HookError("lock busy")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Adapter, "switch", busy)
+        assert "lock busy" in context(host.fire("SubagentStart", agent_id="one", agent_type="rr-reviewer"))
+    assert "role-reviewer" in context(host.fire("SubagentStart", agent_id="one", agent_type="rr-reviewer"))

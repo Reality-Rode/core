@@ -177,8 +177,9 @@ def measured_models(state: dict[str, Any], data: Path) -> list[str]:
 
 def _same_model(wanted: str, used: str) -> bool:
     """Accept a date after the name, and a family such as `opus` for any of its versions."""
-    wanted = wanted.removesuffix("[1m]")
-    return (used.removesuffix("[1m]") == wanted or re.fullmatch(re.escape(wanted) + r"-\d{8}", used) is not None
+    wanted, used = (name.removesuffix("[1m]") for name in (wanted, used))
+    dates = [re.search(r"-\d{8}$", name) for name in (wanted, used)]
+    return (wanted == used or not all(dates) and re.sub(r"-\d{8}$", "", wanted) == re.sub(r"-\d{8}$", "", used)
             or wanted.isalpha() and wanted in used.split("-"))
 
 

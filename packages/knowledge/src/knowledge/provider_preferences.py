@@ -10,7 +10,8 @@ ALIASES = {"codex": "openai", "claude": "anthropic", "claude-code": "anthropic",
 MAX_RULES = 8
 MAX_REASON = 300
 _FIELDS = {"use", "max_files", "require", "reason", "decided"}
-_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*(?:/[A-Za-z0-9][A-Za-z0-9._:-]*)?(?:\[1m\])?")
+_NAME = r"[A-Za-z0-9](?:[A-Za-z0-9._:-]*[A-Za-z0-9])?"
+_MODEL = re.compile(rf"(?!.*---){_NAME}(?:/{_NAME})?(?:\[1m\])?")
 _EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 # Role agents need an effort that their application knows.
 _NOT_OFFERED = {"anthropic": {"none", "minimal"}, "openai": {"max"}}

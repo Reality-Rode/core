@@ -2247,7 +2247,8 @@ def admit_session(
             exception=provider_exception, step_roles=[] if state.get("studio_mode") == "ticket" else steps, knowledge_dir=kdir):
         # An agent gets its own role next, and that role is checked then.
         unsure = float(suggestion.get("confidence") or 0.0) < SUGGESTION_THRESHOLD
-        if not next_role or next_role == role_id or next_if_unsure and not unsure:
+        # Studio roles change only on handoff, so nothing can replace this one there.
+        if project is not None or not next_role or next_role == role_id or next_if_unsure and not unsure:
             return refused
         pack["provider_preference"] = refused["provider_preference"]
     earlier = None

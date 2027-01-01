@@ -46,7 +46,7 @@ _ADDRESSED_REQUEST = re.compile(
 )
 
 _DETERMINER = r"(?:(?:all|any|the|our|my|this|every|each)\s+){0,2}"
-_PROVIDER = r"(?:grok|xai|claude|anthropic|codex|openai|gpt|gemini|google|opencode|openrouter)\b(?!\s+(?:docs|drive|sheets|slides|cloud|play|maps|calendar)\b)"
+_PROVIDER = r"(?:grok|xai|claude|anthropic|codex|openai|gpt|gemini|google(?!\s+(?:docs|drive|sheets|slides|cloud|play|maps|calendar)\b)|opencode|openrouter)\b"
 # Moving kinds of work to a provider is a lasting choice. "Use Claude to fix the bug" is a task.
 _WORK = (r"(?:(?:\w+[ -]){0,3}(?:reviews?|reviewing|jobs|work|coding|changes|edits|testing|tests|planning|research|tasks))\b")
 _PREFERENCE_REQUEST = re.compile(

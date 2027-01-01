@@ -416,7 +416,7 @@ def _prefer(org: OrgPaths, route: TeamRoute, session_id: str, payload: dict) -> 
         also = f" (same decision: {', '.join(others)})" if others else ""
         if len(decision + also) > 300:
             also = f" (same decision for {len(others)} more)"
-        summary = decision + also
+        summary = decision + (also if len(decision + also) <= 300 else "")
         requests.append({"kind": "role", "target_id": role_id, "summary": summary.strip(),
                          "artifact_markdown": _with_preferences(current.replace("\r\n", "\n"), rules)})
     # Every role is checked before the first one is staged.

@@ -251,7 +251,7 @@ class Adapter:
         # After an interruption the harness may already know this session. Keep its role.
         reply = self.harness("show", f"--session={key}", f"--repo={project}")
         if reply.get("ok") is True:
-            self._check(reply)
+            self._check(reply, replaced=own_role not in (None, reply.get("role_id")))
             state.update(open=True, role=reply["role_id"], session_file=reply.get("session_file"))
             self.save(key, state)
         else:
@@ -368,7 +368,7 @@ class Adapter:
 
     def show(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
         reply = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
-        self._check(reply)
+        self._check(reply, replaced=state.get("own_role") not in (None, reply.get("role_id")))
         if reply.get("session_file") and state.get("session_file") != reply["session_file"]:
             state["session_file"] = reply["session_file"]
             self.save(key, state)
