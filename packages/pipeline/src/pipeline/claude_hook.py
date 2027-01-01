@@ -775,7 +775,7 @@ class Adapter:
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         """Decide one tool call from the limits that the harness saved for this session."""
         tool = str(event.get("tool_name") or "")
-        if (tool in self.other_tools or tool in ("request_user_input", "request_user_input_async")
+        if (tool in self.other_tools or tool in ("request_user_input", "request_user_input_async", "send_message_to_user_async")
                 or _READING_MCP_TOOL.fullmatch(tool)):
             return {}
         arguments = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
@@ -851,23 +851,25 @@ class Adapter:
                       scopes: list[dict], read_only: bool, who: str) -> dict | str:
         """Return a decision or the reason to ask about the entire shell call."""
         limits = scopes[0]
-        normalized = re.sub(r"[\"'`^\\]", "", command)
-        own = (_LIMIT_CHANGE.search(normalized) or
-               command.strip().removeprefix("& ").startswith(self.command().removeprefix("& ")))
-        if (doctor := getattr(self, "_is_doctor", None)) and doctor(command):
-            return {}
         if command.lstrip().startswith("undefined"):
             return _decision("deny", "The command wasn't filled in. Write it out in full.")
-        if state and limits.get("role_id") and not limits.get("cancelled") and _test_run(command):
+        if not read_only:
+            normalized = re.sub(r"[\"'`^\\]", "", command)
+            own = _LIMIT_CHANGE.search(normalized)
+            assigning = re.search(r"\bassign\b", normalized, re.IGNORECASE) and (
+                own or command.strip().removeprefix("& ").startswith(self.command("assign").removeprefix("& ")))
+            if not assigning and (not own or not any(scope.get("assigned_paths") for scope in scopes)):
+                return {}
+        if (doctor := getattr(self, "_is_doctor", None)) and doctor(command):
             return {}
-        if not read_only and not own:
+        if read_only and state and limits.get("role_id") and not limits.get("cancelled") and _test_run(command):
             return {}
         if _only_reads(command) or _session_read(command, self, state):
             return {}
         args = self._arguments(command)
         if args and args.event in _RECORDS:
             if getattr(args, "session", key) != key:
-                return _decision("deny", "Only this chat can be saved or updated.")
+                return _decision("deny", f"Only this chat can be saved or updated. Use `--session {key}`.")
             if args.event == "save-chat" and state and event.get("transcript_path"):
                 with self.lock(key):
                     current = self._admitted(key)
@@ -879,7 +881,9 @@ class Adapter:
 
             scope = next((scope for owner, scope in zip([key, (state or {}).get("parent")], scopes)
                           if owner == args.session), None)
-            if not scope or not _assignable(scope):
+            if not scope:
+                return _decision("deny", f"Only this chat can be assigned folders. Use `--session {key}`.")
+            if not _assignable(scope):
                 return _decision("deny", "Only an open Studio ticket with edit rights can be assigned paths.")
             try:
                 paths = [broker_relative_path(path.strip(), allow_directory=True) for path in args.paths.split(",")]
@@ -922,7 +926,7 @@ class Adapter:
 
     def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
         """Let the user decide about this call."""
-        return _decision("ask", _show_command(event, reason))
+        return _decision("ask", reason)
 
     def targets(self, event: dict[str, Any]) -> list[str]:
         """Return every file that a call could change."""
@@ -955,9 +959,17 @@ class Adapter:
             return argparse.Namespace(event="help")
         with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
             try:
-                return _parser(type(self)).parse_args(words)
+                return self._for_chat(_parser(type(self)).parse_args(words))
             except SystemExit:
                 return None
+
+    def _for_chat(self, args: argparse.Namespace) -> argparse.Namespace:
+        """Accept the ID of a chat's present task, which its notes show too, for the chat itself."""
+        if match := re.fullmatch(r"([\w-]+)-task-\d+", getattr(args, "session", None) or ""):
+            state = self.load(match[1])
+            if state and state["harness_session"] == args.session:
+                args.session = match[1]
+        return args
 
     def _only_records(self, command: str) -> bool:
         args = self._arguments(command)
@@ -1594,10 +1606,11 @@ _HIDDEN_OPTION = re.compile(r",-|^\^+-|^-.*\^")
 _UNUSUAL = re.compile(r"[<>`$(){}\r\n]|(?<!&)&(?!&)")
 _RECORDS = {"org-edit", "check", "complete", "feature", "waiting", "share", "save-chat", "help"}
 _COMMANDS = _RECORDS | {"new-task", "role", "assign", "handoff"}
-_LITERAL = re.compile(r"""(?:--[\w-]+=)?(?:"[^"]*"|'[^']*'|[\w./:\\,=+@-]+)(?=[ \t]|$)""")
-_DATA_PIPE = re.compile(r"""(?:(?:echo|printf(?: '%s(?:\\n)?')?)\s+)?'([^']*)'\s*\|\s*(.+)""")
-_HERE = re.compile(r"""@(['"])\r?\n(.*?)\r?\n\1@\s*\|\s*([^\r\n]+)""", re.S)
-_DOC = re.compile(r"""([^\r\n<]+)<<<\s*'([^']*)'|([^\r\n<]+)<<\s*('?)(\w+)\4\r?\n(.*?)\r?\n\5""", re.S)
+_NON_HORIZONTAL = re.compile(r"[^\S \t]")
+_LITERAL = re.compile(r"""(?:--[\w-]+=)?(?:"[^"]*"|'[^']*'|[\w./:\\,=+@-]+)(?=[ \t]|\Z)""")
+_DATA_PIPE = re.compile(r"""(?:(?:echo|printf(?: '%s(?:\\n)?')?)[ \t]+)?'([^']*)'[ \t]*\|[ \t]*(.+)""")
+_HERE = re.compile(r"""@(['"])\r?\n(.*?)\r?\n\1@[ \t]*\|[ \t]*([^\r\n]+)""", re.S)
+_DOC = re.compile(r"""([^\r\n<]+)<<<[ \t]*'([^']*)'|([^\r\n<]+)<<[ \t]*('?)(\w+)\4\r?\n(.*?)\r?\n\5""", re.S)
 
 
 def _literal_words(line: str) -> list[str]:
@@ -1623,7 +1636,7 @@ _TEST_RUN = re.compile(
     r"""(?:&[ \t]+)?(?:uv[ \t]+run[ \t]+)?"""
     r"""(?:(?P<python>"[^"]+"|'[^']+'|[\w./:\\-]+)[ \t]+(?:-B[ \t]+)?-m[ \t]+(?P<module>pytest|unittest)"""
     r"""|(?P<pytest>pytest)|(?P<js>npm|pnpm|yarn)[ \t]+(?:run[ \t]+)?test"""
-    r"""|(?P<other>go|cargo|dotnet)[ \t]+test)(?=$|[\s|<>])"""
+    r"""|(?P<other>go|cargo|dotnet)[ \t]+test)(?=\Z|[ \t|<>])"""
 )
 _PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?(?:\.exe)?", re.IGNORECASE)
 _TEST_OPTIONS = {
@@ -1642,7 +1655,9 @@ _TEST_OPTIONS = {
 
 def _test_run(command: str) -> bool:
     """Only allow literal selections and display options."""
-    line = command.strip()
+    if _NON_HORIZONTAL.search(command):
+        return False
+    line = command.strip(" \t")
     match = _TEST_RUN.match(line)
     if not match:
         return False
@@ -1653,7 +1668,7 @@ def _test_run(command: str) -> bool:
         path = words[0].replace("\\", "/")
         if not _PYTHON.fullmatch(path.split("/")[-1]):
             return False
-        if "/" in path and not re.match(r"^(?:[a-zA-Z]:/|/(?!/)|(?:\./)?\.?venv/(?:Scripts|bin)/[^/]+$)", path):
+        if "/" in path and not re.fullmatch(r"(?:[a-zA-Z]:/|/(?!/)).*|(?:\./)?\.?venv/(?:Scripts|bin)/[^/]+", path):
             return False
     runner = match["module"] or match["pytest"] or match["other"] or "npm"
     args, pipe, readers = line[match.end():].partition("|")
@@ -1692,7 +1707,7 @@ def _show_command(event: dict, reason: str) -> str:
 
 def _commands(command: str) -> list[str]:
     """Only split complete, independently quoted commands. Leave stdin and continuations intact."""
-    parts = re.split(r";|(?<!&)&&(?!&)|\r?\n", command.strip())
+    parts = re.split(r";|(?<!&)&&(?!&)|\r?\n", command.strip(" \t"))
     if (len(parts) == 1 or not parts[-1].strip() or "<<" in command or "$(" in command
             or re.search(r"(?:;|&&)\s*(?:;|&&)", command)):
         return [command]
@@ -1700,11 +1715,11 @@ def _commands(command: str) -> list[str]:
         if (re.search(r"""[#\x60\r]|[@\\^]["']|[\\^]\s*$|--%|[\u2018-\u201f]""", part)
                 or not re.fullmatch(r"""(?:[^"']|"[^"]*"|'[^']*')*""", part)):
             return [command]
-    return [part.strip() for part in parts if part.strip()] or [command]
+    return [part.strip(" \t") for part in parts if part.strip(" \t")] or [command]
 
 
 def _input_line(command: str) -> tuple[str, str | None] | None:
-    line = command.strip()
+    line = command.strip(" \t")
     data = None
     if match := _HERE.fullmatch(line):
         data, line = match[2], match[3]
@@ -1714,7 +1729,9 @@ def _input_line(command: str) -> tuple[str, str | None] | None:
         line, data = (match[1], match[2]) if match[1] else (match[3], match[6])
         if match[5] and match[5] in data.splitlines():
             return None
-    elif match := _DATA_PIPE.fullmatch(line):
+    if _NON_HORIZONTAL.search(line):
+        return None
+    if data is None and (match := _DATA_PIPE.fullmatch(line)):
         data, line = match.groups()
     if data is not None:
         if re.search(r"[`$\u2018-\u201f]", data):
@@ -1780,6 +1797,8 @@ def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
 
 
 def _only_reads(command: str) -> bool:
+    if _NON_HORIZONTAL.search(command):
+        return False
     command = re.sub(r" 2>(&1| ?/dev/null)(?= |$)", "", command)  # Joins or drops error output only.
     command = re.sub(r"\u201c([^;\u201d|&<>]+)\u201d", r'"\1"', command)
     # Only a home directory prefix, never arbitrary variable or command expansion.
@@ -2067,6 +2086,7 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     try:
         adapter = args.adapter(args)
         # An agent key joins two identifiers and can exceed the length of a single one.
+        adapter._for_chat(args)
         if args.event != "check" and not (args.event == "assign" and re.fullmatch(f"{_ID.pattern}-{_ID.pattern}", args.session)):
             _identifier({"session": args.session}, "session")
         if getattr(args, "provider_exception", None):

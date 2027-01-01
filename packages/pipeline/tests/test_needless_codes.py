@@ -148,7 +148,7 @@ def test_one_approval_covers_an_equivalent_retry(adapter, monkeypatch):
     command = adapter.command("new-task --session chat --task 'Build the form'")
     output = adapter.policy(dict(session_id="chat", tool_name="Bash", tool_input={"command": command}))
     reason = output["hookSpecificOutput"]["permissionDecisionReason"]
-    assert "start a new task as writer" in reason and command in reason
+    assert "start a new task as writer" in reason
     if not isinstance(adapter, codex_hook.Adapter):
         assert output["hookSpecificOutput"]["permissionDecision"] == "ask"
         return
@@ -160,6 +160,22 @@ def test_one_approval_covers_an_equivalent_retry(adapter, monkeypatch):
     assert decision(adapter, retry) == "run"
     assert decision(adapter, retry + "; rm x") == "ask"
     assert decision(adapter, retry.replace("form", "game")) == "ask"
+
+
+@pytest.mark.parametrize("session, allowed", [("chat-task-2", True), ("chat-task-1", False), ("other-task-2", False)])
+def test_present_task_id_means_its_chat(adapter, monkeypatch, session, allowed):
+    """After a role change, a chat's notes show its own ID and that of its new task."""
+    state = adapter.load("chat")
+    Path(state["session_file"]).write_text(json.dumps({"role_id": "writer", "studio_project": True, "studio_mode": "ticket",
+                                                       "may_edit": True, "assigned_paths": []}))
+    adapter.save("chat", {**state, "harness_session": "chat-task-2"})
+    monkeypatch.setattr(adapter, "harness", lambda *args: {"ok": True})
+    waiting = adapter.command("waiting", "--session", session)
+    assert decision(adapter, waiting) == ("run" if allowed else "deny")
+    command = adapter.command("assign", "--session", session, "--paths", "src/")
+    output = adapter.policy(dict(session_id="chat", tool_name="Bash", tool_input={"command": command}))
+    reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+    assert ("wants to edit files in src/" in reason) if allowed else ("--session chat`" in reason)
 
 
 def test_refused_new_task(adapter, monkeypatch):
@@ -306,7 +322,7 @@ def test_launcher_help(adapter):
 
 
 def test_questions_and_readers(adapter):
-    for tool in ("request_user_input", "request_user_input_async"):
+    for tool in ("request_user_input", "request_user_input_async", "send_message_to_user_async"):
         assert not adapter.policy(dict(session_id="chat", tool_name=tool, tool_input={}))
     for command in (r"Select-String -Path a.md -Pattern '[ \t]+$'", "Select-String -Pattern 'a|b$'",
                     "git ls-files --eol x", "gci . | ForEach-Object { $_.Name }",
@@ -341,6 +357,56 @@ def test_session_notes(adapter):
     assert "copy, export, log or share" in notes[1] and "No new task or role" in notes[1]
     assert all(text in notes[2] for text in ("go ahead", "looks good", "thanks", "present task"))
     assert "Only for a different, unrelated task" in next(line for line in notes if "new-task" in line)
+
+
+@pytest.mark.parametrize("assigned", [[], ["src/"]])
+def test_editing_shell(adapter, assigned, monkeypatch):
+    Path(adapter.load("chat")["session_file"]).write_text(json.dumps(
+        {"role_id": "writer", "assigned_paths": assigned}))
+    for command in ("pytest --junitxml=x", "python -m pytest --cov=src", "npm test -- --coverage"):
+        assert decision(adapter, command) == "run"
+    own = "pytest --cov=pipeline.session_hook"
+    assert decision(adapter, own) == ("ask" if assigned else "run")
+    assert decision(adapter, "python -m pipeline.session_hook assign --session chat") == "ask"
+    monkeypatch.setattr(claude_hook, "_test_run", lambda _: pytest.fail("editor checked as read-only"))
+    assert decision(adapter, "pytest -q") == "run"
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r", "\f", "\v"])
+def test_single_command_whitespace(adapter, separator):
+    adapter.launcher = ["python", "realityrode.py", "hook"]
+    org = ORG.replace("stage", "list")
+
+    def session_read(line):
+        return claude_hook._session_read(line, adapter, None)
+
+    for check, command in (
+        (claude_hook._test_run, "uv run python -B -m pytest -q tests"),
+        (claude_hook._test_run, "npm run test -- --silent"),
+        (claude_hook._test_run, "go test ./..."),
+        (claude_hook._only_reads, "git branch --list feature"),
+        (claude_hook._only_reads, "gci | ForEach-Object { $_.Name }"),
+        (claude_hook._only_reads, "git status 2>&1"),
+        (session_read, "python -m pipeline.session_hook workflow inspect"),
+        (session_read, "echo '{}' | " + org),
+        (session_read, "@'\n{}\n'@ | " + org),
+        (session_read, org + " << EOF\n{}\nEOF"),
+        (session_read, org + " <<< '{}'"),
+        (adapter._arguments, adapter.command("--help")),
+        (adapter._arguments, adapter.command("waiting --session chat")),
+    ):
+        assert check(command), command
+        for index in [0, *(i for i, char in enumerate(command) if char == " "), len(command)]:
+            changed = command[:index] + separator + command[index:].lstrip(" ")
+            assert not check(changed), repr(changed)
+
+
+def test_unsplit_lines(adapter):
+    assert decision(adapter, "pytest\t-q") == "run"
+    for separator in ("\n", "\r\n", "\r", "\f", "\v"):
+        assert decision(adapter, "pytest" + separator + "rm x\\") == "ask"
+    for separator in ("\n", "\r\n"):
+        assert decision(adapter, "pytest" + separator + "git status") == "run"
 
 
 def test_plain_tests(adapter):

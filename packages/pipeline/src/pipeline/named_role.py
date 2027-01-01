@@ -3,15 +3,16 @@ from __future__ import annotations
 
 from difflib import SequenceMatcher
 import re
+from collections.abc import Iterable
 
 from .edit_requests import _LEAD, first_line
 
 _GIVE = re.compile(
-    r"^(?:(?P<ask>can|could|would) you +)?(?:please +)?"
-    r"(?:(?:start|begin|open)(?: (?:(?:this|the|a) )?(?:session|chat))?(?: off)? as|"
-    r"start with you as|you are|you're|you'll be|you should be|be|become|act as|work as|"
-    r"i (?:want|need) you (?:to be|as)|i want the|make yourself|"
-    r"(?:switch|change|go|move)(?: back)?(?: your role)? to(?: being)?|"
+    r"^(?:(?P<ask>can|could|would) (?:you|we) +)?(?:please +)?"
+    r"(?:(?P<start>start|begin|open)(?: (?:(?:this|the|a) )?(?:new )?(?:session|chat))?(?: off)? as|"
+    r"start with you as|(?:you are|you're)(?: now)?|you'll be|you should be|be|become|act like|act as|work as|"
+    r"i (?:want|need) you (?:to be|as)|(?P<want>i want the)|make yourself|"
+    r"(?P<switch>switch|change|go|move)(?: back)?(?: your role| you)? to(?: being)?|"
     r"(?:take(?: on)?|use) the role of|(?P<use>use)|(?P<as>as the)) +"
     r"(?:(?:the|a|an) +)?"
 )
@@ -22,6 +23,7 @@ _REQUEST = re.compile(
     r"add|propose|look|verify|test|read|summarize|set|find|audit|analyze|describe|report|assess)\b"
 )
 _END = re.compile(r"\.(?= |$)|[,:;!]| +(?:and|then|for|to|in this|instead of)\b")
+_SUFFIX = re.compile(r"(?: (?:again|now|here|please|role))+$")
 
 
 def next_task(key: str, state: dict, limits: dict, role: str) -> dict | None:
@@ -53,26 +55,40 @@ def addressed(text: str) -> bool:
 
 
 def requested(text: str) -> str | None:
-    line = _opening(text)
+    request = _request(_opening(text))
+    return request[0] if request else None
+
+
+def _request(line: str, titles: Iterable[str] = ()) -> tuple[str, str, bool] | None:
+    """Return the candidate, the opening form and whether it explicitly names a chat role."""
     if match := _GIVE.match(line):
         rest = line[match.end():]
-        if match["as"] and "," not in rest and not re.search(r"\brole\b", rest):
-            return None
-        if match["ask"]:
+        if match["ask"] or match["start"]:
             rest = rest.removesuffix("?")
-        name = _END.split(rest, 1)[0].strip()
-        if match["use"] and not re.search(r"\brole\b", name):
+        # A conjunction within a title can precede the conjunction introducing the task.
+        start = max((len(title) for title in titles if rest.startswith(title.lower())), default=0)
+        end = _END.search(rest, start)
+        name = rest[:end.start()] if end else rest
+        if match["want"]:
+            if end and end[0] == " to":
+                tail = _END.split(rest[end.end():].strip(), 1)[0]
+                if tail not in ("be", "be back"):
+                    return None
+            name = name.removesuffix(" back")
+        suffix = _SUFFIX.search(name)
+        explicit = " role " in match[0] or bool(suffix and "role" in suffix[0])
+        if not explicit and (match["use"] or match["as"] and "," not in rest):
             return None
-        name = re.sub(r"(?: (?:again|now|here|please|role))+$", "", name)
+        name = _SUFFIX.sub("", name).strip()
         if re.fullmatch(r"[\w -]{2,70}", name) and not re.search(r"\b(?:not|never|no|instead)\b", name):
-            return name
+            return name, match.lastgroup or "give", explicit
     elif match := re.fullmatch(r"([\w -]{2,70}) role please[.!]?", line):
-        return match[1]
+        return match[1], "give", True
     elif match := _ADDRESS.match(line):
         name = match[1].strip()
         if _REQUEST.match(match[2]) and not re.search(
                 r"\b(?:log|output|assistant|system|example|user|agent|tool|not|never|no|skip|instead)\b", name):
-            return name
+            return name, "address", False
     return None
 
 
@@ -92,10 +108,11 @@ def assignment(text: str, titles: dict[str, str]) -> tuple[str | None, str | Non
         if i and part.startswith("actually "):
             choices.clear()
             part = part.removeprefix("actually ")
-        name = requested(part)
-        if not name:
+        request = _request(part, titles.values())
+        if not request:
             break
-        role, problem = resolve(name, titles, heading=addressed(part), explicit=bool(re.search(r"\brole\b", part)))
+        name, form, explicit = request
+        role, problem = resolve(name, titles, heading=form == "address", explicit=explicit, form=form)
         if problem:
             return None, problem
         if role:
@@ -136,7 +153,7 @@ def _fits(word: str, target: str, heading: bool) -> bool:
 
 
 def resolve(name: str, titles: dict[str, str], *, heading: bool = False,
-            explicit: bool = False) -> tuple[str | None, str | None]:
+            explicit: bool = False, form: str = "give") -> tuple[str | None, str | None]:
     """Prefer exact names. A shortening must preserve the order of whole title words."""
     if name in titles:
         return name, None
@@ -151,7 +168,11 @@ def resolve(name: str, titles: dict[str, str], *, heading: bool = False,
                 exact.add(role)
             elif len(words) == len(other) and all(_fits(a, b, heading) for a, b in zip(words, other)):
                 matches.add(role)
-            elif alias == title and words and len(words) < len(other):
+            elif alias == title and words and len(words) < len(other) and not heading and form != "want":
+                if form == "switch" and words[-1] != other[-1] and not (
+                    len(words) == 1 and re.fullmatch("[a-z]{2,4}", name) and name.upper() in title.split()
+                ):
+                    continue
                 remaining = iter(other)
                 if all(any(_fits(word, target, heading) for target in remaining) for word in words):
                     short.add(role)
@@ -161,7 +182,7 @@ def resolve(name: str, titles: dict[str, str], *, heading: bool = False,
     choices = exact or matches | short
     if len(choices) == 1:
         return next(iter(choices)), None
-    if not choices and not explicit and (heading or not near_miss):
+    if not choices and not explicit and (heading or form in ("want", "switch") or not near_miss):
         return None, None
     reason = "That role name is ambiguous. Which do you want?" if choices else "No available role matches that name."
     closest = sorted(choices) or sorted(scores, key=scores.get, reverse=True)[:3]

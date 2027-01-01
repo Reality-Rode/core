@@ -217,7 +217,7 @@ def test_codex_ticket_assignment(ticket_project, codex_ticket):
     notes = started["hookSpecificOutput"]["additionalContext"]
     assert 'assign --session chat --paths "<folder/>"' in notes and "Do not edit project files" not in notes
     other = denied.split("`")[1].replace("<folder/>", "src/").replace("--session chat", "--session other")
-    assert "Studio ticket" in policy(other) and "allow " not in policy(other)
+    assert "Use `--session chat`" in policy(other) and "`allow " not in policy(other)
     command = denied.split("`")[1].replace("<folder/>", "src/units/,tests/")
     question = policy(command)
     assert "Codex wants to edit files in src/units/ and tests/ for this chat" in question

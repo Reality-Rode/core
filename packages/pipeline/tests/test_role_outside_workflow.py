@@ -115,10 +115,10 @@ def test_ways_to_ask_for_art(studio, task):
     assert cli("suggest-role", "--task", task)["suggested_role"] == ARTIST
 
 
-def test_addressing_the_only_artist_title_overrides_terrain_keywords(studio):
+def test_addressing_part_of_a_title_names_no_role(studio):
     cli, _, _ = studio
     reply = cli("suggest-role", "--task", "Artist: build the harbour terrain")
-    assert reply["named_role"] and reply["suggested_role"] == "role-ui-effects-artist"
+    assert "named_role" not in reply
 
 
 def test_a_request_to_make_art_starts_as_the_specialist(studio):

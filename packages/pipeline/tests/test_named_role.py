@@ -26,6 +26,78 @@ OPENING = "Start this session as the organizational manger and confirm you are t
 TITLES = {MANAGER: "Organization Manager", "role-producer": "Producer",
           "role-character": "3D Character Artist", "role-qa-tester": "QA Tester"}
 
+STUDIO = {
+    "role-gameplay-engineer": "Gameplay Engineer",
+    "role-3d-character-artist": "3D Character Artist",
+    "role-3d-environment-artist": "3D Environment Artist",
+    "role-level-designer": "Level Designer",
+    "role-sound-designer": "Sound Designer",
+    "role-ui-effects-artist": "UI and Effects Artist",
+    "role-qa-tester": "QA Tester",
+    "role-security-reviewer": "Security Reviewer",
+    "role-producer": "Producer",
+    MANAGER: "Organization Manager",
+}
+
+
+@pytest.mark.parametrize("text", [
+    "I want the character to jump higher",
+    "I want the gameplay to feel faster",
+    "I want the environment to look darker",
+    "I want the level to be bigger",
+    "Move to the environment and place trees",
+    "Security: check the login",
+    "Gameplay: fix the jump",
+    "Level: add walls",
+    "Sound, add a footstep",
+    "Character, make it taller",
+    "Game, set the speed to 5",
+    "Go to level design and check the walls",
+    "Use the sound role model idea",
+    "you're right, go ahead",
+    "I want the producer to check the build",
+    "I want the QA tester to be faster",
+    "I want the environment artist",
+    "QA: run tests",
+    "Switch to 3D",
+    "Change to gameplay",
+    "Go to level design and check the role menu",
+    "Move to sound and review the role",
+])
+def test_ordinary_studio_message(text):
+    assert named_role.assignment(text, STUDIO) == (None, None)
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("you are now the QA tester", "role-qa-tester"),
+    ("act like the producer", "role-producer"),
+    ("Start a new session as the producer", "role-producer"),
+    ("can we switch you to gameplay engineer", "role-gameplay-engineer"),
+    ("Start as the organizational manger?", MANAGER),
+    (OPENING, MANAGER),
+    ("be the 3d charcter artist", "role-3d-character-artist"),
+    ("switch to QA and run the tests", "role-qa-tester"),
+    ("ok now be the gameplay engineer and add a dash move in src", "role-gameplay-engineer"),
+    ("You are the producer. What should we do next?", "role-producer"),
+    ("go back to being the organization manager", MANAGER),
+    ("I want the producer back", "role-producer"),
+    ("I want the producer to be back", "role-producer"),
+    ("I want the org manager to be", MANAGER),
+    ("I want the role-level-designer", "role-level-designer"),
+    ("Security reveiwer: check the login", "role-security-reviewer"),
+    ("Switch to UI", "role-ui-effects-artist"),
+    ("I want the UI and effects artist", "role-ui-effects-artist"),
+    ("Move to environment artist", "role-3d-environment-artist"),
+])
+def test_studio_assignment(text, expected):
+    assert named_role.assignment(text, STUDIO) == (expected, None)
+
+
+@pytest.mark.parametrize("text", ["Change your role to level design", "Switch to the level design role"])
+def test_explicit_role_problem(text):
+    role, problem = named_role.assignment(text, STUDIO)
+    assert role is None and problem
+
 
 @pytest.mark.parametrize("text,expected", [
     (OPENING, MANAGER),
