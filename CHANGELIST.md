@@ -1,23 +1,23 @@
 ## Summary
 
-A chat that starts with a check or a greeting no longer stays in the planner role. The first message that clearly asks for something chooses the role.
+The Claude Code check asks for less and says plainly when nothing is broken.
 
 ## Changes
 
-- A role that was only the default, because no message suggested one, now lasts until a later message clearly suggests another. Its limits apply until then, and it changes only once.
-- A role that may edit files needs a message that starts with a request for a change, such as "Fix the total function", and sets no limit.
-- Pasted text in tags or code fences, quoted lines and notices do not choose a role. A chat that scheduled messages to itself keeps the role it has.
-- RealityRode's own commands, such as the check, no longer count as the request. A limit written next to one still counts.
-- A role that a message, the user, a workflow or a handoff chose does not change.
+- In a role that may not edit, the Claude desktop app's two display tools, `wrap_up` and `update_plan`, no longer ask for permission. They only show text in the chat. Only their two exact names pass.
+- The plugin's own check command for the current chat no longer asks either, because it only reads. Any other argument, command or path still asks, and so does the repair.
+- When token counts are not set up, the check first says that nothing is broken and no repair is needed.
+- A repair that was refused no longer also says "Nothing to repair".
+- On Windows, the check no longer prefers a `git` or `claude` program from the project folder.
 
 ## Why
 
-The setup guides say to run the check first. That chose the planner role for the whole chat, so the first real request was refused.
+A first check showed two permission prompts and a warning that looked like a fault, although everything worked.
 
 ## Subsystem Impact
 
-Role choice in the hooks of Claude Code, Codex, OpenCode and Grok Build. The Codex plugin's files do not change.
+The Claude Code hooks, the plugin's check and the repair. Codex, OpenCode and Grok Build keep their own lists of tools.
 
 ## Verification
 
-Tests cover each provider's first messages, limits, pasted text, scheduled messages and large messages.
+Tests cover both tool names, changed forms of the check command, and the new wording.
