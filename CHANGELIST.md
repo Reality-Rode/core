@@ -1,17 +1,30 @@
 ## Summary
 
-The Codex setup now covers the desktop app, and its check no longer waits for every plugin marketplace.
+Set the version of RealityRode, its packages and its plugins to 0.3.0 for the next release.
+
+**Merge this last, after the other changes for 0.3.0.** It stays a draft until then.
 
 ## Changes
 
-- The guide, the setup and the check say where to trust the hooks in the desktop app: **Settings > Hooks**.
-- The check lists only RealityRode's own marketplace. On one Windows computer, `codex plugin list --json` without that limit did not answer within 60 seconds, so the check could not tell if the plugin was installed.
-- RealityRode tells a session not to run `session_hook admit` or `record`, even if an `AGENTS.md` file asks for it. The guide says to remove such lines.
+- The workspace, the six packages, and the Claude Code, Codex and Grok Build plugins say 0.3.0.
+- [`packages/pipeline/tests/claude_code/test_claude_plugin_cli.py:L98`](https://github.com/Reality-Rode/core/blob/chore/version-0.3.0/packages/pipeline/tests/claude_code/test_claude_plugin_cli.py#L98) updates the plugin to a made-up version, so this test no longer changes with each release.
+- [`docs/opencode.md`](https://github.com/Reality-Rode/core/blob/chore/version-0.3.0/docs/opencode.md#update) points to the shared update steps. `git pull` doesn't work on a release checkout.
 
 ## Why
 
-Instructions written before the plugin existed still ask for the manual commands. Following both gives one task two sessions and two records.
+The release tag, the packages and the plugins should name the same version.
 
 ## Subsystem Impact
 
-Codex setup, its check and the guide. The sentence about manual commands is shared with Claude Code, OpenCode and Grok Build.
+Version numbers and one line of the OpenCode guide. No behavior changes.
+
+## Verification
+
+An update from 0.2.1 in a clean copy on Linux, offline, with the real Claude Code 2.1.358 and Codex 0.180.0 and scripted replies:
+
+- The installed Claude Code plugin loaded 0.3.0 in the next session without a plugin command. A reviewer's edit was still refused.
+- The Codex plugin kept working with its 0.2.1 copy. After its setup was repeated it said 0.3.0, was skipped until its hooks were trusted, and then worked.
+- All earlier sessions were kept, and the dashboard showed them.
+- The Update button's code moved a 0.2.1 release checkout and a local `main` at 0.2.1 to 0.3.0.
+
+This will be repeated on the final commit.

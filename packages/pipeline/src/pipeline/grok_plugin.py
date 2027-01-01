@@ -30,7 +30,7 @@ def build(folder: Path, launcher: list[str]) -> None:
     shutil.rmtree(folder, ignore_errors=True)
     _write(folder / _MARK, "")
     _write(folder / "plugin.json", {
-        "name": PLUGIN, "version": "0.1.0",
+        "name": PLUGIN, "version": "0.3.0",
         "description": "Gives each Grok Build session a RealityRode role and its policies, checks edits and records the work."})
     _write(folder / ".mcp.json", {"mcpServers": {
         "realityrode-knowledge": {"command": launcher[0], "args": [*launcher[1:], "knowledge"]}}})
