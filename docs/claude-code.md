@@ -103,6 +103,12 @@ For a source checkout, run `python -I -B integrations/claude-code/realityrode.py
 
 Claude gets an admission command at the start of the chat, on prompts and when a change is blocked. Choose a new, unique session ID because a used ID stays linked to its first chat. Fill in the task and assigned paths. Run the command on its own. The gate refuses chained commands before admission. A subagent can read without a session. To change the project, it needs its own session with a feature. Use the suggested `--claude-session=<chat>/<agent>` value.
 
+When a manual `handoff` changes roles, give the brief to a fresh helper. No named agent is needed. Only the helper given the brief should use the matching claim command in the gate's refusal. Other helpers use the ordinary admission command on the last line. Without the gate, replace `<AGENT_ID>` in the returned command with the helper's actual ID.
+
+After the helper records its turn, continue with `handoff --session <child-session> --text "..."`. Use `--in-place` to stay in the current session.
+
+Studio tickets have a fixed role, so start a new ticket for a fresh role.
+
 Changes require an open session with a feature. The suggested `admit` command uses the chat's last feature ID, including for subagents. Name another feature if the work belongs elsewhere. Run `python -m pipeline.session_hook features --org demo` to list choices, or add `--new-feature` with a new name. For review work, add `--reviews "<reviewed session>"` and use the author's feature.
 
 If the session already exists without a feature, the gate gives you two commands. Run the first to list features, then fill in the name or ID in the second to assign it to the open session. Run each command separately.
