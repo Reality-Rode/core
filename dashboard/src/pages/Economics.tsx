@@ -1,5 +1,5 @@
 import { FeatureCosts } from "@/components/FeatureCosts";
-import { groupWork, hasCounts, membership, outside, useSessionBoard } from "@/lib/featureUse";
+import { dollars, groupWork, hasCounts, membership, outside, useSessionBoard } from "@/lib/featureUse";
 import { readingWords } from "@/lib/projectBoard";
 import { useTeamScope } from "@/lib/teamScope";
 import { isAuthoringAvailable, orgDataUrl } from "@/lib/api";
@@ -34,7 +34,7 @@ function RunState({status}: {status:string}) {
 }
 const panel = "rounded-lg border border-border bg-surface p-5";
 
-function RunCard({ run }: { run: Run }) {
+function RunCard({ run, byFeature }: { run: Run; byFeature: boolean }) {
   const t = run.totals;
   return <article className={panel}>
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -53,7 +53,7 @@ function RunCard({ run }: { run: Run }) {
       <span className="text-span-model">Review {fmt(t.reviewer)}</span>
     </div>
     <p className="my-3 text-xs text-secondary">Includes {fmt(t.cached)} cached input · {fmt(t.reasoning)} reasoning · {fmt(t.retry)} retry tokens</p>
-    <p>{run.cost != null ? "Estimated cost $"+run.cost.toFixed(4) : "Cost unavailable · configure model rates"}</p>
+    <p>{run.cost != null ? "Estimated cost " + (byFeature ? dollars(run.cost) : "$"+run.cost.toFixed(4)) : "Cost unavailable · configure model rates"}</p>
     {run.attempts?.map(a => <div key={a.number} className="mt-4 border-t border-border pt-3 text-sm">
       <div className="flex items-center justify-between gap-2 font-medium">
         <span>Attempt {a.number} · {a.tier}</span>
@@ -62,7 +62,7 @@ function RunCard({ run }: { run: Run }) {
       <p className="mt-1 whitespace-pre-line text-secondary">{a.verification}</p>
       {a.reviewer && <p className="mt-2"><b>Review · {a.reviewer.tier}</b> {a.review}</p>}
       {a.worker && <details className="mt-2 text-xs text-muted"><summary className="cursor-pointer">Model and thread receipts</summary>
-        {[a.worker,a.reviewer].map(c => c && <div className="mt-1 break-all font-mono" key={c.thread}>{c.model} · {c.tier} · {fmt(c.tokens)} tokens · {c.cost != null ? "$"+c.cost.toFixed(4) : "unpriced"} · {c.thread}</div>)}
+        {[a.worker,a.reviewer].map(c => c && <div className="mt-1 break-all font-mono" key={c.thread}>{c.model} · {c.tier} · {fmt(c.tokens)} tokens · {c.cost != null ? (byFeature ? dollars(c.cost) : "$"+c.cost.toFixed(4)) : "unpriced"} · {c.thread}</div>)}
       </details>}
     </div>)}
     {run.error && <p className="text-fail">{run.error}</p>}
@@ -164,7 +164,7 @@ export function EconomicsPage() {
   const history:HistoryItem[] = [
     ...directHistory,
     ...routed.map(run => ({key:"run-"+run.id,date:run.created,title:displayName({kind:"run",title:run.task,id:run.id,timestamp:run.created}),searchText:run.task+" "+run.id,kind:"routed" as const,run})),
-  ].filter(item => (kind === "all" || item.kind === kind) && (item.searchText + (index ? " " + index.title(groupId(item)) : "")).toLowerCase().includes(query.toLowerCase()))
+  ].filter(item => (kind === "all" || item.kind === kind) && (item.searchText + (index ? " " + index.title(groupId(item)) + " " + (index.project(groupId(item)) ?? "") : "")).toLowerCase().includes(query.toLowerCase()))
    .sort((a,b)=>b.date.localeCompare(a.date));
   const groups = grouped ? groupWork(history, groupId) : null;
   const total = groups?.length ?? history.length;
@@ -189,8 +189,8 @@ export function EconomicsPage() {
           const usage = unavailable || (board && !hasCounts(receipt)) ? null : receipt.usage;
           return <div key={receipt.id} className="rounded border border-border p-3">
             <p className="font-medium">{receipt.roles?.length ? receipt.roles.map(id=>definitionName("role",id)).join(", ") : "Role unrecorded"} <span className="text-sm font-normal text-secondary">· {receipt.stage==="direct" ? "Direct receipt" : receipt.stage} · {timeLabel(receipt.created)} · {unavailable ? "Unavailable" : receipt.status}</span></p>
-            {receipt.tasks?.map(task=><p key={task} className="mt-1 text-sm text-secondary">{task}</p>)}
-            <p className="mt-1 text-sm text-secondary">{usage ? fmt(usage.total)+" tokens" : "Token usage unavailable"} · {unavailable ? "No token receipt collected" : (receipt.provider || "Unknown provider") + " · " + (receipt.model || "Unknown model") + " · " + (receipt.tier || "Unknown effort")} · {!usage || receipt.cost == null ? "Cost unavailable" : "Estimated $"+receipt.cost.toFixed(4)}</p>
+            {receipt.tasks?.map((task, i)=><p key={i} className="mt-1 text-sm text-secondary">{task}</p>)}
+            <p className="mt-1 text-sm text-secondary">{usage ? fmt(usage.total)+" tokens" : "Token usage unavailable"} · {unavailable ? "No token receipt collected" : (receipt.provider || "Unknown provider") + " · " + (receipt.model || "Unknown model") + " · " + (receipt.tier || "Unknown effort")} · {!usage || receipt.cost == null ? "Cost unavailable" : "Estimated " + (board ? dollars(receipt.cost) : "$"+receipt.cost.toFixed(4))}</p>
             <p className="mt-1 break-all font-mono text-xs text-muted">{unavailable ? "Session" : "Turn"} {unavailable ? receipt.sessions.join(", ") || receipt.id : receipt.id}{receipt.sessions.length ? " · Sessions "+receipt.sessions.join(", ") : " · No linked harness session"}</p>
           </div>;
         })}</div>
@@ -205,8 +205,8 @@ export function EconomicsPage() {
       </div>}
       {run.saved == null && <p className="mb-2 text-sm text-warn">Excluded from savings until both runs complete.</p>}
       <div className="grid items-start gap-4 lg:grid-cols-2">
-        <RunCard run={run}/>
-        <div className="space-y-3">{runs.filter(r => r.baseline && r.pair===run.pair).sort((a,b)=>(a.item??0)-(b.item??0)).map(r => <RunCard key={r.id} run={r}/>)}</div>
+        <RunCard run={run} byFeature={Boolean(board)}/>
+        <div className="space-y-3">{runs.filter(r => r.baseline && r.pair===run.pair).sort((a,b)=>(a.item??0)-(b.item??0)).map(r => <RunCard key={r.id} run={r} byFeature={Boolean(board)}/>)}</div>
       </div>
     </section>; })()}</details>;
   return <Page title="Cost and efficiency" lede="Explore completed work, repeated attempts and estimated model charges.">
@@ -229,7 +229,9 @@ export function EconomicsPage() {
     </div>
     {groups && index ? groups.slice((safePage-1)*10, safePage*10).map(([id, entries]) =>
       <details key={id} className="mb-2 rounded-control border border-border p-3 [overflow-wrap:anywhere]">
-        <summary className="cursor-pointer py-2 font-semibold">{index.title(id)} ({entries.length})</summary>
+        <summary className="cursor-pointer py-2 font-semibold">{index.title(id)} ({entries.length})
+          {index.project(id) && <span className="block text-xs font-normal text-secondary">{index.project(id)}</span>}
+        </summary>
         {entries.map(renderEntry)}
       </details>
     ) : history.slice((safePage-1)*10, safePage*10).map(renderEntry)}

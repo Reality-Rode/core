@@ -1,4 +1,4 @@
-import { costLabel, hasCounts, totals, uniqueUsage } from "@/lib/featureUse";
+import { costLabel, dollars, hasCounts, totals, uniqueUsage } from "@/lib/featureUse";
 import { RecordType } from "./RecordType";
 import { definitionName, displayName, timeLabel } from "@/lib/displayNames";
 import { useState } from "react";
@@ -110,7 +110,7 @@ export function TokenLedger({data,error,byFeature}: {data?:TokenLedgerData; erro
                   <td className="p-1">{r.roles?.length ? r.roles.join(", ") : "Role unrecorded"} · {r.stage === "direct" ? "Originating agent" : r.stage} {r.attempt ? "#"+r.attempt : ""}</td>
                   <td className="p-1">{unavailable ? "No token receipt" : (r.provider || "unknown provider") + " · " + (r.model || "unknown model") + " · " + (r.tier || "unknown effort")}</td>
                   {(["uncached","cached","reasoning","other_output","total"] as const).map(k=><td key={k} className="p-1">{!usage ? "Unavailable" : usage[k] == null ? "Not reported" : fmt(usage[k])}</td>)}
-                  <td className="p-1">{!usage ? "Unavailable" : r.cost != null ? "$"+r.cost.toFixed(4) : "Unpriced"}</td>
+                  <td className="p-1">{!usage ? "Unavailable" : r.cost != null ? (byFeature ? dollars(r.cost) : "$"+r.cost.toFixed(4)) : "Unpriced"}</td>
                   <td className={!unavailable && r.status==="final" ? "p-1 text-pass" : "p-1 text-warn"}>{unavailable ? "Unavailable" : r.status}</td>
                 </tr>;
               })}</tbody>

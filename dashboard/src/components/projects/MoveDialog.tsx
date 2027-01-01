@@ -1,13 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { featureTitles } from "@/lib/featureUse";
 import { countWords, MAX_NAME, projectName, type Board, type SaveChange, type SaveResult } from "@/lib/projectBoard";
 import { buttonClass, fieldClass, primaryClass } from "./shared";
 import { useSaving } from "./useBoardActions";
 
 export function FeatureOptions({ board, exclude }: { board: Board; exclude?: string }) {
+  const titles = featureTitles(board.features.filter(f => f.id !== exclude));
   return <>{board.projects.map(project => {
     const features = board.features.filter(feature => feature.project_id === project.id && feature.id !== exclude);
     return features.length > 0 && <optgroup key={project.id} label={projectName(project)}>
-      {features.map(feature => <option key={feature.id} value={feature.id}>{feature.name}</option>)}
+      {features.map(feature => <option key={feature.id} value={feature.id}>{titles.get(feature.id)}</option>)}
     </optgroup>;
   })}</>;
 }

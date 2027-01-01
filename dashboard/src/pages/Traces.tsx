@@ -1,4 +1,4 @@
-import { activityLink, activityView, featureTitle, groupWork, membership, outside, useSessionBoard } from "@/lib/featureUse";
+import { activityLink, activityView, activityCount, groupWork, membership, outside, useSessionBoard } from "@/lib/featureUse";
 import { readingWords } from "@/lib/projectBoard";
 import {RecordType} from "@/components/RecordType";
 import {Layers} from "@/components/icons";
@@ -430,6 +430,8 @@ export function TracesPage() {
     return groups;
   }, [filtered]);
 
+  const filteringSessions = Boolean(groupId || workflowId || q.trim() || agentFilter !== "all" ||
+    statusFilter !== "all" || sourceFilter !== "all");
   const byFeature = index ? groupWork(sessionGroups, session => index.group([session.sessionId])) : [];
   const activeTotal = view === "features" ? byFeature.length :
     view === "sessions"
@@ -613,7 +615,11 @@ export function TracesPage() {
           className="max-w-full rounded-control border border-border bg-page px-2.5 py-1.5 text-xs text-fg"
           onChange={e => updateParams({ feature: e.target.value }, true)}>
           <option value="">All features</option>
-          {board.features.map(f => <option key={f.id} value={f.id}>{featureTitle(f)}</option>)}
+          {index && groupWork(board.features, f => f.project_id).map(([projectId, features]) => {
+            const options = features.map(f => <option key={f.id} value={f.id}>{index.title(f.id)}</option>);
+            const project = index.project(features[0].id);
+            return project ? <optgroup key={projectId} label={project}>{options}</optgroup> : options;
+          })}
           {feature && feature !== outside && !board.features.some(f => f.id === feature) &&
             <option value={feature}>Feature no longer available</option>}
           <option value={outside}>{outside}</option>
@@ -742,7 +748,10 @@ export function TracesPage() {
                   </CollapsibleSection>
                   ));
                   return id ? <CollapsibleSection className="[overflow-wrap:anywhere]" key={id} title={index!.title(id)}
-                    defaultOpen={sections.length <= 3} summary={<span>{members.length} {members.length === 1 ? "session" : "sessions"}</span>}>
+                    defaultOpen={sections.length <= 3} summary={<span className="text-xs font-normal text-secondary">
+                      {index!.project(id) && <span className="block">{index!.project(id)}</span>}
+                      {activityCount(members.length, index!.sessionCount(id), filteringSessions)}
+                    </span>}>
                     <div className="space-y-3">{content}</div>
                   </CollapsibleSection> : content;
                 })}

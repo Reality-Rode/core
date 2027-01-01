@@ -166,51 +166,8 @@ export type UsageData = {
   }[];
   missing: string[];
 };
-export type TokenUse =
-  | { recorded: 0; pieces: number }
-  | { recorded: number; pieces: number; total: number; partial: boolean };
-
 // Usage records name sessions by their saved file name.
 export const fileStem = (session: string) => session.trim().replace(/[^A-Za-z0-9._-]/gu, "_");
-
-export function tokenUse(items: WorkItem[], usage: UsageData): TokenUse {
-  const bySession = new Map<string, UsageData["rows"]>();
-  const byRun = new Map<string, UsageData["rows"]>();
-  const add = (map: Map<string, UsageData["rows"]>, key: string, row: UsageData["rows"][number]) => {
-    const list = map.get(key);
-    if (list) list.push(row);
-    else map.set(key, [row]);
-  };
-  for (const row of usage.rows) {
-    for (const session of row.sessions ?? []) add(bySession, fileStem(session), row);
-    for (const run of row.workflow_run_ids ?? []) add(byRun, run, row);
-  }
-  const missing = new Set(usage.missing.map(fileStem));
-  // A turn shared by several sessions has one record and is added once.
-  const counted = new Map<string, number>();
-  let recorded = 0;
-  let gaps = false;
-  for (const item of items) {
-    const stem = item.session_id ? fileStem(item.session_id) : null;
-    const rows = item.kind === "managed_run"
-      ? byRun.get(item.run_id ?? "") ?? []
-      : bySession.get(stem ?? "") ?? [];
-    let measured = false;
-    for (const row of rows) {
-      if (!row.usage || row.status === "unavailable" || row.usage_status === "unavailable") { gaps = true; continue; }
-      if (row.status === "incomplete") gaps = true;
-      counted.set(row.id, row.usage.total);
-      measured = true;
-    }
-    if (measured) recorded += 1;
-    if (stem && missing.has(stem)) gaps = true;
-  }
-  if (!recorded) return { recorded: 0, pieces: items.length };
-  return {
-    recorded, pieces: items.length, partial: gaps || recorded < items.length,
-    total: [...counted.values()].reduce((sum, value) => sum + value, 0),
-  };
-}
 
 export type BoardState = {
   board: Board | null;

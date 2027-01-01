@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createPoller, fileStem, type Reading, type UsageData, type WorkItem } from "./projectBoard.ts";
+import { countWords, createPoller, fileStem, type Reading, type UsageData, type WorkItem } from "./projectBoard.ts";
 
 export type Membership = {
   id: string; name: string; project: string; project_id: string; last_activity: string | null;
@@ -56,9 +56,39 @@ export function activityLink(scope: string, params: URLSearchParams, local: bool
 
 export const shared = "Shared with other work";
 export const outside = "Not in a feature";
-export const featureTitle = (f: Membership) => f.name + " (" + f.project + ")";
+type NamedFeature = Pick<Membership, "id" | "name" | "last_activity">;
 
-type Roster = Pick<Membership, "sessions" | "id" | "shared_sessions">;
+export function featureTitles(features: NamedFeature[]) {
+  const titles = new Map<string, string>();
+  for (const [name, matches] of groupWork(features, f => f.name)) {
+    if (matches.length === 1) {
+      titles.set(matches[0].id, name);
+      continue;
+    }
+    const date = (f: NamedFeature) => {
+      const time = Date.parse(f.last_activity ?? "");
+      return Number.isFinite(time) ? new Date(time).toLocaleDateString(undefined, { dateStyle: "medium" }) : "Date unavailable";
+    };
+    for (const [day, sameDay] of groupWork(matches, date)) {
+      sameDay.forEach((f, i) => titles.set(f.id, name + " · " + day + (sameDay.length > 1 ? " (" + (i + 1) + ")" : "")));
+    }
+  }
+  return titles;
+}
+
+export function workCount(sessions: number, runs: number) {
+  return [sessions || !runs ? countWords(sessions, "session") : "", runs ? countWords(runs, "managed run") : ""]
+    .filter(Boolean).join(" · ");
+}
+
+export function activityCount(visible: number, total: number | undefined, filtered: boolean) {
+  if (total == null || visible >= total) return countWords(visible, "session");
+  const count = `${visible} of ${countWords(total, "session")}`;
+  if (filtered) return count + (visible === 1 ? " matches these filters" : " match these filters");
+  return count + (visible === 1 ? " has recorded activity" : " have recorded activity");
+}
+
+type Roster = Pick<Membership, "sessions" | "id" | "shared_sessions" | "managed_runs">;
 
 function sessionOwners(features: Roster[]) {
   const sessions = new Map<string, Set<string>>();
@@ -81,9 +111,10 @@ function sessionOwners(features: Roster[]) {
 export function membership(features: Membership[]) {
   const owners = sessionOwners(features);
   const runs = new Map<string, string>();
-  const titles = new Map<string, string>();
+  const titles = featureTitles(features);
+  const byId = new Map(features.map(f => [f.id, f]));
+  const multiple = new Set(features.map(f => f.project_id)).size > 1;
   for (const f of features) {
-    titles.set(f.id, featureTitle(f));
     for (const run of f.managed_runs) runs.set(run, f.id);
   }
   function group(names: string[]) {
@@ -92,7 +123,10 @@ export function membership(features: Membership[]) {
   }
   // Reviewed runs use their routing session name. Managed runs have a separate ID.
   const reviewed = (id: string) => runs.get(id) ?? group([id]);
-  return { group, runs, reviewed, title: (id: string) => titles.get(id) ?? id };
+  const title = (id: string) => titles.get(id) ?? id;
+  const project = (id: string) => multiple ? byId.get(id)?.project : undefined;
+  const sessionCount = (id: string) => byId.get(id)?.sessions.length;
+  return { group, runs, reviewed, title, project, sessionCount };
 }
 
 export function groupWork<T>(items: T[], key: (item: T) => string) {
@@ -128,7 +162,8 @@ export function uniqueUsage<T extends Row>(rows: T[]) {
 export function itemRoster(id: string, items: WorkItem[]) {
   const sessions = items.flatMap(item => item.file_stem ? [item.file_stem] : item.session_id ? [fileStem(item.session_id)] : []);
   const shared_sessions = items.flatMap(item => item.shared_stem && item.file_stem ? [item.file_stem] : []);
-  return { id, sessions, shared_sessions };
+  const managed_runs = items.flatMap(item => item.kind === "managed_run" && item.run_id ? [item.run_id] : []);
+  return { id, sessions, shared_sessions, managed_runs };
 }
 
 export function totals(rows: Row[], names: string[] = []) {
@@ -149,25 +184,28 @@ export function totals(rows: Row[], names: string[] = []) {
   return { sessions: sessions.size, recorded: recorded.size, tokens, cost, measured, priced, unpriced: priced < measured };
 }
 
+export const dollars = (amount: number) => "$" + amount.toFixed(amount >= 1 ? 2 : 4);
+
 export function costLabel(value: ReturnType<typeof totals>) {
   if (!value.measured) return "Not recorded";
   if (!value.priced || (value.unpriced && !value.cost)) return "Price unavailable";
-  return (value.unpriced ? "At least " : "") + "$" + value.cost.toFixed(4);
+  return (value.unpriced ? "At least " : "") + dollars(value.cost);
 }
 
-export function coverage(value: ReturnType<typeof totals>) {
+export function coverage(value: ReturnType<typeof totals> & { managedRuns?: number }) {
+  if (!value.sessions && value.managedRuns) return "Not recorded for " + workCount(0, value.managedRuns);
   if (!value.measured) return "Not recorded";
   if (!value.sessions) return "No linked sessions";
   return `Recorded for ${value.recorded} of ${value.sessions} ${value.sessions === 1 ? "session" : "sessions"}`;
 }
 
-function breakdown(rows: Row[], names?: string[]) {
+function breakdown(rows: Row[], names?: string[], managedRuns = 0) {
   const roles = groupWork(rows, row => {
     const ids = [...new Set(row.roles)];
     return ids.length > 1 ? "Several roles" : ids[0] || "Role not recorded";
   }).map(([role, entries]) => ({ role, ...totals(entries) }))
     .sort((a, b) => b.cost - a.cost || b.tokens - a.tokens);
-  return { ...totals(rows, names), roles };
+  return { ...totals(rows, names), roles, managedRuns };
 }
 export type Breakdown = ReturnType<typeof breakdown>;
 
@@ -190,7 +228,7 @@ export function featureUse<T extends Roster>(features: T[], data: UsageData) {
   return {
     total: totals(unique),
     features: features.map(feature => ({
-      feature, ...breakdown(assigned.get(feature.id) ?? [], feature.sessions),
+      feature, ...breakdown(assigned.get(feature.id) ?? [], feature.sessions, feature.managed_runs.length),
       shared: breakdown(overlaps.get(feature.id) ?? []),
     })),
     shared: breakdown(assigned.get(shared) ?? []),
@@ -202,7 +240,7 @@ export function sortFeatureUse<T extends Breakdown & { feature: Membership }>(ro
   const time = (row: T) => Date.parse(row.feature.last_activity ?? "") || 0;
   return [...rows].sort((a, b) => {
     if (sort === "activity") return time(b) - time(a);
-    if (sort === "sessions") return b.sessions - a.sessions;
+    if (sort === "sessions") return (b.sessions + b.managedRuns) - (a.sessions + a.managedRuns);
     if (sort === "tokens") return b.tokens - a.tokens || b.measured - a.measured;
     return b.cost - a.cost || b.priced - a.priced;
   });
