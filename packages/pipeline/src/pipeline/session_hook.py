@@ -111,6 +111,14 @@ def _studio_manifest(knowledge_dir: Path):
     return manifest if manifest.template and manifest.template.id == STUDIO_TEMPLATE else None
 
 
+def _tool_files(knowledge_dir: Path | None) -> list[str]:
+    """Return the files that the organization's owner lists now as written by the project's tools."""
+    if knowledge_dir is None or not _custom_org(knowledge_dir):
+        return []
+    from knowledge.org_schema import load_manifest
+    return load_manifest(Path(knowledge_dir).parent / "org.yaml").tool_written_files
+
+
 def _default_workflow(knowledge_dir: Path) -> str:
     if not _custom_org(knowledge_dir):
         return DEFAULT_WORKFLOW_ID
@@ -709,6 +717,7 @@ def _check_studio_assignment(state: dict[str, Any], assigned: list[str] | None) 
 
 def _check_session_git(
     state: dict[str, Any], repo: Path, *, studio: bool, data: Path | None = None, reports_write: bool = False,
+    knowledge: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     # A record by another session never explains a path that this one reports writing.
     declared = state.get("git_declared_writes") or []
@@ -718,6 +727,13 @@ def _check_session_git(
             return set()
         changed = [path for path in changed if not git_enforcement.is_declared(path, declared)]
         return git_attribution.attributed_paths(data, state, current, changed, session=_git_session_identity(state))
+
+    # Only files listed since the session started count, so a session can't excuse its own change by adding to the list.
+    tool_files = set(state.get("tool_written_files") or ())
+    if reports_write or state.get("git_writer_attribution_blocked") or state.get("git_unclear_write"):
+        tool_files = set()
+    if tool_files:
+        tool_files.intersection_update(_tool_files(knowledge))
 
     git_check, checked = git_enforcement.check_turn_with_snapshot(
         repo,
@@ -732,6 +748,7 @@ def _check_session_git(
             else attributed_paths
         ),
         declared=declared,
+        tool_files=tool_files,
     )
     current = checked
     if studio:
@@ -768,9 +785,9 @@ def _check_session_git(
 
 
 def _check_transition_git(
-    state: dict[str, Any], repo: Path, *, studio: bool, data: Path,
+    state: dict[str, Any], repo: Path, *, studio: bool, data: Path, knowledge: Path | None = None,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    git_check, current = _check_session_git(state, repo, studio=studio, data=data)
+    git_check, current = _check_session_git(state, repo, studio=studio, data=data, knowledge=knowledge)
     if git_check.get("violations"):
         # The refusal saves nothing else. Without this, the writer could repeat its record and hide the change.
         if state.get("git_disputed") and (saved := _load_state(data, state["session_id"])) is not None:
@@ -795,7 +812,7 @@ def _record_before_role_change(
     saved = _load_state(data, session_id)
     if not saved or saved.get("completed") or not saved.get("role_id") or saved.get("git_baseline") is None:
         return None
-    check, _ = _check_session_git(copy.deepcopy(saved), repo, studio=False, data=data)
+    check, _ = _check_session_git(copy.deepcopy(saved), repo, studio=False, data=data, knowledge=knowledge)
     if "worktree-mismatch" in check["violations"] or (
             not check.get("active") and (saved["git_baseline"] or {}).get("head_sha")):
         raise ValueError("; ".join(check.get("reasons") or ["git check: could not compare the work with its baseline"]))
@@ -2236,6 +2253,7 @@ def admit_session(
     # Preserve an existing baseline so re-admit cannot launder edits made during this step.
     # A new role starts a new step, after the old role's violations were recorded above.
     if state.get("git_baseline") is None:
+        state.setdefault("tool_written_files", _tool_files(kdir))
         state["git_baseline"] = (
             git_enforcement.snapshot(repo_root, passive=True) if project is not None
             else git_enforcement.snapshot(repo_root)
@@ -2408,6 +2426,8 @@ def switch_session(
     )
     # Refresh git_baseline and admitted_at on cross-role switch; keep same-role re-switch immutable.
     is_cross_role = prev_role is not None and target != prev_role
+    if state.get("git_baseline") is None:
+        state.setdefault("tool_written_files", _tool_files(kdir))
     if state.get("git_baseline") is None or is_cross_role:
         state["git_baseline"] = git_enforcement.snapshot(repo_root)
         git_attribution.start_step(state)
@@ -2506,7 +2526,7 @@ def handoff_session(
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     current = None
     if check_git or project is not None:
-        git_refusal, current = _check_transition_git(state, repo_root, studio=project is not None, data=ddir)
+        git_refusal, current = _check_transition_git(state, repo_root, studio=project is not None, data=ddir, knowledge=kdir)
         if git_refusal is not None:
             return git_refusal
     if project is not None:
@@ -2792,7 +2812,7 @@ def rework_session(
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     if project is not None:
-        git_refusal, baseline = _check_transition_git(state, repo_root, studio=True, data=ddir)
+        git_refusal, baseline = _check_transition_git(state, repo_root, studio=True, data=ddir, knowledge=kdir)
         if git_refusal is not None:
             return git_refusal
     else:
@@ -3099,6 +3119,13 @@ def record_session(
             return {"ok": False, "error": "missing session"}
         if int(state.get("turn", 0)) != expected_turn:
             return {"ok": True, "unexpected_turn": int(state.get("turn", 0))}
+    mapped_actions, detected_shell = _normalize_actions(actions)
+    write_resources = git_attribution.explicit_writes(mapped_actions)
+    if state is not None and state.get("tool_written_files") and not state.get("completed"):
+        # A record can still be refused below. Without this, the next one could leave out the write and pass.
+        if git_attribution.remember_writes(state, write_resources):
+            _save_state(ddir, session_id, state, atomic=True)
+            state = _load_state(ddir, session_id)
     if refusal := _studio_resume_refusal(state):
         return refusal
     if review_decision is not None and (
@@ -3150,8 +3177,6 @@ def record_session(
             initial_state = json.dumps(state, sort_keys=True)
 
     bind(state, ddir, session_id)
-    mapped_actions, detected_shell = _normalize_actions(actions)
-    write_resources = git_attribution.explicit_writes(mapped_actions)
     any_shell = shell_ran or detected_shell
 
     forbidden = list(state.get("forbidden") or [])
@@ -3163,8 +3188,7 @@ def record_session(
     candidate = None
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
     observed_at = time.time()
-    if declared := git_attribution.declared_paths(write_resources, (state.get("git_baseline") or {}).get("worktree_root")):
-        state["git_declared_writes"] = sorted({*state.get("git_declared_writes", ()), *declared})
+    git_attribution.remember_writes(state, write_resources)
     read_only = "edit-code" in forbidden if project is None else (
         not manager and not state.get("docs_only") and ("edit-code" in forbidden or not state.get("assigned_paths"))
     )
@@ -3179,6 +3203,7 @@ def record_session(
     else:
         git_check, candidate = _check_session_git(
             state, repo_root, studio=project is not None, data=ddir, reports_write=reports_write,
+            knowledge=None if manager else knowledge_dir,
         )
     if state.get("studio_worktree") and (stray := studio_worktrees.writes_elsewhere(project, write_resources)):
         git_check["violations"].append("edit-code" if "edit-code" in forbidden else "assigned-paths")
