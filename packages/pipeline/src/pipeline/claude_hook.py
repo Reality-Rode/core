@@ -559,7 +559,7 @@ class Adapter:
                                 "--repo", Path(state["project"]).as_posix()]))
                 reply = {**reply, "pack_text": pack}
             elif reply.get("role_names"):
-                notes += "\n- To change roles, name one of " + ", ".join(reply["role_names"]) + "."
+                notes += "\n- Roles that the user can name: " + ", ".join(reply["role_names"]) + "."
             if not reply.get("feature"):
                 create = self.command("feature", session, '--name "<name or id>" --new')
                 notes += (f"\n- If no existing feature fits, create one with `{create}`. "

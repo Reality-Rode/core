@@ -39,7 +39,7 @@ def _command(name, *more, key=None):
         if request.result(key or name):
             return _done(request)
         label = {"role": "- To change role", "handoff": "- To hand off", "complete": "- When the task is finished",
-                 "new-task": "- For a new, unrelated task"}[name]
+                 "new-task": "- Only for a different, unrelated task"}[name]
         line = [line for line in request.sent.splitlines() if line.startswith(label)][-1]
         command = re.split(" --(?:role|outcome|task) ", line.split("`")[1])[0]
         return [call(key or name, "exec_command", cmd=" ".join([command, *more]))]

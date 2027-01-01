@@ -439,7 +439,7 @@ def test_template_specialists(studio, monkeypatch, tmp_path, adapter_type):
     limits = adapter.limits("chat", adapter.load("chat"))
     assert limits["role_id"] == "role-3d-character-artist", first
     names = next(line for line in first["hookSpecificOutput"]["additionalContext"].splitlines()
-                 if "To change roles, name one of" in line)
+                 if "Roles that the user can name:" in line)
     assert all(name in names for name in ("3D Character Artist", "Technical Writer", "Organization Manager"))
     assert "Implementer" not in names
     assert limits["studio_mode"] == "ticket" and not limits.get("assigned_paths")

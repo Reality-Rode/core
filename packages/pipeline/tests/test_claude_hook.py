@@ -111,8 +111,8 @@ def test_first_prompt_admits_and_returns_the_pack_in_the_wrapper(host):
     saved = host.session()
     assert reply["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert saved["pack_text"] in context(reply)
-    assert "To change roles, name one of" in context(reply)
-    assert "To change roles, name one of" not in context(host.fire("SubagentStart"))
+    assert "Roles that the user can name:" in context(reply)
+    assert "Roles that the user can name:" not in context(host.fire("SubagentStart"))
     assert saved["role_id"] == "role-implementer" and saved["provider"] == "anthropic"
     assert saved["workflow_run_id"] == SESSION
     assert "systemMessage" not in reply and host.runs() == []
