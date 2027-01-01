@@ -14,6 +14,18 @@ The checks guide a cooperative agent. They are not a security sandbox. Review wo
 
 You need Claude Code 2.1.295 or later, Git, and Python 3.12 or later with the RealityRode packages installed. The [main guide](../../README.md) covers the packages.
 
+## Projects that start sessions by hand
+
+Use the [manual session gate](../../docs/claude-code.md#manual-session-gate) instead of installing the plugin. From the checkout root, replace `demo` with your organization ID and run
+
+```shell
+python -I -B integrations/claude-code/realityrode.py --org=demo gate setup
+```
+
+Merge all four hook groups into the project's `.claude/settings.json`. Setup writes nothing. Run the admission command on its own with a new, unique session ID. Edit tools can write scratch files outside the project and its linked Git worktrees. Shell writes require a session even outside those folders.
+
+After a change, `Stop` pauses once per admission to offer a `record` command. Give the launcher comma-separated action names such as `--actions 'edit_file,run_tests'`. Claude can stop again to leave unfinished work open. After `record`, another change requires a new `admit`. The gate leaves role selection, admission and recording to the chat and does not enforce role limits. It cannot cover chats started in another folder or changes made without Claude Code's own tools.
+
 ## Install
 
 Put quotes around a path that has spaces. In PowerShell, also put `& ` in front of a command that starts with a quote.
