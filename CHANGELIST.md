@@ -26,5 +26,5 @@ Unity writes some settings files when it first opens a project. No session repor
 ## Verification
 
 - New tests cover sessions with and without assigned folders, new and committed files, other changes, reported changes in several spellings, unclear reports, files deleted, linked or made executable on disk or in Git, a list changed during a session, handoffs and refused names.
-- The full pipeline suite runs again once main is merged. The tests for the list and for Git attribution pass on Linux: 109 passed.
+- The full pipeline suite passes on Linux: 4,430 passed, 73 skipped. The knowledge package passes too: 69 passed.
 - Not tried with a real Unity project.

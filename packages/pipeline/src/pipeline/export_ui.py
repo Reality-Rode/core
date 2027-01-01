@@ -127,7 +127,7 @@ def export_ui(
     from .economics import export_economics
     if not skip_usage and (data_dir is None or org_id != "default"):
         _write_usage(dest, repo_root, org_id, org.data_dir if org is not None else record_root(repo_root) / "data")
-    _write_json(dest / "economics.json", redact_obj(export_economics(data_dir or record_root(repo_root) / "data")))
+    _write_json(dest / "economics.json", redact_obj(export_economics(data_dir or record_root(repo_root) / "data", record_root(repo_root) / "data")))
     data_dirs = discover_data_dirs(repo_root, data_dir=data_dir)
     managed_runs, managed_ids = load_managed_workflow_traces(
         data_dirs, org_id=org_id,
@@ -601,7 +601,7 @@ def main(argv: list[str] | None = None) -> int:
         _write_usage(dest, org.code_root, org.org_id, org.data_dir)
         if args.include_economics:
             from .economics import export_economics
-            _write_json(dest / "economics.json", redact_obj(export_economics(org.data_dir)))
+            _write_json(dest / "economics.json", redact_obj(export_economics(org.data_dir, record_root(org.code_root) / "data")))
     else:
         try:
             keys = read_writer_keys(sys.stdin.read(), selected) if args.outcome_keys_stdin else None
