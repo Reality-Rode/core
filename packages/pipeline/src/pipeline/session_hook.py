@@ -16,6 +16,7 @@ import sqlite3
 import tempfile
 from collections import Counter
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from contextlib import ExitStack
 from functools import wraps
@@ -508,7 +509,7 @@ def _checkout_cache(path: Path, valid=None) -> dict[str, list]:
 
 
 def _checkout_entry(row: list) -> bool:
-    return (isinstance(row, list) and len(row) == 7
+    return (isinstance(row, list) and len(row) == 8
             and type(row[0]) is int and type(row[1]) is int and type(row[2]) is bool
             and all(value is None or isinstance(value, str) for value in row[3:]))
 
@@ -529,6 +530,32 @@ def _save_checkout_cache(path: Path, entries: dict[str, list]) -> None:
                 temporary.unlink(missing_ok=True)
 
 
+def _draft_time(folder: Path | None) -> float:
+    """Say when a chat's draft last changed, without reading it."""
+    times = [0.0]
+    for path in (folder / "state.json", folder / "actions") if folder else ():
+        with suppress(FileNotFoundError):
+            times.append(path.stat().st_mtime)
+    return max(times)
+
+
+def _chat_activity(folder: Path | None, session: str, recorded_at: str | None, fallback: float) -> float:
+    """Read the draft separately. A message need not change the cached harness session."""
+    if folder is None or not (path := folder / "state.json").is_file():
+        return 0 if recorded_at else fallback
+    draft = json.loads(path.read_text(encoding="utf-8"))
+    if draft.get("harness_session") != session:
+        return 0 if recorded_at else fallback
+    if (folder.parent / (draft.get("parent") or folder.name) / "ended").exists():
+        return 0
+    actions, activity = folder / "actions", _draft_time(folder)
+    if draft.get("open") or draft.get("prompted"):
+        return activity
+    if recorded_at and activity > datetime.datetime.fromisoformat(recorded_at).timestamp():
+        return activity if any(actions.glob("*.json")) else 0
+    return 0
+
+
 def _shared_checkout(data_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     """Name other sessions of this organization that are using the same checkout."""
     root = (state.get("git_baseline") or {}).get("worktree_root")
@@ -539,11 +566,14 @@ def _shared_checkout(data_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
     now, found = time.time(), []
     cache = data_dir / ".shared-checkout.cache"
     previous, current = _checkout_cache(cache), {}
+    drafts = record_root(find_core_root()) / "data" if data_dir.parent.parent.name == "orgs" else data_dir
+    chats = {folder.name: folder for name in ("claude-sessions", "codex-sessions")
+             for folder in (drafts / name).glob("*")}
     for path in (data_dir / "role-sessions").glob("*.json"):
         try:
             info = path.stat()
-            age = now - info.st_mtime
-            if age > _UNRECORDED_SECONDS:
+            folder = chats.get(path.stem) or chats.get(re.sub(r"-task-[0-9]+$", "", path.stem))
+            if now - max(info.st_mtime, _draft_time(folder)) > _UNRECORDED_SECONDS:
                 continue
             key = [info.st_mtime_ns, info.st_size]
             row = previous.get(path.name)
@@ -552,15 +582,21 @@ def _shared_checkout(data_dir: Path, state: dict[str, Any]) -> dict[str, Any]:
                     continue
                 other = json.loads(path.read_text(encoding="utf-8"))
                 role = None if other.get("completed") or other.get("cancelled") else other.get("role_id")
+                recorded_at = (other.get("updated_at") if other.get("git_check_run")
+                               and other.get("git_check_step") == other.get("git_attribution_started_at") else None)
                 row = [*key, bool(other.get("turn")), other.get("session_id"), role,
                        (other.get("git_baseline") or {}).get("worktree_root"),
-                       (other.get("claude_usage") or {}).get("session")]
+                       (other.get("claude_usage") or {}).get("session"), recorded_at]
             if _checkout_entry(row):
                 current[path.name] = row
-            _, _, recorded, session, role, checkout, agent = row
-            if (path.name == own or not role or session is None or age > _ACTIVE_SECONDS and recorded or checkout != root
+            _, _, recorded, session, role, checkout, agent, recorded_at = row
+            if (path.name == own or not role or session is None or checkout != root
                     # Claude Code's own agents and earlier tasks.
                     or owner and agent == owner):
+                continue
+            activity = _chat_activity(folder, session, recorded_at, info.st_mtime)
+            age = now - activity
+            if age > _UNRECORDED_SECONDS or recorded and age > _ACTIVE_SECONDS:
                 continue
             found.append((age, str(session), role))
         except (OSError, ValueError, KeyError, AttributeError):
@@ -793,6 +829,28 @@ def _check_studio_assignment(state: dict[str, Any], assigned: list[str] | None) 
         raise ValueError("Studio assignments can change only on handoff or rework")
 
 
+# Only the in-process adapter may supply a previous reply's snapshot.
+_late_snapshot: ContextVar[str | None] = ContextVar("late_snapshot", default=None)
+
+
+@contextmanager
+def late_record(snapshot: str | None):
+    token = _late_snapshot.set(snapshot or "")
+    try:
+        yield
+    finally:
+        _late_snapshot.reset(token)
+
+
+def _reply_digest(current: dict | None) -> str:
+    if not current:
+        return ""
+    # The adapter uses passive snapshots, which omit branch information.
+    fields = {key: current[key] for key in ("head_sha", "dirty", "worktree_root")}
+    fields["index"] = current.get("index", current.get("worktree_index"))
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
 def _check_session_git(
     state: dict[str, Any], repo: Path, *, studio: bool, data: Path | None = None, reports_write: bool = False,
     knowledge: Path | None = None,
@@ -830,7 +888,8 @@ def _check_session_git(
     )
     current = checked
     if studio:
-        if checked is not None:
+        # Late records compare against the reply. Ordinary Studio turns still require two matching reads.
+        if checked is not None and _late_snapshot.get() is None:
             failure = {}
             current = git_enforcement.snapshot(repo, passive=True, failure=failure)
             if failure:
@@ -3403,6 +3462,9 @@ def record_session(
         return managed
 
     state = _load_state(ddir, session_id)
+    if state and (pending := state.pop("pending_late_record", None)):
+        _append_run(ddir, pending, once=True)
+        _save_state(ddir, session_id, state, atomic=True)
     if expected_turn is not None:
         # Lets a caller retry after an interruption without recording twice.
         if state is None:
@@ -3495,6 +3557,13 @@ def record_session(
             state, repo_root, studio=project is not None, data=ddir, reports_write=reports_write,
             knowledge=None if manager else knowledge_dir,
         )
+        previous = _late_snapshot.get()
+        if previous is not None and _reply_digest(candidate) != previous:
+            reason = ("the session ended before its files could be checked" if not previous
+                      else "the project changed after the session's last reply")
+            candidate = None
+            git_check = {"active": False, "changed": [], "violations": ["git-inactive"] if project else [],
+                         "reasons": [f"Git check skipped: {reason}"]}
     if state.get("studio_worktree") and (stray := studio_worktrees.writes_elsewhere(project, write_resources)):
         git_check["violations"].append("edit-code" if "edit-code" in forbidden else "assigned-paths")
         git_check["reasons"].append("Reported writing outside this session's worktree: " + ", ".join(stray))
@@ -3697,8 +3766,13 @@ def record_session(
         if receipts and git_enforcement.snapshot(repo_root, passive=project is not None) != candidate:
             receipts = []
             state.pop("git_writer", None)
+        # An interrupted hook can leave the saved turn ahead of the log.
+        if _late_snapshot.get() is not None:
+            state["pending_late_record"] = row
         _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         _append_run(ddir, row)
+        if state.pop("pending_late_record", None):
+            _save_state(ddir, session_id, state, atomic=True)
         if review_note := review_links.note(state):
             row["review_note"] = review_note
         if method_note := methods.note(ddir, state):
@@ -4012,7 +4086,7 @@ def _directory_route(root: Path, repo: Path | None) -> TeamRoute | None:
     from .team_directories import match_team
 
     cwd_route = match_team(root, Path.cwd())
-    if repo is None or repo.absolute() == root.resolve():
+    if repo is None or repo.absolute() in (root.resolve(), Path.cwd()):
         return cwd_route
     repo_route = match_team(root, repo)
     if cwd_route and repo_route and (
@@ -4022,12 +4096,20 @@ def _directory_route(root: Path, repo: Path | None) -> TeamRoute | None:
     return cwd_route or repo_route
 
 
-def _session_route(root: Path, repo: Path | None, org_id: str | None = None) -> TeamRoute | None:
+def _session_route(
+    root: Path, repo: Path | None, org_id: str | None = None, args: argparse.Namespace | None = None,
+) -> TeamRoute | None:
     """Find the folder's team. A worktree of a Studio project belongs to the same team as the project."""
     from .team_directories import match_worktree_team
 
+    if (route := _directory_route(root, repo)) is not None:
+        return route
     here = Path.cwd() if repo is None or repo.absolute() == root.resolve() else repo
-    return _directory_route(root, repo) or match_worktree_team(root, here, org_id)
+    route = match_worktree_team(root, here, org_id)
+    # Only initial routing honors a session's old binding. Revalidation checks the current team.
+    if route is not None and args is not None and _started_without_team(root, args):
+        return None
+    return route
 
 
 def _started_without_team(root: Path, args: argparse.Namespace) -> bool:
@@ -4563,11 +4645,10 @@ def main(argv: list[str] | None = None) -> int:
         from .team_directories import project_owner
 
         try:
-            route = _directory_route(host_root, repo_arg)
-            if route is None and args.cmd != "workflow":  # Managed runs work in the project folder.
-                route = _session_route(host_root, repo_arg, args.org or os.environ.get("RR_ORG"))
-                if route is not None and _started_without_team(host_root, args):
-                    route = None
+            if args.cmd == "workflow":  # Managed runs work in the project folder.
+                route = _directory_route(host_root, repo_arg)
+            else:
+                route = _session_route(host_root, repo_arg, args.org or os.environ.get("RR_ORG"), args)
         except ValueError:
             _check_folder_exists(repo_arg)
             raise
