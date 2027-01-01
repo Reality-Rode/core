@@ -277,7 +277,9 @@ export default function liveDataPlugin(): Plugin {
             const history = !state.usageOnly && previous && path.join(previous, "history.jsonl");
             if (history && fs.existsSync(history)) fs.copyFileSync(history, path.join(stage, "history.jsonl"));
             await runPython(["pipeline.export_ui", "--repo", repoRoot, "--org", org, "--out", stage,
-              ...(state.usageOnly ? ["--usage-only", "--include-economics"] : ["--skip-usage"])], EXPORT_TIMEOUT_MS);
+              ...(state.usageOnly ? ["--usage-only", "--include-economics"]
+                // The built-in controls test the code, so this server keeps their passing results between exports.
+                : ["--skip-usage", "--control-cache", path.join(outDir, "controls")])], EXPORT_TIMEOUT_MS);
             if (state.usageOnly) {
               for (const filename of ECONOMICS_REPORTS) {
                 if (!fs.statSync(path.join(stage, filename), { throwIfNoEntry: false })?.isFile()) {

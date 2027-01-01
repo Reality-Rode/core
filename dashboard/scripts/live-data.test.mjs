@@ -450,6 +450,9 @@ test("usage and economics share a snapshot independent of the full report", asyn
   const legacyReviewed = app.request("/data/economics.json");
   const [reports, usageExport] = app.exports("default");
   assert.ok(reports.parameters.includes("--skip-usage"));
+  const controls = reports.parameters[reports.parameters.indexOf("--control-cache") + 1];
+  assert.equal(path.dirname(controls), path.dirname(reports.dest));
+  assert.ok(!usageExport.parameters.includes("--control-cache"));
   assert.ok(usageExport.parameters.includes("--usage-only"));
   assert.ok(usageExport.parameters.includes("--include-economics"));
   assert.equal(app.exports("default").length, 2);
@@ -470,6 +473,7 @@ test("usage and economics share a snapshot independent of the full report", asyn
   const refreshes = app.exports("default").slice(2);
   assert.equal(refreshes.filter(call => call.parameters.includes("--usage-only")).length, 1);
   assert.equal(refreshes.filter(call => call.parameters.includes("--skip-usage")).length, 1);
+  assert.ok(refreshes.find(call => call.parameters.includes("--skip-usage")).parameters.includes(controls));
   const pairedRefresh = refreshes.find(call => call.parameters.includes("--usage-only"));
   assert.equal(fs.existsSync(path.join(pairedRefresh.dest, "history.jsonl")), false);
   writeEconomicsPair(pairedRefresh, "second");

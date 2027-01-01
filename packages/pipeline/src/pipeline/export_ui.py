@@ -11,6 +11,7 @@ from typing import Any
 
 from metrics.metrics import append_history
 
+from .control_reuse import ControlReuse
 from .dashboard_export import (
     DEMO_SPAN_NAMES,
     build_agents,
@@ -106,6 +107,7 @@ def export_ui(
     startup: bool = False,
     skip_usage: bool = False,
     outcome_keys: WriterKeys | None = None,
+    control_cache: Path | None = None,
 ) -> dict[str, Any]:
     """Write Dashboard v2 JSON files under dest."""
     data_dir_overridden = data_dir is not None
@@ -268,16 +270,18 @@ def export_ui(
                 from .portability_checks import controls as portability_controls
                 from .independent_trials import controls as trial_controls
 
-                add_controls("recovery", workflow_recovery_controls())
-                add_controls("memory", creative_memory_controls())
-                add_controls("approval", action_approval_controls())
-                add_controls("shadowing", shadowing_controls())
-                add_controls("portability", portability_controls())
-                add_controls("trial", trial_controls())
-                if (repo_root / "evals" / "role_feedback").is_dir():
+                role_feedback = repo_root / "evals" / "role_feedback"
+                reuse = ControlReuse(control_cache, role_feedback.glob("*.json"))
+                add_controls("recovery", reuse.rows("recovery", workflow_recovery_controls))
+                add_controls("memory", reuse.rows("memory", creative_memory_controls))
+                add_controls("approval", reuse.rows("approval", action_approval_controls))
+                add_controls("shadowing", reuse.rows("shadowing", shadowing_controls))
+                add_controls("portability", reuse.rows("portability", portability_controls))
+                add_controls("trial", reuse.rows("trial", trial_controls))
+                if role_feedback.is_dir():
                     from .feedback_controls import controls as feedback_controls
 
-                    add_controls("verification", feedback_controls(repo_root))
+                    add_controls("verification", reuse.rows("feedback", lambda: feedback_controls(repo_root)))
 
     # 4. agents.json derived from evals + live run status/timestamps
     _write_json(dest / "agents.json", agents_list)
@@ -581,6 +585,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--include-economics", action="store_true", help="Include economics.json with --usage-only")
     parser.add_argument("--startup", action="store_true", help="Include a fresh default-org startup dev screen")
     parser.add_argument("--repo", type=Path, default=None, help="RealityRode code root")
+    parser.add_argument("--control-cache", type=Path, default=None,
+                        help="Reuse passing built-in controls saved here while the code they test is unchanged")
     usage_mode = parser.add_mutually_exclusive_group()
     usage_mode.add_argument("--skip-usage", action="store_true", help="Export reports without usage.json")
     usage_mode.add_argument("--usage-only", action="store_true", help="Export only usage.json")
@@ -611,7 +617,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(exc))
         export_ui(
             dest, outcome_keys=keys, data_dir=args.data_dir, knowledge_dir=args.knowledge_dir, org=org,
-            startup=args.startup, skip_usage=args.skip_usage,
+            startup=args.startup, skip_usage=args.skip_usage, control_cache=args.control_cache,
         )
     print(f"Wrote UI data to {dest}")
     return 0
