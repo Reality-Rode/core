@@ -1428,3 +1428,41 @@ def test_names_do_not_change_records_or_hand_admitted_sessions(root):
     _named(data, "a", title="Login work")
     _index(root)
     assert _records(data / "role-sessions") == before
+
+
+def test_saved_feature_and_owner_choices(root):
+    from pipeline import features
+
+    data = root / "data"
+    fid = "f-" + "a" * 20
+    _session(data, "first", workflow_run_id="run", feature={"id": fid, "name": "Old"})
+    _session(data, "second", at="2026-03-01T00:00:00Z", feature={"id": fid, "name": "New"})
+    for i, bad in enumerate(({"id": "wrong", "name": "X"}, {"id": fid, "name": " "},
+                             {"id": fid, "name": "X", "extra": 2}, {"id": fid, "name": "/home/me/file"})):
+        _session(data, f"bad{i}", feature=bad)
+    row, = _index(root)["features"]
+    assert (row["name"], row["sessions"]) == ("New", 2)
+    item = project_board._id("i-", "session:first")
+    _save(root, "create", name="Owner choice", items=[item])
+    org = _org(root)
+    created = features.of_sessions(org)["first"]
+    assert created["name"] == "Owner choice"
+    assert features.resolve(org, "owner choice") == features.resolve(org, created["id"]) == created
+    _session(data, "third", feature=created)
+    _save(root, "move", items=[item], feature_id=fid)
+    assert features.of_sessions(org)["first"]["id"] == fid
+    assert features.of_sessions(org)["third"] == created
+
+
+def test_earlier_run_link_stays_with_branch_when_first_session_names_a_feature(root):
+    from pipeline import features
+
+    data = root / "data"
+    named = {"id": "f-" + "b" * 20, "name": "Named"}
+    _session(data, "early", workflow_run_id="shared", feature=named)
+    _session(data, "late", workflow_run_id="shared", at="2026-02-01T00:00:00Z")
+    _named(data, "early", branch="feat/one")
+    _named(data, "late", branch="feat/one")
+    org = _org(root)
+    assert features.of_sessions(org)["early"] == named
+    assert features.resolve(org, project_board._feature_of_run("shared"))["id"] == BRANCH
