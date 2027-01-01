@@ -289,6 +289,12 @@ class Adapter:
             if (not parent and "assigned_paths" not in reply and not limited
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 state["default_role"] = _place(reply)  # `context` saves it.
+        if not parent:
+            from . import manager_session, named_role
+
+            if named_role.requested(text) and (reply.get("named_role") or manager_session.named(text)):
+                state["requested_role"] = reply["role_id"]
+                self.save(key, state)
         return _context_reply(event, self.context(key, state, self.own(key, state, reply)))
 
     def inherits(self, event: dict[str, Any]) -> bool:
@@ -307,6 +313,8 @@ class Adapter:
                 return f"Tell the user the role is unchanged. {problem}"
             if found.get("named_role"):
                 role = found["suggested_role"]
+                state["requested_role"] = role
+                self.save(key, state)
                 if role == self.limits(key, state).get("role_id"):
                     state.pop("default_role", None)
                     self.save(key, state)
@@ -692,6 +700,7 @@ class Adapter:
                 return self.begin(event, key, None, _project(event), f"{self.app} session",
                                   redact_text(text if limited else _request(prompt)), limited=limited)
             (state.get("recording") or {}).pop("late", None)
+            state.pop("requested_role", None)
             self.save(key, state)  # A new message is activity even if the role stays the same.
             if (chosen := self.choose_later(key, state, prompt)) is not None:
                 return _context_reply(event, chosen)
@@ -789,6 +798,9 @@ class Adapter:
                     preview = self._preview(args, state, limits)
                     if not preview.get("ok") or preview.get("managed"):
                         return _decision("deny", preview.get("error") or "Continue this workflow in Studio.")
+                    if (not state.get("parent") and not event.get("agent_id") and state.get("requested_role")
+                            and state["requested_role"] == preview.get("role_id")):
+                        return {}
                     if not self._widens(preview, limits, read_only):
                         return {}
                 except (HookError, ValueError, OSError) as exc:
@@ -893,7 +905,7 @@ class Adapter:
             role = limits.get("role_id")
             kind = str(event.get("agent_type") or "agent")
             label = _summary(f"{self.app} agent: {kind}")
-            own = role_of(kind)
+            own = "role-reviewer" if kind == "code-reviewer" else role_of(kind)
             if limits.get("studio_project") and (own or role):
                 # Studio roles are fixed at admission until a handoff or rework.
                 return self.begin(event, key, parent, owner["project"], label, f"Assign {own or role}", own_role=own or role)
@@ -1062,7 +1074,13 @@ class Adapter:
     def _preview(self, args: argparse.Namespace, state: dict[str, Any], limits: dict[str, Any]) -> dict[str, Any]:
         if args.event == "handoff":
             return self._preview_handoff(args, state, limits)
-        if args.event == "role":
+        from . import named_role
+
+        changing = args.event == "role"
+        task = named_role.next_task(args.session, state, limits, args.role) if changing else None
+        if task:
+            command = self._admission(args.session, {**state, **task}, f"{self.app} session", f"Act as {args.role}")
+        elif changing:
             command = self._change(state, args.role)
         else:
             following = {**state, **self._next_task(args.session, state)}
@@ -1070,7 +1088,9 @@ class Adapter:
         if args.provider_exception:
             command.append(f"--provider-exception={args.provider_exception}")
         reply = self.harness(*command, "--check-only")
-        if args.event == "role":
+        if reply.get("existing"):
+            return {"ok": False, "error": "The next session ID is already in use"}
+        if changing and not task:
             # Switching keeps any existing path restriction.
             reply.setdefault("assigned_paths", limits.get("assigned_paths"))
         elif reply.get("ok") and limits.get("team_id") and limits.get("studio_project") and not reply.get("may_edit"):

@@ -77,9 +77,12 @@ def test_chat(studio, adapter_type, monkeypatch, tmp_path):
                                "prompt": text})["hookSpecificOutput"]["additionalContext"]
 
     assert MANAGER in prompt(OPENING)
+    assert adapter.load("chat")["requested_role"] == MANAGER
     assert "role-producer" in prompt("Switch to producer and confirm it")
     assert adapter.load("chat")["harness_session"] == "chat-task-2"
+    assert adapter.load("chat")["requested_role"] == "role-producer"
     assert "Closest roles" in prompt("Act as the producewizard")
+    assert "requested_role" not in adapter.load("chat")
     assert adapter.load("chat")["role"] == "role-producer"
     assert adapter.role_change_problem("chat", adapter.load("chat"), "role-missing")
     assert "role-qa-tester" in adapter.role(SimpleNamespace(session="chat", role="role-qa-tester"))

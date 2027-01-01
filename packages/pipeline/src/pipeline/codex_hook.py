@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import sys
 from typing import Any
 
@@ -29,7 +30,7 @@ _PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*
 _POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
 # Codex applies this form itself. The quotes keep the shell from changing the text.
 _SHELL_PATCH = re.compile(r"\s*apply_?patch <<(['\"])(\w+)\1\n(.*\n)\2\s*", re.DOTALL)
-_ALLOWED = re.compile(r"\s*`?allow ([0-9a-f]{8})`?\.?\s*", re.IGNORECASE)
+_ALLOWED = re.compile(r"\s*allow ([0-9a-f]{8})\s*", re.IGNORECASE)
 
 
 class AskInChat(claude_hook.Adapter):
@@ -41,10 +42,11 @@ class AskInChat(claude_hook.Adapter):
         allowed = _ALLOWED.fullmatch(str(event.get("prompt") or ""))
         key = claude_hook._identifier(event, "session_id")
         self.permission_note = ""
-        if allowed:
+        if allowed and not event.get("agent_id"):
             with self.lock(key):
-                if state := self.load(key):
-                    state["allowed"] = [*state.get("allowed", []), allowed[1].lower()]
+                state = self.load(key)
+                if state and not state.get("parent") and (action := state.get("pending", {}).pop(allowed[1].lower(), None)):
+                    state["allowed"] = [*state.get("allowed", []), action]
                     self.save(key, state)
                     self.permission_note = _PERMISSION
         reply = super().prompt(event)
@@ -61,7 +63,8 @@ class AskInChat(claude_hook.Adapter):
         # A retry of an adapter command can spell the same options differently. Keep all
         # values, the destination role and the working folder in the permission.
         shell = tool in claude_hook._SHELL_TOOLS
-        call = [tool]
+        actor = claude_hook._actor(event)
+        call = [actor, state["harness_session"], state.get("role"), tool, event.get("call_folder") or event.get("cwd")]
         if shell:
             command = event["tool_input"].get("command") or ""
             args = self._arguments(command)
@@ -69,12 +72,25 @@ class AskInChat(claude_hook.Adapter):
                 call.extend([self.command(), vars(args), reason])
             else:
                 call.append(command)
-            call.append(event.get("call_folder"))
-        code = hashlib.sha256(json.dumps(call, sort_keys=True).encode()).hexdigest()[:8]
-        if any(code in (known or {}).get("allowed", ()) for known in (state, state["parent"] and self.load(state["parent"]))):
-            return {}
+        else:
+            call.append(event.get("tool_input"))
+        action = hashlib.sha256(json.dumps(call, sort_keys=True).encode()).hexdigest()
+        # An agent asks through its parent, but only that actor can retry this action.
+        key = state["parent"] or actor
+        with self.lock(key):
+            owner = self._admitted(key)
+            if action in owner.get("allowed", ()):
+                return {}
+            pending = owner.setdefault("pending", {})
+            code = next((code for code, request in pending.items() if request == action), None)
+            if not code:
+                code = secrets.token_hex(4)
+                while code in pending:
+                    code = secrets.token_hex(4)
+                pending[code] = action
+                self.save(key, owner)
         if not shell:
-            reason = f"{self.app} wants permission for every {tool} call until the task or role changes."
+            reason = f"RealityRode does not know whether this {tool} call can change files."
         elif "could go around" in reason:
             shown = claude_hook.redact_text(command).replace("`", "'").replace("\r", "\\r").replace("\n", "\\n")
             reason = f"{self.app} wants to run `{shown}`, which could go around this role's edit limits."
@@ -115,33 +131,38 @@ class AskInChat(claude_hook.Adapter):
 
     # A permission ends with the task or role it was given for.
 
+    @staticmethod
+    def _forget_permissions(state: dict[str, Any]) -> bool:
+        pending = state.pop("pending", None)
+        return bool(state.pop("allowed", None) or pending)
+
     def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
               *, unsure: bool = False) -> dict[str, Any]:
-        state.pop("allowed", None)
+        self._forget_permissions(state)
         return super().admit(key, state, label, text, next_role, unsure=unsure)
 
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
-        state.pop("allowed", None)
+        self._forget_permissions(state)
         return super().switch(key, state, role)
 
     def save_assignment(self, key: str, state: dict[str, Any]) -> None:
-        state.pop("allowed", None)
+        self._forget_permissions(state)
         super().save_assignment(key, state)
         # The user's answer for an agent arrives in the parent chat.
         if parent := state["parent"]:
             with self.lock(parent):
-                if (owner := self.load(parent)) and owner.pop("allowed", None):
+                if (owner := self.load(parent)) and self._forget_permissions(owner):
                     self.save(parent, owner)
 
     def handoff(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
-            if state.pop("allowed", None):
+            if self._forget_permissions(state):
                 self.save(args.session, state)
         return super().handoff(args)
 
     def _clear(self, key: str, state: dict[str, Any], actions: list[Path], turn: int) -> None:
-        state.pop("allowed", None)
+        self._forget_permissions(state)
         super()._clear(key, state, actions, turn)
 
 

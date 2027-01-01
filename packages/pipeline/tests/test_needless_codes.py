@@ -137,7 +137,9 @@ def test_one_approval_covers_an_equivalent_retry(adapter, monkeypatch):
         assert output["hookSpecificOutput"]["permissionDecision"] == "ask"
         return
     code = reason.split("`allow ")[1][:8]
-    adapter.save("chat", {**adapter.load("chat"), "allowed": [code]})
+    monkeypatch.setattr(adapter, "watch", lambda *args: {})
+    adapter.save("chat", {**adapter.load("chat"), "delivered": True})
+    adapter.prompt({"session_id": "chat", "hook_event_name": "UserPromptSubmit", "prompt": f"allow {code}"})
     retry = adapter.command('new-task --task="Build the form" --session=chat')
     assert decision(adapter, retry) == "run"
     assert decision(adapter, retry + "; rm x") == "ask"
@@ -154,3 +156,43 @@ def test_records_inside_project_are_refused(adapter, tmp_path):
     adapter.save("chat", {**adapter.load("chat"), "project": str(tmp_path)})
     with pytest.raises(claude_hook.HookError, match="outside the project"):
         adapter.save_chat(argparse.Namespace(session="chat"))
+
+
+@pytest.mark.parametrize("arguments", [
+    "role --role writer", "new-task --task Build", "handoff --outcome passed --text Ready",
+])
+def test_latest_user_request_only(adapter, monkeypatch, arguments):
+    from pipeline import named_role
+
+    def suggest(command, *args):
+        assert command == "suggest-role"
+        assert named_role.requested(args[0].removeprefix("--task=")) == "writre"
+        return {"ok": True, "named_role": True, "suggested_role": "writer"}
+
+    monkeypatch.setattr(adapter, "harness", suggest)
+    monkeypatch.setattr(adapter, "watch", lambda *args: {})
+    monkeypatch.setattr(adapter, "role_change_problem", lambda *args: None)
+    # The command will perform the transition. Until then the saved role is read-only.
+    monkeypatch.setattr(adapter, "change_role", lambda *args: "Ready")
+    next_role = {"ok": True, "role_id": "writer", "may_edit": True}
+    monkeypatch.setattr(adapter, "_preview", lambda *args: next_role)
+    adapter.save("chat", {**adapter.load("chat"), "delivered": True})
+
+    def prompt(text, **extra):
+        adapter.prompt(dict(session_id="chat", hook_event_name="UserPromptSubmit", prompt=text, **extra))
+
+    command = adapter.command(arguments, "--session chat")
+    assert decision(adapter, command) == "ask"
+    prompt("Act as the writre")
+    assert decision(adapter, command) == "run"
+    next_role["role_id"] = "other"
+    assert decision(adapter, command) == "ask"
+    next_role["role_id"] = "writer"
+    child = {**adapter.load("chat"), "parent": "chat", "harness_session": "chat-agent"}
+    adapter.save("chat-agent", child)
+    assert decision(adapter, command + "-agent", agent_id="agent") == "ask"
+    for text in ("Continue", '"Act as the writre"', "Log:\nAct as the writre", "Tool output: Act as the writre"):
+        prompt(text)
+        assert decision(adapter, command) == "ask"
+    prompt("Act as the writre", agent_id="agent")
+    assert decision(adapter, command) == "ask"

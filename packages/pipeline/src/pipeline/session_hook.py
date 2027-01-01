@@ -1744,7 +1744,7 @@ def _best_role(
     if name := named_role.requested(task):
         titles = {r["id"]: str(r.get("frontmatter", {}).get("title") or "") for r in roles
                   if not team or r["id"] not in team.excluded_ids}
-        role, problem = named_role.resolve(name, titles, heading=task.lstrip().lower().startswith(name + ":"))
+        role, problem = named_role.resolve(name, titles, heading=named_role.addressed(task))
         if role and (team or _studio_manifest(kdir)) and role not in steps and not _ticket_allowed(
                 kdir, workflow_id or _default_workflow(kdir), role, team, []):
             problem = f"{role} is unavailable in this workflow. Available roles include {', '.join(steps)}."
@@ -2176,6 +2176,8 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
     resp["suggested_role"] = suggestion.get("suggested_role")
     resp["suggestion_confidence"] = suggestion.get("confidence")
     resp["suggestion_signals"] = list(suggestion.get("matched_signals") or [])
+    if suggestion.get("named_role"):
+        resp["named_role"] = True
     if problem := suggestion.get("role_problem"):
         resp.update(role_problem=problem, requested_roles=True, role_suggestion_note=problem)
         return resp

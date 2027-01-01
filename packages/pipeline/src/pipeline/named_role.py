@@ -30,6 +30,12 @@ def next_task(key: str, state: dict, limits: dict, role: str) -> dict | None:
     return None
 
 
+def addressed(text: str) -> bool:
+    """A comma or colon may introduce a request about a subject instead of a role."""
+    line = first_line(text).lower()
+    return bool(not _GIVE.match(line) and _ADDRESS.match(line))
+
+
 def requested(text: str) -> str | None:
     line = " ".join(first_line(text).lower().replace("\u2019", "'").split())
     if lead := _LEAD.match(line):

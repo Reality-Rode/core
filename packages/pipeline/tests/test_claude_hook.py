@@ -1133,7 +1133,7 @@ def test_paths_are_relative_to_the_top_of_the_repository(host):
     "find src -maxdepth 2 -type f | head", "git diff HEAD^ -- src", "Get-Content -Raw src/a.py | Select-Object -First 80",
     "Get-ChildItem -Recurse -File | Sort-Object Length | Select-Object FullName,Length | Format-Table",
     "git status --short --branch; git branch -a; git remote; git ls-files | Select-Object -First 50",
-    "git branch -vv --all", "git branch --list", "git remote -v",
+    "git branch", "git branch -vv --all", "git branch --list", "git remote -v",
 ])
 def test_a_reviewer_can_read_through_the_shell(host, command):
     host.prompt(REVIEW)
@@ -1155,7 +1155,7 @@ def test_a_reviewer_can_read_through_the_shell(host, command):
     'echo \\"; rm x; echo "a"', 'echo "a\u201d; rm x; echo \u201cb"', 'echo "$(rm x)"', 'echo "a" ; rm x ; echo "b"',
     "echo \"it's\"; rm x; echo 'a'", 'git log --% "a\' | rm x \'"', "git branch new", "git branch --show-current new",
     "git branch -D old", "git branch -a -d old", "git branch -m new", "git branch -r -d origin/old", "git branch -av new",
-    "git remote add x y", "git remote -v update", "git remote prune origin", "git branch", "git branch --edit-description",
+    "git remote add x y", "git remote -v update", "git remote prune origin", "git branch --edit-description",
     "git --no-pager commit", 'git diff "--output=a|b"', 'echo "a; rm x',
 ])
 def test_the_user_decides_about_other_shell_commands(host, command):
@@ -1176,7 +1176,8 @@ def test_a_limited_session_can_finish_but_not_lift_its_limits(host):
         assert host.policy("Bash", command=command)[0] == "ask"
     host.command("complete", "--session", SESSION, "--outcome", "passed")
     host.assign("src/")
-    assert host.policy("Bash", command=lift)[0] == "ask"
+    assert host.policy("Bash", command=lift)[0] is None  # Already the implementer in src/.
+    assert host.policy("Bash", command=lift.replace("role-implementer", "role-reviewer"))[0] is None
     assert host.policy("Bash", command="pytest > log")[0] is None
 
 

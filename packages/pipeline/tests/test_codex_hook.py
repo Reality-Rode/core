@@ -82,20 +82,22 @@ def test_the_whole_reply_counts_including_permission_and_sandbox_notes(fire, pac
     pack["pack_text"] = "é" * 18_000
     assert "too long" in fire("UserPromptSubmit", *options, prompt="Implement the login form")["systemMessage"]
 
-    def allow():
-        return fire("UserPromptSubmit", *options, prompt="allow 1234abcd")["hookSpecificOutput"]["additionalContext"]
+    def allow(folder):
+        request = f"python -m pipeline.session_hook assign --session {SESSION} --assigned-paths {folder}/"
+        reason = _refusal(fire, _shell(request))
+        return fire("UserPromptSubmit", *options, prompt=reason.split("`")[-2])["hookSpecificOutput"]["additionalContext"]
 
     pack["pack_text"] = "é" * 10_000
-    context = allow()
+    context = allow("src")
     assert "sandbox" in context and "gave that permission" in context
     pack["pack_text"] += "x" * (limit - measure(context))
     path = fire.data / "codex-sessions" / SESSION / "state.json"
     pending = {**_saved(fire), "delivered": False}
     path.write_text(json.dumps(pending), encoding="utf-8")
-    assert measure(allow()) == limit
+    assert measure(allow("tests")) == limit
     pack["pack_text"] += "x"
     path.write_text(json.dumps(pending), encoding="utf-8")
-    assert "too long" in allow()
+    assert "too long" in allow("docs")
 
 
 def test_only_optional_notes_move_to_the_file(fire, pack):
@@ -391,10 +393,13 @@ def test_a_handoff_ends_the_users_permissions(fire):
     _limit(fire, assigned_paths=["src/"])
     tool = {"tool_name": "mcp__files__write", "tool_input": {"path": "a"}}
     reason = _refusal(fire, tool)
-    assert "every mcp__files__write call" in reason
+    assert "does not know whether" in reason
     options = [f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}"]
     codex_hook.main([*options, "complete", f"--session={SESSION}", "--outcome=passed"])
     fire("UserPromptSubmit", prompt="allow " + reason.split("`allow ")[1][:8])
+    reason = _refusal(fire, tool)
+    assert "allow " in reason  # Completing the task expired the first request.
+    fire("UserPromptSubmit", prompt=reason.split("`")[-2])
     assert _refusal(fire, tool) is None
     assert codex_hook.main([*options, "handoff", f"--session={SESSION}", "--outcome=passed", "--text=Ready"]) == 0
     assert _refusal(fire, tool)
@@ -483,3 +488,28 @@ def test_new_task_keeps_the_chat_feature(fire, capsys):
     for key in (SESSION, f"{SESSION}-{AGENT}"):
         session = Path(_saved(fire, key)["session_file"])
         assert json.loads(session.read_text(encoding="utf-8"))["feature"]["name"] == "Login form"
+
+
+def test_only_an_offered_pending_code_in_this_chat_counts(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+
+    def approve(code, **extra):
+        reply = fire("UserPromptSubmit", prompt=f"allow {code}", **extra)
+        return "gave that permission" in json.dumps(reply)
+
+    assert not approve("1234abcd")
+    tool = {"tool_name": "other_write_it", "tool_input": {"path": "a"}}
+    code = _refusal(fire, tool).split("`allow ")[1][:8]
+    fire("UserPromptSubmit", session_id="other", prompt="Review the login form")
+    assert not approve(code, session_id="other")
+    assert not approve(code, agent_id=AGENT)
+    assert approve(code)
+    assert not approve(code)
+    assert not _refusal(fire, tool)
+    assert _refusal(fire, {**tool, "tool_input": {"path": "b"}})
+    fire("SubagentStart", agent_id=AGENT, agent_type="rr-reviewer")
+    agent = dict(agent_id=AGENT, agent_type="rr-reviewer")
+    own = _refusal(fire, tool, **agent).split("`allow ")[1][:8]
+    assert approve(own)
+    assert not _refusal(fire, tool, **agent)
+    assert _refusal(fire, {**tool, "tool_input": {"path": "c"}}, **agent)
