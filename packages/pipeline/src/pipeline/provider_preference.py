@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 EXCEPTION_VARIABLE = "REALITY_RODE_PROVIDER_EXCEPTION"
-_FILE = re.compile(r"[^*?\[\]]*\.[^./*?\[\]]+")
+_FILE = re.compile(r"[^*?\[\]]+\.[^./*?\[\]]+")  # A name such as .github is a folder unless a file with it exists.
 
 
 def load(raw: Any) -> list[dict[str, Any]] | dict[str, str] | None:
@@ -85,15 +85,15 @@ def check(
              "allowed": use, "choice": choice, "reason": rule["reason"], "decided": rule["decided"]}
     why = f" Reason: {rule['reason']}" if rule["reason"] else ""
     wanted = f"The owner {'requires' if rule['require'] else 'prefers'} {' or '.join(use) if rule['require'] else use[0]} for {_job(rule)} by {role}."
-    if provider is None:
-        status, note = "unknown", f"{wanted} This session did not name its provider.{why}"
-    elif choice == use[0]:
+    if choice == use[0]:
         status, note = "followed", ""
     elif choice:
         status, note = "alternative", f"{wanted} {provider} is an allowed alternative.{why}"
     elif exception and (text := " ".join(redact_text(exception).split())[:300]):
-        status, note = "exception", f"{wanted} This session runs on {provider} as an exception: {text}"
+        status, note = "exception", f"{wanted} This session runs on {provider or 'an unnamed provider'} as an exception: {text}"
         found["exception"] = text
+    elif provider is None:
+        status, note = "unknown", f"{wanted} This session did not name its provider.{why}"
     else:
         status, note = "different", f"{wanted} This session runs on {provider}.{why}"
     return {**found, "status": status, "note": " ".join(filter(None, (note, unsure)))}
@@ -163,7 +163,7 @@ def measured_models(state: dict[str, Any], data: Path) -> list[str]:
             # A role that started later than the task has only its own requests.
             since = max(owner["since"], float(state.get("admitted_at") or 0))
             return sorted({item["model"] for item in claude_usage.requests(data, owner["session"])
-                           if item["agent"] == owner["agent"] and item["at"] >= since and item["model"]})
+                           if item["agent"] == owner["agent"] and item["conversation"] and item["at"] >= since and item["model"]})
         if meter.get("source") == "codex":
             for path in usage.logs(os.getenv("CODEX_THREAD_ID", "")):
                 with path.open("rb") as file:
@@ -175,6 +175,13 @@ def measured_models(state: dict[str, Any], data: Path) -> list[str]:
     return []
 
 
+def _same_model(wanted: str, used: str) -> bool:
+    """Accept a date after the name, and a family such as `opus` for any of its versions."""
+    wanted = wanted.removesuffix("[1m]")
+    return (used.removesuffix("[1m]") == wanted or re.fullmatch(re.escape(wanted) + r"-\d{8}", used) is not None
+            or wanted.isalpha() and wanted in used.split("-"))
+
+
 def outcome(found: dict[str, Any] | None, models: list[str]) -> dict[str, Any] | None:
     """Complete the saved result with the model that did the work, for the record."""
     if not found:
@@ -184,7 +191,6 @@ def outcome(found: dict[str, Any] | None, models: list[str]) -> dict[str, Any] |
     if found["status"] in ("followed", "alternative") and model:
         if not models:
             result.update(status="unknown", note=f"{found['provider']} was used, but it did not report its model. Preferred: {found['choice']}.")
-        # An application can add a date to the model's name.
-        elif any(name != model and not re.fullmatch(re.escape(model) + r"-\d{8}", name) for name in models):
+        elif not all(_same_model(model, name) for name in models):
             result.update(status="different", note=f"The owner prefers {found['choice']} for {found['role_id']}. Used: {', '.join(models)}.")
     return result

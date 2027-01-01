@@ -36,6 +36,7 @@ from typing import Any
 from . import session_end
 from .claude_agents import role_of
 from .claude_usage import context_tokens
+from .provider_preference import refusal
 from .org_resolver import find_code_root
 from .records_location import record_root, superseded
 from .redaction import redact_text
@@ -280,7 +281,7 @@ class Adapter:
             *self.measured(key, state))
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
-        self._check(reply)
+        self._check(reply, replaced=next_role is not None)
         state.update(open=True, delivered=False, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
@@ -306,13 +307,16 @@ class Adapter:
         self.save(key, state)
         return reply
 
-    def _check(self, reply: dict[str, Any]) -> None:
+    def _check(self, reply: dict[str, Any], *, replaced: bool = False) -> None:
         if reply.get("ok") is not True:
             raise HookError(str(reply.get("error") or "admission was refused"))
         if reply.get("cancelled"):
             raise HookError(f"This session was closed in Studio. Start a new {self.app} session")
         if not reply.get("pack_text"):
             raise HookError("The harness returned no role pack")
+        # A role that had to be replaced, but was not, must run on another provider.
+        if not replaced and (refused := refusal(reply.get("provider_preference"))):
+            raise HookError(refused["error"])
 
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
         """Return the role pack and session notes, within the application's limit."""
@@ -513,7 +517,7 @@ class Adapter:
         role = limits.get("role_id")
         lost = state and state.get("own_role") not in (None, role)
         assigned = [scope for scope in scopes if scope.get("assigned_paths")]
-        read_only = (not state or lost or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
+        read_only = (not state or lost or refusal(limits.get("provider_preference")) or "edit-code" in (str(item).strip().lower() for item in limits.get("forbidden") or [])
                      or any(scope.get("cancelled") is True or scope.get("studio_project") and not scope.get("assigned_paths")
                             for scope in scopes)
                      # The last step was handed off.

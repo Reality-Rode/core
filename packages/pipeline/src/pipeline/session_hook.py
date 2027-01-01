@@ -217,7 +217,8 @@ def _check_provider(
     assigned: list[str] | None, repo: Path | None, exception: str | None, step_roles: list[str], knowledge_dir: Path,
 ) -> dict[str, Any] | None:
     """Apply the owner's provider preference to a step that starts, and return a refusal if it has to run elsewhere."""
-    if started and provider == state.get("provider"):
+    # A step keeps its result, unless it is open in a role that was refused and should have been replaced.
+    if started and provider == state.get("provider") and not provider_preference.refusal(state.get("provider_preference")):
         pack["provider_preference"] = state.get("provider_preference")
         pack["other_providers"] = state.get("other_providers")
         return None
@@ -2174,7 +2175,19 @@ def admit_session(
         if not (state.get("git_baseline") or {}).get("head_sha"):
             return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
         if not refresh:
-            if _mark_resumed(state):
+            active = normalize_provider(provider or os.environ.get("REALITY_RODE_PROVIDER") or state.get("provider"))
+            moved = active != state.get("provider") and not state.get("completed")
+            if moved:
+                pack = {key: state.get(key) for key in _PACK_FIELDS}
+                pack["model_hint"], pack["model_hint_source"] = resolve_model_hint_source(pack, active)
+                if refused := _check_provider(
+                        state, pack, state["role_id"], active, started=False, assigned=state.get("assigned_paths"), repo=project,
+                        exception=provider_exception, step_roles=[] if state.get("studio_mode") == "ticket" else steps,
+                        knowledge_dir=kdir):
+                    return refused
+                state.update(provider=active, **{key: pack[key] for key in (
+                    "model_hint", "model_hint_source", "provider_preference", "other_providers")})
+            if _mark_resumed(state) or moved:
                 _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
             return (_attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
                     | _shared_checkout(ddir, state))
@@ -2670,7 +2683,7 @@ def handoff_session(
     if refused := _check_provider(
             state, pack, next_role, active_provider, started=False, assigned=parsed_assigned,
             repo=repo_root, exception=provider_exception, step_roles=steps, knowledge_dir=kdir):
-        return refused
+        return refused | noted
 
     sanitized_handoff = pack.get("handoff")
     pack_text = build_pack_text(

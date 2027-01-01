@@ -8,9 +8,9 @@ from knowledge.provider_preferences import ALIASES, normalize
 
 from pipeline import authoring, injector, provider_preference
 from pipeline.organization_manager import manager_request
-from test_claude_hook import Host, context, host  # noqa: F401
+from test_claude_hook import context, host  # noqa: F401
 from test_organization_manager import approve, install, scope  # noqa: F401
-from test_team_admission import _document, harness  # noqa: F401
+from test_team_admission import _document, artist_project, harness  # noqa: F401
 
 SMALL = {"use": ["xai"], "max_files": 2}
 
@@ -37,7 +37,7 @@ def test_names_for_one_provider_match():
 
 @pytest.mark.parametrize("assigned,count", [
     (None, None), ([], None), (["a.py", "./a.py", "b/c.py"], 2), (["src/"], None), (["src"], None), (["*.py"], None),
-    (["folder.d"], None), (["Makefile"], 1),
+    (["folder.d"], None), (["Makefile"], 1), ([".github"], None),
 ])
 def test_only_named_files_give_a_size(tmp_path, assigned, count):
     (tmp_path / "folder.d").mkdir()
@@ -285,6 +285,10 @@ def test_other_lines_of_the_role_stay(tmp_path):
     ("Organization Manager, use Claude to fix the login bug", False),
     ("Organization Manager, send the release notes to the team", False),
     ("Organization Manager, do not send Grok the code reviews", False),
+    ("Organization Manager, Grok should do the code reviews", True),
+    ("Organization Manager, stop using Grok for code reviews", True),
+    ("Organization Manager, send the design changes to Google Docs", False),
+    ("Organization Manager, send " + " " * 50_000, False),
     ("Send Grok the code reviews and small coding jobs", False),
 ])
 def test_a_provider_decision_reaches_the_organization_manager(text, expected):
@@ -297,3 +301,70 @@ def test_generated_agents_use_the_preferred_model():
     role = {"model_hints": {"anthropic": "anthropic/old"}, "provider_preferences": [{"use": ["xai", "anthropic/new#high"]}]}
     assert injector.resolve_model_hint(role, "claude") == "anthropic/new#high"
     assert injector.resolve_model_hint({**role, "provider_preferences": [{"use": ["xai"]}]}, "claude") == "anthropic/old"
+
+
+def test_a_reason_cannot_cut_the_role_short():
+    with pytest.raises(ValueError, match="without ---"):
+        normalize([{"use": ["xai"], "reason": "Cost: low --- see notes"}])
+
+
+def test_an_exception_covers_an_unnamed_provider(work):
+    cli, prefer = work
+    prefer("role-coder", {"use": ["xai"], "require": True})
+    assert start(cli, "a", None, "--provider-exception", "Allowed")["provider_preference"]["status"] == "exception"
+
+
+def test_a_refused_role_cannot_be_resumed(work):
+    cli, prefer = work
+    for role in ("role-coder", "role-reviewer"):
+        prefer(role, {"use": ["xai"], "require": True})
+    start(cli, "a", "claude", "--next-role", "role-reviewer")
+    cli("switch", "--session", "a", "--role", "role-reviewer", ok=False)
+    assert "requires xai" in start(cli, "a", "claude", ok=False)["error"]
+    assert start(cli, "a", "claude", "--provider-exception", "Allowed")["provider_preference"]["status"] == "exception"
+
+
+def test_a_refused_fallback_role_may_not_edit(host):  # noqa: F811
+    host.prompt()
+    host.knowledge = shutil.copytree(host.knowledge, host.project.parent / "knowledge")
+    for path in (host.knowledge / "roles").glob("role-*.md"):
+        path.write_text(path.read_text(encoding="utf-8").replace(
+            "type: role\n", "type: role\nprovider_preferences:\n  - use: [xai]\n    require: true\n", 1), encoding="utf-8")
+    for _ in range(2):
+        reply = host.fire("SubagentStart", agent_id="one", agent_type="general-purpose")
+        assert "requires xai" in context(reply)
+    denied = host.fire("PreToolUse", agent_id="one", tool_name="Edit", tool_input={"file_path": "a.py"})
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_a_studio_session_is_checked_when_its_provider_changes(artist_project):  # noqa: F811
+    cli, org, _ = artist_project
+    path = next((org / "knowledge").rglob("role-producer.md"))
+    path.write_text(path.read_text(encoding="utf-8").replace(
+        "type: role\n", "type: role\nprovider_preferences:\n  - use: [xai]\n    require: true\n", 1), encoding="utf-8")
+    assert start(cli, "a", "xai")["provider_preference"]["status"] == "followed"
+    assert "requires xai" in start(cli, "a", "claude", ok=False)["error"]
+    moved = start(cli, "a", "claude", "--provider-exception", "Allowed")
+    assert (moved["provider"], moved["provider_preference"]["status"]) == ("anthropic", "exception")
+
+
+def test_only_the_conversation_decides_the_model(monkeypatch):
+    from pipeline import claude_usage
+
+    request = {"agent": None, "at": 2.0, "conversation": True, "model": "claude-opus-5-6"}
+    monkeypatch.setattr(claude_usage, "requests", lambda *_: [
+        request, {**request, "conversation": False, "model": "claude-haiku-5-5"}, {**request, "at": 0.5, "model": "earlier"}])
+    state = {"meter": {"source": claude_usage.SOURCE}, "claude_usage": {"session": "s", "agent": None, "since": 1.0}}
+    assert provider_preference.measured_models(state, None) == ["claude-opus-5-6"]
+    for wanted, status in (("opus", "followed"), ("claude-opus-5-6[1m]", "followed"), ("sonnet", "different")):
+        found = provider_preference.check(normalize([{"use": [f"anthropic/{wanted}"]}]), "role-a", "anthropic")
+        assert provider_preference.outcome(found, ["claude-opus-5-6"])["status"] == status
+
+
+def test_comments_around_the_preference_stay():
+    from pipeline.organization_manager import _with_preferences
+
+    text = "---\nid: role-a\nprovider_preferences:\n  - use: [xai]\n# keep: why tags\ntags: [a]\n---\nBody\n"
+    assert _with_preferences(text, []) == "---\nid: role-a\n# keep: why tags\ntags: [a]\n---\nBody\n"
+    flow = "---\nid: role-a\nprovider_preferences: [{use: [xai]}]\n# last\n---\nBody\n"
+    assert _with_preferences(flow, []) == "---\nid: role-a\n# last\n---\nBody\n"

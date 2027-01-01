@@ -10,8 +10,10 @@ ALIASES = {"codex": "openai", "claude": "anthropic", "claude-code": "anthropic",
 MAX_RULES = 8
 MAX_REASON = 300
 _FIELDS = {"use", "max_files", "require", "reason", "decided"}
-_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*(?:/[A-Za-z0-9][A-Za-z0-9._:-]*)?")
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]*(?:/[A-Za-z0-9][A-Za-z0-9._:-]*)?(?:\[1m\])?")
 _EFFORTS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+# Role agents need an effort that their application knows.
+_NOT_OFFERED = {"anthropic": {"none", "minimal"}, "openai": {"max"}}
 
 
 def split_choice(choice: str) -> tuple[str, str, str]:
@@ -29,7 +31,7 @@ def _choice(value: Any) -> str:
     if provider not in PROVIDERS:
         raise ValueError(f"Unknown provider in provider_preferences: {value[:80]!r}. Use one of: {', '.join(PROVIDERS)}")
     if ("/" in value or "#" in value) and (len(model) > 128 or not _MODEL.fullmatch(model)) or (
-            "#" in value and effort not in _EFFORTS):
+            "#" in value and effort not in _EFFORTS - _NOT_OFFERED.get(provider, set())):
         raise ValueError(f"Badly formed model in provider_preferences: {value[:80]!r}. Write provider/model or provider/model#effort")
     return provider + (f"/{model}" if model else "") + (f"#{effort}" if effort else "")
 
@@ -59,8 +61,10 @@ def normalize(value: Any) -> list[dict[str, Any]]:
             raise ValueError("Order provider_preferences from the smallest max_files to the largest")
         if require not in (None, True, False) or type(require) is int:
             raise ValueError("require in provider_preferences must be true or false")
-        if reason is not None and (not isinstance(reason, str) or len(reason) > MAX_REASON or not reason.isprintable()):
-            raise ValueError(f"reason in provider_preferences must be one line of at most {MAX_REASON} characters")
+        if reason is not None and (not isinstance(reason, str) or len(reason) > MAX_REASON or not reason.isprintable()
+                                   or "---" in reason):
+            # Roles are read by splitting at `---`. Everything after one in a value would be lost, such as forbidden actions.
+            raise ValueError(f"reason in provider_preferences must be one line of at most {MAX_REASON} characters, without ---")
         if decided is not None:
             try:
                 decided = date.fromisoformat(str(decided)).isoformat()

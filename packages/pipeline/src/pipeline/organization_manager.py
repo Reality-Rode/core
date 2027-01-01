@@ -23,7 +23,7 @@ from .session_hook import STUDIO_STEPS, STUDIO_TEMPLATE, STUDIO_WORKFLOW_ID
 from .team_directories import TeamRoute, directory_lock, list_directories, match_team
 from .team_maps import build_team_map, installed_teams
 from .team_setup import _add_team_workflow_locked, _team_data_lock
-from .workflow_draft import _parse_sections
+from .workflow_draft import _content_end, _parse_sections
 
 _RESERVED = {"role-organization-manager", "organization-management"}
 _LIMIT = 128 * 1024
@@ -379,19 +379,26 @@ def _request(org: OrgPaths, route: TeamRoute, session_id: str, operation: str, p
 
 def _with_preferences(text: str, rules: list[dict]) -> str:
     """Replace the provider preferences in a role's text and leave every other line as it is."""
+    from knowledge.provider_preferences import normalize
+
     match = re.match(r"^---[ \t]*\n(.*?\n)---[ \t]*(?:\n|$)", text, re.DOTALL)
     tree = yaml.compose(match[1], Loader=yaml.SafeLoader) if match else None
     if not isinstance(tree, yaml.MappingNode) or tree.flow_style:
         raise ValueError("The role's frontmatter can't be changed automatically. Draft the whole role instead")
     header, lines = match[1], match[1].splitlines(keepends=True)
-    keys = [key for key, _ in tree.value]
-    for index, key in enumerate(keys):
+    for key, value in tree.value:
         if key.value == "provider_preferences":
-            stop = keys[index + 1].start_mark.line if index + 1 < len(keys) else len(lines)
+            # The value ends inside its last line, or at the start of the line after it.
+            stop = match[1].count("\n", 0, _content_end(value) - 1) + 1
             header = "".join(lines[:key.start_mark.line] + lines[stop:])
     saved = [{key: value for key, value in rule.items() if value not in (None, False)} for rule in rules]
     block = yaml.safe_dump({"provider_preferences": saved}, sort_keys=False, allow_unicode=True) if saved else ""
-    return text[:match.start(1)] + header + block + text[match.end(1):]
+    changed = text[:match.start(1)] + header + block + text[match.end(1):]
+    before, after = _parse_frontmatter(text), _parse_frontmatter(changed)
+    if normalize(after.pop("provider_preferences", None)) != rules or (
+            before.pop("provider_preferences", None), before)[1] != after:
+        raise ValueError("The role's frontmatter can't be changed automatically. Draft the whole role instead")
+    return changed
 
 
 def _prefer(org: OrgPaths, route: TeamRoute, session_id: str, payload: dict) -> dict:
@@ -406,7 +413,10 @@ def _prefer(org: OrgPaths, route: TeamRoute, session_id: str, payload: dict) -> 
         rules = normalize(roles[role_id] if roles[role_id] is not None else "")
         current = _request(org, route, session_id, "get", {"kind": "role", "target_id": role_id})["markdown"]
         others = [other for other in sorted(roles) if other != role_id]
-        summary = decision + (f" (same decision: {', '.join(others)})" if others else "")
+        also = f" (same decision: {', '.join(others)})" if others else ""
+        if len(decision + also) > 300:
+            also = f" (same decision for {len(others)} more)"
+        summary = decision + also
         requests.append({"kind": "role", "target_id": role_id, "summary": summary.strip(),
                          "artifact_markdown": _with_preferences(current.replace("\r\n", "\n"), rules)})
     # Every role is checked before the first one is staged.

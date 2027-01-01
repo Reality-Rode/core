@@ -46,13 +46,15 @@ _ADDRESSED_REQUEST = re.compile(
 )
 
 _DETERMINER = r"(?:(?:all|any|the|our|my|this|every|each)\s+){0,2}"
-_PROVIDER = r"(?:grok|xai|claude|anthropic|codex|openai|gpt|gemini|google|opencode|openrouter)\b"
+_PROVIDER = r"(?:grok|xai|claude|anthropic|codex|openai|gpt|gemini|google|opencode|openrouter)\b(?!\s+(?:docs|drive|sheets|slides|cloud|play|maps|calendar)\b)"
 # Moving kinds of work to a provider is a lasting choice. "Use Claude to fix the bug" is a task.
 _WORK = (r"(?:(?:\w+[ -]){0,3}(?:reviews?|reviewing|jobs|work|coding|changes|edits|testing|tests|planning|research|tasks))\b")
 _PREFERENCE_REQUEST = re.compile(
     rf"^{_POLITE}(?:"
     rf"(?:send|give|assign|route|move)\s+(?:{_PROVIDER}\s+|(?=[^.!?]*\bto\s+{_PROVIDER})){_DETERMINER}{_WORK}|"
     rf"(?:use|prefer)\s+{_PROVIDER}[^.!?]{{0,40}}?\s+for\s+{_DETERMINER}{_WORK}|"
+    rf"{_PROVIDER}\s+(?:should|must|will)\s+(?:do|handle)\s+{_DETERMINER}{_WORK}|"
+    rf"stop\s+(?:using|sending)\s+{_PROVIDER}[^.!?]{{0,40}}?{_WORK}|"
     rf"(?:let|have)\s+{_PROVIDER}[^.!?]{{0,40}}?\s+(?:do|handle)\s+{_DETERMINER}{_WORK}|"
     rf"(?:{_EDIT}|set|show|list)\s+(?:{_DETERMINER})(?:provider|model)(?:\s+(?:and|or)\s+(?:provider|model))?\s+preferences?\b"
     r")", re.IGNORECASE,
@@ -65,7 +67,7 @@ def requests_management(task: str) -> bool:
     addressed = _ADDRESSED.match(text)
     if addressed:
         request = text[addressed.end():]
-        return bool(_ADDRESSED_REQUEST.match(request) or _PREFERENCE_REQUEST.match(request))
+        return bool(_ADDRESSED_REQUEST.match(request) or _PREFERENCE_REQUEST.match(" ".join(request[:500].split())))
     return bool(_SCOPED.fullmatch(text))
 
 

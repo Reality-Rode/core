@@ -30,7 +30,7 @@ provider_preferences:
 | `use` | The preferred provider, then the allowed alternatives. Write `xai`, `xai/grok-4.7` or `xai/grok-4.7#high`. Without a model, the role's `model_hints` still apply. Known providers are `anthropic`, `google`, `openai`, `opencode`, `openrouter` and `xai`. |
 | `max_files` | Only for jobs with at most this many assigned files. Without it, the rule fits every job. |
 | `require` | `true` refuses other providers. By default they only cause a warning. |
-| `reason`, `decided` | Why and when you decided this. |
+| `reason`, `decided` | Why and when you decided this. The reason is one line and cannot contain `---`. |
 
 The first rule that fits applies. If a job has no assigned files, or has an assigned folder, its size is not known. A rule with `max_files` is then only mentioned.
 
