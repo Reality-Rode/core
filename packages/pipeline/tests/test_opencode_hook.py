@@ -139,6 +139,7 @@ def test_a_reviewer_cannot_edit(fire):
 
 def test_the_user_allows_a_command_in_a_message(fire):
     path = fire("UserPromptSubmit", prompt="Review the login form")["context_file"]
+    assert "only reads" in _refusal(fire, "Bash", command="make test")
     reason = _refusal(fire, "Bash", command="make test")
     code = reason.split("`allow ")[1][:8]
     # `opencode run` puts the message in quotes.
@@ -147,7 +148,7 @@ def test_the_user_allows_a_command_in_a_message(fire):
     assert _refusal(fire, "Bash", command="make test") is None
     assert _refusal(fire, "Bash", command="make other") and _refusal(fire, "Edit", file_path="a.py")
     assert opencode_hook.main([*fire.options, "new-task", f"--session={SESSION}", "--task=Review the menu"]) == 0
-    assert _refusal(fire, "Bash", command="make test")
+    assert "only reads" in _refusal(fire, "Bash", command="make test")
 
 
 def test_every_file_needs_an_assigned_path(fire):

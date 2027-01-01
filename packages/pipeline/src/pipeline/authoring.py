@@ -701,8 +701,9 @@ def preview_proposal(
         if not required_roles:
             warnings.append("No active role has this policy in required_ids.")
 
-    with tempfile.TemporaryDirectory(prefix="rr-author-preview-") as tmp:
-        tmp_root = Path(tmp)
+    from .orgs import _creation_stage
+
+    with _creation_stage(Path(tempfile.gettempdir()), "rr-author-preview-") as tmp_root:
         tmp_kdir = tmp_root / "knowledge"
         tmp_edir = tmp_root / "evals" / "roles"
         _copy_knowledge_without_proposals(kdir, tmp_kdir)
@@ -1512,6 +1513,11 @@ def _promote_proposal(
     meta_text = json.dumps(meta, indent=2) + "\n"
     changes = _plan_attach_roles(kdir, meta["target_id"], _attach_role_ids(meta.get("attach_roles")))
     content = policy_write_bytes(live_target, artifact) if meta["kind"] == "policy" else artifact.encode("utf-8")
+    if manager and meta["kind"] == "role":
+        # A preference edit should not rewrite every line of a Windows role file.
+        original = _manager_read_base(live_target)
+        if original and b"\r\n" in original and b"\n" not in original.replace(b"\r\n", b""):
+            content = content.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
     writes: list[_PromotionWrite] = [(live_target, content)]
     writes.extend((_confined_path(kdir, path), text.encode("utf-8")) for path, (_, text) in changes.items())
     if eval_target:

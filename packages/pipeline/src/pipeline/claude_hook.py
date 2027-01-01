@@ -19,7 +19,7 @@ Tool events run on every call, so the harness is imported only when it is needed
 from __future__ import annotations
 
 import argparse
-from contextlib import chdir, nullcontext, redirect_stdout
+from contextlib import chdir, nullcontext, redirect_stderr, redirect_stdout
 import hashlib
 import io
 import json
@@ -148,11 +148,12 @@ class Adapter:
     def command(self, *arguments: str) -> str:
         """Return a command line for this adapter that works in the user's shell."""
         if self.launcher:  # It already names the organization.
-            return " ".join([shlex.join(part.replace(os.sep, "/") for part in self.launcher), *arguments])
-        python = [Path(sys.executable).as_posix(), *(["-I"] if sys.flags.isolated else []), "-B", "-m", self.module]
-        options = [f"--{name.replace('_', '-')}={Path(value).as_posix() if name != 'org' else value}"
-                   for name in ("org", "data_dir", "knowledge_dir") if (value := getattr(self, name))]
-        return " ".join([shlex.join([*python, *options]), *arguments])
+            program = [part.replace(os.sep, "/") for part in self.launcher]
+        else:
+            program = [Path(sys.executable).as_posix(), *(["-I"] if sys.flags.isolated else []), "-B", "-m", self.module]
+            program.extend(f"--{name.replace('_', '-')}={Path(value).as_posix() if name != 'org' else value}"
+                           for name in ("org", "data_dir", "knowledge_dir") if (value := getattr(self, name)))
+        return " ".join([shlex.join(program), *arguments])
 
     # Local draft
 
@@ -289,6 +290,13 @@ class Adapter:
             if (not parent and "assigned_paths" not in reply and not limited
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 state["default_role"] = _place(reply)  # `context` saves it.
+        if not parent:
+            from . import manager_session
+
+            _remember_request(state, text)
+            if reply.get("named_role") or (reply["role_id"] == manager_session.ROLE_ID and manager_session.named(text)):
+                state["requested_role"] = reply["role_id"]
+                self.save(key, state)
         return _context_reply(event, self.context(key, state, self.own(key, state, reply)))
 
     def inherits(self, event: dict[str, Any]) -> bool:
@@ -296,13 +304,31 @@ class Adapter:
         return event.get("source") == "fork" or event["hook_event_name"] == "SubagentStart" and event.get("agent_type") == "fork"
 
     def choose_later(self, key: str, state: dict[str, Any], prompt: str) -> str | None:
-        """Give a chat that only has the default role the one that this message clearly asks for, once.
-
-        The limits of the default role stay in force until then. A role that a message, the user, a workflow or a
-        handoff chose is never changed here.
-        """
+        """Honor explicit assignments on any turn. Infer a role only while the default is active."""
+        from . import named_role
         from .edit_requests import first_line, opens_with_a_change, rules_out_edits
+        from .manager_session import ASSIGN_TEAM, UNASSIGNED, requests_management
         from .session_hook import SUGGESTION_THRESHOLD
+
+        if (not state.get("parent") and not _DATA_OPENING.match(prompt)
+                and (named_role.requested(prompt) or requests_management(prompt))):
+            found = self.harness("suggest-role", f"--task={redact_text(prompt)}", f"--repo={state['project']}")
+            if problem := found.get("role_problem") or found.get("error"):
+                if problem == UNASSIGNED:
+                    return ASSIGN_TEAM
+                return f"Tell the user the role is unchanged. {problem}"
+            if found.get("named_role"):
+                role = found["suggested_role"]
+                state["requested_role"] = role
+                self.save(key, state)
+                if role == self.limits(key, state).get("role_id"):
+                    state.pop("default_role", None)
+                    self.save(key, state)
+                    return None
+                try:
+                    return self.change_role(key, state, role)
+                except HookError as exc:
+                    return f"Tell the user RealityRode could not change this chat's role to {role}. {exc}"
 
         if not (default := state.get("default_role")):
             return None
@@ -314,7 +340,7 @@ class Adapter:
         # Next to a request, a limit counts also in tags or quoted lines.
         if not limited and opens_with_a_change(opening) and rules_out_edits(whole := _OWN_COMMAND.sub(". ", prompt)):
             limited, typed = True, whole
-        if not limited and not opening[:1].isalnum():
+        if not limited and (_DATA_OPENING.match(prompt) or not opening[:1].isalnum()):
             return None
         shown = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
         if shown.get("ok") is not True or shown.get("cancelled"):
@@ -349,12 +375,48 @@ class Adapter:
             return (f"RealityRode could not change this chat's role to {role}: {exc}. The role and its limits are unchanged. "
                     "Tell the user.")
 
+    def role_change_problem(self, key: str, state: dict[str, Any], role: str) -> str | None:
+        """Check the same transition before requesting permission or closing a record."""
+        from . import named_role
+        from .session_hook import _studio_resume_refusal
+
+        try:
+            limits = self.limits(key, state)
+            if limits.get("cancelled"):
+                return "This session was closed in Studio"
+            if problem := _studio_resume_refusal(limits):
+                return problem["error"]
+            if task := named_role.next_task(key, state, limits, role):
+                if state.get("parent"):
+                    return "Start a new agent for this role"
+                current = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
+                self._check(current, replaced=True)
+                command = self._admission(key, {**state, **task}, f"{self.app} session", f"Act as {role}")
+                check = self.harness(*command, "--check-only")
+                if check.get("existing"):
+                    return "The next session ID is already in use"
+                if check.get("ok") is not True or check.get("role_id") != role:
+                    return check.get("error") or f"Cannot start a new session as {role} in this project"
+            else:
+                self._ask_first(*self._change(state, role))
+        except HookError as exc:
+            return str(exc)
+        return None
+
     def change_role(self, key: str, state: dict[str, Any], role: str) -> str:
+        from . import named_role
+
+        if problem := self.role_change_problem(key, state, role):
+            raise HookError(problem)
+        task = named_role.next_task(key, state, self.limits(key, state), role)
         # Work so far is judged under the role that did it.
         if self.has_work(key, state):
-            self._ask_first(*self._change(state, role))
             self.finalize(key, state)
-        reply = self.switch(key, state, role)
+        if task:
+            state.update(task)
+            reply = self.admit(key, state, f"{self.app} session", f"Act as {role}")
+        else:
+            reply = self.switch(key, state, role)
         reply["feature"] = self.limits(key, state).get("feature")
         return self.context(key, state, reply)
 
@@ -369,6 +431,11 @@ class Adapter:
 
         `next_role` is the role that the caller switches to, with `unsure` only if the text suggests none.
         """
+        from . import named_role
+        from .manager_session import ASSIGN_TEAM, UNASSIGNED, requests_management
+
+        if state["parent"] and (named_role.requested(text) or requests_management(text)):
+            text = ""
         state.pop("default_role", None)
         command = self._admission(key, state, label, text)
         if next_role:
@@ -385,6 +452,9 @@ class Adapter:
                 if check.get("ok") and check.get("role_id") == next_role and check.get("may_edit"):
                     command.append(claim)
         reply = self.harness(*command)
+        if not state["open"] and reply.get("error") == UNASSIGNED:
+            reply = self.harness(*self._admission(key, state, label, ""))
+            reply.update(requested_roles=True, role_suggestion_note=ASSIGN_TEAM)
         if reply.get("managed"):
             raise HookError("This session belongs to a managed workflow. Continue it in Studio")
         self._check(reply, replaced=next_role is not None)
@@ -395,6 +465,7 @@ class Adapter:
     def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
         return ["admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
                 f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
+                *([f"--keep-role={state['role']}"] if state.get("role") and not state["parent"] and state["tasks"] > 1 else []),
                 *self.measured(key, state), *(["--inherited-history"] if state.get("inherited") else [])]
 
     def run_id(self, key: str, state: dict[str, Any]) -> str:
@@ -452,23 +523,53 @@ class Adapter:
             session = f"--session {key}"
             notes = (
                 f"RealityRode admitted this session and records it. {_NO_MANUAL}\n"
+                "- When the user asks to copy, export, log or share this chat, run "
+                f"`{self.command('save-chat', session)}`. No new task or role is needed.\n"
+                "- Follow-ups such as 'go ahead', 'looks good' and 'thanks' stay in the present task.\n"
                 "- The first message chose this role. If it does not fit the task, change it first.\n"
                 f"- When the task is finished, run `{self.command('complete', session, '--outcome <passed|failed|unknown>', '--name <short-name-with-dashes>')}`. "
                 "Use passed only if you checked the result.\n"
-                f"- For a new, unrelated task, run `{self.command('new-task', session, '--task \"<short summary>\"')}`.\n"
+                f"- Only for a different, unrelated task, run `{self.command('new-task', session, '--task \"<short summary>\"')}`.\n"
                 f"- To change role, run `{self.command('role', session, '--role <role-id>')}`.\n"
                 "- To hand off to the next role, run "
                 f"`{self.command('handoff', session, '--outcome <passed|unknown>', '--assigned-paths \"<paths>\"', '--text \"<notes>\"')}`."
             )
+            from .manager_session import OPERATIONS, ROLE_ID
+
+            if reply.get("role_id") == ROLE_ID:
+                listing = self.command("org-edit list", session)
+                stage = self.command("org-edit stage", session, "--request-json -")
+                notes += (
+                    f"\n- List the studio roles with `{listing}`."
+                    f"\n- Pipe the exact JSON you previewed into `{stage}`. "
+                    "For get, preview, prefer or status replace only the word stage with that operation. "
+                    "Report the proposal ID and direct the owner to Studio under Proposals.")
+                pack = reply["pack_text"].replace(
+                    "Use the same RealityRode interpreter and pipeline.session_hook invocation as admission.",
+                    "Use the adapter commands in the session notes below.")
+                for operation in OPERATIONS:
+                    example = f"org-edit {operation} --session {state['harness_session']}"
+                    if operation != "list":
+                        example += " --request-json -"
+                    pack = pack.replace(example, operation)
+                pack = pack.replace(
+                    "python -m pipeline.session_hook request-folder --session <id> using the same org and repo as admission",
+                    shlex.join([Path(sys.executable).as_posix(), "-m", "pipeline.session_hook", "request-folder",
+                                "--session", state["harness_session"], "--org", self.org or "default",
+                                "--repo", Path(state["project"]).as_posix()]))
+                reply = {**reply, "pack_text": pack}
+            elif reply.get("role_names"):
+                notes += "\n- To change roles, name one of " + ", ".join(reply["role_names"]) + "."
             if not reply.get("feature"):
-                notes += ("\n- Before you start the work, name the feature it belongs to: run the first command with "
-                          f"`feature {session} --name \"<name or id>\"` in place of `complete ...`. Add `--new` for a new feature.")
-            ask = (f"Ask questions with {self.question_tool}. If you end a reply with a question instead,"
-                   if self.question_tool else "If you end a reply with a question,")
+                create = self.command("feature", session, '--name "<name or id>" --new')
+                notes += (f"\n- If no existing feature fits, create one with `{create}`. "
+                          "For an existing feature, use its name or ID and omit `--new`.")
+            ask = (f"Ask with {self.question_tool}. Before ending with a question,"
+                   if self.question_tool else "Before ending with a question,")
             notes += (
-                "\n- To show the user a picture, video or HTML page you made, run the first command with "
-                f"`share {session} --file <path> --caption \"<text>\"` in place of `complete ...`.\n"
-                f"- {ask} first run it with `waiting {session}`.")
+                "\n- To show the user a picture, video or HTML page, replace `complete ...` with "
+                f"`share {session} --file <path> --caption \"<text>\"`.\n"
+                f"- {ask} use `waiting {session}`.")
         if not state["parent"] and reply.get("shared_checkout_note"):
             notes += f"\n- Tell the user: {reply['shared_checkout_note']}"
         if outside := reply.get("outside_role"):
@@ -487,7 +588,19 @@ class Adapter:
         frame = f"{heading}\n{{}}\n\n## RealityRode session\n{notes}{suffix}"
         pack = reply["pack_text"]
         file = self.folder(key) / "role-pack.md"
-        fitted = self.fit_context(reply, frame, file)
+        try:
+            fitted = self.fit_context(reply, frame, file)
+        except HookError:
+            if state["parent"] or self.module != Adapter.module:
+                raise
+            # Long launcher paths can crowd out mandatory policies in Claude Code. Keep complete,
+            # save-chat and the manager examples ready to paste.
+            for operation in ("new-task", "role", "handoff", "feature"):
+                frame = frame.replace(f"`{self.command(operation)} ", f"`{operation} ")
+            frame = frame.replace("Use passed only if you checked the result.",
+                                  "Use passed only if you checked the result. For shorter commands below, "
+                                  "replace `complete` and its arguments in this command.")
+            fitted = self.fit_context(reply, frame, file)
         if fitted != pack:
             file.write_text(pack, encoding="utf-8", newline="\n")
         if not state.get("delivered"):
@@ -622,21 +735,27 @@ class Adapter:
         key = _identifier(event, "session_id")
         prompt = str(event.get("prompt") or "")
         # A finished background agent also arrives as a prompt. Nobody typed it.
-        if prompt.lstrip().startswith(_FINISHED_AGENT):
+        if event.get("agent_id") or prompt.lstrip().startswith(_FINISHED_AGENT):
+            return {}
+        if not prompt.strip():
             return {}
         with self.lock(key):
             state = self.load(key)
             if state is None:
-                if not prompt.strip():
-                    return {}  # Nothing to choose a role from yet.
                 from .edit_requests import rules_out_edits
 
+                if _DATA_OPENING.match(prompt):
+                    prompt = ""
                 limited = rules_out_edits(text := _OWN_COMMAND.sub(". ", prompt))
                 return self.begin(event, key, None, _project(event), f"{self.app} session",
                                   redact_text(text if limited else _request(prompt)), limited=limited)
             (state.get("recording") or {}).pop("late", None)
+            state.pop("requested_role", None)
+            _remember_request(state, prompt)
             self.save(key, state)  # A new message is activity even if the role stays the same.
-            if not event.get("agent_id") and (chosen := self.choose_later(key, state, prompt)) is not None:
+            if getattr(self, "permission_note", "") and state.get("delivered"):
+                return {}  # A retry belongs to the same task, even after a record.
+            if (chosen := self.choose_later(key, state, prompt)) is not None:
                 return _context_reply(event, chosen)
             if not state.get("delivered"):
                 return _context_reply(event, self.context(key, state, self.show(key, state)))
@@ -645,20 +764,26 @@ class Adapter:
                 state["prompted"] = True
                 self.save(key, state)
         if known:
-            return self.watch(event, key)
+            from .manager_session import ROLE_ID
+
+            return {} if state.get("role") == ROLE_ID else self.watch(event, key)
         return _context_reply(event, (
-            "RealityRode already recorded the previous task. The role is unchanged. If this is a new task, first run "
+            "RealityRode already recorded the previous task. The role is unchanged. Keep follow-ups in this task. "
+            "Only for a different, unrelated task, run "
             f"`{self.command('new-task', f'--session {key}', '--task \"<short summary>\"')}`."))
 
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         """Decide one tool call from the limits that the harness saved for this session."""
         tool = str(event.get("tool_name") or "")
-        if tool in self.other_tools or _READING_MCP_TOOL.fullmatch(tool):
+        if (tool in self.other_tools or tool in ("request_user_input", "request_user_input_async", "send_message_to_user_async")
+                or _READING_MCP_TOOL.fullmatch(tool)):
             return {}
         arguments = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
         _require_version()
         key = _actor(event)
         state = self.load(key)
+        if state and state.get("parent") != (event["session_id"] if event.get("agent_id") else None):
+            return _decision("deny", "This session belongs to another chat or agent.")
         limits = self.limits(key, state) if state else {}
         scopes = [limits]
         # An agent has its own role, but it works inside the paths of the session that started it.
@@ -671,6 +796,9 @@ class Adapter:
                 parent_blocked = (not parent.get("role_id") or parent.get("completed")
                                   or "edit-code" in (str(item).strip().lower() for item in parent.get("forbidden") or []))
         role = limits.get("role_id")
+        if state and role:
+            # A role may have changed outside the adapter since it saved the draft.
+            state = {**state, "role": role}
         lost = state and state.get("own_role") not in (None, role)
         assigned = [scope for scope in scopes if scope.get("assigned_paths")]
         unassigned = [scope for scope in scopes if scope.get("studio_project") and not scope.get("assigned_paths")]
@@ -680,11 +808,7 @@ class Adapter:
                           for scope in scopes))
         read_only = blocked or bool(unassigned)
         command = str(arguments.get("command") or "") if tool in _SHELL_TOOLS else ""
-        normalized = re.sub(r"[\"'`^\\]", "", command)
-        assigning = re.search(r"\bassign\b", normalized, re.IGNORECASE) and (
-            _LIMIT_CHANGE.search(normalized)
-            or command.strip().removeprefix("& ").startswith(self.command("assign").removeprefix("& ")))
-        if not read_only and not assigned and (not assigning or _only_reads(command)):
+        if not read_only and not assigned and tool not in _SHELL_TOOLS:
             return {}
         who = f"An agent that did not get its role {state['own_role']}" if lost else f"The role {role}" if role else "A session that RealityRode has not admitted"
         if tool in _EDIT_TOOLS:
@@ -706,21 +830,99 @@ class Adapter:
                 instead = self._assign_hint(key if outside is limits else state["parent"])
             return _decision("deny", f"{who} may edit only {json.dumps(outside.get('assigned_paths') or [])}. {instead}")
         if tool in _SHELL_TOOLS:
-            # Changing the role, paths or task can lift the limits, so the user decides.
-            if self._only_records(command) or (not assigning and (
-                    _only_reads(command) if read_only else not _LIMIT_CHANGE.search(normalized))):
-                return {}
-            if paths := self._new_paths(command, [key, state["parent"]] if state else []):
-                folders = paths[0] if len(paths) == 1 else ", ".join(paths[:-1]) + " and " + paths[-1]
-                return self.ask(event, state, f"{self.app} wants to edit files in {folders} for this chat. "
-                                              "Allow this only if the task needs these paths.")
-            if new := self._new_role(command):
-                return self.ask(event, state, f"{self.app} wants to change this chat's role to {new}. Its edit limits would "
-                                              "then be those of the new role, so the user decides.")
-            return self.ask(event, state, f"{who} has limits that this command could go around. Allow it only if it "
-                                          "changes nothing the role may not change.")
+            # Check the parts without issuing codes. An approval can cover only the entire call.
+            question = None
+            parts = _commands(command)
+            for part in parts:
+                result = self._shell_policy(part, event, key, state, scopes, read_only, who)
+                if isinstance(result, str):
+                    question = result
+                elif result:
+                    return result
+            if question:
+                if len(parts) > 1:
+                    question = f"{who} has limits that this command could go around."
+                return self.ask(event, state, question)
+            return {}
         return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
                                       f"{who[0].lower()}{who[1:]} has limits on edits.")
+
+    def _shell_policy(self, command: str, event: dict, key: str, state: dict | None,
+                      scopes: list[dict], read_only: bool, who: str) -> dict | str:
+        """Return a decision or the reason to ask about the entire shell call."""
+        limits = scopes[0]
+        if command.lstrip().startswith("undefined"):
+            return _decision("deny", "The command wasn't filled in. Write it out in full.")
+        if not read_only:
+            normalized = re.sub(r"[\"'`^\\]", "", command)
+            own = _LIMIT_CHANGE.search(normalized)
+            assigning = re.search(r"\bassign\b", normalized, re.IGNORECASE) and (
+                own or command.strip().removeprefix("& ").startswith(self.command("assign").removeprefix("& ")))
+            if not assigning and (not own or not any(scope.get("assigned_paths") for scope in scopes)):
+                return {}
+        if (doctor := getattr(self, "_is_doctor", None)) and doctor(command):
+            return {}
+        if read_only and state and limits.get("role_id") and not limits.get("cancelled") and _test_run(command):
+            return {}
+        if _only_reads(command) or _session_read(command, self, state):
+            return {}
+        args = self._arguments(command)
+        if args and args.event in _RECORDS:
+            if getattr(args, "session", key) != key:
+                return _decision("deny", f"Only this chat can be saved or updated. Use `--session {key}`.")
+            if args.event == "save-chat" and state and event.get("transcript_path"):
+                with self.lock(key):
+                    current = self._admitted(key)
+                    current["transcript_path"] = str(event["transcript_path"])
+                    self.save(key, current)
+            return {}
+        if args and args.event == "assign":
+            from .git_enforcement import broker_relative_path, path_allowed
+
+            scope = next((scope for owner, scope in zip([key, (state or {}).get("parent")], scopes)
+                          if owner == args.session), None)
+            if not scope:
+                return _decision("deny", f"Only this chat can be assigned folders. Use `--session {key}`.")
+            if not _assignable(scope):
+                return _decision("deny", "Only an open Studio ticket with edit rights can be assigned paths.")
+            try:
+                paths = [broker_relative_path(path.strip(), allow_directory=True) for path in args.paths.split(",")]
+            except ValueError as exc:
+                return _decision("deny", str(exc))
+            if any(".git" in path.lower().split("/") for path in paths):
+                return _decision("deny", "Cannot assign paths inside .git")
+            if all(path_allowed(path, scope.get("assigned_paths") or [], literal=True) for path in paths):
+                return {}
+            target = state if args.session == key else self._admitted(args.session)
+            preview = self.harness("assign", f"--session={target['harness_session']}", f"--repo={target['project']}",
+                                   f"--assigned-paths={args.paths}", "--check-only")
+            if not preview.get("ok"):
+                return _decision("deny", preview.get("error") or "This assignment is unavailable.")
+            folders = paths[0] if len(paths) == 1 else ", ".join(paths[:-1]) + " and " + paths[-1]
+            return f"{self.app} wants to edit files in {folders} for this chat."
+        if state and args and args.event in ("role", "new-task", "handoff") and args.session == key:
+            try:
+                if args.event == "role" and (problem := getattr(self, "role_change_problem", None)):
+                    if reason := problem(key, state, args.role):
+                        return _decision("deny", str(reason))
+                preview = self._preview(args, state, limits)
+                if not preview.get("ok") or preview.get("managed"):
+                    return _decision("deny", preview.get("error") or "Continue this workflow in Studio.")
+                if (not state.get("parent") and not event.get("agent_id") and (
+                        state.get("requested_role") and state["requested_role"] == preview.get("role_id")
+                        or args.event == "new-task" and state.get("requested_task") == _task_digest(args.task)
+                        or args.event == "handoff" and state.get("requested_handoff") and not args.assigned_paths)):
+                    return {}
+                if not self._widens(preview, limits, read_only):
+                    return {}
+            except (HookError, ValueError, OSError) as exc:
+                return _decision("deny", redact_text(str(exc)))
+            action = {"role": "change this chat's role to", "new-task": "start a new task as",
+                      "handoff": "hand this task to"}[args.event]
+            folders = ", ".join(preview.get("assigned_paths") or [])
+            scope = f" in {folders}" if folders else ""
+            return f"{self.app} wants to {action} {preview['role_id']} with wider edit rights{scope}."
+        return f"{who} has limits that this command could go around."
 
     def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
         """Let the user decide about this call."""
@@ -730,37 +932,52 @@ class Adapter:
         """Return every file that a call could change."""
         return self.edited(event)
 
+    def _arguments(self, command: str) -> argparse.Namespace | None:
+        prefix = self.command().removeprefix("& ") + " "
+        parsed = _input_line(command)
+        if not parsed:
+            return None
+        line, data = parsed
+        line = line.strip().removeprefix("& ")
+        if data is None:
+            base = prefix.rstrip()
+            launchers = [base]
+            if self.launcher:
+                root = base.removesuffix(" hook")
+                launchers = [root, root + " hook"]
+            for launcher in launchers:
+                if line.startswith(launcher + " ") and re.fullmatch(
+                        r"(?:--session[= ][\w-]+ )?(?:--help|-h)(?: --session[= ][\w-]+)?",
+                        line[len(launcher) + 1:]):
+                    return argparse.Namespace(event="help")
+        if not line.startswith(prefix):
+            return None
+        words = _literal_words(line[len(prefix):])
+        if not words or words[0] not in _COMMANDS or data is not None and words[0] != "org-edit":
+            return None
+        if "--help" in words or "-h" in words:
+            return argparse.Namespace(event="help")
+        with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+            try:
+                return self._for_chat(_parser(type(self)).parse_args(words))
+            except SystemExit:
+                return None
+
+    def _for_chat(self, args: argparse.Namespace) -> argparse.Namespace:
+        """Accept the ID of a chat's present task, which its notes show too, for the chat itself."""
+        if match := re.fullmatch(r"([\w-]+)-task-\d+", getattr(args, "session", None) or ""):
+            state = self.load(match[1])
+            if state and state["harness_session"] == args.session:
+                args.session = match[1]
+        return args
+
     def _only_records(self, command: str) -> bool:
-        """The session must be able to finish its own task."""
-        command = command.strip().removeprefix("& ")
-        feature = self.command("feature").removeprefix("& ") + " "
-        if command.startswith(feature):
-            return _FEATURE_ARGUMENTS.fullmatch(command[len(feature):]) is not None
-        return command == self.command("check").removeprefix("& ") or any(
-            command.startswith(own) and _PLAIN_ARGUMENTS.fullmatch(command.removeprefix(own)) is not None
-            for own in (self.command(name).removeprefix("& ") + " "
-                        for name in ("complete", "waiting")))
+        args = self._arguments(command)
+        return bool(args and args.event in _RECORDS)
 
     def _assign_hint(self, key: str) -> str:
         call = self.command("assign", "--session", key, '--paths "<folder/>"')
         return f"Run `{call}` with the smallest folders that the task needs. The user decides."
-
-    def _new_paths(self, command: str, keys: list[str | None]) -> list[str] | None:
-        """Name the paths if this is only the adapter's own command to assign them to one of these sessions."""
-        command, own = command.strip().removeprefix("& "), self.command("assign").removeprefix("& ") + " "
-        if not command.startswith(own):
-            return None
-        found = re.fullmatch(r"""--session ([\w-]+) --paths (?:(["'])([\w., /-]+)\2|([\w.,/-]+))""", command[len(own):])
-        if not found or found[1] not in keys:
-            return None
-        paths = [part.strip() for part in (found[3] or found[4]).split(",")]
-        return paths if all(paths) else None
-
-    def _new_role(self, command: str) -> str | None:
-        """Name the role if this is only the adapter's own command to change it."""
-        command, own = command.strip().removeprefix("& "), self.command("role").removeprefix("& ") + " "
-        found = command.startswith(own) and re.fullmatch(r"--session [\w-]+ --role ([a-z0-9-]+)", command.removeprefix(own))
-        return found[1] if found else None
 
     def _own_call(self, command: str) -> bool:
         """Leave this adapter's own commands out of the record, but not a command chained to one."""
@@ -809,7 +1026,7 @@ class Adapter:
             role = limits.get("role_id")
             kind = str(event.get("agent_type") or "agent")
             label = _summary(f"{self.app} agent: {kind}")
-            own = role_of(kind)
+            own = "role-reviewer" if kind == "code-reviewer" else role_of(kind)
             if limits.get("studio_project") and (own or role):
                 # Studio roles are fixed at admission until a handoff or rework.
                 return self.begin(event, key, parent, owner["project"], label, f"Assign {own or role}", own_role=own or role)
@@ -923,6 +1140,17 @@ class Adapter:
             pass
         return " The name was not saved." if args.name else ""
 
+    def org_edit(self, args: argparse.Namespace) -> str:
+        """The public chat ID stays the same when a new task changes the harness ID."""
+        state = self._admitted(args.session)
+        request = "-" if args.operation != "list" or args.request_json else "{}"
+        with chdir(state["project"]):
+            reply = self.harness("org-edit", args.operation, f"--session={state['harness_session']}",
+                                 f"--request-json={request}")
+        if not reply.get("ok"):
+            raise HookError(reply.get("error") or "The organization request failed")
+        return json.dumps(reply)
+
     def feature(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
@@ -965,11 +1193,166 @@ class Adapter:
         reply = share(_resolve(Path(state["project"]), state.get("org")), state["harness_session"], args.file, args.caption)
         return " ".join(filter(None, (f"Shared {reply['name']} on the Projects page.", reply.get("note"))))
 
+    @staticmethod
+    def _next_task(key: str, state: dict[str, Any]) -> dict[str, Any]:
+        number = state["tasks"] + 1
+        return {"tasks": number, "harness_session": f"{key}-task-{number}", "turn": 0}
+
+    def _knowledge(self, limits: dict[str, Any]) -> Path:
+        from .org_context import resolve_org
+
+        return self.knowledge_dir or resolve_org(find_code_root(), limits.get("org_id") or self.org or "default").knowledge_dir
+
+    def _preview(self, args: argparse.Namespace, state: dict[str, Any], limits: dict[str, Any]) -> dict[str, Any]:
+        if args.event == "handoff":
+            return self._preview_handoff(args, state, limits)
+        from . import named_role
+
+        changing = args.event == "role"
+        task = named_role.next_task(args.session, state, limits, args.role) if changing else None
+        if task:
+            command = self._admission(args.session, {**state, **task}, f"{self.app} session", f"Act as {args.role}")
+        elif changing:
+            command = self._change(state, args.role)
+        else:
+            following = {**state, **self._next_task(args.session, state)}
+            command = self._admission(args.session, following, _summary(args.task), redact_text(args.task))
+        if args.provider_exception:
+            command.append(f"--provider-exception={args.provider_exception}")
+        reply = self.harness(*command, "--check-only")
+        if reply.get("existing"):
+            return {"ok": False, "error": "The next session ID is already in use"}
+        if changing and not task:
+            # Switching keeps any existing path restriction.
+            reply.setdefault("assigned_paths", limits.get("assigned_paths"))
+        elif reply.get("ok") and limits.get("team_id") and limits.get("studio_project") and not reply.get("may_edit"):
+            # Studio can give a read role a documentation folder on entry.
+            from .session_hook import _docs_editor
+
+            candidate = {**limits, "role_id": reply["role_id"], "forbidden": ["edit-code"]}
+            if _docs_editor(self._knowledge(limits), candidate):
+                reply.update(docs_only=True, assigned_paths=["docs/"])
+        return reply
+
+    def _widens(self, preview: dict[str, Any], limits: dict[str, Any], read_only: bool) -> bool:
+        from . import session_hook
+        from .git_enforcement import path_allowed
+
+        if preview.get("completed"):
+            return False
+        paths = preview.get("assigned_paths") or []
+        docs = preview.get("docs_only")
+        if "may_edit" in preview:
+            edits = preview["may_edit"]
+        elif "forbidden" in preview:
+            edits = "edit-code" not in preview["forbidden"]
+        else:
+            edits = session_hook._roles_that_may_edit(self._knowledge(limits), None).get(preview["role_id"], True)
+        if not edits and not docs:
+            return False
+        if limits.get("studio_project") and not paths:
+            return False
+        if read_only and not (docs and limits.get("docs_only")):
+            return True
+        current = limits.get("assigned_paths")
+        return bool(current and (not paths or any(
+            path not in current and not path_allowed(path, current, literal=True) for path in paths)))
+
+    def _preview_handoff(self, args: argparse.Namespace, state: dict[str, Any], limits: dict[str, Any]) -> dict[str, Any]:
+        """--dry-run suppresses publication but still saves the step. Run on a private copy."""
+        from . import session_hook
+        from .org_context import resolve_org
+        from .workflow_access import WorkflowAccess
+
+        session = state["harness_session"]
+        repo = Path(state["project"])
+        knowledge = self._knowledge(limits)
+        team = None
+        if limits.get("team_id"):
+            root = find_code_root()
+            route = session_hook._session_route(root, repo, limits.get("org_id"))
+            if not route or route.team_id != limits["team_id"]:
+                raise HookError("The team assignment changed. Check the project in Studio.")
+            org = resolve_org(root, route.org_id)
+            team = session_hook._TeamAdmission(route, tuple(WorkflowAccess(org).shared_policies()),
+                                               frozenset(org.manifest.excluded_ids if org.manifest else ()))
+            session_hook._team_workflow(team, knowledge, None, limits)
+        session_hook._check_team_session(limits, team, knowledge, refresh=False)
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            path = session_hook._session_path(data, session)
+            path.parent.mkdir()
+            path.write_text(json.dumps(limits), encoding="utf-8")
+            options = dict(data_dir=data, knowledge_dir=knowledge, repo=repo, team=team)
+            if self.has_work(args.session, state):
+                actions = [_harness_action(item) for item in self.actions(args.session).values()]
+                record = session_hook.record_session(session, actions, outcome=args.outcome, **options)
+                if record.get("ok") is False:
+                    return record
+            reply = session_hook.handoff_session(session, args.text, dry_run=True, provider=self.provider,
+                                                 provider_exception=args.provider_exception,
+                                                 assigned_paths=args.assigned_paths, **options)
+            if reply.get("ok"):
+                return json.loads(path.read_text(encoding="utf-8")) | {"ok": True}
+            return reply
+
+    def save_chat(self, args: argparse.Namespace) -> str:
+        from . import chat_signals
+
+        state = self._admitted(args.session)
+        limits = self.limits(args.session, state)
+        data = chat_signals.data_of(state)
+        roots = (state["project"], limits.get("studio_project"), limits.get("studio_worktree"))
+        if not data or any(root and data.resolve().is_relative_to(Path(root).resolve()) for root in roots):
+            raise HookError("No organization records folder outside the project was found")
+        transcript = Path(state.get("transcript_path") or "")
+        if not transcript.is_file():
+            raise HookError("This chat's transcript could not be found")
+        events, messages = [], []
+        with transcript.open(encoding="utf-8-sig") as stream:
+            for line in stream:
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(item, dict) or item.get("isMeta") or item.get("isSidechain"):
+                    continue
+                kind = item.get("type")
+                payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+                if ("sessionId" in item and item["sessionId"] != args.session
+                        or kind == "session_meta" and payload.get("id") != args.session):
+                    raise HookError("The transcript belongs to a different chat")
+                if kind == "event_msg" and payload.get("type") in ("user_message", "agent_message"):
+                    role = "user" if payload["type"] == "user_message" else "assistant"
+                    if isinstance(payload.get("message"), str) and payload["message"]:
+                        events.append((role, payload["message"]))
+                elif kind in ("user", "assistant", "response_item"):
+                    message = item.get("message") or payload
+                    if not isinstance(message, dict) or kind == "response_item" and message.get("type") != "message":
+                        continue
+                    role = message.get("role", kind)
+                    content = message.get("content")
+                    if isinstance(content, list):
+                        content = "\n".join(part.get("text", "") for part in content if isinstance(part, dict)
+                                            and isinstance(part.get("text"), str)
+                                            and part.get("type") in ("text", "input_text", "output_text"))
+                    if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+                        messages.append((role, content))
+        # Codex also stores the model input, including injected context. Prefer the visible chat.
+        if not events and not messages:
+            raise HookError("No chat messages were found in the transcript")
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=data.resolve(), prefix="chat-",
+                                         suffix=".md", delete=False) as log:
+            for role, text in events or messages:
+                log.write(f"## {role.title()}\n\n{redact_text(text)}\n\n")
+        count = len(events or messages)
+        return f"Saved {count} {'message' if count == 1 else 'messages'}. The file is complete.\n{log.name}"
+
     def new_task(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
             # A separate harness session keeps one record and one Git baseline per task.
-            task = {"tasks": state["tasks"] + 1, "harness_session": f"{args.session}-task-{state['tasks'] + 1}", "turn": 0}
+            task = self._next_task(args.session, state)
             label, text = _summary(args.task), redact_text(args.task)
             if self.has_work(args.session, state):
                 self._ask_first(*self._admission(args.session, {**state, **task}, label, text))
@@ -989,11 +1372,7 @@ class Adapter:
             reply = self.harness("assign", f"--session={state['harness_session']}", f"--repo={state['project']}",
                                  f"--assigned-paths={args.paths}")
             self._check(reply)
-            self.save_assignment(args.session, state)
             return f"The role {reply['role_id']} may now edit {', '.join(reply['assigned_paths'])}."
-
-    def save_assignment(self, key: str, state: dict[str, Any]) -> None:
-        self.save(key, state)
 
     def handoff(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
@@ -1133,6 +1512,33 @@ def _signal(adapter: Adapter, event: dict[str, Any]) -> None:
         pass
 
 
+_DATA_OPENING = re.compile(
+    r"""^(?:[ \t]*\n)*(?:    |\t|\s*(?:[>"'\x60<\u201c\u2018]|~~~|(?:log|tool output|output|assistant|agent|file contents):))""",
+    re.IGNORECASE,
+)
+
+
+def _task_digest(text: str) -> str:
+    return hashlib.sha256(_task_text(text).encode()).hexdigest()
+
+
+def _task_text(text: str) -> str:
+    text = " ".join(text.casefold().split()).rstrip(".!")
+    return re.sub(r"^(?:(?:ok|okay|please)[, ]+|new task: +)+", "", text)
+
+
+def _remember_request(state: dict, text: str) -> None:
+    state.pop("requested_task", None)
+    state.pop("requested_handoff", None)
+    if not text or len(text.splitlines()) != 1 or _DATA_OPENING.match(text) or "?" in text:
+        return
+    request = _task_text(text)
+    if re.match(r"^(?:hand ?off|hand (?:it|this) (?:off|over)|pass (?:this|it) to)\b", request):
+        state["requested_handoff"] = True
+    elif re.match(r"^(?:copy|start|begin|new task|work on|fix|build|create|implement|write|draft|review|test|run)\b", request):
+        state["requested_task"] = _task_digest(text)
+
+
 def _request(prompt: str) -> str:
     """Leave out RealityRode's own commands, which say nothing about the task."""
     first = _OWN_COMMAND.match(prompt, _NO_REQUEST.match(prompt.lower()).end())
@@ -1181,7 +1587,8 @@ def _harness_action(item: dict[str, Any]) -> dict[str, str]:
 # Reading commands that a role without edit rights can run unasked. This is not a shell
 # parser. Anything unusual, such as a redirect, substitution or variable, goes to the user.
 _READING_COMMANDS = {
-    "cat", "cd", "cut", "diff", "dir", "echo", "findstr", "format-list", "format-table", "get-childitem", "get-content",
+    "cat", "cd", "cut", "diff", "dir", "echo", "findstr", "format-list", "format-table", "gc", "gci",
+    "get-childitem", "get-content", "set-location",
     "get-filehash", "get-item", "get-location", "grep", "head", "ls", "measure-object", "nl", "out-string", "pwd",
     "resolve-path", "rg", "select", "select-object", "select-string", "sort-object", "stat", "tail", "test-path", "type",
     "wc", "which",
@@ -1191,21 +1598,221 @@ _LINES = re.compile(r"\d+(,\d+)?p")
 _FIND_TESTS = {"-iname", "-ipath", "-maxdepth", "-mindepth", "-name", "-not", "-o", "-path", "-print", "-type"}
 _READING_GIT = {"blame", "diff", "grep", "log", "ls-files", "ls-tree", "merge-base", "rev-parse", "show", "status"}
 # These can also change branches and remotes, so only their listing forms count, without any name.
-_LISTING_GIT = re.compile(r"branch(?: (?:--show-current|--all|--remotes|--list|-[arv]+))+|remote(?: -v| --verbose)?")
+_LISTING_GIT = re.compile(r"branch(?: (?:--show-current|--all|--remotes|--list|--verbose|-[arvl]+))*|remote(?: -v| --verbose)?")
 # Options that write a file or start another program. Git accepts shortened option names.
-_ACTING_OPTION = re.compile(r"--(ou|op|ext|textc|pre$|pre=|hostname-bin)|-O")
+_ACTING_OPTION = re.compile(r"--(ou|op|ext|textc|pre$|pre=|hostname-bin|exec|upload-pack|run-command|show-sign|remerge)|^-[^-]*O")
 # PowerShell passes `a,-i` to a program as two arguments, and cmd.exe drops a `^`.
 _HIDDEN_OPTION = re.compile(r",-|^\^+-|^-.*\^")
 _UNUSUAL = re.compile(r"[<>`$(){}\r\n]|(?<!&)&(?!&)")
-_PLAIN_ARGUMENTS = re.compile(r"[A-Za-z0-9 _=-]*")
-_FEATURE_ARGUMENTS = re.compile(r"""(?:[\w =.-]|"[\w .-]+"|'[\w .-]+')+""")
+_RECORDS = {"org-edit", "check", "complete", "feature", "waiting", "share", "save-chat", "help"}
+_COMMANDS = _RECORDS | {"new-task", "role", "assign", "handoff"}
+_NON_HORIZONTAL = re.compile(r"[^\S \t]")
+_LITERAL = re.compile(r"""(?:--[\w-]+=)?(?:"[^"]*"|'[^']*'|[\w./:\\,=+@-]+)(?=[ \t]|\Z)""")
+_DATA_PIPE = re.compile(r"""(?:(?:echo|printf(?: '%s(?:\\n)?')?)[ \t]+)?'([^']*)'[ \t]*\|[ \t]*(.+)""")
+_HERE = re.compile(r"""@(['"])\r?\n(.*?)\r?\n\1@[ \t]*\|[ \t]*([^\r\n]+)""", re.S)
+_DOC = re.compile(r"""([^\r\n<]+)<<<[ \t]*'([^']*)'|([^\r\n<]+)<<[ \t]*('?)(\w+)\4\r?\n(.*?)\r?\n\5""", re.S)
+
+
+def _literal_words(line: str) -> list[str]:
+    """Only whole literal arguments, with optional quotes around an option's value."""
+    if re.search(r"""[;&|<>`$^\r\n\u2018-\u201f]|\\["'\s]|--%""", line):
+        return []
+    words = []
+    while line:
+        match = _LITERAL.match(line)
+        if not match or match[0].startswith("@"):
+            return []
+        word = match[0]
+        if word[-1] in "'\"":
+            word = word.replace(word[-1], "")
+        words.append(word)
+        line = line[match.end():].lstrip(" \t")
+    return words
+
+
+# Recognize the runner separately so that a non-literal argument, a redirect or
+# a new option on a known test command still goes to the user.
+_TEST_RUN = re.compile(
+    r"""(?:&[ \t]+)?(?:uv[ \t]+run[ \t]+)?"""
+    r"""(?:(?P<python>"[^"]+"|'[^']+'|[\w./:\\-]+)[ \t]+(?:-B[ \t]+)?-m[ \t]+(?P<module>pytest|unittest)"""
+    r"""|(?P<pytest>pytest)|(?P<js>npm|pnpm|yarn)[ \t]+(?:run[ \t]+)?test"""
+    r"""|(?P<other>go|cargo|dotnet)[ \t]+test)(?=\Z|[ \t|<>])"""
+)
+_PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?(?:\.exe)?", re.IGNORECASE)
+_TEST_OPTIONS = {
+    "pytest": r"-[qvsxlf]+|-r[aAzZfEsSxXwWpP]+|-[km].*|--(?:quiet|verbose|exitfirst|disable-warnings|showlocals|collect-only|"
+              r"last-failed|failed-first|strict-markers|strict-config|no-header|no-summary|no-showlocals|"
+              r"full-trace|setup-show|setup-plan|fixtures|markers|tb|maxfail|durations|color|capture|ignore|deselect)",
+    "unittest": r"-[qvfb]+|-[kst].*|--(?:quiet|verbose|failfast|buffer|locals|start-directory|top-level-directory)",
+    "npm": r"-[qvit]+|--(?:silent|verbose|runInBand|watch|watchAll|run|filter|testNamePattern|testPathPattern|"
+           r"testPathPatterns|runTestsByPath|bail|passWithNoTests|maxWorkers|no-cache|ci)",
+    "cargo": r"-[qv]+|--(?:quiet|verbose|workspace|all|all-targets|all-features|no-default-features|features|"
+             r"lib|bins|bin|tests|test|doc|locked|offline|release|no-run|nocapture|show-output|exact|ignored|test-threads)",
+    "go": r"-(?:v|short|race|failfast|count|run|timeout|parallel|bench|benchmem|cover|tags|json|shuffle|skip|cpu)",
+    "dotnet": r"-v|--(?:verbosity|filter|configuration|framework|no-build|no-restore|nologo|list-tests|no-logo)",
+}
+
+
+def _test_run(command: str) -> bool:
+    """Only allow literal selections and display options."""
+    if _NON_HORIZONTAL.search(command):
+        return False
+    line = command.strip(" \t")
+    match = _TEST_RUN.match(line)
+    if not match:
+        return False
+    if program := match["python"]:
+        words = _literal_words(program)
+        if not words:
+            return False
+        path = words[0].replace("\\", "/")
+        if not _PYTHON.fullmatch(path.split("/")[-1]):
+            return False
+        if "/" in path and not re.fullmatch(r"(?:[a-zA-Z]:/|/(?!/)).*|(?:\./)?\.?venv/(?:Scripts|bin)/[^/]+", path):
+            return False
+    runner = match["module"] or match["pytest"] or match["other"] or "npm"
+    args, pipe, readers = line[match.end():].partition("|")
+    if pipe and (re.search(r"[<>]", readers) or not _only_reads(readers)):
+        return False
+    args = args.strip()
+    if not args:
+        return True
+    words = _literal_words(args)
+    if not words:
+        return False
+    remaining = iter(words)
+    for word in remaining:
+        if runner == "pytest" and word.startswith("-p"):
+            plugin = word[2:].removeprefix("=") if len(word) > 2 else next(remaining, "")
+            if not re.fullmatch(r"no:[\w.-]+", plugin):
+                return False
+            continue
+        if word.startswith("@") or re.search(r",-|\\-|(?:^|[/\\])\.\.(?:[/\\]|$)", word):
+            return False
+        if runner == "dotnet" and (word.startswith("/") or "=" in word and not word.startswith("-") and "--" in words):
+            return False
+        option = word.partition("=")[0]
+        if option.startswith("-") and option != "--" and not re.fullmatch(_TEST_OPTIONS[runner], option):
+            return False
+    return True
+
+
+def _show_command(event: dict, reason: str) -> str:
+    if event.get("tool_name") not in _SHELL_TOOLS:
+        return reason
+    command = (event.get("tool_input") or {}).get("command") or ""
+    shown = redact_text(command).replace("`", "'").replace("\r", "\\r").replace("\n", "\\n")
+    return f"{reason}\n`{shown}`"
+
+
+def _commands(command: str) -> list[str]:
+    """Only split complete, independently quoted commands. Leave stdin and continuations intact."""
+    parts = re.split(r";|(?<!&)&&(?!&)|\r?\n", command.strip(" \t"))
+    if (len(parts) == 1 or not parts[-1].strip() or "<<" in command or "$(" in command
+            or re.search(r"(?:;|&&)\s*(?:;|&&)", command)):
+        return [command]
+    for part in parts:
+        if (re.search(r"""[#\x60\r]|[@\\^]["']|[\\^]\s*$|--%|[\u2018-\u201f]""", part)
+                or not re.fullmatch(r"""(?:[^"']|"[^"]*"|'[^']*')*""", part)):
+            return [command]
+    return [part.strip(" \t") for part in parts if part.strip(" \t")] or [command]
+
+
+def _input_line(command: str) -> tuple[str, str | None] | None:
+    line = command.strip(" \t")
+    data = None
+    if match := _HERE.fullmatch(line):
+        data, line = match[2], match[3]
+        if re.search(r"""(?m)^\s*['"]@""", data):
+            return None
+    elif match := _DOC.fullmatch(line):
+        line, data = (match[1], match[2]) if match[1] else (match[3], match[6])
+        if match[5] and match[5] in data.splitlines():
+            return None
+    if _NON_HORIZONTAL.search(line):
+        return None
+    if data is None and (match := _DATA_PIPE.fullmatch(line)):
+        data, line = match.groups()
+    if data is not None:
+        if re.search(r"[`$\u2018-\u201f]", data):
+            return None
+        try:
+            if not isinstance(json.loads(data), dict):
+                return None
+        except ValueError:
+            return None
+    return line, data
+
+
+def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
+    parsed = _input_line(command)
+    if not parsed:
+        return False
+    line, data = parsed
+    words = _literal_words(line.strip().removeprefix("& "))
+    if not words or (not _PYTHON.fullmatch(words[0])
+                     and os.path.normcase(words[0]) != os.path.normcase(sys.executable)):
+        return False
+    words.pop(0)
+    while words and words[0] in ("-I", "-B"):
+        words.pop(0)
+    if words[:2] == ["-m", adapter.module]:
+        return data is None and words[2:] in (["--help"], ["-h"])
+    if words[:2] != ["-m", "pipeline.session_hook"]:
+        return False
+    words = words[2:]
+    options = {"--org": adapter.org, "--data-dir": adapter.data_dir, "--knowledge-dir": adapter.knowledge_dir,
+               "--session": (state or {}).get("harness_session")}
+    own = True
+    session = False
+    rest = []
+    while words:
+        word = words.pop(0)
+        option, sep, value = word.partition("=")
+        if option in options:
+            if not sep and words:
+                value = words.pop(0)
+            expected = options[option]
+            own &= bool(expected and (Path(value) == Path(expected) if option.endswith("-dir") else value == expected))
+            session |= option == "--session"
+        else:
+            rest.append(word)
+    words = rest
+    if words and (words[0] in ("show", "suggest-role", "features") or "--help" in words or "-h" in words
+                  or words[:2] in (["workflow", "preview"], ["workflow", "inspect"])
+                  or words[0] in ("admit", "assign", "switch") and "--check-only" in words):
+        return data is None
+    if words[:1] == ["record"]:
+        safe = {"--actions", "--outcome", "--shell-ran", "--pack-unavailable", "--expected-turn", "--tokens"}
+        return data is None and own and session and all(
+            not word.startswith("-") or word.partition("=")[0] in safe for word in words[1:])
+    if len(words) > 1 and words[1] in ("stage", "prefer") and not (own and session and all(
+            not word.startswith("-") or word == "-" or word.partition("=")[0] == "--request-json"
+            for word in words[2:])):
+        return False
+    return (len(words) >= 2 and words[0] == "org-edit"
+            and words[1] in {"list", "get", "preview", "status", "stage", "prefer"}
+            and (data is None or "--request-json=-" in words or any(
+                pair == ("--request-json", "-") for pair in zip(words, words[1:]))))
 
 
 def _only_reads(command: str) -> bool:
+    if _NON_HORIZONTAL.search(command):
+        return False
     command = re.sub(r" 2>(&1| ?/dev/null)(?= |$)", "", command)  # Joins or drops error output only.
-    # Operators inside quotes are text. Skip this where Bash and PowerShell could disagree about where a quote ends.
-    if not re.search("[\\\\\u2018-\u201f]|--%", command):
-        command = re.sub(r"\"[^\"]*\"|'[^']*'", lambda quoted: re.sub(r"[|;&<>(){}]", "_", quoted[0]), command)
+    command = re.sub(r"\u201c([^;\u201d|&<>]+)\u201d", r'"\1"', command)
+    # Only a home directory prefix, never arbitrary variable or command expansion.
+    command = re.sub(r"(?i)(?<=[\s\x22])\$(?:home|env:userprofile)(?=[\\/])", "home", command)
+    if re.search(r"[#`\u2018-\u201f]|--%|\\[\s\x22\x27]|(?:^|\s)@\w", command):
+        return False
+    if not re.fullmatch(r"""(?:[^"']|"[^"]*"|'[^']*')*""", command):
+        return False
+    # A single-quoted dollar is literal in both PowerShell and Bash.
+    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda m: m[0].replace("$", "_") if m[0][0] == "'" else m[0], command)
+    # Operators inside balanced quotes are text.
+    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda quoted: re.sub(r"[|;&<>(){}]", "_", quoted[0]), command)
+    command = re.sub(r"(?i)(?<!\|)\|(?!\|)[ \t]*ForEach-Object[ \t]*\{[ \t]*\$_\.([a-z_]\w*)[ \t]*\}"
+                     r"(?=[ \t]*(?:[|;]|$))", r"| Select-Object \1", command)
     if _UNUSUAL.search(command):
         return False
     for part in re.split(r"&&|[|]{1,2}|;", command):
@@ -1215,9 +1822,20 @@ def _only_reads(command: str) -> bool:
             return False
         if words[0] in ("sed", "find") and "^" in part:
             return False
+        if words[0] in ("git", "rg", "diff"):
+            plain = re.sub(r"""("[^"]*"|'[^']*')""", "", part)
+            if re.search(r"(?:^|\s)[*?\[]", plain):
+                return False
         if words[0] == "git":
             if words[1:2] == ["--no-pager"]:
                 del words[1]
+            if words[1:2] == ["-C"]:
+                literal = _literal_words(part.strip())
+                if literal[:2] != ["git", "-C"] or len(literal) < 4:
+                    return False
+                words = ["git", *literal[3:]]
+            if words[1:3] == ["branch", "--list"] and all(not w.startswith("-") for w in words[3:]):
+                continue
             if _LISTING_GIT.fullmatch(" ".join(words[1:])):
                 continue
             if len(words) < 2 or words[1] not in _READING_GIT:
@@ -1416,8 +2034,7 @@ def _reply(args: argparse.Namespace) -> dict[str, Any]:
     return reply
 
 
-def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapter_type: type[Adapter] = Adapter) -> int:
-    """Run one hook or command. A launcher is the command line that started this module, if not Python itself."""
+def _parser(adapter_type: type[Adapter]) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=f"python -m {adapter_type.module}")
     parser.add_argument("--org")
     parser.add_argument("--data-dir", type=Path)
@@ -1440,6 +2057,11 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     handoff.add_argument("--assigned-paths")
     for command in (new_task, role, handoff):
         command.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed this application for a role that requires another provider")
+    from .manager_session import OPERATIONS
+
+    org_edit = commands.add_parser("org-edit", help="Inspect organization definitions and propose changes")
+    org_edit.add_argument("operation", choices=OPERATIONS)
+    org_edit.add_argument("--request-json", choices=["-"], help="Read a JSON object from stdin")
     feature = commands.add_parser("feature", help="Name the feature this chat belongs to")
     feature.add_argument("--name", required=True)
     feature.add_argument("--new", action="store_true")
@@ -1449,23 +2071,29 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     share = commands.add_parser("share", help="Show a picture, video or HTML page on the Projects page")
     share.add_argument("--file", required=True)
     share.add_argument("--caption", default="")
-    for command in (complete, new_task, role, assign, handoff, waiting, feature, share):
+    chat = commands.add_parser("save-chat", help="Save this conversation as a Markdown log")
+    for command in (complete, new_task, role, assign, handoff, waiting, feature, share, chat, org_edit):
         command.add_argument("--session", required=True)
     commands.add_parser("check", help="Check that the harness answers")
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapter_type: type[Adapter] = Adapter) -> int:
+    args = _parser(adapter_type).parse_args(argv)
     args.launcher, args.adapter = launcher, adapter_type
     if args.event in (*adapter_type.events, *adapter_type.notices):
         return _run_event(args)
     try:
         adapter = args.adapter(args)
         # An agent key joins two identifiers and can exceed the length of a single one.
+        adapter._for_chat(args)
         if args.event != "check" and not (args.event == "assign" and re.fullmatch(f"{_ID.pattern}-{_ID.pattern}", args.session)):
             _identifier({"session": args.session}, "session")
         if getattr(args, "provider_exception", None):
             os.environ[EXCEPTION_VARIABLE] = args.provider_exception  # For this command only. The harness reads it.
         print({"complete": adapter.complete, "new-task": adapter.new_task, "waiting": adapter.waiting, "share": adapter.share,
-               "feature": adapter.feature, "role": adapter.role, "assign": adapter.assign,
-               "handoff": adapter.handoff, "check": adapter.check}[args.event](args))
+               "org-edit": adapter.org_edit, "feature": adapter.feature, "role": adapter.role, "assign": adapter.assign,
+               "handoff": adapter.handoff, "check": adapter.check, "save-chat": adapter.save_chat}[args.event](args))
     except (HookError, OSError, ValueError) as exc:
         from .redaction import redact_text
 

@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import sys
 from typing import Any
 
@@ -29,7 +30,7 @@ _PATCHED = re.compile(r"^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*
 _POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
 # Codex applies this form itself. The quotes keep the shell from changing the text.
 _SHELL_PATCH = re.compile(r"\s*apply_?patch <<(['\"])(\w+)\1\n(.*\n)\2\s*", re.DOTALL)
-_ALLOWED = re.compile(r"\s*`?allow ([0-9a-f]{8})`?\.?\s*", re.IGNORECASE)
+_ALLOWED = re.compile(r"[ ]{0,3}(?P<quote>\x60?)allow (?P<code>[0-9a-f]{8})(?P=quote)\.?\s*", re.IGNORECASE)
 
 
 class AskInChat(claude_hook.Adapter):
@@ -41,10 +42,11 @@ class AskInChat(claude_hook.Adapter):
         allowed = _ALLOWED.fullmatch(str(event.get("prompt") or ""))
         key = claude_hook._identifier(event, "session_id")
         self.permission_note = ""
-        if allowed:
+        if allowed and not event.get("agent_id"):
             with self.lock(key):
-                if state := self.load(key):
-                    state["allowed"] = [*state.get("allowed", []), allowed[1].lower()]
+                state = self.load(key)
+                if state and not state.get("parent") and (action := state.get("pending", {}).pop(allowed["code"].lower(), None)):
+                    state["allowed"] = [*state.get("allowed", []), action]
                     self.save(key, state)
                     self.permission_note = _PERMISSION
         reply = super().prompt(event)
@@ -58,15 +60,51 @@ class AskInChat(claude_hook.Adapter):
         if not state:
             return claude_hook._decision("deny", f"{reason} Ask the user to send a new message, which admits the session.")
         tool = event["tool_name"]
-        # A command is allowed word for word and in one folder. Another tool is allowed as a whole.
+        # A retry of an adapter command can spell the same options differently. Keep all
+        # values, the destination role and the working folder in the permission.
         shell = tool in claude_hook._SHELL_TOOLS
-        call = [tool, event["tool_input"].get("command"), event.get("call_folder")] if shell else [tool]
-        code = hashlib.sha256(json.dumps(call).encode()).hexdigest()[:8]
-        if any(code in (known or {}).get("allowed", ()) for known in (state, state["parent"] and self.load(state["parent"]))):
-            return {}
-        scope = "this call" if shell else f"every {tool} call"
-        return claude_hook._decision("deny", (
-            f"{reason} Show the user this call and stop. They can allow {scope} by sending only `allow {code}`."))
+        actor = claude_hook._actor(event)
+        call = [event["session_id"], event.get("agent_id"), state["harness_session"], state.get("role"), tool]
+        if shell:
+            call.append(event.get("call_folder") or event.get("cwd"))
+            command = event["tool_input"].get("command") or ""
+            args = self._arguments(command)
+            if args and args.event in ("assign", "role", "new-task", "handoff"):
+                call.extend([self.command(), vars(args), reason])
+            else:
+                call.append(command)
+        action = hashlib.sha256(json.dumps(call, sort_keys=True).encode()).hexdigest()
+        # An agent asks through its parent, but only that actor can retry this action.
+        key = state["parent"] or actor
+        with self.lock(key):
+            owner = self._admitted(key)
+            if action in owner.get("allowed", ()):
+                return {}
+            pending = owner.setdefault("pending", {})
+            code = next((code for code, request in pending.items() if request == action), None)
+            if not code and shell and "could go around" in reason:
+                attempts = owner.setdefault("simplify", [])
+                if action not in attempts:
+                    attempts.append(action)
+                    del attempts[:-64]
+                    self.save(key, owner)
+                    return claude_hook._decision("deny", (
+                        "RealityRode can't tell that this command only reads. Try plain separate commands "
+                        "such as Get-Content, Get-ChildItem, Select-String, cat, rg, git status, git log, "
+                        "git show, git diff or plain test runs. These need no approval. "
+                        "Running exactly the same command again will ask the user for approval."))
+            if not code:
+                code = secrets.token_hex(4)
+                while code in pending:
+                    code = secrets.token_hex(4)
+                pending[code] = action
+                self.save(key, owner)
+        if not shell:
+            reason = (f"RealityRode does not know whether {tool} can change files. "
+                      "Approval covers this tool until the task or role changes.")
+        elif not (args and args.event in ("assign", "role", "new-task", "handoff")):  # Their reason says it all.
+            reason = claude_hook._show_command(event, reason)
+        return claude_hook._decision("deny", f"{reason}\nSend only `allow {code}` to approve.")
 
     def _is_doctor(self, command: str) -> bool:
         """The check that the user runs through the plugin."""
@@ -77,60 +115,34 @@ class AskInChat(claude_hook.Adapter):
             return False
         doctor = plain(" ".join([*self.launcher[:-1], "doctor"]))
 
-        def matches(text: str) -> bool:
-            rest = plain(text).removeprefix(doctor)
-            return rest != plain(text) and re.fullmatch(r"(?: --session [\w-]+)?", rest) is not None
-
-        if matches(command):
-            return True
-
-        # Codex can read the check skill and run doctor in one call. Quotes must close within each part.
-        parts = re.split(r"\r?\n|;|(?<!&)&&(?!&)", command)
-        if len(parts) == 1:
-            return False
-        found = False
-        for part in parts:
-            if not part.strip():
-                continue
-            if (re.search(r"""[#`\r]|[@\\^]["']|[\\^]\s*$|--%|[\u2018-\u201f]""", part)
-                    or not re.fullmatch(r"""(?:[^"']|"[^"]*"|'[^']*')*""", part)):
-                return False
-            if matches(part):
-                found = True
-            elif not claude_hook._only_reads(part):
-                return False
-        return found
+        rest = plain(command).removeprefix(doctor)
+        return rest != plain(command) and re.fullmatch(r"(?: --session [\w-]+)?", rest) is not None
 
     # A permission ends with the task or role it was given for.
 
+    @staticmethod
+    def _forget_permissions(state: dict[str, Any]) -> bool:
+        attempts = state.pop("simplify", None)
+        pending = state.pop("pending", None)
+        return bool(state.pop("allowed", None) or pending or attempts)
+
     def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
               *, unsure: bool = False) -> dict[str, Any]:
-        state.pop("allowed", None)
+        self._forget_permissions(state)
         return super().admit(key, state, label, text, next_role, unsure=unsure)
 
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
-        state.pop("allowed", None)
+        if state.get("role") != role:
+            self._forget_permissions(state)
         return super().switch(key, state, role)
 
-    def save_assignment(self, key: str, state: dict[str, Any]) -> None:
-        state.pop("allowed", None)
-        super().save_assignment(key, state)
-        # The user's answer for an agent arrives in the parent chat.
-        if parent := state["parent"]:
-            with self.lock(parent):
-                if (owner := self.load(parent)) and owner.pop("allowed", None):
-                    self.save(parent, owner)
-
     def handoff(self, args: argparse.Namespace) -> str:
+        result = super().handoff(args)
         with self.lock(args.session):
             state = self._admitted(args.session)
-            if state.pop("allowed", None):
+            if self._forget_permissions(state):
                 self.save(args.session, state)
-        return super().handoff(args)
-
-    def _clear(self, key: str, state: dict[str, Any], actions: list[Path], turn: int) -> None:
-        state.pop("allowed", None)
-        super()._clear(key, state, actions, turn)
+        return result
 
 
 class Adapter(AskInChat):
@@ -147,7 +159,7 @@ class Adapter(AskInChat):
     # Tools that cannot change project files themselves. An agent they start has its own role.
     other_tools = (
         "create_goal", "get_goal", "list_agent_models", "list_mcp_resource_templates", "list_mcp_resources",
-        "read_mcp_resource", "request_user_input", "spawn_agent", "update_goal", "update_plan", "view_image", "web_search",
+        "read_mcp_resource", "spawn_agent", "update_goal", "update_plan", "view_image", "web_search",
         # Codex 0.180.0 puts the group in front of these names, but not of the others.
         "multi_agent_v1close_agent", "multi_agent_v1resume_agent", "multi_agent_v1send_input", "multi_agent_v1wait_agent",
     )
@@ -243,18 +255,16 @@ class Adapter(AskInChat):
             (folder / EDIT_CHECK).touch()  # Shows the doctor that this session's calls are checked.
         command = str((event.get("tool_input") or {}).get("command") or "")
         if event.get("tool_name") == "Bash":
-            if self._is_doctor(command):
-                return {}
             patch = _SHELL_PATCH.fullmatch(command)
             if patch and f"\n{patch[2]}\n" not in f"\n{patch[3]}":
                 event = {**event, "tool_name": "apply_patch", "tool_input": {"command": patch[3]}}
             elif re.search(r"apply_?patch", command) and "*** Begin Patch" in command:
-                # Codex reports some of these as a patch, and leaves others to the shell. No file fits assigned paths.
+                # Codex can report an edit as a shell call instead of a patch.
                 reply = super().policy(event)
                 if reply or not super().policy({**event, "tool_name": "apply_patch", "tool_input": {}}):
                     return reply
                 return self.ask(event, self.load(claude_hook._actor(event)), (
-                    "This session may edit only its assigned paths, and this form of a patch cannot be checked. "
+                    "This form of a patch cannot be checked against assigned paths. "
                     "Send it as `apply_patch <<'EOF'` with nothing before or after it."))
         return super().policy(event)
 
