@@ -24,6 +24,7 @@ _frontmatter_cache: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
     "frontmatter_cache", default=None,
 )
 
+_yaml_cache: ContextVar[dict[str, Any] | None] = ContextVar("yaml_cache", default=None)
 _knowledge_cache: ContextVar[dict[tuple[str, Path], Any] | None] = ContextVar("knowledge_cache", default=None)
 _T = TypeVar("_T")
 
@@ -40,12 +41,13 @@ _STOPWORDS = frozenset({
 
 @contextmanager
 def reuse_frontmatter() -> Iterator[None]:
-    """Share parsed frontmatter across one synchronous export."""
-    token = _frontmatter_cache.set({})
+    """Share parsed frontmatter across one synchronous export or session command."""
+    token, yaml_token = _frontmatter_cache.set({}), _yaml_cache.set({})
     try:
         yield
     finally:
         _frontmatter_cache.reset(token)
+        _yaml_cache.reset(yaml_token)
 
 
 @contextmanager
@@ -93,11 +95,21 @@ def split_frontmatter(text: str) -> tuple[str, str] | None:
     return at_first
 
 
+def _load_yaml(text: str) -> Any:
+    """Share successful parses within `reuse_frontmatter`. Each reader owns its nested values."""
+    cache = _yaml_cache.get()
+    if cache is None:
+        return yaml.safe_load(text)
+    if text not in cache:
+        cache[text] = yaml.safe_load(text)
+    return deepcopy(cache[text])
+
+
 def _is_mapping(header: str) -> bool:
     if not HAS_YAML:
         return True
     try:
-        return isinstance(yaml.safe_load(_yaml_text(header)), dict)
+        return isinstance(_load_yaml(_yaml_text(header)), dict)
     except Exception:
         return False
 
@@ -125,7 +137,7 @@ def _parse_frontmatter(text: str) -> dict[str, Any]:
 def _load_frontmatter(fm: str) -> dict[str, Any]:
     if HAS_YAML:
         try:
-            return yaml.safe_load(fm) or {}
+            return _load_yaml(fm) or {}
         except Exception:
             pass
     # tiny parser
