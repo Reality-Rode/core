@@ -39,9 +39,9 @@ def role_of(agent_type: str) -> str | None:
 
 def describe(source: str) -> tuple[dict, str, str, bool]:
     """Return a role definition with its agent's description and instructions, and whether it may edit."""
-    from .injector import _parse_frontmatter  # Every hook imports this module.
+    from .injector import _extract_body, _parse_frontmatter  # Every hook imports this module.
 
-    role, body = _parse_frontmatter(source), source.split("---", 2)[2]
+    role, body = _parse_frontmatter(source), _extract_body(source)
     ident = str(role["id"])
     if role_of(agent_name(ident)) != ident:
         raise ValueError(f"The role ID {ident} must start with role- and use only a-z, 0-9 and hyphens")

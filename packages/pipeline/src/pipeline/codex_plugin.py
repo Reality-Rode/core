@@ -49,10 +49,11 @@ def build(folder: Path, launcher: list[str]) -> None:
     _write(plugin / ".mcp.json", {"mcpServers": {
         "realityrode-knowledge": {"command": launcher[0], "args": [*launcher[1:], "knowledge"]}}})
     hooks = {}
-    for event in codex_hook.Adapter.events:
+    for event in (*codex_hook.Adapter.events, *codex_hook.Adapter.notices):
         command = [*launcher, "hook", event]
         hook = {"type": "command", "command": shlex.join(command), "commandWindows": subprocess.list2cmdline(command),
-                "timeout": 3 if event == "SessionEnd" else 60}  # Codex allows no more there.
+                # Codex allows no more at the end. It shows a permission prompt only after that hook.
+                "timeout": {"SessionEnd": 3, "PermissionRequest": 10}.get(event, 60)}
         if event in ("SessionStart", "UserPromptSubmit", "SubagentStart"):
             hook["additionalContextLimit"] = codex_hook.CONTEXT_TOKENS
         hooks[event] = [{"hooks": [hook]}]
@@ -83,6 +84,7 @@ def setup(argv: list[str], launcher: list[str]) -> int:
     for command in (["codex", "plugin", "marketplace", "add", str(folder)], ["codex", "plugin", "add", f"{PLUGIN}@{MARKETPLACE}"]):
         print("  " + " ".join(_quoted(part) for part in command))
     print("\nThen start Codex in your project, run /hooks, review the RealityRode hooks and trust them.\n"
+          "In the desktop app, restart it and open Settings > Hooks instead.\n"
           "Send a message, then ask Codex to use $realityrode:check.")
     return 0
 
@@ -102,8 +104,8 @@ def _codex(codex: str | None) -> claude_doctor.Check:
 def _plugin(codex: str | None, project: str) -> claude_doctor.Check:
     if not codex:
         return "NOTE", "Plugin", "Not checked, because `codex` is not on the PATH."
-    try:
-        listed = json.loads(claude_doctor._run([codex, "plugin", "list", "--json"], cwd=project).stdout)["installed"]
+    try:  # Listing every marketplace can hang.
+        listed = json.loads(claude_doctor._run([codex, "plugin", "list", "--json", "--marketplace", MARKETPLACE], cwd=project).stdout)["installed"]
         mine = next((item for item in listed if item["pluginId"] == f"{PLUGIN}@{MARKETPLACE}"), None)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return "NOTE", "Plugin", "Codex did not list its plugins."
@@ -121,7 +123,7 @@ def _edit_check(adapter: codex_hook.Adapter, session: str | None) -> claude_doct
     if (adapter.folder(session) / codex_hook.EDIT_CHECK).is_file():
         return "OK", "Edit check", "It has run in this session."
     return "FAIL", "Edit check", ("It has not run in this session, so edits are not stopped. Repeat steps 2 to 4 of the RealityRode "
-                                  "guide for Codex, trust the hooks in /hooks and start a new session.")
+                                  "guide for Codex, trust the hooks and start a new session.")
 
 
 def doctor(argv: list[str], launcher: list[str]) -> int:
@@ -148,7 +150,7 @@ def doctor(argv: list[str], launcher: list[str]) -> int:
     codex = shutil.which("codex")
     last = claude_doctor._last_hook(adapter, project, None if state else args.session)
     if last[0] == "FAIL":
-        last = (*last[:2], f"{last[2]} Codex skips hooks until you trust them: run /hooks in Codex.")
+        last = (*last[:2], f"{last[2]} Codex skips hooks until you trust them: run /hooks in Codex, or open Settings > Hooks in the desktop app.")
     return claude_doctor._report([
         ("OK", "Project", project),
         _codex(codex),

@@ -1,7 +1,8 @@
 """Run the real OpenCode CLI against a local stand-in for a chat API. No account is used."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -80,9 +81,9 @@ class OpenCode:
             OPENCODE_DISABLE_MODELS_FETCH="1", OPENCODE_DISABLE_AUTOUPDATE="1", OPENCODE_DISABLE_LSP_DOWNLOAD="1")
         self.plugins: list[str] = []
 
-    def run(self, prompt: str, script: Script, *arguments: str, resume: str | None = None, provider: str = "offline",
-            used: Callable[[int], dict[str, int]] = lambda number: {"prompt": 100, "output": 7}) -> Run:
-        """Run one `opencode run`. `used` gives the token counts of each reply, or nothing."""
+    @contextmanager
+    def model(self, script: Script, used: Callable[[int], dict[str, int]] = lambda number: {"prompt": 100, "output": 7}) -> Iterator[tuple[int, list[Request]]]:
+        """Answer as the model on a local port."""
         requests: list[Request] = []
         errors: list[str] = []
         lock = threading.Lock()
@@ -124,9 +125,28 @@ class OpenCode:
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield server.server_port, requests
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert not errors, errors
+
+    def run(self, prompt: str, script: Script, *arguments: str, resume: str | None = None, provider: str = "offline",
+            used: Callable[[int], dict[str, int]] = lambda number: {"prompt": 100, "output": 7}) -> Run:
+        """Run one `opencode run`. `used` gives the token counts of each reply, or nothing."""
+        with self.model(script, used) as (port, requests):
+            command = [*self.command, "run", "--format", "json", *arguments, *(["--session", resume] if resume else []), prompt]
+            done = subprocess.run(command, cwd=self.project, env=self.offline(port, provider), capture_output=True, text=True,
+                                  encoding="utf-8", stdin=subprocess.DEVNULL, timeout=100)
+        assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+        events = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
+        return Run(events, requests)
+
+    def offline(self, port: int, provider: str = "offline", **settings: Any) -> dict[str, str]:
+        """Make OpenCode use the stand-in, and return its environment."""
         # The stand-in refuses everything else at once. OpenCode retries for minutes after any other failure.
-        url = f"http://127.0.0.1:{server.server_port}"
-        environment = {**self.environment, "HTTP_PROXY": url, "HTTPS_PROXY": url}
+        url = f"http://127.0.0.1:{port}"
         model = f"{provider}/scripted"
         self.settings.write_text(json.dumps({
             "$schema": "https://opencode.ai/config.json", "model": model, "small_model": model, "plugin": self.plugins,
@@ -134,18 +154,9 @@ class OpenCode:
                 "npm": "@ai-sdk/openai-compatible", "name": "Offline",
                 "options": {"baseURL": f"{url}/v1", "apiKey": "offline-test-key"},
                 "models": {"scripted": {"name": "Scripted", "tool_call": True, "limit": {"context": 200_000, "output": 8_000}}}}},
+            **settings,
         }), encoding="utf-8")
-        command = [*self.command, "run", "--format", "json", *arguments, *(["--session", resume] if resume else []), prompt]
-        try:
-            done = subprocess.run(command, cwd=self.project, env=environment, capture_output=True, text=True, encoding="utf-8",
-                                  stdin=subprocess.DEVNULL, timeout=100)
-        finally:
-            server.shutdown()
-            server.server_close()
-        assert not errors, errors
-        assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
-        events = [json.loads(line) for line in done.stdout.splitlines() if line.startswith("{")]
-        return Run(events, requests)
+        return {**self.environment, "HTTP_PROXY": url, "HTTPS_PROXY": url}
 
 
 @dataclass

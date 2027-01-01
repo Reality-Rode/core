@@ -38,7 +38,7 @@ def build(folder: Path, launcher: list[str]) -> None:
     hooks = {event: [{"hooks": [{"type": "command", "command": launcher[0], "args": [*launcher[1:], "hook", event], "timeout": 60,
                                  # Otherwise a hook that crashes or takes too long lets the call through.
                                  **({"failClosed": True} if event == "PreToolUse" else {})}]}]
-             for event in grok_hook.Adapter.events}
+             for event in (*grok_hook.Adapter.events, *grok_hook.Adapter.notices)}
     _write(folder / "hooks" / "hooks.json", {"hooks": hooks})
     # Forward slashes work in PowerShell and Bash.
     doctor = " ".join(_quoted(part.replace("\\", "/") if os.name == "nt" else part) for part in [*launcher, "doctor"])

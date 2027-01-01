@@ -8,14 +8,15 @@ Hooks import this for each tool result, so anything heavy is imported where it i
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import sys
-import tempfile
 import time
 from typing import Any
 import unicodedata
@@ -26,7 +27,8 @@ _STARTED = time.time()
 WAITS, NAMES = "waiting", "chat-names"
 CONFIRMED = ("permission", "form", "question")
 MAYBE = ("idle", "turn_ended")
-APPS = {"claude-code": "Claude Code", "other": "The app that runs it"}
+APPS = {"claude-code": "Claude Code", "codex": "Codex", "grok-build": "Grok Build", "opencode": "OpenCode",
+        "other": "The app that runs it"}
 KEEP_SECONDS = 7 * 24 * 3600
 NAME_LIMIT = 90
 _ENTRY_BYTES = 4096
@@ -52,7 +54,7 @@ def _when_free(action: Callable) -> Any:
     while True:
         try:
             return action()
-        except PermissionError:
+        except (PermissionError, BlockingIOError):
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.02)
@@ -73,26 +75,50 @@ def _read(path: Path) -> dict[str, Any]:
 
 def _write(path: Path, entry: dict[str, Any]) -> None:
     path.parent.mkdir(exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".", suffix=".tmp", delete=False,
-                                     encoding="utf-8") as stream:
-        json.dump(entry, stream)
+    # On Windows `tempfile` tries without end in a folder that this user can't write to.
+    new = path.with_name(f".{secrets.token_hex(8)}.tmp")
     try:
-        _when_free(lambda: os.replace(stream.name, path))
+        with new.open("x", encoding="utf-8") as stream:
+            json.dump(entry, stream)
+        _when_free(lambda: os.replace(new, path))
     except OSError:
-        Path(stream.name).unlink(missing_ok=True)
+        new.unlink(missing_ok=True)
         raise
+
+
+@contextmanager
+def _alone(path: Path) -> Iterator[None]:
+    """Keep two hooks from changing an entry at the same moment. Each keeps part of what it read."""
+    from .orgs import _TRY
+    from .session_management import session_file_lock
+
+    def take() -> Any:
+        lock = session_file_lock(path.parent.parent, path.parent.name)  # One for all entries, so none are left behind.
+        _TRY.once = True  # An application can show its prompt only after the hook.
+        try:
+            lock.__enter__()
+        finally:
+            _TRY.once = False
+        return lock
+
+    lock = _when_free(take)
+    try:
+        yield
+    finally:
+        lock.__exit__(None, None, None)
 
 
 def put_wait(data: Path, chat: str, session: str, app: str, reason: str) -> None:
     """Save what a chat waits for. A less certain reason never replaces a confirmed one."""
     path = _path(data, WAITS, chat)
-    old = _read(path)
-    if old.get("session") == session:
-        known = old.get("reason")
-        # Claude Code also reports a permission prompt for a question that stays open.
-        if known == reason or known in CONFIRMED and reason in MAYBE or (known, reason) == ("question", "permission"):
-            return
-    _write(path, {"schema": 1, "session": session, "app": app, "reason": reason, "at": time.time()})
+    with _alone(path):
+        old = _read(path)
+        if old.get("session") == session:
+            known = old.get("reason")
+            # Claude Code also reports a permission prompt for a question that stays open, and Grok Build a form.
+            if known == reason or known in CONFIRMED and reason in MAYBE or known == "question" and reason in _PROMPTS:
+                return
+        _write(path, {"schema": 1, "session": session, "app": app, "reason": reason, "at": time.time()})
     for item in path.parent.iterdir():
         try:
             if time.time() - item.lstat().st_mtime > KEEP_SECONDS:
@@ -133,14 +159,20 @@ def save_names(data: Path, session: str, app: str, *, title: object = None, name
     The place is the chat's folder and its project. The first branch found there is kept.
     """
     path = _path(data, NAMES, session)
-    old = _read(path)
-    short = clean_name(name) and clean_name(words(name or ""))
-    entry = {"schema": 1, "session": session, "app": app, "title": clean_name(title) or old.get("title"),
-             "name": short or old.get("name"), "branch": old.get("branch"), "repository": old.get("repository")}
-    if place and not entry["branch"] and (found := branch_of(*place)):
-        entry["branch"], entry["repository"] = found
-    if entry != old and any(entry[key] for key in ("title", "name", "branch")):
-        _write(path, entry)
+    short, title = clean_name(name) and clean_name(words(name or "")), clean_name(title)
+
+    def changed() -> dict[str, Any] | None:
+        old = _read(path)
+        entry = {"schema": 1, "session": session, "app": app, "title": title or old.get("title"),
+                 "name": short or old.get("name"), "branch": old.get("branch"), "repository": old.get("repository")}
+        if place and not entry["branch"] and (found := branch_of(*place)):
+            entry["branch"], entry["repository"] = found
+        return entry if entry != old and any(entry[key] for key in ("title", "name", "branch")) else None
+
+    if changed():  # Most replies add nothing.
+        with _alone(path):
+            if entry := changed():
+                _write(path, entry)
     return bool(short)
 
 
@@ -190,13 +222,16 @@ def branch_of(folder: str, project: str) -> tuple[str, str] | None:
         return None
 
 
-# Claude Code
+# Hook events
 
-_CLAUDE = "claude-code"
 _NOTICES = {"permission_prompt": "permission", "elicitation_dialog": "form", "elicitation_url_dialog": "form",
-            "idle_prompt": "idle"}
-_FORM_CLOSED = ("elicitation_complete", "elicitation_response")
-_QUESTION_TOOLS = ("AskUserQuestion", "ExitPlanMode")
+            "idle_prompt": "idle", "question_asked": "question"}
+# The last two come from the OpenCode plugin, which also reports the answer.
+_CLOSED = {"elicitation_complete": "form", "elicitation_response": "form", "permission_closed": "permission",
+           "question_closed": "question"}
+QUESTION_TOOLS = ("AskUserQuestion", "ExitPlanMode",  # Claude Code
+                  "request_user_input",  # Codex
+                  "ask_user_question", "exit_plan_mode")  # Grok Build
 _PROMPTS = ("permission", "form")
 # Touched when the user or a tool answers. An agent's work says nothing about the chat's own question.
 _ANSWERED, _AGENT_WORKED = "answered", "agent-worked"
@@ -235,19 +270,27 @@ def _asks_to_wait(command: str, chat: str) -> bool:
                for part in re.split(r"[;&|\n]", command))
 
 
-def signal(folder: Path, event: dict[str, Any], started: float) -> None:
+def signal(folder: Path, event: dict[str, Any], started: float, app: str = "claude-code") -> None:
     """Save what one notification or question says that the chat waits for."""
     if not (found := _draft(folder)):
         return
     state, data = found
     notice, chat = event.get("notification_type"), folder.name
-    if notice in _FORM_CLOSED:
-        return clear_wait(data, chat, ("form",))
-    reason = "question" if event.get("tool_name") in _QUESTION_TOOLS else _NOTICES.get(notice)
+    if notice in _CLOSED:
+        left = event.get("still_open")  # Another prompt, or one of an agent.
+        if left != _CLOSED[notice]:
+            clear_wait(data, chat, (_CLOSED[notice],))
+        if left in CONFIRMED and not left_out(state):
+            put_wait(data, chat, state["harness_session"], app, left)
+        return
+    if event.get("hook_event_name") == "PermissionRequest":
+        reason = "permission"
+    else:
+        reason = "question" if event.get("tool_name") in QUESTION_TOOLS else _NOTICES.get(notice)
     # A finished task waits for nothing.
     if not reason or reason == "idle" and not state.get("open") or left_out(state):
         return
-    put_wait(data, chat, state["harness_session"], _CLAUDE, reason)
+    put_wait(data, chat, state["harness_session"], app, reason)
     # The answer can arrive while this process is still starting.
     for mark in (_ANSWERED, *([_AGENT_WORKED] if reason in _PROMPTS else [])):
         if (folder / mark).exists() and (folder / mark).stat().st_mtime >= started:
@@ -257,6 +300,8 @@ def signal(folder: Path, event: dict[str, Any], started: float) -> None:
 def after(adapter: Any, event: dict[str, Any]) -> None:
     """Update a chat's wait and names once the adapter has handled an event."""
     name, tool, agent = event["hook_event_name"], event.get("tool_name"), event.get("agent_id")
+    if name == "Stop" and event.get("reason") == "shutdown":
+        return  # Grok Build sends this one while it closes. SessionEnd says the same.
     folder = adapter.folder(event["session_id"])
     # A finished background agent also arrives as a prompt. Nobody typed it.
     if (agent and not tool or str(event.get("prompt") or "").lstrip().startswith("<task-notification>")
@@ -264,10 +309,12 @@ def after(adapter: Any, event: dict[str, Any]) -> None:
         return
     state, data = found
     if tool:
+        if adapter.reports_answers:
+            return  # Another call can finish while a prompt is open.
         arguments = event.get("tool_input") if isinstance(event.get("tool_input"), dict) else {}
         command = str(arguments.get("command") or "")
         # RealityRode's own commands can record a question, so their result must not clear it.
-        own = (agent and tool not in _QUESTION_TOOLS or adapter._own_call(command)
+        own = (agent and tool not in QUESTION_TOOLS or adapter._own_call(command)
                or _asks_to_wait(command, folder.name))
         (folder / (_AGENT_WORKED if own else _ANSWERED)).touch()
         return clear_wait(data, folder.name, _PROMPTS if own else None)
@@ -279,10 +326,27 @@ def after(adapter: Any, event: dict[str, Any]) -> None:
         (folder / _ANSWERED).touch()
         clear_wait(data, folder.name)
     if name != "SessionEnd" and not left_out(state):
-        if name == "Stop" and state.get("open"):
-            put_wait(data, folder.name, state["harness_session"], _CLAUDE, "turn_ended")
-        save_names(data, state["harness_session"], _CLAUDE, title=event.get("session_title"),
-                   place=(str(event.get("cwd") or ""), state["project"]))
+        try:
+            if name == "Stop" and state.get("open"):
+                put_wait(data, folder.name, state["harness_session"], adapter.app_id, "turn_ended")
+        finally:
+            save_names(data, state["harness_session"], adapter.app_id, title=adapter.title(event),
+                       place=(str(event.get("call_folder") or event.get("cwd") or ""), state["project"]))
+
+
+def wait_file(folder: Path) -> Path | None:
+    """Return where a chat's wait is saved, or None if it can't be."""
+    try:
+        found = _draft(folder)
+        return _path(found[1], WAITS, folder.name) if found else None
+    except OSError:
+        return None
+
+
+def closed(folder: Path) -> None:
+    """End a chat's wait when the application closes, for a hook that has no time to load its adapter."""
+    if found := _draft(folder):
+        clear_wait(found[1], folder.name)
 
 
 # Commands
