@@ -142,9 +142,12 @@ def test_one_task_is_one_record_and_a_reply_is_not_success(host, monkeypatch):
     assert host.runs() == []
     host.fire("SessionEnd")
     host.fire("SessionStart", session_id="another-session")
+    host.prompt(session_id="another-session")
+    assert host.runs() == []
+    host.fire("Stop", session_id="another-session")
     [run] = host.runs()
     assert run["outcome"] == "unknown" and run["role_id"] == "role-implementer"
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     assert len(host.runs()) == 1
 
 
@@ -196,7 +199,7 @@ def test_an_edit_after_completion_is_not_lost(host):
     host.command("complete", "--session", SESSION, "--outcome", "passed")
     host.edit()
     host.fire("SessionEnd")
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     assert [run["outcome"] for run in host.runs()] == ["passed", "unknown"]
 
 
@@ -336,10 +339,10 @@ def test_unreadable_input_is_reported(host, monkeypatch, capsys):
 
 def test_quiet_drafts_are_recorded_and_live_ones_are_left_alone(host):
     host.prompt()
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     assert host.runs() == []
     host.wait_a_day()
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     assert len(host.runs()) == 1
 
 
@@ -351,12 +354,126 @@ def test_an_abandoned_review_is_not_blamed_for_later_changes(host, moved):
     if not moved:
         (host.project / "a.py").write_text("changed by the reviewer")
     host.fire("Stop")
-    if moved:
-        (host.project / "a.py").write_text("changed later by someone else")
     host.fire("SessionEnd")
     host.fire("SessionStart", session_id="another-session")
+    if moved:
+        (host.project / "a.py").write_text("changed later by someone else")
+    host.fire("Stop", session_id="another-session")
     [run] = host.runs()
     assert run["compliant"] is moved and run["git_check"]["active"] is not moved
+
+
+def test_parallel_stops_record_once(host):
+    host.prompt()
+    host.fire("SessionEnd")
+
+    def stop(key):
+        return host.adapter().stop({"session_id": key})
+
+    with ThreadPoolExecutor(2) as pool:
+        assert list(pool.map(stop, ["first", "second"])) == [{}, {}]
+    assert len(host.runs()) == 1
+
+
+def test_an_interrupted_idle_sweep_does_not_wait_another_day(host, monkeypatch):
+    host.prompt()
+    host.wait_a_day()
+
+    def interrupt(*args, **kwargs):
+        raise SystemExit
+
+    with monkeypatch.context() as change:
+        change.setattr(claude_hook.Adapter, "_record", interrupt)
+        with pytest.raises(SystemExit):
+            host.adapter().stop({"session_id": "first"})
+        assert host.adapter().load(SESSION)["failures"] == 1
+    host.fire("Stop", session_id="second")
+    assert len(host.runs()) == 1 and not host.adapter().load(SESSION)["failures"]
+
+
+def test_interrupted_log_append_is_finished_by_another_chat(host, monkeypatch):
+    host.prompt()
+    host.fire("SessionEnd")
+
+    def crash(*args, **kwargs):
+        raise OSError("interrupted")
+
+    with monkeypatch.context() as change:
+        change.setattr(session_hook, "_append_run", crash)
+        host.fire("Stop", session_id="first")
+    assert host.session()["turn"] == 1 and not host.runs()
+    host.fire("SessionEnd", session_id="second")
+    host.fire("Stop", session_id="third")
+    assert [run["id"] for run in host.runs()] == [f"run-{SESSION}-1"]
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_late_record_reads_the_checkout_once(host, monkeypatch, changed):
+    from pipeline import git_enforcement
+
+    host.git("init", "-q")
+    host.git("commit", "-q", "--allow-empty", "-m", "start")
+    host.prompt()
+    host.fire("Stop")
+    host.fire("SessionEnd")
+    if changed:
+        (host.project / "new").touch()
+    teams = []
+    monkeypatch.setattr(team_directories, "match_team", lambda root, path: teams.append(path))
+    reads = []
+    snapshot = git_enforcement._snapshot_at_root
+
+    def count(*args, **kwargs):
+        reads.append(1)
+        return snapshot(*args, **kwargs)
+
+    monkeypatch.setattr(git_enforcement, "_snapshot_at_root", count)
+    host.fire("Stop", session_id="next")
+    assert reads == [1]
+    assert teams == [host.project]
+    assert host.runs()[0]["git_check"]["active"] is not changed
+
+
+def test_checkout_note_tracks_new_messages_and_abandonment(host):
+    host.git("init", "-q")
+    host.git("commit", "-q", "--allow-empty", "-m", "start")
+    host.prompt()
+
+    def listed():
+        other = dict(host.session(), session_id="other", claude_usage=None)
+        return bool(session_hook._shared_checkout(host.data, other))
+
+    assert listed()
+    host.command("complete", "--session", SESSION, "--outcome", "passed")
+    assert not listed()
+    old = time.time() - 2 * claude_hook.IDLE_SECONDS
+    os.utime(host.data / "role-sessions" / f"{SESSION}.json", (old, old))
+    host.prompt("Continue")
+    assert listed()
+    host.fire("SessionEnd")
+    assert not listed()
+
+
+def test_an_old_record_and_draft_are_not_read_for_the_checkout_note(host, monkeypatch):
+    host.git("init", "-q")
+    host.git("commit", "-q", "--allow-empty", "-m", "start")
+    host.prompt()
+    record, folder = host.data / "role-sessions" / f"{SESSION}.json", host.adapter().folder(SESSION)
+    other = dict(host.session(), session_id="other", claude_usage=None)
+    old = time.time() - 2 * session_hook._UNRECORDED_SECONDS
+    for path in (record, *folder.iterdir()):
+        os.utime(path, (old, old))
+    read, real = [], Path.read_text
+
+    def count(path, *args, **kwargs):
+        read.append(path)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", count)
+    assert not session_hook._shared_checkout(host.data, other)
+    assert record not in read and folder / "state.json" not in read
+    os.utime(folder / "state.json")
+    assert session_hook._shared_checkout(host.data, other)
 
 
 def test_parallel_tool_events_from_separate_processes_are_all_kept(host):
@@ -652,7 +769,7 @@ def test_a_session_resumed_during_a_sweep_is_left_alone(host, monkeypatch):
         return real(self, key)
 
     monkeypatch.setattr(claude_hook.Adapter, "lock", lock)
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     assert host.runs() == []
 
 
@@ -662,23 +779,23 @@ def test_an_interrupted_record_is_not_repeated(host, monkeypatch):
     host.fire("SessionEnd")
     with monkeypatch.context() as change:
         change.setattr(claude_hook.Adapter, "_clear", lambda *_: (_ for _ in ()).throw(PermissionError("in use")))
-        assert "try again" in host.fire("SessionStart", session_id="another-session")["systemMessage"]
+        assert "try again" in host.fire("Stop", session_id="another-session")["systemMessage"]
     assert len(host.runs()) == 1
-    assert host.fire("SessionStart", session_id="another-session") == {}
+    assert host.fire("Stop", session_id="another-session") == {}
     assert len(host.runs()) == 1
     # Work after the interruption still gets a record.
     host.edit("later")
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     assert len(host.runs()) == 2
 
 
 def test_drafts_that_cannot_be_recorded_do_not_block_others(host):
     for number in range(4):
         host.prompt(session_id=f"s{number}")
-        host.fire("SessionEnd", session_id=f"s{number}")
+        claude_hook.session_end.mark(host.adapter().folder(f"s{number}"))
     for number in range(3):
         (host.data / "role-sessions" / f"s{number}.json").unlink()
-    messages = [host.fire("SessionStart", session_id="another-session").get("systemMessage", "") for _ in range(4)]
+    messages = [host.fire("Stop", session_id="another-session").get("systemMessage", "") for _ in range(4)]
     assert [run["id"] for run in host.runs()] == ["run-s3-1"]
     assert "try again" in messages[0] and "gave up recording 3" in messages[2] and messages[3] == ""
 
@@ -707,7 +824,7 @@ def test_a_draft_from_another_teams_project_is_recorded(host, monkeypatch):
     monkeypatch.setattr(team_directories, "match_team", match)
     monkeypatch.setattr(claude_hook.Adapter, "harness", harness)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(other))
-    assert host.fire("SessionStart", session_id="another-session") == {}
+    assert host.fire("Stop", session_id="another-session") == {}
     assert len(host.runs()) == 1 and seen[0][0] == host.project.resolve()
     assert Path.cwd().resolve() == other.resolve()
 
@@ -720,10 +837,10 @@ def test_a_deleted_project_is_still_recorded(host):
     os.chdir(other)
     shutil.rmtree(host.project)
     host.monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(other))
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     assert host.runs() == []  # The folder can still come back.
     host.wait_a_day()
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     assert len(host.runs()) == 1
 
 
@@ -743,7 +860,7 @@ def test_a_record_says_that_the_project_is_gone(host, monkeypatch, command, repl
         assert host.command("complete", "--session", SESSION, "--outcome", "unknown")[0] == 0
     else:
         host.wait_a_day()
-        host.fire("SessionStart", session_id="another-session")
+        host.fire("Stop", session_id="another-session")
     [run] = host.runs()
     assert "Git check skipped: the project folder no longer exists" in run["reason"] and run["compliant"]
 
@@ -758,10 +875,10 @@ def test_a_folder_that_comes_back_is_still_checked(host, monkeypatch):
     os.chdir(host.project.parent)
     away = host.project.rename(host.project.with_name("away"))
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(host.project.parent))
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     assert host.runs() == []
     away.rename(host.project)
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     [run] = host.runs()
     assert run["git_check"]["active"] and not run["compliant"]
 
@@ -780,7 +897,7 @@ def test_a_deleted_project_inside_a_checkout_is_still_recorded(host, monkeypatch
     shutil.rmtree(host.project)
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(host.project.parent))
     host.wait_a_day()
-    assert "systemMessage" not in host.fire("SessionStart", session_id="another-session")
+    assert "systemMessage" not in host.fire("Stop", session_id="another-session")
     assert len(host.runs()) == 1
 
 
@@ -795,9 +912,9 @@ def test_a_task_that_was_given_up_can_still_be_completed(host, monkeypatch):
     with monkeypatch.context() as broken:
         broken.setattr(session_hook, "_directory_route", lambda *_: (_ for _ in ()).throw(ValueError("refused")))
         for _ in range(claude_hook.SWEEP_ATTEMPTS):
-            reply = host.fire("SessionStart", session_id="another-session")
+            reply = host.fire("Stop", session_id="another-session")
     assert "gave up recording 1" in reply["systemMessage"]
-    assert "systemMessage" not in host.fire("SessionStart", session_id="another-session") and host.runs() == []
+    assert "systemMessage" not in host.fire("Stop", session_id="another-session") and host.runs() == []
     assert host.command("complete", "--session", SESSION, "--outcome", "unknown")[0] == 0
     [run] = host.runs()
     assert run["outcome"] == "unknown"
@@ -824,7 +941,7 @@ def test_a_shell_write_in_a_subfolder_project_is_checked(host):
     (app / "a.py").write_text("written through the shell")
     host.fire("Stop")
     host.fire("SessionEnd")
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     [run] = host.runs()
     assert run["git_check"]["active"] and not run["compliant"]
 
@@ -834,7 +951,7 @@ def test_a_skipped_git_check_says_why(host):
     host.git("commit", "-q", "--allow-empty", "-m", "start")
     host.prompt()
     host.fire("SessionEnd")
-    host.fire("SessionStart", session_id="another-session")
+    host.fire("Stop", session_id="another-session")
     assert "Git check skipped: the session ended before" in host.runs()[0]["reason"]
 
 
