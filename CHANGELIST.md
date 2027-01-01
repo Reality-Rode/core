@@ -1,32 +1,33 @@
 <!-- claude-projects-attribution: {"github_login":"Blhester"} -->
-_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6Wg1FkG42Z7gtEjZVPvqUQ2Mt)_
+_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6WgV5ZYNVYxjBRHjazpYp8MMv)_
 
 ## Summary
 
-A project that starts RealityRode sessions by hand can now block changes in a Claude Code chat until the chat has started one. The refusal gives the exact command, so an agent can go on by itself. It is off until a project adds the hooks.
+One feature is built by many sessions and roles, and nothing connected them. A session can now name its feature when it starts, and the Projects page groups by it.
 
 ## Changes
 
-- A new project hook, `session_gate`, refuses edits, commands that could change something and unknown tools while the chat has no open session. Reading and RealityRode's own session commands still work.
-- The session must name the chat with `--claude-session`, so its work and token use can be matched. A helper agent can use its chat's session or its own.
-- After a session is recorded, the next change needs a new one.
-- After changes, Claude is reminded once to record the work. It can then stop with an unfinished task.
-- `gate setup` prints the settings to add to a project. It changes nothing.
-- `realityrode.py session record` splits a plain list such as `read_file,edit_file` into separate actions.
+- `admit --feature "<name or ID>"` joins a feature. An unknown name is refused with a list of likely matches, unless `--new-feature` is given, so a spelling difference does not split a feature.
+- Without `--feature`, a new session takes the last feature of its chat, a helper agent takes its chat's, and a reviewer admitted with `--reviews` takes the author's.
+- `session_hook features` lists the features. `session_hook feature --session <id> --feature <name or ID>` sets or corrects one on a session that already exists, such as one that a hook started.
+- The Projects page uses a session's own feature before its run or branch. A move made on the page still comes first.
 
 ## Why
 
-Projects that keep the manual start had only a written instruction, and chats skipped it. The plugin is the alternative, but in a game project it stops at the first edit until the user approves the folders, which halts an unattended chat. With this check, agents still name their own role and folders.
+In one organization, 393 of 456 sessions had no workflow run ID, so the cost and the roles of a feature could not be seen. The run ID could not be used for this, because a run ID that differs from the session ID marks an agent's session and changes its role choice.
+
+A session with recorded turns cannot change feature through `admit`, because its cost cannot be split.
 
 ## Subsystem Impact
 
-- **Claude Code only.** Nothing changes for projects that don't add the hooks, and the plugin stays as it is.
-- **Not covered:** chats started in another folder, and changes made without Claude Code's own tools.
-- **Existing chats:** once the hooks are added, an open chat needs a new session before its next change.
-- **Speed:** each checked call took about 0.6 to 1 second in a quick test on Windows. It was not timed with hundreds of records.
-- **Checks:** on Windows, the 14 new tests and 312 existing hook and plugin tests passed. One new test failed on Linux because of its own setup. That is fixed, and all 14 passed there, also on this commit. GitHub's checks passed on the earlier version, [PR 262](https://github.com/Reality-Rode/core/pull/262). It has not been tried in a real Claude Code chat.
-- GPT-6.3 Astra wrote the code and tests, and Claude reviewed them.
+- **`session_hook` and the hooks that use it:** one more saved field. Roles, limits and steps stay the same.
+- **Projects page:** its cache is rebuilt once.
+- **Cost and efficiency, Activity:** not changed here. Cost by feature follows separately.
+
+Reading session records for this is limited to the 64 newest unread ones per start, so a chat does not wait long in a large organization.
+
+This replaces #266 with one signed commit. All 18 GitHub checks passed there.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
-https://claude.ai/code/session_01Cg5gedqEUYxLR7qqoMFDq5
+https://claude.ai/code/session_01Cg5geeQpZaABgZYYiKWfLC
