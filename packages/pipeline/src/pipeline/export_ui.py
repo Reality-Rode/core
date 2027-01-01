@@ -31,7 +31,7 @@ from .injection_benchmark import (
     run_benchmark as run_injection_benchmark,
     write_report as write_injection_benchmark_report,
 )
-from .injector import reuse_frontmatter
+from .injector import reuse_frontmatter, reuse_knowledge
 from .live_catalog import finish_workflow, load_workflow_runs, project_knowledge, project_workflow_history
 from .org_resolver import confined_path
 from .outcomes import WriterKeys, load_outcomes, outcome_evals, read_writer_keys
@@ -96,6 +96,7 @@ def _project_team(org: Any) -> Any:
 
 
 @reuse_frontmatter()
+@reuse_knowledge()
 @reuse_session_records()
 def export_ui(
     dest: Path,
