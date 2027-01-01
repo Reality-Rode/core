@@ -3,7 +3,7 @@ _Requested by **Benjamin** · [project thread](https://claude.ai/code/project/ch
 
 ## Summary
 
-Starting a chat in a project with many saved sessions now takes about half as long. In Benjamin's RTS Studio project, RealityRode's part fell from about 9.4 seconds to between 4.3 and 5.2. GPT-6.3 Astra wrote the code, and Claude reviewed it.
+Starting a chat in a project with many saved sessions now takes about half as long. In one such project, RealityRode's part fell from about 9 seconds to about 5. In Codex, the plugin's own check also works under roles that may not edit. GPT-6.3 Astra wrote the code, and Claude reviewed it.
 
 ## Changes
 
@@ -11,26 +11,29 @@ Starting a chat in a project with many saved sessions now takes about half as lo
 - The cache holds session IDs, roles, checkout folders, file dates and file sizes. It holds no task or chat text. If it is missing, damaged or can't be written, the check reads the session files as before.
 - Knowledge file headers with the same text are parsed once per run. Each reader gets its own copy.
 - The safety checks on team folders still run on every call.
+- A role with limits may run the plugin's check command together with commands that only read, in one call. Anything else joined to it is still refused.
 
 ## Why
 
-Every new chat read all sessions changed in the last 24 hours. In RTS Studio these were up to 348 files and 644 MB. The same knowledge headers were also parsed many times.
+Every new chat read all sessions changed in the last 24 hours. In a busy project that is hundreds of megabytes. The same knowledge headers were also parsed many times.
 
-| Message hook on Benjamin's PC, same copy of the records | Time |
+| Message hook on Windows, a project with many sessions | Time |
 |---|---|
-| Before | 15.7, 9.6 and 9.2 s |
-| After, first run without a cache | 7.6 s |
-| After, with the cache | 5.2 and 4.3 s |
+| Before | about 9 s |
+| After, first run without a cache | about 8 s |
+| After, with the cache | about 5 s |
 
-The first run before the change was probably slower because Windows had not read the files yet. The first look through a project's untracked files can still be slow after a restart.
+The first look through a project's untracked files can still be slow after a restart.
 
-Checks on Linux: 395 affected tests passed and 2 were skipped. All 25 tests in the real Codex 0.180.0 passed. On Windows, the four new tests fail on the old code and pass on the new code.
+Codex often reads the check's instructions and runs the check in one call. Roles that may not edit refused that call, so the check could fail right after setup.
+
+Checks on Linux: 395 affected tests passed and 2 were skipped. All 25 tests in the real Codex 0.180.0 passed. On Windows, the new tests for the faster start fail on the old code and pass on the new code. So do 10 of the 11 new test cases for the check. The other one protects something that already worked.
 
 ## Subsystem Impact
 
 - **All chat apps and `session_hook`:** faster start, with the same output.
 - **Records:** one new derived file per organization. It can be deleted at any time.
-- **Codex plugin:** its setup does not have to be repeated.
+- **Codex plugin:** its setup does not have to be repeated. OpenCode and Grok Build get the same change for the check.
 - **Dashboard and Studio:** not affected.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

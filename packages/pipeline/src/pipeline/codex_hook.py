@@ -74,8 +74,31 @@ class AskInChat(claude_hook.Adapter):
 
         if not self.launcher:
             return False
-        rest = plain(command).removeprefix(plain(" ".join([*self.launcher[:-1], "doctor"])))
-        return rest != plain(command) and re.fullmatch(r"(?: --session [\w-]+)?", rest) is not None
+        doctor = plain(" ".join([*self.launcher[:-1], "doctor"]))
+
+        def matches(text: str) -> bool:
+            rest = plain(text).removeprefix(doctor)
+            return rest != plain(text) and re.fullmatch(r"(?: --session [\w-]+)?", rest) is not None
+
+        if matches(command):
+            return True
+
+        # Codex can read the check skill and run doctor in one call. Quotes must close within each part.
+        parts = re.split(r"\r?\n|;|(?<!&)&&(?!&)", command)
+        if len(parts) == 1:
+            return False
+        found = False
+        for part in parts:
+            if not part.strip():
+                continue
+            if (re.search(r"""[#`\r]|[@\\^]["']|[\\^]\s*$|--%|[\u2018-\u201f]""", part)
+                    or not re.fullmatch(r"""(?:[^"']|"[^"]*"|'[^']*')*""", part)):
+                return False
+            if matches(part):
+                found = True
+            elif not claude_hook._only_reads(part):
+                return False
+        return found
 
     # A permission ends with the task or role it was given for.
 
