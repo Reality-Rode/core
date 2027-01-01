@@ -73,5 +73,5 @@ def test_prompts_and_questions_show_until_they_are_answered(codex, installed):  
     for reason, found in seen.items():
         assert [(wait["reason"], wait["app"], wait["session"]) for wait in found] == [(reason, "codex", thread)]
     assert waits() == []
-    [name] = [json.loads(path.read_text(encoding="utf-8")) for path in (installed / "chat-names").glob("*.json")]
-    assert (name["title"], name["session"]) == ("Login form", thread)
+    # Nothing says whether a user or the app wrote the thread's name.
+    assert not any("Login" in path.read_text(encoding="utf-8") for path in (installed / "chat-names").glob("*.json"))

@@ -150,20 +150,6 @@ class Adapter(AskInChat):
         return text if state["parent"] else (
             f"{text}\n- These commands save records outside the project. If the sandbox stops one, ask the user to allow it.")
 
-    def title(self, event: dict[str, Any]) -> object:
-        """Return the name that the user or the Codex app gave the thread."""
-        path = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex") / "session_index.jsonl"
-        thread = event["session_id"]
-        for line in reversed(_tail(path) if path.is_file() else []):
-            if thread.encode() in line:
-                try:
-                    item = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(item, dict) and item.get("id") == thread:
-                    return item.get("thread_name")
-        return None
-
     def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
         if event.get("source") != "compact":  # The user may have stopped trusting the hook since.
             for mark in self.root.glob(f"{claude_hook._identifier(event, 'session_id')}*/{EDIT_CHECK}"):  # Agents' too.

@@ -90,6 +90,7 @@ class Adapter:
     # Events that only say what the chat waits for. Claude Code's plugin sends its own to `chat_signals`.
     notices: tuple[str, ...] = ()
     question_tool: str | None = "AskUserQuestion"  # The tool that shows the user a question.
+    reports_answers = False  # Whether notices also say that a prompt or question was answered.
     other_tools = _OTHER_TOOLS
     context_limit: int | None = None
 
