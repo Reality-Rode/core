@@ -821,6 +821,9 @@ def test_paths_are_relative_to_the_top_of_the_repository(host):
     "git diff main | head -20", "git status && git log --oneline -5", "cat src/a.py", "rg -n 'a b' src 2>/dev/null",
     "Get-Content src/a.py", "ls -la; pwd", "git diff 2>&1", 'rg "foo|bar" src', 'git log --format="%h | %s"',
     "git --no-pager diff", 'grep -rn "def f(" src', "git branch --show-current", "git show --stat 2> /dev/null",
+    "sed -n '1,80p' src/a.py", "nl -ba src/a.py | sed -n 5p", "find . -name '*.py' -not -path './data/*'",
+    "find src -maxdepth 2 -type f | head", "git diff HEAD^ -- src", "Get-Content -Raw src/a.py | Select-Object -First 80",
+    "Get-ChildItem -Recurse -File | Sort-Object Length | Select-Object FullName,Length | Format-Table",
 ])
 def test_a_reviewer_can_read_through_the_shell(host, command):
     host.prompt(REVIEW)
@@ -832,6 +835,11 @@ def test_a_reviewer_can_read_through_the_shell(host, command):
     "echo x > a.py", "git commit -m x", "git -C . status", "git diff --output=a", "git diff --outp a", 'git diff "--out"put=a',
     "git diff --out\\put=a", "git diff --ext-diff", "git grep -Oless x", "git grep --open-files-in-pager=x y", "rg --pre x y",
     "cat a | tee b", "cat a & rm b", "cat $(rm a)", "cat `rm a`", "cat a\nrm b", "ls;", "", "sed -i s/a/b/ a", "find . -delete",
+    "sed -n 1p -i a", "sed -n '1p' \"-\"i a", "sed -n '1,5w b' a", "sed -n 1e a", "sed -n -f a b", "sed -n 1p *", "sed 1p a", "sed -n",
+    "find . -exec rm a", "find . -name a '-delete'", "find . -fprint a", "find *", "find \\-delete", "find . -ok rm a",
+    "Get-Content a | Select-Object { rm b }", "Get-Content a | Out-File b", "sort -o a b",
+    "sed -n 1p a,-i", "sed -n 1p 'a',-i", "sed -n 1p a,'-i'", "find .,-delete", "find . -name a,-delete", "git diff a,--output=b",
+    "rg x a,--pre=b", "sed -n 1p ^-i a", "find . ^-delete", "git diff --o^utput=a", "git diff ^--output=a",
     "pytest", "cat a 2>b", "cat a 2>&1x", "Get-Content a | Set-Content b", "ls (rm a)", "& rm a",
     # Quotes that end earlier in one shell than in another, or that still run something.
     'echo \\"; rm x; echo "a"', 'echo "a\u201d; rm x; echo \u201cb"', 'echo "$(rm x)"', 'echo "a" ; rm x ; echo "b"',

@@ -42,7 +42,14 @@ def mark_end():
         # The end of an agent is not the end of the session that owns it.
         if not event.get("agent_type") and re.match(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z", event["session_id"]):
             root = records_location.record_root(records_location.Path(CHECKOUT))
-            session_end.mark(root / "data" / "grok-sessions" / event["session_id"])
+            folder = root / "data" / "grok-sessions" / event["session_id"]
+            session_end.mark(folder)
+            try:
+                from pipeline import chat_signals
+
+                chat_signals.closed(folder)
+            except Exception:  # Only the dashboard would show an old wait.
+                pass
             return True
     except Exception:  # The adapter reports what is wrong.
         pass

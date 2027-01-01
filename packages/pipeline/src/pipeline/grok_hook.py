@@ -26,11 +26,14 @@ _KNOWLEDGE = re.compile(r"(?:mcp__)?(?:plugin_realityrode_)?realityrode[-_]knowl
 
 class Adapter(claude_hook.Adapter):
     app = "Grok Build"
+    app_id = "grok-build"
     provider = "xai"
     module = "pipeline.grok_hook"
     drafts = "grok-sessions"
     events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
-              "SubagentStart", "SubagentStop", "PostCompact", "Stop", "SessionEnd")
+              "SubagentStart", "SubagentStop", "PostCompact", "Stop", "StopCancelled", "SessionEnd")
+    notices = ("Notification",)
+    question_tool = "ask_user_question"
     # Tools that cannot change project files themselves. An agent they start has its own role.
     other_tools = (
         "ask_user_question", "enter_plan_mode", "exit_plan_mode", "get_command_or_subagent_output", "grep",
@@ -80,6 +83,15 @@ class Adapter(claude_hook.Adapter):
     @staticmethod
     def _is_agent(event: dict[str, Any]) -> bool:
         return bool(event.get("agent_type"))
+
+    def title(self, event: dict[str, Any]) -> object:
+        """Return the title that the user gave the chat. Grok Build's own can repeat the first message."""
+        try:
+            path = Path(str(event.get("transcript_path") or "")).with_name("summary.json")
+            summary = json.loads(path.read_text(encoding="utf-8"))
+            return summary.get("generated_title") if summary.get("title_is_manual") is True else None
+        except (AttributeError, OSError, ValueError):
+            return None
 
     # The role pack waits for a tool result
 

@@ -31,7 +31,7 @@ from .edit_requests import WRITER, asks_for_a_change, rules_out_edits, without_p
 from .folder_access import INTERACTIVE_POLICY, prepare_request
 from .usage import bind
 from .injector import (
-    _parse_frontmatter, build_pack, injection_tags, normalize_provider, read_knowledge_once, resolve_model_hint_source,
+    _extract_body, _parse_frontmatter, build_pack, injection_tags, normalize_provider, read_knowledge_once, resolve_model_hint_source,
     runtime_document, sanitize_handoff,
 )
 from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, session_commits, studio_worktrees
@@ -1451,14 +1451,6 @@ def _phrase_in(norm_task: str, phrase: str) -> bool:
     return re.search(r"(?<![a-z0-9])" + re.escape(p) + r"(?![a-z0-9])", norm_task) is not None
 
 
-def _body_of(text: str) -> str:
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) == 3:
-            return parts[2]
-    return text
-
-
 def _as_list(value: Any) -> list[str]:
     if value is None:
         return []
@@ -1686,7 +1678,7 @@ def _best_role(
     for r in roles:
         tag_tokens = _content_tokens(" ".join(_as_list(r.get("tags")) + _as_list(r.get("allowed_tags"))))
         contract_tokens = _content_tokens(str(r.get("output_contract") or ""))
-        body_tokens = _content_tokens(_body_of(str(r.get("text") or "")))
+        body_tokens = _content_tokens(_extract_body(str(r.get("text") or "")))
         policy_tokens: set[str] = set()
         policy_labels: dict[str, str] = {}
         for pid in _as_list(r.get("required_ids")):

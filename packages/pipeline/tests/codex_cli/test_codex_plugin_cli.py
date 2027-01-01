@@ -267,7 +267,8 @@ def test_the_agent_can_complete_its_task(codex, installed):
         if request.result("complete"):
             return [text("done")]
         [line] = [line for line in request.sent.splitlines() if "--outcome <passed|failed|unknown>" in line]
-        return [call("complete", "exec_command", cmd=line.split("`")[1].replace("<passed|failed|unknown>", "passed"))]
+        command = line.split("`")[1].replace("<passed|failed|unknown>", "passed").replace("<short-name-with-dashes>", "login-form")
+        return [call("complete", "exec_command", cmd=command)]
 
     run = codex.run("Implement the login form", script)
     assert "Recorded with outcome passed" in run.requests[-1].result("complete")

@@ -238,3 +238,9 @@ def test_an_implementer_and_a_reviewer_leave_linked_records(host):  # noqa: F811
         host.fire("SubagentStop", agent_id=name)
     assert [row["role_id"] for row in host.runs()] == ["role-implementer", "role-reviewer"]
     assert {host.session(f"{SESSION}-{name}")["workflow_run_id"] for name in ("implementer", "reviewer")} == {SESSION}
+
+
+def test_dashes_in_a_role_field_keep_its_agent_read_only():
+    source = "---\nid: role-checker\ntype: role\ndescription: Checks --- then reports\nforbidden: [edit-code]\n---\n\nYou check the work.\n"
+    plain = source.replace(" --- ", " ")
+    assert claude_agents.describe(source)[1:] == claude_agents.describe(plain)[1:]

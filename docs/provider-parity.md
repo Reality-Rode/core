@@ -26,7 +26,7 @@ Which RealityRode features and fixes work in each application, and what is missi
 | Token use for each agent | **Works** after its optional setup. Run | **Works** with the plugin, inside the RealityRode folder. Run: an agent's turn is linked to its own record | **Works** with the plugin. Run |
 | Large-session warning during the work | **Works** after its optional setup. Run | **Works** with the [plugin](codex.md), without extra setup. Run: `test_codex_plugin_cli.py` | **Works** with the plugin. Run: one warning at 105,000 tokens |
 | Warning only when history was really inherited ([#147](https://github.com/Reality-Rode/core/issues/147)) | **Missing.** Read: `meter_telemetry` never reports inherited history for Claude Code. See [reasons](#gaps-that-stay-for-now) | **Works** with [pull request 163](https://github.com/Reality-Rode/core/pull/163), which reports its own runs. Not repeated here | **Missing.** Read: `meter_telemetry` never reports inherited history for OpenCode |
-| Chat names and waiting chats on the Projects page | **Works.** Run: `test_chat_signals_cli.py` | **Missing.** Read: the adapter leaves these out | **Missing.** Read: the adapter leaves these out |
+| Chat names and waiting chats on the Projects page | **Works.** Run: `claude_code/test_chat_signals_cli.py` | **Works** with the plugin, except for titles: Codex does not say who wrote one. Run: `codex_cli/test_codex_chat_signals_cli.py` | **Works** with the plugin, except for titles: OpenCode writes them from the first message. Run: `opencode_cli/test_opencode_chat_signals_cli.py` |
 | Install, health check, update and removal in one guide | **Works.** Run: `test_claude_plugin_cli.py` | **Works.** Run: the [guide](codex.md)'s commands, on Linux and Windows | **Works.** Run: the [guide](opencode.md)'s commands |
 | Project instructions and the workflow skill found | **Works.** Run | **Works.** Run: `AGENTS.md` and the skill reached the model | **Works.** Run: `AGENTS.md` and the skill reached the model |
 | Model suggestions that say when a provider has none | **Works.** Run: `anthropic` has suggestions | **Works.** Run: `openai` has suggestions | **Works.** Run: `xai` has suggestions. `google`, `openrouter` and `opencode` report `none` |
@@ -49,7 +49,7 @@ Grok Build was added after this check. It was tested on its own, offline, with v
 | Each role available as its own agent | **Missing** |
 | Token use | **Missing.** It shows as unavailable |
 | Large-session warning during the work | **Works.** Run |
-| Chat names and waiting chats on the Projects page | **Missing** |
+| Chat names and waiting chats on the Projects page | **Works.** Only a title that you gave the chat is used. Run: `grok_cli/test_grok_chat_signals_cli.py` |
 | Knowledge server | **Works.** Run |
 
 Grok Bot is a different application. It has no hooks, so none of this applies to it.

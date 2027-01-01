@@ -13,6 +13,8 @@ from typing import Any, Callable
 
 import knowledge.mcp_server as mcp
 
+from .injector import split_frontmatter
+
 
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
@@ -37,8 +39,8 @@ def accept_note(note_id: str, proposals_dir: Path, knowledge_dir: Path) -> Path:
         raise FileNotFoundError(str(path))
     import yaml
     content = path.read_text(encoding="utf-8")
-    parts = content.split("---", 2)
-    meta = yaml.safe_load(parts[1]) if len(parts) == 3 else None
+    sections = split_frontmatter(content)
+    meta = yaml.safe_load(sections[0]) if sections else None
     if not isinstance(meta, dict) or meta.get("id") != note_id:
         raise ValueError("proposal id mismatch")
     target = knowledge_dir / f"{note_id}.md"
