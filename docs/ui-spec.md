@@ -94,7 +94,7 @@ Only chats that use the plugin for [Claude Code](claude-code.md), [Codex](codex.
 - In Claude Code a permission prompt shows after about six seconds, because it is reported only then.
 - In Codex and OpenCode, RealityRode's own question about a call is a normal reply that asks you to send `allow` and a code. Such a chat is listed under **May be waiting**.
 - After you deny a prompt in Claude Code, the chat stays listed until you send it a message. In Codex it stays listed until the reply ends.
-- In Claude Code, Codex and Grok Build several calls can run at once. If one ends while another still asks you for permission, the chat can leave the list too early.
+- In Claude Code, Codex and Grok Build several calls can run at once. If one ends while another still asks you something, the chat can leave the list too early.
 - If Claude Code or Codex closes without ending the chat, the chat stays listed as described above. OpenCode and Grok Build take it off the list when they close normally.
 
 A waiting chat is one small file in `waiting` inside the organization's data folder. It holds the session ID, the app, the kind of wait and the time, and nothing that was said. It is not part of exports, organization packs or [record backups](record-backups.md). The names in `chat-names` are part of record backups on your computer, but not of exports or packs.

@@ -150,6 +150,9 @@ class Adapter(AskInChat):
         return text if state["parent"] else (
             f"{text}\n- These commands save records outside the project. If the sandbox stops one, ask the user to allow it.")
 
+    def title(self, event: dict[str, Any]) -> object:
+        return None  # Nothing says whether the user or the app wrote a thread's name.
+
     def session_start(self, event: dict[str, Any]) -> dict[str, Any]:
         if event.get("source") != "compact":  # The user may have stopped trusting the hook since.
             for mark in self.root.glob(f"{claude_hook._identifier(event, 'session_id')}*/{EDIT_CHECK}"):  # Agents' too.

@@ -569,10 +569,11 @@ def other(chat, monkeypatch, capsys):
     (grok_hook, "grok-build", ("Notification", {"notification_type": "permission_prompt", "message": "PRIVATE"}))])
 def test_other_applications_save_names_and_waits_too(chat, other, monkeypatch, capsys, module, app, asked):
     _grok_title(chat)
-    known = {"transcript_path": str(chat.root / "updates.jsonl")}
+    known = {"transcript_path": str(chat.root / "updates.jsonl"), "session_title": "Implement the login form"}
     call = {"tool_name": "run_terminal_command" if module is grok_hook else "Bash", "tool_use_id": "1", "tool_input": {"command": "ls"}}
     other(module, "UserPromptSubmit", prompt="Implement the login form", **known)
     assert chat.wait() is None
+    assert "Implement the" not in json.dumps(chat.names())  # It can repeat the first message.
     if module is grok_hook:  # The others don't say who wrote a title.
         assert chat.names()["title"] == "Login work" and chat.names()["app"] == app
     assert other(module, asked[0], **asked[1]) == {}
@@ -617,6 +618,39 @@ def test_an_unusable_wait_folder_keeps_the_role_in_opencode(chat, other):
     _link(chat.data / "waiting", chat.root)
     reply = other(opencode_hook, "UserPromptSubmit", prompt="Implement the login form")
     assert Path(reply["context_file"]).is_file() and "waiting_file" not in reply
+
+
+def test_a_lock_that_stays_held_delays_a_hook_only_briefly(chat):
+    chat.prompt()
+    code = ("import sys, pathlib\nfrom pipeline.session_management import session_file_lock\n"
+            "with session_file_lock(pathlib.Path(sys.argv[1]), 'waiting'):\n    print('held', flush=True)\n    sys.stdin.read()")
+    with subprocess.Popen([sys.executable, "-c", code, str(chat.data)], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+        assert holder.stdout.readline().strip() == b"held"
+        start = time.monotonic()
+        chat.fire("Stop", session_title="Login work")
+        assert time.monotonic() - start < 8  # Codex allows 10 seconds.
+        assert chat.wait() is None and chat.names()["title"] == "Login work"
+        holder.stdin.close()
+    chat.fire("Stop")
+    assert chat.reason() == "turn_ended"
+
+
+@pytest.mark.parametrize("folder", ["waiting", "chat-names"])
+def test_a_folder_without_write_access_fails_at_once(chat, folder):
+    (chat.data / folder).mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        subprocess.run(["icacls.exe", str(chat.data / folder), "/deny", "*S-1-1-0:(WD)"], check=True, capture_output=True)
+    elif os.geteuid() == 0:
+        pytest.skip("root can write everywhere")
+    else:
+        (chat.data / folder).chmod(0o500)
+    start = time.monotonic()
+    with pytest.raises(OSError):
+        if folder == "waiting":
+            chat_signals.put_wait(chat.data, "1", SESSION, "codex", "question")
+        else:
+            chat_signals.save_names(chat.data, SESSION, "codex", name="a-name")
+    assert time.monotonic() - start < 8
 
 
 def test_a_name_and_a_title_saved_at_once_are_both_kept(chat):

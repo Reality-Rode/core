@@ -58,7 +58,7 @@ The plugin must be installed, because an agent file can't remove Codex's edit to
 
 ## Update
 
-Follow [the update steps](claude-code.md#update), then start a new Codex session. If the release notes mention the Codex plugin, also repeat steps 2 to 4. Codex keeps its own copy of the plugin's files.
+Follow [the update steps](claude-code.md#update), then start a new Codex session. If the release notes mention the Codex plugin, also close your Codex sessions and repeat steps 2 to 4. Codex then skips all RealityRode hooks until you trust them again. It keeps its own copy of the plugin's files.
 
 ## Remove
 
