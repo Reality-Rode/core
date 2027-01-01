@@ -148,7 +148,7 @@ class Adapter(AskInChat):
     def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
         text = super().context(key, state, reply)
         return text if state["parent"] else (
-            f"{text}\n- These commands save records outside the project. If the sandbox stops one, ask the user to allow it.")
+            f"{text}\n- These commands write outside the project. If the sandbox stops one, ask the user to allow it.")
 
     def title(self, event: dict[str, Any]) -> object:
         return None  # Nothing says whether the user or the app wrote a thread's name.
