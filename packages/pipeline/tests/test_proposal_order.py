@@ -206,6 +206,14 @@ def test_either_proposal_for_a_role_satisfies_a_workflow(org):
     assert move_proposal(org.knowledge_dir, flow, 2, order(org), org)[1] == flow == order(org)[1]
 
 
+def test_a_role_is_tested_with_its_proposed_policies(org):
+    policy, role, _ = chain(org)
+    review = get_proposal(org.knowledge_dir, role, include_preview=True, org=org)
+    assert review["dry_run_summary"]["newly_failing"] == [] and list(review["diffs"]) == ["roles/role-new.md"]
+    discard_proposal(org.knowledge_dir, policy)
+    assert get_proposal(org.knowledge_dir, role, include_preview=True, org=org)["dry_run_summary"]["newly_failing"]
+
+
 def test_a_workflow_cannot_use_a_proposed_role_that_starts_later(org):
     flow_role = stage(org, "role", "role-new")
     flow = stage(org, "workflow", "flow-new", steps=["role-new"])

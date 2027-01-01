@@ -710,6 +710,12 @@ def preview_proposal(
             shutil.copytree(edir, tmp_edir)
         else:
             tmp_edir.mkdir(parents=True, exist_ok=True)
+        if kind == "role":
+            from .proposal_order import proposed_files, references
+
+            # The role can't be approved before its proposed policies, so test it as if they were live.
+            for proposed_relpath, text in proposed_files(kdir, references(kind, new_fm)).items():
+                _atomic_write_text(_confined_path(tmp_kdir, proposed_relpath), text)
 
         scope = org.manifest.active_roles if kind == "policy" and org and org.manifest else None
         with reuse_snapshot_docs(tmp_kdir):

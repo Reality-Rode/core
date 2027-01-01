@@ -42,7 +42,11 @@ export function holdReasons(
   const ahead = new Set(approved);
   for (const item of [...items].sort(approvalOrder)) {
     const review = reviews[item.id];
-    const hold = review ? holdReason(review, items, organization, nameOf, recordName, ahead) : null;
+    // Attaching a policy rewrites the role, so an edit of that role that comes later needs a new review.
+    const attached = item.kind === "role" &&
+      items.find(other => other.kind === "policy" && ahead.has(other.id) && other.attach_roles.includes(item.target_id));
+    const hold = review ? holdReason(review, items, organization, nameOf, recordName, ahead) ??
+      (attached ? `“${nameOf(attached)}” changes this role first. Approve that one, then review this again.` : null) : null;
     holds.set(item.id, hold);
     if (!hold) ahead.add(item.id);
   }

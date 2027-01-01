@@ -108,6 +108,15 @@ def proposed_ids(kdir: Path) -> set[Ref]:
     return {ref for ref in staged if ref[1] not in live}
 
 
+def proposed_files(kdir: Path, wanted: set[Ref]) -> dict[str, str]:
+    """The path and text of each wanted document that is still only a proposal."""
+    wanted = wanted & proposed_ids(kdir)
+    return {
+        meta["target_relpath"]: (kdir / "proposals" / meta["id"] / "artifact.md").read_text(encoding="utf-8")
+        for meta in _staged(kdir) if (meta["kind"], meta["target_id"]) in wanted
+    }
+
+
 def _saved_order(kdir: Path) -> tuple[list[str], set[tuple[str, str]]]:
     """The owner's order, and the conflicts that the owner accepted with it."""
     try:

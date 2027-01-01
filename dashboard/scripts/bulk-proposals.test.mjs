@@ -60,6 +60,9 @@ test("a proposal waits for the ones it needs, and is held with them", () => {
   assert.match(check([flow, free]).flow, /Approve the role “ROLE” first/);
   assert.equal(holdReasons([role.proposal], { role: { detail: role, blockers: clear } }, "alpha", nameOf, (_, id) => id, ["rule"]).get("role"), null,
     "one approved earlier in this batch no longer holds back those that need it");
+  const attaching = place(1, "policy", "rule", []);
+  attaching.proposal.attach_roles = ["role"];
+  assert.match(check([attaching, role]).role, /“.*” changes this role first/);
   const newer = place(2, "role", "role-newer", []);
   assert.equal(check([flow, newer]).flow, null, "another proposal for the same role is enough");
   const unsafe = check([flow, role, { ...rule, security_weakening_detected: true }, free]);
