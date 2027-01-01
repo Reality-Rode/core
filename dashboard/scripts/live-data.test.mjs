@@ -21,12 +21,17 @@ function setup(t) {
   const calls = [];
   const watchers = new Map();
   const diagnostics = [];
+  const priority = t.mock.method(os, "setPriority", (pid, priority) => {
+    calls.find(call => call.pid === pid)?.priorities.push(priority);
+  });
   const childMock = t.mock.method(childProcess, "execFile", (_program, args, options, callback) => {
     const [,, command, ...parameters] = args;
     const child = new EventEmitter();
     const org = parameters[parameters.indexOf("--org") + 1];
     const dest = parameters[parameters.indexOf("--out") + 1];
-    const call = { command, org, dest, options, parameters, pending: true };
+    child.stdout = new PassThrough();
+    child.pid = 1000 + calls.length;
+    const call = { command, org, dest, options, parameters, pending: true, pid: child.pid, stdout: child.stdout, priorities: [] };
     calls.push(call);
     call.finish = (error = null, stdout = "") => {
       assert.ok(call.pending, "each child completes once");
@@ -94,6 +99,7 @@ function setup(t) {
   return {
     calls,
     diagnostics,
+    priorities: () => priority.mock.calls.map(call => call.arguments),
     folder: (dir) => watchers.get(dir).dir,
     watcher: (dir) => watchers.get(dir).watcher,
     event: (dir, file, event = "change") => watchers.get(dir).listener(event, file),
@@ -765,4 +771,190 @@ test("a load that definitions keep interrupting is logged without private detail
   assert.equal((await report).status, 503);
   assert.ok(app.diagnostics.includes("[rr-live-data] export_invalidated_during_request org=studio"));
   assert.ok(app.diagnostics.every(line => !line.includes("private-name")));
+});
+
+const source = "pipeline/src/pipeline/control_reuse.py";
+
+test("source edits wait for quiet, ignore reads and bytecode, and refresh a fresh Default snapshot", async t => {
+  const app = setup(t);
+  assert.equal(app.folder("packages"), path.resolve("..", "packages"));
+  app.event("packages", source);
+  app.event("packages", "pipeline/src/__pycache__/temp", "rename");
+  app.event("packages", "pipeline/src/cache.pyc");
+  app.event("packages", "pipeline/tests/example.py");
+  app.tick(1500);
+  const [startup] = app.exports("default");
+  writeFiles(startup, "old");
+  startup.finish();
+  await nextTurn();
+  app.tick(10_000);
+  assert.equal(app.exports("default").length, 1);
+
+  app.event("packages", "new-package\\src\\config.yaml", "rename");
+  app.tick(9000);
+  app.event("packages", "new-package/src/config.yaml");
+  const old = app.request("/data/metrics.json");
+  assert.equal(await revision(old), "old");
+  const ttl = app.exports("default")[1];
+  app.tick(9000);
+  writeFiles(ttl, "fresh");
+  ttl.finish();
+  await nextTurn();
+  app.tick(999);
+  assert.equal(app.exports("default").length, 2);
+  app.tick(1);
+  const update = app.exports("default")[2];
+  assert.equal(update.command, "pipeline.control_reuse");
+  assert.equal(update.options.timeout, 300_000);
+  assert.equal(await revision(app.request("/data/metrics.json")), "fresh");
+  assert.deepEqual(update.priorities, [os.constants.priority.PRIORITY_LOW]);
+  app.event("packages", source);
+  writeFiles(update, "updated");
+  update.finish();
+  await nextTurn();
+  assert.equal(await revision(app.request("/data/metrics.json")), "updated");
+  app.tick(10_000);
+  assert.equal(app.exports("default").length, 3);
+  await app.close();
+  assert.ok(app.watcher("packages").closed);
+});
+
+for (const pageFirst of [true, false]) {
+  test(`waiting page promotes the interpreter when its PID arrives ${pageFirst ? "after" : "before"} the page`, async t => {
+    const app = setup(t);
+    app.tick(1500);
+    const [startup] = app.exports("default");
+    const { PRIORITY_LOW, PRIORITY_NORMAL } = os.constants.priority;
+    const expected = [[startup.pid, PRIORITY_LOW]];
+    const request = () => {
+      expected.push([startup.pid, PRIORITY_NORMAL]);
+      return app.request("/data/metrics.json");
+    };
+    let page = pageFirst ? request() : undefined;
+    startup.stdout.write("42");
+    assert.deepEqual(app.priorities(), expected);
+    startup.stdout.write("17\r\n1234\n");
+    if (!pageFirst) {
+      assert.deepEqual(app.priorities(), expected);
+      page = request();
+    }
+    assert.deepEqual(app.priorities(), [...expected, [4217, PRIORITY_NORMAL]]);
+    writeFiles(startup, "ready");
+    startup.finish();
+    assert.equal(await revision(page), "ready");
+  });
+}
+
+test("startup runs at low priority and a waiting page promotes it, then recovers from timeout", async t => {
+  const app = setup(t);
+  app.tick(1500);
+  const [startup] = app.exports("default");
+  assert.equal(startup.options.timeout, 300_000);
+  assert.deepEqual(startup.priorities, [os.constants.priority.PRIORITY_LOW]);
+  const page = app.request("/data/metrics.json");
+  assert.deepEqual(startup.priorities, [os.constants.priority.PRIORITY_LOW, os.constants.priority.PRIORITY_NORMAL]);
+  startup.finish(Object.assign(new Error("private"), { killed: true, signal: "SIGKILL", code: null }));
+  await nextTurn();
+  assert.deepEqual(app.diagnostics, ["[rr-live-data] export_timed_out org=default"]);
+  const retry = app.exports("default")[1];
+  assert.equal(retry.options.timeout, 60_000);
+  assert.deepEqual(retry.priorities, []);
+  writeFiles(retry, "page");
+  retry.finish();
+  assert.equal(await revision(page), "page");
+});
+
+test("source refresh waits for all exports and coalesces edits during the refresh", async t => {
+  const app = setup(t);
+  app.tick(1500);
+  const usagePage = app.request("/data/usage.json");
+  const [startup, usage] = app.exports("default");
+  app.event("packages", "pipeline/src/changed.py");
+  app.tick(10_000);
+  assert.equal(app.exports("default").length, 2);
+  writeFiles(startup, "initial");
+  startup.finish();
+  await nextTurn();
+  assert.equal(app.exports("default").length, 2);
+  writeEconomicsPair(usage, "ok");
+  usage.finish();
+  await usagePage;
+  const update = app.exports("default")[2];
+  app.event("packages", "runtime/src/a.py");
+  app.tick(10_000);
+  app.event("packages", "runtime/src/b.py");
+  app.tick(10_000);
+  assert.equal(app.exports("default").length, 3);
+  writeFiles(update, "first");
+  update.finish();
+  await nextTurn();
+  const followup = app.exports("default")[3];
+  writeFiles(followup, "second");
+  followup.finish();
+  await nextTurn();
+  assert.equal(await revision(app.request("/data/metrics.json")), "second");
+  app.tick(10_000);
+  assert.equal(app.exports("default").length, 4);
+});
+
+test("failed source refresh keeps the snapshot and allows only normal renewal until another edit", async t => {
+  const app = setup(t);
+  app.tick(1500);
+  const [startup] = app.exports("default");
+  writeFiles(startup, "kept");
+  startup.finish();
+  await nextTurn();
+  app.event("packages", "runtime/src/file.py");
+  app.tick(10_000);
+  const update = app.exports("default")[1];
+  assert.equal(await revision(app.request("/data/metrics.json")), "kept");
+  update.finish(new Error("private"));
+  await nextTurn();
+  assert.deepEqual(app.diagnostics, ["[rr-live-data] export_failed org=default"]);
+  assert.ok(fs.existsSync(startup.dest));
+  app.tick(55_000);
+  app.tick(1500);
+  const renewal = app.exports("default")[2];
+  assert.equal(renewal.options.timeout, 60_000);
+  assert.deepEqual(renewal.priorities, []);
+  assert.equal(app.exports("default").filter(call => call.options.timeout === 300_000).length, 2);
+  renewal.finish(new Error("normal renewal failed"));
+  await nextTurn();
+  app.event("packages", "runtime/src/another.py");
+  app.tick(10_000);
+  const next = app.exports("default")[3];
+  const page = app.request("/data/metrics.json");
+  assert.deepEqual(next.priorities, [os.constants.priority.PRIORITY_LOW, os.constants.priority.PRIORITY_NORMAL]);
+  app.event("packages", "runtime/src/during.py");
+  app.tick(10_000);
+  next.finish(new Error("private"));
+  await nextTurn();
+  const retry = app.exports("default")[4];
+  assert.equal(retry.options.timeout, 60_000);
+  writeFiles(retry, "recovered");
+  retry.finish();
+  assert.equal(await revision(page), "recovered");
+  const queued = app.exports("default")[5];
+  assert.equal(queued.options.timeout, 300_000);
+  writeFiles(queued, "latest");
+  queued.finish();
+  await nextTurn();
+  assert.equal(await revision(app.request("/data/metrics.json")), "latest");
+});
+
+test("a waiting page gets a normal export when the background snapshot is already too old", async t => {
+  const app = setup(t);
+  app.tick(1500);
+  const [startup] = app.exports("default");
+  const page = app.request("/data/metrics.json");
+  app.tick(65_000);
+  writeFiles(startup, "stale");
+  startup.finish();
+  await nextTurn();
+  const fresh = app.exports("default")[1];
+  assert.equal(fresh.options.timeout, 60_000);
+  assert.deepEqual(fresh.priorities, []);
+  writeFiles(fresh, "latest");
+  fresh.finish();
+  assert.equal(await revision(page), "latest");
 });

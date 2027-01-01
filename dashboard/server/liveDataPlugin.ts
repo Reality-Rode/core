@@ -9,6 +9,8 @@ import { catalogWorker } from "./catalogWorker.ts";
 const REFRESH_MS = 5000;
 const MAX_SNAPSHOT_AGE_MS = 60_000;
 const EXPORT_TIMEOUT_MS = 60_000;
+const BACKGROUND_TIMEOUT_MS = 300_000;
+const SOURCE_DEBOUNCE_MS = 10_000;
 const PRICING_TIMEOUT_MS = 60_000;
 const RETRY_MS = 1000;
 const DEBOUNCE_MS = 400;
@@ -153,7 +155,7 @@ type ExportState = {
   retryAt: number;
   failure?: ExportFailure;
   snapshot?: Snapshot;
-  refresh?: { generation: number; done: Promise<void> };
+  refresh?: { generation: number; done: Promise<void>; background: boolean; promote?: () => void };
   timer?: ReturnType<typeof setTimeout>;
 };
 
@@ -184,7 +186,9 @@ export default function liveDataPlugin(): Plugin {
       let orgList: { rows: Organization[]; generation: number; expires: number } | undefined;
       let listRefresh: Promise<void> | undefined;
       let prewarmTimer: ReturnType<typeof setTimeout> | undefined;
-      const prewarmQueue = new Map<string, number>();
+      let sourceTimer: ReturnType<typeof setTimeout> | undefined;
+      let sourceReady = false;
+      const prewarmQueue = new Map<string, { generation: number; startup: boolean }>();
 
       // Windows also reports a file as changed when it is only read, because that updates its access time.
       // Without this check, an export that reads the definitions would discard its own result.
@@ -238,7 +242,40 @@ export default function liveDataPlugin(): Plugin {
         try { fs.rmSync(dest, { recursive: true, force: true }); }
         catch { /* Retry removal when the server closes. */ }
       };
-      const runPython = (args: string[], timeout: number) =>
+      const startBackground = (child: ChildProcess) => {
+        const setPriority = (pid: number | undefined, priority: number) => {
+          if (!pid || child.exitCode != null || child.signalCode != null) return;
+          try { os.setPriority(pid, priority); } catch { /* Best effort on this platform. */ }
+        };
+        setPriority(child.pid, os.constants.priority.PRIORITY_LOW);
+
+        // The Windows venv launcher starts a separate interpreter. Either the
+        // waiting page or the interpreter's first stdout line can arrive first.
+        let waiting = false;
+        let interpreter: number | undefined;
+        let line = "";
+        const readPid = (chunk: Buffer | string) => {
+          line += chunk.toString();
+          const end = line.indexOf("\n");
+          if (end < 0 && line.length <= 16) return;
+          child.stdout?.off("data", readPid);
+          if (end < 0) return;
+          const first = line.slice(0, end);
+          if (!/^[1-9]\d*\r?$/.test(first)) return;
+          const pid = Number(first);
+          if (!Number.isSafeInteger(pid) || pid === child.pid) return;
+          interpreter = pid;
+          if (waiting) setPriority(pid, os.constants.priority.PRIORITY_NORMAL);
+        };
+        child.stdout?.on("data", readPid);
+        return () => {
+          if (waiting) return;
+          waiting = true;
+          setPriority(child.pid, os.constants.priority.PRIORITY_NORMAL);
+          setPriority(interpreter, os.constants.priority.PRIORITY_NORMAL);
+        };
+      };
+      const runPython = (args: string[], timeout: number, onStart?: (child: ChildProcess) => void) =>
         new Promise<string>((resolve, reject) => {
           const child = execFile(pythonExe, ["-B", "-m", ...args], {
             cwd: repoRoot, env, windowsHide: true, timeout, killSignal: "SIGKILL",
@@ -247,6 +284,7 @@ export default function liveDataPlugin(): Plugin {
             else resolve(stdout);
           });
           children.add(child);
+          onStart?.(child);
           child.once("close", () => children.delete(child));
         });
 
@@ -309,9 +347,10 @@ export default function liveDataPlugin(): Plugin {
         if (state[kind] === entry && Date.now() - entry.updatedAt < MAX_SNAPSHOT_AGE_MS) return entry.text;
       };
 
-      const refreshExport = (org: string, state: ExportState) => {
+      const refreshExport = (org: string, state: ExportState, background = false) => {
         if (state.refresh || closed) return state.refresh?.done;
         const { generation } = state;
+        let promote: (() => void) | undefined;
         const startedAt = Date.now();
         state.dirty = false;
         const done = (async () => {
@@ -325,7 +364,9 @@ export default function liveDataPlugin(): Plugin {
             // The built-in controls test the code, so this server keeps their passing results between exports.
             await runPython(state.usageOnly
               ? ["pipeline.export_ui", ...options, "--usage-only", "--include-economics", "--keep-receipts"]
-              : ["pipeline.control_reuse", path.join(outDir, "controls"), ...options, "--skip-usage"], EXPORT_TIMEOUT_MS);
+              : ["pipeline.control_reuse", path.join(outDir, "controls"), ...options, "--skip-usage"],
+              background ? BACKGROUND_TIMEOUT_MS : EXPORT_TIMEOUT_MS,
+              background ? child => { promote = startBackground(child); } : undefined);
             if (state.usageOnly) {
               for (const filename of ECONOMICS_REPORTS) {
                 if (!fs.statSync(path.join(stage, filename), { throwIfNoEntry: false })?.isFile()) {
@@ -344,18 +385,25 @@ export default function liveDataPlugin(): Plugin {
               const subprocess = error as { code?: unknown; killed?: boolean; signal?: string } | null;
               const failure = subprocess?.code == null && subprocess?.killed && subprocess.signal === "SIGKILL"
                 ? "export_timed_out" : "export_failed";
-              if (state.generation === generation) state.failure = failure;
+              if (state.generation === generation) {
+                if (background) {
+                  state.failure = undefined;
+                  state.retryAt = 0;
+                } else state.failure = failure;
+              }
               reportFailure(failure, org);
             }
           } finally {
             if (stage) removeTemp(stage);
-            if (state.generation === generation) state.retryAt = Date.now() + RETRY_MS;
+            if (!background && state.generation === generation) state.retryAt = Date.now() + RETRY_MS;
           }
         })().finally(() => {
           state.refresh = undefined;
           if (state.dirty) scheduleRefresh(org, state);
+          // Let waiting pages start their normal export first if this attempt failed.
+          if (sourceReady) void done.then(refreshSourcesWhenIdle);
         });
-        state.refresh = { generation, done };
+        state.refresh = { generation, done, background, promote };
         return done;
       };
       const scheduleRefresh = (org: string, state: ExportState) => {
@@ -371,12 +419,19 @@ export default function liveDataPlugin(): Plugin {
         if (snapshot?.generation === state.generation &&
             Date.now() - snapshot.startedAt < MAX_SNAPSHOT_AGE_MS) return snapshot;
       };
+      const exportRunning = (includeUsage: boolean) =>
+        [...exports.values()].some(state => state.refresh || (includeUsage && state.usage?.refresh));
+      const refreshSourcesWhenIdle = () => {
+        if (closed || !sourceReady || exportRunning(true)) return;
+        sourceReady = false;
+        void refreshExport("default", exportState("default"), true);
+      };
       const schedulePrewarm = () => {
         if (closed || prewarmTimer || !prewarmQueue.size) return;
         prewarmTimer = setTimeout(() => {
           prewarmTimer = undefined;
-          if ([...exports.values()].some(state => state.refresh)) return schedulePrewarm();
-          const [org, generation] = prewarmQueue.entries().next().value!;
+          const [org, { generation, startup }] = prewarmQueue.entries().next().value!;
+          if (exportRunning(startup)) return schedulePrewarm();
           prewarmQueue.delete(org);
           const state = exports.get(org);
           const stillRegistered = org === "default" ||
@@ -384,15 +439,18 @@ export default function liveDataPlugin(): Plugin {
           if (state && stillRegistered && state.generation === generation &&
               (state.snapshot?.generation !== generation ||
                Date.now() - state.snapshot.startedAt >= RENEW_AFTER_MS) && state.retryAt <= Date.now()) {
-            void refreshExport(org, state);
+            void refreshExport(org, state, startup);
           }
           schedulePrewarm();
         }, PREWARM_DELAY_MS);
       };
-      const prewarm = (org: string, state: ExportState) => {
+      const prewarm = (org: string, state: ExportState, startup = false) => {
         if (!state.refresh && (state.snapshot?.generation !== state.generation ||
                                Date.now() - state.snapshot.startedAt >= RENEW_AFTER_MS)) {
-          prewarmQueue.set(org, state.generation);
+          prewarmQueue.set(org, {
+            generation: state.generation,
+            startup: startup || !!prewarmQueue.get(org)?.startup,
+          });
           schedulePrewarm();
         }
       };
@@ -406,7 +464,12 @@ export default function liveDataPlugin(): Plugin {
           }
         } else {
           const { generation } = state;
-          if (state.refresh && state.refresh.generation !== generation) await state.refresh.done;
+          const running = state.refresh;
+          if (running?.background) {
+            running.promote?.();
+            await running.done;
+            if (currentSnapshot(state)) return;
+          } else if (running && running.generation !== generation) await running.done;
           if (state.generation === generation && state.retryAt <= Date.now()) await refreshExport(org, state);
         }
       };
@@ -492,7 +555,7 @@ export default function liveDataPlugin(): Plugin {
             if (closed || watchers.get(dir) !== watcher) return;
             watcher.close();
             watchers.delete(dir);
-            if (dir) onChange(dir, "");
+            if (dir && dir !== "packages") onChange(dir, "");
           });
           watchers.set(dir, watcher);
         } catch {
@@ -500,6 +563,28 @@ export default function liveDataPlugin(): Plugin {
         }
       };
       for (const dir of watchedDirs) watch(dir, (event, filename) => onChange(dir, filename, event));
+      const watchSources = () => {
+        const packages = path.join(repoRoot, "packages");
+        try {
+          for (const pkg of fs.readdirSync(packages)) rememberTree(path.join(packages, pkg, "src"));
+        } catch { /* A checkout may have no packages yet. */ }
+        watch("packages", (event, filename) => {
+          const parts = filename.split(/[\\/]/);
+          if (closed || parts[1] !== "src" || parts.includes("__pycache__") || filename.endsWith(".pyc")) return;
+          // Ignore parent directory notifications from bytecode writes.
+          if (event === "change") {
+            try { if (fs.statSync(path.join(packages, filename)).isDirectory()) return; }
+            catch { /* A deleted file still counts as a change. */ }
+          }
+          sourceReady = false;
+          clearTimeout(sourceTimer);
+          sourceTimer = setTimeout(() => {
+            sourceReady = true;
+            refreshSourcesWhenIdle();
+          }, SOURCE_DEBOUNCE_MS);
+        });
+      };
+      watchSources();
       // The organization list reads every manifest.
       try {
         for (const org of fs.readdirSync(recordsDir(repoRoot, "orgs"))) {
@@ -513,6 +598,7 @@ export default function liveDataPlugin(): Plugin {
             watch(dir, (childEvent, child) => onChange(dir, child, childEvent));
           }
         }
+        if (event === "rename" && filename === "packages") watchSources();
         if (event === "rename" && watchedDirs.includes(filename)) {
           onChange(filename, "");
           watch(filename, (childEvent, child) => onChange(filename, child, childEvent));
@@ -522,7 +608,7 @@ export default function liveDataPlugin(): Plugin {
       const refreshPrices = () => { void runPython(["pipeline.pricing"], PRICING_TIMEOUT_MS).catch(() => {}); };
       refreshPrices();
       const priceTimer = setInterval(refreshPrices, 60 * 60 * 1000);
-      prewarm("default", exportState("default"));
+      prewarm("default", exportState("default"), true);
       const renewTimer = setInterval(() => {
         for (const [org, state] of exports) {
           if (state.reportRequestedAt && Date.now() - state.reportRequestedAt < KEEP_WARM_MS) prewarm(org, state);
@@ -546,6 +632,7 @@ export default function liveDataPlugin(): Plugin {
         clearInterval(priceTimer);
         clearInterval(renewTimer);
         clearTimeout(prewarmTimer);
+        clearTimeout(sourceTimer);
         prewarmQueue.clear();
         for (const state of exports.values()) {
           clearTimeout(state.timer);

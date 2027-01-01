@@ -87,6 +87,10 @@ def test_changed_code_changes_the_digest(tmp_path, monkeypatch):
     (other / "a.py").write_text("one", encoding="utf-8")
     monkeypatch.setattr(control_reuse, "__file__", str(source / "control_reuse.py"))
     before = code_digest()
+    # Python writes bytecode under a temporary name first, which can happen between two hashes.
+    (other / "__pycache__").mkdir()
+    (other / "__pycache__" / "a.cpython-312.pyc.140").write_bytes(b"partial")
+    assert code_digest() == before
     (other / "a.py").write_text("two", encoding="utf-8")
     assert before and code_digest() != before
     monkeypatch.setattr(control_reuse, "__file__", str(tmp_path / "elsewhere" / "a" / "b" / "c" / "control_reuse.py"))
@@ -122,14 +126,18 @@ def test_a_result_is_not_kept_when_the_code_changed_meanwhile(tmp_path, counted,
 def test_the_code_is_hashed_before_the_export_loads_it():
     # Otherwise an update during an export files the old code's pass under the new code's hash.
     probe = (
-        "import sys; from pipeline import control_reuse as c; real = c.code_digest\n"
+        "import os, sys; from pipeline import control_reuse as c; real = c.code_digest\n"
         "def digest():\n"
+        # Bypass stdout buffering to check that the first line was already flushed.
+        "    os.write(1, f'{os.getpid()}\\n'.encode())\n"
         "    print(sorted(m for m in sys.modules if m.startswith(('pipeline.', 'harness', 'knowledge'))))\n"
         "    return real()\n"
         "c.code_digest = digest; c.main(['unused', '--help'])"
     )
     done = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True, timeout=60)
-    assert done.stdout.splitlines()[0] == "['pipeline.control_reuse']"
+    pid, expected, modules = done.stdout.splitlines()[:3]
+    assert pid == expected
+    assert modules == "['pipeline.control_reuse']"
 
 
 def test_the_default_export_gives_the_same_evaluations_from_kept_results(tmp_path, monkeypatch):

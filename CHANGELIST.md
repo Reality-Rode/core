@@ -1,28 +1,39 @@
+<!-- claude-projects-attribution: {"github_login":"Blhester"} -->
+_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6WgPTaixGaQ7dSoLvkBSS8o1U)_
+
 ## Summary
 
-Set the version of RealityRode, its packages and its plugins to 0.3.0 for the next release.
+Prepare the Default organization's main report in the background after each code update, so the next person to open it does not wait for the built-in checks to run again. GPT-6.3 Astra wrote the code, and Claude reviewed it.
 
-**Merge this last, after the other changes for 0.3.0.** It stays a draft until then.
+Part of #212. It does not close it.
 
 ## Changes
 
-- The workspace, the six packages, and the Claude Code, Codex and Grok Build plugins say 0.3.0.
-- [`packages/pipeline/tests/claude_code/test_claude_plugin_cli.py:L98`](https://github.com/Reality-Rode/core/blob/chore/version-0.3.0/packages/pipeline/tests/claude_code/test_claude_plugin_cli.py#L98) updates the plugin to a made-up version, so this test no longer changes with each release.
-- [`docs/opencode.md`](https://github.com/Reality-Rode/core/blob/chore/version-0.3.0/docs/opencode.md#update) points to the shared update steps. `git pull` doesn't work on a release checkout.
+- The dashboard server watches the files under `packages/*/src`. When they have been quiet for 10 seconds, it refreshes Default's main report once. Files that are only read do not count.
+- That refresh and the one at server start run at low priority, with a limit of 5 minutes. When a page is waiting for one, it gets normal priority.
+- `control_reuse` prints its process ID first. On Windows, the server otherwise knows only the small launcher that starts Python, and raising that one's priority changes nothing for the real work.
+- The background refresh waits until no other export is running. If it fails, the current report stays, the server logs the usual warning, and the next request runs as before.
+- The code hash that decides whether saved check results still apply now skips everything in `__pycache__`. Python's temporary bytecode files could change it during an export, and the results were then not saved.
 
 ## Why
 
-The release tag, the packages and the plugins should name the same version.
+Any change to the package code makes the saved results of the built-in checks out of date. On a busy PC, Default's first load then took 31 seconds. A repeat took 2.
 
 ## Subsystem Impact
 
-Version numbers and one line of the OpenCode guide. No behavior changes.
+The live dashboard server, and the command it uses to build Default's report. Page requests keep their normal priority and 60-second limit. Other organizations and the cost report are built as before. An update that is applied while the server runs needs no restart for this.
+
+Limits: steady use of the dashboard can delay the background refresh, because it waits for other exports. A run that takes over a minute still saves the check results, but the next page builds its own report from them.
 
 ## Verification
 
-An update from 0.2.1 in a clean copy on Linux, offline, with the real Claude Code 2.1.358 and Codex 0.180.0 and scripted replies:
+- All 400 dashboard tests, the type check and the 14 tests of `control_reuse` pass on Linux. The new tests for the server and the process ID fail without the change.
+- On Windows, in a copy without private records: a source edit started the refresh after 10.1 seconds, and it took 21.7 seconds at low priority. A page opened during it was answered in 0.01 seconds. The refresh did not start another one.
+- On Windows, low priority reached the real Python process in 6 of 6 tries. With a page waiting, the launcher and the real process both went to normal priority.
+- One existing test, `test_the_default_export_gives_the_same_evaluations_from_kept_results`, failed once on Windows and passed in the next 4 runs. The error was not kept. The temporary bytecode files are a possible cause, not a proven one. The Windows checks ran before that last fix.
 
-- The installed Claude Code plugin loaded 0.3.0 in the next session without a plugin command. A reviewer's edit was still refused.
-- The Codex plugin kept working with its 0.2.1 copy. After its setup was repeated it said 0.3.0, was skipped until its hooks were trusted, and then worked.
-- All earlier sessions were kept, and the dashboard showed them.
-- The Update button's code moved a 0.2.1 release checkout and a local `main` at 0.2.1 to 0.3.0.
+**Not run:** the live dashboard with this change.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+https://claude.ai/code/session_01Cg5gegRpQ9ZshXQeDxkZxt
