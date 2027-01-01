@@ -34,7 +34,7 @@ from .needs_you import chat_source, proposal_source, run_source, stop_row
 from .operator_store import _stat
 from .org_context import resolve_org
 from .org_resolver import OrgPaths, find_code_root
-from .records_location import orgs_root
+from .records_location import orgs_root, record_root
 from .redaction import redact_text
 from .session_hook import _safe_session_filename
 from .session_management import _read_snapshot, _session_lock
@@ -157,6 +157,14 @@ def _stop_facts(row: dict | bool | None) -> dict | bool | None:
     }
 
 
+def _saved_feature(value: object) -> dict | None:
+    if (isinstance(value, dict) and value.keys() == {"id", "name"}
+            and isinstance(value["id"], str) and _FEATURE_ID.fullmatch(value["id"])
+            and _shown_name(value["name"]).strip() and value["name"] == value["name"].strip()):
+        return value
+    return None
+
+
 def _session_facts(raw: object, stem: str, org_id: str, mtime_ns: int) -> dict | None:
     if not isinstance(raw, dict) or raw.get("org_id", "default") != org_id:
         return None
@@ -168,6 +176,7 @@ def _session_facts(raw: object, stem: str, org_id: str, mtime_ns: int) -> dict |
     updated = _time(raw.get("updated_at")) or _time(mtime_ns / 1e9)
     sha = baseline.get("head_sha")
     return {
+        "saved_feature": _saved_feature(raw.get("feature")),
         "sid": sid, "experiment": bool(raw.get("experiment_id")), "title": _text(raw.get("task"), 90),
         "ended": bool(raw.get("completed") or raw.get("cancelled")),
         "run": _raw(raw.get("workflow_run_id")), "role": _raw(raw.get("role_id")),
@@ -187,7 +196,7 @@ _SESSION_FIELDS = {
     "sid": _TEXT, "experiment": (bool,), "ended": (bool,), "title": _TEXT, "run": _OPTIONAL, "role": _OPTIONAL,
     "workflow": _OPTIONAL, "provider": _OPTIONAL, "updated": _TEXT, "created": _OPTIONAL,
     "sent_back": _OPTIONAL, "root": _OPTIONAL, "sha": _OPTIONAL, "turn": (int,), "step": (int,),
-    "stop": (dict, bool, type(None)),
+    "saved_feature": (dict, type(None)), "stop": (dict, bool, type(None)),
 }
 _STOP_FIELDS = {
     "session_id": _TEXT, "workflow_id": _TEXT, "role_id": _TEXT, "team_id": _OPTIONAL, "updated_at": _TEXT,
@@ -206,6 +215,7 @@ def _valid_fields(value: object, fields: dict) -> bool:
 
 def _valid_session_facts(facts: object) -> bool:
     return (_valid_fields(facts, _SESSION_FIELDS) and (facts["sha"] is None or bool(_SHA.fullmatch(facts["sha"])))
+            and (facts["saved_feature"] is None or _saved_feature(facts["saved_feature"]) is not None)
             and (not facts["stop"] or _valid_fields(facts["stop"], _STOP_FIELDS)))
 
 
@@ -476,6 +486,8 @@ def _chosen(board: dict) -> set[str]:
 
 def _home(record: dict, chosen: set[str]) -> str | None:
     """The feature a record belongs to by itself. A run the owner made a choice about stays where it was."""
+    if saved := record.get("saved_feature"):
+        return saved["id"]
     own = _feature_of_run(record["run"]) if record["run"] else None
     if record["branch"] is None or own in chosen:
         return own
@@ -592,7 +604,7 @@ class Board:
     def data_dirs(self) -> list[Path]:
         if self.dirs and time.monotonic() - self.dirs[0] < _REFRESH_SECONDS:
             return self.dirs[1]
-        if self.org.org_id != "default":
+        if self.org.org_id != "default" or self.org.data_dir != record_root(self.org.code_root) / "data":
             found = [self.org.data_dir]
         else:
             named = orgs_root(self.org.code_root)
@@ -636,7 +648,7 @@ class Board:
         try:
             snapshot = _read_snapshot(_board_path(self.org.data_dir, "index-cache.json"))
             cache = json.loads(snapshot[1])
-            if cache["schema"] != 3 or cache["org"] != self.org.org_id:
+            if cache["schema"] != 4 or cache["org"] != self.org.org_id:
                 return {}
             files = {}
             for path, (mtime, size, facts) in cache["files"].items():
@@ -663,7 +675,7 @@ class Board:
     def _write_cache(self) -> None:
         try:
             _atomic_write_text(_board_path(self.org.data_dir, "index-cache.json"), json.dumps(
-                {"schema": 3, "org": self.org.org_id, "files": self.files}, separators=(",", ":")))
+                {"schema": 4, "org": self.org.org_id, "files": self.files}, separators=(",", ":")))
             self.unsaved = False
         except (OSError, ValueError):
             pass  # The cache only saves time.
@@ -1154,7 +1166,9 @@ def _shown_name(value: object) -> str:
 
 
 def _own_place(record: dict, feature: str | None) -> bool:
-    """Whether a feature is that of the record's own run or branch. _apply can pin a record there."""
+    """Whether the owner pinned the record to its own feature."""
+    if saved := record.get("saved_feature"):
+        return feature == saved["id"]
     return bool(record["run"] and feature == _feature_of_run(record["run"])
                 or record["branch"] and feature == _feature_of_branch(record["branch"]))
 
@@ -1166,6 +1180,9 @@ def _not_moved(records: list[dict]) -> list[dict]:
 
 def _default_name(records: list[dict]) -> str:
     records = _not_moved(records)
+    saved = [r for r in records if r.get("saved_feature") and r["at_home"]]
+    if saved:
+        return max(saved, key=lambda r: (r["updated"] or "", r["key"]))["saved_feature"]["name"]
     named = sorted((r for r in records if r["title"]),
                    key=lambda r: (r["kind"] != "session", r["created"] or "", r["key"]))
     title = next((r["title"] for r in named if not r["generic"]), None)
@@ -1210,7 +1227,8 @@ def _assemble(records: list[dict], board: dict, saved: list[dict], saved_digest:
 
     # A run's own feature gives way to its branch's, and open pages and links still name it.
     former: dict[str, str] = {}
-    for record in sorted(records, key=lambda r: (r["created"] or "", r["key"])):
+    # A run link follows its branch before any individually named session in the same run.
+    for record in sorted(records, key=lambda r: (bool(r.get("saved_feature")), r["created"] or "", r["key"])):
         if record["run"] and record["branch"] and record["feature"] and not record["moved"]:
             former.setdefault(_feature_of_run(record["run"]), record["feature"])
     replaced: dict[str, list[str]] = {}

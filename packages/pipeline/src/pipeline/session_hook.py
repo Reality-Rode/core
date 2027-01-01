@@ -36,7 +36,7 @@ from .injector import (
     runtime_document, sanitize_handoff,
 )
 from . import git_attribution, git_enforcement, manager_session, methods, review_events, review_links, session_commits, studio_worktrees
-from . import provider_preference
+from . import features, provider_preference
 from .pr_changelist_hook import run_on_complete
 from .records_location import orgs_root, record_root, superseded
 from .redaction import redact_obj, redact_text
@@ -491,7 +491,7 @@ def _git_session_identity(state: dict[str, Any]) -> str:
     return os.path.normcase(_safe_session_filename(state["session_id"]))
 
 
-def _checkout_cache(path: Path) -> dict[str, list]:
+def _checkout_cache(path: Path, valid=None) -> dict[str, list]:
     try:
         if not path.is_file() or path.is_symlink():
             return {}
@@ -500,7 +500,7 @@ def _checkout_cache(path: Path) -> dict[str, list]:
         if digest != hashlib.sha256(body).hexdigest().encode():
             return {}
         entries = json.loads(body)
-        if isinstance(entries, dict) and all(_checkout_entry(row) for row in entries.values()):
+        if isinstance(entries, dict) and all((valid or _checkout_entry)(row) for row in entries.values()):
             return entries
     except (OSError, ValueError, RecursionError):
         pass
@@ -1126,7 +1126,7 @@ def _verify_mutation_route(team: _TeamAdmission | None) -> None:
             raise ValueError("Directory team changed. Retry with the current team assignment.")
 
 
-def _session_mutation(*, update_dependencies: bool = False, missing_read_only: bool = False):
+def _session_mutation(*, update_dependencies: bool = False, missing_read_only: bool = False, admission: bool = False):
     """Guard direct state reads, writes and side effects against owner closure."""
     def decorate(operation):
         @wraps(operation)
@@ -1137,13 +1137,16 @@ def _session_mutation(*, update_dependencies: bool = False, missing_read_only: b
                 return operation(session_id, *args, **kwargs)
             with ExitStack() as stack:
                 try:
-                    if update_dependencies or not path.exists():
-                        stack.enter_context(direct_session_lock(data))
-                    names = {path.name.casefold()}
-                    if kwargs.get("reviewer_session") is not None:
-                        names.add(_session_path(data, kwargs["reviewer_session"]).name.casefold())
-                    for name in sorted(names):
-                        stack.enter_context(session_file_lock(data, name))
+                    # Opening a lock creates a file. A preview only reads a snapshot.
+                    if not (admission and kwargs.get("check_only")):
+                        if update_dependencies or not path.exists():
+                            stack.enter_context(direct_session_lock(data))
+                        names = {path.name.casefold()}
+                        for other in (kwargs.get("reviewer_session"), kwargs.get("reviews")):
+                            if other is not None:
+                                names.add(_session_path(data, other).name.casefold())
+                        for name in sorted(names):
+                            stack.enter_context(session_file_lock(data, name))
                     if refusal := _cancelled_refusal(_load_state(data, session_id)):
                         return refusal
                     if update_dependencies:
@@ -2114,7 +2117,7 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
         resp["role_suggestion_note"] = note
     return resp
 
-@_session_mutation(update_dependencies=True)
+@_session_mutation(update_dependencies=True, admission=True)
 def admit_session(
     session_id: str,
     task: str,
@@ -2141,10 +2144,13 @@ def admit_session(
     claude_session: str | None = None,
     inherited_history: bool = False,
     check_only: bool = False,
+    feature: str | None = None,
+    new_feature: bool = False,
+    reviews: str | None = None,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes.
 
-    With `check_only`, report whether a new session would be refused, and change nothing. An existing one always passes.
+    With `check_only`, check admission and feature choices without saving anything.
     """
     core_root = find_core_root()
     kdir = knowledge_dir or (core_root / "knowledge")
@@ -2168,7 +2174,7 @@ def admit_session(
             ddir, session_id, workflow_run_id,
         )
         if managed is not None:
-            if team is not None:
+            if team is not None or feature is not None:
                 return managed
             if managed_path_override or session_id != (workflow_run_id or session_id) or assigned_paths is not None:
                 return managed
@@ -2190,6 +2196,8 @@ def admit_session(
             )
             preview = controller.preview(task, workflow_id=workflow_id)
             if not preview["workflow"]["legacy"]:
+                if feature is not None:
+                    return {"ok": False, "error": "REFUSE_REQUEST: managed runs do not accept --feature"}
                 if check_only:
                     return {"ok": True, "managed": True}
                 if assigned_paths is not None or workflow_run_id not in (None, session_id):
@@ -2233,8 +2241,14 @@ def admit_session(
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
+    choice = features.admission(
+        managed_access.org if managed_access else None, ddir, state, feature, new_feature,
+        chat=claude_session, reviews=reviews, check_only=check_only, root=core_root, org_id=org_id,
+    )
+    if "error" in choice:
+        return choice
     if check_only and state is not None:
-        return {"ok": True}  # An interrupted command already admitted it. The real command continues there.
+        return {"ok": True, **choice}
     existing_studio = project is not None and state is not None
     new_session = state is None
     previous_role = state.get("role_id") if state else None
@@ -2254,6 +2268,8 @@ def admit_session(
         state["workflow_id"] = effective_wf
     if team is not None:
         state["team_id"] = team.route.team_id
+    if choice:
+        state["feature"] = choice["feature"]
     if workflow_run_id:
         state["workflow_run_id"] = workflow_run_id
 
@@ -2301,10 +2317,10 @@ def admit_session(
                     return refused
                 state.update(provider=active, **{key: pack[key] for key in (
                     "model_hint", "model_hint_source", "provider_preference", "other_providers")})
-            if _mark_resumed(state) or moved:
+            if _mark_resumed(state) or moved or feature is not None:
                 _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
             return (_attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
-                    | _shared_checkout(ddir, state))
+                    | _shared_checkout(ddir, state) | choice)
     use_auto_role = not refresh and auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
     if project is not None and not existing_studio:
         specialist = suggestion.get("suggested_role")
@@ -2328,7 +2344,7 @@ def admit_session(
         state["updated_at"] = _utc_now()
         _remember_suggestion(state, suggestion)
         _save_state(ddir, session_id, state, experiment_id=experiment_id)
-        return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
+        return _attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id")) | choice
 
     if state.get("completed") or not refresh and state.get("task") != (label or task):
         # A different job must not count toward the method chosen for the last one.
@@ -2368,8 +2384,8 @@ def admit_session(
     if check_only:
         if project is not None:
             forbidden = {item.strip().lower() for item in _as_list(pack.get("forbidden"))}
-            return {"ok": True, "role_id": role_id, "may_edit": "edit-code" not in forbidden}
-        return {"ok": True, "role_id": role_id}
+            return {"ok": True, "role_id": role_id, "may_edit": "edit-code" not in forbidden, **choice}
+        return {"ok": True, "role_id": role_id, **choice}
     earlier = None
     if was_open and project is None and previous_role != role_id:
         try:
@@ -2459,7 +2475,7 @@ def admit_session(
         _remember_session_pack(state, team, pack)
     _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
     return (_attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, role_id) | _shared_checkout(ddir, state)
-            | ({"previous_role_record": earlier} if earlier else {}))
+            | choice | ({"previous_role_record": earlier} if earlier else {}))
 
 
 def _remember_suggestion(state: dict[str, Any], suggestion: dict[str, Any]) -> None:
@@ -3740,7 +3756,7 @@ def show_session(
     state = _load_state(ddir, session_id)
     if state is None:
         return {"ok": False, "error": "missing session"}
-    return _pack_response(state, ddir)
+    return _pack_response(state, ddir) | features.shown(state)
 
 
 @_session_mutation()
@@ -4210,6 +4226,15 @@ def _feedback_command(args: argparse.Namespace, org: Any, state: dict, scope: di
     return capture_feedback(org, state, _feedback_request(args.request_json), route=route)
 
 
+def _feature_command(args, org, data, state):
+    out = features.admission(org, data, None, args.feature, args.new_feature)
+    if "feature" in out:
+        state["feature"] = out["feature"]
+        _save_state(data, args.session, state, atomic=True)
+        out.update(ok=True, session_id=args.session)
+    return out
+
+
 def _method_command(args: argparse.Namespace, data: Path, state: dict | None) -> dict:
     if not state or state.get("session_id") != args.session or state.get("completed") or not state.get("role_id"):
         raise ValueError("Methods need an active admitted session")
@@ -4247,8 +4272,8 @@ def _organization_management(
             "workflow_id": manager_session.WORKFLOW_ID, "suggested_role": manager_session.ROLE_ID,
             "confidence": 1.0, "signals": ["intent:organization-management"],
         }
-    if args.cmd not in {"admit", "org-edit", "record", "show"}:
-        raise ValueError("Organization Manager sessions support admit, org-edit, record and show")
+    if args.cmd not in {"admit", "org-edit", "record", "show", "feature"}:
+        raise ValueError("Organization Manager sessions support admit, org-edit, record, show and feature")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", args.session):
         raise ValueError("Invalid Organization Manager session ID")
     session_path = _session_path(org.data_dir, args.session)
@@ -4261,6 +4286,11 @@ def _organization_management(
     if state is not None and not manager_session.is_manager_state(state):
         raise ValueError("Start a new session for organization management")
     documents, hashes = manager_session.role_pack(org, args.session)
+    if args.cmd == "admit":
+        choice = features.admission(org, org.data_dir, state, args.feature, args.new_feature,
+                                    chat=args.claude_session, reviews=args.reviews)
+        if "error" in choice:
+            return choice
     if state is None:
         baseline = git_enforcement.snapshot(project, passive=True)
         if not (baseline or {}).get("head_sha"):
@@ -4282,6 +4312,8 @@ def _organization_management(
             step=0, forbidden=manager_session.FORBIDDEN, output_contract=manager_session.OUTPUT_CONTRACT,
             injected=documents, omitted_ids=[], handoff=None,
         )
+        if choice:
+            state["feature"] = choice["feature"]
         try:
             _save_state(org.data_dir, args.session, state, new=True)
         except FileExistsError:
@@ -4295,9 +4327,14 @@ def _organization_management(
             or state.get("forbidden") != manager_session.FORBIDDEN or state.get("assigned_paths") != []):
         raise ValueError("Organization Manager policies changed. Start a new session")
     if args.cmd == "admit":
-        return _pack_response(state) | _shared_checkout(org.data_dir, state)
+        if choice and choice["feature"] != state.get("feature"):
+            state["feature"] = choice["feature"]
+            _save_state(org.data_dir, args.session, state, atomic=True)
+        return _pack_response(state) | _shared_checkout(org.data_dir, state) | choice
+    if args.cmd == "feature":
+        return _feature_command(args, org, org.data_dir, state)
     if args.cmd == "show":
-        return _pack_response(state)
+        return _pack_response(state) | features.shown(state)
     if args.cmd == "record":
         return _record_command(args)
 
@@ -4357,7 +4394,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_admit = sub.add_parser("admit")
-    p_admit.add_argument("--session", required=True)
+    p_features = sub.add_parser("features")
+    p_feature = sub.add_parser("feature")
+    for command in (p_admit, p_feature):
+        command.add_argument("--session", required=True)
+        command.add_argument("--feature", required=command is p_feature, help="Feature name or ID")
+        command.add_argument("--new-feature", action="store_true", help="Create the feature if the name is new")
     p_admit.add_argument("--provider", default=None)
     p_admit.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
     p_admit.add_argument("--check-only", action="store_true", help="Report whether the new session would be refused, and change nothing")
@@ -4502,11 +4544,13 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider for the step that is dispatched")
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 
-    for command_parser in (p_admit, p_suggest, p_assign, p_switch, p_handoff, p_rework, p_completion,
+    for command_parser in (p_admit, p_feature, p_features, p_suggest, p_assign, p_switch, p_handoff, p_rework, p_completion,
                            p_record, p_watchdog, p_show, p_workflow,
                            p_review, p_resolve, p_triage, p_folder, p_feedback, p_method, p_org_edit):
         command_parser.add_argument("--org", default=None)
     args = parser.parse_args(argv)
+    if args.cmd == "admit" and args.new_feature and args.feature is None:
+        parser.error("--new-feature requires --feature")
 
     from .org_context import resolve_org
     from .org_resolver import select_org
@@ -4597,6 +4641,11 @@ def main(argv: list[str] | None = None) -> int:
             out = _directory_managed_command(args, org, team) if team else _managed_command(args, org)
             print(json.dumps(out))
             return 0 if out.get("ok", True) else 1
+        if args.cmd == "features":
+            data = _resolve_session_data_dir(args.data_dir or org.data_dir, args.worktree)
+            rows = features.listed(features.for_data(org, data))
+            print(json.dumps({"ok": True, "features": rows[:50], "total": len(rows)}))
+            return 0
         review_handoff = args.cmd == "handoff" and (
             args.reviewer_session is not None or args.submission_json is not None
         )
@@ -4654,7 +4703,7 @@ def main(argv: list[str] | None = None) -> int:
         if state and state.get("cancelled") is True:
             if state.get("team_id") != (team.route.team_id if team else None):
                 raise ValueError("Session team does not match the directory team")
-            out = _pack_response(state) if args.cmd == "show" else _cancelled_refusal(state)
+            out = _pack_response(state) | features.shown(state) if args.cmd == "show" else _cancelled_refusal(state)
             print(json.dumps(out))
             return 0 if out.get("ok") else 1
         if manager_session.is_manager_state(state) or manager_explicit or manager_auto:
@@ -4679,6 +4728,17 @@ def main(argv: list[str] | None = None) -> int:
             args.workflow = _team_workflow(team, org.knowledge_dir, getattr(args, "workflow", None), state)
             if state and state.get("workflow_id") not in team.workflow_ids:
                 raise ValueError("Session workflow is unavailable for the directory team")
+        if args.cmd == "feature":
+            with session_file_lock(ddir, _session_path(ddir, args.session).name):
+                state = _load_state(ddir, args.session)
+                if not state or state.get("session_id") != args.session or state.get("org_id", "default") != selected:
+                    raise ValueError("Missing session in selected organization")
+                if refusal := _cancelled_refusal(state):
+                    raise ValueError(refusal["error"])
+                _check_team_session(state, team, org.knowledge_dir, refresh=False)
+                out = _feature_command(args, org, ddir, state)
+            print(json.dumps(out))
+            return 0 if out.get("ok") else 1
         if args.cmd == "feedback":
             with session_file_lock(ddir, _session_path(ddir, args.session).name):
                 state = _load_state(ddir, args.session)
@@ -4784,6 +4844,7 @@ def main(argv: list[str] | None = None) -> int:
             label=args.label,
             claude_session=args.claude_session,
             inherited_history=args.inherited_history,
+            feature=args.feature, new_feature=args.new_feature, reviews=args.reviews,
             check_only=args.check_only,
         )
         if args.claude_session and out.get("ok") and not args.check_only:
@@ -4796,7 +4857,7 @@ def main(argv: list[str] | None = None) -> int:
             out["worktree_note"] = (
                 f"This session works in the project folder {org.target_repo_root}, not in the worktree you ran this from. "
                 f"To work in the worktree, start a new session with --repo {here}")
-        if args.reviews is not None and out.get("ok") and not out.get("managed"):
+        if args.reviews is not None and not args.check_only and out.get("ok") and not out.get("managed"):
             try:
                 linked = _link_review(
                     args.data_dir, canonical_data, team, selected,

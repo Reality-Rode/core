@@ -52,6 +52,16 @@ One receiver saves every session on the computer to one organization. Sessions o
 
 To stop, remove the settings and stop the receiver. If the receiver is not running, Claude Code works as usual and those requests are not counted.
 
+## Name a feature
+
+When you start a session by hand, use `--feature` to group its work on the Projects page. Add `--new-feature` the first time.
+
+```bash
+python -m pipeline.session_hook admit --session settler-1 --task "Plan the character" --feature "Settler character" --new-feature
+```
+
+Later sessions can use the same name or ID. Run `python -m pipeline.session_hook features` to find an ID. If a hook already started the session, use `feature --session <id> --feature <name>` instead of `admit`.
+
 ## Measure a scripted run
 
 A `claude -p` run reports its own totals. Save them without a receiver:
