@@ -251,11 +251,11 @@ def test_generated_commands(project):
     project.python = str(env / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
     site = next(env.glob("**/site-packages"))
     paths = [str(project.src), *os.environ["PYTHONPATH"].split(os.pathsep), *sys.path]
-    (site / "sitecustomize.py").write_text(
-        f"import sys, pathlib\nsys.path[:0] = {paths!r}\n"
-        "from pipeline import workflow_access\n"
-        "workflow_access._profile_directory = lambda: pathlib.Path.home() / '.reality-rode'\n",
-        encoding="utf-8")
+    # Not sitecustomize.py: some Python installations already have one, and only the first is used.
+    (site / "gate-test.pth").write_text("\n".join([
+        *(path for path in paths if path),
+        "import pipeline.workflow_access as access; "
+        "access._profile_directory = lambda: __import__('pathlib').Path.home() / '.reality-rode'", ""]), encoding="utf-8")
 
     def execute(command):
         tool = "PowerShell" if command.startswith("& ") else "Bash"
