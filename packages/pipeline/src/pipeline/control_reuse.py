@@ -59,7 +59,8 @@ class ControlReuse:
         except (OSError, ValueError, KeyError, TypeError):
             pass
         rows = run()
-        if rows and all(row["passed"] is True for row in rows):
+        # Code that changed since it was hashed may not be the code that ran.
+        if rows and all(row["passed"] is True for row in rows) and code_digest() == self._code:
             from .usage import atomic
 
             try:

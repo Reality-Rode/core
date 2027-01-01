@@ -20,7 +20,15 @@ def _reuse(folder, *fixtures, code="code"):
 
 
 @pytest.fixture
-def counted():
+def code(monkeypatch):
+    """Stand in for the hash of the sources."""
+    current = ["code"]
+    monkeypatch.setattr(control_reuse, "code_digest", lambda: current[0])
+    return current
+
+
+@pytest.fixture
+def counted(code):
     calls = []
 
     def run(*rows):
@@ -94,11 +102,21 @@ def test_an_unusable_saved_result_is_replaced(tmp_path, counted, text):
     assert json.loads((tmp_path / "memory.json").read_text(encoding="utf-8"))["rows"] == [_row()]
 
 
-def test_other_code_does_not_reuse_the_results(tmp_path, counted):
+def test_other_code_does_not_reuse_the_results(tmp_path, counted, code):
     calls, run = counted
-    for code in ("old", "new", None, None):
-        _reuse(tmp_path, code=code).rows("memory", run())
+    for code[0] in ("old", "new", None, None):
+        _reuse(tmp_path, code=code[0]).rows("memory", run())
     assert len(calls) == 4
+
+
+def test_a_result_is_not_kept_when_the_code_changed_meanwhile(tmp_path, counted, code):
+    calls, run = counted
+    reuse = _reuse(tmp_path)
+    code[0] = "newer"
+    reuse.rows("memory", run())
+    code[0] = "code"
+    _reuse(tmp_path).rows("memory", run())
+    assert len(calls) == 2
 
 
 def test_the_code_is_hashed_before_the_export_loads_it():
