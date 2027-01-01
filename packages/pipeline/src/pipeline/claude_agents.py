@@ -160,7 +160,7 @@ def main(argv: list[str] | None = None) -> int:
 
         name_of_app, project_folder, suffix = APPS[args.app]
         if args.plugin and args.app != "claude-code":
-            raise ValueError(f"The {name_of_app} plugin has no agents. Use --project")
+            raise ValueError(f"The {name_of_app} plugin has no agents here. Use --project")
         org = resolve_org(find_code_root(), args.org or "default")
         if args.plugin and org.manifest:
             raise ValueError("The plugin is shared. Use --project for an organization's roles")

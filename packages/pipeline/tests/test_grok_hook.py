@@ -29,6 +29,7 @@ def fire(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(project))  # Grok Build sets this too.
     monkeypatch.setenv("AI_AGENT", "claude-code_1-0-0_agent")  # Left over from Claude Code.
     monkeypatch.delenv("GROK_SHELL", raising=False)
+    monkeypatch.delenv("GROK_HOME", raising=False)
     monkeypatch.chdir(project)
     options = [f"--data-dir={tmp_path / 'data'}", f"--knowledge-dir={ROOT / 'knowledge'}"]
 
@@ -317,6 +318,34 @@ def test_an_agents_token_use_counts_once(fire):
         fire("Stop")
     assert _saved(fire) == [(None, 100, 1), (AGENT, 1_000, 1), (NESTED, 30_000, 2), (None, 10, 1)]
     assert len((fire.data / "grok-usage" / f"grok_{SESSION}.jsonl").read_text().splitlines()) == 4
+
+
+@pytest.mark.parametrize("again", [{AGENT: None}, {}, {AGENT: None, NESTED: {"turns": [_turn(8, 1_000), _turn(9, 2_000)]}},
+                                   {"01a2ccd9-0000-7213-ad51-6615a468b8c4": {"turns": [_turn(8, 1_000)]}}])
+def test_an_agents_lost_counts_are_not_added_to_the_session_again(fire, again):
+    def total():
+        return sum(item["input"] for item in claude_usage.requests(fire.data, claude_usage.grok_session(SESSION)))
+
+    own = {"turns": [_turn(20, 31_000, 4)]}
+    claude_usage.save_turns(fire.data, SESSION, own, {AGENT: {"turns": [_turn(8, 1_000)]}})
+    claude_usage.save_turns(fire.data, SESSION, own, again)
+    assert total() == 31_000
+
+
+def test_a_model_with_unknown_counts_leaves_the_others(fire):
+    turn = _turn(5, 10)
+    turn["modelUsage"] = {"grok-3": {"inputTokens": 1.5}, "a private sentence": turn["modelUsage"]["grok-4.7"]}
+    claude_usage.save_turns(fire.data, SESSION, {"turns": [turn]}, {})
+    [item] = claude_usage.requests(fire.data, claude_usage.grok_session(SESSION))
+    assert (item["model"], item["input"]) == ("unknown", 10)
+
+
+def test_a_role_that_cannot_be_an_agent_leaves_the_others(monkeypatch, tmp_path):
+    reviewer = ROOT / "knowledge" / "roles" / "role-reviewer.md"
+    (tmp_path / "odd.md").write_text("---\nid: role-Odd_Name\n---\nOdd.\n", encoding="utf-8")
+    monkeypatch.setattr(grok_plugin.claude_agents, "active_roles", lambda org: {"role-Odd_Name": tmp_path / "odd.md", "role-reviewer": reviewer})
+    files, [problem] = grok_plugin.agents(None)
+    assert list(files) == ["rr-reviewer.md"] and "role-Odd_Name" in problem
 
 
 def test_use_that_cannot_be_told_apart_stays_with_the_session(fire):

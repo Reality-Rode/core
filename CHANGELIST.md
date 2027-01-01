@@ -6,7 +6,7 @@ Grok Build gets one agent for each role, and its token use shows in the usage re
 
 - **Role agents:** the Grok Build plugin now has an agent for each active role, such as `realityrode:rr-reviewer`, with the role's suggested model and effort. Roles that must not edit get no edit tools.
 - **Token use:** `grok_hook.py` copies the counts that Grok Build saves for each finished reply into `grok-usage` in the data folder. `claude_usage.py` puts them in the same report as the other applications.
-- Grok Build adds an agent's use to its session's reply. RealityRode takes it out there, so nothing counts twice. If it can't be told apart, it stays with the session.
+- Grok Build adds an agent's use to its session's reply. RealityRode takes it out there, so nothing counts twice, also when an agent's file is gone or half written later. If it can't be told apart, it stays with the session.
 - A forked chat repeats the earlier replies of its source. Those are left out.
 - The check (`/realityrode:check`) says when the roles changed since the plugin was set up.
 - The guide and `docs/provider-parity.md` have the new results.
@@ -20,6 +20,7 @@ These were the last two features marked as missing for Grok Build.
 The Grok Build plugin and the usage report.
 
 - **Repeat the setup of the Grok Build plugin after the update.** Without it there are no role agents. Token use works without it.
+- A role that can't become an agent, for example because of an unknown effort, is left out with a message. The other agents and the safety hooks are still set up.
 - Only counts, the model's name and the time are kept, no text.
 - The last reply of an open chat shows after the next message, because Grok Build saves its counts after the last hook.
 - The cost stays empty, because RealityRode has no price list for Grok models. An organization can add its own prices.

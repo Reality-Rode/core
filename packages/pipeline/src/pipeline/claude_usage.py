@@ -164,21 +164,23 @@ def save_turns(data: Path, session: str, own: Any, agents: dict[str, Any]) -> No
     `own` and each agent's value are what Grok Build keeps in `usage.json`. The session's turn also counts the agents
     that finished during it, so their use is taken out of it. The caller holds a lock.
     """
-    turns, found, seen = _turns(own, None), [], set()
-    for agent in sorted(agents):  # The IDs start with the time. A resumed agent also has the turns of the earlier one.
-        for item in _turns(agents[agent], agent):
-            if (key := (item["at"], item["model"])) in seen:
-                continue
-            seen.add(key)
-            end = min((turn["at"] for turn in turns if turn["at"] >= item["at"]), default=None)
-            if end is not None:
-                holder = next((turn for turn in turns if (turn["at"], turn["model"]) == (end, item["model"])), None)
-                if not holder or any(holder[name] < item[name] for name in _COUNTS):
-                    continue  # It can't be told apart, so it stays in the session's turn.
-                holder.update({name: holder[name] - item[name] for name in _COUNTS})
-            found.append(item)
     name = grok_session(session)
     saved = {(item["at"], item["sequence"]): item for item in requests(data, name)}
+    used = {key: item for key, item in saved.items() if item["agent"]}  # An agent's file can be gone or half written by now.
+    used.update({(item["at"], item["sequence"]): item for agent in agents for item in _turns(agents[agent], agent)})
+    turns, found, seen = _turns(own, None), [], set()
+    # The IDs start with the time. A resumed agent also has the turns of the earlier one. What is saved stays where it is.
+    for item in sorted(used.values(), key=lambda item: ((item["at"], item["sequence"]) not in saved, item["agent"], item["at"])):
+        if (key := (item["at"], item["model"])) in seen:
+            continue
+        seen.add(key)
+        end = min((turn["at"] for turn in turns if turn["at"] >= item["at"]), default=None)
+        if end is not None:
+            holder = next((turn for turn in turns if (turn["at"], turn["model"]) == (end, item["model"])), None)
+            if not holder or any(holder[name] < item[name] for name in _COUNTS):
+                continue  # It can't be told apart, so it stays in the session's turn.
+            holder.update({name: holder[name] - item[name] for name in _COUNTS})
+        found.append(item)
     lines = [json.dumps(item, separators=(",", ":")) + "\n" for item in [*turns, *found]
              if (known := saved.get((item["at"], item["sequence"]))) != item and (known or item["calls"])]
     if lines:
@@ -197,18 +199,20 @@ def _turns(value: Any, agent: str | None) -> list[dict[str, Any]]:
         try:
             # Python reads at most six digits of a second.
             at = datetime.fromisoformat(re.sub(r"(\.\d{6})\d+", r"\1", turn["endedAt"])).timestamp()
-            for model, used in turn["modelUsage"].items():
+            models = turn["modelUsage"].items()
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        for model, used in models:
+            try:
                 counts = _usage(0, 0, used.get("cacheCreationTokens") or 0, 0, 0, used["outputTokens"])
-                name = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", str(model))[:120]
-                if not name:
-                    continue
+                name = model if _MODEL.fullmatch(model) else "unknown"
                 found.append({
-                    "at": at, "sequence": int(hashlib.sha256(f"{agent}/{name}".encode()).hexdigest()[:12], 16), "agent": agent,
+                    "at": at, "sequence": int(hashlib.sha256(f"{agent}/{model}".encode()).hexdigest()[:12], 16), "agent": agent,
                     "conversation": False, "model": name, "provider": "xai" if name.startswith("grok") else "unknown", "fast": False,
                     **counts, "input": _count(used["inputTokens"]), "cached": _count(used.get("cachedReadTokens") or 0),
                     "reasoning": _count(used.get("reasoningTokens") or 0), "calls": _count(used["modelCalls"])})
-        except (AttributeError, KeyError, TypeError, ValueError):
-            continue
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue
     return found
 
 
