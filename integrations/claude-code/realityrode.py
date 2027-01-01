@@ -13,7 +13,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStart",
           "SubagentStop", "Stop", "SessionEnd")
-MODES = ("hook", "session", "knowledge", "doctor", "repair", "agents", "setup")
+MODES = ("hook", "signal", "session", "knowledge", "doctor", "repair", "agents", "setup")
 
 
 def problem(checkout):
@@ -53,6 +53,26 @@ def setup():
     return 0
 
 
+def use_packages(checkout):
+    packages = os.path.join(checkout, "packages")
+    sys.path[:0] = [path for path in (os.path.join(packages, name, "src") for name in sorted(os.listdir(packages)))
+                    if os.path.isdir(path)]
+
+
+def signal(checkout, organization):
+    """Tell the dashboard that the chat waits. This is never worth a message or a failed hook."""
+    sys.stdout = sys.stderr = open(os.devnull, "w")
+    try:
+        if not problem(checkout):
+            use_packages(checkout)
+            from pipeline import chat_signals
+
+            chat_signals.main((["--org=" + organization] if organization else []) + ["signal"])
+    except BaseException:
+        pass
+    return 0
+
+
 def main(arguments):
     checkout = organization = ""
     while arguments and arguments[0].startswith("--"):
@@ -68,6 +88,8 @@ def main(arguments):
     if mode == "setup":
         return setup()
     checkout = os.path.abspath(checkout or os.path.dirname(os.path.dirname(HERE)))
+    if mode == "signal":
+        return signal(checkout, organization)
     reason = problem(checkout)
     if reason:
         if mode == "hook":
@@ -75,9 +97,7 @@ def main(arguments):
             return 0
         print("RealityRode: " + reason, file=sys.stderr)
         return 1
-    packages = os.path.join(checkout, "packages")
-    sys.path[:0] = [path for path in (os.path.join(packages, name, "src") for name in sorted(os.listdir(packages)))
-                    if os.path.isdir(path)]
+    use_packages(checkout)
     choice = ["--org=" + organization] if organization else []
     if mode == "knowledge":
         sys.argv = ["knowledge", *choice, "--repo=" + checkout, "--host=claude-code", "--provider=anthropic"]

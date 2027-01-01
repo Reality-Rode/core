@@ -14,6 +14,8 @@ export type BoardFeature = {
   last_activity: string | null; last_result: CheckResult | null; attention: "failed" | "sent_back" | null;
   sent_back_at: string | null; role_id: string | null; done_at: string | null;
   merged: { id: string; name: string }[];
+  // Earlier IDs of this feature, from before its chats had a branch. Missing from an older server.
+  former?: string[];
   // Added here: how many listed items in this feature wait for the owner.
   waiting?: number;
   previews?: number;
@@ -59,6 +61,10 @@ export function agoWords(value: string | null, now: number): string {
 }
 
 export const countWords = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+// An open page or a saved link can still name an earlier ID.
+export const findFeature = (features: BoardFeature[], id: string) =>
+  features.find(feature => feature.id === id) ?? features.find(feature => feature.former?.includes(id));
 
 export type StatusKey = "needs" | "attention" | "active" | "quiet" | "done";
 export type FeatureStatus = { key: StatusKey; label: string; time: string; note: string | null };

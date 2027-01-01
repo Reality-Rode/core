@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from pipeline import project_board
+from pipeline import chat_signals, project_board
 from pipeline.org_context import resolve_org
 from pipeline.workflow_controller import WorkflowController
 
@@ -1120,3 +1120,311 @@ def test_private_text_in_the_previews_index_is_not_shown(root, tmp_path):
     [feature] = _index(root)["features"]
     reply = project_board.Board(_org(root)).reply({"kind": "items", "feature": feature["id"]})
     assert reply["previews_total"] == 1 and tmp_path.name not in json.dumps(reply)
+
+
+# Chat names and branches
+
+
+REPOSITORY = "p-" + "a" * 20
+
+
+def _named(data, sid, *, title=None, name=None, branch=None, repository=REPOSITORY):
+    path = data / "chat-names" / f"{chat_signals.entry_name(sid)}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps({"schema": 1, "session": sid, "app": "claude-code", "title": title, "name": name,
+                                "branch": branch, "repository": repository if branch else None}), encoding="utf-8")
+    return path
+
+
+def _chat(data, sid, run=None, **extra):
+    return _session(data, sid, **{"task": "Claude Code session", "workflow_run_id": run or sid, **extra})
+
+
+def _places(root):
+    """Every session's feature name."""
+    board = project_board.Board(_org(root))
+    names = {row["id"]: row["name"] for row in board.reply({"kind": "index"})["features"]}
+    return {record["sid"]: names.get(record["feature"]) for record in board.built[2]["records"]}
+
+
+def _key(sid):
+    return project_board._id("i-", "session:" + sid)
+
+
+def test_a_session_is_called_by_the_best_name_known(root):
+    data = root / "data"
+    for sid in ("titled", "named", "labelled", "plain", "roleless"):
+        _chat(data, sid, "run", role_id=None if sid == "roleless" else "role-security-reviewer")
+    _session(data, "labelled", workflow_run_id="run", task="Add a map")
+    _named(data, "titled", title="Login work", name="Other")
+    _named(data, "named", name="Fix login page")
+    feature = next(iter(_index(root)["features"]))
+    assert {item["session_id"]: item["title"] for item in _items(root, feature=feature["id"])} == {
+        "titled": "Login work", "named": "Fix login page", "labelled": "Add a map",
+        "plain": "Claude Code chat (security reviewer)", "roleless": "Claude Code chat"}
+
+
+def test_a_generic_title_never_names_a_feature_that_has_a_better_one(root):
+    data = root / "data"
+    _chat(data, "a1", "a", admitted_at="2026-01-01T00:00:00Z")
+    _session(data, "a2", workflow_run_id="a", task="Claude Code agent: Explore", admitted_at="2026-01-01T01:00:00Z")
+    assert _places(root)["a1"] == "Claude Code chat (maker)"
+    _session(data, "a3", workflow_run_id="a", task="Add a map")
+    assert _places(root)["a1"] == "Add a map"
+    _chat(data, "b1", "b")
+    _named(data, "b1", branch="feat/login-page-ab12")
+    assert _places(root)["b1"] == "Login page ab12"
+    _named(data, "b1", branch="feat/login-page-ab12", name="Fix login page")
+    assert _places(root)["b1"] == "Fix login page"
+
+
+def test_chats_on_one_branch_are_one_feature_with_their_agents_and_later_tasks(root):
+    data = root / "data"
+    for sid, run, hour in (("a", "a", 1), ("a-agent", "a", 2), ("a-task-2", "a", 3), ("a-late", "a", 4), ("b", "b", 5),
+                           ("far", "far", 6), ("none", "none", 7)):
+        _chat(data, sid, run, admitted_at=f"2026-01-01T0{hour}:00:00Z")
+    for sid, branch, repository in (("a", "feat/one", REPOSITORY), ("a-task-2", "feat/two", REPOSITORY),
+                                    ("b", "feat/one", REPOSITORY), ("far", "feat/one", "p-" + "b" * 20)):
+        _named(data, sid, branch=branch, repository=repository)
+    places = _places(root)
+    assert places == {"a": "One", "a-agent": "One", "b": "One", "a-task-2": "Two", "a-late": "Two", "far": "One",
+                      "none": "Claude Code chat (maker)"}
+    features = _index(root)["features"]
+    assert sorted((row["name"], row["sessions"]) for row in features) == [
+        ("Claude Code chat (maker)", 1), ("One", 1), ("One", 3), ("Two", 2)]
+    assert project_board._id("f-", f"branch:{REPOSITORY}:feat/one") in {row["id"] for row in features}
+
+
+def _two_chats(root):
+    data = root / "data"
+    _session(data, "a", workflow_run_id="a")
+    _session(data, "b", workflow_run_id="b")
+    return data, project_board._feature_of_run("a"), project_board._feature_of_run("b")
+
+
+def _where(root):
+    board = project_board.Board(_org(root))
+    board.reply({"kind": "index"})
+    return {record["sid"]: record["feature"] for record in board.built[2]["records"]}
+
+
+BRANCH = project_board._id("f-", f"branch:{REPOSITORY}:feat/one")
+
+
+@pytest.mark.parametrize("choose, home", [
+    (lambda root, a, b: _save(root, "rename", feature_id=a, name="Mine"), "a"),
+    (lambda root, a, b: _save(root, "done", feature_id=a, done=True), "a"),
+    (lambda root, a, b: _save(root, "merge", feature_id=b, into=a), "a"),
+    (lambda root, a, b: _save(root, "merge", feature_id=a, into=b), "b"),
+    (lambda root, a, b: _save(root, "move", items=[_key("b")], feature_id=a), "a"),
+])
+def test_a_branch_found_later_never_undoes_a_choice(root, choose, home):
+    data, a, b = _two_chats(root)
+    choose(root, a, b)
+    before = _index(root)
+    _named(data, "a", branch="feat/one")
+    after = _index(root)
+    assert _where(root)["a"] == {"a": a, "b": b}[home]
+    assert before["features"] == after["features"]
+    _named(data, "b", branch="feat/one")
+    assert [row for row in _index(root)["features"] if row["id"] == a] == [row for row in after["features"] if row["id"] == a]
+
+
+def test_a_moved_session_stays_where_the_owner_put_it(root):
+    data, a, b = _two_chats(root)
+    _save(root, "move", items=[_key("a")], feature_id=None)
+    _named(data, "a", branch="feat/one")
+    _named(data, "b", branch="feat/one")
+    assert _where(root) == {"a": None, "b": BRANCH}
+    # Its own place is now the branch, so going there removes the override.
+    _save(root, "move", items=[_key("a")], feature_id=BRANCH)
+    assert project_board._load_board(data)["moves"] == {} and _where(root)["a"] == BRANCH
+
+
+def test_moving_back_works_where_a_choice_keeps_the_old_feature(root):
+    data, a, b = _two_chats(root)
+    _save(root, "rename", feature_id=a, name="Mine")
+    _named(data, "a", branch="feat/one")
+    _named(data, "b", branch="feat/one")
+    _save(root, "move", items=[_key("a")], feature_id=BRANCH)
+    assert _where(root) == {"a": BRANCH, "b": BRANCH}
+    created = _save(root, "create", name="New", items=[_key("a")])["feature_id"]
+    assert _where(root)["a"] == created
+    _save(root, "merge", feature_id=BRANCH, into=created)
+    assert _where(root) == {"a": created, "b": created}
+    _save(root, "unmerge", feature_id=BRANCH)
+    assert _where(root) == {"a": created, "b": BRANCH}
+
+
+def test_a_move_whose_removal_would_send_it_elsewhere_is_kept(root):
+    data, a, b = _two_chats(root)
+    _session(data, "a2", workflow_run_id="a")
+    _save(root, "move", items=[_key("b")], feature_id=a)
+    _named(data, "a", branch="feat/one")
+    board = project_board._load_board(data)
+    board["moves"] = {_key("a2"): a}  # The only choice that keeps the run's own feature.
+    (data / "project-board" / "board.json").write_text(json.dumps(board), encoding="utf-8")
+    _save(root, "move", items=[_key("a2")], feature_id=a)
+    assert _where(root)["a2"] == a
+
+
+@pytest.mark.parametrize("choose, undo", [
+    (("rename", {"name": "Mine"}), ("rename", {"name": ""})), (("done", {"done": True}), ("done", {"done": False})),
+    (("merge", {"into": "c"}), ("unmerge", {})), ("move", "move")])
+def test_undoing_a_choice_does_not_merge_what_was_apart(root, choose, undo):
+    data, a, b = _two_chats(root)
+    _session(data, "c", workflow_run_id="c")
+    c = project_board._feature_of_run("c")
+    if choose == "move":
+        _save(root, "move", items=[_key("c")], feature_id=a)
+    else:
+        _save(root, choose[0], feature_id=a, **{key: c if value == "c" else value for key, value in choose[1].items()})
+    _named(data, "a", branch="feat/one")
+    _named(data, "b", branch="feat/one")
+    if undo == "move":
+        created = _save(root, "create", name="New", items=[_key("c")])["feature_id"]
+        assert _where(root) == {"a": a, "b": BRANCH, "c": created}
+    else:
+        _save(root, undo[0], feature_id=a, **undo[1])
+        assert _where(root) == {"a": a, "b": BRANCH, "c": c}
+
+
+def _show(root, feature):
+    """A feature's name and its project's."""
+    index = _index(root)
+    row = next(row for row in index["features"] if row["id"] == feature)
+    return row["name"], next(project["name"] for project in index["projects"] if project["id"] == row["project_id"])
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_undoing_a_choice_keeps_the_features_name_and_project(root, merged):
+    data, a, b = _two_chats(root)
+    folders = [root / "one", root / "two"]
+    for folder in folders:
+        folder.mkdir()
+    _chat(data, "a", admitted_at="2026-01-01T00:00:00Z", git_root=str(folders[0]))
+    _save(root, "done", feature_id=a, done=True)
+    _named(data, "a", title="Login work", branch="feat/one")
+    shown = _show(root, a)
+    assert shown[0] == "Login work"
+    _save(root, "done", feature_id=a, done=False)
+    assert project_board._load_board(data)["moves"] == {_key("a"): a} and _show(root, a) == shown
+    _chat(data, "a-agent", "a", admitted_at="2026-01-02T00:00:00Z", git_root=str(folders[1]))
+    assert _where(root)["a-agent"] == a and _show(root, a) == shown
+    if merged:
+        _save(root, "merge", feature_id=a, into=b)
+        [row] = _index(root)["features"]
+        assert (row["id"], row["name"]) == (b, "Task b")
+        assert row["merged"] == [{"id": a, "name": "Login work"}]
+        assert _show(root, b)[1] == shown[1]  # The oldest session decides, and it is the pinned one.
+
+
+def test_a_session_put_on_its_own_branch_can_name_it_but_a_strangers_can_not(root):
+    data, a, b = _two_chats(root)
+    for sid, hour in (("a", 1), ("b", 2), ("c", 0)):
+        _chat(data, sid, admitted_at=f"2026-01-01T0{hour}:00:00Z")
+    _named(data, "b", title="Later work", branch="feat/one")
+    _save(root, "rename", feature_id=a, name="Mine")
+    _named(data, "a", title="Login work", branch="feat/one")
+    _named(data, "c", title="Unrelated")
+    _save(root, "move", items=[_key("a"), _key("c")], feature_id=BRANCH)
+    assert project_board._load_board(data)["moves"] == {_key("a"): BRANCH, _key("c"): BRANCH}
+    assert _show(root, BRANCH)[0] == "Login work"
+
+
+def test_an_earlier_id_opens_the_branch_feature(root):
+    data, a, b = _two_chats(root)
+    _named(data, "a", branch="feat/one")
+    _named(data, "b", branch="feat/one")
+    [row] = _index(root)["features"]
+    assert (row["id"], row["former"]) == (BRANCH, sorted([a, b]))
+    assert {item["session_id"] for item in _items(root, feature=a)} == {"a", "b"}
+    created = _save(root, "create", name="New", items=[_key("b")])["feature_id"]
+    _save(root, "merge", feature_id=BRANCH, into=created)
+    [row] = _index(root)["features"]
+    assert (row["id"], row["former"]) == (created, [a])
+
+
+def test_a_hidden_path_or_branch_with_unseen_characters_is_not_shown(root):
+    data = root / "data"
+    unseen = "C:\u200b\\Users\\someone\\x"
+    _session(data, "a", workflow_run_id="a", task=unseen)
+    _session(data, "b", workflow_run_id="b", task="sk-\u202e" + "a1B2" * 8)
+    _chat(data, "c")
+    _named(data, "c", title=unseen, branch="feat/one\u200b")
+    text = json.dumps(_index(root))
+    assert "someone" not in text and "a1B2" not in text and "u200b" not in text and BRANCH not in text
+    assert project_board._text("Plain\u200d name\u202e") == "Plain name"
+
+
+@pytest.mark.parametrize("unseen", ["\u034f", "\u115f", "\u1160", "\u3164", "\uffa0", "\ufe00", "\ufe0f", "\U000e0100", "\U000e01ef"])
+def test_characters_that_look_like_nothing_hide_nothing(root, unseen):
+    data = root / "data"
+    _chat(data, "a")
+    _named(data, "a", branch=f"feat/one{unseen}")
+    assert BRANCH not in _where(root).values()
+    for hidden in (f"C:{unseen}\\Users\\someone\\x", f"sk-{unseen}" + "a1B2" * 8):
+        assert chat_signals.clean_name(hidden) is None
+        assert "someone" not in project_board._text(hidden) and "a1B2" not in project_board._text(hidden)
+    assert chat_signals.clean_name(f"Login{unseen} work") == project_board._text(f"Login{unseen} work") == "Login work"
+
+
+def test_emoji_in_a_title_stay_readable():
+    for title, shown in (("\U0001f680 Launch", "\U0001f680 Launch"), ("\u2764\ufe0f Fixes", "\u2764 Fixes"),
+                         ("\U0001f44d\U0001f3fd Done", "\U0001f44d\U0001f3fd Done")):
+        assert chat_signals.clean_name(title) == project_board._text(title) == shown
+
+
+def test_an_open_board_notices_a_new_name(root):
+    data = root / "data"
+    _chat(data, "a")
+    board = project_board.Board(_org(root))
+    version = board.reply({"kind": "index"})["version"]
+    assert board.reply({"kind": "index", "version": version}) == {"unchanged": True}
+    path = _named(data, "a", title="Login work")
+    changed = board.reply({"kind": "index", "version": version})
+    assert changed["version"] != version and changed["features"][0]["name"] == "Login work"
+    path.unlink()
+    assert board.reply({"kind": "index"})["version"] == version
+
+
+@pytest.mark.parametrize("content", [
+    b"", b"{", b"[]", b"[" * 4000, b"\xff", b" " * 5000, {"title": 5}, {"schema": 2}, {"extra": 1}, {"session": "b"},
+    {"title": "C:\\Users\\someone\\x"}, {"title": "sk-" + "a1B2" * 8}, {"branch": "feat/one", "repository": "/home/someone/x"},
+    {"branch": "feat/one", "repository": None}, {"branch": "x C:\\Users\\someone", "repository": REPOSITORY}])
+def test_a_damaged_or_changed_names_file_is_ignored(root, content):
+    data = root / "data"
+    _session(data, "a", workflow_run_id="a")
+    before = _index(root)
+    path = _named(data, "a")
+    path.write_bytes(content if isinstance(content, bytes) else json.dumps({**json.loads(path.read_text()), **content}).encode())
+    assert _index(root) == before
+
+
+def test_a_names_file_being_replaced_keeps_the_last_name(root, monkeypatch):
+    data = root / "data"
+    _chat(data, "a")
+    _named(data, "a", title="First")
+    board = project_board.Board(_org(root))
+    board.reply({"kind": "index"})
+    path, real = _named(data, "a", title="Second one"), project_board._read_snapshot
+
+    def busy(wanted):
+        if wanted == path:
+            raise OSError("busy")
+        return real(wanted)
+
+    monkeypatch.setattr(project_board, "_read_snapshot", busy)
+    assert board.reply({"kind": "index"})["features"][0]["name"] == "First"
+    monkeypatch.setattr(project_board, "_read_snapshot", real)
+    assert board.reply({"kind": "index"})["features"][0]["name"] == "Second one"
+
+
+def test_names_do_not_change_records_or_hand_admitted_sessions(root):
+    data, a, b = _two_chats(root)
+    index = _index(root)
+    assert {row["id"]: row["name"] for row in index["features"]} == {a: "Task a", b: "Task b"}
+    before = _records(data / "role-sessions")
+    _named(data, "a", title="Login work")
+    _index(root)
+    assert _records(data / "role-sessions") == before

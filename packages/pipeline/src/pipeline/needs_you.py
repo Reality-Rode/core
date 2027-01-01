@@ -1,17 +1,21 @@
-"""What waits for the owner: Watchdog stops, managed runs and staged proposals. Only reads records."""
+"""What waits for the owner: Watchdog stops, managed runs, staged proposals and chats. Only reads records."""
 from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import closing
 import json
 import os
+from pathlib import Path
+import re
 import sqlite3
 import time
 
 from .authoring import list_proposals
+from .chat_signals import APPS, CONFIRMED, MAYBE, WAITS
 from .operator_store import _stat
 from .org_resolver import OrgPaths
 from .run_management import list_active
+from .session_management import _read_snapshot
 from .watchdog_profiles import _summary
 from .workflow_controller import STORE_FILENAME
 from .workflow_recovery import recovery_plan
@@ -134,9 +138,46 @@ def _staged_proposals(org: OrgPaths) -> tuple[list[dict], bool]:
     return [meta for meta in found if meta.get("status") == "staged"], len(found) >= len(_proposal_signature(org))
 
 
+def _wait_files(folders: list[Path]) -> list[tuple]:
+    found = []
+    for data in folders:
+        folder = data / WAITS
+        if not os.path.lexists(folder):
+            continue
+        _stat(folder, directory=True)
+        with os.scandir(folder) as entries:
+            for entry in entries:
+                if re.fullmatch(r"[0-9a-f]{32}\.json", entry.name):
+                    info = entry.stat(follow_symlinks=False)
+                    found.append((entry.path, info.st_mtime_ns, info.st_size))
+    return sorted(found)
+
+
+def _waits(folders: list[Path]) -> tuple[list[dict], bool]:
+    rows, checked = [], True
+    for path, _mtime, size in _wait_files(folders):
+        try:
+            snapshot = _read_snapshot(Path(path)) if size <= 4096 else None
+            wait = json.loads(snapshot[1]) if snapshot else {}
+            if (wait.keys() != {"schema", "session", "app", "reason", "at"} or wait["schema"] != 1
+                    or not isinstance(wait["session"], str) or wait["app"] not in APPS
+                    or wait["reason"] not in CONFIRMED + MAYBE or type(wait["at"]) not in (int, float)
+                    or not 0 < wait["at"] < 1e11):
+                raise ValueError("Invalid wait")
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+            checked = checked and not os.path.lexists(path)  # An answer removes the file.
+            continue
+        rows.append({**wait, "chat": Path(path).stem})
+    return rows, checked
+
+
 def run_source() -> Source:
     return Source(_run_signature, _waiting_runs)
 
 
 def proposal_source() -> Source:
     return Source(_proposal_signature, _staged_proposals)
+
+
+def chat_source(folders: Callable[[], list[Path]]) -> Source:
+    return Source(lambda _org: _wait_files(folders()), lambda _org: _waits(folders()))

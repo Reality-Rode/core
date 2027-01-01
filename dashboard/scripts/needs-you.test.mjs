@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  actionLink, createNeedsPoller, itemTitle, kindWords, MENU_POLL_MS, nothingWaiting, reasonWords, splitUnavailable, tabLabel, uncheckedWords,
+  actionLink, createNeedsPoller, itemTitle, kindWords, MENU_POLL_MS, moreWords, NO_MAYBE, nothingWaiting, quietWords, reasonWords, splitUnavailable, tabLabel, uncheckedWords,
   waitingItems, waitWords, withWaiting,
 } from "../src/lib/needsYou.ts";
 import { featureStatus, groupBoard, POLL_MS, READING_MS, sortFeatures } from "../src/lib/projectBoard.ts";
@@ -17,13 +17,14 @@ const stop = (id, extra = {}) => base(id, {
 });
 const run = (id, extra = {}) => base(id, { kind: "run", run_id: `r-${id}`, workflow_id: "feature-delivery", status: "running", ...extra });
 const proposal = (id, extra = {}) => base(id, { kind: "proposal", proposal_id: `p-${id}`, ...extra });
+const chat = (id, extra = {}) => base(id, { kind: "chat", wait: "question", app: "Claude Code", session_id: `s-${id}`, ...extra });
 const feature = (id, extra = {}) => ({
   id, project_id: "p1", name: id, named: false, sessions: 1, managed_runs: 0, last_activity: ago(60),
   last_result: null, attention: null, sent_back_at: null, role_id: null, done_at: null, merged: [], ...extra,
 });
 const none = new Set();
 const ids = items => items.map(item => item.id);
-const needs = (extra = {}) => ({ items: [], checked: true, unavailable: [], featuresUnknown: false, error: null, missing: false, reading: null, ...extra });
+const needs = (extra = {}) => ({ items: [], maybe: NO_MAYBE, checked: true, unavailable: [], featuresUnknown: false, error: null, missing: false, reading: null, ...extra });
 
 test("the longest wait leads and unrecorded waits come last", () => {
   const items = [proposal("unknown", { since: null }), run("new", { since: ago(1) }), stop("old", { since: ago(500) }),
@@ -104,6 +105,34 @@ test("an unreadable board hides features but leaves the list complete", () => {
   assert.equal(nothingWaiting(needs(both)), false);
   assert.equal(uncheckedWords(both.unavailable), "Could not check managed runs. More may be waiting for you.");
   assert.equal(splitUnavailable([]).featuresUnknown, false);
+});
+
+test("a confirmed chat is listed, counted and named, without a link", () => {
+  const walls = { feature: { id: "walls", name: "walls" } };
+  const items = waitingItems([run("new", { since: ago(1) }), chat("old", { since: ago(125), ...walls })], none);
+  assert.deepEqual(ids(items), ["old", "new"]);
+  assert.equal(waitWords(items[0], NOW), "Waiting for 2 hours");
+  assert.equal(itemTitle(items[0]), "old");
+  assert.equal(actionLink(items[0]), null);
+  assert.deepEqual(["permission", "form", "question", "idle", "turn_ended"].map(wait => kindWords(chat("a", { wait }))),
+    ["Permission prompt", "Open form", "Question for you", "May be waiting", "May be waiting"]);
+  assert.equal(tabLabel(needs({ items })), "Needs you (2)");
+  assert.equal(featureStatus(withWaiting([feature("walls")], items)[0], NOW).key, "needs");
+});
+
+test("chats that may be waiting are never counted and never said to be waiting", () => {
+  const maybe = { items: [chat("a", { wait: "idle", since: ago(120) }), chat("b", { wait: "permission", since: null })], total: 2 };
+  assert.equal(nothingWaiting(needs({ maybe })), true);
+  assert.equal(tabLabel(needs({ maybe })), "Needs you (0)");
+  assert.deepEqual(maybe.items.map(item => quietWords(item, NOW)), ["No activity seen for 2 hours", "Time not recorded"]);
+  assert.equal(moreWords(maybe), "");
+  assert.equal(moreWords({ ...maybe, total: 34 }), "Showing the newest 2 of 34 chats.");
+});
+
+test("chats that could not be checked are named", () => {
+  assert.equal(uncheckedWords(["chats"]), "Could not check waiting chats. More may be waiting for you.");
+  assert.equal(nothingWaiting(needs(splitUnavailable(["chats"]))), false);
+  assert.equal(tabLabel(needs(splitUnavailable(["chats"]))), "Needs you (not fully checked)");
 });
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -200,6 +229,21 @@ test("progress is asked again at once and is never an empty list", async t => {
   await tick(READING_MS);
   assert.deepEqual([states.at(-1).missing, states.at(-1).reading], [false, null]);
   assert.match(states.at(-1).error, /404/);
+});
+
+test("a reply is accepted with or without chats that may be waiting, but not with a broken list of them", async t => {
+  const reply = (version, extra) => () => new Response(JSON.stringify({ version, items: [], unavailable: [], ...extra }),
+    { headers: { "Content-Type": "application/json" } });
+  const maybe = { items: [chat("a", { wait: "idle" })], total: 1 };
+  const { poller, states, tick } = harness(t, [reply("v1"), reply("v2", { maybe }), reply("v3", { maybe: {} })]);
+  poller.start();
+  await settle();
+  assert.deepEqual([states.at(-1).error, states.at(-1).reply.maybe], [null, undefined]);
+  await tick(MENU_POLL_MS);
+  assert.deepEqual(states.at(-1).reply.maybe, maybe);
+  await tick(MENU_POLL_MS);
+  assert.match(states.at(-1).error, /could not be read/);
+  assert.deepEqual(states.at(-1).reply.maybe, maybe);
 });
 
 test("a failed or invalid reply keeps the last list and says so", async t => {

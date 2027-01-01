@@ -29,7 +29,12 @@ def _launch(*arguments, checkout=ROOT, **options):
 
 def test_every_event_is_registered_without_a_shell():
     hooks = _json("hooks/hooks.json")["hooks"]
+    signals = [hooks.pop("Notification")[0], hooks["PreToolUse"].pop()]
     assert set(hooks) == set(claude_hook.EVENTS)
+    assert signals[1]["matcher"] == "^(AskUserQuestion|ExitPlanMode)$"
+    for group in signals:
+        [hook] = group["hooks"]
+        assert hook["args"][-1] == "signal" and hook["timeout"] == 10 and "onFailure" not in hook
     for event, [group] in hooks.items():
         [hook] = group["hooks"]
         assert hook["command"] == "${user_config.python}" and hook["args"][-2:] == ["hook", event]
