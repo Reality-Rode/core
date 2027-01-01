@@ -121,10 +121,18 @@ def test_a_deleted_log_is_forgotten(logs):
     logs.collect()
     logs.paths.pop().unlink()
     logs.collect()
-    assert [*json.loads(logs.saved.read_text(encoding="utf-8"))["logs"]] == [str(logs.paths[0])]
+    [kept] = json.loads(logs.saved.read_text(encoding="utf-8"))["logs"].values()
+    assert [turn["turn"] for turn in kept["turns"]] == ["a", "b"]
+
+
+def _with_turn(**changes):
+    return lambda saved: json.dumps({**saved, "logs": {
+        log: {**kept, "turns": [{**turn, **changes} for turn in kept["turns"]]} for log, kept in saved["logs"].items()}})
 
 
 @pytest.mark.parametrize("damage", [
+    _with_turn(usage=5), _with_turn(usage={}), _with_turn(turn=[]), _with_turn(created=None), _with_turn(stage="x"),
+    lambda saved: "[" * 200_000,
     lambda saved: "{", lambda saved: "[]", lambda saved: json.dumps({**saved, "version": "older"}),
     lambda saved: json.dumps({**saved, "logs": []}),
     lambda saved: json.dumps({**saved, "logs": {path: {**log, "turns": [{}]} for path, log in saved["logs"].items()}}),
@@ -163,6 +171,40 @@ def test_only_counts_are_kept(logs):
     assert "private words" not in text
     allowed = {"turn", "created", "usage", "status", "calls", "model", "tier"}
     assert all(turn.keys() <= allowed for log in json.loads(text)["logs"].values() for turn in log["turns"])
+
+
+def test_the_file_has_no_folder_names(logs):
+    logs.collect()
+    assert logs.root.name not in logs.saved.read_text(encoding="utf-8")
+
+
+def test_a_refused_save_leaves_nothing_behind(logs, monkeypatch):
+    expected, _ = logs.collect(keep=False)
+    with monkeypatch.context() as refused:
+        refused.setattr(type(logs.root), "replace", lambda *_: (_ for _ in ()).throw(PermissionError()))
+        assert logs.collect()[0] == expected
+    assert list(logs.saved.parent.iterdir()) == []
+
+
+def test_copies_of_stopped_exports_are_removed(logs):
+    logs.saved.parent.mkdir(parents=True)
+    old, recent = (logs.saved.with_name(f"logs.json.{number}.tmp") for number in (1, 2))
+    for path in (old, recent):
+        path.write_text("{", encoding="utf-8")
+    os.utime(old, (0, 0))
+    logs.collect()
+    assert not old.exists() and recent.exists()
+
+
+def test_a_subagent_log_gives_the_same_ledger(logs):
+    path = logs.add("child", text=_event("task_started", turn_id="copied") + _turn("s"))
+    first, rest = path.read_text(encoding="utf-8").split("\n", 1)
+    meta = json.loads(first)
+    meta["payload"]["source"] = {"subagent": {}}
+    path.write_text(json.dumps(meta) + "\n" + rest, encoding="utf-8")
+    logs.session("six", "s", "copied")
+    plain, _ = logs.collect(keep=False)
+    assert logs.collect()[0] == logs.collect()[0] == plain
 
 
 def test_keeping_receipts_needs_the_usage_export(tmp_path):
