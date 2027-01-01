@@ -165,7 +165,8 @@ def main(argv: list[str] | None = None) -> int:
             changes += _receiver(org, data, args.data_dir, port)
         except Refused as exc:
             refused = str(exc)  # The settings can still be repaired.
-        failed = _make(changes, args.apply)
+        # After a refusal, "Nothing to repair" would say the opposite.
+        failed = bool(changes or args.apply or not refused) and _make(changes, args.apply)
         if refused:
             print(f"Not repaired: {refused}", file=sys.stderr)
         return 1 if refused or failed else 0

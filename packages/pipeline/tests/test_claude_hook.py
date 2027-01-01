@@ -868,6 +868,59 @@ def test_a_role_without_limits_is_left_to_claude_code(host):
     assert host.policy("mcp__files__write") == (None, "")
 
 
+def test_the_desktop_apps_display_tools_need_no_permission(host):
+    host.prompt(REVIEW)
+    for tool in ("mcp__ccd_turn__wrap_up", "mcp__ccd_turn__update_plan"):
+        assert host.policy(tool, recap="x") == (None, "")
+    for tool in ("mcp__ccd_turn__wrap_up2", "mcp__ccd_turn__", "mcp__ccd_turn__write_file", "mcp__ccd_turn2__wrap_up", "wrap_up",
+                 "mcp__plugin_ccd_turn__wrap_up", "mcp__ccd_session__start_session", "MCP__CCD_TURN__WRAP_UP",
+                 "mcp__ccd_turn__wrap_up\n", "x__mcp__ccd_turn__update_plan"):
+        assert host.policy(tool, recap="x")[0] == "ask", tool
+
+
+LAUNCHER = ["C:/Program Files/py/python.exe", "-I", "-B", "C:/app/realityrode.py", "--checkout=C:/app", "--org=default"]
+CHECK = f'"{LAUNCHER[0]}" -I -B "{LAUNCHER[3]}" "{LAUNCHER[4]}" "{LAUNCHER[5]}" doctor --session "{SESSION}"'
+
+
+@pytest.fixture
+def launched(host, monkeypatch):
+    real = claude_hook.Adapter.__init__
+
+    def init(self, args):
+        real(self, args)
+        self.launcher = [*LAUNCHER, "hook"]
+
+    monkeypatch.setattr(claude_hook.Adapter, "__init__", init)
+    host.prompt(REVIEW)
+    return host
+
+
+def test_the_exact_check_command_needs_no_permission(launched):
+    for command in (CHECK, f"& {CHECK}", f" {CHECK}\n", *([CHECK.replace("/", "\\")] if os.name == "nt" else [])):
+        for tool in ("Bash", "PowerShell"):
+            assert launched.policy(tool, command=command) == (None, ""), command
+
+
+@pytest.mark.parametrize("change", [
+    lambda c: c + " --json", lambda c: c + "; touch a", lambda c: c + " && touch a", lambda c: c + " | tee a", lambda c: c + " & touch a",
+    lambda c: c + "\ntouch a", lambda c: c + " > a.txt", lambda c: c + " 2>&1", lambda c: c + " $(touch a)", lambda c: c + " `touch a`",
+    lambda c: "\u00a0" + c, lambda c: "\u2028" + c, lambda c: "\u0085" + c, lambda c: "\x1c" + c, lambda c: "\x0b" + c, lambda c: "\u00a0& " + c,
+    lambda c: "touch a; " + c, lambda c: "PYTHONPATH=x " + c, lambda c: "&& " + c, lambda c: "& & " + c, lambda c: c + " #",
+    lambda c: c.replace("doctor", "repair"), lambda c: c.replace("doctor", "repair --apply settings"), lambda c: c.replace("doctor", "doctor doctor"),
+    lambda c: c.replace("doctor", 'hook" role "doctor'), lambda c: c.replace("/app/realityrode.py", "/app2/realityrode.py"),
+    lambda c: c.replace("/app/realityrode.py", "/app/x/../realityrode.py"), lambda c: c.replace("--org=default", "--org=other"),
+    lambda c: c.replace("--checkout=C:/app", "--checkout=C:/evil"), lambda c: c.replace("python.exe", "python.exe.exe"),
+    lambda c: c.replace(" -I", ""), lambda c: c.replace(SESSION, "another-session"), lambda c: c.replace(SESSION, SESSION + "$(touch a)"),
+    lambda c: c.replace("C:/app/", "$HOME/"), lambda c: c.replace('"', "\u201c"), lambda c: c.replace(" -B", "  -B"),
+    lambda c: c.replace(" -B", "\t-B"), lambda c: c.replace("doctor", "doc\\tor"), lambda c: c.replace("-B ", "-B"),
+    lambda c: c.replace('realityrode.py"', 'realityrode.py"x'), lambda c: c.split(" --session")[0],
+])
+def test_anything_but_the_exact_check_command_still_asks(launched, change):
+    assert change(CHECK) != CHECK
+    for tool in ("Bash", "PowerShell"):
+        assert launched.policy(tool, command=change(CHECK))[0] == "ask"
+
+
 def test_a_role_change_applies_to_the_next_call(host):
     host.prompt(REVIEW)
     assert host.policy("Edit", file_path="a.py")[0] == "deny"

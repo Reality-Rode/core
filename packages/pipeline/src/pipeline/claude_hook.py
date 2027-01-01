@@ -62,6 +62,8 @@ _OTHER_TOOLS = (
     "Task", "TaskCreate", "TaskGet", "TaskList", "TaskOutput", "TaskStop", "TaskUpdate", "TodoWrite", "ToolSearch",
     "WebFetch", "WebSearch", "Workflow",
 )
+# The Claude desktop app's own tools that show a summary and a list of steps in the chat.
+_DISPLAY_TOOLS = ("mcp__ccd_turn__wrap_up", "mcp__ccd_turn__update_plan")
 _READING_MCP_TOOL = re.compile(
     r"mcp__(plugin_realityrode_)?realityrode[-_]knowledge__(retrieve|search|metadata|status)")
 # How to register the policy hook. A crash or timeout must block the call, which needs this version.
@@ -78,6 +80,9 @@ _WATCH_STEP = 10_000
 _OWN_COMMAND = re.compile(
     r"(?<![\w/$])(?:\[[/$]realityrode[:-](?P<linked>check|start|repair|complete|handoff|workflow)\]\((?:[^()\n]|\([^()\n]*\))*\)|"
     r"[/$]realityrode[:-](?P<plain>check|start|repair|complete|handoff|workflow)\b)", re.IGNORECASE)
+# One word of a command that Bash and PowerShell read the same way: nothing in it can expand or end the quotes early.
+_PLAIN_WORD = re.compile(r'"([^"$`\u201c-\u201f\r\n]*)"|([\w./:=+-]+)', re.ASCII)
+_SPACE = " \t\n"  # To Bash, other white space is part of the program's name.
 _LONGEST_OPENING = 1_000
 # A message that opens with one of these is about RealityRode, not about the user's task.
 _NO_REQUEST = re.compile(r"\s*(?:(?:please|use|run|now) )*")
@@ -104,7 +109,7 @@ class Adapter:
     notices: tuple[str, ...] = ()
     question_tool: str | None = "AskUserQuestion"  # The tool that shows the user a question.
     reports_answers = False  # Whether notices also say that a prompt or question was answered.
-    other_tools = _OTHER_TOOLS
+    other_tools = (*_OTHER_TOOLS, *_DISPLAY_TOOLS)
     context_limit: int | None = None
 
     def __init__(self, args: argparse.Namespace) -> None:
@@ -649,7 +654,7 @@ class Adapter:
         if tool in _SHELL_TOOLS:
             command = str(arguments.get("command") or "")
             # Changing the role or task can lift the limits, so the user decides.
-            if self._only_records(command) or (
+            if self._only_records(command) or self._only_checks(command, _identifier(event, "session_id")) or (
                     _only_reads(command) if read_only else not _LIMIT_CHANGE.search(re.sub(r"[\"'`^\\]", "", command))):
                 return {}
             return self.ask(event, state, f"{who} has limits that this command could go around. Allow it only if it "
@@ -667,11 +672,27 @@ class Adapter:
 
     def _only_records(self, command: str) -> bool:
         """The session must be able to finish its own task."""
-        command = command.strip().removeprefix("& ")
+        command = command.strip(_SPACE).removeprefix("& ")
         return command == self.command("check").removeprefix("& ") or any(
             command.startswith(own) and _PLAIN_ARGUMENTS.fullmatch(command.removeprefix(own)) is not None
             for own in (self.command(name).removeprefix("& ") + " "
                         for name in ("complete", "waiting")))
+
+    def _only_checks(self, command: str, session: str) -> bool:
+        """Whether this is exactly the command of the plugin's check for this session. It changes nothing."""
+        if not self.launcher:
+            return False
+
+        def plain(text: str) -> str:
+            return text.replace("\\", "/") if os.name == "nt" else text
+
+        words, rest = [], command.strip(_SPACE).removeprefix("& ") + " "
+        while rest:
+            if not (word := _PLAIN_WORD.match(rest)) or not rest.startswith(" ", word.end()):
+                return False
+            words.append(word[1] if word[1] is not None else word[2])
+            rest = rest[word.end() + 1:]
+        return [*map(plain, words)] == [*map(plain, self.launcher[:-1]), "doctor", "--session", session]
 
     def _own_call(self, command: str) -> bool:
         """Leave this adapter's own commands out of the record, but not a command chained to one."""

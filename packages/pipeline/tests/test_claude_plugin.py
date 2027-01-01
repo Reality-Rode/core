@@ -293,6 +293,7 @@ def test_a_receiver_that_does_not_fit_is_named(doctor, receive, tmp_path):
     port = receive(tmp_path / "another organization")
     _measure(doctor, port)
     detail = doctor()["Token use"][1]
+    assert detail.startswith("Nothing is broken and no repair is needed.")
     assert "another organization" in detail and f"receive --port {port}" in detail and "lacks" not in detail
     with socket.create_server(("127.0.0.1", 0)) as silent:
         silent.listen()

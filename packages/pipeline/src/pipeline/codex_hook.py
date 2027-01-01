@@ -34,6 +34,8 @@ _ALLOWED = re.compile(r"\s*`?allow ([0-9a-f]{8})`?\.?\s*", re.IGNORECASE)
 class AskInChat(claude_hook.Adapter):
     """For an application whose hooks can refuse a call, but cannot ask the user about it."""
 
+    other_tools = claude_hook._OTHER_TOOLS
+
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
         allowed = _ALLOWED.fullmatch(str(event.get("prompt") or ""))
         key = claude_hook._identifier(event, "session_id")

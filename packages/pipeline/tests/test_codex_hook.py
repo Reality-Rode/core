@@ -96,6 +96,11 @@ def test_the_check_or_a_greeting_does_not_fix_the_role(fire, first):
     assert fire("UserPromptSubmit", prompt="Review the login form") == {} and _saved(fire)["role"] == "role-implementer"
 
 
+def test_the_claude_desktop_apps_tools_still_need_permission(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    assert "allow" in _refusal(fire, {"tool_name": "mcp__ccd_turn__wrap_up", "tool_input": {}})
+
+
 def test_the_user_hears_once_about_a_large_session(fire, monkeypatch):
     fire("UserPromptSubmit", prompt="Implement the login form")
     assert fire("Stop") == {}
