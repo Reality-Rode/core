@@ -70,6 +70,16 @@ Type your task. The first message that asks for something chooses a role, such a
 
 The [plugin guide](../integrations/claude-code/README.md) explains every command, agents for your own roles and common problems.
 
+### Name a feature
+
+When you start a session by hand, use `--feature` to group its work on the Projects page. Add `--new-feature` the first time.
+
+```bash
+python -m pipeline.session_hook admit --session settler-1 --task "Plan the character" --feature "Settler character" --new-feature
+```
+
+Later sessions can use the same name or ID. Run `python -m pipeline.session_hook features` to find an ID. If a hook already started the session, use `feature --session <id> --feature <name>` instead of `admit`.
+
 ## 5. Optional extras
 
 | Extra | Guide |
