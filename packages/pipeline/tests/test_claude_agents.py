@@ -99,6 +99,11 @@ def test_a_role_becomes_a_codex_agent(role):
         claude_agents.render(role, "codex")
 
 
+def test_a_grok_build_agent_lacks_its_edit_tools(role):
+    content = claude_agents.render(role, "grok-build")
+    assert "disallowedTools: write, search_replace, hashline_edit" in content and "opus" not in content
+
+
 def test_every_role_has_a_codex_agent_with_a_preview(tmp_path, capsys):
     command = ["--app=codex", "--project", str(tmp_path)]
     folder = tmp_path / ".codex" / "agents"

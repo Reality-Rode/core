@@ -214,6 +214,14 @@ def test_token_use_is_reported_for_the_session_and_its_agent(opencode, installed
     assert child["usage"]["input"] == 7_000 and child["usage"]["output"] == 70 and child["calls"] == 2
 
 
+def test_a_fork_is_known_to_have_inherited_history(opencode, installed):
+    first = opencode.run("Implement a file", steps())
+    fork = opencode.run("Implement another file", steps(), "--fork", resume=first.session)
+    saved = _sessions(installed)
+    assert fork.session != first.session
+    assert [saved[run.session]["claude_usage"].get("inherited") for run in (first, fork)] == [None, True]
+
+
 def test_missing_token_counts_are_not_zero(opencode, installed):
     run = opencode.run("Implement the login form", steps(), used=lambda number: {})
     row = _rows(installed)[run.session]

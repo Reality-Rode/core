@@ -230,6 +230,26 @@ def test_an_agents_compaction_ends_its_own_warning(codex, installed):
     assert sessions[child]["watchdog"]["verdict"] == "ok" and _problems(installed) == []
 
 
+def test_long_required_policies_reach_the_model_on_the_first_message_and_role_change(codex, checkout, installed):
+    policy = checkout / "knowledge" / "policy-test-integrity.md"  # Required by both roles.
+    rules = "First rule " + "rule " * 5_200 + "last rule"
+    with policy.open("a", encoding="utf-8") as stream:
+        stream.write(f"\n{rules}\n")
+
+    def script(request):
+        if request.result("role"):
+            return [text("done")]
+        line = [line for line in request.sent.splitlines() if line.startswith("- To change role")][-1]
+        command = line.split("`")[1].replace("<role-id>", "role-reviewer")
+        return [call("role", "exec_command", cmd=command)]
+
+    # OpenAI's models allow this much command output. Codex gives the stand-in, which it doesn't know, far less.
+    run = codex.run("Implement the login form", script, "-c", "tool_output_token_limit=10000")
+    assert rules in run.requests[0].sent.rpartition(ACTIVE)[2]
+    assert _sessions(installed)[run.session]["role_id"] == "role-reviewer"
+    assert rules in run.requests[-1].result("role")
+
+
 def test_a_long_handoff_reaches_the_model_uncut(codex, installed):
     session = codex.run("Implement the login form", _done).session
     note = "first line " + "word " * 2_000 + "last line"

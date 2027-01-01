@@ -31,7 +31,7 @@ import shutil
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Callable
 
 from . import session_end
 from .claude_agents import role_of
@@ -106,6 +106,10 @@ class Adapter:
     reports_answers = False  # Whether notices also say that a prompt or question was answered.
     other_tools = _OTHER_TOOLS
     context_limit: int | None = None
+
+    @staticmethod
+    def add_arguments(parser: argparse.ArgumentParser) -> None:
+        """Add options specific to this application."""
 
     def __init__(self, args: argparse.Namespace) -> None:
         self.org = args.org
@@ -267,7 +271,8 @@ class Adapter:
         """
         _require_version()
         state = {"harness_session": key, "parent": parent, "project": project, "org": self.org, "tasks": 1,
-                 "turn": 0, "open": False, **({"own_role": own_role} if own_role else {})}
+                 "turn": 0, "open": False, **({"own_role": own_role} if own_role else {}),
+                 **({"inherited": True} if self.inherits(event) or (self.folder(key) / "forked").is_file() else {})}
         # After an interruption the harness may already know this session. Keep its role.
         reply = self.harness("show", f"--session={key}", f"--repo={project}")
         if reply.get("ok") is True:
@@ -285,6 +290,10 @@ class Adapter:
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 state["default_role"] = _place(reply)  # `context` saves it.
         return _context_reply(event, self.context(key, state, self.own(key, state, reply)))
+
+    def inherits(self, event: dict[str, Any]) -> bool:
+        """Return whether this new session or agent started with a copy of another conversation."""
+        return event.get("source") == "fork" or event["hook_event_name"] == "SubagentStart" and event.get("agent_type") == "fork"
 
     def choose_later(self, key: str, state: dict[str, Any], prompt: str) -> str | None:
         """Give a chat that only has the default role the one that this message clearly asks for, once.
@@ -372,7 +381,7 @@ class Adapter:
     def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
         return ["admit", f"--session={state['harness_session']}", f"--label={label}", f"--task={text}", "--auto-role",
                 f"--provider={self.provider}", f"--workflow-run-id={self.run_id(key, state)}", f"--repo={state['project']}",
-                *self.measured(key, state)]
+                *self.measured(key, state), *(["--inherited-history"] if state.get("inherited") else [])]
 
     def run_id(self, key: str, state: dict[str, Any]) -> str:
         """Name the run of this task. An agent works in the run of the session that started it."""
@@ -419,7 +428,7 @@ class Adapter:
         if not replaced and (refused := refusal(reply.get("provider_preference"))):
             raise HookError(refused["error"])
 
-    def context(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> str:
+    def context(self, key: str, state: dict[str, Any], reply: dict[str, Any], *, suffix: str = "") -> str:
         """Return the role pack and session notes, within the application's limit."""
         _require_version()
         heading = f"RealityRode is active. Session: {state['harness_session']}\n"
@@ -454,10 +463,10 @@ class Adapter:
             editable = reply["assigned_paths"] and ("edit-code" not in reply.get("forbidden", ()) or reply.get("docs_only"))
             notes += (f"\n- Edit only these assigned paths: {json.dumps(reply['assigned_paths'])}" if editable
                       else "\n- This session is read-only. Do not edit project files.")
-        frame = f"{heading}\n{{}}\n\n## RealityRode session\n{notes}"
+        frame = f"{heading}\n{{}}\n\n## RealityRode session\n{notes}{suffix}"
         pack = reply["pack_text"]
         file = self.folder(key) / "role-pack.md"
-        fitted = fit_pack(reply, (self.context_limit or CONTEXT_LIMIT) - len(frame) + 2, file)
+        fitted = self.fit_context(reply, frame, file)
         if fitted != pack:
             file.write_text(pack, encoding="utf-8", newline="\n")
         if not state.get("delivered"):
@@ -465,6 +474,9 @@ class Adapter:
             self.save(key, state)
         self.last_problem(state["project"]).unlink(missing_ok=True)
         return frame.replace("{}", fitted, 1)
+
+    def fit_context(self, reply: dict[str, Any], frame: str, file: Path) -> str:
+        return fit_pack(reply, (self.context_limit or CONTEXT_LIMIT) - len(frame) + 2, file)
 
     def show(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
         reply = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
@@ -555,7 +567,11 @@ class Adapter:
         reply = {}
         with self.lock(key):
             (self.folder(key) / "ended").unlink(missing_ok=True)
-            if state := self.load(key):
+            state = self.load(key)
+            if not state and self.inherits(event):  # Only this event says so, and the first prompt admits the session.
+                self.folder(key).mkdir(parents=True, exist_ok=True)
+                (self.folder(key) / "forked").touch()
+            if state:
                 if event.get("source") == "compact":
                     self.reset_size(state)
                 self.save(key, state)  # A resumed session is active again.
@@ -947,7 +963,7 @@ class Adapter:
         raise HookError("This session is not admitted")
 
 
-def fit_pack(reply: dict[str, Any], room: int, file: Path) -> str:
+def fit_pack(reply: dict[str, Any], room: int, file: Path, measure: Callable[[str], int] = len) -> str:
     """Shorten a role pack by pointing optional parts to a file.
 
     The role, forbidden actions and required policies always stay. If they do not fit,
@@ -983,15 +999,15 @@ def fit_pack(reply: dict[str, Any], room: int, file: Path) -> str:
             heading = f"### {item}\n"
             optional.append((heading, text[start + len(heading):stop].strip()))
     for heading, body in optional:
-        if len(text) <= room:
+        if measure(text) <= room:
             break
         # The same heading inside another note would make its text look optional.
         if text.count("\n" + heading) != 1:
             continue
         pointer = f"Moved to {file} to save space. Read it if you need this part."
-        if len(body) > len(pointer):
+        if measure(body) > measure(pointer):
             text = text.replace(heading + body, heading + pointer, 1)
-    if len(text) > room:
+    if measure(text) > room:
         raise HookError("The role and its required policies are too long to add to the conversation")
     return text
 
@@ -1288,6 +1304,7 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     parser.add_argument("--org")
     parser.add_argument("--data-dir", type=Path)
     parser.add_argument("--knowledge-dir", type=Path)
+    adapter_type.add_arguments(parser)
     commands = parser.add_subparsers(dest="event", required=True)
     for name in (*adapter_type.events, *adapter_type.notices):
         commands.add_parser(name, help=f"{adapter_type.app} hook event. Reads JSON on stdin")

@@ -42,6 +42,10 @@ class Adapter(codex_hook.AskInChat):
             event = {**event, "prompt": prompt[1:-1]}
         return event
 
+    def inherits(self, event: dict[str, Any]) -> bool:
+        # The plugin reads it from the title. An agent never starts with a copy.
+        return not event.get("agent_id") and event.get("forked") is True
+
     def title(self, event: dict[str, Any]) -> object:
         return None  # OpenCode writes one from the first message, and does not say whether the user changed it.
 
