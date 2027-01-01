@@ -14,7 +14,7 @@ from .git_enforcement import broker_relative_path
 from .managed_providers import LIVE_TRANSPORTS, check_live_binding
 from .org_resolver import validate_slug
 from .redaction import redact_obj, redact_text
-from .workflow_guard import validate_result_envelope
+from .workflow_guard import _usage, validate_result_envelope
 from .workflow_spec import (
     WorkflowConflictError,
     WorkflowContractError,
@@ -356,6 +356,10 @@ def operation_id(db: sqlite3.Connection, effect: Record) -> str:
         _fail("REFUSE_OUTBOX", "invalid effect scope")
     payload_field = "assignment_id" if kind == "dispatch" else "hook_id"
     _require_text(payload.get(payload_field), "REFUSE_OUTBOX", payload_field)
+    if "turn_kind" in payload or "question_id" in payload:
+        if kind != "dispatch" or payload.get("turn_kind") not in ("peer_answer", "worker_continue"):
+            _fail("REFUSE_OUTBOX", "invalid message turn")
+        _require_text(payload.get("question_id"), "REFUSE_OUTBOX", "question_id")
 
     seen = set()
     stored_ids = set()
@@ -650,10 +654,11 @@ def _validate_submission(command: Record, run: Record, assignment: Record) -> Re
     return result
 
 
-def _finish_dispatch(db: sqlite3.Connection, run: Record, assignment_id: str) -> None:
+def _finish_dispatch(db: sqlite3.Connection, run: Record, assignment_id: str, event_id: str) -> None:
     for effect in read_outbox(db, run["run_id"]):
         if (
             effect["kind"] == "dispatch" and effect["payload"]["assignment_id"] == assignment_id
+            and ("turn_kind" not in effect["payload"] or effect["effect_id"] == event_id)
             and effect["status"] in {"pending", "claimed", "uncertain"}
         ):
             effect["status"] = "succeeded"
@@ -741,7 +746,7 @@ def submit_result(
         run["artifact_digests"].update({entry["artifact_id"]: entry["digest"] for entry in artifacts})
         run["pending_submissions"][agent_id] = submission
         del run["assignment_ids"][agent_id]
-        _finish_dispatch(db, run, assignment_id)
+        _finish_dispatch(db, run, assignment_id, event_id)
         workers = {worker["id"] for worker in step.get("workers", [])} or {agent_id}
         joined = workers == run["pending_submissions"].keys()
         if joined:
@@ -891,7 +896,7 @@ def reject_submission(
         if not predecessor_ids:
             run["status"] = "paused"
             run["pause_reason"] = "REFUSE_NO_PREDECESSOR"
-            _finish_dispatch(db, run, reviewer_assignment_id)
+            _finish_dispatch(db, run, reviewer_assignment_id, event_id)
             _invalidate_dispatches(db, run)
             return _event(db, run, event_id, "paused", command, actor=reviewer_assignment_id,
                           data={"refusal": run["pause_reason"]})
@@ -917,7 +922,7 @@ def reject_submission(
             run["retry_counts"][edge] = retries + 1
             run["rejection_events"] += 1
         _rewind(run, target)
-        _finish_dispatch(db, run, reviewer_assignment_id)
+        _finish_dispatch(db, run, reviewer_assignment_id, event_id)
         _invalidate_dispatches(db, run)
         run["pause_reason"] = "REFUSE_BUDGET" if exhausted else "REFUSE_NO_PROGRESS" if repeated else None
         run["status"] = "paused" if run["pause_reason"] else "ready"
@@ -979,6 +984,81 @@ def create_message_assignment(
         return assignment
 
 
+def _current_messages(run: Record) -> list[Record]:
+    active = run["active_step_id"]
+    return [
+        entry for entry in run["messages"]
+        if entry["revision"] == run["revision"] and entry["active_step_id"] == active
+        and entry["active_attempt"] == run["attempts"].get(active)
+    ]
+
+
+def _current_message_turn(db: sqlite3.Connection, run: Record, payload: Record) -> Record:
+    """Resolve the participants from the recorded exchange, never from caller credentials."""
+    messages = _current_messages(run)
+    question = next((m for m in messages if m["message_id"] == payload["question_id"]
+                     and m["kind"] == "question"), None)
+    if not question:
+        _stale("question is missing from the current attempt")
+    worker_step = run["active_step_id"]
+    peer_step = question["recipient_step_id"]
+    worker_id = question["sender_assignment_id"]
+    if worker_id not in run["assignment_ids"].values():
+        _stale("asking worker is no longer assigned")
+
+    def participant(assignment_id: str, step: str, action: str) -> Record:
+        assignment = read_assignment(db, assignment_id)
+        if not assignment or assignment["step_id"] != step or any(
+            assignment.get(key) != run.get(key) for key in ("run_id", "organization_id", "team_id")
+        ):
+            _stale("question participant outside run scope")
+        _current(run, assignment, action)
+        return assignment
+
+    replies = [m for m in messages if m["correlation_id"] == question["correlation_id"] and m != question]
+    if payload["turn_kind"] == "peer_answer":
+        peer_id = run["message_assignment_ids"].get(peer_step)
+        if not peer_id or _timestamp(question["expires_at"], "REFUSE_CHANNEL") <= _now():
+            _stale("peer is missing or question expired")
+        participant(worker_id, worker_step, "message")
+        target = participant(peer_id, peer_step, "message")
+        _edge(run, worker_step, peer_step, "question")
+        reverse = _edge(run, peer_step, worker_step, "answer")
+        if replies or sum(m["sender_step_id"] == peer_step and m["recipient_step_id"] == worker_step
+                          for m in messages) >= reverse["max_rounds"]:
+            _fail("REFUSE_CHANNEL", "question already answered or round budget exhausted")
+    elif payload["turn_kind"] == "worker_continue":
+        # Delivery already verified the peer and the question's time window.
+        if len(replies) != 1 or replies[0]["kind"] != "answer" or (
+            replies[0]["sender_step_id"] != peer_step or replies[0]["recipient_step_id"] != worker_step
+        ):
+            _fail("REFUSE_CHANNEL", "continuation requires a matching answer")
+        target = participant(worker_id, worker_step, "submit")
+    else:
+        _fail("REFUSE_OUTBOX", "invalid message turn")
+    if target["provider"]["transport_kind"] not in LIVE_TRANSPORTS:
+        _fail("REFUSE_PROVIDER", "message turn requires a live target")
+    if payload.get("assignment_id", target["assignment_id"]) != target["assignment_id"]:
+        _stale("message turn assignment changed")
+    return target
+
+
+def queue_message_turn(
+    store: WorkflowStore, *, run_id: str, expected_version: int, question_id: str, turn_kind: str,
+) -> Record:
+    """Serialize root creation with competing requests. Only reconciliation creates replacements."""
+    with store.transaction() as db:
+        run = _run(db, run_id)
+        _version(run, expected_version)
+        payload = {"turn_kind": turn_kind, "question_id": question_id}
+        target = _current_message_turn(db, run, payload)
+        for effect in read_outbox(db, run_id):
+            if all(effect["payload"].get(key) == value for key, value in payload.items()):
+                _stale("message turn already queued")
+        payload["assignment_id"] = target["assignment_id"]
+        return _effect(db, run, "dispatch", payload)
+
+
 def send_message(
     store: WorkflowStore, *, sender_assignment_id: str, recipient_step_id: str,
     message: Mapping[str, object],
@@ -1019,11 +1099,7 @@ def send_message(
             _fail("REFUSE_CHANNEL", "message exceeds channel body limits")
         correlation = _require_text(message.get("correlation_id"), "REFUSE_CHANNEL", "correlation_id")
         active_attempt = run["attempts"][run["active_step_id"]]
-        current_messages = [
-            entry for entry in run["messages"]
-            if entry["revision"] == run["revision"] and entry["active_step_id"] == run["active_step_id"]
-            and entry["active_attempt"] == active_attempt
-        ]
+        current_messages = _current_messages(run)
         correlated = [entry for entry in current_messages if entry["correlation_id"] == correlation]
         if kind == "answer":
             if len(correlated) != 1 or not (
@@ -1148,7 +1224,10 @@ def claim_outbox(
         if run["revoked"] or run["revision"] != effect.get("revision"):
             _stale("outbox effect is no longer authorized")
         effect["operation_id"] = operation_id(db, effect)
-        if effect["kind"] == "dispatch":
+        if "turn_kind" in effect["payload"]:
+            _current_message_turn(db, run, effect["payload"])
+            effect["usage"] = _usage(None)
+        elif effect["kind"] == "dispatch":
             assignment = read_assignment(db, effect["payload"]["assignment_id"])
             if assignment is None:
                 _fail("REFUSE_OUTBOX", "dispatch assignment is missing")
@@ -1163,7 +1242,7 @@ def claim_outbox(
 def reconcile_outbox(
     store: WorkflowStore, *, effect_id: str, outcome: str,
     run_id: str | None = None, expected_version: int | None = None,
-    decision: Mapping[str, object] | None = None,
+    decision: Mapping[str, object] | None = None, usage: Mapping[str, object] | None = None,
 ) -> Record:
     """Record a trusted transport observation. Only proven non-delivery allows retry."""
     if outcome not in {"succeeded", "failed", "uncertain", "not_delivered"}:
@@ -1192,8 +1271,20 @@ def reconcile_outbox(
             if replay is not None:
                 return replay["effect"]
             _version(run, expected_version)
+        turn = "turn_kind" in effect["payload"]
+        if turn and outcome == "not_delivered" and decision is None:
+            _fail("REFUSE_OUTBOX", "message retry requires an audited decision")
+        if usage is not None:
+            if decision is not None or effect["kind"] != "dispatch":
+                _fail("REFUSE_OUTBOX", "usage requires a trusted dispatch observation")
+            normalized = _usage(usage)
+            if effect.get("usage", {}).get("status") == "available" and effect["usage"] != normalized:
+                _stale("dispatch usage already recorded")
+            effect["usage"] = normalized
         # A fresh operator decision needs an audit receipt even if delivery stays uncertain.
         if decision is None and effect.get("status") == outcome:
+            if usage is not None:
+                write_effect(db, effect)
             return effect
         if effect.get("status") not in ("claimed", "uncertain"):
             _stale("outbox effect is not awaiting reconciliation")
@@ -1219,7 +1310,15 @@ def reconcile_outbox(
             assignment = read_assignment(db, effect["payload"]["assignment_id"])
             if assignment is None:
                 _fail("REFUSE_OUTBOX", "dispatch assignment is missing")
-            if run["assignment_ids"].get(assignment["agent_id"]) == assignment["assignment_id"]:
+            eligible = run["assignment_ids"].get(assignment["agent_id"]) == assignment["assignment_id"]
+            if turn:
+                try:
+                    _current_message_turn(db, run, effect["payload"])
+                    eligible = True
+                except WorkflowContractError:
+                    # Audit late observations without reviving an expired or superseded exchange.
+                    eligible = False
+            if eligible:
                 if outcome == "not_delivered" and retry_budget and (
                     _timestamp(assignment["deadline"], "REFUSE_ASSIGNMENT") > _now()
                 ):

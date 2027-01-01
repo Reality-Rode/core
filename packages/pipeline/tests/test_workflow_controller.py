@@ -389,6 +389,23 @@ def test_live_rejection_stores_ratings_outside_the_repair_packet(managed):
     assert "criterion_id" not in str(controller.inspect("rated")["findings"])
 
 
+@pytest.mark.parametrize("kind", ["peer_answer", "worker_continue"])
+def test_message_turn_cannot_use_normal_worker_retry(managed, kind):
+    from pipeline.workflow_engine import _effect
+
+    controller, _, _ = managed
+    run = controller.start("turn", "implement managed", "managed")
+    dispatch = controller.dispatch("turn", expected_version=run["version"], provider=provider_binding("default", "mock"))
+    run = controller.inspect("turn")
+    with controller.store.transaction() as db:
+        effect = _effect(db, run, "dispatch", {
+            "assignment_id": dispatch["assignment"]["assignment_id"], "question_id": "q", "turn_kind": kind,
+        })
+    with pytest.raises(WorkflowContractError, match="dedicated broker"):
+        controller.retry_dispatch("turn", expected_version=run["version"], effect_id=effect["effect_id"])
+    assert controller.store.list_outbox("turn")[-1]["status"] == "pending"
+
+
 def test_live_question_only_records_a_message(managed):
     controller, _, _ = managed
     run = controller.start("live-question", "implement managed", "managed")
