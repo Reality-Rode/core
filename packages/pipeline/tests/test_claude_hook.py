@@ -322,11 +322,10 @@ def test_failed_admission_is_visible_to_the_user_and_claude(host, event):
 
 
 def test_a_pack_that_cannot_fit_is_reported_on_every_prompt(host, monkeypatch):
-    monkeypatch.setattr(claude_hook, "CONTEXT_LIMIT", 1_500)
-    for _ in range(2):
-        assert "too long" in host.prompt()["systemMessage"]
-    monkeypatch.undo()
-    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(host.project))
+    with monkeypatch.context() as patch:
+        patch.setattr(claude_hook, "CONTEXT_LIMIT", 1_500)
+        for _ in range(2):
+            assert "too long" in host.prompt()["systemMessage"]
     assert "RealityRode is active" in context(host.prompt())
 
 
@@ -1428,3 +1427,27 @@ def test_a_request_for_two_reviews_tells_the_user_about_the_second(host):
     text = context(host.prompt("Code review and security review of PR 12"))
     assert host.session()["role_id"] == "role-security-reviewer"
     assert "Tell the user" in text and "Start another session for role-reviewer" in text
+
+
+def test_chat_feature(host):
+    hint = f'feature --session {SESSION} --name "<name or id>"'
+    assert hint in context(host.prompt())
+    assert "feature --session" not in context(host.fire("SubagentStart"))
+    command = ("feature", "--session", SESSION, "--name")
+    code, result = host.command(*command, "Login form", "--new")
+    assert code == 0 and "Login form" in result.out
+    feature = host.session()["feature"]
+    assert hint not in context(host.fire("SessionStart"))
+    code, result = host.command("role", "--session", SESSION, "--role", "role-reviewer")
+    assert code == 0 and hint not in result.out
+    code, result = host.command(*command, "Missing")
+    assert code == 1 and "Unknown feature" in result.err and "--new " in result.err
+    assert "Login form" in result.err and feature["id"] in result.err
+    code, result = host.command("new-task", "--session", SESSION, "--task", "Implement validation")
+    assert code == 0 and hint not in result.out
+    assert host.session(SESSION + "-task-2")["feature"] == feature
+    assert host.command(*command, "Validation", "--new")[0] == 0
+    assert host.session(SESSION + "-task-2")["feature"]["name"] == "Validation"
+    assert host.session()["feature"] == feature
+    assert host.command(*command, feature["id"])[0] == 0
+    assert host.session(SESSION + "-task-2")["feature"] == feature

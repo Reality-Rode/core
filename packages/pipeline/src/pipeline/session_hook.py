@@ -2206,6 +2206,7 @@ def admit_session(
     feature: str | None = None,
     new_feature: bool = False,
     reviews: str | None = None,
+    feature_from: str | None = None,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes.
 
@@ -2302,7 +2303,7 @@ def admit_session(
 
     choice = features.admission(
         managed_access.org if managed_access else None, ddir, state, feature, new_feature,
-        chat=claude_session, reviews=reviews, check_only=check_only, root=core_root, org_id=org_id,
+        chat=claude_session, reviews=reviews or feature_from, check_only=check_only, root=core_root, org_id=org_id,
     )
     if "error" in choice:
         return choice
@@ -4498,6 +4499,7 @@ def main(argv: list[str] | None = None) -> int:
     p_admit.add_argument("--auto-role", action="store_true")
     p_admit.add_argument("--assigned-paths", default=None)
     p_admit.add_argument("--repo", type=Path, default=None)
+    p_admit.add_argument("--feature-from", metavar="SESSION", help="Take over this session's feature, if it has one")
     p_admit.add_argument("--reviews", metavar="AUTHOR_SESSION", help="Review this session's latest recorded turn")
     p_admit.add_argument("--work-item", help="Job name shared by every review of the same work")
     p_admit.add_argument("--submission", help="Files or folders to review. Defaults to the author's assigned paths")
@@ -4927,7 +4929,7 @@ def main(argv: list[str] | None = None) -> int:
             label=args.label,
             claude_session=args.claude_session,
             inherited_history=args.inherited_history,
-            feature=args.feature, new_feature=args.new_feature, reviews=args.reviews,
+            feature=args.feature, new_feature=args.new_feature, reviews=args.reviews, feature_from=args.feature_from,
             check_only=args.check_only,
         )
         if args.claude_session and out.get("ok") and not args.check_only:

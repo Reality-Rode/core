@@ -354,7 +354,9 @@ class Adapter:
         if self.has_work(key, state):
             self._ask_first(*self._change(state, role))
             self.finalize(key, state)
-        return self.context(key, state, self.switch(key, state, role))
+        reply = self.switch(key, state, role)
+        reply["feature"] = self.limits(key, state).get("feature")
+        return self.context(key, state, reply)
 
     def own(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
         """Give a role agent its role if it has another one."""
@@ -458,6 +460,9 @@ class Adapter:
                 "- To hand off to the next role, run "
                 f"`{self.command('handoff', session, '--outcome <passed|unknown>', '--assigned-paths \"<paths>\"', '--text \"<notes>\"')}`."
             )
+            if not reply.get("feature"):
+                notes += ("\n- Before you start the work, name the feature it belongs to: run the first command with "
+                          f"`feature {session} --name \"<name or id>\"` in place of `complete ...`. Add `--new` for a new feature.")
             ask = (f"Ask questions with {self.question_tool}. If you end a reply with a question instead,"
                    if self.question_tool else "If you end a reply with a question,")
             notes += (
@@ -728,6 +733,9 @@ class Adapter:
     def _only_records(self, command: str) -> bool:
         """The session must be able to finish its own task."""
         command = command.strip().removeprefix("& ")
+        feature = self.command("feature").removeprefix("& ") + " "
+        if command.startswith(feature):
+            return _FEATURE_ARGUMENTS.fullmatch(command[len(feature):]) is not None
         return command == self.command("check").removeprefix("& ") or any(
             command.startswith(own) and _PLAIN_ARGUMENTS.fullmatch(command.removeprefix(own)) is not None
             for own in (self.command(name).removeprefix("& ") + " "
@@ -915,6 +923,17 @@ class Adapter:
             pass
         return " The name was not saved." if args.name else ""
 
+    def feature(self, args: argparse.Namespace) -> str:
+        with self.lock(args.session):
+            state = self._admitted(args.session)
+            reply = self.harness("feature", f"--session={state['harness_session']}",
+                                 f"--feature={args.name}", *(["--new-feature"] if args.new else []))
+            if not reply.get("ok"):
+                error = reply.get("error", "Could not name the feature").replace("--new-feature", "--new")
+                choices = [f"{row['name']} ({row['id']})" for row in reply.get("features", [])]
+                raise HookError("\n".join([error, *choices]))
+            return f"Assigned this session to {reply['feature']['name']}."
+
     def waiting(self, args: argparse.Namespace) -> str:
         """Show on the dashboard that the chat ends its reply with a question."""
         from . import chat_signals
@@ -992,6 +1011,7 @@ class Adapter:
                 return "The workflow is complete. Start a new task before you edit anything else."
             state.update(open=True, role=reply["role_id"])
             self.save(args.session, state)
+            reply["feature"] = self.limits(args.session, state).get("feature")
             return self.context(args.session, state, reply)
 
     def last_hook(self, project: str) -> Path:
@@ -1178,6 +1198,7 @@ _ACTING_OPTION = re.compile(r"--(ou|op|ext|textc|pre$|pre=|hostname-bin)|-O")
 _HIDDEN_OPTION = re.compile(r",-|^\^+-|^-.*\^")
 _UNUSUAL = re.compile(r"[<>`$(){}\r\n]|(?<!&)&(?!&)")
 _PLAIN_ARGUMENTS = re.compile(r"[A-Za-z0-9 _=-]*")
+_FEATURE_ARGUMENTS = re.compile(r"""(?:[\w =.-]|"[\w .-]+"|'[\w .-]+')+""")
 
 
 def _only_reads(command: str) -> bool:
@@ -1419,13 +1440,16 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     handoff.add_argument("--assigned-paths")
     for command in (new_task, role, handoff):
         command.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed this application for a role that requires another provider")
+    feature = commands.add_parser("feature", help="Name the feature this chat belongs to")
+    feature.add_argument("--name", required=True)
+    feature.add_argument("--new", action="store_true")
     waiting = commands.add_parser("waiting", help="Show that the chat waits for an answer")
     for command in (complete, waiting):
         command.add_argument("--name", help="A few words for the work, joined with dashes")
     share = commands.add_parser("share", help="Show a picture, video or HTML page on the Projects page")
     share.add_argument("--file", required=True)
     share.add_argument("--caption", default="")
-    for command in (complete, new_task, role, assign, handoff, waiting, share):
+    for command in (complete, new_task, role, assign, handoff, waiting, feature, share):
         command.add_argument("--session", required=True)
     commands.add_parser("check", help="Check that the harness answers")
     args = parser.parse_args(argv)
@@ -1440,7 +1464,8 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
         if getattr(args, "provider_exception", None):
             os.environ[EXCEPTION_VARIABLE] = args.provider_exception  # For this command only. The harness reads it.
         print({"complete": adapter.complete, "new-task": adapter.new_task, "waiting": adapter.waiting, "share": adapter.share,
-               "role": adapter.role, "assign": adapter.assign, "handoff": adapter.handoff, "check": adapter.check}[args.event](args))
+               "feature": adapter.feature, "role": adapter.role, "assign": adapter.assign,
+               "handoff": adapter.handoff, "check": adapter.check}[args.event](args))
     except (HookError, OSError, ValueError) as exc:
         from .redaction import redact_text
 
