@@ -54,4 +54,4 @@ Do this before you move or delete the RealityRode folder.
 - **If RealityRode fails, edits and commands are stopped** and the model is told why. To work without it, remove the plugin.
 - Token use is measured without extra setup, also for each agent. The counts stay in `opencode-usage` in the `data` folder. If your model provider sends no counts, the usage report shows them as unavailable. The report leaves the cost empty if it has no price for the model.
 - Role instructions use some of your model usage in every request.
-- Records stay on your computer. They hold the actions taken and the names of changed files, not your messages.
+- Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. They also hold the chat's Git branch and whether it is waiting for you, which the dashboard's [Projects page](ui-spec.md#needs-you) shows.

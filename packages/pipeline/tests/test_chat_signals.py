@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -261,15 +262,20 @@ def test_a_damaged_wait_is_replaced_or_cleared(chat, content):
     assert chat.wait() is None
 
 
+def _link(path, target):
+    path.parent.mkdir(exist_ok=True)
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(target)], check=True, capture_output=True)
+    else:
+        path.symlink_to(target, target_is_directory=True)
+
+
 def test_a_linked_folder_is_never_written_to(chat, tmp_path):
     chat.prompt()
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     for name in ("waiting", "chat-names"):
-        if os.name == "nt":
-            subprocess.run(["cmd", "/c", "mklink", "/J", str(chat.data / name), str(elsewhere)], check=True, capture_output=True)
-        else:
-            (chat.data / name).symlink_to(elsewhere, target_is_directory=True)
+        _link(chat.data / name, elsewhere)
     assert chat.fire("Stop", session_title="A title") == {}
     with pytest.raises(OSError):
         chat.notice("permission_prompt")
@@ -535,28 +541,151 @@ def test_the_note_names_the_commands_for_the_main_chat_only(chat):
     assert len(note) + len(added[2]) - 1 < 450
 
 
-@pytest.mark.parametrize("module", [codex_hook, opencode_hook, grok_hook])
-def test_other_applications_see_and_save_nothing_new(chat, monkeypatch, capsys, module):
-    event = {"session_id": SESSION, "cwd": str(chat.project), "session_title": "Title", "prompt": "Implement the login form",
-             "tool_name": "Bash", "tool_use_id": "1", "tool_input": {"command": "ls"}}
+def _grok_title(chat, manual=True):
+    (chat.root / "summary.json").write_text(json.dumps({"generated_title": "Login work", "title_is_manual": manual}))
+
+
+@pytest.fixture
+def other(chat, monkeypatch, capsys):
+    """Send the events of another application to its adapter."""
     monkeypatch.setattr(codex_hook.Adapter, "harness", claude_hook.Adapter.harness)
-    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
     monkeypatch.setattr(codex_hook.Adapter, "_measure", lambda *_: {})
-    folder, seen = chat.data / module.Adapter.drafts / SESSION, ""
-    for name in ("UserPromptSubmit", "PostToolUse", "Stop", "SessionEnd"):
-        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps({**event, "hook_event_name": name}).encode())))
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR")
+
+    def send(module, name, **event):
+        event = {"session_id": SESSION, "cwd": str(chat.project), "hook_event_name": name, **event}
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode())))
+        monkeypatch.setattr(claude_hook, "_STARTED", time.time() + 1)  # Nothing was answered since.
         capsys.readouterr()
         assert module.main([*chat.options(), name]) == 0
-        seen += capsys.readouterr().out
-        if (folder / "context.md").exists():  # OpenCode's plugin reads the context from this file.
-            seen += (folder / "context.md").read_text(encoding="utf-8")
-        assert {path.name for path in folder.glob("*")} <= {"state.json", "actions", "role-pack.md", "context.md", "ended"}
-    assert f"complete --session {SESSION}" in seen
-    assert not any(text in seen for text in ("share --session", "waiting --session", "--name"))
-    assert not {"waiting", "chat-names"} & {path.name for path in chat.data.iterdir()}
-    for command in (["waiting"], ["share", "--file", "a"], ["complete", "--outcome", "passed", "--name", "a"]):
-        with pytest.raises(SystemExit):
-            module.main([*chat.options(), *command, "--session", SESSION])
+        return json.loads(capsys.readouterr().out)
+
+    return send
+
+
+@pytest.mark.parametrize("module, app, asked", [
+    (codex_hook, "codex", ("PermissionRequest", {"tool_name": "Bash", "tool_input": {"command": "PRIVATE"}})),
+    (opencode_hook, "opencode", ("Notification", {"notification_type": "permission_prompt"})),
+    (grok_hook, "grok-build", ("Notification", {"notification_type": "permission_prompt", "message": "PRIVATE"}))])
+def test_other_applications_save_names_and_waits_too(chat, other, monkeypatch, capsys, module, app, asked):
+    _grok_title(chat)
+    known = {"transcript_path": str(chat.root / "updates.jsonl"), "session_title": "Implement the login form"}
+    call = {"tool_name": "run_terminal_command" if module is grok_hook else "Bash", "tool_use_id": "1", "tool_input": {"command": "ls"}}
+    other(module, "UserPromptSubmit", prompt="Implement the login form", **known)
+    assert chat.wait() is None
+    assert "Implement the" not in json.dumps(chat.names())  # It can repeat the first message.
+    if module is grok_hook:  # The others don't say who wrote a title.
+        assert chat.names()["title"] == "Login work" and chat.names()["app"] == app
+    assert other(module, asked[0], **asked[1]) == {}
+    wait = chat.wait()
+    assert (wait["reason"], wait["app"], wait["session"]) == ("permission", app, SESSION) and "PRIVATE" not in json.dumps(wait)
+    [row] = chat.board()["items"]
+    assert ("Login work" in row["title"]) is (module is grok_hook) and row["app"] == chat_signals.APPS[app]
+    seen = json.dumps(other(module, "PostToolUse", **call))
+    if module is opencode_hook:  # It reports the answer itself, and another call can end before that.
+        assert chat.reason() == "permission"
+        other(module, "Notification", notification_type="permission_closed")
+    assert chat.wait() is None
+    other(module, "Stop", **known)
+    assert chat.reason() == "turn_ended"
+
+    draft = chat.data / module.Adapter.drafts / SESSION
+    seen += (draft / "context.md").read_text() if (draft / "context.md").exists() else ""
+    for command in (["waiting", "--name", "fix-login"], ["complete", "--outcome", "passed", "--name", "fix-login"]):
+        assert module.main([*chat.options(), *command, "--session", SESSION]) == 0
+        assert chat.reason() == "question" and chat.names()["name"] == "Fix login"
+    if module is grok_hook:  # It brings the role pack with a tool result.
+        assert all(text in seen for text in ("share --session", "waiting --session", "with ask_user_question"))
+    other(module, "SessionEnd")
+    assert chat.wait() is None
+
+
+def test_an_answer_in_opencode_ends_only_its_own_wait(chat, other):
+    def notice(kind, still_open=None):
+        other(opencode_hook, "Notification", notification_type=kind, still_open=still_open)
+        return chat.reason() if chat.wait() else None
+
+    other(opencode_hook, "UserPromptSubmit", prompt="Implement the login form")
+    assert notice("question_asked", "question") == "question"
+    assert notice("permission_prompt", "question") == "question"
+    assert notice("question_closed", "permission") == "permission"  # An agent asked for it meanwhile.
+    first = chat.wait()
+    assert notice("permission_closed", "permission") == "permission" and chat.wait() == first
+    assert notice("permission_closed") is None
+
+
+def test_an_unusable_wait_folder_keeps_the_role_in_opencode(chat, other):
+    _link(chat.data / "waiting", chat.root)
+    reply = other(opencode_hook, "UserPromptSubmit", prompt="Implement the login form")
+    assert Path(reply["context_file"]).is_file() and "waiting_file" not in reply
+
+
+def test_a_lock_that_stays_held_delays_a_hook_only_briefly(chat):
+    chat.prompt()
+    code = ("import sys, pathlib\nfrom pipeline.session_management import session_file_lock\n"
+            "with session_file_lock(pathlib.Path(sys.argv[1]), 'waiting'):\n    print('held', flush=True)\n    sys.stdin.read()")
+    with subprocess.Popen([sys.executable, "-c", code, str(chat.data)], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+        assert holder.stdout.readline().strip() == b"held"
+        start = time.monotonic()
+        chat.fire("Stop", session_title="Login work")
+        assert time.monotonic() - start < 8  # Codex allows 10 seconds.
+        assert chat.wait() is None and chat.names()["title"] == "Login work"
+        holder.stdin.close()
+    chat.fire("Stop")
+    assert chat.reason() == "turn_ended"
+
+
+@pytest.mark.parametrize("folder", ["waiting", "chat-names"])
+def test_a_folder_without_write_access_fails_at_once(chat, folder):
+    (chat.data / folder).mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        subprocess.run(["icacls.exe", str(chat.data / folder), "/deny", "*S-1-1-0:(WD)"], check=True, capture_output=True)
+    elif os.geteuid() == 0:
+        pytest.skip("root can write everywhere")
+    else:
+        (chat.data / folder).chmod(0o500)
+    start = time.monotonic()
+    with pytest.raises(OSError):
+        if folder == "waiting":
+            chat_signals.put_wait(chat.data, "1", SESSION, "codex", "question")
+        else:
+            chat_signals.save_names(chat.data, SESSION, "codex", name="a-name")
+    assert time.monotonic() - start < 8
+
+
+def test_a_name_and_a_title_saved_at_once_are_both_kept(chat):
+    for turn in range(10):
+        session = f"{SESSION}-{turn}"
+        together = threading.Barrier(2)
+
+        def save(**what):
+            together.wait()
+            chat_signals.save_names(chat.data, session, "claude-code", **what)
+        writers = [threading.Thread(target=save, kwargs=what) for what in ({"title": "A title"}, {"name": "a-name"})]
+        [writer.start() for writer in writers]
+        [writer.join() for writer in writers]
+        saved = json.loads((chat.data / "chat-names" / f"{chat_signals.entry_name(session)}.json").read_text(encoding="utf-8"))
+        assert (saved["title"], saved["name"]) == ("A title", "A name")
+
+
+def test_grok_builds_own_title_form_and_last_stop_are_left_out(chat, other):
+    _grok_title(chat, manual=False)
+    known = {"transcript_path": str(chat.root / "updates.jsonl")}
+    other(grok_hook, "UserPromptSubmit", prompt="Implement the login form", **known)
+    other(grok_hook, "PreToolUse", tool_name="ask_user_question", tool_input={}, **known)
+    other(grok_hook, "Notification", notification_type="elicitation_dialog", **known)
+    assert chat.reason() == "question" and chat.names() is None
+    other(grok_hook, "StopCancelled", reason="permission_rejected", **known)
+    other(grok_hook, "Stop", reason="shutdown", **known)
+    assert chat.wait() is None
+
+
+@pytest.mark.parametrize("module", [codex_hook, opencode_hook, grok_hook])
+def test_a_notice_never_fails(chat, other, monkeypatch, module):
+    assert other(module, module.Adapter.notices[0], session_id="../bad") == {}
+    monkeypatch.setattr(chat_signals, "signal", None)
+    assert other(module, module.Adapter.notices[0], notification_type="permission_prompt") == {}
+    assert not (chat.data / "waiting").exists()
 
 
 def test_a_failure_here_never_reaches_the_chat(chat, monkeypatch):

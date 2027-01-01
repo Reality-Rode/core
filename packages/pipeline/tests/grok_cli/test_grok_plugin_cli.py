@@ -188,7 +188,8 @@ def test_the_session_can_complete_its_task_and_change_role(grok, checkout, insta
         if not request.result("look"):
             return [LOOK]
         if not request.result("complete"):
-            return [shell("complete", command(request, "complete").replace("<passed|failed|unknown>", "passed"))]
+            complete = command(request, "complete").replace("<passed|failed|unknown>", "passed")
+            return [shell("complete", complete.replace("<short-name-with-dashes>", "login-form"))]
         if not request.result("role"):
             return [shell("role", command(request, "role").replace("<role-id>", "role-reviewer"))]
         return _steps(call("write", "write", file_path="new.py", content="x\n"))(request)

@@ -64,7 +64,7 @@ The plugin must be installed, because an agent file can't remove Codex's edit to
 
 ## Update
 
-Follow [the update steps](claude-code.md#update), then start a new Codex session. If the release notes mention the Codex plugin, also repeat steps 2 to 4. Codex keeps its own copy of the plugin's files.
+Follow [the update steps](claude-code.md#update), then start a new Codex session. If the release notes mention the Codex plugin, also close your Codex sessions and repeat steps 2 to 4. Codex then skips all RealityRode hooks until you trust them again. It keeps its own copy of the plugin's files.
 
 ## Remove
 
@@ -82,4 +82,4 @@ Remove the plugin before you move or delete the RealityRode folder. Codex blocks
 - **The check can miss an edit.** Codex runs a call if the hook takes longer than a minute or its Python program is gone. The record still reports changed files that the role does not allow.
 - Token use appears in the usage report only for sessions inside the RealityRode folder. For other projects it shows as unavailable.
 - Role instructions use some of your Codex usage in every session.
-- Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. The name of a new task is the short summary Codex gives it.
+- Records stay on your computer. They hold the actions taken and the names of changed files, not your messages. They also hold the chat's Git branch and whether it is waiting for you, which the dashboard's [Projects page](ui-spec.md#needs-you) shows. The name of a new task is the short summary Codex gives it.
