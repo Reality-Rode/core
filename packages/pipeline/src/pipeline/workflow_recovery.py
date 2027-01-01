@@ -88,6 +88,7 @@ def check_delivery(identity: Record, lookup: Callable[[str], Mapping[str, object
 def _effect_action(db: sqlite3.Connection, effect: Record, action: str) -> Record:
     return {
         "action": action,
+        **({"turn_kind": effect["payload"]["turn_kind"]} if "turn_kind" in effect["payload"] else {}),
         **{key: effect[key] for key in ("effect_id", "kind", "status", "revision")},
         "operation_id": workflow_engine.operation_id(db, effect),
     }
@@ -162,11 +163,19 @@ def _next_actions(
             {**_effect_action(db, hooks[0], "complete"), "instruction": "Use a trusted hook handler."}
         ]
     if status in {"ready", "running"} and step is not None:
-        actions = [
-            _effect_action(db, effect, "retry-dispatch")
-            for effect in pending
-            if effect["kind"] == "dispatch" and effect["payload"]["assignment_id"] in run["assignment_ids"].values()
-        ]
+        actions = []
+        for effect in pending:
+            if effect["kind"] != "dispatch":
+                continue
+            payload = effect["payload"]
+            if "turn_kind" in payload:
+                try:
+                    workflow_engine._current_message_turn(db, run, payload)
+                except WorkflowContractError:
+                    continue
+            elif payload["assignment_id"] not in run["assignment_ids"].values():
+                continue
+            actions.append(_effect_action(db, effect, "retry-dispatch"))
         if actions:
             return reasons, actions
         workers = [worker["id"] for worker in step.get("workers", [])]

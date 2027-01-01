@@ -13,7 +13,9 @@ from pipeline.workflow_recovery_checks import DeliveryConflict, SyntheticReceive
 from pipeline.workflow_spec import WorkflowContractError
 from pipeline.workflow_store import WorkflowStore, canonical_json
 from test_workflow_access import _fixture
-from test_workflow_engine import ORG, RUN, assign, fixture, new_run, reject, submit
+from test_workflow_engine import (
+    ORG, RUN, assign, fixture, live_question, new_run, non_delivery, queue_turn, reject, submit,
+)
 
 
 def test_recovery_cli_requires_operator_and_canonical_org_repository(tmp_path, monkeypatch, capsys):
@@ -72,6 +74,34 @@ def test_recovery_cli_requires_operator_and_canonical_org_repository(tmp_path, m
 
 def _plan(store):
     return recovery_plan(store, run_id=RUN, organization_id=ORG)
+
+
+def test_message_turn_restart_and_audited_retry(tmp_path):
+    store, _, _ = live_question(tmp_path)
+    root = queue_turn(store)
+    engine.claim_outbox(store, effect_id=root["effect_id"])
+    store = WorkflowStore(store.path)
+    for status in ("claimed", "uncertain"):
+        action, = _plan(store)["next_actions"]
+        assert (action["action"], action["turn_kind"], action["status"]) == ("reconcile", "peer_answer", status)
+        assert "Which check" not in json.dumps(action)
+        with pytest.raises(WorkflowContractError):
+            queue_turn(store)
+        with pytest.raises(WorkflowContractError):
+            engine.claim_outbox(store, effect_id=root["effect_id"])
+        observed = engine.reconcile_outbox(store, effect_id=root["effect_id"], outcome="uncertain")
+        assert observed["usage"]["status"] == "unavailable"
+    with pytest.raises(WorkflowContractError, match="audited"):
+        engine.reconcile_outbox(store, effect_id=root["effect_id"], outcome="not_delivered")
+    non_delivery(store, root)
+    action, = _plan(store)["next_actions"]
+    assert action["action"] == "retry-dispatch" and action["turn_kind"] == "peer_answer"
+    assert action["effect_id"] != root["effect_id"]
+    replacement = engine.claim_outbox(store, effect_id=action["effect_id"])
+    assert replacement["operation_id"] == root["effect_id"]
+    assert replacement["payload"] == root["payload"]
+    assert store.get_run(RUN)["transport_retries"] == 1
+    assert any(e["event_id"] == "audit" for e in store.list_events(RUN))
 
 
 @pytest.mark.parametrize(("table", "field"), [

@@ -11,6 +11,8 @@ from threading import Barrier
 import pytest
 import yaml
 
+from pipeline import workflow_engine as engine
+from pipeline.workflow_controller import provider_binding
 from pipeline.workflow_engine import (
     cancel_run,
     claim_outbox,
@@ -334,8 +336,9 @@ def test_studio_all_pairs_can_exchange_feedback_without_advancing_delivery(tmp_p
     assert after["version"] == before["version"]
 
 
-def test_collaboration_requires_live_reverse_edge_and_does_not_change_gate(tmp_path):
+def exchange(tmp_path, provider=PROVIDER, retries=2):
     spec = fixture("workflow")
+    spec["budgets"]["max_transport_retries"] = retries
     spec["communication"]["edges"] = [
         {"from_step_id": "implement", "to_step_id": "test", "kinds": ["question"],
          "max_rounds": 2, "max_body_bytes": 2048},
@@ -343,10 +346,13 @@ def test_collaboration_requires_live_reverse_edge_and_does_not_change_gate(tmp_p
          "max_rounds": 2, "max_body_bytes": 2048},
     ]
     store = new_run(tmp_path, spec)
-    implement = assign(store, "implement")
+    implement = create_assignment(
+        store, run_id=RUN, expected_version=1, step_id="implement", agent_id="fixture-agent",
+        provider=provider, input_artifact_ids=[],
+    )
     peer = create_message_assignment(
         store, run_id=RUN, expected_version=implement["run_version"], step_id="test",
-        agent_id="peer", provider=PROVIDER,
+        agent_id="peer", provider=provider,
     )
     before = store.get_run(RUN)
     now = datetime.now(UTC)
@@ -360,6 +366,12 @@ def test_collaboration_requires_live_reverse_edge_and_does_not_change_gate(tmp_p
         **question, "message_id": "answer", "sender_assignment_id": peer["assignment_id"],
         "recipient_step_id": "implement", "kind": "answer", "body": "Unit.",
     }
+    return store, peer, question, answer
+
+
+def test_collaboration_requires_live_reverse_edge_and_does_not_change_gate(tmp_path):
+    store, peer, question, answer = exchange(tmp_path)
+    before = store.get_run(RUN)
     with pytest.raises(WorkflowContractError, match="live reverse question"):
         send_message(store, sender_assignment_id=peer["assignment_id"], recipient_step_id="implement",
                      message=answer)
@@ -372,6 +384,121 @@ def test_collaboration_requires_live_reverse_edge_and_does_not_change_gate(tmp_p
     assert len(after["messages"]) == 2
     for field in ("version", "status", "active_step_id", "assignment_ids", "accepted"):
         assert before[field] == after[field]
+
+
+def live_question(tmp_path, retries=2):
+    store, peer, question, answer = exchange(tmp_path, provider_binding(ORG, "codex-local", "fixture"), retries)
+    original, = store.list_outbox(RUN)
+    assert original["payload"] == {"assignment_id": question["sender_assignment_id"]}
+    claim_outbox(store, effect_id=original["effect_id"])
+    assert "usage" not in reconcile_outbox(store, effect_id=original["effect_id"], outcome="succeeded")
+    send_message(store, sender_assignment_id=question["sender_assignment_id"],
+                 recipient_step_id="test", message=question)
+    return store, peer, answer
+
+
+def queue_turn(store, kind="peer_answer"):
+    return engine.queue_message_turn(store, run_id=RUN, expected_version=store.get_run(RUN)["version"],
+                                     question_id="question", turn_kind=kind)
+
+
+def non_delivery(store, effect):
+    return reconcile_outbox(
+        store, effect_id=effect["effect_id"], run_id=RUN, expected_version=store.get_run(RUN)["version"],
+        outcome="not_delivered", decision={"actor_id": "operator", "event_id": "audit", "reason": "verified"},
+    )
+
+
+def test_message_turn_concurrent_queue_claim_and_single_continuation(tmp_path):
+    store, peer, answer = live_question(tmp_path)
+    barrier = Barrier(2)
+
+    def race(operation):
+        def attempt(_):
+            barrier.wait()
+            try:
+                return operation()
+            except WorkflowConflictError:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winner, = filter(None, pool.map(attempt, range(2)))
+        return winner
+
+    pending = race(lambda: queue_turn(store))
+    claimed = race(lambda: claim_outbox(store, effect_id=pending["effect_id"]))
+    assert claimed["operation_id"] == pending["effect_id"]
+    assert claimed["payload"]["assignment_id"] == peer["assignment_id"]
+    assert store.get_assignment(peer["assignment_id"])["allowed_actions"] == ["message"]
+    with pytest.raises(WorkflowContractError, match="matching answer"):
+        queue_turn(store, "worker_continue")
+    with pytest.raises(WorkflowConflictError):
+        submit(store, peer, "verdict")
+    send_message(store, sender_assignment_id=peer["assignment_id"], recipient_step_id="implement", message=answer)
+    usage = {"status": "available", "input_tokens": 31, "output_tokens": 9}
+    with pytest.raises(WorkflowContractError, match="input_tokens"):
+        reconcile_outbox(store, effect_id=claimed["effect_id"], outcome="succeeded",
+                         usage={**usage, "input_tokens": -1})
+    reconcile_outbox(store, effect_id=claimed["effect_id"], outcome="succeeded", usage=usage)
+    assert store.list_outbox(RUN)[-1]["usage"] == usage
+    with pytest.raises(WorkflowContractError, match="already answered"):
+        queue_turn(store)
+    continuation = queue_turn(store, "worker_continue")
+    assert continuation["payload"]["assignment_id"] == store.get_run(RUN)["assignment_ids"]["fixture-agent"]
+    assert claim_outbox(store, effect_id=continuation["effect_id"])["status"] == "claimed"
+    with pytest.raises(WorkflowConflictError):
+        queue_turn(store, "worker_continue")
+    worker = store.get_assignment(continuation["payload"]["assignment_id"])
+    submit(store, worker, continuation["effect_id"])
+    assert store.list_outbox(RUN)[-1]["status"] == "succeeded"
+    assert reconcile_outbox(store, effect_id=continuation["effect_id"], outcome="succeeded", usage=usage)["usage"] == usage
+
+
+def test_worker_continues_after_question_and_peer_expire(tmp_path, monkeypatch):
+    store, peer, answer = live_question(tmp_path)
+    expiry = datetime.fromisoformat(answer["expires_at"])
+    with store.transaction() as db:
+        db.execute("UPDATE assignments SET snapshot = json_set(snapshot, '$.deadline', ?) WHERE assignment_id = ?",
+                   (expiry.isoformat(), peer["assignment_id"]))
+    monkeypatch.setattr(engine, "_now", lambda: expiry - timedelta(seconds=1))
+    send_message(store, sender_assignment_id=peer["assignment_id"], recipient_step_id="implement", message=answer)
+    monkeypatch.setattr(engine, "_now", lambda: expiry + timedelta(seconds=1))
+    pending = queue_turn(store, "worker_continue")
+    assert claim_outbox(store, effect_id=pending["effect_id"])["status"] == "claimed"
+
+
+def test_worker_continuation_refuses_expired_asking_assignment(tmp_path, monkeypatch):
+    store, peer, answer = live_question(tmp_path)
+    send_message(store, sender_assignment_id=peer["assignment_id"], recipient_step_id="implement", message=answer)
+    pending = queue_turn(store, "worker_continue")
+    worker = store.get_assignment(pending["payload"]["assignment_id"])
+    monkeypatch.setattr(engine, "_now", lambda: datetime.fromisoformat(worker["deadline"]) + timedelta(seconds=1))
+    with pytest.raises(WorkflowConflictError, match="assignment is not current"):
+        claim_outbox(store, effect_id=pending["effect_id"])
+
+
+@pytest.mark.parametrize("reason", ["expired", "revoked", "cancelled"])
+def test_message_claim_rechecks_authority(tmp_path, monkeypatch, reason):
+    store, _, _ = live_question(tmp_path)
+    pending = queue_turn(store)
+    if reason == "expired":
+        later = engine._now() + timedelta(minutes=6)
+        monkeypatch.setattr(engine, "_now", lambda: later)
+    else:
+        stop = revoke_run if reason == "revoked" else cancel_run
+        stop(store, run_id=RUN, expected_version=store.get_run(RUN)["version"], reason=reason)
+    with pytest.raises(WorkflowConflictError):
+        claim_outbox(store, effect_id=pending["effect_id"])
+    with pytest.raises(WorkflowConflictError):
+        queue_turn(store)
+
+
+def test_message_retry_budget_exhausted(tmp_path):
+    store, _, _ = live_question(tmp_path, retries=0)
+    claim = claim_outbox(store, effect_id=queue_turn(store)["effect_id"])
+    non_delivery(store, claim)
+    assert store.get_run(RUN)["pause_reason"] == "REFUSE_BUDGET"
+    assert len(store.list_outbox(RUN)) == 2
 
 
 

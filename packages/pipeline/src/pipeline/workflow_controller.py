@@ -666,6 +666,8 @@ class WorkflowController:
 
     def _claim_dispatch(self, dispatch: Record, effect: Record, expected_version: int) -> None:
         """Close the queueing gap for initial deliveries and retries on both transports."""
+        if "turn_kind" in effect["payload"]:
+            _refuse("REFUSE_OUTBOX", "message turns require their dedicated broker")
         assignment = dispatch["assignment"]
         run_id = assignment["run_id"]
         effect_id = effect["effect_id"]
@@ -774,6 +776,7 @@ class WorkflowController:
         effect = next((
             effect for effect in self.store.list_outbox(assignment["run_id"])
             if effect["kind"] == "dispatch" and effect["payload"]["assignment_id"] == assignment["assignment_id"]
+            and "turn_kind" not in effect["payload"]
             and effect["status"] == "pending"
         ), None)
         if effect is None:
@@ -1251,6 +1254,8 @@ class WorkflowController:
         ), None)
         if effect is None:
             _refuse("REFUSE_OUTBOX", "no authorized pending dispatch")
+        if "turn_kind" in effect["payload"]:
+            _refuse("REFUSE_OUTBOX", "message turns require their dedicated broker")
         assignment = self.store.get_assignment(effect["payload"]["assignment_id"])
         engine._current(run, assignment, "submit")
         _, step = self._step(run, assignment["step_id"])

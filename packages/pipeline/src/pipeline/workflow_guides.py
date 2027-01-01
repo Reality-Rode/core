@@ -29,7 +29,7 @@ def pause_at_limit(store, assignment, effect_id, usage):
                 or effect["run_id"] != run["run_id"]
                 or effect["payload"]["assignment_id"] != issued["assignment_id"]):
             raise WorkflowContractError("REFUSE_STALE: Guide dispatch changed")
-        engine._finish_dispatch(db, run, issued["assignment_id"])
+        engine._finish_dispatch(db, run, issued["assignment_id"], effect_id)
         engine._pause(db, run, "REFUSE_GUIDE_LIMIT")
         details = {"reason": run["pause_reason"], "usage": _usage(usage or None), "effect_id": effect_id}
         return engine._event(db, run, engine._key(), "guide_limit_reached", details,
