@@ -186,6 +186,50 @@ export default function liveDataPlugin(): Plugin {
       let prewarmTimer: ReturnType<typeof setTimeout> | undefined;
       const prewarmQueue = new Map<string, number>();
 
+      // Windows also reports a file as changed when it is only read, because that updates its access time.
+      // Without this check, an export that reads the definitions would discard its own result.
+      const signatures = new Map<string, string>();
+      const signature = (file: string) => {
+        try {
+          const found = fs.statSync(file, { bigint: true });
+          return `${found.ino} ${found.size} ${found.mtimeNs}`;
+        } catch { return undefined; }
+      };
+      const wasOnlyRead = (file: string, event: string) => {
+        const before = signatures.get(file);
+        const now = signature(file);
+        if (now) signatures.set(file, now);
+        else signatures.delete(file);
+        return event === "change" && now !== undefined && now === before;
+      };
+      const remember = (file: string) => {
+        // A known file may have an edit that is not reported yet. Its event must still find a difference.
+        const now = signatures.has(file) ? undefined : signature(file);
+        if (now) signatures.set(file, now);
+      };
+      const rememberTree = (folder: string, skip: string[] = []) => {
+        let entries: fs.Dirent[] = [];
+        try { entries = fs.readdirSync(folder, { withFileTypes: true }); } catch { return; }
+        remember(folder);
+        for (const entry of entries) {
+          if (skip.includes(entry.name)) continue;
+          const file = path.join(folder, entry.name);
+          if (entry.isDirectory()) rememberTree(file);
+          else remember(file);
+        }
+      };
+      // Runs before anything of this organization is read, so there is no older result to protect.
+      const rememberDefinitions = (org: string) => {
+        if (org === "default") {
+          for (const dir of ["knowledge", "evals", "templates"]) rememberTree(recordsDir(repoRoot, dir));
+          remember(path.join(recordsDir(repoRoot, "data"), "teams.yaml"));
+        } else {
+          const folder = path.join(recordsDir(repoRoot, "orgs"), org);
+          // The organization list may have read an older org.yaml, so an unknown one counts as edited.
+          rememberTree(folder, ["data", "traces", "org.yaml"]);
+          remember(path.join(folder, "data", "teams.yaml"));
+        }
+      };
       const reportFailure = (code: string, org?: string) => {
         // Subprocess errors can contain paths, environment values and private data.
         console.warn(`[rr-live-data] ${code}${org ? ` org=${org}` : ""}`);
@@ -235,6 +279,7 @@ export default function liveDataPlugin(): Plugin {
       const exportState = (org: string) => {
         let state = exports.get(org);
         if (!state) {
+          rememberDefinitions(org);
           state = { generation: 0, dirty: false, retryAt: 0 };
           exports.set(org, state);
         }
@@ -437,8 +482,11 @@ export default function liveDataPlugin(): Plugin {
         watchers.get(dir)?.close();
         watchers.delete(dir);
         try {
-          const watcher = fs.watch(recordsDir(repoRoot, dir), { recursive: Boolean(dir) }, (event, filename) => {
-            listener(event, filename?.toString() ?? "");
+          const folder = recordsDir(repoRoot, dir);
+          const watcher = fs.watch(folder, { recursive: Boolean(dir) }, (event, filename) => {
+            const name = filename?.toString() ?? "";
+            if (dir && name && wasOnlyRead(path.join(folder, name), event)) return;
+            listener(event, name);
           });
           watcher.on("error", () => {
             if (closed || watchers.get(dir) !== watcher) return;
@@ -452,6 +500,12 @@ export default function liveDataPlugin(): Plugin {
         }
       };
       for (const dir of watchedDirs) watch(dir, (event, filename) => onChange(dir, filename, event));
+      // The organization list reads every manifest.
+      try {
+        for (const org of fs.readdirSync(recordsDir(repoRoot, "orgs"))) {
+          remember(path.join(recordsDir(repoRoot, "orgs"), org, "org.yaml"));
+        }
+      } catch { /* There are no named organizations yet. */ }
       watch("", (event, filename) => {
         if (filename === RECORDS_POINTER) {
           for (const dir of ["data", "orgs"]) {
@@ -594,6 +648,7 @@ export default function liveDataPlugin(): Plugin {
             res.end(fs.readFileSync(candidate));
             return;
           }
+          reportFailure("export_invalidated_during_request", org);
           fail("organization_data_changed_during_export", "export_invalidated_during_request");
         } catch {
           reportFailure("organization_data_read_failed");
