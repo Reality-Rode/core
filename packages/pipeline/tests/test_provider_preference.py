@@ -567,6 +567,18 @@ def test_a_refused_change_keeps_the_work_open_for_its_real_outcome(host, command
     assert (record["outcome"], record["role_id"]) == ("passed", "role-implementer")
 
 
+def test_a_refused_automatic_change_keeps_the_work_open_for_its_real_outcome(host):  # noqa: F811
+    _require_xai(host, "role-implementer")
+    host.prompt("hi")
+    host.edit()
+    before = host.session()
+    assert "the work so far is not recorded yet" in context(host.prompt("Fix the total function in old.py"))
+    assert host.session() == before and host.runs() == []
+    assert host.command("complete", "--session", SESSION, "--outcome", "passed")[0] == 0
+    [record] = host.runs()
+    assert (record["outcome"], record["role_id"]) == ("passed", "role-planner")
+
+
 @pytest.mark.parametrize("role,code", [("role-implementer", 1), ("role-planner", 0)])
 def test_the_check_chooses_the_same_role_as_the_new_task(host, role, code):  # noqa: F811
     """Without the session of the task, the harness would take it for an agent's and choose the planner."""

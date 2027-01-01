@@ -61,7 +61,7 @@ Repeat this section for each project.
 
 ## 4. Work as usual
 
-Type your task. Your first message chooses a role, such as implementer or reviewer, and Claude is told its rules. You run no RealityRode commands for this.
+Type your task. The first message that asks for something chooses a role, such as implementer or reviewer, and Claude is told its rules. Until then, after a check or a greeting, the chat has the workflow's first role and its limits. To get a role that may edit files later in the chat, start your message with the change, such as "Fix the total function". You run no RealityRode commands for this.
 
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files. RealityRode asks you before they run a command that could change something, including tests. Allow it if you expected it.
 - **A refused edit** names the rule that stopped it. Ask Claude to change the role and allow the command, or use `/realityrode:start` to begin a new task.
