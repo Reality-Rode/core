@@ -1,6 +1,6 @@
 import pytest
 from pathlib import Path
-from pipeline.injector import _parse_frontmatter, build_pack, normalize_provider, resolve_model_hint, resolve_model_hint_source
+from pipeline.injector import _extract_body, _parse_frontmatter, build_pack, normalize_provider, resolve_model_hint, resolve_model_hint_source
 
 
 def _find_knowledge_dir(start: Path) -> Path:
@@ -719,3 +719,36 @@ def test_hint_source_never_offers_another_providers_model(role, provider, expect
     monkeypatch.delenv("REALITY_RODE_PROVIDER", raising=False)
     assert resolve_model_hint_source(role, provider) == expected
     assert resolve_model_hint(role, provider) == expected[0]
+
+
+@pytest.mark.parametrize("value", [
+    "description: Checks --- then reports",
+    "# A comment with --- in it",
+    'description: "First line\n  --- second line"',
+    "description: |\n  First line\n  ---\n  Last line",
+    "description: a---b",
+])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_dashes_in_a_role_field_keep_its_forbidden_actions(tmp_path, value, newline):
+    source = f"---\nid: role-checker\ntype: role\n{value}\neffective_from: 2020-01-01\nforbidden:\n- edit-code\n---\n\nBody.\n\n---\n\nMore.\n"
+    role = tmp_path / "roles" / "role-checker.md"
+    role.parent.mkdir()
+    role.write_bytes(source.replace("\n", newline).encode())
+    assert build_pack(tmp_path, "role-checker", "Check it")["forbidden"] == ["edit-code"]
+    raw = source.replace("\n", newline)
+    assert _parse_frontmatter(raw)["forbidden"] == ["edit-code"]
+    assert _extract_body(raw).split() == ["Body.", "---", "More."]
+
+
+@pytest.mark.parametrize(("source", "fields", "body"), [
+    ("---\nid: a\n---", {"id": "a"}, ""),
+    ("---\nid: a\n---  \nBody", {"id": "a"}, "  \nBody"),
+    ("---\nid: a\n--- Body", {"id": "a"}, " Body"),
+    ("---\nid: a\n---Body", {"id": "a"}, "Body"),
+    ("--- {id: a} ---\nBody", {"id": "a"}, "\nBody"),
+    ("---\n---\nBody", {}, "\nBody"),
+    ("---\nid: a\n", {}, "---\nid: a\n"),
+    ("No fields --- here", {}, "No fields --- here"),
+])
+def test_other_frontmatter_endings_read_as_before(source, fields, body):
+    assert (_parse_frontmatter(source), _extract_body(source)) == (fields, body)

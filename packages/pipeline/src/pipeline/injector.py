@@ -69,13 +69,28 @@ def read_knowledge_once(kind: str, path: Path, read: Callable[[], _T]) -> _T:
     return cache[key]
 
 
-def _parse_frontmatter(text: str) -> dict[str, Any]:
+# The frontmatter ends at a line that YAML reads as a document marker, or that authoring accepts as the closing line.
+_FRONTMATTER_END = re.compile(r"\n---(?=[ \t\r\n]|\s*(?:\n|\Z))")
+
+
+def split_frontmatter(text: str) -> tuple[str, str] | None:
+    """Return the YAML and the body of a definition. A `---` inside a value must not end the YAML, because the
+    fields after it, such as forbidden actions, would be lost."""
     if not text.startswith("---"):
-        return {}
+        return None
+    end = _FRONTMATTER_END.search(text, 3)
+    if end:
+        return text[3:end.start()], text[end.end():]
+    # A file without a closing line of its own keeps the reading it always had.
     parts = text.split("---", 2)
-    if len(parts) < 3:
+    return (parts[1], parts[2]) if len(parts) == 3 else None
+
+
+def _parse_frontmatter(text: str) -> dict[str, Any]:
+    sections = split_frontmatter(text)
+    if sections is None:
         return {}
-    fm = parts[1].strip()
+    fm = sections[0].strip()
     cache = _frontmatter_cache.get()
     if cache is None:
         return _load_frontmatter(fm)
@@ -124,11 +139,8 @@ def _load_frontmatter(fm: str) -> dict[str, Any]:
 
 
 def _extract_body(text: str) -> str:
-    if text.startswith("---"):
-        parts = text.split("---", 2)
-        if len(parts) >= 3:
-            return parts[2]
-    return text
+    sections = split_frontmatter(text)
+    return text if sections is None else sections[1]
 
 
 def _normalize_date(value: Any) -> str | None:
