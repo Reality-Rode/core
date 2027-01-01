@@ -54,6 +54,14 @@ def test_the_plugin_gets_a_file_with_the_context(fire):
     assert _record(fire)["provider"] == "xai" and _saved(fire)["role"] == "role-implementer"
 
 
+def test_a_greeting_does_not_fix_the_role(fire):
+    fire("UserPromptSubmit", prompt="hi")
+    assert _saved(fire)["role"] == "role-planner"
+    reply = fire("UserPromptSubmit", prompt="Fix the total function in old.py")
+    assert _saved(fire)["role"] == "role-implementer"
+    assert "Role: role-implementer" in Path(reply["context_file"]).read_text(encoding="utf-8")
+
+
 def test_quotes_from_the_run_command_do_not_change_the_role(fire):
     fire("UserPromptSubmit", prompt=f'"{IMPLEMENT}"')
     quoted = _saved(fire)["role"]

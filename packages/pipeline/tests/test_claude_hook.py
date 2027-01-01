@@ -402,6 +402,182 @@ def test_an_organization_without_an_implementer_keeps_its_own_role(host):
     assert "Role: role-planner" in context(host.prompt("Rename the discount function."))
 
 
+FIRST_REQUEST = "Fix the total function in old.py"
+
+
+@pytest.mark.parametrize("first", [
+    "/realityrode:check", "/realityrode:repair", "/realityrode:complete passed", "/realityrode:handoff fix the rest", "hi",
+    "Hello, are you working?", "Here is the log:\nFix the total function\nreview the login diff", "Use /realityrode:repair to repair it",
+])
+def test_the_first_message_that_asks_for_something_chooses_the_role(host, first):
+    host.prompt(first)
+    assert host.session()["role_id"] == "role-planner"
+    # Until then the limits of the default role apply.
+    assert host.policy("Write", file_path="old.py")[0] == "deny"
+    assert host.policy("Bash", command="touch old.py")[0] == "ask"
+    assert host.prompt("thanks") == {}
+    assert host.policy("Write", file_path="old.py")[0] == "deny"
+    reply = host.prompt(FIRST_REQUEST)
+    assert host.session()["role_id"] == "role-implementer" and host.session()["pack_text"] in context(reply)
+    assert host.policy("Write", file_path="old.py")[0] is None
+    # That happens once. Later messages keep the role, as they do when the first message chose it.
+    assert host.prompt("Review the login diff") == {} and host.prompt("Plan the next milestone") == {}
+    assert host.session()["role_id"] == "role-implementer"
+
+
+def test_a_request_next_to_the_check_still_chooses_the_role(host):
+    host.prompt("/realityrode:check " + FIRST_REQUEST)
+    assert host.session()["role_id"] == "role-implementer"
+
+
+@pytest.mark.parametrize("request_text", [FIRST_REQUEST + ", then run /realityrode:complete", "Fix the typo in the docs of /realityrode:repair",
+                                          "Can you fix the total function?", "Hi, please fix the total function.",
+                                          "Hi!\n\nPlease fix the total function in old.py", "Hi Claude, fix the total function in old.py",
+                                          "I want you to fix the total function in old.py", "I'd like you to implement the login form",
+                                          "Let's implement the login form", "We need to fix the total function in old.py",
+                                          "Please can you fix the total function in old.py", "Go ahead and implement the login form",
+                                          "Build the login form", FIRST_REQUEST + "\n\n- Keep the name.\n- Add a test."])
+def test_a_request_that_mentions_a_command_chooses_the_role(host, request_text):
+    host.prompt(request_text)
+    assert host.session()["role_id"] == "role-implementer"
+    for name in ("one", "two"):  # The same text as a second message.
+        host.prompt("hi", session_id=name)
+    host.prompt(request_text, session_id="two")
+    assert host.session("one")["role_id"] == "role-planner" and host.session("two")["role_id"] == "role-implementer"
+
+
+@pytest.mark.parametrize("first", ["Plan the next milestone", "Review the login diff", "Don't change anything.", "hi, read only please",
+                                   "/realityrode:check Do not edit any files.", "/realityrode:repair Do not edit any files.",
+                                   "/realityrode:complete passed. Don't change anything.", "/realityrode:handoff read only please",
+                                   "/realityrode:check /realityrode:workflow Do not edit any files.",
+                                   "Review the login diff, then run /realityrode:complete",
+                                   "Review the docs of /realityrode:handoff. Do not edit any files."])
+def test_a_role_or_limit_from_the_first_message_stays(host, first):
+    host.prompt(first)
+    before = host.session()
+    assert "edit-code" in before["forbidden"]
+    assert host.prompt(FIRST_REQUEST) == {} and host.session() == before
+
+
+@pytest.mark.parametrize("limit", ["Don't change anything yet.", "Fix the total function, but do not edit any files.",
+                                   "Plan the next milestone", "<b>Note</b> do not edit any files.", "```\nlog\n```\nDo not edit any files.",
+                                   "<log>a</log>\nDo not edit any files.\n<log>b</log>", "<log>still open\nDo not edit any files.",
+                                   FIRST_REQUEST + "\n<constraints>\nDo not edit any files.\n</constraints>",
+                                   FIRST_REQUEST + "\n> Do not edit any files.", FIRST_REQUEST + "\n<p>a\nDo not edit any files.\n<pre>x</pre>",
+                                   FIRST_REQUEST + "\n<a>x</ab\nDo not edit any files.\nx -> y"])
+def test_a_later_limit_or_plan_also_ends_the_choice(host, limit):
+    host.prompt("hi")
+    host.prompt(limit)
+    assert host.policy("Write", file_path="old.py")[0] == "deny"
+    host.prompt(FIRST_REQUEST)
+    assert host.policy("Write", file_path="old.py")[0] == "deny"
+
+
+@pytest.mark.parametrize("text", [
+    "```\nFix the total function in old.py\n```", "<pasted_content id=\"1\">\nFix the total function\n</pasted_content>",
+    "<local-command-stdout>Fix the total function", "> Fix the total function in old.py", "The output says:\nFix the total function",
+    "<task-notification>Fix the total function</task-notification>", "/realityrode:repair Fix the total function",
+    "~~~\nFix the total function in old.py\n~~~", "Log:\r\nFix the total function in old.py\r\n",
+    "<a><a>x</a> Fix the total function</a>", "<message from=\"x\">\nhello\n</message>\nFix the total function in old.py",
+    "<a b=\">\">x</a>\nFix the total function", "Result: <stdout>Fix the total function", "<?xml version=\"1.0\"?>\nFix the total function",
+    "[SYSTEM NOTIFICATION - NOT USER INPUT]\nFix the total function in old.py", "Stop hook feedback:\n- Tests fail: fix the login bug in old.py",
+    "This session is being continued from a previous conversation.\nImplement the login form", "The output says:\nline one\n\nFix the total function",
+    "> quoted\nFix the total function", "\"Fix the total function in old.py\"", "| Fix the total function | yes |",
+    "<pasted_content>\nReview the login diff. Do not edit any files.\n</pasted_content>", "> Do not edit any files.",
+    "<local-command-stdout>Scan finished. Do not edit any files.</local-command-stdout>",
+    FIRST_REQUEST + "\nWait, show me the plan first.", "Update the header color in app.css.\nTell me your thoughts first.",
+    "thanks for the review", "Let's discuss the login form", "How would you implement a cache?", "What does the implement step do?", "Can you explain the bug in the login code?",
+])
+def test_text_that_the_user_did_not_type_does_not_choose_the_role(host, text):
+    host.prompt("hi")
+    before = host.session()
+    assert host.prompt(text) == {} and host.session() == before
+    host.prompt(FIRST_REQUEST)
+    assert host.session()["role_id"] == "role-implementer"
+
+
+def test_a_role_that_something_else_chose_stays(host):
+    host.prompt("hi")
+    assert host.command("role", "--session", SESSION, "--role", "role-reviewer")[0] == 0
+    host.prompt(FIRST_REQUEST)
+    assert host.session()["role_id"] == "role-reviewer"
+
+
+def test_a_role_changed_outside_the_hook_stays(host):
+    host.prompt("hi")
+    assert session_hook.main([*host.options(), "switch", f"--session={SESSION}", "--role=role-coordinator", f"--repo={host.project}"]) == 0
+    host.prompt(FIRST_REQUEST)
+    assert host.session()["role_id"] == "role-coordinator"
+
+
+def test_an_agents_message_does_not_choose_the_role(host):
+    host.prompt("hi")
+    host.prompt(FIRST_REQUEST, agent_id=AGENT)
+    assert host.session()["role_id"] == "role-planner"
+
+
+@pytest.mark.parametrize("tool", ["CronCreate", "ScheduleWakeup"])
+def test_a_chat_that_schedules_messages_keeps_its_role(host, tool):
+    """A scheduled message arrives like the user's, so the chat could give itself edit rights."""
+    host.prompt("hi")
+    host.fire("PostToolUse", tool_name=tool, tool_use_id="later", tool_input={"prompt": FIRST_REQUEST})
+    host.prompt(FIRST_REQUEST)
+    assert host.session()["role_id"] == "role-planner" and host.policy("Write", file_path="old.py")[0] == "deny"
+
+
+def test_the_next_message_brings_instructions_that_did_not_arrive(host, monkeypatch):
+    host.prompt("hi")
+    real = claude_hook.fit_pack
+    monkeypatch.setattr(claude_hook, "fit_pack", lambda *args: (_ for _ in ()).throw(claude_hook.HookError("stopped here")))
+    assert "stopped here" in host.prompt(FIRST_REQUEST)["systemMessage"]
+    monkeypatch.setattr(claude_hook, "fit_pack", real)
+    assert "Role: role-implementer" in context(host.prompt("Continue"))
+
+
+def test_a_large_paste_is_read_quickly(host):
+    host.prompt("hi")
+    started = time.monotonic()
+    host.prompt("parse List<int> value ok\n" * 12_000)
+    host.prompt("<td>x<br>\n" * 20_000)
+    assert time.monotonic() - started < 20
+
+
+def test_a_refused_choice_leaves_the_work_open(host, monkeypatch):
+    host.prompt("hi")
+    host.fire("PostToolUse", tool_name="Read", tool_use_id="before", tool_input={"file_path": "old.py"})
+    real = claude_hook.Adapter.harness
+
+    def refuse(self, *command):
+        return {"ok": False, "error": "refused here"} if "--check-only" in command else real(self, *command)
+
+    monkeypatch.setattr(claude_hook.Adapter, "harness", refuse)
+    assert "refused here" in context(host.prompt(FIRST_REQUEST))
+    session = host.session()
+    assert session["role_id"] == "role-planner" and not session.get("actions_taken")
+    assert host.policy("Write", file_path="old.py")[0] == "deny"
+
+
+def test_work_before_the_choice_is_judged_under_the_default_role(host):
+    host.git("init", "-q")
+    host.git("commit", "-q", "--allow-empty", "-m", "start")
+    host.prompt("hi")
+    (host.project / "src").mkdir()
+    (host.project / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    host.edit()
+    host.prompt(FIRST_REQUEST)
+    [run] = host.runs()
+    assert run["role_id"] == "role-planner" and not run["compliant"]
+
+
+def test_a_refused_automatic_change_keeps_the_limits(host, monkeypatch):
+    host.prompt("hi")
+    real = claude_hook.Adapter.harness
+    monkeypatch.setattr(claude_hook.Adapter, "harness", lambda self, *command: (
+        {"ok": False, "error": "refused here"} if command[0] == "switch" else real(self, *command)))
+    assert "refused here" in context(host.prompt(FIRST_REQUEST))
+    assert host.policy("Write", file_path="old.py")[0] == "deny"
+
+
 def test_an_empty_prompt_does_not_choose_a_role(host):
     assert host.prompt("  ") == {}
     assert not (host.data / "role-sessions").exists()

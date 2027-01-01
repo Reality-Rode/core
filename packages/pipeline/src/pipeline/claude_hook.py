@@ -74,6 +74,17 @@ _LIMIT_CHANGE = re.compile(r"pipeline\.(claude|codex|grok|opencode|session)_hook
 _NO_MANUAL = "Do not run admit or record yourself, even if AGENTS.md says so."
 _FINISHED_AGENT = "<task-notification>"
 _WATCH_STEP = 10_000
+# A mention of one of RealityRode's own commands. Codex also writes it as a link to the command's file.
+_OWN_COMMAND = re.compile(
+    r"(?<![\w/$])(?:\[[/$]realityrode[:-](?P<linked>check|start|repair|complete|handoff|workflow)\]\((?:[^()\n]|\([^()\n]*\))*\)|"
+    r"[/$]realityrode[:-](?P<plain>check|start|repair|complete|handoff|workflow)\b)", re.IGNORECASE)
+_LONGEST_OPENING = 1_000
+# A message that opens with one of these is about RealityRode, not about the user's task.
+_NO_REQUEST = re.compile(r"\s*(?:(?:please|use|run|now) )*")
+# Where a code fence, a tag or a quoted line starts.
+_BLOCK = re.compile(r"^[ \t]*(?:(```|~~~)|<([A-Za-z][\w-]*)|>[^\n]*)", re.MULTILINE)
+# With these a chat can send itself a message later, which looks like the user's.
+_SCHEDULERS = ("CronCreate", "ScheduleWakeup", "scheduler_create")
 _SIGNAL_EVENTS = ("UserPromptSubmit", "PostToolUse", "PostToolUseFailure", "Stop", "StopCancelled", "SessionEnd")
 _STARTED = time.time()
 
@@ -241,17 +252,18 @@ class Adapter:
     def _clear(self, key: str, state: dict[str, Any], actions: list[Path], turn: int) -> None:
         for path in actions:
             path.unlink(missing_ok=True)
+        state.pop("default_role", None)  # A later task is not this chat's first request.
         state.update(open=False, prompted=False, snapshot=None, recording=None, failures=0, turn=turn)
         self.save(key, state)
 
     # Admission
 
     def begin(self, event: dict[str, Any], key: str, parent: str | None, project: str, label: str,
-              text: str, fallback_role: str | None = None, own_role: str | None = None) -> dict[str, Any]:
+              text: str, fallback_role: str | None = None, own_role: str | None = None, *, limited: bool = False) -> dict[str, Any]:
         """Admit a session that has no local draft yet. The fallback applies when the text suggests no role.
 
         A role agent has its own role, whatever its text says. It is saved with the first draft, so that the agent
-        may not edit under another role after a failure or an interruption.
+        may not edit under another role after a failure or an interruption. `limited` says that the user ruled out edits.
         """
         _require_version()
         state = {"harness_session": key, "parent": parent, "project": project, "org": self.org, "tasks": 1,
@@ -269,7 +281,71 @@ class Adapter:
             if (not own_role and fallback_role and fallback_role != reply["role_id"]
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 reply = self.switch(key, state, fallback_role)
+            if (not parent and "assigned_paths" not in reply and not limited
+                    and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
+                state["default_role"] = _place(reply)  # `context` saves it.
         return _context_reply(event, self.context(key, state, self.own(key, state, reply)))
+
+    def choose_later(self, key: str, state: dict[str, Any], prompt: str) -> str | None:
+        """Give a chat that only has the default role the one that this message clearly asks for, once.
+
+        The limits of the default role stay in force until then. A role that a message, the user, a workflow or a
+        handoff chose is never changed here.
+        """
+        from .edit_requests import first_line, opens_with_a_change, rules_out_edits
+        from .session_hook import SUGGESTION_THRESHOLD
+
+        if not (default := state.get("default_role")):
+            return None
+        prompt = prompt.replace("\r\n", "\n")
+        typed = _OWN_COMMAND.sub(". ", _without_blocks(prompt))  # A limit can follow a command.
+        # Only the message's own first line chooses a role. Pasted text and notices open with something else.
+        opening = first_line(_request(prompt))[:_LONGEST_OPENING]
+        limited = rules_out_edits(typed)
+        # Next to a request, a limit counts also in tags or quoted lines.
+        if not limited and opens_with_a_change(opening) and rules_out_edits(whole := _OWN_COMMAND.sub(". ", prompt)):
+            limited, typed = True, whole
+        if not limited and not opening[:1].isalnum():
+            return None
+        shown = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
+        if shown.get("ok") is not True or shown.get("cancelled"):
+            return None  # The next tool call reports it.
+        role = None
+        if _place(shown) == default:
+            def suggest(text: str) -> tuple[dict[str, Any], bool]:
+                reply = self.harness("suggest-role", f"--task={redact_text(text)}", f"--repo={state['project']}")
+                return reply, reply.get("ok") is True and float(reply.get("confidence") or 0) >= SUGGESTION_THRESHOLD
+
+            found, sure = suggest(typed if limited else opening)
+            if found.get("may_edit") is not False:
+                # A role that may edit needs a request for a change, not only words that fit it. The lines below it can
+                # hold a doubt, so they have to agree.
+                sure = (sure and found.get("may_edit") is True and not limited and opens_with_a_change(opening)
+                        and (typed.strip() == opening or suggest(typed)[0].get("may_edit") is True))
+            elif opening.lower().startswith("thank") and not limited:
+                sure = False
+            if not sure and not limited:
+                return None
+            if sure and found["suggested_role"] != shown["role_id"]:
+                role = found["suggested_role"]
+        state["default_role"] = None
+        self.save(key, state)
+        if not role:
+            return None
+        try:
+            return self.change_role(key, state, role)
+        except HookError as exc:
+            if state.get("role") == role:
+                raise
+            return (f"RealityRode could not change this chat's role to {role}: {exc}. The role and its limits are unchanged. "
+                    "Tell the user.")
+
+    def change_role(self, key: str, state: dict[str, Any], role: str) -> str:
+        # Work so far is judged under the role that did it.
+        if self.has_work(key, state):
+            self._ask_first(*self._change(state, role))
+            self.finalize(key, state)
+        return self.context(key, state, self.switch(key, state, role))
 
     def own(self, key: str, state: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
         """Give a role agent its role if it has another one."""
@@ -282,6 +358,7 @@ class Adapter:
 
         `next_role` is the role that the caller switches to, with `unsure` only if the text suggests none.
         """
+        state.pop("default_role", None)
         reply = self.harness(
             *self._admission(key, state, label, text),
             *([f"--next-role={next_role}", *(["--next-if-unsure"] if unsure else [])] if next_role else []))
@@ -313,7 +390,8 @@ class Adapter:
     def switch(self, key: str, state: dict[str, Any], role: str) -> dict[str, Any]:
         reply = self.harness(*self._change(state, role))
         self._check(reply)
-        state.update(open=True, role=reply["role_id"], session_file=reply.get("session_file"))
+        # The new role's instructions are still to come. If this hook stops first, the next message brings them.
+        state.update(open=True, delivered=False, role=reply["role_id"], session_file=reply.get("session_file"))
         self.save(key, state)
         return reply
 
@@ -513,7 +591,13 @@ class Adapter:
             if state is None:
                 if not prompt.strip():
                     return {}  # Nothing to choose a role from yet.
-                return self.begin(event, key, None, _project(event), f"{self.app} session", redact_text(prompt))
+                from .edit_requests import rules_out_edits
+
+                limited = rules_out_edits(text := _OWN_COMMAND.sub(". ", prompt))
+                return self.begin(event, key, None, _project(event), f"{self.app} session",
+                                  redact_text(text if limited else _request(prompt)), limited=limited)
+            if not event.get("agent_id") and (chosen := self.choose_later(key, state, prompt)) is not None:
+                return _context_reply(event, chosen)
             if not state.get("delivered"):
                 return _context_reply(event, self.context(key, state, self.show(key, state)))
             known = state["open"] or state.get("prompted")
@@ -602,6 +686,10 @@ class Adapter:
         if not (folder / "state.json").is_file() or self._own_call(str(arguments.get("command") or "")):
             return {}
         item = {"tool": str(event.get("tool_name") or "unknown"), "failed": event["hook_event_name"] == "PostToolUseFailure"}
+        if item["tool"] in _SCHEDULERS:
+            with self.lock(chat := _identifier(event, "session_id")):
+                if (state := self.load(chat)) and state.pop("default_role", None):
+                    self.save(chat, state)
         (folder / "actions").mkdir(exist_ok=True)
         # One file per call and path: parallel hooks lose lines when they append to one file on Windows.
         for index, path in enumerate(self.edited(event) or [None]):
@@ -785,11 +873,7 @@ class Adapter:
     def role(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
-            # Work so far is judged under the role that did it.
-            if self.has_work(args.session, state):
-                self._ask_first(*self._change(state, args.role))
-                self.finalize(args.session, state)
-            return self.context(args.session, state, self.switch(args.session, state, args.role))
+            return self.change_role(args.session, state, args.role)
 
     def handoff(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
@@ -926,6 +1010,38 @@ def _signal(adapter: Adapter, event: dict[str, Any]) -> None:
             chat_signals.signal(adapter.folder(_identifier(event, "session_id")), event, _STARTED, adapter.app_id)
     except Exception:
         pass
+
+
+def _request(prompt: str) -> str:
+    """Leave out RealityRode's own commands, which say nothing about the task."""
+    first = _OWN_COMMAND.match(prompt, _NO_REQUEST.match(prompt.lower()).end())
+    # The words after `check` and `start` can be a request. After the others they belong to the command.
+    if first and (first["linked"] or first["plain"]).lower() not in ("check", "start"):
+        return ""
+    return _OWN_COMMAND.sub(" ", prompt).strip()
+
+
+def _without_blocks(prompt: str) -> str:
+    """Leave out code fences, tagged text and quoted lines. A block that does not end stays, so no limit is lost."""
+    kept, position, unclosed = [], 0, set()
+    for found in _BLOCK.finditer(prompt):
+        if found.start() < position:
+            continue
+        end, mark = found.end(), found[1] or found[2] and rf"</{found[2]}\s*>"
+        if mark:
+            close = None if mark in unclosed else re.compile(mark).search(prompt, end)
+            if not close:
+                unclosed.add(mark)
+                continue
+            end = close.end()
+        kept.append(prompt[position:found.start()])
+        position = end
+    return "\n".join([*kept, prompt[position:]])
+
+
+def _place(reply: dict[str, Any]) -> list[Any]:
+    """What changes when anything else chooses a role."""
+    return [reply.get("role_id"), reply.get("workflow_id"), reply.get("step")]
 
 
 def _is_edit(item: dict[str, Any]) -> bool:
