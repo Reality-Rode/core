@@ -452,7 +452,7 @@ def test_a_reviewer_can_check_and_complete_but_not_change_its_role(fire):
     for command in (new_task.replace("<short summary>", "Implement the menu"),
                     role.replace("<role-id>", "role-implementer")):
         reason = _refusal(fire, _shell(command))
-        assert "allow " in reason and command in reason
+        assert "allow " in reason and command not in reason  # The question says what happens.
 
 
 def test_nothing_is_changed_when_the_limits_are_unknown(fire):

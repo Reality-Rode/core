@@ -142,10 +142,10 @@ class _CreationLock:
 
 
 @contextmanager
-def _creation_stage(parent: Path):
+def _creation_stage(parent: Path, prefix: str = ".create-"):
     # On Windows mode 0700 installs a new ACL that can exclude restricted tokens.
     # Inherit the parent's ACL instead. Keep the private mode on POSIX.
-    stage = parent / (".create-" + secrets.token_hex(16))
+    stage = parent / (prefix + secrets.token_hex(16))
     stage.mkdir(mode=0o777 if os.name == "nt" else 0o700)
     try:
         yield stage

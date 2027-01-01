@@ -44,17 +44,7 @@ def workspace(tmp_path, monkeypatch):
     return code, game
 
 
-def test_studio_cli_copies_only_its_own_template(workspace, capsys, monkeypatch):
-    import tempfile
-
-    original = tempfile.TemporaryDirectory
-
-    def restricted(*args, **kwargs):
-        if kwargs.get("prefix") == ".create-":
-            raise PermissionError("Private temporary ACL excludes the sandbox")
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(tempfile, "TemporaryDirectory", restricted)
+def test_studio_cli_copies_only_its_own_template(workspace, capsys):
     code, game = workspace
     relative_target = "../game"
     assert orgs.main(["create", "studio", "--name", "Studio", "--template", "game-dev-studio",

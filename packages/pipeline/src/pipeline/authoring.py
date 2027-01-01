@@ -701,8 +701,9 @@ def preview_proposal(
         if not required_roles:
             warnings.append("No active role has this policy in required_ids.")
 
-    with tempfile.TemporaryDirectory(prefix="rr-author-preview-") as tmp:
-        tmp_root = Path(tmp)
+    from .orgs import _creation_stage
+
+    with _creation_stage(Path(tempfile.gettempdir()), "rr-author-preview-") as tmp_root:
         tmp_kdir = tmp_root / "knowledge"
         tmp_edir = tmp_root / "evals" / "roles"
         _copy_knowledge_without_proposals(kdir, tmp_kdir)

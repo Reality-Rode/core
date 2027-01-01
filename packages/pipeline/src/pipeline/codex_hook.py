@@ -102,7 +102,7 @@ class AskInChat(claude_hook.Adapter):
         if not shell:
             reason = (f"RealityRode does not know whether {tool} can change files. "
                       "Approval covers this tool until the task or role changes.")
-        else:
+        elif not (args and args.event in ("assign", "role", "new-task", "handoff")):  # Their reason says it all.
             reason = claude_hook._show_command(event, reason)
         return claude_hook._decision("deny", f"{reason}\nSend only `allow {code}` to approve.")
 
