@@ -525,6 +525,16 @@ export function WorkflowPage() {
                   </div>
                 </div>
               </div>
+              {activeSession.provider_preference ? (
+                <div>
+                  <span className="text-xs text-muted">Preferred provider</span>
+                  <div className="font-medium">
+                    {activeSession.provider_preference.preferred ?? "—"}
+                    {activeSession.provider_preference.required ? " (required)" : ""}
+                  </div>
+                  <p className="text-xs text-secondary">{activeSession.provider_preference.note || "This session uses it."}</p>
+                </div>
+              ) : null}
               <div>
                 <span className="text-xs text-muted">Actions outside this role</span>
                 {activeSession.forbidden.length > 0 ? (

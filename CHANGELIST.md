@@ -1,32 +1,28 @@
 ## Summary
 
-Staged proposals in Studio now have order numbers. Policies come first, then the roles that use them, then the workflows that use those roles, and a proposal can't be approved before what it needs. Closes #203.
+A role can now say which provider and model its owner prefers, for every job or only small ones. RealityRode tells each session about a difference, can refuse it, and records what was used. Refs #209.
 
 ## Changes
 
-- `proposal_order.py` works out the order from the staged documents each time. Only the owner's own moves are saved, in `knowledge/proposals/order.json`.
-- A role that requires a proposed policy, and a workflow that uses a proposed role, can now be staged and wait for review together. This also works for drafts from the Organization Manager.
-- The service refuses a proposal that waits for another one, or that needs something neither live nor proposed, and names it. It checks this while it holds the approval lock, so Studio, bulk approval, phone approval and the command line follow the same rule.
-- Studio shows the number, what a proposal waits for and whether it needs another look. Arrows move a proposal, but not ahead of something it needs.
-- Bulk approval follows the order. If one is held back or fails, those that need it are not approved and the others continue.
-- A role is tested together with the proposed policies it adds.
-- The phone page lists proposals by number and holds back a proposal that is blocked or out of date.
-- A workflow proposal whose role was discarded, or is not active yet, can still be opened and discarded. It shows why it can't be approved.
-- `pipeline.authoring list` includes each staged proposal's `order`, and `pipeline.authoring order` moves one.
-- `docs/policy-review.md` explains the order.
+- `knowledge/provider_preferences.py` defines and checks the new role field `provider_preferences`. An unknown provider or a badly formed model is refused.
+- `provider_preference.py` compares the preference with the session's provider, and after the work with the model that the application reported.
+- `session_hook.py` checks it at admission, handoff, role change and rework. A difference is a warning. With `require: true` the step is refused unless an exception with a reason is given.
+- A session also learns which other roles in its workflow belong to another provider, and `suggest-role` names the preferred one.
+- The Organization Manager has a new `org-edit prefer` operation. It previews or stages one decision as a proposal for each affected role. It also recognizes requests such as "send Grok the code reviews and small coding jobs".
+- Claude Code and Codex role agents use the preferred model. An agent is checked for its own role, not for the one that its text suggests.
+- The dashboard's session details show the preference, and organization packs keep it.
+- `docs/organization-manager.md` explains the field and its limits.
 
 ## Why
 
-Proposals had no order and did not know about each other. The owner had to work out which one to approve first, and a workflow could not wait for review together with its new role.
+A decision such as "Grok does the code reviews" stayed in the chat where it was made. Later sessions did not know it, and nothing reported when it was not followed.
 
 ## Subsystem Impact
 
-Proposal authoring, Organization Manager and the approval screens.
+Role definitions, session admission and the Organization Manager. Roles without a preference work as before, and no shipped role has one.
 
-- An edit to a live role goes before a policy that will be attached to it. Otherwise the older edit would take the policy off again.
-- A reviewed policy change goes before a change to a role that uses it, because it is tied to that exact role.
-- A new policy can't be attached to a role that is still a proposal. The message says to add it to that role's required policies instead.
-- Proposals that don't need each other can still be approved in any order.
-- In a team's own view, a new workflow can only use the team's live roles. Use **All teams** for a workflow with a proposed role.
-- Studio's AI drafting still offers only live roles.
-- Proposals staged before this change are numbered without being staged again.
+- The preference is in the role, not in a file for the organization. It then uses the existing proposals, order and approval, and can be moved later.
+- A small job is one whose assigned files are all named and at most `max_files`. Without assigned files the size is unknown, and the rule is only mentioned.
+- `grok` and `grok-build` now mean the provider `xai`.
+
+Not included: managed workflow runs do not check preferences, and RealityRode can't see whether a provider is set up or has usage left. An exception is a recorded note, not a security check.
