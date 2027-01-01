@@ -3728,6 +3728,8 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
 
         options["codex_connection"] = connection
     controller = access.controller(private_dispatch=command in {"dispatch", "retry-dispatch"}, **options)
+    if args.provider_exception and command != "dispatch":
+        raise ValueError("REFUSE_REQUEST: --provider-exception is only for dispatch")
     if command in ("preview", "start") and not args.task:
         raise ValueError("REFUSE_WORKFLOW: --task is required")
     if command == "preview":
@@ -3742,7 +3744,12 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
             {key: effect[key] for key in ("effect_id", "kind", "status")}
             for effect in controller.store.list_outbox(args.run)
         ]
-        return {"ok": True, "run": run, "effects": effects}
+        preferences = [
+            {"step_id": assignment["step_id"], "attempt": assignment["attempt"], **event["data"]["provider_preference"]}
+            for event in controller.store.list_events(args.run) if event["data"].get("provider_preference")
+            and (assignment := controller.store.get_assignment(event["data"]["assignment_id"]))
+        ]
+        return {"ok": True, "run": run, "effects": effects, **({"provider_preferences": preferences} if preferences else {})}
     if command == "complete":
         return {"ok": True, "run": controller.complete(args.run)}
     if command == "feedback":
@@ -3757,6 +3764,8 @@ def _managed_command(args: argparse.Namespace, org: Any) -> dict[str, Any]:
         if args.provider == "mock":
             access.require_mock()
         request["provider"] = provider_binding(org.org_id, args.provider, args.model)
+    if args.provider_exception:
+        request["provider_exception"] = args.provider_exception
     if command in _WORKFLOW_WORKER_OPERATIONS:
         access.require_worker(args.run, request)
     method = getattr(controller, command.replace("-", "_"))
@@ -4289,6 +4298,7 @@ def main(argv: list[str] | None = None) -> int:
     p_workflow.add_argument("--team", help="Installed team for workflow preview or start")
     p_workflow.add_argument("--provider", choices=["mock", "codex-local", "claude-local"])
     p_workflow.add_argument("--model")
+    p_workflow.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider for the step that is dispatched")
     p_workflow.add_argument("--request-json", default="{}", help="JSON object or - for stdin")
 
     for command_parser in (p_admit, p_suggest, p_switch, p_handoff, p_rework, p_completion,

@@ -56,7 +56,7 @@ def _job(rule: dict[str, Any]) -> str:
 
 def check(
     rules: list[dict[str, Any]] | dict[str, str] | None, role: str, provider: str | None, *,
-    files: int | None = None, exception: str | None = None,
+    files: int | None = None, exception: str | None = None, place: str = "session",
 ) -> dict[str, Any] | None:
     """Return what the owner prefers for this job and whether the provider fits, or None without a preference."""
     from .redaction import redact_text
@@ -90,13 +90,35 @@ def check(
     elif choice:
         status, note = "alternative", f"{wanted} {provider} is an allowed alternative.{why}"
     elif exception and (text := " ".join(redact_text(exception).split())[:300]):
-        status, note = "exception", f"{wanted} This session runs on {provider or 'an unnamed provider'} as an exception: {text}"
+        status, note = "exception", f"{wanted} This {place} runs on {provider or 'an unnamed provider'} as an exception: {text}"
         found["exception"] = text
     elif provider is None:
-        status, note = "unknown", f"{wanted} This session did not name its provider.{why}"
+        status, note = "unknown", f"{wanted} This {place} did not name its provider.{why}"
     else:
-        status, note = "different", f"{wanted} This session runs on {provider}.{why}"
+        status, note = "different", f"{wanted} This {place} runs on {provider}.{why}"
     return {**found, "status": status, "note": " ".join(filter(None, (note, unsure)))}
+
+
+def managed_step(pack: dict[str, Any], role: str, binding: dict[str, Any], paths: list[str], repo: Path,
+                 exception: str | None) -> dict[str, Any] | None:
+    """Check a managed workflow step that starts on a real provider. An offline step names none, so it is not checked."""
+    from .managed_providers import PROVIDERS, live_provider
+    from .workflow_spec import WorkflowContractError
+
+    live = live_provider(binding)
+    if live is None:
+        return None
+    found = check(pack.get("provider_preferences"), role, live.pack_provider, files=file_count(paths, repo),
+                  exception=given_exception(exception), place="step")
+    if refusal(found):
+        names = {item.pack_provider: key for key, item in PROVIDERS.items()}
+        able = [names[name] for name in (_split(item)[0] for item in found["allowed"]) if name in names]
+        raise WorkflowContractError(
+            f"REFUSE_PROVIDER_PREFERENCE: {found['note']} " + (
+                f"Dispatch this step with --provider {' or '.join(able)}." if able else
+                "A managed run can't use that provider, so do this work in an ordinary session.")
+            + " If the owner allows an exception, repeat this with --provider-exception \"<reason>\".")
+    return outcome(found, [binding["requested_model"]])
 
 
 def usual_choice(rules: list[dict[str, Any]] | dict[str, str] | None, provider: str | None) -> str | None:

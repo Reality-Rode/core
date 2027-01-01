@@ -444,6 +444,7 @@ def _assignment_record(
 def create_assignment(
     store: WorkflowStore, *, run_id: str, expected_version: int, step_id: str,
     agent_id: str, provider: Mapping[str, object], input_artifact_ids: Sequence[str],
+    provider_preference: Record | None = None,
 ) -> Record:
     agent_id = _require_text(agent_id, "REFUSE_ASSIGNMENT", "agent_id")
     with store.transaction() as db:
@@ -503,7 +504,8 @@ def create_assignment(
         run["status"] = "running"
         effect = _effect(db, run, "dispatch", {"assignment_id": assignment["assignment_id"]})
         _event(db, run, _key(), "assigned", {"type": "assign", "assignment": assignment},
-               data={"assignment_id": assignment["assignment_id"], "effect_id": effect["effect_id"]})
+               data={"assignment_id": assignment["assignment_id"], "effect_id": effect["effect_id"],
+                     **({"provider_preference": provider_preference} if provider_preference else {})})
         return assignment
 
 
