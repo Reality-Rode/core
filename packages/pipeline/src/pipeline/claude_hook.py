@@ -36,7 +36,7 @@ from typing import Any
 from . import session_end
 from .claude_agents import role_of
 from .claude_usage import context_tokens
-from .provider_preference import refusal
+from .provider_preference import EXCEPTION_VARIABLE, refusal
 from .org_resolver import find_code_root
 from .records_location import record_root, superseded
 from .redaction import redact_text
@@ -783,7 +783,7 @@ class Adapter:
                                  f"--provider={self.provider}", f"--repo={state['project']}",
                                  *([f"--assigned-paths={args.assigned_paths}"] if args.assigned_paths else []))
             if reply.get("ok") is not True:
-                raise HookError(f"{reply.get('error') or 'the harness refused the handoff'}. The work so far is already recorded "
+                raise HookError(f"{str(reply.get('error') or 'the harness refused the handoff').removesuffix('.')}. The work so far is already recorded "
                                 "with its outcome")
             if reply.get("completed"):
                 return "The workflow is complete. Start a new task before you edit anything else."
@@ -1100,7 +1100,7 @@ def _failure(adapter: Adapter | None, name: str, problem: Exception, project: st
     if name == "PreToolUse":
         return _decision("deny", f"The role limits could not be checked: {reason}. Tell the user.{check}")
     if name in ("SessionStart", "UserPromptSubmit", "SubagentStart"):
-        notice = f"RealityRode is not active for this session: {reason}. No role or policies were added.{check}"
+        notice = f"RealityRode is not active for this session: {reason.removesuffix('.')}. No role or policies were added.{check}"
         return {"systemMessage": notice, **_context_reply({"hook_event_name": name}, notice)}
     return {"systemMessage": f"RealityRode could not save this session's progress: {reason}.{check}"}
 
@@ -1167,6 +1167,8 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
     handoff.add_argument("--outcome", choices=("passed", "unknown"), required=True)
     handoff.add_argument("--text", required=True)
     handoff.add_argument("--assigned-paths")
+    for command in (new_task, role, handoff):
+        command.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed this application for a role that requires another provider")
     waiting = commands.add_parser("waiting", help="Show that the chat waits for an answer")
     for command in (complete, waiting):
         command.add_argument("--name", help="A few words for the work, joined with dashes")
@@ -1184,6 +1186,8 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
         adapter = args.adapter(args)
         if args.event != "check":
             _identifier({"session": args.session}, "session")
+        if getattr(args, "provider_exception", None):
+            os.environ[EXCEPTION_VARIABLE] = args.provider_exception  # For this command only. The harness reads it.
         print({"complete": adapter.complete, "new-task": adapter.new_task, "waiting": adapter.waiting, "share": adapter.share,
                "role": adapter.role, "handoff": adapter.handoff, "check": adapter.check}[args.event](args))
     except (HookError, OSError, ValueError) as exc:

@@ -1,17 +1,20 @@
 ## Summary
 
-The Codex setup now covers the desktop app, and its check no longer waits for every plugin marketplace.
+Provider preferences are now tested in the real Codex program, and a Codex or Claude Code session can pass on an exception that the owner allowed.
 
 ## Changes
 
-- The guide, the setup and the check say where to trust the hooks in the desktop app: **Settings > Hooks**.
-- The check lists only RealityRode's own marketplace. On one Windows computer, `codex plugin list --json` without that limit did not answer within 60 seconds, so the check could not tell if the plugin was installed.
-- RealityRode tells a session not to run `session_hook admit` or `record`, even if an `AGENTS.md` file asks for it. The guide says to remove such lines.
+- `new-task`, `role` and `handoff` of the Claude Code and Codex plugins accept `--provider-exception "<reason>"`. Before, a refusal told the session to use this option, but the plugin commands did not know it.
+- The refusal says what to do for a command and for the first message of a chat. The docs say that the environment variable allows every role until the application is restarted without it.
+- New tests run Codex 0.180.0 against a local stand-in for its model service. They cover a warning, the other roles' providers, a refusal that blocks edits, an exception, a role change, a handoff, a role agent's preferred model and the saved records.
+- `docs/organization-manager.md` explains how to allow an exception.
 
 ## Why
 
-Instructions written before the plugin existed still ask for the manual commands. Following both gives one task two sessions and two records.
+Preferences were tested for the shared code and for Claude Code, but not in Codex itself.
 
 ## Subsystem Impact
 
-Codex setup, its check and the guide. The sentence about manual commands is shared with Claude Code, OpenCode and Grok Build.
+The Claude Code and Codex plugins, only for roles that require another provider. No shipped role does. An exception is still a recorded note, not a security check.
+
+Known limit, also before this change: if a role change or new task is refused, the work before it is already recorded with the outcome `unknown`, and `complete` cannot change it. A handoff keeps its outcome.
