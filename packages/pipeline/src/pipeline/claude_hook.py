@@ -37,7 +37,7 @@ from uuid import uuid4
 from . import session_end
 from .claude_agents import agent_name, role_of
 from .claude_usage import context_tokens
-from .provider_preference import EXCEPTION_VARIABLE, refusal
+from .provider_preference import refusal
 from .role_intent import GUIDANCE_SIGNAL
 from .org_resolver import find_code_root
 from .records_location import record_root, superseded
@@ -126,6 +126,7 @@ class Adapter:
         self.data = Path(args.data_dir or record_root(find_code_root()) / "data").absolute()
         self.root = self.data / self.drafts
         self.launcher = args.launcher
+        self.provider_exception = getattr(args, "provider_exception", None)
         self.assignment = None
         self.project = None
         self.damaged = 0
@@ -150,6 +151,9 @@ class Adapter:
             with redirect_stdout(output):
                 options = [*options, *command, *organization]
                 if command[0] in ("admit", "switch", "handoff"):
+                    # A CLI exception belongs to this invocation, never to the process environment.
+                    if self.provider_exception:
+                        options.append(f"--provider-exception={self.provider_exception}")
                     session_hook.main(options, hook=True, assignment=self.assignment, agent_for=self.agent_for)
                 else:
                     session_hook.main(options)
@@ -416,7 +420,8 @@ class Adapter:
             return (f"RealityRode could not change this chat's role to {role}: {exc}. The role and its limits are unchanged. "
                     "Tell the user.")
 
-    def role_change_problem(self, key: str, state: dict[str, Any], role: str) -> str | None:
+    def role_change_problem(self, key: str, state: dict[str, Any], role: str, *,
+                            provider_exception: str | None = None) -> str | None:
         """Check the same transition before requesting permission or closing a record."""
         from . import named_role
         from .session_hook import _studio_resume_refusal
@@ -432,19 +437,20 @@ class Adapter:
                 return "This session was closed in Studio"
             if problem := _studio_resume_refusal(limits):
                 return problem["error"]
+            exception = [f"--provider-exception={provider_exception}"] if provider_exception else []
             if task := named_role.next_task(key, state, limits, role):
                 if state.get("parent"):
                     return "Start a new agent for this role"
                 current = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
                 self._check(current, replaced=True)
                 command = self._admission(key, {**state, **task}, f"{self.app} session", f"Act as {role}")
-                check = self.harness(*command, "--check-only")
+                check = self.harness(*command, *exception, "--check-only")
                 if check.get("existing"):
                     return "The next session ID is already in use"
                 if check.get("ok") is not True or check.get("role_id") != role:
                     return check.get("error") or f"Cannot start a new session as {role} in this project"
             else:
-                self._ask_first(*self._change(state, role))
+                self._ask_first(*self._change(state, role), *exception)
         except HookError as exc:
             return str(exc)
         return None
@@ -1092,7 +1098,7 @@ class Adapter:
         if state and args and args.event in ("role", "new-task", "handoff") and args.session == key:
             try:
                 if args.event == "role" and (problem := getattr(self, "role_change_problem", None)):
-                    if reason := problem(key, state, args.role):
+                    if reason := problem(key, state, args.role, provider_exception=args.provider_exception):
                         return _decision("deny", str(reason))
                 preview = self._preview(args, state, limits)
                 if not preview.get("ok") or preview.get("managed"):
@@ -2597,8 +2603,6 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
         if args.event != "check" and not (args.event in ("assign", "role")
                                          and re.fullmatch(f"{_ID.pattern}-{_ID.pattern}", args.session)):
             _identifier({"session": args.session}, "session")
-        if getattr(args, "provider_exception", None):
-            os.environ[EXCEPTION_VARIABLE] = args.provider_exception  # For this command only. The harness reads it.
         print({"complete": adapter.complete, "new-task": adapter.new_task, "waiting": adapter.waiting, "share": adapter.share,
                "org-edit": adapter.org_edit, "feature": adapter.feature, "role": adapter.role, "assign": adapter.assign,
                "handoff": adapter.handoff, "check": adapter.check, "save-chat": adapter.save_chat,

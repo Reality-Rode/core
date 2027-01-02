@@ -553,6 +553,61 @@ def _require_xai(host, role):  # noqa: F811
         "type: role\n", "type: role\nprovider_preferences:\n  - use: [xai]\n    require: true\n", 1), encoding="utf-8")
 
 
+@pytest.mark.parametrize("assigned", [False, True])
+def test_role_exception_is_checked_and_applied_only_to_its_command(host, monkeypatch, assigned):  # noqa: F811
+    monkeypatch.delenv(provider_preference.EXCEPTION_VARIABLE, raising=False)
+    _require_xai(host, "role-reviewer")
+    _prefer(next(host.knowledge.rglob("role-tester.md")), {"use": ["xai"], "require": True})
+    if assigned:
+        host.assign("src/")
+    else:
+        host.prompt()
+    change = ("role", "--session", SESSION, "--role", "role-reviewer")
+    command = host.adapter().command(*change)
+    assert "requires xai" in host.policy("Bash", command=command)[1]
+    assert host.policy("Bash", command=command + " --provider-exception 'Allowed once'")[0] is None
+    assert "requires xai" in host.policy("Bash", command=command)[1]
+    assert host.session()["role_id"] == "role-implementer"
+    code, reply = host.command(*change, "--provider-exception", "Allowed once")
+    assert code == 0 and "as an exception: Allowed once" in reply.out
+    assert host.session()["provider_preference"]["exception"] == "Allowed once"
+    if assigned:
+        assert host.session()["assigned_paths"] == ["src/"]
+    assert provider_preference.given_exception(None) is None
+    code, reply = host.command("role", "--session", SESSION, "--role", "role-tester")
+    assert code == 1 and "requires xai" in reply.err
+
+
+def test_exception_does_not_authorize_wider_edits_or_survive_a_failed_switch(host, monkeypatch):  # noqa: F811
+    monkeypatch.delenv(provider_preference.EXCEPTION_VARIABLE, raising=False)
+    _require_xai(host, "role-implementer")
+    host.prompt("Review the login form")
+    command = host.adapter().command("role", "--session", SESSION, "--role", "role-implementer")
+    exception = " --provider-exception 'Allowed once'"
+    assert host.policy("Bash", command=command.replace(SESSION, "another") + exception)[0] == "deny"
+    assert host.policy("Bash", command=command.replace("role-implementer", "role-missing") + exception)[0] == "deny"
+    assert "requires xai" in host.policy("Bash", command=command)[1]
+    assert host.policy("Bash", command=command + exception)[0] == "ask"
+    assert "requires xai" in host.policy("Bash", command=command)[1]
+    assert host.command("role", "--session", SESSION, "--role", "role-missing",
+                        "--provider-exception", "Failed attempt")[0] == 1
+    assert provider_preference.given_exception(None) is None
+    assert "requires xai" in host.policy("Bash", command=command)[1]
+    assert host.session()["role_id"] == "role-reviewer"
+
+
+@pytest.mark.parametrize("operation", ["new-task", "handoff"])
+def test_explicit_exception_preserves_the_process_default(host, monkeypatch, operation):  # noqa: F811
+    _require_xai(host, "role-tester")
+    monkeypatch.setattr(Adapter, "agent_for", lambda self, role: None)
+    monkeypatch.setenv(provider_preference.EXCEPTION_VARIABLE, "Host default")
+    host.prompt()
+    args = ("--task", "Run the tests") if operation == "new-task" else ("--outcome", "passed", "--text", "Test it")
+    code, reply = host.command(operation, "--session", SESSION, *args, "--provider-exception", "Allowed once")
+    assert code == 0 and "as an exception: Allowed once" in reply.out
+    assert provider_preference.given_exception(None) == "Host default"
+
+
 @pytest.mark.parametrize("command", [
     ("role", "--role", "role-reviewer"), ("role", "--role", "role-none"), ("new-task", "--task", "Review the login form"),
 ])
