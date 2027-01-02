@@ -1848,7 +1848,8 @@ _HANDOFF_EXAMPLE_INTRO = re.compile(
     re.IGNORECASE,
 )
 _HANDOFF_OBJECTIVE_EXAMPLE = re.compile(
-    rf"^objective:\s+(?:.*?\s)?{_HANDOFF_EXAMPLE_NOUN}(?=$|[,;!?]|\.(?:\s|$)|\s+(?:only|for)\b)",
+    rf"^objective:\s+(?:.*?\s)?{_HANDOFF_EXAMPLE_NOUN}"
+    r"(?:\s+(?:handoffs?|assignments?|instructions?)\b|(?=$|[,;!?]|\.(?:\s|$)|\s+(?:only|for)\b))",
     re.IGNORECASE,
 )
 _HANDOFF_INLINE_VALUE = re.compile(

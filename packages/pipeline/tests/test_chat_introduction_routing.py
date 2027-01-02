@@ -148,7 +148,8 @@ def test_a_handoff_can_have_quoted_values_on_one_line(prompt):
     "Build a mock server for integration tests.",
     "Add a sample configuration file.",
     "Write a usage example.",
-], ids=["project-and-url", "mock-server", "sample-configuration", "usage-example"])
+    "Write sample instructions for the contributor guide.",
+], ids=["project-and-url", "mock-server", "sample-configuration", "usage-example", "sample-instructions"])
 def test_handoff_metadata_can_describe_the_project_or_work(prompt, later, objective):
     if later:
         prompt(INTRODUCTION)
@@ -190,6 +191,10 @@ def test_examples_embedded_in_handoff_metadata_cannot_choose_the_role(prompt, st
                  id="metadata-announces-sample"),
     pytest.param(f"Engineering Team Handoff\nObjective: Sample handoff follows.\n{COORDINATION}",
                  id="metadata-announces-sample-handoff"),
+    pytest.param(f"Engineering Team Handoff\nObjective: The following sample handoff is for reference only.\n  {COORDINATION}",
+                 id="metadata-reference-handoff"),
+    pytest.param(f"Engineering Team Handoff\nObjective: This sample handoff is illustrative.\n  {COORDINATION}",
+                 id="metadata-illustrative-handoff"),
 ])
 def test_handoff_data_cannot_choose_the_role(prompt, later, text):
     if later:
