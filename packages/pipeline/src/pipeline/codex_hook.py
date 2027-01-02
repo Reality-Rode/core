@@ -610,10 +610,24 @@ class Adapter(AskInChat):
         return super().session_start(event)
 
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
-        # An agent's instructions arrive as a prompt too. SubagentStart already admitted it.
-        if event.get("agent_id"):
+        prompt = event.get("prompt")
+        if not isinstance(prompt, str):
             return {}
-        return super().prompt(event)
+        if not event.get("agent_id"):
+            return super().prompt(event)
+        # Codex can send a follow-up after SubagentStop without another
+        # SubagentStart. Never interpret agent instructions as a parent prompt.
+        if not prompt.strip() or prompt.lstrip().startswith(claude_hook._FINISHED_AGENT):
+            return {}
+        key, parent = claude_hook._actor(event), event["session_id"]
+        with self.lock(parent), self.lock(key):
+            draft = self.load(key)
+            if not draft or draft.get("open") or not draft.get("turn"):
+                return {}
+            if not self._collaboration_admission(key, parent, resuming_child=draft):
+                draft["open"] = True
+                self.save(key, draft)
+        return {}
 
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         if decision := self._native_approval(event):
@@ -643,13 +657,21 @@ class Adapter(AskInChat):
         # Only the host's tool name identifies a native control. Its payload may
         # be opaque. SubagentStart still admits the child under its own role.
         parent = event["session_id"] if event.get("agent_id") else None
+        if denial := self._collaboration_admission(key, parent):
+            return denial
+        if parent and event["tool_name"] not in _CHILD_COLLABORATION_TOOLS:
+            return claude_hook._decision("deny", "Use the parent chat to start or manage agents.")
+        return {}
+
+    def _collaboration_admission(self, key: str, parent: str | None, *,
+                                 resuming_child: dict[str, Any] | None = None) -> dict[str, Any]:
         actors = [(key, parent)]
         if parent:
             actors.append((parent, None))
         inactive = "RealityRode requires an active session for native collaboration."
         originating_task = None
         for actor, expected_parent in actors:
-            draft = self.load(actor)
+            draft = resuming_child if expected_parent and resuming_child is not None else self.load(actor)
             if not draft or (self.folder(actor) / "ended").is_file():
                 return claude_hook._decision("deny", inactive)
             if draft.get("parent") != expected_parent:
@@ -661,19 +683,19 @@ class Adapter(AskInChat):
             if not role or limits.get("completed") or limits.get("cancelled") or (
                     draft.get("own_role") not in (None, role) or claude_hook.refusal(limits.get("provider_preference"))):
                 return claude_hook._decision("deny", inactive)
-            # A named handoff closes the coordinator's draft before the worker
-            # starts. The coordinator still needs to start or contact that worker.
-            handoff = not draft.get("parent") and (draft.get("handoff_source") or draft.get("worker"))
-            if not draft.get("open") and not handoff:
-                return claude_hook._decision("deny", inactive)
             if expected_parent:
+                if not draft.get("open") and not resuming_child:
+                    return claude_hook._decision("deny", inactive)
                 originating_task = draft.get("parent_harness_session")
-            elif parent and originating_task != draft["harness_session"]:
+                continue
+            # A parent follow-up sets prompted until the next record. A named
+            # handoff also leaves the coordinator able to contact its worker.
+            handoff = draft.get("handoff_source") or draft.get("worker")
+            if not (draft.get("open") or draft.get("prompted") is True or handoff):
+                return claude_hook._decision("deny", inactive)
+            if parent and originating_task != draft["harness_session"]:
                 return claude_hook._decision(
                     "deny", "Start a fresh worker from the current parent task to use native collaboration.")
-
-        if parent and event["tool_name"] not in _CHILD_COLLABORATION_TOOLS:
-            return claude_hook._decision("deny", "Use the parent chat to start or manage agents.")
         return {}
 
     def tool(self, event: dict[str, Any]) -> dict[str, Any]:
