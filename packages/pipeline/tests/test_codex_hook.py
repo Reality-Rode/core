@@ -4,6 +4,8 @@ import io
 import json
 import os
 from pathlib import Path
+import runpy
+import subprocess
 import sys
 
 from pipeline import claude_hook, codex_hook, codex_plugin, session_hook, team_directories
@@ -586,3 +588,133 @@ def test_simplify_before_asking(fire):
     assert _refusal(fire, _shell(command)) == second
     fire("UserPromptSubmit", prompt=second.split("\x60")[-2])
     assert not _refusal(fire, _shell(command))
+
+
+@pytest.mark.parametrize("failure", ["", "noise", '{"unknown":true}', '{"hookSpecificOutput":{"permissionDecision":"allow"}}',
+                                     "exit", "crash"])
+def test_launcher_requires_a_complete_answer(monkeypatch, capsys, failure):
+    launcher = runpy.run_path(str(ROOT / "integrations/codex/realityrode.py"))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+
+    def broken(*args):
+        if failure == "exit":
+            raise SystemExit(1)
+        if failure == "crash":
+            raise RuntimeError()
+        print(failure)
+        return 0
+
+    monkeypatch.setattr(codex_hook, "main", broken)
+    for tool in (_patch("*** Add File: file", "+x"), _shell("echo x > file"), _shell("git status")):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(tool).encode())))
+        assert launcher["main"](["hook", "PreToolUse"]) == 0
+        reply = json.loads(capsys.readouterr().out)
+        if tool == _shell("git status"):
+            assert reply == {}
+        else:
+            assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("command, status", [("echo x > file", 2), ("git status", 0)])
+def test_launcher_answers_before_codex_times_out(command, status):
+    script = """
+import runpy, sys, time
+from pipeline import codex_hook
+main = runpy.run_path(sys.argv[1])["main"]
+main.__globals__["CHECK_SECONDS"] = 0.5
+codex_hook.main = lambda *args: time.sleep(5)
+sys.exit(main(["hook", "PreToolUse"]))
+"""
+    result = subprocess.run([sys.executable, "-B", "-c", script, str(ROOT / "integrations/codex/realityrode.py")],
+                            input=json.dumps(_shell(command)), capture_output=True, text=True, timeout=30)
+    assert result.returncode == status, result.stderr
+    assert ("Try again" in result.stderr) == (status == 2)
+
+
+def test_missing_role_still_allows_reads(fire):
+    fire("UserPromptSubmit", prompt="Implement a login form")
+    _limit(fire, role_id=None, forbidden=[])
+    for _ in range(2):
+        assert _refusal(fire, _shell("Get-Content file")) is None
+        assert _refusal(fire, _shell("echo x > file"))
+        assert _refusal(fire, _patch("*** Add File: file", "+x"))
+        (fire.data / "role-sessions" / f"{SESSION}.json").unlink(missing_ok=True)
+
+
+def test_warn_for_the_unchecked_call_even_after_a_checked_one(fire):
+    fire("UserPromptSubmit", prompt="Implement a login form")
+    tool = _shell("echo x > file")
+    assert _refusal(fire, tool) is None
+    for call in ("two", "one"):
+        reply = fire("PostToolUse", launcher=["python", "realityrode.py", "hook"], tool_use_id=call, **tool)
+        if call == "two":
+            assert "were not checked" in reply["systemMessage"]
+            assert "python realityrode.py setup" in reply["hookSpecificOutput"]["additionalContext"]
+        else:
+            assert "were not checked" not in str(reply)
+
+
+def test_next_prompt_reports_a_call_that_missed_both_hooks(fire):
+    path = fire.project / f"{SESSION}.jsonl"
+    events = [{"type": "function_call", "name": "exec_command", "arguments": json.dumps({"cmd": "echo x > file"})},
+              {"type": "function_call_output", "output": "Process exited with code 0"}]
+    path.write_text("".join(json.dumps({"type": "response_item", "payload": dict(event, call_id="edit")}) + "\n"
+                            for event in events))
+    reply = fire("UserPromptSubmit", prompt="Implement a login form", transcript_path=str(path))
+    context = reply["hookSpecificOutput"]["additionalContext"]
+    assert "were not checked" in context and "setup" in context and "RealityRode is active" in context
+    assert "were not checked" not in str(fire("UserPromptSubmit", prompt="continue", transcript_path=str(path)))
+
+
+def test_launcher_keeps_simple_reads_when_the_adapter_cannot_load(monkeypatch, capsys):
+    launcher = runpy.run_path(str(ROOT / "integrations/codex/realityrode.py"))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setitem(sys.modules, "pipeline", None)
+    for command in ("Get-Content file", "Get-Content file > copy"):
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(_shell(command)).encode())))
+        assert launcher["main"](["hook", "PreToolUse"]) == 0
+        reply = json.loads(capsys.readouterr().out)
+        if ">" in command:
+            assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+        else:
+            assert reply == {}
+
+
+def test_recovery_warning_keeps_the_next_decision(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    path = fire.project / f"{SESSION}.jsonl"
+    events = [{"type": "custom_tool_call", "name": "apply_patch"},
+              {"type": "custom_tool_call_output", "output": "Success"}]
+    path.write_text("".join(json.dumps({"type": "response_item", "payload": dict(event, call_id="edit")}) + "\n"
+                            for event in events))
+    reply = fire("PreToolUse", tool_use_id="next", transcript_path=str(path), **_patch("*** Add File: file", "+x"))
+    decision = reply["hookSpecificOutput"]
+    assert decision["permissionDecision"] == "deny"
+    assert "were not checked" in decision["permissionDecisionReason"] and "may not edit" in decision["permissionDecisionReason"]
+
+
+def test_a_slow_check_still_uses_the_current_role(fire, monkeypatch, capsys):
+    import time
+
+    launcher = runpy.run_path(str(ROOT / "integrations/codex/realityrode.py"))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    fire("UserPromptSubmit", prompt="Implement a login form")
+    original = codex_hook.Adapter.limits
+
+    def slow(self, *args):
+        time.sleep(0.1)
+        return original(self, *args)
+
+    monkeypatch.setattr(codex_hook.Adapter, "limits", slow)
+    for editing in (True, False):
+        if not editing:
+            _limit(fire, role_id="role-reviewer", forbidden=["edit-code"])
+        event = dict(_shell("echo x > file"), session_id=SESSION, cwd=str(fire.project), hook_event_name="PreToolUse",
+                     tool_use_id=str(editing))
+        monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(json.dumps(event).encode())))
+        assert launcher["main"](["hook", f"--data-dir={fire.data}", "PreToolUse"]) == 0
+        reply = json.loads(capsys.readouterr().out)
+        if editing:
+            assert reply == {}
+        else:
+            assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"

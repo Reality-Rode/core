@@ -145,6 +145,15 @@ class AskInChat(claude_hook.Adapter):
         return result
 
 
+def only_reads(event: dict[str, Any]) -> bool:
+    tool = event.get("tool_name")
+    if tool == "view_image" or claude_hook._READING_MCP_TOOL.fullmatch(str(tool)):
+        return True
+    command = (event.get("tool_input") or {}).get("command")
+    return (tool in claude_hook._SHELL_TOOLS and isinstance(command, str)
+            and all(claude_hook._only_reads(part) for part in claude_hook._commands(command)))
+
+
 class Adapter(AskInChat):
     app = "Codex"
     app_id = "codex"
@@ -189,10 +198,54 @@ class Adapter(AskInChat):
 
     def prepare(self, event: dict[str, Any]) -> dict[str, Any]:
         """Codex reports the folder of one call as `cwd`. The project is where the session was admitted."""
+        self._missed_checks(event)
         for key in dict.fromkeys((claude_hook._actor(event), claude_hook._identifier(event, "session_id"))):
             if state := self.load(key):
                 return {**event, "cwd": state["project"], "call_folder": event.get("cwd")}
         return event
+
+    def _check_file(self, event: dict[str, Any], call: str) -> Path:
+        return self.folder(claude_hook._actor(event)) / "checks" / hashlib.sha256(call.encode()).hexdigest()
+
+    def _missed_checks(self, event: dict[str, Any]) -> None:
+        """The same missing Python can prevent both tool hooks from running."""
+        calls = set()
+        if (event["hook_event_name"] == "PostToolUse" and event.get("tool_name") in ("Bash", "apply_patch")
+                and not only_reads(event)):
+            calls.add(event["tool_use_id"])
+        if event.get("transcript_path") and event["hook_event_name"] != "PostToolUse":
+            try:
+                if path := self._log(event):
+                    calls.update(_finished_calls(path))
+            except OSError:
+                pass  # A busy log must not prevent a policy check.
+        for call in calls:
+            mark = self._check_file(event, call)
+            if mark.exists():
+                continue
+            setup = self.command().removesuffix(" hook") if self.launcher else "python integrations/codex/realityrode.py"
+            self.extra["systemMessage"] = (
+                f"RealityRode missed a tool call. Edits made by that call were not checked. Review the changes. "
+                f"Restore Python if needed, run `{setup} setup`, run the two commands it prints and trust the hooks again.")
+            if event["hook_event_name"] in ("UserPromptSubmit", "PostToolUse", "PreToolUse"):
+                mark.parent.mkdir(parents=True, exist_ok=True)
+                mark.touch()
+
+    def _warn(self, event: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
+        if notice := self.extra.get("systemMessage"):
+            output = reply.setdefault("hookSpecificOutput", {"hookEventName": event["hook_event_name"]})
+            field = "permissionDecisionReason" if "permissionDecision" in output else "additionalContext"
+            output[field] = f"Tell the user now. {notice}\n{output.get(field, '')}"
+        return reply
+
+    def tool(self, event: dict[str, Any]) -> dict[str, Any]:
+        return self._warn(event, super().tool(event))
+
+    def limits(self, key: str, state: dict[str, Any]) -> dict[str, Any]:
+        limits = super().limits(key, state)
+        if not limits.get("role_id"):
+            raise claude_hook.HookError("The chat has no role")
+        return limits
 
     def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
         command = super()._admission(key, state, label, text)
@@ -247,12 +300,22 @@ class Adapter(AskInChat):
         # An agent's instructions arrive as a prompt too. SubagentStart already admitted it.
         if event.get("agent_id"):
             return {}
-        return super().prompt(event)
+        return self._warn(event, super().prompt(event))
 
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         folder = self.folder(claude_hook._actor(event))
         if folder.is_dir():
             (folder / EDIT_CHECK).touch()  # Shows the doctor that this session's calls are checked.
+        if only_reads(event):
+            return self._warn(event, {})
+        reply = self._tool_policy(event)
+        if not reply and event.get("tool_name") in ("Bash", "apply_patch") and event.get("tool_use_id"):
+            mark = self._check_file(event, event["tool_use_id"])
+            mark.parent.mkdir(parents=True, exist_ok=True)
+            mark.touch()
+        return self._warn(event, reply)
+
+    def _tool_policy(self, event: dict[str, Any]) -> dict[str, Any]:
         command = str((event.get("tool_input") or {}).get("command") or "")
         if event.get("tool_name") == "Bash":
             patch = _SHELL_PATCH.fullmatch(command)
@@ -343,6 +406,30 @@ class Adapter(AskInChat):
             return []
         folder = Path(str(event.get("call_folder") or "."))
         return [str(folder / path) for path in pattern.findall(str((event.get("tool_input") or {}).get("command") or ""))]
+
+
+def _finished_calls(path: Path) -> set[str]:
+    possible, finished = set(), set()
+    for line in _tail(path):
+        if b'"call_id"' not in line:
+            continue
+        try:
+            item = json.loads(line)
+            if item.get("type") != "response_item":
+                continue
+            payload = item["payload"]
+            call = payload["call_id"]
+            if payload.get("name") == "apply_patch":
+                possible.add(call)
+            elif payload.get("name") == "exec_command":
+                if not only_reads({"tool_name": "Bash", "tool_input": {"command": json.loads(payload["arguments"])["cmd"]}}):
+                    possible.add(call)
+            elif call in possible and payload.get("type") in ("function_call_output", "custom_tool_call_output"):
+                if not str(payload["output"]).startswith("Command blocked by PreToolUse"):
+                    finished.add(call)
+        except (ValueError, KeyError, TypeError):
+            continue
+    return finished
 
 
 def _tail(path: Path) -> list[bytes]:

@@ -5,11 +5,78 @@ Keep this file readable by old Python versions, so it can say that one is too ol
 """
 import json
 import os
+import re
 import runpy
 import sys
+import threading
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO, TextIOWrapper
 
 CHECKOUT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MODES = ("setup", "agents", "hook", "knowledge", "doctor")
+CHECK_SECONDS = 55  # Codex lets the call through at 60 seconds.
+
+
+def pre_tool(arguments, launcher):
+    """Send one complete answer, even if loading or running the adapter fails."""
+    reading = False
+
+    def expired():
+        if reading:
+            os._exit(0)
+        try:
+            os.write(2, b"RealityRode could not check this edit in time. Try again.\n")
+        finally:
+            os._exit(2)
+
+    timer = threading.Timer(CHECK_SECONDS, expired)
+    timer.start()
+    original = sys.stdin
+    try:
+        raw = original.buffer.read()
+        event = json.loads(raw.decode("utf-8"))
+        # Keep simple reads available even if the policy module cannot load.
+        command = (event.get("tool_input") or {}).get("command", "")
+        reading = event.get("tool_name") == "view_image" or (event.get("tool_name") == "Bash" and re.fullmatch(
+            r"pwd|git status|git diff|Get-Location|(?:ls|cat|Get-ChildItem|Get-Content)(?: [\w./\\][\w./\\-]*)?", command))
+        sys.stdin = TextIOWrapper(BytesIO(raw))
+        output = StringIO()
+        with redirect_stdout(output):
+            add_packages(os.path.join(CHECKOUT, "packages"))
+            from pipeline import codex_hook
+
+            reading = codex_hook.only_reads(event)
+            status = codex_hook.main(arguments, launcher)
+        reply = json.loads(output.getvalue())
+        if status != 0 or not valid_decision(reply):
+            raise ValueError("Invalid PreToolUse reply")
+        if reading and "permissionDecision" in reply.get("hookSpecificOutput", {}):
+            reply = {}
+    except (Exception, SystemExit) as error:
+        if not reading:
+            return failed("hook", arguments, "it stopped with {}".format(type(error).__name__))
+        reply = {}
+    finally:
+        timer.cancel()
+        sys.stdin = original
+    print(json.dumps(reply))
+    return 0
+
+
+def valid_decision(reply):
+    if reply == {}:
+        return True
+    if (not isinstance(reply, dict) or set(reply) - {"systemMessage", "hookSpecificOutput"}
+            or not isinstance(reply.get("systemMessage", ""), str)):
+        return False
+    decision = reply.get("hookSpecificOutput")
+    if not isinstance(decision, dict) or decision.get("hookEventName") != "PreToolUse":
+        return False
+    if set(decision) == {"hookEventName", "additionalContext"}:
+        return isinstance(decision["additionalContext"], str) and bool(reply.get("systemMessage"))
+    return (set(decision) == {"hookEventName", "permissionDecision", "permissionDecisionReason"}
+            and decision["permissionDecision"] == "deny"
+            and isinstance(decision.get("permissionDecisionReason"), str))
 
 
 def failed(mode, arguments, reason):
@@ -41,8 +108,9 @@ def main(arguments):
     packages = os.path.join(CHECKOUT, "packages")
     launcher = [sys.executable, "-I", "-B", os.path.abspath(__file__)] + choice
     try:
-        sys.path[:0] = [path for path in (os.path.join(packages, name, "src") for name in sorted(os.listdir(packages)))
-                        if os.path.isdir(path)]
+        if mode == "hook" and "PreToolUse" in arguments:
+            return pre_tool(choice + arguments, launcher + ["hook"])
+        add_packages(packages)
         if mode == "knowledge":
             sys.argv = ["knowledge"] + choice + ["--repo=" + CHECKOUT, "--host=codex", "--provider=openai"]
             runpy.run_module("knowledge.mcp_server", run_name="__main__")
@@ -64,6 +132,11 @@ def main(arguments):
         if mode != "hook":
             raise
         return failed(mode, arguments, "it stopped with {}".format(type(error).__name__))
+
+
+def add_packages(packages):
+    sys.path[:0] = [path for path in (os.path.join(packages, name, "src") for name in sorted(os.listdir(packages)))
+                    if os.path.isdir(path)]
 
 
 if __name__ == "__main__":
