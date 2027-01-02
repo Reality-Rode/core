@@ -41,6 +41,7 @@ from . import features, provider_preference
 from .pr_changelist_hook import run_on_complete
 from .records_location import orgs_root, record_root, superseded
 from .redaction import redact_obj, redact_text
+from .role_intent import leading_request
 from .session_management import direct_session_lock, session_file_lock
 from .workflow_controller import (
     STORE_FILENAME,
@@ -2050,6 +2051,21 @@ def _best_role(
         reviewers = [c for c in scored if "review" in _role_families(next(r for r in roles if r["id"] == c["role_id"]))]
         if wants_both and reviewers:
             requested = [chosen["role_id"], max(reviewers, key=lambda c: c["score"])["role_id"]]
+
+    # The restricted specialist and editor comparisons already know the requested kind of work.
+    if not wants_security and not direct and only is None and not editors and (request := leading_request(active_task)):
+        family, cue = request
+        if _active_phrase(cue):
+            read_only = {r["id"] for r in roles if family in _role_families(r)
+                         and "edit-code" in {item.strip().lower() for item in _as_list(r.get("forbidden"))}}
+            matches = [c for c in scored if c["role_id"] in read_only]
+            if matches:
+                other_score = max((c["score"] for c in scored if c["role_id"] not in read_only), default=0.0)
+                boost = max(0.0, other_score + 1.5 - max(c["score"] for c in matches))
+                # Keep the original ranking and margin between reviewers or other specialists in the same family.
+                for candidate in matches:
+                    candidate["score"] = round(candidate["score"] + boost, 3)
+                    candidate["matched_signals"].insert(0, f"request:{family}")
 
     scored.sort(key=lambda c: (-c["score"], order.get(c["role_id"], len(order)), c["role_id"]))
     top = scored[0]

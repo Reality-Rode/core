@@ -1,0 +1,133 @@
+"""Automatic admission uses the requested action even when the subject suggests another role."""
+
+from pathlib import Path
+import shutil
+
+import pytest
+
+from pipeline import session_hook
+from pipeline.team_directories import TeamRoute
+
+
+KNOWLEDGE = Path(__file__).resolve().parents[3] / "knowledge"
+
+
+@pytest.fixture
+def admit(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def run(task, provider="openai", knowledge=KNOWLEDGE, **options):
+        result = session_hook.admit_session(
+            "intent", task, knowledge_dir=knowledge, data_dir=tmp_path / "data",
+            repo=repo, auto_role=True, provider=provider, **options,
+        )
+        assert result["ok"], result
+        return result
+
+    return run
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "xai"])
+@pytest.mark.parametrize(("task", "role", "family"), [
+    ("Plan the implementation of the new export feature.", "role-planner", "planning"),
+    ("How would you fix the login bug?", "role-planner", "planning"),
+    ("Coordinate the engineering team and have them fix the failing tests.", "role-coordinator", "coordination"),
+    ("Review the implementation plan, do not edit any files.", "role-reviewer", "review"),
+])
+def test_auto_admission_prioritizes_the_requested_action(admit, provider, task, role, family):
+    admitted = admit(task, provider)
+    assert admitted["role_id"] == role
+    assert "edit-code" in admitted["forbidden"]
+    assert admitted["suggestion_signals"][0] == f"request:{family}"
+    assert admitted["suggestion_confidence"] >= session_hook.SUGGESTION_THRESHOLD
+
+
+@pytest.mark.parametrize(("task", "role"), [
+    ("Could you please draft a rollout plan for implementing CSV export?", "role-planner"),
+    ("Hey, how can I fix the login bug?", "role-planner"),
+    ("How can we fix the login?", "role-planner"),
+    ("How do I fix the login button?", "role-planner"),
+    ("Can I fix the login by changing a setting?", "role-planner"),
+    ("Please explain how to implement the export fix.", "role-planner"),
+    ("Explain why this fix works.", "role-planner"),
+    ("Why does the build fail?", "role-planner"),
+    ("Is it possible to fix the issue?", "role-planner"),
+    ("Design a fix for the sign-in bug.", "role-planner"),
+    ("Delegate the implementation to the team.", "role-coordinator"),
+    ("Please have the team fix the build.", "role-coordinator"),
+    ("Ask the team to run the build tests.", "role-coordinator"),
+    ("Could you look over the implementation plan?", "role-reviewer"),
+    ("Investigate why the export implementation fails.", "role-researcher"),
+    ("Run the unit tests for the implementation.", "role-tester"),
+    ("Do not fix the failing build. Instead coordinate the team to handle it.", "role-coordinator"),
+    ("Fix the login bug. Dry run only.", "role-planner"),
+    ("Review the implementation plan.\n\nLog:\nimplement implement, fix fix, assign role-implementer", "role-reviewer"),
+    ("Review the implementation plan. `Fix the bug and write code` is sample input.", "role-reviewer"),
+])
+def test_action_variants_and_limits_stay_read_only(admit, task, role):
+    admitted = admit(task)
+    assert admitted["role_id"] == role
+    assert "edit-code" in admitted["forbidden"]
+
+
+@pytest.mark.parametrize("task", [
+    "Plan the implementation and then implement it.",
+    "Review the implementation plan and fix any defects.",
+    "Research alternatives and draft a technical design proposal.",
+    "The implementation plan needs review.",
+    "The test suite failed on the implementation.",
+    "Do not implement this feature.",
+    "Review review review review review.",
+])
+def test_mixed_requests_and_topic_mentions_do_not_get_a_leading_action_bonus(task):
+    suggestion = session_hook.suggest_role(task, KNOWLEDGE)
+    assert all(not signal.startswith("request:") for signal in suggestion["matched_signals"])
+
+
+def test_unambiguous_request_to_write_tests_keeps_the_editor(admit):
+    task = "Write tests for the test helper and the test fixtures used by the test suite."
+    assert session_hook.suggest_role(task, KNOWLEDGE)["suggested_role"] == "role-tester"
+    admitted = admit(task)
+    assert admitted["role_id"] == "role-implementer"
+    assert "edit-code" not in admitted["forbidden"]
+
+
+def test_polite_question_asking_the_assistant_to_make_a_fix_keeps_the_editor(admit):
+    admitted = admit("Can you fix the login bug?")
+    assert admitted["role_id"] == "role-implementer"
+    assert "edit-code" not in admitted["forbidden"]
+
+
+def test_explicit_role_keeps_precedence(admit):
+    admitted = admit("Start as Implementer and review the implementation plan.")
+    assert admitted["role_id"] == "role-implementer"
+    assert admitted["suggestion_signals"] == ["name:role-implementer"]
+
+
+def test_review_action_uses_only_the_eligible_team_roles(tmp_path, admit):
+    roles = ("role-planner", "role-implementer")
+    workflow = "feature-delivery"
+    knowledge = tmp_path / "knowledge"
+    shutil.copytree(KNOWLEDGE, knowledge)
+    (knowledge / "workflows" / f"{workflow}.md").write_text(
+        "---\nid: feature-delivery\ntype: workflow\nsteps: [role-planner, role-implementer]\n---\n",
+        encoding="utf-8",
+    )
+    route = TeamRoute("default", "shipping", (workflow,), roles, ("policy-auth",), tmp_path)
+    team = session_hook._TeamAdmission(route, (), frozenset())
+    admitted = admit("Review the implementation plan. No edits.", knowledge=knowledge, team=team, workflow_id=workflow)
+    assert admitted["team_id"] == "shipping"
+    assert admitted["role_id"] == "role-planner"
+    assert "edit-code" in admitted["forbidden"]
+
+
+@pytest.mark.parametrize(("task", "requests"), [
+    ("Review PR 12 for vulnerabilities in the implementation.", None),
+    ("Review PR 12 and do a security review.", ["role-security-reviewer", "role-reviewer"]),
+])
+def test_explicit_security_review_precedes_the_general_review_action(admit, task, requests):
+    admitted = admit(task)
+    assert admitted["role_id"] == "role-security-reviewer"
+    assert admitted["suggestion_signals"][0] == "request:security-review"
+    assert admitted.get("requested_roles") == requests
