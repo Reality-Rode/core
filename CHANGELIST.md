@@ -1,26 +1,31 @@
-<!-- claude-projects-attribution: {"github_login":"Blhester"} -->
-_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6Wg1FkG42Z7gtEjZVPvqUQ2Mt)_
-
 ## Summary
 
-In projects that use the session gate, every helper agent that makes changes now needs its own RealityRode session with a feature.
+Show local steps and distinct instructions for a Codex chat and a standalone session. Keep managed previews and starts on the existing protected controller.
+
+Refs #281. Draft pending independent review and required checks.
 
 ## Changes
 
-- The chat's open session no longer covers its helpers. A helper can still read without a session.
-- The refusal gives the helper its full `admit` command, with its own chat and agent ID and the chat's feature.
-- A new `SubagentStop` hook reminds a helper once to record its session after it made changes, as `Stop` does for the chat.
+- [`dashboard/src/components/WorkflowSetup.tsx:L8-L458`](https://github.com/Reality-Rode/core/blob/fix/studio-local-planner-routing/dashboard/src/components/WorkflowSetup.tsx#L8-L458) Render local steps and admission guidance and reserve the managed start action for a matching managed preview.
+- [`dashboard/src/pages/Studio.tsx:L1483-L1484`](https://github.com/Reality-Rode/core/blob/fix/studio-local-planner-routing/dashboard/src/pages/Studio.tsx#L1483-L1484) Pass the scoped map, catalog and installed teams to the planner.
+- [`dashboard/src/lib/workflowPlanner.ts:L1-L101`](https://github.com/Reality-Rode/core/blob/fix/studio-local-planner-routing/dashboard/src/lib/workflowPlanner.ts#L1-L101) Validate the current selection, route preview requests and explain managed refusals.
+- [`dashboard/scripts/workflowPlanner.test.mjs:L1-L106`](https://github.com/Reality-Rode/core/blob/fix/studio-local-planner-routing/dashboard/scripts/workflowPlanner.test.mjs#L1-L106) Check both modes, credential outcomes and stale or unavailable choices.
+- [`dashboard/package.json:L8`](https://github.com/Reality-Rode/core/blob/fix/studio-local-planner-routing/dashboard/package.json#L8) Include the planner checks in the dashboard suite.
+- [`docs/roadmap.md:L60`](https://github.com/Reality-Rode/core/blob/fix/studio-local-planner-routing/docs/roadmap.md#L60) Track local planning separately from managed execution.
 
 ## Why
 
-Work by a helper was recorded as the chat's work, under the chat's role. The records could not show which role did what, or what it cost.
+A local selection entered the managed planner. It required an operator credential and then failed team resolution even for an authorized operator.
 
 ## Subsystem Impact
 
-- **Session gate:** helpers in projects that already use it need their own session after this update.
-- **Setup:** run `gate setup` again and add the `SubagentStop` group to the project's settings to get the reminder. Without it, everything else works.
-- Not tried with a helper in a live chat yet.
+The planner distinguishes explicit local and managed choices, checks the team and visible catalog, and rejects unavailable definitions. The controller and its authorization policy are unchanged.
 
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
+## Verification
 
-https://claude.ai/code/session_01Cg5gedqEUYxLR7qqoMFDq5
+- `cd dashboard` and `npm ci --ignore-scripts --no-audit --no-fund --prefer-offline` installed the locked dependencies on Node 24.22.1.
+- `node --experimental-strip-types --test scripts/workflowPlanner.test.mjs` passed all 5 focused tests.
+- `npm test` passed all 410 tests. `npm run build` passed TypeScript and the production build with a Vite warning about future configuration loading.
+- An isolated Chromium check rendered the planner with synthetic team definitions. Selecting local showed the role sequence, preflight and feature instructions without a managed request. A managed selection made one preview request and showed recovery for REFUSE_OPERATOR. Neither selection started a run.
+- After splitting the instructions, `node node_modules/typescript/bin/tsc --noEmit` and the 5 focused tests passed. Chromium verified both command paths and next-turn guidance. The Codex command depends on #284.
+- `git diff --check` passed.
