@@ -544,7 +544,17 @@ def _prepare_artifact(kind: str, artifact: str, target: Path) -> str:
         return normalized
     close = re.search(r"\n---\s*(?:\n|$)", normalized[4:])
     offset = 4 + close.start()
-    return normalized[:offset] + "\ninjection_tags: " + json.dumps(sorted(tags), ensure_ascii=False) + normalized[offset:]
+    rendered = json.dumps(sorted(tags), ensure_ascii=False)
+    header_start = normalized.index("\n") + 1
+    header = normalized[header_start:offset]
+    root = yaml.compose(header, Loader=yaml.SafeLoader)
+    if isinstance(root, MappingNode) and root.flow_style:
+        brace = root.end_mark.index - 1
+        trailing = [token for token in yaml.scan(header) if token.end_mark.index <= brace][-1]
+        separator = " " if isinstance(trailing, FlowEntryToken) else ", "
+        offset = header_start + brace
+        return normalized[:offset] + f'{separator}"injection_tags": {rendered}' + normalized[offset:]
+    return normalized[:offset] + f"\ninjection_tags: {rendered}" + normalized[offset:]
 
 
 def missing_title(kind: str, frontmatter: dict[str, Any], target: Path) -> str | None:
