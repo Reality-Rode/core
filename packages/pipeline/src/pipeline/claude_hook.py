@@ -555,12 +555,15 @@ class Adapter:
             notes = f"RealityRode records this agent when it finishes. {_NO_MANUAL}"
         else:
             session = f"--session {key}"
+            role_note = ("The workflow sets this step's role."
+                         if reply.get("studio_mode") == "workflow"
+                         else "The first message chose this role. If it does not fit the task, change it first.")
             notes = (
                 f"RealityRode admitted this session and records it. {_NO_MANUAL}\n"
                 "- When the user asks to copy, export, log or share this chat, run "
                 f"`{self.command('save-chat', session)}`. No new task or role is needed.\n"
                 "- Follow-ups such as 'go ahead', 'looks good' and 'thanks' stay in the present task.\n"
-                "- The first message chose this role. If it does not fit the task, change it first.\n"
+                f"- {role_note}\n"
                 f"- When the task is finished, run `{self.command('complete', session, '--outcome <passed|failed|unknown>', '--name <short-name-with-dashes>')}`. "
                 "Use passed only if you checked the result.\n"
                 f"- Only for a different, unrelated task, run `{self.command('new-task', session, '--task \"<short summary>\"')}`.\n"
@@ -570,6 +573,11 @@ class Adapter:
             )
             from .manager_session import OPERATIONS, ROLE_ID
 
+            if (self.app_id == "codex" and (reply.get("studio_mode") or reply.get("team_id"))
+                    and reply.get("role_id") != ROLE_ID):
+                start = self.command("workflow-start", session, "--workflow <workflow-id>", '--task "<short summary>"')
+                notes += (f"\n- When the user explicitly requests a fresh local workflow, run `{start} --check-only`. "
+                          "Review its entry role with the user, then remove `--check-only` to start the run.")
             if reply.get("role_id") == ROLE_ID:
                 listing = self.command("org-edit list", session)
                 stage = self.command("org-edit stage", session, "--request-json -")
@@ -796,6 +804,8 @@ class Adapter:
             self.save(key, state)  # A new message is activity even if the role stays the same.
             if getattr(self, "permission_note", "") and state.get("delivered"):
                 return {}  # A retry belongs to the same task, even after a record.
+            if state.get("cause") == "workflow-start" and not state.get("delivered"):
+                return _context_reply(event, self.context(key, state, self.show(key, state)))
             if (chosen := self.choose_later(key, state, prompt)) is not None:
                 return _context_reply(event, chosen)
             if not state.get("delivered"):
@@ -907,6 +917,21 @@ class Adapter:
         limits = scopes[0]
         if command.lstrip().startswith("undefined"):
             return _decision("deny", "The command wasn't filled in. Write it out in full.")
+        if "workflow-start" in command and self.app_id == "codex":
+            args = self._arguments(command)
+            if args and args.event == "workflow-start":
+                if args.session != key or not state or event.get("agent_id"):
+                    return _decision("deny", "Start a local workflow from its own Codex chat.")
+                if len(_commands(str(event["tool_input"]["command"]))) != 1:
+                    return _decision("deny", "Run workflow-start as a separate command.")
+                try:
+                    preview = self._local_workflow_preview(args, state)
+                except (HookError, ValueError, OSError) as exc:
+                    return _decision("deny", redact_text(str(exc)))
+                if args.check_only:
+                    return {}
+                return (f"Codex requests a new local run of {preview['workflow_id']} "
+                        f"starting at step 0 as {preview['role_id']}.")
         if not read_only:
             normalized = re.sub(r"[\"'`^\\]", "", command)
             own = _LIMIT_CHANGE.search(normalized)
@@ -1450,6 +1475,55 @@ class Adapter:
             reply = self.admit(args.session, state, label, text)
             return self.context(args.session, state, reply)
 
+    def _local_workflow_command(self, args: argparse.Namespace, state: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        if state.get("parent") or any(state.get(name) for name in _HANDOFF_STATE):
+            raise HookError("Resolve the current handoff in its owner chat before starting a local workflow")
+        if not args.task.strip():
+            raise HookError("Give the local workflow a task summary")
+        task = self._next_task(args.session, state)
+        session = task["harness_session"]
+        command = ["admit", f"--session={session}", f"--workflow-run-id={session}", f"--workflow={args.workflow}",
+                   f"--local-workflow-from={state['harness_session']}", f"--repo={state['project']}",
+                   f"--task={redact_text(args.task)}", f"--label={_summary(args.task)}", f"--provider={self.provider}"]
+        return task, command
+
+    def _local_workflow_preview(self, args: argparse.Namespace, state: dict[str, Any]) -> dict[str, Any]:
+        _, command = self._local_workflow_command(args, state)
+        reply = self.harness(*command, "--check-only")
+        if reply.get("ok") is not True:
+            raise HookError(str(reply.get("error") or "The local workflow was refused"))
+        if reply.get("managed") or reply.get("workflow_id") != args.workflow or reply.get("step") != 0:
+            raise HookError("The harness did not confirm the requested local workflow at step 0")
+        return reply
+
+    def workflow_start(self, args: argparse.Namespace) -> str:
+        with nullcontext() if args.check_only else self.lock(args.session):
+            state = self._admitted(args.session)
+            preview = self._local_workflow_preview(args, state)
+            description = f"local workflow {preview['workflow_id']} at step 0 as {preview['role_id']}"
+            if args.check_only:
+                details = [f"Organization {preview['org_id']}."]
+                if team := preview.get("team_id"):
+                    details.append(f"Team {team}.")
+                if feature := preview.get("feature"):
+                    details.append(f"Existing feature {feature['id']}.")
+                if preview.get("studio_mode"):
+                    assigned = ", ".join(preview["assigned_paths"])
+                    details.append(f"Assigned paths {assigned}." if assigned else "No assigned edit paths.")
+                return f"Ready to start {description}. " + " ".join(details)
+            task, command = self._local_workflow_command(args, state)
+            if self.has_work(args.session, state):
+                self.finalize(args.session, state)
+            reply = self.harness(*command)
+            self._check(reply)
+            following = {name: state[name] for name in ("parent", "project", "org", "transcript_path", "inherited")
+                         if name in state}
+            following.update(task, open=True, delivered=False, role=reply["role_id"], session_file=reply["session_file"],
+                             cause="workflow-start")
+            self.save(args.session, following)
+            return (f"Started local workflow {reply['workflow_id']} at step {reply['step']} as {reply['role_id']} "
+                    f"in {task['harness_session']}. Continue in the next turn for its instructions.")
+
     def role(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
@@ -1747,7 +1821,7 @@ _ACTING_OPTION = re.compile(r"--(ou|op|ext|textc|pre$|pre=|hostname-bin|exec|upl
 _HIDDEN_OPTION = re.compile(r",-|^\^+-|^-.*\^")
 _UNUSUAL = re.compile(r"[<>`$(){}\r\n]|(?<!&)&(?!&)")
 _RECORDS = {"org-edit", "check", "complete", "feature", "waiting", "share", "save-chat", "help"}
-_COMMANDS = _RECORDS | {"new-task", "role", "assign", "handoff"}
+_COMMANDS = _RECORDS | {"new-task", "role", "assign", "handoff", "workflow-start"}
 _NON_HORIZONTAL = re.compile(r"[^\S \t]")
 _LITERAL = re.compile(r"""(?:--[\w-]+=)?(?:"[^"]*"|'[^']*'|[\w./:\\,=+@-]+)(?=[ \t]|\Z)""")
 _DATA_PIPE = re.compile(r"""(?:(?:echo|printf(?: '%s(?:\\n)?')?)[ \t]+)?'([^']*)'[ \t]*\|[ \t]*(.+)""")
@@ -2217,6 +2291,12 @@ def _parser(adapter_type: type[Adapter]) -> argparse.ArgumentParser:
     chat = commands.add_parser("save-chat", help="Save this conversation as a Markdown log")
     for command in (complete, new_task, role, assign, handoff, waiting, feature, share, chat, org_edit):
         command.add_argument("--session", required=True)
+    if adapter_type.app_id == "codex":
+        workflow_start = commands.add_parser("workflow-start", help="Start a fresh run of an explicit local workflow")
+        workflow_start.add_argument("--session", required=True)
+        workflow_start.add_argument("--workflow", required=True)
+        workflow_start.add_argument("--task", required=True)
+        workflow_start.add_argument("--check-only", action="store_true", help="Check admission without recording or starting a run")
     commands.add_parser("check", help="Check that the harness answers")
     return parser
 
@@ -2236,7 +2316,8 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
             os.environ[EXCEPTION_VARIABLE] = args.provider_exception  # For this command only. The harness reads it.
         print({"complete": adapter.complete, "new-task": adapter.new_task, "waiting": adapter.waiting, "share": adapter.share,
                "org-edit": adapter.org_edit, "feature": adapter.feature, "role": adapter.role, "assign": adapter.assign,
-               "handoff": adapter.handoff, "check": adapter.check, "save-chat": adapter.save_chat}[args.event](args))
+               "handoff": adapter.handoff, "check": adapter.check, "save-chat": adapter.save_chat,
+               "workflow-start": adapter.workflow_start}[args.event](args))
     except (HookError, OSError, ValueError) as exc:
         from .redaction import redact_text
 
