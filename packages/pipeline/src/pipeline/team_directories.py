@@ -29,6 +29,8 @@ class TeamRoute:
     # Adding a managed workflow does not change an existing session binding.
     # Controller launches recheck their own membership under the registry lock.
     managed_workflow_ids: tuple[str, ...] = field(default=(), compare=False)
+    repository: Path | None = None
+    checkout: Path | None = None
 
 
 def _scope(root: Path) -> list[str]:
@@ -85,15 +87,27 @@ def _local(value: str) -> Path:
         raise SetupError("Choose an existing local directory without links or junctions") from None
 
 
+def _binding(value: object) -> tuple[list[str], str | None]:
+    """Legacy entries are lists. An explicit checkout travels with the same versioned entry."""
+    if isinstance(value, list):
+        return value, None
+    if (not isinstance(value, dict) or value.keys() != {"directories", "repository"}
+            or not isinstance(value["directories"], list)):
+        raise SetupError("Invalid team directory settings")
+    _path(value["repository"])
+    return value["directories"], value["repository"]
+
+
 def _routes(entries: dict) -> dict[Path, tuple[str, str]]:
     routes = {}
     for org_id, teams in entries.items():
         _slug(org_id)
         if not isinstance(teams, dict):
             raise SetupError("Invalid team directory settings")
-        for team_id, directories in teams.items():
+        for team_id, entry in teams.items():
             _slug(team_id)
-            if not isinstance(directories, list) or not 1 <= len(directories) <= 64:
+            directories, _ = _binding(entry)
+            if not 1 <= len(directories) <= 64:
                 raise SetupError("Expected up to 64 directory paths per team")
             for value in directories:
                 path = _path(value)
@@ -107,7 +121,10 @@ def _settings(entries: dict, org_id: str) -> dict:
     _routes(entries)
     teams = entries.get(org_id, {})
     version = hashlib.sha256(json.dumps(teams, sort_keys=True).encode()).hexdigest()
-    return {"ok": True, "teams": teams, "version": version}
+    bindings = {key: _binding(value) for key, value in teams.items()}
+    repositories = {key: repo for key, (_, repo) in bindings.items() if repo}
+    return {"ok": True, "teams": {key: paths for key, (paths, _) in bindings.items()}, "version": version,
+            **({"repositories": repositories} if repositories else {})}
 
 
 def list_directories(root: Path, org_id: str) -> dict:
@@ -116,16 +133,56 @@ def list_directories(root: Path, org_id: str) -> dict:
     return _settings(store._load(path, _scope(root)) if _prepare(path) else {}, org_id)
 
 
-def _team(root: Path, org_id: str, team_id: str, folders: list[Path]) -> TeamRoute:
+def _validate_checkout(root: Path, owner: str, checkout: Path) -> None:
+    try:
+        orgs.validate_git_checkout_root(checkout, local_only=True)
+        common = studio_worktrees._repository(checkout)
+        if common is None or not studio_worktrees._registered(checkout, common):
+            raise ValueError("Unregistered worktree")
+    except (OSError, ValueError, RuntimeError):
+        raise SetupError("Choose an existing local Git checkout root or registered worktree for the team") from None
+    if project_owner(root, checkout) not in (None, owner):
+        raise SetupError("This checkout belongs to another organization")
+
+
+def _checkout(root: Path, owner: str, repository: Path, folder: Path) -> Path:
+    """Allow a workspace containing the repository, its own folders and verified sibling worktrees."""
+    checkout = studio_worktrees.checkout_root(folder)
+    if checkout is None and repository.is_relative_to(folder):
+        checkout = repository
+    if checkout is None:
+        raise SetupError("Choose a folder in the team repository or a workspace containing it")
+    if checkout == repository:
+        return repository
+    _validate_checkout(root, owner, checkout)
+    if studio_worktrees.find(repository, folder) != checkout:
+        raise SetupError("This directory belongs to a different Git repository")
+    return checkout
+
+
+def _team(root: Path, org_id: str, team_id: str, folders: list[Path],
+          repository: str | None = None, *, here: Path | None = None) -> TeamRoute:
     org_root, manifest = _team_scope(root, org_id)
     if manifest and manifest.status != "active":
         raise SetupError("Select an active organization")
     if manifest and manifest.template and manifest.template.id == orgs.GAME_STUDIO_TEMPLATE:
+        if repository is not None:
+            raise SetupError("Game studio teams use the studio's target repository")
         if not manifest.target_repo:
             raise SetupError("Game studio requires a target repository")
         target = _local(str(root / manifest.target_repo.path))
         if any(not folder.is_relative_to(target) for folder in folders):
             raise SetupError("Choose directories inside the studio's target repository")
+    project = checkout = None
+    if repository is not None:
+        project = _local(repository)
+        _validate_checkout(root, org_id, project)
+        for folder in folders:
+            checkout = _checkout(root, org_id, project, folder)
+        if here is not None and here != folders[0]:
+            # Non-Git workspace subfolders use the configured root. Never inherit across Git boundaries.
+            if studio_worktrees.checkout_root(here) is not None or checkout != project:
+                checkout = _checkout(root, org_id, project, here)
     local = local_team_directory(org_root, require_valid=True)
     teams = [*(manifest.teams if manifest else []), *(local.teams if local else [])]
     matching = [team for team in teams if team.id == team_id]
@@ -147,20 +204,21 @@ def _team(root: Path, org_id: str, team_id: str, folders: list[Path]) -> TeamRou
     policies = {policy for role in current["roles"] if role["id"] in roles for policy in role["policies"]}
     policies.update(policy for flow in current["workflows"] if flow["id"] in workflows
                     for step in flow["steps"] for policy in step["policies"])
-    return TeamRoute(org_id, team_id, workflows, roles, tuple(sorted(policies)), folders[0], managed_workflows)
+    return TeamRoute(org_id, team_id, workflows, roles, tuple(sorted(policies)), folders[0], managed_workflows,
+                     project, checkout)
 
 
 def save_directories(root: Path, org_id: str, request: dict) -> dict:
-    if request.keys() != {"team_id", "directories", "version"}:
+    if request.keys() - {"repository"} != {"team_id", "directories", "version"}:
         raise SetupError("Invalid team directory fields")
+    if not isinstance(request.get("repository", ""), str):
+        raise SetupError("Enter a Git checkout path or leave it blank")
     team_id = _slug(request["team_id"])
     _team_scope(root, _slug(org_id))
     values = request["directories"]
     if not isinstance(values, list) or len(values) > 64:
         raise SetupError("Expected up to 64 directory paths per team")
     folders = [_local(value) for value in values]
-    if folders:
-        _team(root, org_id, team_id, folders)
     path = _registry_path(root)
     _prepare(path, create=True)
     with store._lock(path.with_suffix(".lock")):
@@ -168,7 +226,12 @@ def save_directories(root: Path, org_id: str, request: dict) -> dict:
         if _settings(entries, org_id)["version"] != request["version"]:
             raise SetupError("Directory assignments changed. Reload before saving.")
         if folders:
-            entries.setdefault(org_id, {})[team_id] = [str(folder) for folder in folders]
+            teams = entries.setdefault(org_id, {})
+            repository = request.get("repository", _binding(teams.get(team_id, []))[1])
+            route = _team(root, org_id, team_id, folders, repository or None)
+            paths = [str(folder) for folder in folders]
+            teams[team_id] = ({"directories": paths, "repository": str(route.repository)}
+                              if route.repository else paths)
         else:
             entries.get(org_id, {}).pop(team_id, None)
             if not entries.get(org_id):
@@ -224,11 +287,12 @@ def ensure_project_team(root: Path, org_id: str, directory: Path) -> TeamRoute:
             owner, team_id = routes[folder]
             if owner != org_id:
                 raise SetupError("This checkout is already assigned")
-            return _team(root, org_id, team_id, [folder])
+            return _team(root, org_id, team_id, [folder], _binding(entries[org_id][team_id])[1])
         if any(parent in routes for parent in folder.parents):
             raise SetupError("This checkout inherits another directory assignment")
-        route = _team(root, org_id, team_id, [folder])
-        entries.setdefault(org_id, {}).setdefault(team_id, []).append(str(folder))
+        paths, repository = _binding(entries.setdefault(org_id, {}).setdefault(team_id, []))
+        route = _team(root, org_id, team_id, [folder], repository)
+        paths.append(str(folder))
         _routes(entries)
         store._save(path, path.with_suffix(".tmp"), _scope(root), entries)
         return route
@@ -239,7 +303,8 @@ def match_team(root: Path, directory: Path) -> TeamRoute | None:
         path = _registry_path(root)
         if not _prepare(path):
             return None
-        routes = _routes(store._load(path, _scope(root)))
+        entries = store._load(path, _scope(root))
+        routes = _routes(entries)
         if not routes:
             return None
         # Do not let an alias or a replaced assigned folder silently redirect a chat.
@@ -255,7 +320,7 @@ def match_team(root: Path, directory: Path) -> TeamRoute | None:
         if _local(str(lexical)) != here:
             raise SetupError("Directory alias is not supported")
         org_id, team_id = routes[assigned]
-        return _team(root, org_id, team_id, [assigned])
+        return _team(root, org_id, team_id, [assigned], _binding(entries[org_id][team_id])[1], here=here)
     except (OSError, ValueError, RuntimeError, yaml.YAMLError):
         raise ValueError("Cannot safely resolve local team assignments. Check dashboard settings.") from None
 

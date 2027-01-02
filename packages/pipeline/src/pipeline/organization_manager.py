@@ -66,7 +66,8 @@ def _scope_org(org: OrgPaths) -> OrgPaths:
 
 
 def _check_route(org: OrgPaths, route: TeamRoute) -> None:
-    if (route.org_id != org.org_id or not route.directory.is_relative_to(org.target_repo_root)
+    if (route.org_id != org.org_id or route.repository not in (None, org.target_repo_root)
+            or not route.directory.is_relative_to(org.target_repo_root)
             or match_team(org.code_root, route.directory) != route):
         raise ValueError("The project team assignment changed")
 
