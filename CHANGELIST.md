@@ -6,7 +6,7 @@ Refs #280. Draft pending independent review and required checks.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/session_hook.py:L1242-L5267`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/src/pipeline/session_hook.py#L1242-L5267) Check Studio workflow identity and validate a new local admission against its source assignment.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1258-L5267`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/src/pipeline/session_hook.py#L1258-L5267) Check Studio workflow identity and validate a new local admission against its source assignment.
 - [`packages/pipeline/src/pipeline/claude_hook.py:L35-L2391`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/src/pipeline/claude_hook.py#L35-L2391) Add explicit Codex workflow starts, verify scope and recover interrupted draft saves.
 - [`packages/pipeline/tests/test_codex_local_workflow.py:L1-L256`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/tests/test_codex_local_workflow.py#L1-L256) Exercise same-role changes, check-only calls, fresh assignment scope and Codex context delivery.
 - [`docs/local-workflows.md:L1-L11`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/docs/local-workflows.md#L1-L11) Explain how to preflight a fresh session and keep its feature.
@@ -28,4 +28,5 @@ The session hook validates the source team and new assignment. Codex records pri
 - The disposable fixtures checked the original ticket and files before and after preflight, rejected an unavailable workflow and an occupied session ID, and verified feature identity and permission scope on the next Codex turn and resume.
 - The initial #279 integration passed 15 regression checks and four host controls. The revised fixture checks neutral guidance on Codex, Claude Code, OpenCode and Grok Build, interrupted draft recovery, changed feature and policy scope, and reserved-ID protection. A late admission refusal can still record prior work under its original assignment.
 - The 7 focused checks passed again after adding a recovery prompt, an intervening read and a blocked write to the interrupted-save case. With #279, the prior routing revision passed 17 repository and session tests plus 12 adapter cases in isolation.
+- After CI caught a missing switch lock, the original switch locking was restored. The 7 focused checks above plus `packages/pipeline/tests/test_features.py::test_feature_preview_leaves_session_unchanged_and_switch_still_locks` passed together, 8 of 8.
 - `git diff --check` passed.

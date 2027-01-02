@@ -1239,7 +1239,7 @@ def _verify_mutation_route(team: _TeamAdmission | None) -> None:
             raise ValueError("Directory team changed. Retry with the current team assignment.")
 
 
-def _session_mutation(*, update_dependencies: bool = False, missing_read_only: bool = False, read_only_check: bool = False):
+def _session_mutation(*, update_dependencies: bool = False, missing_read_only: bool = False, admission: bool = False):
     """Guard direct state reads, writes and side effects against owner closure."""
     def decorate(operation):
         @wraps(operation)
@@ -1251,7 +1251,7 @@ def _session_mutation(*, update_dependencies: bool = False, missing_read_only: b
             with ExitStack() as stack:
                 try:
                     # Opening a lock creates a file. A preview only reads a snapshot.
-                    if not (read_only_check and kwargs.get("check_only")):
+                    if not (admission and kwargs.get("check_only")):
                         if update_dependencies or not path.exists():
                             stack.enter_context(direct_session_lock(data))
                         names = {path.name.casefold()}
@@ -2292,7 +2292,7 @@ def _attach_suggestion(resp: dict[str, Any], suggestion: dict[str, Any], active_
         resp["role_suggestion_note"] = note
     return resp
 
-@_session_mutation(update_dependencies=True, read_only_check=True)
+@_session_mutation(update_dependencies=True, admission=True)
 def admit_session(
     session_id: str,
     task: str,
@@ -2856,7 +2856,7 @@ def _studio_workflow_switch_refusal(state: dict | None, requested: str | None) -
     return None
 
 
-@_session_mutation(update_dependencies=True, read_only_check=True)
+@_session_mutation(update_dependencies=True)
 def switch_session(
     session_id: str,
     role_id: str,
