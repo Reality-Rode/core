@@ -138,7 +138,12 @@ def test_handoff_checks_a_copy(adapter, monkeypatch, tmp_path):
     adapter.switch("chat", state, "role-coordinator")
     before = path.read_bytes()
     command = adapter.command("handoff --session chat --outcome passed --text Ready --assigned-paths src/")
+    # A named agent gets its own session, so only a handoff in place widens this chat's rights.
+    assert decision(adapter, command) == ("ask" if adapter.agent_for("role-implementer") is None else "run")
+    monkeypatch.setattr(adapter, "agent_for", lambda role: None)
     assert decision(adapter, command) == "ask"
+    monkeypatch.setattr(adapter, "agent_for", lambda role: "rr-implementer")
+    assert decision(adapter, command) == "run"
     assert path.read_bytes() == before
     assert not (adapter.data / "role-runs.jsonl").exists()
 

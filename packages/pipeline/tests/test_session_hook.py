@@ -610,3 +610,88 @@ def test_provider_scoped_model_hints(tmp_path: Path, monkeypatch, capsys):
         assert claude["provider"] == "anthropic"
         assert claude["model_hint"] == "anthropic/claude-opus-5-6"
         assert claude["model_hint_source"] == "exact"
+
+
+def test_brief_uses_only_receiving_method_and_saved_fields(tmp_path):
+    opts = dict(knowledge_dir=_find_knowledge_dir(Path(__file__)), data_dir=tmp_path)
+    admit_session("brief", "Check PASSWORD=private123", **opts)
+    first = handoff_session("brief", "Ready", **opts)
+    assert first["handoff"] == "Ready" and "feature" not in first["brief"]
+    assert not {"reviewed_session", "method", "acceptance"} & first["brief"].keys()
+    handoff_session("brief", "Build", **opts)
+    handoff_session("brief", "Test", **opts)
+    path = tmp_path / "role-sessions/brief.json"
+    state = json.loads(path.read_text())
+    state["feature"] = {"id": "f-" + "1" * 20, "name": "Search"}
+    state["methods_used"] = {"role-reviewer": {"method_id": "check", "revision": 2},
+                             "role-tester": {"method_id": "irrelevant"}}
+    path.write_text(json.dumps(state))
+    brief = handoff_session("brief", "Done TOKEN=private123", acceptance="Verify API_KEY=private123",
+                            assigned_paths="src/", **opts)["brief"]
+    assert brief["feature"] == state["feature"] and brief["method"] == state["methods_used"]["role-reviewer"]
+    assert brief["role"] == "role-reviewer" and brief["reviewed_session"] == "brief"
+    assert brief["assigned_paths"] == ["src/"] and "Verify" in brief["acceptance"]
+    assert "Check" in brief["task"] and "Done" in brief["handoff"]
+    assert "private123" not in json.dumps(brief)
+
+
+def test_manual_delivery_history_and_old_session(tmp_path):
+    from pipeline.session_hook import switch_session, rework_session
+
+    opts = dict(knowledge_dir=_find_knowledge_dir(Path(__file__)), data_dir=tmp_path)
+    admit_session("one", "plan", claude_session="chat", **opts)
+    assert not list(tmp_path.glob(".last-role-*"))
+    assert len(list((tmp_path / "chat-roles").glob(".last-role-*"))) == 1
+    admit_session("two", "Implement the login form", auto_role=True, claude_session="chat", **opts)
+    path = tmp_path / "role-sessions/two.json"
+    state = json.loads(path.read_text())
+    assert state["role_changes"][0]["cause"] == "new-task"
+    state.pop("role_changes")
+    state.pop("delivered_role")
+    state.pop("claude_usage")
+    path.write_text(json.dumps(state))
+    assert switch_session("two", "role-tester", **opts)["ok"]
+    assert switch_session("two", "role-tester", **opts)["ok"]
+    assert rework_session("two", "repair", **opts)["ok"]
+    assert handoff_session("two", "fixed", **opts)["ok"]
+    changes = json.loads(path.read_text())["role_changes"]
+    assert [c["cause"] for c in changes] == ["switch", "rework", "handoff"]
+    assert changes[0]["previous_role"] == "role-implementer" and changes[0]["new_role"] == "role-tester"
+    assert all(c["time"] for c in changes)
+    assert record_session("two", [], **opts)["role_changes"] == changes
+    assert "role_changes" not in record_session("two", [], **opts)
+
+
+def test_unknown_previous_role_and_no_initial_delivery(tmp_path):
+    from pipeline.session_hook import switch_session
+
+    opts = dict(knowledge_dir=_find_knowledge_dir(Path(__file__)), data_dir=tmp_path)
+    assert handoff_session("old", "Next", **opts)["ok"]
+    path = tmp_path / "role-sessions/old.json"
+    state = json.loads(path.read_text())
+    assert "role_changes" not in state
+    state.pop("delivered_role")
+    state.pop("role_id")
+    path.write_text(json.dumps(state))
+    assert switch_session("old", "role-implementer", **opts)["ok"]
+    [change] = json.loads(path.read_text())["role_changes"]
+    assert change["previous_role"] == "unknown"
+
+
+def test_brief_includes_only_the_next_guide_citation(tmp_path, monkeypatch):
+    from pipeline import session_hook
+
+    opts = dict(knowledge_dir=_find_knowledge_dir(Path(__file__)), data_dir=tmp_path)
+    admit_session("guide", "plan", **opts)
+    original = session_hook._assignment_response
+
+    def assignment(state, knowledge, data):
+        assert state["role_id"] == "role-coordinator"
+        return original(state, knowledge, data) | {"guide_context": {
+            "guide_id": "review", "revision": 3, "reference": {"section_id": "checks", "excerpt": "private"},
+        }}
+
+    monkeypatch.setattr(session_hook, "_assignment_response", assignment)
+    brief = handoff_session("guide", "Next", **opts)["brief"]
+    assert brief["guide"] == {"guide_id": "review", "revision": 3, "section_id": "checks"}
+    assert "private" not in json.dumps(brief)

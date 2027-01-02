@@ -486,6 +486,31 @@ def test_codex_shell_calls_are_noted():
     assert session_hook.map_tool_action("exec_command", "")[1] is True
 
 
+@pytest.mark.parametrize("installed", [False, True])
+def test_handoff_uses_installed_agent_or_reports_fallback(fire, capsys, installed):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    if installed:
+        agents = fire.project / ".codex/agents"
+        agents.mkdir(parents=True)
+        (agents / "rr-tester.toml").write_text('name = "rr-tester"')
+    options = [f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}"]
+    assert codex_hook.main([*options, "handoff", f"--session={SESSION}", "--outcome=passed",
+                            "--text=Ready", "--acceptance=Run checks"]) == 0
+    output = capsys.readouterr().out
+    state = json.loads(Path(_saved(fire)["session_file"]).read_text())
+    if installed:
+        assert "rr-tester" in output and "Run checks" in output and "role_changes" not in state
+        assert codex_hook.main([*options, "feature", f"--session={SESSION}", "--name=Login form", "--new"]) == 0
+        fire("SubagentStart", agent_id=AGENT, agent_type="rr-tester")
+        child = json.loads(Path(_saved(fire, f"{SESSION}-{AGENT}")["session_file"]).read_text())
+        assert child["role_id"] == "role-tester" and child["step"] == 3
+        assert child["workflow_run_id"] == SESSION and "role_changes" not in child
+        assert child["feature"]["name"] == "Login form"
+    else:
+        assert "Continue in place" in output and state["role_id"] == "role-tester"
+        assert state["role_changes"][-1]["cause"] == "handoff"
+
+
 def test_new_task_keeps_the_chat_feature(fire, capsys):
     fire("UserPromptSubmit", prompt="Implement the login form")
     options = [f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}"]

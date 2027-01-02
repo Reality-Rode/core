@@ -1,36 +1,33 @@
 <!-- claude-projects-attribution: {"github_login":"Blhester"} -->
-_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6WgKSaVsAqU7yYnfEzdstDrJZ)_
+_Requested by **Benjamin** · [project thread](https://claude.ai/code/project/chan_011SpJDeHK1Kq4E5X4rhQ6Wg?thread=cmsg_011SpJDeHK1Kq4E5X4rhQ6Wg1FkG42Z7gtEjZVPvqUQ2Mt)_
 
 ## Summary
 
-Codex chats now get the role that the user names, and they stop asking for approval codes that protect nothing. Six natural chats with the real Codex on a test game project needed 21 codes before this change and 3 after it. Those 3 approve the folders a chat may edit.
+A handoff in Claude Code or Codex now gives the next role's work to a fresh agent with a short brief, instead of changing the role inside the same chat.
 
 ## Changes
 
-- **Named roles.** "Start this session as the X", "be the X", "switch to X" and similar requests give that role, at the start or later, small typos included. This works for Organization Manager too, which no chat could reach through the hooks before. Talk such as "you're right, go ahead" or "I want the character to jump higher" does not change the role.
-- **Role changes go through.** Game project chats can change role by starting a new record for the next role. A change that would be refused is refused before anyone is asked. Folders that the user approved do not carry over.
-- **Fewer questions.** Reading, plain test runs, harmless commands joined in one call and RealityRode's own commands run without a question. Assigning folders, wider edit rights and commands that may write still ask. In Codex and OpenCode, the model is first told to try a simpler command.
-- **Codes belong to one chat or agent**, are random and survive the end of a reply. One code still covers a tool from another server until the task or role changes.
-- **`save-chat`** writes the chat's messages to one Markdown file in the organization's records, with known forms of secrets removed.
-- **Organization Manager** keeps working when other chats change or commit files in the same folder. Its record says that files changed or HEAD moved, and no longer counts that as a violation. Chats can run its commands through `org-edit` in the hook.
-- **Specialist ticket roles** belong to a derived team, so they can be named.
+- The handoff reply names the agent to start and gives its brief: role, feature, task, acceptance criteria, assigned paths, method or guide, and the reviewed session for a review. Details that aren't saved are left out.
+- The agent gets its own session, role pack and record for the next step of the same workflow run.
+- The chat that handed off can't edit for the next role. Its `role` command takes the work back, and so does a user who names a role. Follow-ups go to the same agent.
+- A handoff to an agent needs no approval code, because the chat's own rights stay the same.
+- If no agent is installed for the role, the chat continues in place as before and says so.
+- When a role changes inside a chat, the session and its run record save the old role, the new role, the cause and the time. Nothing is blocked for it.
+- `handoff` accepts `--acceptance` for the checks the next role must meet.
+- The project instructions that Studio writes into `AGENTS.md` tell agents to name the feature when they start a session, link reviews with `--reviews`, and add the chat ID in Claude Code. This includes #271.
 
 ## Why
 
-A chat opened with a misspelled "Start this session as the Organization Manager" became a QA tester. It then asked for a code to change role, and the approved change was refused. Reading help and copying the chat to a log needed codes too.
+When one chat plays several roles, each role also sees the messages and files of the roles before it. A new agent starts with only the context meant for it.
 
 ## Subsystem Impact
 
-- **Pipeline:** `claude_hook.py`, `codex_hook.py`, `session_hook.py`, `manager_session.py`, `team_maps.py`, `authoring.py`, `orgs.py`, `redaction.py` and a new `named_role.py`. The same rules apply in Claude Code, Codex and OpenCode.
-- **What is looser than before:**
-  - Roles that only read may run plain test commands without a question. Tests run project code. The role still cannot edit files itself, options that load other code or write files still ask, and the record reports files that change.
-  - `save-chat` and `share` run without a question. Both write only to the records.
-  - An approval now lasts until the task or role changes. Before, it also ended when folders were assigned.
-  - Organization Manager only notes changes that other chats make in the folder.
-- **Windows:** the first `.local` folder and proposal previews take the access rights of their parent folder, so they also work in a restricted sandbox. New organization folders stay private.
-- **Codex plugin:** its own files don't change, so setup and hook trust stay as they are.
-- **Docs:** the Codex, OpenCode and Claude Code guides describe the new behavior.
+- **Claude Code and Codex hooks:** a handoff needs the app to start the named agent, because a hook can't open a chat.
+- **Studio projects and manual sessions:** these still continue in place. Manual `session_hook handoff` adds the brief to its reply.
+- **Codex:** the docs say that a clean context can't be guaranteed for its helper agents.
+- **Project instructions:** Studio offers an update for projects that already have them.
+- Not tried in a live chat yet.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 
-https://claude.ai/code/session_01Cg5gefby4bS7i4DUAXRyG6
+https://claude.ai/code/session_01Cg5gedqEUYxLR7qqoMFDq5
