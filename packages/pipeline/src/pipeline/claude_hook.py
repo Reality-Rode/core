@@ -379,8 +379,8 @@ class Adapter:
                 reply = self.harness("suggest-role", f"--task={redact_text(text)}", f"--repo={state['project']}")
                 return reply, reply.get("ok") is True and float(reply.get("confidence") or 0) >= SUGGESTION_THRESHOLD
 
-            found, sure = suggest(typed if limited else takeover or opening)
-            if takeover and not limited:
+            found, sure = suggest(takeover or (typed if limited else opening))
+            if takeover:
                 sure = sure and found.get("suggested_role") == "role-coordinator" and found.get("may_edit") is False
             elif found.get("may_edit") is not False:
                 # A role that may edit needs a request for a change, not only words that fit it. The lines below it can
@@ -1818,7 +1818,7 @@ _CHAT_INTRO = re.compile(
     re.IGNORECASE,
 )
 _CHAT_AUDIENCE = r"(?:(?:my|our|the) (?:other )?team)"
-_CHAT_HANDOVER = r"(?:bring|delegate|hand off|offload|outsource|pass|route|send|share)"
+_CHAT_HANDOVER = r"(?:bring|delegate|hand off|offload|outsource|pass|route|send(?: you)?|share)"
 _CHAT_PURPOSE = re.compile(
     rf"(?:for (?:(?:future|later|upcoming|overflow|ad hoc) (?:work|tasks?|requests?|handoffs?)"
     rf"(?: from {_CHAT_AUDIENCE})?|{_CHAT_AUDIENCE})|"
@@ -1827,7 +1827,7 @@ _CHAT_PURPOSE = re.compile(
     r"(?: (?!.*\b(?:and|but|then|also|now|please)\b)[^,;:]+)?)?",
     re.IGNORECASE,
 )
-_CHAT_SENTENCE = re.compile(r"(?P<text>[^.!?;:\r\n]+)(?:[.!]+(?=\s|$)|\r?\n|$)")
+_CHAT_SENTENCE = re.compile(r"(?P<text>[^.!?;:\u2013\u2014\r\n]+)(?:[.!\u2013\u2014]+(?=\s|$)|\r?\n|$)")
 
 _HANDOFF_TITLE = re.compile(r"(?:#{1,6} )?[\w -\u2013\u2014]*\bhandoff:?", re.IGNORECASE)
 _HANDOFF_PREAMBLE = re.compile(

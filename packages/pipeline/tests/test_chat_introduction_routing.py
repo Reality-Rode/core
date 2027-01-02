@@ -50,7 +50,8 @@ def prompt(request):
     (INTRODUCTION, HEADED_COORDINATION, "role-coordinator"),
     (INTRODUCTION, "## Web Platform Handoff\n\n---\nRepository: web\n\n"
      "You're taking over coordination for the web platform team.", "role-coordinator"),
-    ("Hi, I'm setting up this conversation so our team can send tasks later.", IMPLEMENTATION, "role-implementer"),
+    pytest.param("Hi, I'm setting up this conversation so our team can send you tasks later.",
+                 IMPLEMENTATION, "role-implementer", id="recipient_before_work"),
     ("We're opening this thread for overflow work from our team.", "Review the login diff.", "role-reviewer"),
     ("I created this chat to route requests here later.", "Plan the next milestone.", "role-planner"),
 ])
@@ -82,8 +83,17 @@ def test_a_mixed_prompt_can_select_the_task_after_an_intro(prompt):
     assert prompt(INTRODUCTION + " " + IMPLEMENTATION)["role_id"] == "role-implementer"
 
 
-def test_a_review_after_the_introduction_selects_the_reviewer(prompt):
-    assert prompt(INTRODUCTION + "\n\nReview the login diff.")["role_id"] == "role-reviewer"
+@pytest.mark.parametrize("separator", [".\n\n", " — "])
+def test_a_review_after_the_introduction_selects_the_reviewer(prompt, separator):
+    text = INTRODUCTION.removesuffix(".") + separator + "Review the login diff."
+    assert prompt(text)["role_id"] == "role-reviewer"
+
+
+def test_a_headed_handoff_with_restrictions_selects_a_read_only_coordinator(prompt):
+    prompt(INTRODUCTION)
+    handoff = HEADED_COORDINATION + "\n\nDo not install packages.\nRead-only.\n\n" + "Background details. " * 150
+    selected = prompt(handoff)
+    assert selected["role_id"] == "role-coordinator" and "edit-code" in selected["forbidden"]
 
 
 @pytest.mark.parametrize("text", [
