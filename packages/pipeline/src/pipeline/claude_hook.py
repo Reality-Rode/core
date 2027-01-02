@@ -1804,7 +1804,7 @@ def _signal(adapter: Adapter, event: dict[str, Any]) -> None:
 
 
 _DATA_OPENING = re.compile(
-    r"""^(?:[ \t]*\n)*(?:    |\t|\s*(?:[>"'\x60<\u201c\u2018]|~~~|(?:log|tool output|output|assistant|agent|file contents):))""",
+    r"""^(?:[ \t]*\n)*(?: {4}| {0,3}\t|\s*(?:[>"'\x60<\u201c\u2018]|~~~|(?:log|tool output|output|assistant|agent|file contents):))""",
     re.IGNORECASE,
 )
 
@@ -1837,6 +1837,13 @@ _HANDOFF_PREAMBLE = re.compile(
     r"(?:-{3,}|\u2e3b|\*{3,}|_{3,}|(?:repository|objective|current release): .+|"
     r"(?:#{1,6} )?(?:\d+\. )?instructions(?: from the owner)?:?)", re.IGNORECASE,
 )
+_HANDOFF_BLOCK_MARKER = re.compile(r"<|\x60{3,}|~{3,}")
+_HANDOFF_INLINE_VALUE = re.compile(
+    r""" "(?:[^"\\]|\\.)*" | (?<!\w)'(?:[^'\\]|\\.)*' | “[^”]*” | ‘[^’]*’ """
+    r""" | (?<!\x60)(\x60{1,2})(?!\x60)[^\x60]*\1(?!\x60) """,
+    re.VERBOSE,
+)
+_HANDOFF_INLINE_OPENER = re.compile(r"""["\x60\u2018\u201c]|(?<!\w)'""")
 _COORDINATION_TAKEOVER = re.compile(
     r"you(?: are|'re|\u2019re) taking over (?:the )?coordination (?:of|for) (?:the )?[\w '-]+\bteam[.!]?",
     re.IGNORECASE,
@@ -1866,13 +1873,17 @@ def _remember_request(state: dict, text: str) -> None:
 
 def _request(prompt: str) -> str:
     """Leave out commands and chat introductions that say nothing about the task."""
+    from .edit_requests import first_line
+
     first = _OWN_COMMAND.match(prompt, _NO_REQUEST.match(prompt.lower()).end())
     # The words after `check` and `start` can be a request. After the others they belong to the command.
     if first and (first["linked"] or first["plain"]).lower() not in ("check", "start"):
         return ""
     text = _OWN_COMMAND.sub(" ", prompt)
     request = _without_chat_introduction(text)
-    return "" if request != text and _DATA_OPENING.match(request) else request.strip()
+    opening = first_line(request)
+    original = next((line for line in request.split("\n") if line.strip() == opening), "")
+    return "" if _DATA_OPENING.match(request) or _DATA_OPENING.match(original) else request.strip()
 
 
 def _without_chat_introduction(prompt: str) -> str:
@@ -1900,9 +1911,14 @@ def _handoff_coordination(prompt: str) -> str | None:
     if not _HANDOFF_TITLE.fullmatch(title.rstrip()):
         return None
     for line in body.splitlines():
-        if not line.strip() or _HANDOFF_PREAMBLE.fullmatch(line.rstrip()):
+        line = line.rstrip()
+        if not line:
             continue
-        return line.rstrip() if _COORDINATION_TAKEOVER.fullmatch(line.rstrip()) else None
+        if not _HANDOFF_PREAMBLE.fullmatch(line):
+            return line if _COORDINATION_TAKEOVER.fullmatch(line) else None
+        # Each metadata field must end on its own line. An assignment below an open example is data.
+        if _HANDOFF_BLOCK_MARKER.search(line) or _HANDOFF_INLINE_OPENER.search(_HANDOFF_INLINE_VALUE.sub("", line)):
+            return None
     return None
 
 

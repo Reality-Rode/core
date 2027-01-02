@@ -105,6 +105,40 @@ def test_a_headed_handoff_after_an_introduction_selects_the_coordinator(prompt):
     assert selected["role_id"] == "role-coordinator" and "edit-code" in selected["forbidden"]
 
 
+def test_a_handoff_can_have_quoted_values_on_one_line(prompt):
+    prompt(INTRODUCTION)
+    handoff = 'Engineering Team Handoff\nRepository: `web`\nObjective: Update the team\'s "build" guide.\n'
+    selected = prompt(handoff + COORDINATION)
+    assert selected["role_id"] == "role-coordinator" and "edit-code" in selected["forbidden"]
+
+
+@pytest.mark.parametrize(("start", "end"), [
+    ("<example>", "</example>"),
+    ('"', '"'),
+    ('"A \\"quoted\\" term', '"'),
+    ("“", "”"),
+    ("```text", "```"),
+    ("~~~", "~~~"),
+    ("<!--", "-->"),
+])
+def test_examples_embedded_in_handoff_metadata_cannot_choose_the_role(prompt, start, end):
+    prompt(INTRODUCTION)
+    handoff = f"Engineering Team Handoff\nObjective: {start}\n{COORDINATION}\n{end}"
+    selected = prompt(handoff)
+    assert selected["role_id"] == "role-planner" and "edit-code" in selected["forbidden"]
+    assert prompt(IMPLEMENTATION)["role_id"] == "role-implementer"
+
+
+@pytest.mark.parametrize("preamble", ["", INTRODUCTION])
+@pytest.mark.parametrize("indent", ["    ", "\t", " \t"], ids=["spaces", "tab", "space-tab"])
+def test_an_indented_example_after_a_greeting_cannot_choose_the_role(prompt, preamble, indent):
+    if preamble:
+        prompt(preamble)
+    selected = prompt(f"{SHORT_INTRODUCTION}\n\nHello\n\n{indent}{IMPLEMENTATION}")
+    assert selected["role_id"] == "role-planner" and "edit-code" in selected["forbidden"]
+    assert prompt(IMPLEMENTATION)["role_id"] == "role-implementer"
+
+
 @pytest.mark.parametrize("heading", [
     "Not a handoff",
     "Example handoff",
