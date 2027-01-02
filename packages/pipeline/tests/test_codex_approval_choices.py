@@ -65,3 +65,33 @@ def test_verified_button_does_not_need_a_typed_answer(fire):
     fire("PostToolUse", **event, tool_response=response)
     assert not _refusal(fire, CALL)
     assert _refusal(fire, OTHER)
+
+
+def test_missing_final_message_shows_a_working_fallback(fire):
+    reason, _ = _present(fire)
+    fire("Stop")
+    reply = fire("UserPromptSubmit", prompt="Approve")
+    assert _approval(reason) in str(reply)
+    assert _refusal(fire, CALL)
+    fire("UserPromptSubmit", prompt=_approval(reason))
+    assert not _refusal(fire, CALL)
+
+
+def test_changed_path_cannot_stand_in_for_the_exact_question(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    call = {**CALL, "tool_input": {"path": "a`b"}}
+    question = _refusal(fire, call).removeprefix("RealityRode: ").split("\nReply in this chat", 1)[0]
+    assert r"a\u0060b" in question
+    fire("Stop", last_assistant_message=question.replace(r"a\u0060b", "a'b"))
+    fire("UserPromptSubmit", prompt="Approve")
+    assert _refusal(fire, call)
+
+
+def test_expired_question_cannot_be_presented_for_a_new_request(fire, monkeypatch):
+    reason, message = _present(fire)
+    deadline = _saved(fire)["approvals"][_approval(reason).split()[-1]]["expires"]
+    monkeypatch.setattr(codex_hook.time, "time", lambda: deadline)
+    assert _approval(_refusal(fire, CALL)) != _approval(reason)
+    fire("Stop", last_assistant_message=message)
+    fire("UserPromptSubmit", prompt="Approve")
+    assert _refusal(fire, CALL)

@@ -54,7 +54,7 @@ _APPROVAL_OPTIONS = {
     "workflow-start": ("workflow", "task"),
 }
 _APPROVAL_SCOPE = "Approval covers this exact call until the task or role changes."
-_SHORT_QUESTION = "Reply with only Approve or Decline within 15 minutes."
+_SHORT_QUESTION = "Request {number}. Reply with only Approve or Decline within 15 minutes."
 _SHORT_REPLY = re.compile(r"(Approve|Decline)(?:\r?\n)?", re.IGNORECASE)
 _DECLINED = "The user declined this RealityRode request."
 _NATIVE_APPROVAL = re.compile(r"realityrode-approval-([1-9][0-9]{0,15})")
@@ -389,6 +389,13 @@ class Adapter(AskInChat):
             elif short and presented and self._single_pending(state) == presented:
                 request = state["approvals"][presented]
                 decision = short[1]
+            elif short and (number := self._single_pending(state)):
+                label = state["approvals"][number]["label"]
+                return ("No decision recorded. The preceding question could not be verified. "
+                        f"Show the full action again with the replies `Approve {label} request {number}` "
+                        f"and `Decline {label} request {number}`.")
+            elif short and any(self._pending_approval(item) for item in state.get("approvals", {}).values()):
+                return "Several requests are pending. Show the actions and their numbered replies. No decision recorded."
             else:
                 return ""
             request["decision"] = decision.lower()
@@ -536,8 +543,10 @@ class Adapter(AskInChat):
                 number = self._next_approval_number()
                 label, details = self._approval_description(event, args, reason, folder)
                 requests[number] = {"action": action, "label": label, "expires": now + _APPROVAL_TTL,
-                                    "display": _digest(f"{details}\n{_APPROVAL_SCOPE}\n{_SHORT_QUESTION}"),
                                     "question": _digest(_approval_question(number, details))}
+                if "[REDACTED]" not in details:
+                    footer = _SHORT_QUESTION.format(number=number)
+                    requests[number]["display"] = _digest(f"{details}\n{_APPROVAL_SCOPE}\n{footer}")
                 owner.pop("presented_approval", None)
                 owner["approvals"] = requests
                 self.save(key, owner)
@@ -549,7 +558,7 @@ class Adapter(AskInChat):
                     return claude_hook._decision("deny", _DECLINED)
                 label, details = self._approval_description(event, args, reason, folder)
             single = self._single_pending(owner) == number and "display" in requests[number]
-        shortcut = f"\n{_SHORT_QUESTION}" if single else ""
+        shortcut = "\n" + _SHORT_QUESTION.format(number=number) if single else ""
         guidance = ("For a short reply, send only the complete text above the numbered alternatives, "
                     "without the RealityRode prefix. " if single else "")
         return claude_hook._decision("deny", (
@@ -580,9 +589,11 @@ class Adapter(AskInChat):
                 return label, f"{reason}\nRealityRode {args.event}\n" + "\n".join(options) + location
             program = re.match(r"\s*([A-Za-z][\w.-]{0,47})(?=\s|$)", redact_text(command))
             label = f"run {program[1]}" if program else "shell command"
+            if any(ch in command for ch in ("`", "\r", "\n")):
+                return label, f"{reason}\nCommand {_approval_value(command)}{location}"
             return label, f"{claude_hook._show_command(event, reason)}{location}"
         label = f"call {tool}" if re.fullmatch(r"[\w.-]+", tool) and redact_text(tool) == tool else "tool call"
-        payload = redact_text(json.dumps(arguments, ensure_ascii=True, sort_keys=True)).replace("`", "'")
+        payload = redact_text(json.dumps(arguments, ensure_ascii=True, sort_keys=True)).replace("`", r"\u0060")
         return label, f"{reason}\nTool inputs `{payload}`.{location}"
 
     @staticmethod
