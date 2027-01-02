@@ -5,9 +5,9 @@ Refs #294 and #282. Codex accepts a single line ending after an exact approval o
 ## Changes
 
 - [`packages/pipeline/src/pipeline/codex_hook.py:L36-L163`](https://github.com/Reality-Rode/core/blob/fix/294-standalone-codex-approvals/packages/pipeline/src/pipeline/codex_hook.py#L36-L163) recognizes a complete standalone response, specific GitHub operations and bounded arguments for read commands.
-- [`packages/pipeline/src/pipeline/codex_hook.py:L320-L344`](https://github.com/Reality-Rode/core/blob/fix/294-standalone-codex-approvals/packages/pipeline/src/pipeline/codex_hook.py#L320-L344) keeps Codex read permissions separate from the other adapters.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L317-L345`](https://github.com/Reality-Rode/core/blob/fix/294-standalone-codex-approvals/packages/pipeline/src/pipeline/codex_hook.py#L317-L345) keeps Codex read permissions separate from the other adapters.
 - [`packages/pipeline/src/pipeline/claude_hook.py:L1948-L2141`](https://github.com/Reality-Rode/core/blob/fix/294-standalone-codex-approvals/packages/pipeline/src/pipeline/claude_hook.py#L1948-L2141) checks individual pipeline stages with the calling adapter’s read rules and preserves the shared classifier default.
-- [`packages/pipeline/tests/test_codex_hook.py:L725-L801`](https://github.com/Reality-Rode/core/blob/fix/294-standalone-codex-approvals/packages/pipeline/tests/test_codex_hook.py#L725-L801) exercises approval replies, supported reads, unknown commands and refusal of remote URL reads.
+- [`packages/pipeline/tests/test_codex_hook.py:L725-L805`](https://github.com/Reality-Rode/core/blob/fix/294-standalone-codex-approvals/packages/pipeline/tests/test_codex_hook.py#L725-L805) exercises approval replies, supported reads, unknown commands, typographic quotes and refusal of remote URL reads and PowerShell command discovery.
 - [`packages/pipeline/tests/codex_cli/test_codex_plugin_cli.py:L325-L350`](https://github.com/Reality-Rode/core/blob/fix/294-standalone-codex-approvals/packages/pipeline/tests/codex_cli/test_codex_plugin_cli.py#L325-L350) adds a disposable CLI check for a standalone decision.
 - [`docs/codex-approvals.md:L7-L12`](https://github.com/Reality-Rode/core/blob/fix/294-standalone-codex-approvals/docs/codex-approvals.md#L7-L12) explains where the permissions end.
 - [`docs/roadmap.md:L12`](https://github.com/Reality-Rode/core/blob/fix/294-standalone-codex-approvals/docs/roadmap.md#L12) and [`docs/roadmap.md:L66`](https://github.com/Reality-Rode/core/blob/fix/294-standalone-codex-approvals/docs/roadmap.md#L66) record the regression checks and remaining work.
@@ -19,7 +19,7 @@ A desktop reply can end with a newline even when the person sent only the reques
 
 ## Subsystem Impact
 
-The existing exact-call and role limits still apply. The GitHub connector names are covered by fixtures. Verify their live spelling separately. Reconcile with #295 and the other adapter drafts before release.
+The existing exact-call and role limits still apply. Commands with typographic quotes and PowerShell command discovery still require approval because shells can parse the quotes differently and command discovery can load a module. The GitHub connector names are covered by fixtures. Verify their live spelling separately. Reconcile with #295 and the other adapter drafts before release.
 
 ## Verification
 
