@@ -10,10 +10,10 @@ const control = "rr-focus min-h-10 rounded-control border border-border bg-surfa
 const button = `${control} inline-flex items-center justify-center gap-1.5 font-semibold hover:bg-page disabled:opacity-50`;
 
 type DirectoryRow = { id: number; path: string };
-type SavedDirectories = { version: string; paths: string[] };
+type SavedDirectories = { version: string; paths: string[]; repository: string };
 
 function savedDirectories(result: Awaited<ReturnType<typeof listTeamDirectories>>, teamId: string): SavedDirectories {
-  return { version: result.version, paths: result.teams[teamId] ?? [] };
+  return { version: result.version, paths: result.teams[teamId] ?? [], repository: result.repositories?.[teamId] ?? "" };
 }
 
 function DirectoryEditor({ team, mappingRevision }: { team: TeamGroup; mappingRevision: number }) {
@@ -22,17 +22,20 @@ function DirectoryEditor({ team, mappingRevision }: { team: TeamGroup; mappingRe
   const [saved, setSaved] = useState<SavedDirectories>();
   const [incoming, setIncoming] = useState<SavedDirectories>();
   const [rows, setRows] = useState<DirectoryRow[]>([]);
+  const [repository, setRepository] = useState("");
   const [reload, setReload] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
 
   const paths = rows.map(row => row.path.trim()).filter(Boolean);
-  const changed = saved && (paths.length !== saved.paths.length || paths.some((path, index) => path !== saved.paths[index]));
+  const changed = saved && (repository.trim() !== saved.repository || paths.length !== saved.paths.length
+    || paths.some((path, index) => path !== saved.paths[index]));
   const applySaved = useEffectEvent((directories: SavedDirectories, preserveEdits: boolean) => {
     setError("");
     if (preserveEdits && changed) {
-      if (directories.paths.length === saved?.paths.length && directories.paths.every((path, index) => path === saved.paths[index])) {
+      if (directories.repository === saved?.repository && directories.paths.length === saved.paths.length
+          && directories.paths.every((path, index) => path === saved.paths[index])) {
         setSaved(directories);
         setIncoming(undefined);
       } else {
@@ -42,6 +45,7 @@ function DirectoryEditor({ team, mappingRevision }: { team: TeamGroup; mappingRe
     }
     setIncoming(undefined);
     setSaved(directories);
+    setRepository(directories.repository);
     setRows((directories.paths.length ? directories.paths : [""]).map(path => ({ id: nextId.current++, path })));
   });
 
@@ -78,9 +82,12 @@ function DirectoryEditor({ team, mappingRevision }: { team: TeamGroup; mappingRe
     setError("");
     setMessage("");
     try {
-      const result = await saveTeamDirectories({ team_id: team.id, directories: paths, version: saved.version });
+      const result = await saveTeamDirectories({
+        team_id: team.id, directories: paths, version: saved.version, repository: paths.length ? repository.trim() : "",
+      });
       const directories = savedDirectories(result, team.id);
       setSaved(directories);
+      setRepository(directories.repository);
       setRows(directories.paths.map((path, index) => ({ id: rows[index]?.id ?? nextId.current++, path })));
       setMessage(directories.paths.length ? "Team directories saved." : "All directory assignments removed.");
     } catch (err) {
@@ -114,6 +121,12 @@ function DirectoryEditor({ team, mappingRevision }: { team: TeamGroup; mappingRe
           setMessage("");
         }}><X /></button>
       </div>)}
+      <label className="block text-xs font-medium text-secondary">Team Git checkout (optional)
+        <input className={`${control} num mt-1 block w-full`} value={repository} maxLength={4096}
+          placeholder="Use the organization default" spellCheck={false} autoComplete="off" autoCapitalize="none"
+          onChange={event => { setRepository(event.target.value); setMessage(""); }} />
+        <span className="mt-1 block font-normal leading-5">For a team with its own repository, enter the full path to its Git root. New local chats use this checkout or a registered worktree inside an assigned folder. Removing all folders also clears the checkout.</span>
+      </label>
       <div className="flex flex-wrap justify-between gap-2 pt-2">
         <button className={button} type="button" onClick={() => {
           const id = nextId.current++;
@@ -121,7 +134,7 @@ function DirectoryEditor({ team, mappingRevision }: { team: TeamGroup; mappingRe
           setMessage("");
         }}>Add directory</button>
         <button type="submit" className="rr-focus min-h-10 rounded-control bg-accent px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-          disabled={!changed || busy || Boolean(incoming)}>{busy ? "Saving…" : "Save directories"}</button>
+          disabled={!changed || busy || Boolean(incoming) || (!paths.length && !saved.paths.length)}>{busy ? "Saving…" : "Save directories"}</button>
       </div>
     </fieldset>
     {incoming && <div role="status" className="mt-3 space-y-2 rounded-control border border-warn/30 bg-warn-tint p-3 text-sm">
@@ -130,6 +143,7 @@ function DirectoryEditor({ team, mappingRevision }: { team: TeamGroup; mappingRe
       {incoming.paths.length ? <ul className="list-inside list-disc break-all font-mono text-xs">
         {incoming.paths.map(path => <li key={path}>{path}</li>)}
       </ul> : <p>None</p>}
+      <p className="break-all">Git checkout — {incoming.repository || "Organization default"}</p>
       <button type="button" className={button} onClick={() => {
         if (!changed || window.confirm("Reload saved directories and discard your unsaved changes?")) reloadSaved();
       }}>Reload saved directories</button>
