@@ -68,6 +68,15 @@ def test_an_introduction_leaves_the_role_for_the_first_task(prompt, introduction
     assert prompt(follow_up)["role_id"] == role
 
 
+@pytest.mark.parametrize("later", [False, True], ids=["fresh", "later"])
+def test_a_greeting_before_an_introduction_keeps_the_role_provisional(prompt, later):
+    if later:
+        prompt(INTRODUCTION)
+    initial = prompt("Hello!\nI'm going to create this chat for future work.")
+    assert initial["role_id"] == "role-planner" and "edit-code" in initial["forbidden"]
+    assert prompt(IMPLEMENTATION)["role_id"] == "role-implementer"
+
+
 @pytest.mark.parametrize("task", [
     "Create a new chat panel in the sidebar.",
     "I’m going to create this chat feature in app.py.",
@@ -115,6 +124,17 @@ def test_a_headed_handoff_after_an_introduction_selects_the_coordinator(prompt, 
     assert selected["role_id"] == "role-coordinator" and "edit-code" in selected["forbidden"]
 
 
+@pytest.mark.parametrize("later", [False, True], ids=["fresh", "later"])
+@pytest.mark.parametrize("indent", ["  ", "   ", "    ", "\t", "> "],
+                         ids=["two-spaces", "three-spaces", "code-spaces", "code-tab", "quote"])
+def test_handoff_indentation_distinguishes_an_assignment_from_a_block(prompt, later, indent):
+    if later:
+        prompt(INTRODUCTION)
+    selected = prompt(f"{HANDOFF}{indent}1. Instructions from the owner\n{indent}{COORDINATION}")
+    role = "role-coordinator" if indent in ("  ", "   ") else "role-planner"
+    assert selected["role_id"] == role and "edit-code" in selected["forbidden"]
+
+
 def test_a_handoff_can_have_quoted_values_on_one_line(prompt):
     prompt(INTRODUCTION)
     handoff = 'Engineering Team Handoff\nRepository: `web`\nObjective: Update the team\'s "build" guide.\n'
@@ -149,6 +169,7 @@ def test_examples_embedded_in_handoff_metadata_cannot_choose_the_role(prompt, st
     f"Engineering Team Handoff\n> {IMPLEMENTATION}",
     f"Engineering Team Handoff\n```text\n{COORDINATION}\n```",
     f"Example Handoff\n{COORDINATION}",
+    pytest.param(f"Engineering Team Handoff\nObjective: example below:\n{COORDINATION}", id="metadata-introduces-example"),
 ])
 def test_handoff_data_cannot_choose_the_role(prompt, later, text):
     if later:

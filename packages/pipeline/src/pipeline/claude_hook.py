@@ -1842,6 +1842,9 @@ _HANDOFF_PREAMBLE = re.compile(
     r"(?:#{1,6} )?(?:\d+\. )?instructions(?: from the owner)?:?)", re.IGNORECASE,
 )
 _HANDOFF_BLOCK_MARKER = re.compile(r"<|\x60{3,}|~{3,}")
+_HANDOFF_EXAMPLE_INTRO = re.compile(
+    r"\b(?:examples?|samples?|mocks?|hypotheticals?)\b(?:[^:]*:|\s+(?:below|follows?)[.!]?)$", re.IGNORECASE,
+)
 _HANDOFF_INLINE_VALUE = re.compile(
     r""" "(?:[^"\\]|\\.)*" | (?<!\w)'(?:[^'\\]|\\.)*' | “[^”]*” | ‘[^’]*’ """
     r""" | (?<!\x60)(\x60{1,2})(?!\x60)[^\x60]*\1(?!\x60) """,
@@ -1892,9 +1895,18 @@ def _request(prompt: str) -> str:
 
 def _without_chat_introduction(prompt: str) -> str:
     """Recognize an affirmative opening about the current chat and leave any following request intact."""
-    if _DATA_OPENING.match(prompt):
+    from .edit_requests import _LEAD
+
+    offset = 0
+    for line in prompt.splitlines(keepends=True):
+        opening = line.strip()
+        if opening and (_DATA_OPENING.match(line) or not _LEAD.fullmatch(f"{opening} ")):
+            break
+        offset += len(line)
+    text = prompt[offset:]
+    if _DATA_OPENING.match(text):
         return prompt
-    text = prompt.lstrip()
+    text = text.lstrip()
     if not (sentence := _CHAT_SENTENCE.match(text)):
         return prompt
     opening = " ".join(sentence["text"].replace("\u2019", "'").split())
@@ -1933,10 +1945,15 @@ def _handoff_coordination(prompt: str) -> str | None:
         line = line.rstrip()
         if not line:
             continue
+        if _DATA_OPENING.match(line):
+            return ""
+        line = line.lstrip(" ")
         if not _HANDOFF_PREAMBLE.fullmatch(line):
             return line if _COORDINATION_TAKEOVER.fullmatch(line) else ""
         # Each metadata field must end on its own line. An assignment below an open example is data.
-        if _HANDOFF_BLOCK_MARKER.search(line) or _HANDOFF_INLINE_OPENER.search(_HANDOFF_INLINE_VALUE.sub("", line)):
+        unquoted = _HANDOFF_INLINE_VALUE.sub("", line).rstrip()
+        if (_HANDOFF_BLOCK_MARKER.search(line) or _HANDOFF_INLINE_OPENER.search(unquoted)
+                or _HANDOFF_EXAMPLE_INTRO.search(unquoted)):
             return ""
     return ""
 
