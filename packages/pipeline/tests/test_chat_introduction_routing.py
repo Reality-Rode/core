@@ -20,6 +20,7 @@ HANDOFF = (
     "Repository: example\nObjective: improve the integration\n\n"
 )
 HEADED_COORDINATION = HANDOFF + "Current release: 0.3.1\n\n⸻\n\n1. Instructions from the owner\n\n" + COORDINATION
+SHORT_INTRODUCTION = "I created this chat for future work."
 IMPLEMENTATION = "Create a new settings page."
 
 
@@ -94,6 +95,27 @@ def test_a_headed_handoff_with_restrictions_selects_a_read_only_coordinator(prom
     handoff = HEADED_COORDINATION + "\n\nDo not install packages.\nRead-only.\n\n" + "Background details. " * 150
     selected = prompt(handoff)
     assert selected["role_id"] == "role-coordinator" and "edit-code" in selected["forbidden"]
+
+
+def test_a_headed_handoff_after_an_introduction_selects_the_coordinator(prompt):
+    prompt(INTRODUCTION)
+    handoff = "## Web Platform Handoff\n\n---\nRepository: web\n\n" + COORDINATION
+
+    selected = prompt(SHORT_INTRODUCTION + "\n\n" + handoff)
+    assert selected["role_id"] == "role-coordinator" and "edit-code" in selected["forbidden"]
+
+
+@pytest.mark.parametrize("heading", [
+    "Not a handoff",
+    "Example handoff",
+    "## Web Platform — Sample Handoff",
+    SHORT_INTRODUCTION + "\n\n> Web Platform Handoff",
+    SHORT_INTRODUCTION.removesuffix(".") + "\n    Web Platform Handoff",
+])
+def test_a_nonassigning_heading_keeps_the_role_provisional(prompt, heading):
+    prompt(INTRODUCTION)
+    assert prompt(heading + "\n" + COORDINATION)["role_id"] == "role-planner"
+    assert prompt(IMPLEMENTATION)["role_id"] == "role-implementer"
 
 
 @pytest.mark.parametrize("text", [

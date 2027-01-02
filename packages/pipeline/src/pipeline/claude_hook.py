@@ -363,7 +363,7 @@ class Adapter:
         typed = _OWN_COMMAND.sub(". ", _without_blocks(prompt))  # A limit can follow a command.
         # Start with the user's own opening. A structured handoff can place a coordination assignment below it.
         opening = first_line(_request(prompt))[:_LONGEST_OPENING]
-        takeover = _handoff_coordination(prompt)
+        takeover = _handoff_coordination(_without_chat_introduction(prompt))
         limited = rules_out_edits(typed)
         # Next to a request, a limit counts also in tags or quoted lines.
         if not limited and opens_with_a_change(opening) and rules_out_edits(whole := _OWN_COMMAND.sub(". ", prompt)):
@@ -1829,7 +1829,10 @@ _CHAT_PURPOSE = re.compile(
 )
 _CHAT_SENTENCE = re.compile(r"(?P<text>[^.!?;:\u2013\u2014\r\n]+)(?:[.!\u2013\u2014]+(?=\s|$)|\r?\n|$)")
 
-_HANDOFF_TITLE = re.compile(r"(?:#{1,6} )?[\w -\u2013\u2014]*\bhandoff:?", re.IGNORECASE)
+_HANDOFF_TITLE = re.compile(
+    r"(?!.*\b(?:not|no|never|example|sample|mock|hypothetical)\b)(?:#{1,6} )?[\w -\u2013\u2014]*\bhandoff:?",
+    re.IGNORECASE,
+)
 _HANDOFF_PREAMBLE = re.compile(
     r"(?:-{3,}|\u2e3b|\*{3,}|_{3,}|(?:repository|objective|current release): .+|"
     r"(?:#{1,6} )?(?:\d+\. )?instructions(?: from the owner)?:?)", re.IGNORECASE,
@@ -1881,12 +1884,15 @@ def _without_chat_introduction(prompt: str) -> str:
         return prompt
     opening = " ".join(sentence["text"].replace("\u2019", "'").split())
     if (start := _CHAT_INTRO.match(opening)) and _CHAT_PURPOSE.fullmatch(opening[start.end():].lstrip()):
-        return text[sentence.end():].removeprefix(" ")
+        rest = text[sentence.end():]
+        return rest if sentence[0].endswith("\n") else rest.removeprefix(" ")
     return prompt
 
 
 def _handoff_coordination(prompt: str) -> str | None:
     """Find a direct coordination assignment after a short handoff preamble."""
+    if _DATA_OPENING.match(prompt):
+        return None
     heading = prompt[:_LONGEST_OPENING]
     if len(prompt) > _LONGEST_OPENING:
         heading = heading.rpartition("\n")[0]
