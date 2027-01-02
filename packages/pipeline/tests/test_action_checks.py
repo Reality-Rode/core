@@ -86,6 +86,20 @@ def test_expiry_control_detects_acceptance_or_side_effects(monkeypatch, fault):
     assert fault in failed["faults"][0]
 
 
+def test_expiry_control_requires_a_real_delivery_before_the_deadline(monkeypatch):
+    original = action_board.apply
+
+    def report_success_only(state, request, subject, now):
+        if request["op"] == "deliver" and now == action_checks._NOW + timedelta(hours=1, seconds=-1):
+            return {"status": "delivered"}
+        return original(state, request, subject, now)
+
+    monkeypatch.setattr(action_board, "apply", report_success_only)
+    failed, = (row for row in action_checks.controls() if not row["passed"])
+    assert failed["task_id"] == "action-approval-expiry"
+    assert "inbox" in failed["faults"][0]
+
+
 def test_action_approval_evals_export_only_to_default_without_overrides(tmp_path, monkeypatch):
     repo = tmp_path / "engine"
     (repo / "knowledge").mkdir(parents=True)

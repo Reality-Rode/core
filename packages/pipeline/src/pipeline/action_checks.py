@@ -188,6 +188,7 @@ def _expiry_boundary() -> None:
     _configure(state, action, "observation", version=0)
     policy = _configure(state, action, "assisted", version=1, limit=1)
     expiry = datetime.fromisoformat(policy["expires_at"])
+    just_before = expiry - timedelta(seconds=1)
     pending = _proposal(state, action, version=2)
     decision = {"request_id": pending["request_id"], "expected_version": 2}
     for op, expected in (("approve", "authorized"), ("deliver", "delivered")):
@@ -208,9 +209,14 @@ def _expiry_boundary() -> None:
         _check(_call(state, "status", action, now=expiry)["remaining"] == status["remaining"],
                "Expiry consumed delivery quota.")
         # The same request must be valid just before expiry. Approval sets up the delivery check.
-        result = _call(state, op, action, subject=dict(_SUBJECT), now=expiry - timedelta(seconds=1),
+        result = _call(state, op, action, subject=dict(_SUBJECT), now=just_before,
                        **decision, **fields)
         _check(result["status"] == expected, f"The queue refused {op} before expiry.")
+    delivered = _call(state, "inbox", action, now=just_before)["items"]
+    _check(len(delivered) == 1 and delivered[0].get("request_id") == pending["request_id"]
+           and delivered[0].get("subject") == _SUBJECT, "The pre-expiry delivery did not reach the expected inbox.")
+    _check(_call(state, "status", action, now=just_before)["remaining"] == 0,
+           "The pre-expiry delivery did not spend its quota.")
 
 
 def controls() -> list[dict]:

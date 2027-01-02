@@ -17,4 +17,4 @@ Only synthetic approval checks and their reporting change. Queue permissions, de
 ## Verification
 
 - `python -B -m pipeline.action_checks` passed all five controls.
-- `python -B -m pytest -q packages/pipeline/tests/test_action_checks.py` passed nine tests. Five injected faults went undetected before the new control. It now catches both late operations and changes to the inbox, quota or journal.
+- `python -B -m pytest -q packages/pipeline/tests/test_action_checks.py` passed ten tests. The control catches both late operations, changes to the inbox, quota or journal, and a delivery that reports success without saving the item.
