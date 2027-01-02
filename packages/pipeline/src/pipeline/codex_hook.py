@@ -323,8 +323,13 @@ class Adapter(AskInChat):
     )
 
     def _reads_shell(self, command: str) -> bool:
-        # Shells disagree on whether typographic quotes group arguments.
-        return not re.search(r"[\u2018-\u201f]", command) and super()._reads_shell(command)
+        # Preserve the shared reader's support for a simple PowerShell file read.
+        # The additional read rules still require straight quotes to group arguments.
+        if re.search(r"[\u2018-\u201f]", command) and not re.fullmatch(
+            r"[ \t]*get-content[ \t]+\u201c[\w.][\w. -]*\u201d[ \t]*", command, re.IGNORECASE
+        ):
+            return False
+        return super()._reads_shell(command)
 
     @staticmethod
     def additional_read(part: str) -> bool:
