@@ -26,16 +26,18 @@ For a later generation, copy a finalist and change one review instruction. Recor
 
 ## A first experiment on paper
 
-**Prediction.** A checklist helps a reviewer catch missing details in fictional repair tickets without taking longer. Give the owner four anonymous sets of made-up scores. Use two practice tasks (missing part number and missing date) and seal a third (conflicting dates). The owner sets a hard cap of **$0, 15 minutes, 36 paper entries and zero model calls**. Stop at the first limit. No retries.
+**Prediction.** A checklist helps a reviewer catch missing details in fictional repair tickets without taking longer. Use two practice tasks (missing part number and missing date) and seal a third (conflicting dates). The owner sets a hard cap of **$0, 15 minutes, 36 paper entries and zero model calls**. The 15 minutes cover reading prefilled scores and making a choice. Review times in the table are fictional. Stop at the first limit. No retries.
+
+Give the owner anonymous scores with the hidden column covered. An independent reviewer holds the key identifying the reference and applies the shortlist rule. Reveal identities only after the owner compares the outcomes.
 
 | Fictional reviewer | Practice accepts out of 6 | Hidden accepts out of 3 | Minutes per review in the example |
 | --- | ---: | ---: | ---: |
-| A, reference | 4 | 2 | 2 |
+| A | 4 | 2 | 2 |
 | B | 6 | 2 | 2 |
 | C | 5 | 3 | 2 |
 | D | 3 | 1 | 1 |
 
-Assume complete evidence and no safety failures. Reveal the hidden column only after recording the shortlist. Early selection keeps A and B. They tie on the hidden task, so keep A. The full comparison also reveals C, the only challenger with more hidden acceptances at the same review time. Show the owner both outcomes before revealing the instructions. Ask whether seeing C would justify six extra attempts. The numbers illustrate the decision and provide no evidence about real organizations.
+**Answer key for the reviewer.** A is the reference. Assume complete evidence and no safety failures. Reveal the hidden column only after recording the shortlist. Early selection keeps A and B. They tie on the hidden task, so keep A. The full comparison also reveals C, the only challenger with more hidden acceptances at the same review time. Show the owner both outcomes before revealing the instructions. Ask whether seeing C would justify six extra attempts. The numbers illustrate the decision and provide no evidence about real organizations.
 
 For any future trial, use disposable copies with separate files, records and memory per attempt. Keep answer keys and the identity map with an independent reviewer. Block access to live organizations, other attempts, credentials and external actions. Count every attempt against owner-set time, cost and run limits. Stop if isolation or accounting fails.
 
