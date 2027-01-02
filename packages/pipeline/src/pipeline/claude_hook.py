@@ -110,6 +110,8 @@ class Adapter:
     question_tool: str | None = "AskUserQuestion"  # The tool that shows the user a question.
     reports_answers = False  # Whether notices also say that a prompt or question was answered.
     other_tools = _OTHER_TOOLS
+    additional_read: Callable[[str], bool] | None = None
+    verbose_git_remote = True
     context_limit: int | None = None
 
     @staticmethod
@@ -850,7 +852,7 @@ class Adapter:
         if state and state.get("local_workflow_pending"):
             command = str(arguments.get("command") or "") if tool in _SHELL_TOOLS else ""
             retry = self._arguments(command) if command else None
-            if not (retry and retry.event == "workflow-start") and not (command and _only_reads(command)):
+            if not (retry and retry.event == "workflow-start") and not (command and self._reads_shell(command)):
                 return _decision("deny", "Retry the interrupted workflow-start before doing other work.")
         limits = self.limits(key, state) if state else {}
         scopes = [limits]
@@ -931,6 +933,9 @@ class Adapter:
         return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
                                       f"{who[0].lower()}{who[1:]} has limits on edits.")
 
+    def _reads_shell(self, command: str) -> bool:
+        return _only_reads(command, self.additional_read, verbose_git_remote=self.verbose_git_remote)
+
     def _shell_policy(self, command: str, event: dict, key: str, state: dict | None,
                       scopes: list[dict], read_only: bool, who: str, *, own_read_only: bool) -> dict | str:
         """Return a decision or the reason to ask about the entire shell call.
@@ -972,9 +977,9 @@ class Adapter:
                 return {}
         if (doctor := getattr(self, "_is_doctor", None)) and doctor(command):
             return {}
-        if read_only and state and limits.get("role_id") and not limits.get("cancelled") and _test_run(command):
+        if read_only and state and limits.get("role_id") and not limits.get("cancelled") and _test_run(command, self._reads_shell):
             return {}
-        if _only_reads(command) or _session_read(command, self, state):
+        if self._reads_shell(command) or _session_read(command, self, state):
             return {}
         args = self._arguments(command)
         if args and args.event in _RECORDS:
@@ -1940,7 +1945,7 @@ _TEST_OPTIONS = {
 }
 
 
-def _test_run(command: str) -> bool:
+def _test_run(command: str, reads_shell: Callable[[str], bool] | None = None) -> bool:
     """Only allow literal selections and display options."""
     if _NON_HORIZONTAL.search(command):
         return False
@@ -1959,7 +1964,8 @@ def _test_run(command: str) -> bool:
             return False
     runner = match["module"] or match["pytest"] or match["other"] or "npm"
     args, pipe, readers = line[match.end():].partition("|")
-    if pipe and (re.search(r"[<>]", readers) or not _only_reads(readers)):
+    classify_readers = _only_reads if reads_shell is None else reads_shell
+    if pipe and (re.search(r"[<>]", readers) or not classify_readers(readers)):
         return False
     args = args.strip()
     if not args:
@@ -2083,7 +2089,8 @@ def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
                 pair == ("--request-json", "-") for pair in zip(words, words[1:]))))
 
 
-def _only_reads(command: str) -> bool:
+def _only_reads(command: str, additional_read: Callable[[str], bool] | None = None, *,
+                verbose_git_remote: bool = True) -> bool:
     if _NON_HORIZONTAL.search(command):
         return False
     command = re.sub(r" 2>(&1| ?/dev/null)(?= |$)", "", command)  # Joins or drops error output only.
@@ -2094,19 +2101,23 @@ def _only_reads(command: str) -> bool:
         return False
     if not re.fullmatch(r"""(?:[^"']|"[^"]*"|'[^']*')*""", command):
         return False
-    # A single-quoted dollar is literal in both PowerShell and Bash.
-    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda m: m[0].replace("$", "_") if m[0][0] == "'" else m[0], command)
-    # Operators inside balanced quotes are text.
-    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda quoted: re.sub(r"[|;&<>(){}]", "_", quoted[0]), command)
+    # Mask literal shell characters so they don't split stages or look like expansions.
+    # Keep the mask distinct from an underscore for provider-specific argument checks.
+    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda m: m[0].replace("$", "\0") if m[0][0] == "'" else m[0], command)
+    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda quoted: re.sub(r"[|;&<>(){}]", "\0", quoted[0]), command)
     command = re.sub(r"(?i)(?<!\|)\|(?!\|)[ \t]*ForEach-Object[ \t]*\{[ \t]*\$_\.([a-z_]\w*)[ \t]*\}"
                      r"(?=[ \t]*(?:[|;]|$))", r"| Select-Object \1", command)
     if _UNUSUAL.search(command):
         return False
     for part in re.split(r"&&|[|]{1,2}|;", command):
+        literal_part = part.strip() if "\0" not in part else ""
+        part = part.replace("\0", "_")
         # Quotes and backslashes can hide an option from this check, but not from the shell.
         words = re.sub(r"[\"'\\]", "", part).split()
         if not words or any(_ACTING_OPTION.match(word) or _HIDDEN_OPTION.search(word) for word in words):
             return False
+        if additional_read and literal_part and additional_read(literal_part):
+            continue
         if words[0] in ("sed", "find") and "^" in part:
             return False
         if words[0] in ("git", "rg", "diff"):
@@ -2123,6 +2134,8 @@ def _only_reads(command: str) -> bool:
                 words = ["git", *literal[3:]]
             if words[1:3] == ["branch", "--list"] and all(not w.startswith("-") for w in words[3:]):
                 continue
+            if words[1:] in (["remote", "-v"], ["remote", "--verbose"]) and not verbose_git_remote:
+                return False
             if _LISTING_GIT.fullmatch(" ".join(words[1:])):
                 continue
             if len(words) < 2 or words[1] not in _READING_GIT:

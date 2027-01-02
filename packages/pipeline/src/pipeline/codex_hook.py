@@ -34,7 +34,8 @@ _POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
 _SHELL_PATCH = re.compile(r"\s*apply_?patch <<(['\"])(\w+)\1\n(.*\n)\2\s*", re.DOTALL)
 _ALLOWED = re.compile(r"[ ]{0,3}(?P<quote>\x60?)allow (?P<code>[0-9a-f]{8})(?P=quote)\.?\s*", re.IGNORECASE)
 _APPROVAL_REPLY = re.compile(
-    r" *(?P<quote>\x60?)(?P<decision>Approve|Decline) (?P<label>[\w. -]+) request (?P<number>[1-9][0-9]{0,15})(?P=quote)\.? *",
+    r" *(?P<quote>\x60?)(?P<decision>Approve|Decline) (?P<label>[\w. -]+) request (?P<number>[1-9][0-9]{0,15})(?P=quote)\.? *"
+    r"(?:\r?\n)?",  # Desktop can terminate a standalone user message with one line ending.
     re.IGNORECASE,
 )
 _APPROVAL_TTL = 15 * 60
@@ -55,6 +56,107 @@ _APPROVAL_OPTIONS = {
 _APPROVAL_SCOPE = "Approval covers this exact call until the task or role changes."
 _DECLINED = "The user declined this RealityRode request."
 _NATIVE_APPROVAL = re.compile(r"realityrode-approval-([1-9][0-9]{0,15})")
+
+# Only the installed GitHub connector's specific read operations. A matching
+# verb on another server (or a general-purpose API request) is not evidence.
+_GITHUB_READS = tuple("mcp__codex_apps__github__" + name for name in (
+    "search_issues", "search_prs", "list_recent_issues", "fetch_issue", "fetch_issue_comments",
+    "fetch_pr", "fetch_pr_comments", "fetch_pr_patch", "fetch_pr_file_patch", "get_pr_info", "get_pr_diff",
+    "list_pr_changed_filenames", "list_pull_request_reviews", "list_pull_request_review_threads",
+    "fetch_commit", "fetch_commit_workflow_runs", "get_commit_combined_status", "fetch_workflow_run_jobs",
+))
+_GH_READS = {
+    ("issue", "list"): {"limit", "state", "search", "label", "json", "jq", "author", "assignee", "milestone", "app"},
+    ("issue", "view"): {"comments", "json", "jq"},
+    ("pr", "list"): {"limit", "state", "search", "label", "json", "jq", "author", "assignee", "base", "head", "app", "draft"},
+    ("pr", "view"): {"comments", "json", "jq"},
+    ("pr", "checks"): {"required", "json", "jq"},
+    ("pr", "diff"): {"name-only", "patch"},
+    ("run", "list"): {"limit", "json", "jq"},
+    ("run", "view"): {"json", "jq"},
+    ("repo", "view"): {"json", "jq"},
+}
+_GH_SHORT = {"-R": "repo", "-L": "limit", "-s": "state", "-S": "search", "-l": "label", "-q": "jq", "-c": "comments"}
+_GH_SWITCHES = {"comments", "name-only", "patch", "draft", "required"}
+_GH_REPO = r"[\w.-]+/[\w.-]+"
+_GH_NUMBER = r"[1-9][0-9]*"
+_GH_VALUES = {
+    "repo": _GH_REPO,
+    "limit": _GH_NUMBER,
+    "json": r"[A-Za-z][A-Za-z0-9]*(?:,[A-Za-z][A-Za-z0-9]*)*",
+    "jq": r"\.(?:[A-Za-z_]\w*|\[\])?(?:\.[A-Za-z_]\w*|\[\])*",
+    "search": r"[\w:@][\w./:@, +-]*",
+    "label": r"[\w][\w., +-]*",
+    "milestone": r"[\w][\w. +-]*",
+    "author": r"[\w@][\w-]*",
+    "assignee": r"[\w@][\w-]*",
+    "app": r"[\w][\w-]*",
+    "base": r"[\w][\w./-]*",
+    "head": r"[\w][\w./-]*",
+}
+
+
+def _github_read(words: list[str]) -> bool:
+    command = tuple(words[1:3])
+    if command not in _GH_READS:
+        return False
+    group, action = command
+    positional = ""
+    options = set()
+    args = iter(words[3:])
+    for word in args:
+        if not word.startswith("-"):
+            pattern = _GH_REPO if group == "repo" else _GH_NUMBER
+            if action == "list" or positional or not re.fullmatch(pattern, word):
+                return False
+            positional = word
+            continue
+        option, equal, value = word.partition("=")
+        name = option[2:] if option.startswith("--") else _GH_SHORT.get(option)
+        if name not in _GH_READS[command] and not (name == "repo" and group != "repo"):
+            return False
+        options.add(name)
+        if name in _GH_SWITCHES:
+            if equal:
+                return False
+            continue
+        value = value if equal else next(args, "")
+        if name == "state":
+            states = {"open", "closed", "all"} if group == "issue" else {"open", "closed", "merged", "all"}
+            if value not in states:
+                return False
+        elif not re.fullmatch(_GH_VALUES[name], value) or ",-" in value:
+            return False
+    if command == ("issue", "view") and not positional:
+        return False
+    return "jq" not in options or "json" in options
+
+
+_POWERSHELL_READS = {
+    "get-date": ({"-asutc"}, {"-format": r"[A-Za-z][A-Za-z0-9./: +_-]*"}),
+    "convertfrom-json": ({"-ashashtable", "-noenumerate"}, {"-depth": r"[1-9][0-9]*"}),
+    "convertto-json": ({"-compress", "-asarray"}, {"-depth": r"(?:[0-9]|[1-9][0-9]|100)"}),
+}
+
+
+def _powershell_read(program: str, words: list[str]) -> bool:
+    if program not in _POWERSHELL_READS:
+        return False
+    switches, values = _POWERSHELL_READS[program]
+    seen = set()
+    args = iter(words)
+    for word in args:
+        option = word.lower()
+        if option in switches:
+            value = None
+        elif option in values:
+            value = next(args, "")
+        else:
+            return False
+        if option in seen or value is not None and not re.fullmatch(values[option], value):
+            return False
+        seen.add(option)
+    return True
 
 
 def _digest(value: Any) -> str:
@@ -212,11 +314,39 @@ class Adapter(AskInChat):
 
     # Tools that cannot change project files themselves. An agent they start has its own role.
     other_tools = (
+        *_GITHUB_READS,
+        "mcp__codex_app__list_projects",
         "create_goal", "get_goal", "list_agent_models", "list_mcp_resource_templates", "list_mcp_resources",
         "read_mcp_resource", "spawn_agent", "update_goal", "update_plan", "view_image", "web_search",
         # Codex 0.180.0 puts the group in front of these names, but not of the others.
         "multi_agent_v1close_agent", "multi_agent_v1resume_agent", "multi_agent_v1send_input", "multi_agent_v1wait_agent",
     )
+
+    def _reads_shell(self, command: str) -> bool:
+        # Preserve the shared reader's support for a simple PowerShell file read.
+        # The additional read rules still require straight quotes to group arguments.
+        if re.search(r"[\u2018-\u201f]", command) and not re.fullmatch(
+            r"[ \t]*get-content[ \t]+\u201c[\w.][\w. -]*\u201d[ \t]*", command, re.IGNORECASE
+        ):
+            return False
+        return super()._reads_shell(command)
+
+    @staticmethod
+    def additional_read(part: str) -> bool:
+        """Called for each pipeline stage after the shared shell safety checks."""
+        words = claude_hook._literal_words(part)
+        if not words:
+            return False
+        if words[0] == "gh":
+            return _github_read(words)
+        args = words[1:]
+        if words[0] == "git":
+            if args[:1] == ["-C"] and len(args) > 1 and re.fullmatch(r"[\w./:\\][\w./:\\ -]*", args[1]):
+                args = args[2:]
+            return args[:2] == ["worktree", "list"] and args[2:] in ([], ["--porcelain"], ["-v"], ["--verbose"])
+        return _powershell_read(words[0].lower(), args)
+
+    verbose_git_remote = False
 
     @staticmethod
     def add_arguments(parser: argparse.ArgumentParser) -> None:
