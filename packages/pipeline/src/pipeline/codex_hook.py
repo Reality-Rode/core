@@ -34,7 +34,8 @@ _POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
 _SHELL_PATCH = re.compile(r"\s*apply_?patch <<(['\"])(\w+)\1\n(.*\n)\2\s*", re.DOTALL)
 _ALLOWED = re.compile(r"[ ]{0,3}(?P<quote>\x60?)allow (?P<code>[0-9a-f]{8})(?P=quote)\.?\s*", re.IGNORECASE)
 _APPROVAL_REPLY = re.compile(
-    r" *(?P<quote>\x60?)(?P<decision>Approve|Decline) (?P<label>[\w. -]+) request (?P<number>[1-9][0-9]{0,15})(?P=quote)\.? *",
+    r" *(?P<quote>\x60?)(?P<decision>Approve|Decline) (?P<label>[\w. -]+) request (?P<number>[1-9][0-9]{0,15})(?P=quote)\.? *"
+    r"(?:\r?\n)?",  # Desktop can terminate a standalone user message with one line ending.
     re.IGNORECASE,
 )
 _APPROVAL_TTL = 15 * 60
@@ -55,6 +56,42 @@ _APPROVAL_OPTIONS = {
 _APPROVAL_SCOPE = "Approval covers this exact call until the task or role changes."
 _DECLINED = "The user declined this RealityRode request."
 _NATIVE_APPROVAL = re.compile(r"realityrode-approval-([1-9][0-9]{0,15})")
+
+# Only the installed GitHub connector's specific read operations. A matching
+# verb on another server (or a general-purpose API request) is not evidence.
+_GITHUB_READS = tuple("mcp__codex_apps__github__" + name for name in (
+    "search_issues", "search_prs", "list_recent_issues", "fetch_issue", "fetch_issue_comments",
+    "fetch_pr", "fetch_pr_comments", "fetch_pr_patch", "fetch_pr_file_patch", "get_pr_info", "get_pr_diff",
+    "list_pr_changed_filenames", "list_pull_request_reviews", "list_pull_request_review_threads",
+    "fetch_commit", "fetch_commit_workflow_runs", "get_commit_combined_status", "fetch_workflow_run_jobs",
+))
+_GH_READS = {
+    ("issue", "list"), ("issue", "view"), ("pr", "list"), ("pr", "view"), ("pr", "checks"), ("pr", "diff"),
+    ("run", "list"), ("run", "view"), ("repo", "view"),
+}
+_GH_VALUES = {
+    "-R", "--repo", "-L", "--limit", "-s", "--state", "-S", "--search", "-l", "--label", "--json",
+    "--author", "--assignee", "--milestone", "--base", "--head", "--app", "--jq", "-q",
+}
+
+
+def _github_read(words: list[str]) -> bool:
+    if tuple(words[1:3]) not in _GH_READS:
+        return False
+    args = iter(words[3:])
+    for word in args:
+        if word in {"-c", "--comments", "--name-only", "--patch", "--draft", "--required"} or word.isdecimal():
+            continue
+        option, equal, value = word.partition("=")
+        if option not in _GH_VALUES:
+            return False
+        if not equal:
+            value = next(args, "")
+        if option in {"--repo", "-R"} and not re.fullmatch(r"[\w.-]+/[\w.-]+", value):
+            return False
+        if not re.fullmatch(r"[\w./:@][\w./:@, +\-]*", value) or ",-" in value:
+            return False
+    return True
 
 
 def _digest(value: Any) -> str:
@@ -212,11 +249,33 @@ class Adapter(AskInChat):
 
     # Tools that cannot change project files themselves. An agent they start has its own role.
     other_tools = (
+        *_GITHUB_READS,
+        "mcp__codex_app__list_projects",
         "create_goal", "get_goal", "list_agent_models", "list_mcp_resource_templates", "list_mcp_resources",
         "read_mcp_resource", "spawn_agent", "update_goal", "update_plan", "view_image", "web_search",
         # Codex 0.180.0 puts the group in front of these names, but not of the others.
         "multi_agent_v1close_agent", "multi_agent_v1resume_agent", "multi_agent_v1send_input", "multi_agent_v1wait_agent",
     )
+
+    @staticmethod
+    def additional_read(part: str) -> bool:
+        """Called for each pipeline stage after the shared shell safety checks."""
+        words = claude_hook._literal_words(part)
+        if not words:
+            return False
+        if words[0] == "gh":
+            return _github_read(words)
+        args = words[1:]
+        if words[0] == "git":
+            if args[:1] == ["-C"] and len(args) > 1 and re.fullmatch(r"[\w./:\\][\w./:\\ -]*", args[1]):
+                args = args[2:]
+            if args[:2] == ["worktree", "list"]:
+                return args[2:] in ([], ["--porcelain"], ["-v"], ["--verbose"])
+            return len(args) == 3 and args[:2] == ["remote", "get-url"] and bool(re.fullmatch(r"[\w.]+", args[2]))
+        if words[0].lower() == "get-command":
+            return all(arg.lower() in {"-all", "-name", "-erroraction"} or re.fullmatch(r"[\w.][\w.-]*", arg)
+                       for arg in args)
+        return words[0].lower() in {"get-date", "convertfrom-json", "convertto-json"}
 
     @staticmethod
     def add_arguments(parser: argparse.ArgumentParser) -> None:

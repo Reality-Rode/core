@@ -110,6 +110,7 @@ class Adapter:
     question_tool: str | None = "AskUserQuestion"  # The tool that shows the user a question.
     reports_answers = False  # Whether notices also say that a prompt or question was answered.
     other_tools = _OTHER_TOOLS
+    additional_read: Callable[[str], bool] | None = None
     context_limit: int | None = None
 
     @staticmethod
@@ -974,7 +975,7 @@ class Adapter:
             return {}
         if read_only and state and limits.get("role_id") and not limits.get("cancelled") and _test_run(command):
             return {}
-        if _only_reads(command) or _session_read(command, self, state):
+        if _only_reads(command, self.additional_read) or _session_read(command, self, state):
             return {}
         args = self._arguments(command)
         if args and args.event in _RECORDS:
@@ -2083,7 +2084,7 @@ def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
                 pair == ("--request-json", "-") for pair in zip(words, words[1:]))))
 
 
-def _only_reads(command: str) -> bool:
+def _only_reads(command: str, additional_read: Callable[[str], bool] | None = None) -> bool:
     if _NON_HORIZONTAL.search(command):
         return False
     command = re.sub(r" 2>(&1| ?/dev/null)(?= |$)", "", command)  # Joins or drops error output only.
@@ -2107,6 +2108,8 @@ def _only_reads(command: str) -> bool:
         words = re.sub(r"[\"'\\]", "", part).split()
         if not words or any(_ACTING_OPTION.match(word) or _HIDDEN_OPTION.search(word) for word in words):
             return False
+        if additional_read and additional_read(part.strip()):
+            continue
         if words[0] in ("sed", "find") and "^" in part:
             return False
         if words[0] in ("git", "rg", "diff"):
