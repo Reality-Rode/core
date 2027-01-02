@@ -6,11 +6,12 @@ Refs #280. Draft pending independent review and required checks.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/session_hook.py:L1242-L5229`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/src/pipeline/session_hook.py#L1242-L5229) Check Studio workflow identity and validate a new local admission against its source assignment.
-- [`packages/pipeline/src/pipeline/claude_hook.py:L558-L2320`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/src/pipeline/claude_hook.py#L558-L2320) Expose the Codex workflow start command and check the transition before recording the previous task.
-- [`packages/pipeline/tests/test_codex_local_workflow.py:L1-L141`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/tests/test_codex_local_workflow.py#L1-L141) Exercise same-role changes, check-only calls, fresh assignment scope and Codex context delivery.
-- [`docs/local-workflows.md:L1-L9`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/docs/local-workflows.md#L1-L9) Explain how to preflight a fresh session and keep its feature.
+- [`packages/pipeline/src/pipeline/session_hook.py:L1242-L5267`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/src/pipeline/session_hook.py#L1242-L5267) Check Studio workflow identity and validate a new local admission against its source assignment.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L35-L2379`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/src/pipeline/claude_hook.py#L35-L2379) Add explicit Codex workflow starts, verify scope and recover interrupted draft saves.
+- [`packages/pipeline/tests/test_codex_local_workflow.py:L1-L250`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/tests/test_codex_local_workflow.py#L1-L250) Exercise same-role changes, check-only calls, fresh assignment scope and Codex context delivery.
+- [`docs/local-workflows.md:L1-L11`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/docs/local-workflows.md#L1-L11) Explain how to preflight a fresh session and keep its feature.
 - [`docs/roadmap.md:L3-L61`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/docs/roadmap.md#L3-L61) Put Codex interruptions and provider parity ahead of comparative studies and retain the isolation gates.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L72`](https://github.com/Reality-Rode/core/blob/fix/codex-local-workflow-routing/packages/pipeline/src/pipeline/codex_hook.py#L72) Bind approval to the effective assignment when checking workflow-start.
 
 ## Why
 
@@ -22,8 +23,8 @@ The session hook validates the source team and new assignment. Codex records pri
 
 ## Verification
 
-- From the checkout root with the six package source directories on `PYTHONPATH`, `python -B -m pytest -q packages/pipeline/tests/test_codex_local_workflow.py packages/pipeline/tests/test_codex_hook.py::test_a_reviewer_can_check_and_complete_but_not_change_its_role packages/pipeline/tests/test_codex_hook.py::test_the_user_can_allow_one_command_for_one_task` passed all 5 tests on Python 3.13.11.
-- The broader hook and team run initially exposed a reviewer instruction regression. Limiting the new note to team and Studio conversations fixed it. The affected test passed in the focused rerun. Full regression checks remain pending.
+- From the checkout root with the six package source directories on `PYTHONPATH`, `python -B -m pytest -q packages/pipeline/tests/test_codex_local_workflow.py packages/pipeline/tests/test_codex_hook.py::test_a_reviewer_can_check_and_complete_but_not_change_its_role packages/pipeline/tests/test_codex_hook.py::test_the_user_can_allow_one_command_for_one_task` passed all 7 tests on Python 3.13.11.
+- The earlier seven-module test run exposed one default reviewer session-note regression among 619 tests. Restricting new instructions to relevant chats fixed that case on rerun. GitHub Actions covers the full suite.
 - The disposable fixtures checked the original ticket and files before and after preflight, rejected an unavailable workflow and an occupied session ID, and verified feature identity and permission scope on the next Codex turn and resume.
-- `git diff origin/main...origin/feat/team-repository-routing -- packages/pipeline/src/pipeline/session_hook.py packages/pipeline/src/pipeline/claude_hook.py | git apply --check` passed against the candidate. Combined behavior still needs a separate run with #279.
+- The initial #279 integration passed 15 regression checks and four host controls. The revised fixture checks neutral guidance on Codex, Claude Code, OpenCode and Grok Build, interrupted draft recovery, changed feature and policy scope, and reserved-ID protection. A late admission refusal can still record prior work under its original assignment.
 - `git diff --check` passed.

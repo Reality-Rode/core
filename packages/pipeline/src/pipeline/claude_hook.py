@@ -32,6 +32,7 @@ import sys
 import tempfile
 import time
 from typing import Any, Callable
+from uuid import uuid4
 
 from . import session_end
 from .claude_agents import agent_name, role_of
@@ -126,6 +127,7 @@ class Adapter:
         self.project = None
         self.damaged = 0
         self.extra: dict[str, Any] = {}  # Added to the reply, also after a failure.
+        self.local_workflow_approval: dict[str, str] | None = None
 
     # Harness
 
@@ -406,6 +408,7 @@ class Adapter:
         from .session_hook import _studio_resume_refusal
 
         try:
+            self._check_pending_start(state)
             limits = self.limits(key, state)
             if limits.get("cancelled"):
                 return "This session was closed in Studio"
@@ -903,7 +906,15 @@ class Adapter:
             if question:
                 if len(parts) > 1:
                     question = f"{who} has limits that this command could go around."
-                return self.ask(event, state, question)
+                verdict = self.ask(event, state, question)
+                if not verdict and len(parts) == 1 and (approval := self.local_workflow_approval):
+                    with self.lock(key):
+                        current = self._admitted(key)
+                        if current["harness_session"] != state["harness_session"]:
+                            return _decision("deny", "The chat assignment changed. Preview the workflow again.")
+                        current["local_workflow_approved"] = approval
+                        self.save(key, current)
+                return verdict
             return {}
         return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
                                       f"{who[0].lower()}{who[1:]} has limits on edits.")
@@ -926,12 +937,20 @@ class Adapter:
                     return _decision("deny", "Run workflow-start as a separate command.")
                 try:
                     preview = self._local_workflow_preview(args, state)
+                    _, command_args = self._local_workflow_command(args, state)
                 except (HookError, ValueError, OSError) as exc:
                     return _decision("deny", redact_text(str(exc)))
                 if args.check_only:
                     return {}
+                self.local_workflow_approval = {
+                    "request": self._local_workflow_request(command_args, args.task), "digest": preview["workflow_digest"],
+                }
+                team = preview.get("team_id") or "none"
+                feature = (preview.get("feature") or {}).get("id", "none")
+                paths = ", ".join(preview.get("assigned_paths") or []) or "none"
                 return (f"Codex requests a new local run of {preview['workflow_id']} "
-                        f"starting at step 0 as {preview['role_id']}.")
+                        f"starting at step 0 as {preview['role_id']}. Organization {preview['org_id']}, team {team}, "
+                        f"feature {feature}, assigned paths {paths}.")
         if not read_only:
             normalized = re.sub(r"[\"'`^\\]", "", command)
             own = _LIMIT_CHANGE.search(normalized)
@@ -1044,9 +1063,12 @@ class Adapter:
             return argparse.Namespace(event="help")
         with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
             try:
-                return self._for_chat(_parser(type(self)).parse_args(words))
+                args = self._for_chat(_parser(type(self)).parse_args(words))
             except SystemExit:
                 return None
+        if args.event == "workflow-start" and self.local_workflow_approval:
+            args.workflow_digest = self.local_workflow_approval["digest"]
+        return args
 
     def _for_chat(self, args: argparse.Namespace) -> argparse.Namespace:
         """Accept the ID of a chat's present task, which its notes show too, for the chat itself."""
@@ -1257,6 +1279,7 @@ class Adapter:
     def feature(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
+            self._check_pending_start(state)
             reply = self.harness("feature", f"--session={state['harness_session']}",
                                  f"--feature={args.name}", *(["--new-feature"] if args.new else []))
             if not reply.get("ok"):
@@ -1307,6 +1330,7 @@ class Adapter:
         return self.knowledge_dir or resolve_org(find_code_root(), limits.get("org_id") or self.org or "default").knowledge_dir
 
     def _preview(self, args: argparse.Namespace, state: dict[str, Any], limits: dict[str, Any]) -> dict[str, Any]:
+        self._check_pending_start(state)
         if args.event == "handoff":
             return self._preview_handoff(args, state, limits)
         from . import named_role
@@ -1458,9 +1482,17 @@ class Adapter:
         count = len(events or messages)
         return f"Saved {count} {'message' if count == 1 else 'messages'}. The file is complete.\n{log.name}"
 
+    @staticmethod
+    def _check_pending_start(state: dict[str, Any]) -> None:
+        # A failed draft save can leave the next task ID bound to an admitted run.
+        # Only workflow-start verifies its receipt before attaching the chat.
+        if state.get("local_workflow_pending"):
+            raise HookError("Retry the exact pending workflow start before changing this assignment.")
+
     def new_task(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
+            self._check_pending_start(state)
             # A separate harness session keeps one record and one Git baseline per task.
             task = self._next_task(args.session, state)
             label, text = _summary(args.task), redact_text(args.task)
@@ -1485,7 +1517,16 @@ class Adapter:
         command = ["admit", f"--session={session}", f"--workflow-run-id={session}", f"--workflow={args.workflow}",
                    f"--local-workflow-from={state['harness_session']}", f"--repo={state['project']}",
                    f"--task={redact_text(args.task)}", f"--label={_summary(args.task)}", f"--provider={self.provider}"]
+        if pending := state.get("local_workflow_pending"):
+            if pending["request"] != self._local_workflow_request(command, args.task) or self.has_work(args.session, state):
+                raise HookError("Retry the exact pending workflow start before doing more work in this chat")
+            command.append(f"--local-workflow-token={pending['token']}")
         return task, command
+
+    @staticmethod
+    def _local_workflow_request(command: list[str], task: str) -> str:
+        request = [arg for arg in command if not arg.startswith("--local-workflow-token=")]
+        return hashlib.sha256(json.dumps([request, task]).encode()).hexdigest()
 
     def _local_workflow_preview(self, args: argparse.Namespace, state: dict[str, Any]) -> dict[str, Any]:
         _, command = self._local_workflow_command(args, state)
@@ -1512,9 +1553,25 @@ class Adapter:
                     details.append(f"Assigned paths {assigned}." if assigned else "No assigned edit paths.")
                 return f"Ready to start {description}. " + " ".join(details)
             task, command = self._local_workflow_command(args, state)
-            if self.has_work(args.session, state):
-                self.finalize(args.session, state)
-            reply = self.harness(*command)
+            digest = preview["workflow_digest"]
+            request = self._local_workflow_request(command, args.task)
+            if approval := state.get("local_workflow_approved"):
+                if approval != {"request": request, "digest": digest}:
+                    raise HookError("The approved workflow assignment changed. Preview and approve the request again")
+            if pending := state.get("local_workflow_pending"):
+                if pending["digest"] != digest:
+                    raise HookError("The pending workflow assignment changed. Resolve it in Studio before retrying")
+            if not pending:
+                if self.has_work(args.session, state):
+                    self.finalize(args.session, state)
+                token = uuid4().hex
+                state["local_workflow_pending"] = {"request": request, "token": token, "digest": digest}
+                self.save(args.session, state)
+                command.append(f"--local-workflow-token={token}")
+            reply = self.harness(*command, f"--local-workflow-digest={digest}")
+            if not pending and reply.get("ok") is False:
+                state.pop("local_workflow_pending", None)
+                self.save(args.session, state)
             self._check(reply)
             following = {name: state[name] for name in ("parent", "project", "org", "transcript_path", "inherited")
                          if name in state}
@@ -1537,6 +1594,7 @@ class Adapter:
     def assign(self, args: argparse.Namespace) -> str:
         with self._parent_lock(args.session), self.lock(args.session):
             state = self._admitted(args.session)
+            self._check_pending_start(state)
             reply = self.harness("assign", f"--session={state['harness_session']}", f"--repo={state['project']}",
                                  f"--assigned-paths={args.paths}")
             self._check(reply)
@@ -1558,6 +1616,7 @@ class Adapter:
     def handoff(self, args: argparse.Namespace) -> str:
         with self._parent_lock(args.session), self.lock(args.session):
             state = self._admitted(args.session)
+            self._check_pending_start(state)
             source, _ = self._handoff_sender(args.session, state)
             if source != args.session:
                 return self.handoff(argparse.Namespace(**{**vars(args), "session": source}))

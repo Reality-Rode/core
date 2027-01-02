@@ -2327,6 +2327,8 @@ def admit_session(
     assignment: dict | None = None,
     feature_from: str | None = None,
     local_workflow_from: str | None = None,
+    local_workflow_token: str | None = None,
+    local_workflow_digest: str | None = None,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes.
 
@@ -2349,19 +2351,27 @@ def admit_session(
     if state is not None and state.get("org_id", "default") != org_id:
         return {"ok": False, "error": "Session organization does not match selected organization"}
     source = None
+    recovering = None
     try:
         canonical_data = managed_access.org.data_dir if managed_access else ddir
         managed = _managed_refusal(canonical_data, session_id, workflow_run_id) or _managed_refusal(
             ddir, session_id, workflow_run_id,
         )
         if local_workflow_from is not None:
-            if state is not None:
-                raise ValueError("The next session ID is already in use")
             if workflow_run_id != session_id or assigned_paths is not None or assignment is not None:
                 raise ValueError("A local workflow start requires a fresh run ID and its own path scope")
             if managed is not None:
                 return managed
             source = _local_workflow_source(kdir, ddir, canonical_data, local_workflow_from, workflow_id, team, org_id, repo)
+            repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+            receipt = {"source": local_workflow_from, "turn": source.get("turn"), "token": local_workflow_token,
+                       "project": str(repo_root.resolve())}
+            if state is not None:
+                if not local_workflow_token or state.get("local_workflow_start") != receipt:
+                    raise ValueError("The next session ID is already in use")
+                _check_team_session(state, team, kdir, refresh=False)
+                _studio_project(kdir, state, repo)
+                recovering, state, refresh = state, None, False
         if managed is not None:
             if team is not None or feature is not None:
                 return managed
@@ -2457,6 +2467,8 @@ def admit_session(
             "turn": 0,
             "completed": False,
         }
+        if source is not None and local_workflow_token:
+            state["local_workflow_start"] = receipt
     elif workflow_id:
         state["workflow_id"] = effective_wf
     if team is not None:
@@ -2597,6 +2609,28 @@ def admit_session(
         if project is not None or not next_role or next_role == role_id or next_if_unsure and not unsure:
             return refused
         pack["provider_preference"] = refused["provider_preference"]
+    if source is not None:
+        state["forbidden"] = pack.get("forbidden", [])
+        if project is not None:
+            _assign_studio_docs(kdir, state, team, parsed_assigned)
+        _keep_workflow(state, plan)
+        _remember_session_pack(state, team, pack)
+        state.update(provider=active_provider, required_ids=pack.get("required_ids", []),
+                     injected_ids=pack.get("injected_ids", []))
+        identity_fields = ("session_id", "workflow_run_id", "workflow_id", "org_id", "team_id", "role_id", "step",
+                           "task", "feature", "studio_project", "studio_worktree", "studio_mode", "turn", "handoff",
+                           "workflow_plan", "pack_versions", "team_pack_hashes", "assigned_paths", "docs_only",
+                           "provider", "forbidden", "required_ids", "injected_ids")
+        snapshot = {field: state.get(field) for field in identity_fields}
+        workflow_digest = hashlib.sha256(json.dumps([snapshot, receipt["project"]], sort_keys=True).encode()).hexdigest()
+        if not check_only and workflow_digest != local_workflow_digest:
+            return {"ok": False, "error": "The workflow assignment changed after preview. Preview the request again."}
+    if recovering is not None:
+        if (recovering.get("completed") or recovering.get("delegated") or _reset_refusal(recovering)
+                or any(recovering.get(field) != value for field, value in snapshot.items())):
+            return {"ok": False, "error": "The pending workflow assignment changed. Resolve it in Studio before retrying."}
+        if not check_only:
+            return _assignment_response(recovering, kdir, ddir) | choice
     if check_only:
         if problem := suggestion.get("role_problem"):
             return {"ok": False, "error": problem}
@@ -2613,7 +2647,7 @@ def admit_session(
                                docs_only=state.get("docs_only", False))
         if source is not None:
             preview.update(workflow_id=effective_wf, workflow_run_id=workflow_run_id, step=step,
-                           org_id=org_id, team_id=state.get("team_id"))
+                           org_id=org_id, team_id=state.get("team_id"), workflow_digest=workflow_digest)
         return preview
     earlier = None
     if was_open and project is None and previous_role != role_id:
@@ -2816,8 +2850,8 @@ def _studio_workflow_switch_refusal(state: dict | None, requested: str | None) -
     if (state and (state.get("studio_mode") or state.get("studio_project"))
             and requested is not None and requested != state.get("workflow_id")):
         return {"ok": False, "error": "REFUSE_WORKFLOW_SWITCH: a Studio run keeps its original workflow. "
-                "For a local workflow, use the Codex hook's workflow-start --session <chat-id> "
-                "--workflow <workflow-id> --task <summary> from the assigned project. "
+                "For a local workflow, start a fresh run in the assigned project using "
+                "an integration that supports explicit local starts and link the existing feature. "
                 "For a managed workflow, ask an authorized operator to start a new run in Studio."}
     return None
 
@@ -4780,6 +4814,8 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
     p_admit.add_argument("--workflow", default=None)
     if hook:
         p_admit.add_argument("--local-workflow-from", help=argparse.SUPPRESS)
+        p_admit.add_argument("--local-workflow-token", help=argparse.SUPPRESS)
+        p_admit.add_argument("--local-workflow-digest", help=argparse.SUPPRESS)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
     p_admit.add_argument("--assigned-paths", default=None)
@@ -5227,6 +5263,8 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
             inherited_history=args.inherited_history,
             feature=args.feature, new_feature=args.new_feature, reviews=args.reviews, feature_from=args.feature_from,
             check_only=args.check_only, local_workflow_from=local_workflow_from,
+            local_workflow_token=getattr(args, "local_workflow_token", None),
+            local_workflow_digest=getattr(args, "local_workflow_digest", None),
         )
         if args.claude_session and out.get("ok") and not args.check_only:
             from .claude_receiver import start_if_approved
