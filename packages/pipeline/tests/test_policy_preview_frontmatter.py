@@ -2,6 +2,7 @@
 
 import io
 import json
+from textwrap import indent
 
 import pytest
 import yaml
@@ -66,6 +67,25 @@ def test_preview_new_policy_with_block_header(preview):
     header = yaml.safe_dump(POLICY_FIELDS, sort_keys=False).rstrip() + " # keep the catalog tag comment"
 
     assert preview(header) == f"---\n{header}\ninjection_tags: []\n---\n{BODY}"
+
+
+def test_preview_preserves_indented_block_header(preview):
+    header = indent(yaml.safe_dump(POLICY_FIELDS, sort_keys=False).rstrip(), "  ")
+
+    assert preview(header) == f"---\n{header}\n  injection_tags: []\n---\n{BODY}"
+
+
+@pytest.mark.parametrize("flow", [False, True], ids=["block", "flow"])
+def test_preview_preserves_explicit_yaml_document_end(preview, flow):
+    if flow:
+        header = json.dumps(POLICY_FIELDS)
+        expected_header = f'{header[:-1]}, "injection_tags": []}}'
+    else:
+        header = yaml.safe_dump(POLICY_FIELDS, sort_keys=False).rstrip()
+        expected_header = f"{header}\ninjection_tags: []"
+    document_end = "... # explicit YAML document end"
+
+    assert preview(f"{header}\n{document_end}") == f"---\n{expected_header}\n{document_end}\n---\n{BODY}"
 
 
 @pytest.mark.parametrize("trailing_comma", ["", ","])
