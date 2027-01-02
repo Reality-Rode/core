@@ -38,7 +38,20 @@ _APPROVAL_REPLY = re.compile(
     re.IGNORECASE,
 )
 _APPROVAL_TTL = 15 * 60
-_APPROVAL_LABELS = {"assign": "folder assignment", "role": "role change", "new-task": "new task", "handoff": "handoff"}
+_APPROVAL_LABELS = {
+    "assign": "folder assignment",
+    "role": "role change",
+    "new-task": "new task",
+    "handoff": "handoff",
+    "workflow-start": "workflow start",
+}
+_APPROVAL_OPTIONS = {
+    "assign": ("paths",),
+    "role": ("role", "provider_exception"),
+    "new-task": ("task", "provider_exception"),
+    "handoff": ("outcome", "text", "acceptance", "assigned_paths", "provider_exception"),
+    "workflow-start": ("workflow", "task"),
+}
 _APPROVAL_SCOPE = "Approval covers this exact call until the task or role changes."
 _DECLINED = "The user declined this RealityRode request."
 _NATIVE_APPROVAL = re.compile(r"realityrode-approval-([1-9][0-9]{0,15})")
@@ -46,6 +59,11 @@ _NATIVE_APPROVAL = re.compile(r"realityrode-approval-([1-9][0-9]{0,15})")
 
 def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _approval_value(value: str) -> str:
+    # Show newlines, controls and backticks without letting an option add new prompt text.
+    return json.dumps(redact_text(value)).replace("`", r"\u0060")
 
 
 def _approval_question(number: str, details: str) -> dict[str, Any]:
@@ -345,6 +363,7 @@ class Adapter(AskInChat):
         tool = event["tool_name"]
         arguments = event.get("tool_input") or {}
         reason = redact_text(reason)
+        location = f"\nWorking folder {_approval_value(folder)}" if folder else ""
         if tool in claude_hook._SHELL_TOOLS:
             command = arguments.get("command") or ""
             if args and args.event in _APPROVAL_LABELS:
@@ -353,15 +372,18 @@ class Adapter(AskInChat):
                     role = redact_text(args.role)
                     if re.fullmatch(r"[\w.-]{1,80}", role):
                         label += f" to {role}"
-                elif args.event == "new-task":
-                    reason += f"\nRequested task {redact_text(args.task)}"
-                return label, reason
+                options = [f"--{name.replace('_', '-')} {_approval_value(value)}"
+                           for name in ("session", *_APPROVAL_OPTIONS[args.event])
+                           if (value := getattr(args, name, None)) is not None]
+                if args.event == "handoff" and args.text is None:
+                    options.append("Handoff notes from the pending handoff.")
+                return label, f"{reason}\nRealityRode {args.event}\n" + "\n".join(options) + location
             program = re.match(r"\s*([A-Za-z][\w.-]{0,47})(?=\s|$)", redact_text(command))
             label = f"run {program[1]}" if program else "shell command"
-            return label, f"{claude_hook._show_command(event, reason)}\nWorking folder {redact_text(folder or '')}"
+            return label, f"{claude_hook._show_command(event, reason)}{location}"
         label = f"call {tool}" if re.fullmatch(r"[\w.-]+", tool) and redact_text(tool) == tool else "tool call"
         payload = redact_text(json.dumps(arguments, ensure_ascii=True, sort_keys=True)).replace("`", "'")
-        return label, f"{reason}\nTool inputs `{payload}`."
+        return label, f"{reason}\nTool inputs `{payload}`.{location}"
 
     @staticmethod
     def _forget_permissions(state: dict[str, Any]) -> bool:

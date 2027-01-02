@@ -6,8 +6,8 @@ Refs #282. Draft pending independent review and required checks.
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/codex_hook.py:L16-L479`](https://github.com/Reality-Rode/core/blob/fix/codex-readable-approvals/packages/pipeline/src/pipeline/codex_hook.py#L16-L479) Bind approval to the displayed request and validate user replies before retry.
-- [`packages/pipeline/tests/test_codex_hook.py:L7-L690`](https://github.com/Reality-Rode/core/blob/fix/codex-readable-approvals/packages/pipeline/tests/test_codex_hook.py#L7-L690) Exercise scoped approvals, replay protection and denial.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L16-L501`](https://github.com/Reality-Rode/core/blob/fix/codex-readable-approvals/packages/pipeline/src/pipeline/codex_hook.py#L16-L501) Bind approval to the displayed request and validate user replies before retry.
+- [`packages/pipeline/tests/test_codex_hook.py:L7-L742`](https://github.com/Reality-Rode/core/blob/fix/codex-readable-approvals/packages/pipeline/tests/test_codex_hook.py#L7-L742) Exercise scoped approvals, replay protection and denial.
 - [`packages/pipeline/tests/test_needless_codes.py:L27-L451`](https://github.com/Reality-Rode/core/blob/fix/codex-readable-approvals/packages/pipeline/tests/test_needless_codes.py#L27-L451) Check that routine reads still avoid approval requests.
 - [`packages/pipeline/tests/codex_cli/test_codex_plugin_cli.py:L317-L320`](https://github.com/Reality-Rode/core/blob/fix/codex-readable-approvals/packages/pipeline/tests/codex_cli/test_codex_plugin_cli.py#L317-L320) Exercise the approval flow in the offline Codex CLI fixture.
 - [`docs/codex.md:L50`](https://github.com/Reality-Rode/core/blob/fix/codex-readable-approvals/docs/codex.md#L50) Point users to readable approval guidance.
@@ -27,4 +27,5 @@ Codex checks the pending action against the current chat, actor and assignment. 
 - With package sources on `PYTHONPATH`, `python -B -m pytest -q packages/pipeline/tests/test_codex_hook.py -k "approval or user_can_allow_one_command"` passed all 8 selected checks.
 - With `RR_CODEX_CLI` set to the pinned 0.180.0 executable, `python -B -m pytest -q packages/pipeline/tests/codex_cli/test_codex_plugin_cli.py -k test_a_reviewers_edits_are_stopped_until_the_user_allows_one` passed. Only the approved command wrote to the temporary project on resume.
 - Disposable Codex app-server sessions on 0.179.0 and 0.180.0 exercised an explicit synchronous approval and the exact retry. The changed command remained blocked. Synchronous choices require host support. Standard chats use the typed reply. Asynchronous button responses and annotated text do not convey permission.
+- The disclosure follow-up passed 12 focused cases on rerun. `python -B -m pytest -q packages/pipeline/tests/test_codex_hook.py -k "approval or user_can_allow_one_command"` includes redacted handoff outcomes, provider exceptions and workflow-start details.
 - `git diff --check` passed.

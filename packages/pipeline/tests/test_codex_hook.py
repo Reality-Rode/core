@@ -634,11 +634,7 @@ def test_stale_legacy_tool_grants_do_not_expand_codex_approval_scope(fire):
     assert _approval(_refusal(fire, {"tool_name": "other_write_it", "tool_input": {"path": "a"}}))
 
 
-@pytest.mark.parametrize("decision", ["Approve", "Decline"])
-def test_native_approval_accepts_only_the_host_answer_to_the_exact_question(fire, decision):
-    fire("UserPromptSubmit", prompt="Review the login form")
-    tool = {"tool_name": "other_write_it", "tool_input": {"path": "a"}}
-    reason = _refusal(fire, tool)
+def _native_approval_event(reason):
     number = _approval(reason).split()[-1]
     details = reason.removeprefix("RealityRode: ").split("\nApproval covers", 1)[0]
     question_id = f"realityrode-approval-{number}"
@@ -646,7 +642,17 @@ def test_native_approval_accepts_only_the_host_answer_to_the_exact_question(fire
                                  "question": f"{details}\nApproval covers this exact call until the task or role changes.",
                                  "options": [{"label": "Approve", "description": "Allow this exact call."},
                                              {"label": "Decline", "description": "Keep this call blocked."}]}]}
-    event = {"tool_name": "request_user_input", "tool_input": arguments, "turn_id": "one", "tool_use_id": "question"}
+    return question_id, {"tool_name": "request_user_input", "tool_input": arguments,
+                         "turn_id": "one", "tool_use_id": f"question-{number}"}
+
+
+@pytest.mark.parametrize("decision", ["Approve", "Decline"])
+def test_native_approval_accepts_only_the_host_answer_to_the_exact_question(fire, decision):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    tool = {"tool_name": "other_write_it", "tool_input": {"path": "a"}}
+    reason = _refusal(fire, tool)
+    question_id, event = _native_approval_event(reason)
+    arguments = event["tool_input"]
     response = json.dumps({"answers": {question_id: {"answers": [decision]}}})
     assert "permission" not in str(fire("PostToolUse", **event, tool_response=response))
     assert _refusal(fire, tool) == reason
@@ -668,6 +674,52 @@ def test_native_approval_accepts_only_the_host_answer_to_the_exact_question(fire
         assert "declined" in str(result)
         assert "declined" in _refusal(fire, tool)
     assert "additionalContext" not in str(fire("PostToolUse", **event, tool_response=response))
+
+
+@pytest.mark.parametrize(("operation", "options", "visible"), [
+    ("role", "--role role-implementer", ['--role "role-implementer"']),
+    ("new-task", "--task 'Build a form'", ['--task "Build a form"']),
+    ("handoff", "--outcome passed --text 'Build a form TOKEN=example-hidden-value' "
+                "--acceptance 'Run the tests PASSWORD=example-hidden-value' --assigned-paths src/",
+     ['--outcome "passed"', '--text "Build a form TOKEN=[REDACTED]"',
+      '--acceptance "Run the tests PASSWORD=[REDACTED]"', '--assigned-paths "src/"']),
+])
+def test_adapter_approval_shows_policy_sensitive_options_in_chat_and_chooser(fire, monkeypatch, operation, options, visible):
+    monkeypatch.setattr(codex_hook.Adapter, "_preview", lambda *args: {
+        "ok": True, "role_id": "role-implementer", "may_edit": True, "assigned_paths": ["src/"],
+    })
+    monkeypatch.setattr(codex_hook.Adapter, "role_change_problem", lambda *args: None)
+    fire("UserPromptSubmit", prompt="Review the login form")
+    adapter = codex_hook.Adapter(argparse.Namespace(data_dir=fire.data, knowledge_dir=ROOT / "knowledge",
+                                                    org=None, launcher=None))
+    phrases = set()
+    for exception in ("Manual override", "Temporary exception"):
+        command = adapter.command(operation, f"--session {SESSION}", options,
+                                  f"--provider-exception '{exception} API_KEY=example-hidden-value'")
+        reason = _refusal(fire, _shell(command))
+        expected = [f"RealityRode {operation}", f'--session "{SESSION}"', *visible,
+                    f'--provider-exception "{exception} API_KEY=[REDACTED]"',
+                    f"Working folder {json.dumps(str(fire.project))}"]
+        _, event = _native_approval_event(reason)
+        question = event["tool_input"]["questions"][0]["question"]
+        assert all(value in reason and value in question for value in expected)
+        assert "example-hidden-value" not in reason and "example-hidden-value" not in question
+        assert fire("PreToolUse", **event) == {}
+        phrases.add(_approval(reason))
+    assert len(phrases) == 2
+    assert "example-hidden-value" not in json.dumps(_saved(fire))
+
+
+def test_workflow_start_approval_shows_route_and_scope(fire):
+    adapter = codex_hook.Adapter(argparse.Namespace(data_dir=fire.data, knowledge_dir=ROOT / "knowledge",
+                                                    org=None, launcher=None))
+    args = argparse.Namespace(event="workflow-start", session=SESSION, workflow="wf-animal-design",
+                              task="Research Gate A")
+    scope = "Start as Producer for feature HORSE-001 with policy-review and paths docs/."
+    label, details = adapter._approval_description(_shell("workflow-start"), args, scope, str(fire.project))
+    assert label == "workflow start"
+    assert details.startswith(scope)
+    assert '--workflow "wf-animal-design"' in details and '--task "Research Gate A"' in details
 
 
 def test_simplify_before_asking(fire):
