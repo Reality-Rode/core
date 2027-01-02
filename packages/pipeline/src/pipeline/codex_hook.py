@@ -54,6 +54,8 @@ _APPROVAL_OPTIONS = {
     "workflow-start": ("workflow", "task"),
 }
 _APPROVAL_SCOPE = "Approval covers this exact call until the task or role changes."
+_SHORT_QUESTION = "Reply with only Approve or Decline within 15 minutes."
+_SHORT_REPLY = re.compile(r"(Approve|Decline)(?:\r?\n)?", re.IGNORECASE)
 _DECLINED = "The user declined this RealityRode request."
 _NATIVE_APPROVAL = re.compile(r"realityrode-approval-([1-9][0-9]{0,15})")
 # The Codex hook concatenates the native namespace and control name, except
@@ -368,17 +370,28 @@ class Adapter(AskInChat):
         # the message have no authority to approve a pending call.
         prompt = event.get("prompt")
         reply = _APPROVAL_REPLY.fullmatch(prompt) if isinstance(prompt, str) else None
-        if not reply or event.get("agent_id"):
+        if event.get("agent_id"):
             return ""
+        short = _SHORT_REPLY.fullmatch(prompt) if isinstance(prompt, str) else None
         key = claude_hook._identifier(event, "session_id")
         with self.lock(key):
             state = self.load(key)
             if not state or state.get("parent"):
                 return ""
-            request = state.get("approvals", {}).get(reply["number"])
-            if not self._pending_approval(request) or request["label"].casefold() != reply["label"].casefold():
+            presented = state.pop("presented_approval", None)
+            if presented:
+                self.save(key, state)  # A short answer is valid only on the very next prompt.
+            if reply:
+                request = state.get("approvals", {}).get(reply["number"])
+                if not self._pending_approval(request) or request["label"].casefold() != reply["label"].casefold():
+                    return ""
+                decision = reply["decision"]
+            elif short and presented and self._single_pending(state) == presented:
+                request = state["approvals"][presented]
+                decision = short[1]
+            else:
                 return ""
-            request["decision"] = reply["decision"].lower()
+            request["decision"] = decision.lower()
             self.save(key, state)
         if request["decision"] == "decline":
             return f"{_DECLINED} Do not retry the call."
@@ -388,7 +401,33 @@ class Adapter(AskInChat):
     def _pending_approval(request: dict[str, Any] | None) -> bool:
         return bool(request and not request.get("decision") and request["expires"] > time.time())
 
+    def _single_pending(self, state: dict[str, Any]) -> str | None:
+        pending = [n for n, item in state.get("approvals", {}).items() if self._pending_approval(item)]
+        return pending[0] if len(pending) == 1 else None
+
+    def _remember_question(self, event: dict[str, Any]) -> None:
+        # A denied tool may never have been shown to the user. Bind the shortcut
+        # to the exact final message observed by the host, without storing its text.
+        if event.get("agent_id"):
+            return
+        key = claude_hook._identifier(event, "session_id")
+        message = event.get("last_assistant_message")
+        with self.lock(key):
+            state = self.load(key)
+            if not state or state.get("parent"):
+                return
+            previous = state.pop("presented_approval", None)
+            number = self._single_pending(state)
+            if number and isinstance(message, str):
+                request = state["approvals"][number]
+                if request.get("display") == _digest(message.strip().replace("\r\n", "\n")):
+                    state["presented_approval"] = number
+            if previous != state.get("presented_approval"):
+                self.save(key, state)
+
     def _native_approval(self, event: dict[str, Any], *, answered: bool = False) -> dict[str, Any]:
+        if event.get("tool_name") == "request_user_input_async" and not answered:
+            return self._async_fallback(event)
         if event.get("tool_name") != "request_user_input":
             return {}
         arguments = event.get("tool_input")
@@ -436,6 +475,24 @@ class Adapter(AskInChat):
             self.save(key, state)
         return {}
 
+    def _async_fallback(self, event: dict[str, Any]) -> dict[str, Any]:
+        # Async pickers acknowledge submission, not the user's decision.
+        arguments = event.get("tool_input")
+        questions = arguments.get("questions") if isinstance(arguments, dict) else None
+        if not isinstance(questions, list):
+            return {}
+        for question in questions:
+            if not isinstance(question, dict) or not isinstance(question.get("options"), list):
+                continue
+            for option in question["options"]:
+                value = option.get("label") if isinstance(option, dict) else option
+                if isinstance(value, str) and (_APPROVAL_REPLY.fullmatch(value) or _SHORT_REPLY.fullmatch(value)):
+                    state = self.load(claude_hook._identifier(event, "session_id")) or {}
+                    if any(self._pending_approval(item) for item in state.get("approvals", {}).values()):
+                        return claude_hook._decision("deny", "This picker cannot verify approval. Show the original "
+                                                    "RealityRode question and ask for a standalone chat reply.")
+        return {}
+
     def _next_approval_number(self) -> str:
         # A reply copied from another chat cannot accidentally match its local request.
         # This counter is shared across the Codex chats in this installation.
@@ -479,7 +536,9 @@ class Adapter(AskInChat):
                 number = self._next_approval_number()
                 label, details = self._approval_description(event, args, reason, folder)
                 requests[number] = {"action": action, "label": label, "expires": now + _APPROVAL_TTL,
+                                    "display": _digest(f"{details}\n{_APPROVAL_SCOPE}\n{_SHORT_QUESTION}"),
                                     "question": _digest(_approval_question(number, details))}
+                owner.pop("presented_approval", None)
                 owner["approvals"] = requests
                 self.save(key, owner)
             else:
@@ -489,11 +548,15 @@ class Adapter(AskInChat):
                 if decision == "decline":
                     return claude_hook._decision("deny", _DECLINED)
                 label, details = self._approval_description(event, args, reason, folder)
+            single = self._single_pending(owner) == number and "display" in requests[number]
+        shortcut = f"\n{_SHORT_QUESTION}" if single else ""
+        guidance = ("For a short reply, send only the complete text above the numbered alternatives, "
+                    "without the RealityRode prefix. " if single else "")
         return claude_hook._decision("deny", (
-            f"{details}\n{_APPROVAL_SCOPE}\n"
+            f"{details}\n{_APPROVAL_SCOPE}{shortcut}\n"
             f"Reply in this chat within 15 minutes with only `Approve {label} request {number}` "
             f"or `Decline {label} request {number}`. "
-            "If your host explicitly enables synchronous approval questions, see docs/codex-approvals.md."))
+            f"{guidance}Do not use an async picker. For verified synchronous buttons see docs/codex-approvals.md."))
 
     def _approval_description(self, event: dict[str, Any], args: argparse.Namespace | None,
                               reason: str, folder: str | None) -> tuple[str, str]:
@@ -526,6 +589,7 @@ class Adapter(AskInChat):
     def _forget_permissions(state: dict[str, Any]) -> bool:
         previous = AskInChat._forget_permissions(state)
         requests = state.pop("approvals", None)
+        state.pop("presented_approval", None)
         # Parent-owned approvals must cease to match after a child changes roles.
         state["approval_revision"] = state.get("approval_revision", 0) + 1
         return bool(previous or requests or state.get("parent"))
@@ -739,6 +803,7 @@ class Adapter(AskInChat):
         return {**super().subagent_stop(event), **notice}
 
     def stop(self, event: dict[str, Any]) -> dict[str, Any]:
+        self._remember_question(event)
         notice = self._measure(claude_hook._identifier(event, "session_id"))
         return {**super().stop(event), **notice}
 

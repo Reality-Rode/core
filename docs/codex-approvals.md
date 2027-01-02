@@ -2,7 +2,9 @@
 
 When a role has limits, RealityRode blocks calls that require approval and shows the command and working folder, the requested role or folder change, or the tool and inputs. Review those details before replying.
 
-Send the exact phrase shown in the chat within 15 minutes. For example, send `Approve run pytest request 3` to allow the displayed command or `Decline run pytest request 3` to keep it blocked. A reply applies to one pending request in the same chat. Once approved, that exact call can be retried by the requesting chat or agent until its task or role changes. A call to the same server tool with different inputs needs its own approval.
+If the chat shows one complete action and asks for a short reply, send **Approve** or **Decline** as your next message within 15 minutes. RealityRode checks that the host reported that exact question at the end of the previous turn and that only one request is pending. A changed question, an intervening message or a host that omits the final answer disables the shortcut.
+
+If several requests are pending or the host cannot verify the question, use the action-specific reply. For example, send `Approve run pytest request 3` or `Decline run pytest request 3`. A reply applies to one pending request in the same chat. Once approved, that exact call can be retried by the requesting chat or agent until its task or role changes. A call to the same server tool with different inputs needs its own approval.
 
 The desktop app can add one line ending (LF or CRLF) to a standalone reply. RealityRode accepts that ending. To grant approval, the reply must come from the user as its own message, without any extra lines or surrounding text.
 
@@ -14,7 +16,9 @@ Pending codes and broad tool grants from earlier RealityRode versions require a 
 
 ## Hosts with synchronous questions
 
-Use the typed reply in a normal Codex chat. The asynchronous chooser response does not carry approval through the hook. The synchronous `message_user.request_user_input` tool requires a host that explicitly enables it for the current mode and can show the complete question.
+Use the typed reply in a normal Codex chat. To offer the short reply, present only the complete action, scope and short question from the refusal, omitting the RealityRode prefix and numbered alternatives. The asynchronous picker acknowledges that a question was sent but does not authenticate the choice. The hook redirects approval options to the chat before showing that picker. Pasted answer data cannot authorize a call.
+
+The synchronous `message_user.request_user_input` tool requires a host that explicitly enables it for the current mode and can show the complete question.
 
 For a supported host, present a single question using the following fields.
 
