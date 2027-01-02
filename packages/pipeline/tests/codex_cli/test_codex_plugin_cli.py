@@ -322,6 +322,25 @@ def test_a_reviewers_edits_are_stopped_until_the_user_allows_one(codex, checkout
     assert [path.name for path in codex.project.glob("*.txt")] == ["shell.txt"]
 
 
+def test_short_decision_after_showing_one_action(codex, installed):
+    def show_request(request):
+        for name in ("first", "second"):
+            if not request.result(name):
+                return [_write(name, "allowed.txt")]
+        refusal = json.loads(request.result("second"))
+        question = refusal.split("RealityRode: ", 1)[1].split("\nReply in this chat", 1)[0]
+        assert "Approve or Decline" in question
+        return [text(question)]
+
+    first = codex.run("Review the login form", show_request)
+    assert not (codex.project / "allowed.txt").exists()
+    second = codex.run("Approve", _calls(_write("retry", "allowed.txt"), _write("changed", "other.txt")),
+                       resume=first.session)
+    assert second.reached_model("gave that permission")
+    assert (codex.project / "allowed.txt").is_file()
+    assert not (codex.project / "other.txt").exists()
+
+
 def test_standalone_approval_with_desktop_line_ending(codex, installed):
     # Only the executable is a stand-in. Codex and the installed hooks decide which calls reach it.
     gh = codex.home / ("gh.cmd" if os.name == "nt" else "gh")
