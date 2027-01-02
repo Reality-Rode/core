@@ -197,6 +197,12 @@ def test_workflow_start_recovers_an_interrupted_draft_write(local_studio, codex_
     target = data / "role-sessions/chat-task-2.json"
     admitted = json.loads(target.read_bytes())
     assert admitted["studio_mode"] == "workflow"
+    assert "interrupted" in _context(fire("UserPromptSubmit", prompt="Continue"))
+    read = {"tool_name": "Bash", "tool_input": {"command": "git status"}, "tool_use_id": "read"}
+    assert fire("PreToolUse", **read) == {}
+    fire("PostToolUse", **read)
+    blocked = fire("PreToolUse", tool_name="Bash", tool_input={"command": "echo test > file"}, tool_use_id="write")
+    assert blocked["hookSpecificOutput"]["permissionDecision"] == "deny"
     before = _snapshot(data)
     for change in (["new-task", "--task=Unrelated work"], ["feature", "--name=Something else"],
                    ["role", "--role=role-reviewer"], ["handoff", "--outcome=unknown", "--text=Advance"],

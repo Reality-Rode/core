@@ -237,6 +237,7 @@ class Adapter:
         The caller holds the lock. The attempt is saved first, so a process that stops
         between the record and the cleanup does not lead to a second record.
         """
+        self._check_pending_start(state)
         actions = self.actions(key)
         earlier = state.get("recording")
         if not earlier:
@@ -801,6 +802,12 @@ class Adapter:
                 limited = rules_out_edits(text := _OWN_COMMAND.sub(". ", prompt))
                 return self.begin(event, key, None, _project(event), f"{self.app} session",
                                   redact_text(text if limited else _request(prompt)), limited=limited)
+            if state.get("local_workflow_pending"):
+                # Don't mark a recovery message as new work against the outgoing
+                # session. A subsequent read would then prevent an exact retry.
+                return _context_reply(event, (
+                    "A local workflow start was interrupted. Retry the exact workflow-start command "
+                    "in this chat before doing other work. Do not start another task or record this one."))
             (state.get("recording") or {}).pop("late", None)
             state.pop("requested_role", None)
             _remember_request(state, prompt)
@@ -840,6 +847,11 @@ class Adapter:
         state = self.load(key)
         if state and state.get("parent") != (event["session_id"] if event.get("agent_id") else None):
             return _decision("deny", "This session belongs to another chat or agent.")
+        if state and state.get("local_workflow_pending"):
+            command = str(arguments.get("command") or "") if tool in _SHELL_TOOLS else ""
+            retry = self._arguments(command) if command else None
+            if not (retry and retry.event == "workflow-start") and not (command and _only_reads(command)):
+                return _decision("deny", "Retry the interrupted workflow-start before doing other work.")
         limits = self.limits(key, state) if state else {}
         scopes = [limits]
         # An agent has its own role, but it works inside the paths of the session that started it.
