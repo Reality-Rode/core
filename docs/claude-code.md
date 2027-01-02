@@ -63,9 +63,9 @@ Repeat this section for each project.
 
 ## 4. Work as usual
 
-Type your task. The first message that asks for something chooses a role, such as implementer or reviewer, and Claude is told its rules. Until then, after a check or a greeting, the chat has the workflow's first role and its limits. To get a role that may edit files later in the chat, start your message with the change, such as "Fix the total function". You run no RealityRode commands for this.
+Type your task. The first message that asks for something chooses a role, such as implementer or reviewer, and Claude is told its rules. Name a role to get it, at the start or later, such as "Start as the reviewer". Until then, after a check or a greeting, the chat has the workflow's first role and its limits. To get a role that may edit files later in the chat, start your message with the change, such as "Fix the total function". You run no RealityRode commands for this.
 
-- **Roles that only read**, such as planner, reviewer and tester, cannot edit files. RealityRode asks you before they run a command that could change something, including tests. Allow it if you expected it.
+- **Roles that only read**, such as planner, reviewer and tester, cannot edit files. RealityRode asks you before they run a command that could change something. Allow it if you expected it. Plain test runs need no question. Tests run your project's code, and the record reports files that they change.
 - In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
 - **A refused edit** names the rule that stopped it. Ask Claude to change the role and allow the command, or use `/realityrode:start` to begin a new task.
 - **A finished task** is recorded by Claude with its outcome. To do it yourself, use `/realityrode:complete`. If a chat ends or goes quiet for a day with an unfinished task, another chat saves it with an unknown outcome after one of its replies.

@@ -447,6 +447,7 @@ def test_studio_starts_plain_changes_with_an_editor(artist_org):
         "Assign role-reviewer to fix the storm", "Plan the storm effects", "Review the storm",
         "Test the storm", "Run a security check", "Explain how to export the portrait",
         "Can I import the walls?", "Merge the branch or wait?", "Fix the storm. No edits.",
+        "Update me on the portrait", "Improve the review of the walls", "What would improve the portrait?",
     ]:
         assert choose(task) == session_hook.suggest_role(task, knowledge, team=team)
     assert choose("Paint a portrait and a landscape")["suggested_role"] == "role-producer"
@@ -458,6 +459,9 @@ def test_studio_starts_plain_changes_with_an_editor(artist_org):
         "Merge the checked kiln branch into the baseline": "role-gameplay-engineer",
         "Can you make the storm look better in Unity?": "role-gameplay-engineer",
         "Export the portrait": "role-character",
+        "Improve the portrait": "role-character",
+        "Please polish the walls": "role-environment",
+        "Update the movement logic": "role-gameplay-engineer",
         "Write a script to import the walls": "role-gameplay-engineer",
         "Fix the bug where units walk through walls": "role-gameplay-engineer",
         "Fix the dash trail": "role-ui-effects-artist",

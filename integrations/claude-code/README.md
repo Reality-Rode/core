@@ -73,7 +73,7 @@ At the start of a chat Claude also learns these commands. It runs them itself:
 
 In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
 
-RealityRode does not ask you before a read-only role runs `waiting` or `complete`. It does ask before `share`.
+RealityRode does not ask you before a read-only role runs `waiting`, `complete`, `share` or `save-chat`.
 
 ### Agents
 
@@ -86,6 +86,8 @@ For your organization's roles, see what would be created, then add `--write`:
 ```
 
 The files go to `.claude/agents` in the project, and their names have no `realityrode:` in front. Each holds the role's first sentence and its output rules, so check that you may share those before you commit the files. Run the command again after a role changes. It replaces any edits you made to the generated files. Policy changes need no new files.
+
+After `/realityrode:handoff`, the coordinating chat asks the host to start the named agent with the returned brief. The hook cannot open a new top-level chat. The agent gets its own pack and record for the next step in the same run. Leave edits to that agent and keep follow-ups there. Include known checks with `--acceptance`. If no agent exists, the command returns the next pack in place and records the role change in the session and its next run.
 
 These agents get their role when another session starts them. If you start one directly with `claude --agent`, RealityRode chooses the role from your first message instead.
 

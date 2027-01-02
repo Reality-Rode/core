@@ -13,5 +13,6 @@ The RealityRode session notes in this conversation list the exact commands. If t
 
 1. Check that the current role's work is finished. If something is open or a check failed, tell the user and stop.
 2. Ask which files or folders the next role may edit, unless the user or the plan already said so. End a folder with `/` and separate several paths with commas.
-3. Run the notes' handoff command. Put what was done, what was checked and what is left in `--text`, without credentials or private details. Use `--outcome passed` only if you saw the check succeed.
-4. Read the new role pack and follow it. Tell the user the new role and its assigned paths.
+3. Run the notes' handoff command. Include known acceptance checks with `--acceptance`. Put what was done, what was checked and what is left in `--text`, without credentials or private details. Use `--outcome passed` only if you saw the check succeed.
+4. For a new role, start the named agent with only the returned brief. Fill missing details from the agreed task. Do not forward earlier messages or make the agent's edits. Send follow-ups to the same agent.
+5. If RealityRode reports that no agent is available, follow the returned pack in this chat. Stop when the workflow is complete.

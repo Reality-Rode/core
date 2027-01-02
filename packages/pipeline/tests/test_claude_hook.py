@@ -68,7 +68,8 @@ class Host:
     def assign(self, paths):
         """Hand the session to an implementer with these paths, as a coordinator does."""
         self.prompt()
-        assert self.command("role", "--session", SESSION, "--role", "role-coordinator")[0] == 0
+        code, output = self.command("role", "--session", SESSION, "--role", "role-coordinator")
+        assert code == 0, output.err
         assert session_hook.main([*self.options(), "handoff", f"--session={SESSION}", "--text=Build it", f"--repo={self.project}",
                                   f"--assigned-paths={paths}"]) == 0
         assert self.session()["role_id"] == "role-implementer"
@@ -110,6 +111,8 @@ def test_first_prompt_admits_and_returns_the_pack_in_the_wrapper(host):
     saved = host.session()
     assert reply["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
     assert saved["pack_text"] in context(reply)
+    assert "Roles that the user can name:" in context(reply)
+    assert "Roles that the user can name:" not in context(host.fire("SubagentStart"))
     assert saved["role_id"] == "role-implementer" and saved["provider"] == "anthropic"
     assert saved["workflow_run_id"] == SESSION
     assert "systemMessage" not in reply and host.runs() == []
@@ -273,6 +276,19 @@ def test_resume_and_compaction_add_the_pack_again(host):
     host.prompt()
     for source in ("compact", "resume"):
         assert host.session()["pack_text"] in context(host.fire("SessionStart", source=source))
+
+
+def test_long_launcher_keeps_the_save_command_and_required_policies(host):
+    host.prompt()
+    adapter = host.adapter()
+    adapter.launcher = ["python", "-B", "tools/" + "long folder/" * 60 + "realityrode.py", "hook"]
+    state = adapter.load(SESSION)
+    reply = {"role_id": "role-reviewer", "pack_text": "Required policy " + "x" * 4200}
+    text = adapter.context(SESSION, state, reply)
+    assert len(text) <= claude_hook.CONTEXT_LIMIT
+    assert reply["pack_text"] in text
+    assert adapter.command("save-chat", "--session", SESSION) in text
+    assert "replace `complete`" in text
 
 
 def test_a_long_handoff_moves_to_a_file_and_policies_stay(host, capsys):
@@ -1133,7 +1149,7 @@ def test_paths_are_relative_to_the_top_of_the_repository(host):
     "find src -maxdepth 2 -type f | head", "git diff HEAD^ -- src", "Get-Content -Raw src/a.py | Select-Object -First 80",
     "Get-ChildItem -Recurse -File | Sort-Object Length | Select-Object FullName,Length | Format-Table",
     "git status --short --branch; git branch -a; git remote; git ls-files | Select-Object -First 50",
-    "git branch -vv --all", "git branch --list", "git remote -v",
+    "git -C . status", "git branch", "git branch -vv --all", "git branch --list", "git remote -v",
 ])
 def test_a_reviewer_can_read_through_the_shell(host, command):
     host.prompt(REVIEW)
@@ -1142,7 +1158,7 @@ def test_a_reviewer_can_read_through_the_shell(host, command):
 
 
 @pytest.mark.parametrize("command", [
-    "echo x > a.py", "git commit -m x", "git -C . status", "git diff --output=a", "git diff --outp a", 'git diff "--out"put=a',
+    "echo x > a.py", "git commit -m x", "git diff --output=a", "git diff --outp a", 'git diff "--out"put=a',
     "git diff --out\\put=a", "git diff --ext-diff", "git grep -Oless x", "git grep --open-files-in-pager=x y", "rg --pre x y",
     "cat a | tee b", "cat a & rm b", "cat $(rm a)", "cat `rm a`", "cat a\nrm b", "ls;", "", "sed -i s/a/b/ a", "find . -delete",
     "sed -n 1p -i a", "sed -n '1p' \"-\"i a", "sed -n '1,5w b' a", "sed -n 1e a", "sed -n -f a b", "sed -n 1p *", "sed 1p a", "sed -n",
@@ -1150,12 +1166,12 @@ def test_a_reviewer_can_read_through_the_shell(host, command):
     "Get-Content a | Select-Object { rm b }", "Get-Content a | Out-File b", "sort -o a b",
     "sed -n 1p a,-i", "sed -n 1p 'a',-i", "sed -n 1p a,'-i'", "find .,-delete", "find . -name a,-delete", "git diff a,--output=b",
     "rg x a,--pre=b", "sed -n 1p ^-i a", "find . ^-delete", "git diff --o^utput=a", "git diff ^--output=a",
-    "pytest", "cat a 2>b", "cat a 2>&1x", "Get-Content a | Set-Content b", "ls (rm a)", "& rm a",
+    "pytest -p example", "cat a 2>b", "cat a 2>&1x", "Get-Content a | Set-Content b", "ls (rm a)", "& rm a",
     # Quotes that end earlier in one shell than in another, or that still run something.
     'echo \\"; rm x; echo "a"', 'echo "a\u201d; rm x; echo \u201cb"', 'echo "$(rm x)"', 'echo "a" ; rm x ; echo "b"',
     "echo \"it's\"; rm x; echo 'a'", 'git log --% "a\' | rm x \'"', "git branch new", "git branch --show-current new",
     "git branch -D old", "git branch -a -d old", "git branch -m new", "git branch -r -d origin/old", "git branch -av new",
-    "git remote add x y", "git remote -v update", "git remote prune origin", "git branch", "git branch --edit-description",
+    "git remote add x y", "git remote -v update", "git remote prune origin", "git branch --edit-description",
     "git --no-pager commit", 'git diff "--output=a|b"', 'echo "a; rm x',
 ])
 def test_the_user_decides_about_other_shell_commands(host, command):
@@ -1176,7 +1192,8 @@ def test_a_limited_session_can_finish_but_not_lift_its_limits(host):
         assert host.policy("Bash", command=command)[0] == "ask"
     host.command("complete", "--session", SESSION, "--outcome", "passed")
     host.assign("src/")
-    assert host.policy("Bash", command=lift)[0] == "ask"
+    assert host.policy("Bash", command=lift)[0] is None  # Already the implementer in src/.
+    assert host.policy("Bash", command=lift.replace("role-implementer", "role-reviewer"))[0] is None
     assert host.policy("Bash", command="pytest > log")[0] is None
 
 
@@ -1238,11 +1255,11 @@ def test_a_read_only_session_is_told_so_in_its_notes(host):
     assert "Edit only these" in adapter.context(SESSION, state, reply | paths | {"docs_only": True})
 
 
-def test_assign_always_asks_and_requires_a_studio_ticket(host):
+def test_assign_requires_a_studio_ticket(host):
     host.prompt()
     command = host.adapter().command("assign", "--session", SESSION, '--paths "src/units/,tests/"')
     decision, reason = host.policy("Bash", command=command)
-    assert decision == "ask" and "src/units/ and tests/" in reason
+    assert decision == "deny" and "Studio ticket" in reason
     for other in ("$folder", "`pwd`", "src/;echo x", "src/ > file"):
         assert "could go around" in host.policy("Bash", command=command.replace("tests/", other))[1]
     assert host.policy("Bash", command="python -m pipeline.session_hook assign --session x --assigned-paths src/")[0] == "ask"
@@ -1363,8 +1380,20 @@ def test_a_handoff_records_the_work_and_applies_the_next_roles_limits(host):
                                 "--assigned-paths", "src/")
     assert code == 0 and "Build it" in output.out and '["src/"]' in output.out
     assert host.runs()[before]["role_id"] == "role-coordinator" and host.runs()[before]["outcome"] == "passed"
-    assert host.session()["role_id"] == "role-implementer"
-    assert host.policy("Edit", file_path="src/a.py")[0] is None and host.policy("Edit", file_path="a.py")[0] == "deny"
+    assert "realityrode:rr-implementer" in output.out and "## Injected Notes" not in output.out
+    assert host.session()["role_id"] == "role-coordinator"
+    assert host.policy("Edit", file_path="src/a.py")[0] == "deny"
+    agent = {"agent_type": "realityrode:rr-implementer", "agent_id": AGENT}
+    assert "Build it" in context(host.fire("SubagentStart", **agent))
+    child = host.session(CHILD)
+    assert child["role_id"] == "role-implementer" and child["step"] == 2
+    assert child["workflow_run_id"] == SESSION and child["assigned_paths"] == ["src/"]
+    assert "role_changes" not in child
+    call = {"tool_name": "Edit", "cwd": str(host.project), **agent}
+    assert host.fire("PreToolUse", tool_input={"file_path": "src/a.py"}, **call) == {}
+    assert host.fire("PreToolUse", tool_input={"file_path": "a.py"}, **call)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    host.fire("SubagentStop", **agent)
+    assert host.runs()[-1]["role_id"] == "role-implementer" and CHILD in host.runs()[-1]["id"]
 
 
 def test_the_last_handoff_publishes_nothing_and_ends_edit_rights(host, monkeypatch):
@@ -1377,6 +1406,8 @@ def test_the_last_handoff_publishes_nothing_and_ends_edit_rights(host, monkeypat
         assert code == 0, output.err
         if "workflow is complete" in output.out:
             break
+        role = host.session()["delegated"]["role"]
+        assert host.command("role", "--session", SESSION, "--role", role)[0] == 0
     assert host.session()["completed"] and set(calls) <= {"dry_run"}
     assert host.policy("Edit", file_path="a.py")[0] == "deny"
     assert host.command("new-task", "--session", SESSION, "--task", "Implement the next form")[0] == 0
@@ -1405,7 +1436,8 @@ def test_a_completed_workflow_also_stops_the_sessions_agents(host):
     call = {"tool_name": "Edit", "tool_input": {"file_path": "a.py"}, **agent}
     assert host.fire("PreToolUse", **call) == {}
     while "workflow is complete" not in host.command("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Next")[1].out:
-        pass
+        role = host.session()["delegated"]["role"]
+        assert host.command("role", "--session", SESSION, "--role", role)[0] == 0
     assert host.fire("PreToolUse", **call)["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
@@ -1428,10 +1460,123 @@ def test_a_request_for_two_reviews_tells_the_user_about_the_second(host):
     assert host.session()["role_id"] == "role-security-reviewer"
     assert "Tell the user" in text and "Start another session for role-reviewer" in text
 
+def test_delivery_marks_only_changes_in_this_chat(host):
+    host.prompt("hi")
+    host.prompt(FIRST_REQUEST)
+    assert host.session()["role_changes"][-1]["cause"] == "automatic"
+    host.command("role", "--session", SESSION, "--role", "role-reviewer")
+    assert host.runs()[-1]["role_changes"][-1]["cause"] == "automatic"
+    assert host.session()["role_changes"][-1]["cause"] == "role"
+    before = host.session()["role_changes"]
+    host.prompt("One more detail")
+    assert host.command("role", "--session", SESSION, "--role", "role-missing")[0] != 0
+    assert host.session()["role_changes"] == before
+    assert host.command("new-task", "--session", SESSION, "--task", FIRST_REQUEST)[0] == 0
+    [change] = host.session(SESSION + "-task-2")["role_changes"]
+    assert change["previous_role"] == "role-reviewer" and change["cause"] == "new-task"
+
+
+def test_named_agent_correction_precedes_delivery(host):
+    host.prompt()
+    host.fire("SubagentStart", agent_type="realityrode:rr-reviewer", agent_id=AGENT)
+    assert host.session(CHILD)["delivered_role"] == "role-reviewer"
+    assert "role_changes" not in host.session(CHILD)
+
+
+def test_delegated_feature_and_followup_stay_with_the_worker(host):
+    host.prompt()
+    session = Path(host.adapter().load(SESSION)["session_file"])
+    source = host.session()
+    source["feature"] = {"id": "f-" + "a" * 20, "name": "Search"}
+    session.write_text(json.dumps(source), encoding="utf-8")
+    command = ("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Run tests")
+    code, output = host.command(*command)
+    assert code == 0 and "rr-tester" in output.out
+    agent = {"agent_id": AGENT, "agent_type": "rr-tester"}
+    host.fire("SubagentStart", **agent)
+    host.fire("SubagentStop", **agent)
+    assert CHILD in context(host.prompt("Also check the edge case"))
+    host.fire("SubagentStart", **agent)
+    assert host.session(CHILD)["feature"] == source["feature"]
+    assert "role_changes" not in host.session(CHILD)
+    host.fire("SubagentStop", **agent)
+    code, output = host.command(*command)
+    assert code == 0 and "rr-reviewer" in output.out and CHILD in output.out
+    host.fire("SubagentStart", agent_id="review", agent_type="rr-reviewer")
+    reviewer = host.session(SESSION + "-review")
+    assert reviewer["feature"] == source["feature"] and reviewer["step"] == 4
+    assert reviewer["workflow_run_id"] == SESSION and "role_changes" not in reviewer
+
+
+def test_handoff_retry_waits_for_the_named_agent(host):
+    host.prompt()
+    command = ("handoff", "--session", SESSION, "--outcome", "passed")
+    assert "rr-tester" in host.command(*command, "--text", "First", "--assigned-paths", "src/")[1].out
+    runs = host.runs()
+    code, output = host.command(*command, "--text", "Second", "--acceptance", "Check", "--assigned-paths", "tests/")
+    assert code == 0 and "rr-tester" in output.out
+    brief = json.loads(output.out.splitlines()[-1])
+    assert brief["handoff"] == "Second" and brief["acceptance"] == "Check"
+    assert brief["assigned_paths"] == ["tests/"]
+    assert json.loads(host.command(*command)[1].out.splitlines()[-1]) == brief
+    assert host.runs() == runs
+    agent = {"agent_id": AGENT, "agent_type": "rr-tester"}
+    host.fire("SubagentStart", **agent)
+    assert host.session(CHILD)["handoff"] == "Second" and host.session(CHILD)["assigned_paths"] == ["tests/"]
+    host.fire("SubagentStop", **agent)
+    assert "rr-reviewer" in host.command(*command, "--text", "Ready")[1].out
+    assert "rr-reviewer" in host.command(*command, "--text", "Retry review")[1].out
+    assert host.session(CHILD)["delegated"]["handoff"] == "Retry review"
+
+
+def test_role_takes_back_delegated_edits(host):
+    host.assign("src/")
+    assert host.command("role", "--session", SESSION, "--role", "role-coordinator")[0] == 0
+    assert host.command("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Build")[0] == 0
+    decision, reason = host.policy("Edit", file_path="src/a.py")
+    assert decision == "deny" and "rr-implementer" in reason
+    assert "Start" in reason and "follow-up" in reason and "`role`" in reason
+    assert host.command("role", "--session", SESSION, "--role", "role-implementer")[0] == 0
+    assert host.policy("Edit", file_path="src/a.py")[0] is None
+    assert host.policy("Edit", file_path="other.py")[0] == "deny"
+    change = host.session()["role_changes"][-1]
+    assert change["cause"] == "role" and change["previous_role"] == "role-coordinator"
+    assert change["new_role"] == "role-implementer"
+
+
+def test_direct_child_handoff_locks_parent_before_child(host, monkeypatch):
+    from contextlib import contextmanager
+
+    host.prompt()
+    host.fire("SubagentStart", agent_id=AGENT, agent_type="rr-tester")
+    lock, save = claude_hook.Adapter.lock, claude_hook.Adapter.save
+    held = []
+
+    @contextmanager
+    def checked_lock(adapter, key):
+        if key == SESSION and SESSION not in held:
+            assert CHILD not in held
+        with lock(adapter, key):
+            held.append(key)
+            try:
+                yield
+            finally:
+                held.pop()
+
+    def checked_save(adapter, key, state):
+        assert key in held
+        save(adapter, key, state)
+
+    monkeypatch.setattr(claude_hook.Adapter, "lock", checked_lock)
+    monkeypatch.setattr(claude_hook.Adapter, "save", checked_save)
+    assert host.command("handoff", "--session", CHILD, "--outcome", "passed", "--text", "Review")[0] == 0
+    assert host.adapter().load(SESSION)["handoff_source"] == CHILD
+    assert "rr-reviewer" in host.policy("Edit", file_path="src/a.py")[1]
+
 
 def test_chat_feature(host):
     hint = f'feature --session {SESSION} --name "<name or id>"'
-    assert hint in context(host.prompt())
+    assert hint + " --new" in context(host.prompt())
     assert "feature --session" not in context(host.fire("SubagentStart"))
     command = ("feature", "--session", SESSION, "--name")
     code, result = host.command(*command, "Login form", "--new")
@@ -1451,3 +1596,49 @@ def test_chat_feature(host):
     assert host.session()["feature"] == feature
     assert host.command(*command, feature["id"])[0] == 0
     assert host.session(SESSION + "-task-2")["feature"] == feature
+
+
+def test_feature_named_while_the_next_step_waits(host):
+    agent = {"agent_id": AGENT, "agent_type": "rr-tester"}
+    host.prompt()
+    command = ("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Run tests")
+    hint = f'feature --session {SESSION} --name "<name or id>"'
+    assert hint in host.command(*command)[1].out
+    assert host.policy("Edit", file_path="src/a.py")[0] == "deny"
+    name = host.adapter().command("feature", f"--session {SESSION}", '--name "Login form"', "--new")
+    assert host.policy("Bash", command=name)[0] is None
+    assert host.command("feature", "--session", SESSION, "--name", "Login form", "--new")[0] == 0
+    host.fire("SubagentStart", **agent)
+    assert host.session(CHILD)["feature"] == host.session()["feature"]
+    host.fire("SubagentStop", **agent)
+    assert hint not in host.command(*command)[1].out
+
+
+@pytest.mark.parametrize("started", [False, True])
+def test_taking_work_back_gives_nothing_new(host, started):
+    host.assign("src/")
+    handoff = ("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Check")
+    assert host.policy("Bash", command=host.adapter().command(*handoff))[0] is None
+    assert "rr-tester" in host.command(*handoff)[1].out
+    if started:
+        host.fire("SubagentStart", agent_id=AGENT, agent_type="rr-tester")
+    assert host.policy("Edit", file_path="src/a.py")[0] == "deny"
+    role = host.adapter().command("role", "--session", SESSION, "--role", "role-implementer")
+    assert host.policy("Bash", command=role)[0] is None
+    host.prompt("Act as the implementer")
+    assert not any(name in host.adapter().load(SESSION) for name in claude_hook._HANDOFF_STATE)
+    assert "delegated" not in host.session()
+    assert host.policy("Edit", file_path="src/a.py")[0] is None
+    assert host.policy("Edit", file_path="other.py")[0] == "deny"
+
+
+def test_named_agent_starts_from_a_later_task(host):
+    host.prompt()
+    assert host.command("new-task", "--session", SESSION, "--task", "Implement validation")[0] == 0
+    later = SESSION + "-task-2"
+    assert host.command("role", "--session", SESSION, "--role", "role-implementer")[0] == 0
+    assert "rr-tester" in host.command("handoff", "--session", SESSION, "--outcome", "passed", "--text", "Check")[1].out
+    host.fire("SubagentStart", agent_id=AGENT, agent_type="rr-tester")
+    child, sender = host.session(CHILD), host.session(later)
+    assert child["role_id"] == "role-tester" and child["step"] == sender["step"] + 1
+    assert child["workflow_run_id"] == sender["workflow_run_id"] and child["handoff"] == "Check"

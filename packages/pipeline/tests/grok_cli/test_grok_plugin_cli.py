@@ -215,7 +215,7 @@ def test_an_edit_in_the_first_reply_waits_too(grok, installed):
 
 def test_the_session_can_complete_its_task_and_change_role(grok, checkout, installed):
     def command(request, name):
-        line = next(line for line in request.sent.splitlines() if f" {name} " in line and "run `" in line)
+        line = next(line for line in request.sent.splitlines() if f" {name} --session " in line and "run `" in line)
         return line.split("run `")[1].split("`")[0]
 
     def script(request):
