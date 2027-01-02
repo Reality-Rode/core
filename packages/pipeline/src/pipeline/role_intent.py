@@ -3,12 +3,13 @@
 import re
 
 
+GUIDANCE_SIGNAL = "request:guidance"
 _LEAD = re.compile(
     r"(?:(?:(?:hi|hello|hey)(?: (?:there|codex|claude|grok))?|okay|ok|thanks|please|now|instead|"
     r"just|only|(?:can|could|would|will) you|(?:i|we) (?:need|want) you to|"
     r"i(?:['’]d| would) like you to)[,.!]*\s+)+"
 )
-_CLAUSE = re.compile(r"([.!?]+(?=\s|$)|[;,\n]+|\b(?:and|or|then|also|but)\s+)")
+_CLAUSE = re.compile(r"([.!?]+(?=\s|$)|[;,]|\r?\n(?:[^\S\r\n]*\r?\n)*|\b(?:and|or|then|also|but)\s+)")
 _ADDRESSED = re.compile(r"(?:please|(?:can|could|would|will) you|(?:i|we) (?:need|want) you to)\b")
 _CONDITION = re.compile(
     r"(?:if (?:needed|necessary|required|appropriate|possible|you can|need be)|"
@@ -20,16 +21,20 @@ _CHANGING = (
     r"implement|import|integrate|merge|migrate|modify|patch|refactor|remove|rename|repair|replace|"
     r"resolve|rewrite|update|wire up|write)"
 )
+_QUESTION_WORD = r"(?:how|what|why|where|when|which|who|whether)"
+_QUESTION_AUX = r"(?:am|are|can|could|did|do|does|had|has|have|is|might|should|to|was|were|will|would)"
+_EXPLANATION = r"(?:explain|describe|clarify|summari[sz]e)"
+_GUIDANCE_PREFIX = rf"(?:(?:show|tell)\s+(?:me|us)|{_EXPLANATION}|help\s+(?:me|us)\s+understand)\s+"
 _ACTIONS = {
     "planning": (
         rf"(?:plan(?! (?:on|of)\b)|outline|sketch|map out|lay out){_OBJECT}|"
+        rf"(?P<question>(?:{_GUIDANCE_PREFIX})?{_QUESTION_WORD}\s+"
+        rf"(?:{_QUESTION_AUX}|(?:i|we|you)(?:['’](?:d|ll)|\s+{_QUESTION_AUX}))\b|"
+        r"(?:is\s+it|would\s+it\s+be)\s+possible\s+to\b|(?:can|could|may|should|would)\s+(?:i|we)\b)|"
+        rf"(?P<advice>{_GUIDANCE_PREFIX}{_QUESTION_WORD}\b|{_EXPLANATION}{_OBJECT}|"
+        r"suggest (?:\w+ ){0,5}?(?:fix|solution)\b)|"
         r"(?:design|draft|prepare|propose|suggest) (?:\w+ ){0,5}?"
-        r"(?:plan|outline|roadmap|strategy|technical design|proposal|approach|fix|solution)\b|"
-        r"(?P<question>(?:(?:show|tell) me |(?:explain|describe) (?=how ))?"
-        r"(?:how|what|why|where|when|which|who) "
-        r"(?:am|are|can|could|did|do|does|had|has|have|is|might|should|to|was|were|will|would)\b|"
-        r"(?:is it|would it be) possible to\b|(?:can|could|may|should|would) (?:i|we)\b)|"
-        rf"(?:explain|describe|summari[sz]e){_OBJECT}"
+        r"(?:plan|outline|roadmap|strategy|technical design|proposal|approach|fix|solution)\b"
     ),
     "coordination": (
         rf"(?:coordinate|delegate|orchestrate){_OBJECT}|"
@@ -62,8 +67,8 @@ def _command(text: str) -> str:
     return text
 
 
-def leading_request(task: str) -> tuple[str, str] | None:
-    """Return the family and cue for a clear request with no competing action."""
+def leading_request(task: str) -> tuple[str, str, str] | None:
+    """Return the family, cue, and signal for a clear request with no competing action."""
     opening = _command(task.lower())
     for family, pattern in _COMMANDS.items():
         if match := pattern.match(opening):
@@ -72,9 +77,10 @@ def leading_request(task: str) -> tuple[str, str] | None:
         return None
 
     question = match.lastgroup == "question"
+    signal = GUIDANCE_SIGNAL if question or match.lastgroup == "advice" else f"request:{family}"
     clauses = _CLAUSE.split(opening[match.end():])
     for separator, clause in zip(clauses[1::2], clauses[2::2]):
-        if separator[0] in ".!?;\n":
+        if separator[0] in ".!?;" or separator.count("\n") > 1:
             question = False
         command = clause.lstrip()
         if condition := _CONDITION.match(command):
@@ -88,4 +94,4 @@ def leading_request(task: str) -> tuple[str, str] | None:
             other != family and pattern.match(command) for other, pattern in _COMMANDS.items()
         ):
             return None
-    return family, match[0]
+    return family, match[0], signal

@@ -38,6 +38,7 @@ from . import session_end
 from .claude_agents import agent_name, role_of
 from .claude_usage import context_tokens
 from .provider_preference import EXCEPTION_VARIABLE, refusal
+from .role_intent import GUIDANCE_SIGNAL
 from .org_resolver import find_code_root
 from .records_location import record_root, superseded
 from .redaction import redact_text
@@ -314,7 +315,8 @@ class Adapter:
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 reply = self.switch(key, state, fallback_role)
             if (not parent and "assigned_paths" not in reply and not limited
-                    and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
+                    and (float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD
+                         or GUIDANCE_SIGNAL in (reply.get("suggestion_signals") or []))):
                 state["default_role"] = _place(reply)  # `context` saves it.
         if not parent:
             from . import manager_session
@@ -384,7 +386,8 @@ class Adapter:
                 # hold a doubt, so they have to agree.
                 sure = (sure and found.get("may_edit") is True and not limited and opens_with_a_change(opening)
                         and (typed.strip() == opening or suggest(typed)[0].get("may_edit") is True))
-            elif opening.lower().startswith("thank") and not limited:
+            elif not limited and (opening.lower().startswith("thank")
+                                  or GUIDANCE_SIGNAL in (found.get("matched_signals") or [])):
                 sure = False
             if not sure and not limited:
                 return None

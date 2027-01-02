@@ -7,6 +7,7 @@ import pytest
 
 from pipeline import session_hook
 from pipeline.team_directories import TeamRoute
+from test_claude_hook import host as claude_host
 
 
 KNOWLEDGE = Path(__file__).resolve().parents[3] / "knowledge"
@@ -31,7 +32,7 @@ def admit(tmp_path):
 @pytest.mark.parametrize("provider", ["openai", "anthropic", "xai"])
 @pytest.mark.parametrize(("task", "role", "family"), [
     ("Plan the implementation of the new export feature.", "role-planner", "planning"),
-    ("How would you fix the login bug?", "role-planner", "planning"),
+    ("How would you fix the login bug?", "role-planner", "guidance"),
     ("Coordinate the engineering team and have them fix the failing tests.", "role-coordinator", "coordination"),
     ("Review the implementation plan, do not edit any files.", "role-reviewer", "review"),
 ])
@@ -49,11 +50,18 @@ def test_auto_admission_prioritizes_the_requested_action(admit, provider, task, 
     ("How can we fix the login?", "role-planner"),
     ("How do I fix the login button?", "role-planner"),
     ("How do I fix this bug and add a test?", "role-planner"),
+    ("How do I fix this bug\nand add a test?", "role-planner"),
+    ("How\ncan I fix the login page and\nupdate its tests?", "role-planner"),
+    ("How do I\nfix the login page and add a test?", "role-planner"),
     ("How can I fix the login page and update its tests?", "role-planner"),
     ("How can I fix login.py and update its tests?", "role-planner"),
     ("Can I fix the login by changing a setting?", "role-planner"),
     ("Please explain how to implement the export fix.", "role-planner"),
     ("Please explain how to fix the export and update its tests.", "role-planner"),
+    ("Tell me how I can fix the bug.", "role-planner"),
+    ("Explain how I can fix the bug and add a test.", "role-planner"),
+    ("Could you please tell me how we could fix the export\nand update its tests?", "role-planner"),
+    ("Could you help me understand how I can fix the bug?", "role-planner"),
     ("Can you suggest a fix for the login bug?", "role-planner"),
     ("Explain why this fix works.", "role-planner"),
     ("Why does the build fail?", "role-planner"),
@@ -86,6 +94,11 @@ def test_action_variants_and_limits_stay_read_only(admit, task, role):
     "How do I fix this bug? Add a test for it.",
     "How do I fix this bug, and can you add a test?",
     "How do I fix this bug and then please add a test?",
+    "Tell me how I can fix the bug. Add a test for it.",
+    "Explain why the fix works and apply it.",
+    "Explain how I can fix it and, where appropriate, please add a test.",
+    "How do I fix the bug\nPlease add a test.",
+    "How do I fix the bug\n\nAdd a test.",
     "Research alternatives and draft a technical design proposal.",
     "The implementation plan needs review.",
     "The test suite failed on the implementation.",
@@ -113,6 +126,27 @@ def test_polite_question_asking_the_assistant_to_make_a_fix_keeps_the_editor(adm
     admitted = admit("Can you fix the login bug?")
     assert admitted["role_id"] == "role-implementer"
     assert "edit-code" not in admitted["forbidden"]
+
+
+@pytest.mark.parametrize("start_with_greeting", [False, True])
+@pytest.mark.parametrize("task", [
+    "Could you explain how I can fix the login bug?",
+    "Can you suggest a fix for the login bug?",
+])
+def test_claude_guidance_keeps_the_planner_provisional(claude_host, start_with_greeting, task):
+    if start_with_greeting:
+        claude_host.prompt("Hi")
+    claude_host.prompt(task)
+    assert claude_host.session()["role_id"] == "role-planner"
+    assert "edit-code" in claude_host.session()["forbidden"]
+    claude_host.prompt("Can you fix the login bug?")
+    assert claude_host.session()["role_id"] == "role-implementer"
+
+
+def test_claude_direct_planning_request_keeps_its_role(claude_host):
+    claude_host.prompt("Plan the implementation of the export feature.")
+    claude_host.prompt("Can you fix the login bug?")
+    assert claude_host.session()["role_id"] == "role-planner"
 
 
 def test_explicit_role_keeps_precedence(admit):
