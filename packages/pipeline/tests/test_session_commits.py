@@ -1,5 +1,4 @@
 """Commits that a Studio session brings in are traced to the sessions that made them."""
-import os
 import subprocess
 
 import pytest
@@ -169,8 +168,12 @@ def test_what_a_log_message_means(message, kind):
 def test_a_subject_in_another_encoding(trees):  # noqa: F811
     _, project, org, (one, _) = trees
     git(one, "commit", "-q", "--allow-empty", "-m", "Plain")
-    subprocess.run([b"git", b"-C", os.fsencode(one), b"-c", b"user.name=T", b"-c", b"user.email=t@example.invalid",
-                    b"commit", b"--allow-empty", b"-qm", b"caf\xe9"], check=True)
+    subprocess.run(["git", "-C", str(one), "-c", "user.name=T", "-c", "user.email=t@example.invalid",
+                    "-c", "i18n.commitEncoding=ISO-8859-1", "commit", "--allow-empty", "-q", "-F", "-"],
+                   input=b"caf\xe9\n", check=True)
+    raw_commit = subprocess.run(["git", "-C", str(one), "cat-file", "commit", "HEAD"],
+                                check=True, capture_output=True).stdout
+    assert raw_commit.endswith(b"\n\ncaf\xe9\n")
     start(trees)
     git(project, "merge", "-q", "--ff-only", "one")
     own = commit(project, "src/a.py")
