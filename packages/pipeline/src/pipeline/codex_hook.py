@@ -13,9 +13,11 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import time
 from typing import Any
 
 from . import claude_hook, usage
+from .redaction import redact_text
 
 # Registered hooks disable Codex's hook limit, so this is the only limit on hook context.
 # Command output must also fit within Codex's default tool output limit.
@@ -31,6 +33,31 @@ _POSSIBLE = re.compile(_PATCHED.pattern.replace("^", r"^\s*", 1), re.MULTILINE)
 # Codex applies this form itself. The quotes keep the shell from changing the text.
 _SHELL_PATCH = re.compile(r"\s*apply_?patch <<(['\"])(\w+)\1\n(.*\n)\2\s*", re.DOTALL)
 _ALLOWED = re.compile(r"[ ]{0,3}(?P<quote>\x60?)allow (?P<code>[0-9a-f]{8})(?P=quote)\.?\s*", re.IGNORECASE)
+_APPROVAL_REPLY = re.compile(
+    r" *(?P<quote>\x60?)(?P<decision>Approve|Decline) (?P<label>[\w. -]+) request (?P<number>[1-9][0-9]{0,15})(?P=quote)\.? *",
+    re.IGNORECASE,
+)
+_APPROVAL_TTL = 15 * 60
+_APPROVAL_LABELS = {"assign": "folder assignment", "role": "role change", "new-task": "new task", "handoff": "handoff"}
+_APPROVAL_SCOPE = "Approval covers this exact call until the task or role changes."
+_DECLINED = "The user declined this RealityRode request."
+_NATIVE_APPROVAL = re.compile(r"realityrode-approval-([1-9][0-9]{0,15})")
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _approval_question(number: str, details: str) -> dict[str, Any]:
+    return {"questions": [{
+        "id": f"realityrode-approval-{number}",
+        "header": "RealityRode approval",
+        "question": f"{details}\n{_APPROVAL_SCOPE}",
+        "options": [
+            {"label": "Approve", "description": "Allow this exact call."},
+            {"label": "Decline", "description": "Keep this call blocked."},
+        ],
+    }]}
 
 
 class AskInChat(claude_hook.Adapter):
@@ -39,21 +66,24 @@ class AskInChat(claude_hook.Adapter):
     permission_note = ""
 
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
+        self.permission_note = self._approval_reply(event)
+        reply = super().prompt(event)
+        if not self.permission_note:
+            return reply
+        context = (reply.get("hookSpecificOutput") or {}).get("additionalContext")
+        return {**reply, **claude_hook._context_reply(event, "\n\n".join(filter(None, (context, self.permission_note))))}
+
+    def _approval_reply(self, event: dict[str, Any]) -> str:
         allowed = _ALLOWED.fullmatch(str(event.get("prompt") or ""))
         key = claude_hook._identifier(event, "session_id")
-        self.permission_note = ""
         if allowed and not event.get("agent_id"):
             with self.lock(key):
                 state = self.load(key)
                 if state and not state.get("parent") and (action := state.get("pending", {}).pop(allowed["code"].lower(), None)):
                     state["allowed"] = [*state.get("allowed", []), action]
                     self.save(key, state)
-                    self.permission_note = _PERMISSION
-        reply = super().prompt(event)
-        if not self.permission_note:
-            return reply
-        context = (reply.get("hookSpecificOutput") or {}).get("additionalContext")
-        return {**reply, **claude_hook._context_reply(event, "\n\n".join(filter(None, (context, self.permission_note))))}
+                    return _PERMISSION
+        return ""
 
     def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
         """Refuse the call until the user allows it in a message."""
@@ -82,17 +112,8 @@ class AskInChat(claude_hook.Adapter):
                 return {}
             pending = owner.setdefault("pending", {})
             code = next((code for code, request in pending.items() if request == action), None)
-            if not code and shell and "could go around" in reason:
-                attempts = owner.setdefault("simplify", [])
-                if action not in attempts:
-                    attempts.append(action)
-                    del attempts[:-64]
-                    self.save(key, owner)
-                    return claude_hook._decision("deny", (
-                        "RealityRode can't tell that this command only reads. Try plain separate commands "
-                        "such as Get-Content, Get-ChildItem, Select-String, cat, rg, git status, git log, "
-                        "git show, git diff or plain test runs. These need no approval. "
-                        "Running exactly the same command again will ask the user for approval."))
+            if not code and shell and (simplify := self._simplify(key, owner, action, reason)):
+                return simplify
             if not code:
                 code = secrets.token_hex(4)
                 while code in pending:
@@ -105,6 +126,21 @@ class AskInChat(claude_hook.Adapter):
         elif not (args and args.event in ("assign", "role", "new-task", "handoff")):  # Their reason says it all.
             reason = claude_hook._show_command(event, reason)
         return claude_hook._decision("deny", f"{reason}\nSend only `allow {code}` to approve.")
+
+    def _simplify(self, key: str, owner: dict[str, Any], action: str, reason: str) -> dict[str, Any]:
+        if "could go around" not in reason:
+            return {}
+        attempts = owner.setdefault("simplify", [])
+        if action in attempts:
+            return {}
+        attempts.append(action)
+        del attempts[:-64]
+        self.save(key, owner)
+        return claude_hook._decision("deny", (
+            "RealityRode can't tell that this command only reads. Try plain separate commands "
+            "such as Get-Content, Get-ChildItem, Select-String, cat, rg, git status, git log, "
+            "git show, git diff or plain test runs. These need no approval. "
+            "Running exactly the same command again will ask the user for approval."))
 
     def _is_doctor(self, command: str) -> bool:
         """The check that the user runs through the plugin."""
@@ -171,6 +207,169 @@ class Adapter(AskInChat):
     def __init__(self, args: argparse.Namespace) -> None:
         super().__init__(args)
         self.full_context = getattr(args, "full_context", False) or getattr(args, "event", None) in ("role", "handoff", "new-task")
+
+    def _approval_reply(self, event: dict[str, Any]) -> str:
+        # UserPromptSubmit provides a user message. Tool results and JSON embedded in
+        # the message have no authority to approve a pending call.
+        prompt = event.get("prompt")
+        reply = _APPROVAL_REPLY.fullmatch(prompt) if isinstance(prompt, str) else None
+        if not reply or event.get("agent_id"):
+            return ""
+        key = claude_hook._identifier(event, "session_id")
+        with self.lock(key):
+            state = self.load(key)
+            if not state or state.get("parent"):
+                return ""
+            request = state.get("approvals", {}).get(reply["number"])
+            if not self._pending_approval(request) or request["label"].casefold() != reply["label"].casefold():
+                return ""
+            request["decision"] = reply["decision"].lower()
+            self.save(key, state)
+        if request["decision"] == "decline":
+            return f"{_DECLINED} Do not retry the call."
+        return _PERMISSION
+
+    @staticmethod
+    def _pending_approval(request: dict[str, Any] | None) -> bool:
+        return bool(request and not request.get("decision") and request["expires"] > time.time())
+
+    def _native_approval(self, event: dict[str, Any], *, answered: bool = False) -> dict[str, Any]:
+        if event.get("tool_name") != "request_user_input":
+            return {}
+        arguments = event.get("tool_input")
+        questions = arguments.get("questions") if isinstance(arguments, dict) else None
+        if not isinstance(questions, list):
+            return {}
+        for question in questions:
+            if isinstance(question, dict) and (match := _NATIVE_APPROVAL.fullmatch(str(question.get("id") or ""))):
+                break
+        else:
+            return {}
+        denied = claude_hook._decision("deny", "This RealityRode approval question could not be verified. Use the chat reply.")
+        if event.get("agent_id") or not all(isinstance(value, str) and value for value in
+                                           (event.get("turn_id"), event.get("tool_use_id"))):
+            return {} if answered else denied
+        key = claude_hook._identifier(event, "session_id")
+        call = _digest([key, event["turn_id"], event["tool_use_id"], arguments])
+        with self.lock(key):
+            state = self.load(key)
+            request = state.get("approvals", {}).get(match[1]) if state and not state.get("parent") else None
+            if not self._pending_approval(request) or request.get("question") != _digest(arguments):
+                return {} if answered else denied
+            if not answered:
+                if request.get("question_call") not in (None, call):
+                    return denied
+                request["question_call"] = call
+                self.save(key, state)
+                return {}
+            if request.get("question_call") != call:
+                return {}
+            # Only the host's PostToolUse response is considered. Never use answer
+            # fields supplied alongside the model-generated question.
+            response = event.get("tool_response")
+            try:
+                result = json.loads(response) if isinstance(response, str) else None
+            except ValueError:
+                result = None
+            request["question_call"] = "closed"
+            for decision, note in (("Approve", _PERMISSION),
+                                   ("Decline", f"{_DECLINED} Do not retry the call.")):
+                if result == {"answers": {match[0]: {"answers": [decision]}}}:
+                    request["decision"] = decision.lower()
+                    self.save(key, state)
+                    return claude_hook._context_reply(event, note)
+            self.save(key, state)
+        return {}
+
+    def _next_approval_number(self) -> str:
+        # A reply copied from another chat cannot accidentally match its local request.
+        # This counter is shared across the Codex chats in this installation.
+        identifier = "approval-sequence"
+        path = self.root / f"{identifier}.json"
+        with self.lock(identifier):
+            try:
+                number = json.loads(path.read_text(encoding="utf-8")) + 1
+            except FileNotFoundError:
+                number = 1
+            usage.atomic(path, number)
+        return str(number)
+
+    def ask(self, event: dict[str, Any], state: dict[str, Any] | None, reason: str) -> dict[str, Any]:
+        if not state:
+            return super().ask(event, state, reason)
+        tool = event["tool_name"]
+        arguments = event.get("tool_input") or {}
+        shell = tool in claude_hook._SHELL_TOOLS
+        args = self._arguments(arguments.get("command") or "") if shell else None
+        if args and args.event in _APPROVAL_LABELS:
+            # Preserve option values while allowing another spelling of the same adapter command.
+            arguments = {**arguments, "command": [self.command(), vars(args)]}
+        folder = event.get("call_folder") or event.get("cwd")
+        actor = claude_hook._actor(event)
+        key = state["parent"] or actor
+        with self.lock(key):
+            owner = self._admitted(key)
+            call = [event["session_id"], event.get("agent_id"), state["harness_session"], state.get("role"),
+                    state.get("approval_revision"),
+                    owner["harness_session"], owner.get("role"), tool, folder, arguments, reason]
+            action = _digest(call)
+            now = time.time()
+            existing = owner.get("approvals", {})
+            requests = {number: request for number, request in existing.items()
+                        if request.get("decision") or request["expires"] > now}
+            number = next((number for number, request in requests.items() if request["action"] == action), None)
+            if number is None:
+                if shell and (simplify := self._simplify(key, owner, action, reason)):
+                    return simplify
+                number = self._next_approval_number()
+                label, details = self._approval_description(event, args, reason, folder)
+                requests[number] = {"action": action, "label": label, "expires": now + _APPROVAL_TTL,
+                                    "question": _digest(_approval_question(number, details))}
+                owner["approvals"] = requests
+                self.save(key, owner)
+            else:
+                decision = requests[number].get("decision")
+                if decision == "approve":
+                    return {}
+                if decision == "decline":
+                    return claude_hook._decision("deny", _DECLINED)
+                label, details = self._approval_description(event, args, reason, folder)
+        return claude_hook._decision("deny", (
+            f"{details}\n{_APPROVAL_SCOPE}\n"
+            f"Reply in this chat within 15 minutes with only `Approve {label} request {number}` "
+            f"or `Decline {label} request {number}`. "
+            "If your host explicitly enables synchronous approval questions, see docs/codex-approvals.md."))
+
+    def _approval_description(self, event: dict[str, Any], args: argparse.Namespace | None,
+                              reason: str, folder: str | None) -> tuple[str, str]:
+        tool = event["tool_name"]
+        arguments = event.get("tool_input") or {}
+        reason = redact_text(reason)
+        if tool in claude_hook._SHELL_TOOLS:
+            command = arguments.get("command") or ""
+            if args and args.event in _APPROVAL_LABELS:
+                label = _APPROVAL_LABELS[args.event]
+                if args.event == "role":
+                    role = redact_text(args.role)
+                    if re.fullmatch(r"[\w.-]{1,80}", role):
+                        label += f" to {role}"
+                elif args.event == "new-task":
+                    reason += f"\nRequested task {redact_text(args.task)}"
+                return label, reason
+            program = re.match(r"\s*([A-Za-z][\w.-]{0,47})(?=\s|$)", redact_text(command))
+            label = f"run {program[1]}" if program else "shell command"
+            return label, f"{claude_hook._show_command(event, reason)}\nWorking folder {redact_text(folder or '')}"
+        label = f"call {tool}" if re.fullmatch(r"[\w.-]+", tool) and redact_text(tool) == tool else "tool call"
+        payload = redact_text(json.dumps(arguments, ensure_ascii=True, sort_keys=True)).replace("`", "'")
+        return label, f"{reason}\nTool inputs `{payload}`."
+
+    @staticmethod
+    def _forget_permissions(state: dict[str, Any]) -> bool:
+        previous = AskInChat._forget_permissions(state)
+        requests = state.pop("approvals", None)
+        # Parent-owned approvals must cease to match after a child changes roles.
+        state["approval_revision"] = state.get("approval_revision", 0) + 1
+        return bool(previous or requests or state.get("parent"))
 
     def harness(self, *command: str) -> dict[str, Any]:
         """Name the thread, as Codex does for the commands it runs, so that the harness finds its token use."""
@@ -250,6 +449,8 @@ class Adapter(AskInChat):
         return super().prompt(event)
 
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
+        if decision := self._native_approval(event):
+            return decision
         folder = self.folder(claude_hook._actor(event))
         if folder.is_dir():
             (folder / EDIT_CHECK).touch()  # Shows the doctor that this session's calls are checked.
@@ -267,6 +468,14 @@ class Adapter(AskInChat):
                     "This form of a patch cannot be checked against assigned paths. "
                     "Send it as `apply_patch <<'EOF'` with nothing before or after it."))
         return super().policy(event)
+
+    def tool(self, event: dict[str, Any]) -> dict[str, Any]:
+        reply = super().tool(event)
+        if event.get("hook_event_name") == "PostToolUse":
+            approval = self._native_approval(event, answered=True)
+            if approval:
+                return {**reply, **approval}
+        return reply
 
     def watch(self, event: dict[str, Any], key: str) -> dict[str, Any]:
         self._acknowledge(event, key)

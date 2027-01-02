@@ -24,7 +24,7 @@ def decision(adapter, command, **extra):
     output = adapter.policy(event).get("hookSpecificOutput", {})
     if "only reads" in output.get("permissionDecisionReason", ""):
         output = adapter.policy(event)["hookSpecificOutput"]
-    if "allow " in output.get("permissionDecisionReason", ""):
+    if "Reply in this chat" in output.get("permissionDecisionReason", ""):
         return "ask"
     return output.get("permissionDecision", "run")
 
@@ -95,7 +95,7 @@ def test_refusal_before_approval(adapter, monkeypatch):
     monkeypatch.setattr(adapter, "role_change_problem", lambda *args: "Cannot switch", raising=False)
     command = adapter.command("role --session=chat --role=writer")
     reply = adapter.policy(dict(session_id="chat", tool_name="Bash", tool_input={"command": command}))
-    assert "Cannot switch" in str(reply) and "allow " not in str(reply)
+    assert "Cannot switch" in str(reply) and "Approve " not in str(reply)
 
 
 def test_chat(adapter, tmp_path, capsys):
@@ -157,10 +157,10 @@ def test_one_approval_covers_an_equivalent_retry(adapter, monkeypatch):
     if not isinstance(adapter, codex_hook.Adapter):
         assert output["hookSpecificOutput"]["permissionDecision"] == "ask"
         return
-    code = reason.split("`allow ")[1][:8]
+    phrase = "Approve " + reason.split("`Approve ")[1].split("`", 1)[0]
     monkeypatch.setattr(adapter, "watch", lambda *args: {})
     adapter.save("chat", {**adapter.load("chat"), "delivered": True})
-    adapter.prompt({"session_id": "chat", "hook_event_name": "UserPromptSubmit", "prompt": f"allow {code}"})
+    adapter.prompt({"session_id": "chat", "hook_event_name": "UserPromptSubmit", "prompt": phrase})
     retry = adapter.command('new-task --task="Build the form" --session=chat')
     assert decision(adapter, retry) == "run"
     assert decision(adapter, retry + "; rm x") == "ask"
@@ -442,11 +442,11 @@ def test_test_options_and_operators(adapter):
         assert decision(adapter, command) == "ask", command
 
 
-def test_unfilled_command_never_gets_a_code(adapter):
+def test_unfilled_command_does_not_request_approval(adapter):
     for command in ("undefinedassign --session chat --paths src/", "undefinedorg-edit listundefined",
                     "git status && undefinedassign"):
         for _ in range(2):
             result = adapter.policy(dict(session_id="chat", tool_name="Bash", tool_input={"command": command}))
             reason = result["hookSpecificOutput"]["permissionDecisionReason"]
-            assert "wasn't filled in" in reason and "Write it out in full" in reason and "allow " not in reason
+            assert "wasn't filled in" in reason and "Write it out in full" in reason and "Approve " not in reason
     assert not adapter.load("chat").get("pending")
