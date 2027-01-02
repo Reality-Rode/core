@@ -62,6 +62,10 @@ After checking the work, ask Codex to hand off to the next role. The handoff com
 
 The agent receives its own session, role pack and record in the same workflow run. The coordinator can use its handoff command again after the agent finishes. If the role has no installed agent, the command says so and returns the pack in place. A role change after delivery appears in `role_changes` in the session and its next run record.
 
+A chat introduction can describe future work without assigning it. Give the first concrete task when you are ready. Asking for a plan or an explanation can keep the chat read-only even when the request describes a code change.
+
+On a follow-up, the coordinator can use the native controls to contact workers on the same task. A worker can send a message, list agents or wait. Only the parent manages workers. Start a fresh worker if the parent has moved to a new task or the worker has a fixed role that differs from the one you need. Wider edit access still requires approval.
+
 Manual `session_hook handoff` still advances in place. Its JSON includes `brief`. Both commands accept `--acceptance` for checks to pass on with this handoff.
 
 ## Role agents

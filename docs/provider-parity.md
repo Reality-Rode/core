@@ -40,6 +40,17 @@ The offline suites live under [pipeline tests](../packages/pipeline/tests). The 
 
 ## Working sessions
 
+### 0.3.2 candidate
+
+| Check | Codex | Other adapters |
+| --- | --- | --- |
+| First assignment after setup and requests for advice or delegation | Synthetic hook events in `test_chat_introduction_routing.py` and `test_role_request_intent.py` | Same fixtures cover Claude Code, OpenCode and Grok Build. Live conversations remain unverified. |
+| Agent role changes | `test_child_role_session.py` covers joined IDs, fixed roles and parent task changes. | The shared adapter also checks Claude Code across two tasks in one run. OpenCode and Grok Build agent changes were not tested. |
+| Resume native collaboration | `test_codex_collaboration_resume.py` covers follow-ups, wrong parents and ended sessions. | The controls use Codex event names. Other hosts retain their own delegation rules. |
+| Short approvals | [Approval guide](codex-approvals.md) and `test_codex_approval_choices.py`. An async picker cannot authenticate a decision. | Other hosts keep their existing approval interfaces. No new short-answer protocol is assumed. |
+
+### Earlier host checks
+
 | Feature or fix | Claude Code 2.1.358 | Codex 0.180.0 | OpenCode 1.19.6 | Grok Build 1.0.122 |
 | --- | --- | --- | --- | --- |
 | Sessions admitted, briefed and recorded without manual commands | Works · `test_claude_hook_cli.py` | Works with the [plugin](codex.md). Run · `test_codex_plugin_cli.py` | Works with the [plugin](opencode.md). Run · `test_opencode_plugin_cli.py` | Works with the plugin. The role's rules arrive with the first tool result, because Grok Build drops text that a hook adds to a message. An answer without a tool call does not have them. Run · `test_grok_plugin_cli.py` |

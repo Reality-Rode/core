@@ -627,14 +627,6 @@ class Adapter(AskInChat):
                 return {**event, "cwd": state["project"], "call_folder": event.get("cwd")}
         return event
 
-    def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
-              *, unsure: bool = False) -> dict[str, Any]:
-        # SubagentStart holds both draft locks for the child's first admission.
-        # Resuming a child must never bind it to the parent's newer task.
-        if (parent := state.get("parent")) and not state.get("session_file") and (owner := self.load(parent)):
-            state["parent_harness_session"] = owner["harness_session"]
-        return super().admit(key, state, label, text, next_role, unsure=unsure)
-
     def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
         command = super()._admission(key, state, label, text)
         # Codex has no --claude-session for the harness to inherit a feature from. This reads one session and refuses nothing.
