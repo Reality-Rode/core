@@ -66,6 +66,8 @@ A chat introduction can describe future work without assigning it. Give the firs
 
 On a follow-up, the coordinator can use the native controls to contact workers on the same task. A worker can send a message, list agents or wait. Only the parent manages workers. Start a fresh worker if the parent has moved to a new task or the worker has a fixed role that differs from the one you need. Wider edit access still requires approval.
 
+After upgrading, a worker started by an older plugin may have no record of which parent task started it. Save its findings and start a fresh worker for any remaining edits. The new worker can use the same assigned branch and checkout once the old worker stops.
+
 Manual `session_hook handoff` still advances in place. Its JSON includes `brief`. Both commands accept `--acceptance` for checks to pass on with this handoff.
 
 ## Role agents
