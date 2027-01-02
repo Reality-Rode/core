@@ -3,30 +3,23 @@ _Requested by **Benjamin** · [project thread](https://claude.ai/code/project/ch
 
 ## Summary
 
-A handoff in Claude Code or Codex now gives the next role's work to a fresh agent with a short brief, instead of changing the role inside the same chat.
+In projects that use the session gate, every helper agent that makes changes now needs its own RealityRode session with a feature.
 
 ## Changes
 
-- The handoff reply names the agent to start and gives its brief: role, feature, task, acceptance criteria, assigned paths, method or guide, and the reviewed session for a review. Details that aren't saved are left out.
-- The agent gets its own session, role pack and record for the next step of the same workflow run.
-- The chat that handed off can't edit for the next role. Its `role` command takes the work back, and so does a user who names a role. Follow-ups go to the same agent.
-- A handoff to an agent needs no approval code, because the chat's own rights stay the same.
-- If no agent is installed for the role, the chat continues in place as before and says so.
-- When a role changes inside a chat, the session and its run record save the old role, the new role, the cause and the time. Nothing is blocked for it.
-- `handoff` accepts `--acceptance` for the checks the next role must meet.
-- The project instructions that Studio writes into `AGENTS.md` tell agents to name the feature when they start a session, link reviews with `--reviews`, and add the chat ID in Claude Code. This includes #271.
+- The chat's open session no longer covers its helpers. A helper can still read without a session.
+- The refusal gives the helper its full `admit` command, with its own chat and agent ID and the chat's feature.
+- A new `SubagentStop` hook reminds a helper once to record its session after it made changes, as `Stop` does for the chat.
 
 ## Why
 
-When one chat plays several roles, each role also sees the messages and files of the roles before it. A new agent starts with only the context meant for it.
+Work by a helper was recorded as the chat's work, under the chat's role. The records could not show which role did what, or what it cost.
 
 ## Subsystem Impact
 
-- **Claude Code and Codex hooks:** a handoff needs the app to start the named agent, because a hook can't open a chat.
-- **Studio projects and manual sessions:** these still continue in place. Manual `session_hook handoff` adds the brief to its reply.
-- **Codex:** the docs say that a clean context can't be guaranteed for its helper agents.
-- **Project instructions:** Studio offers an update for projects that already have them.
-- Not tried in a live chat yet.
+- **Session gate:** helpers in projects that already use it need their own session after this update.
+- **Setup:** run `gate setup` again and add the `SubagentStop` group to the project's settings to get the reminder. Without it, everything else works.
+- Not tried with a helper in a live chat yet.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 

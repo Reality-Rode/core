@@ -99,9 +99,9 @@ For projects that use `admit --claude-session`, run this with the Python environ
 python -I -B -m pipeline.session_gate --org demo setup
 ```
 
-For a source checkout, run `python -I -B integrations/claude-code/realityrode.py --org=demo gate setup` from the checkout root. Both commands only print JSON. Merge the four hook groups into the project's `.claude/settings.json`, preserving existing hooks. If upgrading, include the new `Stop` group. Check the absolute paths before sharing the file. Start Claude Code in the project folder.
+For a source checkout, run `python -I -B integrations/claude-code/realityrode.py --org=demo gate setup` from the checkout root. Both commands only print JSON. Merge the five hook groups into the project's `.claude/settings.json`, preserving existing hooks. If upgrading, include the new `SubagentStop` group. Check the absolute paths before sharing the file. Start Claude Code in the project folder.
 
-Claude gets an admission command at the start of the chat, on prompts and when a change is blocked. Choose a new, unique session ID because a used ID stays linked to its first chat. Fill in the task and assigned paths. Run the command on its own. The gate refuses chained commands before admission. A subagent can use the chat's open session or its own.
+Claude gets an admission command at the start of the chat, on prompts and when a change is blocked. Choose a new, unique session ID because a used ID stays linked to its first chat. Fill in the task and assigned paths. Run the command on its own. The gate refuses chained commands before admission. A subagent can read without a session. To change the project, it needs its own session with a feature. Use the suggested `--claude-session=<chat>/<agent>` value.
 
 Changes require an open session with a feature. The suggested `admit` command uses the chat's last feature ID, including for subagents. Name another feature if the work belongs elsewhere. Run `python -m pipeline.session_hook features --org demo` to list choices, or add `--new-feature` with a new name. For review work, add `--reviews "<reviewed session>"` and use the author's feature.
 
@@ -111,7 +111,7 @@ Recognized reads and standalone session commands pass. Edit tools can also chang
 
 The gate also accepts one literal input for `method` or `lesson`. In PowerShell, pipe a single-quoted string or single-quoted here-string to the command. In Bash or Monitor, pipe one quoted literal with `echo` or `printf '%s'`, or use a quoted here-document with the closing marker on the last line.
 
-After the gate allows a change under the chat's session, `Stop` pauses once per admission and gives Claude a `record` command. This includes changes by a subagent using the chat's session. For finished work, supply comma-separated action names such as `--actions 'edit_file,run_tests'` and choose `passed`, `failed` or `unknown`. Use the suggested `realityrode.py session record` command. The launcher splits the names before passing them to the harness, avoiding lost quotes in Windows PowerShell 5.1. The command uses the last shell that made a change and includes `--shell-ran` if applicable.
+After the gate allows a change under the chat's session, `Stop` pauses once per admission and gives Claude a `record` command. `SubagentStop` does the same for a subagent's own session. For finished work, supply comma-separated action names such as `--actions 'edit_file,run_tests'` and choose `passed`, `failed` or `unknown`. Use the suggested `realityrode.py session record` command. The launcher splits the names before passing them to the harness, avoiding lost quotes in Windows PowerShell 5.1. The command uses the last shell that made a change and includes `--shell-ran` if applicable.
 
 If work is unfinished or waiting for an answer, Claude can stop again and leave the session open. After `record`, run `admit` again before making another change.
 
