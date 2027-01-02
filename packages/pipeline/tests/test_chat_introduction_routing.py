@@ -97,8 +97,10 @@ def test_a_headed_handoff_with_restrictions_selects_a_read_only_coordinator(prom
     assert selected["role_id"] == "role-coordinator" and "edit-code" in selected["forbidden"]
 
 
-def test_a_headed_handoff_after_an_introduction_selects_the_coordinator(prompt):
-    prompt(INTRODUCTION)
+@pytest.mark.parametrize("later", [False, True], ids=["fresh", "later"])
+def test_a_headed_handoff_after_an_introduction_selects_the_coordinator(prompt, later):
+    if later:
+        prompt(INTRODUCTION)
     handoff = "## Web Platform Handoff\n\n---\nRepository: web\n\n" + COORDINATION
 
     selected = prompt(SHORT_INTRODUCTION + "\n\n" + handoff)
@@ -121,10 +123,29 @@ def test_a_handoff_can_have_quoted_values_on_one_line(prompt):
     ("~~~", "~~~"),
     ("<!--", "-->"),
 ])
-def test_examples_embedded_in_handoff_metadata_cannot_choose_the_role(prompt, start, end):
-    prompt(INTRODUCTION)
-    handoff = f"Engineering Team Handoff\nObjective: {start}\n{COORDINATION}\n{end}"
-    selected = prompt(handoff)
+@pytest.mark.parametrize("later", [False, True], ids=["fresh", "later"])
+@pytest.mark.parametrize("example", [IMPLEMENTATION, COORDINATION], ids=["edit", "takeover"])
+def test_examples_embedded_in_handoff_metadata_cannot_choose_the_role(prompt, start, end, later, example):
+    if later:
+        prompt(INTRODUCTION)
+    handoff = f"Engineering Team Handoff\nObjective: {start}\n{example}\n{end}"
+    selected = prompt(SHORT_INTRODUCTION + "\n\n" + handoff)
+    assert selected["role_id"] == "role-planner" and "edit-code" in selected["forbidden"]
+    assert prompt(IMPLEMENTATION)["role_id"] == "role-implementer"
+
+
+@pytest.mark.parametrize("later", [False, True], ids=["fresh", "later"])
+@pytest.mark.parametrize("text", [
+    f"Engineering Team Handoff\nObjective: {IMPLEMENTATION}",
+    f"Engineering Team Handoff\nLog:\n{COORDINATION}",
+    f"Engineering Team Handoff\n> {IMPLEMENTATION}",
+    f"Engineering Team Handoff\n```text\n{COORDINATION}\n```",
+    f"Example Handoff\n{COORDINATION}",
+])
+def test_handoff_data_cannot_choose_the_role(prompt, later, text):
+    if later:
+        prompt(INTRODUCTION)
+    selected = prompt(text)
     assert selected["role_id"] == "role-planner" and "edit-code" in selected["forbidden"]
     assert prompt(IMPLEMENTATION)["role_id"] == "role-implementer"
 

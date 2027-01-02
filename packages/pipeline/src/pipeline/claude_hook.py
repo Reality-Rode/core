@@ -336,7 +336,10 @@ class Adapter:
         from .manager_session import ASSIGN_TEAM, UNASSIGNED, requests_management
         from .session_hook import SUGGESTION_THRESHOLD
 
-        if (not state.get("parent") and not _DATA_OPENING.match(prompt)
+        takeover = _handoff_coordination(prompt)
+        if takeover == "":
+            return None
+        if (takeover is None and not state.get("parent") and not _DATA_OPENING.match(prompt)
                 and (named_role.requested(prompt) or requests_management(prompt))):
             found = self.harness("suggest-role", f"--task={redact_text(prompt)}", f"--repo={state['project']}")
             if problem := found.get("role_problem") or found.get("error"):
@@ -361,9 +364,7 @@ class Adapter:
             return None
         prompt = prompt.replace("\r\n", "\n")
         typed = _OWN_COMMAND.sub(". ", _without_blocks(prompt))  # A limit can follow a command.
-        # Start with the user's own opening. A structured handoff can place a coordination assignment below it.
         opening = first_line(_request(prompt))[:_LONGEST_OPENING]
-        takeover = _handoff_coordination(_without_chat_introduction(prompt))
         limited = rules_out_edits(typed)
         # Next to a request, a limit counts also in tags or quoted lines.
         if not limited and opens_with_a_change(opening) and rules_out_edits(whole := _OWN_COMMAND.sub(". ", prompt)):
@@ -803,9 +804,14 @@ class Adapter:
 
                 if _DATA_OPENING.match(prompt):
                     prompt = ""
-                limited = rules_out_edits(text := _OWN_COMMAND.sub(". ", prompt))
+                takeover = _handoff_coordination(prompt)
+                text = "" if takeover == "" else _OWN_COMMAND.sub(". ", prompt)
+                limited = rules_out_edits(text)
+                request = takeover
+                if request is None:
+                    request = text if limited else _request(prompt)
                 return self.begin(event, key, None, _project(event), f"{self.app} session",
-                                  redact_text(text if limited else _request(prompt)), limited=limited)
+                                  redact_text(request), limited=limited)
             if state.get("local_workflow_pending"):
                 # Don't mark a recovery message as new work against the outgoing
                 # session. A subsequent read would then prevent an exact retry.
@@ -1829,10 +1835,8 @@ _CHAT_PURPOSE = re.compile(
 )
 _CHAT_SENTENCE = re.compile(r"(?P<text>[^.!?;:\u2013\u2014\r\n]+)(?:[.!\u2013\u2014]+(?=\s|$)|\r?\n|$)")
 
-_HANDOFF_TITLE = re.compile(
-    r"(?!.*\b(?:not|no|never|example|sample|mock|hypothetical)\b)(?:#{1,6} )?[\w -\u2013\u2014]*\bhandoff:?",
-    re.IGNORECASE,
-)
+_HANDOFF_TITLE = re.compile(r"(?:#{1,6} )?[\w -\u2013\u2014]*\bhandoff:?", re.IGNORECASE)
+_HANDOFF_EXAMPLE = re.compile(r"\b(?:not|no|never|example|sample|mock|hypothetical)\b", re.IGNORECASE)
 _HANDOFF_PREAMBLE = re.compile(
     r"(?:-{3,}|\u2e3b|\*{3,}|_{3,}|(?:repository|objective|current release): .+|"
     r"(?:#{1,6} )?(?:\d+\. )?instructions(?: from the owner)?:?)", re.IGNORECASE,
@@ -1901,25 +1905,30 @@ def _without_chat_introduction(prompt: str) -> str:
 
 
 def _handoff_coordination(prompt: str) -> str | None:
-    """Find a direct coordination assignment after a short handoff preamble."""
+    """Return a direct takeover, an empty string for an unsafe handoff, or None for an ordinary request."""
+    prompt = _without_chat_introduction(prompt.replace("\r\n", "\n"))
     if _DATA_OPENING.match(prompt):
         return None
-    heading = prompt[:_LONGEST_OPENING]
-    if len(prompt) > _LONGEST_OPENING:
-        heading = heading.rpartition("\n")[0]
-    title, _, body = heading.lstrip("\r\n").partition("\n")
-    if not _HANDOFF_TITLE.fullmatch(title.rstrip()):
+    prompt = prompt.lstrip("\n")
+    title, newline, _ = prompt.partition("\n")
+    if not newline or not _HANDOFF_TITLE.fullmatch(title.rstrip()):
         return None
+    if _HANDOFF_EXAMPLE.search(title):
+        return ""
+    preamble = prompt[:_LONGEST_OPENING]
+    if len(prompt) > _LONGEST_OPENING:
+        preamble = preamble.rpartition("\n")[0]
+    _, _, body = preamble.partition("\n")
     for line in body.splitlines():
         line = line.rstrip()
         if not line:
             continue
         if not _HANDOFF_PREAMBLE.fullmatch(line):
-            return line if _COORDINATION_TAKEOVER.fullmatch(line) else None
+            return line if _COORDINATION_TAKEOVER.fullmatch(line) else ""
         # Each metadata field must end on its own line. An assignment below an open example is data.
         if _HANDOFF_BLOCK_MARKER.search(line) or _HANDOFF_INLINE_OPENER.search(_HANDOFF_INLINE_VALUE.sub("", line)):
-            return None
-    return None
+            return ""
+    return ""
 
 
 def _without_blocks(prompt: str) -> str:
