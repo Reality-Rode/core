@@ -22,7 +22,7 @@ def temporary_permissions(monkeypatch):
 
 
 MANAGER = manager_session.ROLE_ID
-OPENING = "Start this session as the organizational manger and confirm you are that role when you donit"
+OPENING = "Start this session as the organizational manger and tell me once you are"
 TITLES = {MANAGER: "Organization Manager", "role-producer": "Producer",
           "role-character": "3D Character Artist", "role-qa-tester": "QA Tester"}
 
@@ -308,7 +308,7 @@ def test_draft_from_chat(studio, monkeypatch, tmp_path, adapter_type, capsys):
     assert result["proposal"]["id"] and result["proposal"]["owner_review_required"]
     assert result["proposal"]["id"] in result["review"] and "Proposals" in result["review"]
     assert adapter.harness("record", "--session=chat-task-2", "--actions=read_file", "--outcome=passed")["passed"]
-    save = adapter.prompt(dict(event, prompt="Copy this whole conversation into a single log I can send the dev team of reality rode"))
+    save = adapter.prompt(dict(event, prompt="Copy this entire chat into one log file that I can share with the developers"))
     assert "save-chat" not in str(save)
     assert adapter.load("chat")["role"] == MANAGER
     reply = adapter.prompt(dict(event, session_id="other", prompt="List the roles in our studio"))

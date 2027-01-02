@@ -1,4 +1,4 @@
-﻿"""Offline checks for the optional live runner."""
+"""Offline checks for the optional live runner."""
 import json
 import os
 from pathlib import Path
@@ -42,16 +42,22 @@ def test_studio_with_standin(tmp_path):
 def test_auth_cleanup_and_confinement(tmp_path):
     rig = Codex([], tmp_path / "run")
     source = tmp_path / "sign-in"
-    source.write_text('{"tokens":{"access_token":"dummy"}}')
+    source.write_text('{"tokens":{"access_token":"dummy","refresh_token":"renews"}}')
     rig.environment.update(OPENAI_API_KEY="bad", CODEX_API_KEY="bad", OPENAI_BASE_URL="bad")
     copy = rig.home / ".codex/auth.json"
     with pytest.raises(KeyboardInterrupt):
         with chats.signed_in(rig, source):
-            assert copy.exists() and not {"OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"} & rig.environment.keys()
+            assert json.loads(copy.read_text())["tokens"] == {"access_token": "dummy", "refresh_token": ""}
+            assert not {"OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"} & rig.environment.keys()
             raise KeyboardInterrupt
     assert source.exists() and not copy.exists()
     with pytest.raises(ValueError):
         chats.confined(rig.root, [rig.root / ".." / "outside"])
+
+
+def test_every_string_in_the_report_is_redacted():
+    turn = {"refusals": ["a token"], "refused_calls": [{"tool": ["Bash", {"command": "echo token"}], "reason": "token"}], "minutes": 1}
+    assert "token" not in json.dumps(chats.redacted([turn], ["token"]))
 
 
 def test_role_and_approval_regression(tmp_path, monkeypatch):

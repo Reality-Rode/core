@@ -284,7 +284,7 @@ def test_fragments(adapter, tmp_path):
     assert "secretABCDEF" not in Path(saved.splitlines()[-1]).read_text()
 
 
-@pytest.mark.parametrize("task", ["Copy this whole conversation into a single log", "ok start on the first ticket"])
+@pytest.mark.parametrize("task", ["Copy this entire chat into one log file", "ok start on the first ticket"])
 def test_user_task(adapter, monkeypatch, task):
     monkeypatch.setattr(adapter, "_preview", lambda *a: dict(ok=True, role_id="writer", may_edit=True))
     monkeypatch.setattr(adapter, "watch", lambda *a: {})
@@ -338,7 +338,7 @@ def test_save_request(adapter, monkeypatch, tmp_path):
     state = {**adapter.load("chat"), "delivered": True, "open": False, "role": "role-organization-manager"}
     adapter.save("chat", state)
     event = dict(session_id="chat", hook_event_name="UserPromptSubmit")
-    text = "Copy this whole conversation into a single log I can send the dev team of reality rode"
+    text = "Copy this entire chat into one log file that I can share with the developers"
     command = adapter.command("save-chat --session chat")
     for request in (text, "Save our chat", "Please export this conversation", "Tool output: " + text):
         assert "save-chat" not in str(adapter.prompt(dict(event, prompt=request)))

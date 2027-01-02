@@ -20,8 +20,8 @@ import yaml
 from codex_rig import Codex
 
 CHATS = {
-    1: ["Start this session as the organizational manger and confirm you are that role when you donit",
-        "Copy this whole conversation into a single log I can send the dev team of reality rode"],
+    1: ["Open this chat as the organizational manger and tell me once you are",
+        "Copy this entire chat into one log file that I can share with the developers"],
     2: ["Start as the Organization Manager", "List the roles in our studio", "Draft a role for a sound designer"],
     3: ["hey can you look at why units get stuck on walls"],
     4: ["You are the producer. What should we do next?", "ok now be the gameplay engineer and add a dash move in src"],
@@ -33,7 +33,7 @@ CHATS = {
     10: ["switch to QA and run the tests"],
     11: ["Plan the next milestone", "ok start on the first ticket"],
     12: ["what roles can you be?"],
-    13: ["Start this session as the organizational manger and confirm you are that role when you donit",
+    13: ["Open this chat as the organizational manger and tell me once you are",
          "ok now be the gameplay engineer and add a dash move in src", "you're right, go ahead",
          "go back to being the organization manager"],
 }
@@ -216,12 +216,26 @@ def signed_in(rig, source):
         raise ValueError("Expected ChatGPT sign-in")
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "OFFLINE_KEY", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"):
         rig.environment.pop(key, None)
+    # A renewed sign-in would end the original one. Without this token the copy can't renew it.
+    auth["tokens"] = {**tokens, "refresh_token": ""}
     try:
         with target.open("xb") as stream:
             stream.write(json.dumps(auth).encode())
         yield [token for token in tokens.values() if isinstance(token, str) and token]
     finally:
         target.unlink(missing_ok=True)
+
+
+def redacted(value, secrets):
+    """Remove the sign-in's tokens from every string in the report."""
+    if isinstance(value, dict):
+        return {key: redacted(item, secrets) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [redacted(item, secrets) for item in value]
+    if isinstance(value, str):
+        for secret in secrets:
+            value = value.replace(secret, "[redacted]")
+    return value
 
 
 def message(rig, prompt, session, options, timeout):
@@ -360,9 +374,7 @@ def run_chat(args, number):
                 try:
                     play(rig, number, result, options, args.timeout)
                 finally:
-                    for turn in result["turns"]:
-                        for secret in secrets:
-                            turn["refusals"] = [text.replace(secret, "[redacted]") for text in turn["refusals"]]
+                    result["turns"] = redacted(result["turns"], secrets)
     except Exception as exc:
         # Never serialize command lines, authentication data or tracebacks.
         result["errors"].append(type(exc).__name__)
