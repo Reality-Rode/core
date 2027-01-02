@@ -1,24 +1,35 @@
 ## Summary
 
-Release RealityRode 0.3.1. Integrate [#279](https://github.com/Reality-Rode/core/pull/279), [#283](https://github.com/Reality-Rode/core/pull/283), [#284](https://github.com/Reality-Rode/core/pull/284), [#285](https://github.com/Reality-Rode/core/pull/285) and [#286](https://github.com/Reality-Rode/core/pull/286). Closes #280. Closes #281. Closes #282. Refs #162.
+Refs #292 and #162. A request to plan a fix, explain it or delegate it should select the role responsible for that action.
 
 ## Changes
 
-- [Team repositories](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/team-repositories.md) let teams share an organization without sharing a Git checkout. Existing assignments keep the default repository.
-- [Local workflows](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/local-workflows.md) start at the first step with the selected feature. A switch to another Studio workflow now returns a refusal instead of reporting a misleading success. Studio shows local plan steps separately from managed operations.
-- [Codex approvals](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/codex-approvals.md) identify the action and accept a readable reply. A trusted synchronous chooser can offer buttons. Earlier pending codes and broad grants need a new request.
-- [Provider coverage](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/provider-parity.md) records the four adapters tested, historical CLI versions and remaining gaps.
-- Update the workspace, six Python packages and three plugin versions to 0.3.1.
+- [`packages/pipeline/src/pipeline/claude_hook.py:L317-L390`](https://github.com/Reality-Rode/core/blob/fix/292-role-request-intent/packages/pipeline/src/pipeline/claude_hook.py#L317-L390) keeps advice requests provisional so the next assignment can still choose a role.
+- [`packages/pipeline/src/pipeline/role_intent.py:L1-L107`](https://github.com/Reality-Rode/core/blob/fix/292-role-request-intent/packages/pipeline/src/pipeline/role_intent.py#L1-L107) identifies a clear request near the start of the message and checks for competing instructions.
+- [`packages/pipeline/src/pipeline/session_hook.py:L2055-L2069`](https://github.com/Reality-Rode/core/blob/fix/292-role-request-intent/packages/pipeline/src/pipeline/session_hook.py#L2055-L2069) prioritizes eligible read-only roles while preserving explicit assignments and security reviews.
+- [`packages/pipeline/tests/test_role_request_intent.py:L1-L207`](https://github.com/Reality-Rode/core/blob/fix/292-role-request-intent/packages/pipeline/tests/test_role_request_intent.py#L1-L207) checks suggestions, admission and edit permissions on synthetic requests.
+- [`docs/roadmap.md:L14`](https://github.com/Reality-Rode/core/blob/fix/292-role-request-intent/docs/roadmap.md#L14) and [`docs/roadmap.md:L68`](https://github.com/Reality-Rode/core/blob/fix/292-role-request-intent/docs/roadmap.md#L68) record the regression checks and remaining work.
+- [`CHANGELIST.md:L1-L21`](https://github.com/Reality-Rode/core/blob/fix/292-role-request-intent/CHANGELIST.md#L1-L21) records the scope and verification for this draft.
 
 ## Why
 
-A team could select a workflow but check changes against another team's repository. Studio could also report a successful workflow change while keeping the previous assignment. A local plan could be blocked by a managed workflow check. The release fixes these cases and explains what each Codex approval permits.
+A reference to implementation could outweigh the action a person actually requested. Asking how to fix a bug could therefore give the chat permission to edit files.
 
 ## Subsystem Impact
 
-The team directory registry is local. Existing organizations keep their configured Git target. Managed operations still require authorization. Codex users should [repeat setup and trust the updated hooks](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/codex.md#update).
+Shared role suggestions and automatic admission. Direct requests to make changes still use the existing editing rules. Ambiguous requests can still use the existing scoring system. The shared chat adapter overlaps #289. Keep its introduction check and this branch’s provisional guidance check when combining the changes. Reconcile the roadmap and changelist before release.
 
 ## Verification
 
-- The four in-process adapters reproduced the false success on `06235f5`. Combining `09a76bf` and `fdfbd81` passed 12 adapter cases and 17 tests in `test_codex_local_workflow.py`, `test_team_repositories.py` and `test_team_directories.py`.
-- Run the dashboard suite and build, the separate team repository test, Python package tests, publication checks and the four provider jobs on the integrated revision. Verify the release tag and version declarations match before announcing the update.
+141 tests passed for role selection and security routing. Another 56 adapter cases passed, including the three that initially failed when an advice question locked the chat into a role. These checks use synthetic requests.
+
+Run at the checkout root in PowerShell with the development environment’s Python.
+
+```powershell
+$env:PYTHONPATH = (Get-ChildItem (Join-Path $PWD 'packages') -Directory | ForEach-Object { Join-Path $_.FullName 'src' }) -join ';'
+python -B -m pytest -p no:cacheprovider -q --tb=short packages/pipeline/tests/test_role_request_intent.py packages/pipeline/tests/test_security_review_routing.py
+```
+
+```powershell
+python -B -m pytest -p no:cacheprovider -q --tb=short packages/pipeline/tests/test_claude_hook.py -k 'text_that_the_user_did_not_type or first_message or request_for_a_change'
+```
