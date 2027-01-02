@@ -10,3 +10,7 @@ RR_CODEX_CLI=<path to codex> python -B -m pytest -q tests/codex_cli
 ```
 
 Without that version the tests skip. CI sets `RR_REQUIRE_CODEX_CLI=1`, so there they fail instead. When you move the version, also change `TESTED_VERSION` in `codex_plugin.py`.
+
+## Studio conversations without the CLI
+
+Run `python -B -m pytest -q tests/test_natural_chats.py` from `packages/pipeline` with the same package paths. The 13 scenarios send synthetic prompts and proposed tool calls directly to the Codex hook in a temporary game studio. They check role changes, routine reads, numbered folder approvals and denied edits. The approval reply is fixed in the test. No model selects tools or writes replies, and the proposed shell commands and patches never run.
