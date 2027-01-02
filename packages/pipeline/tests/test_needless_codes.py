@@ -92,7 +92,7 @@ def test_check_only(adapter, monkeypatch, may_edit, expected):
 
 
 def test_refusal_before_approval(adapter, monkeypatch):
-    monkeypatch.setattr(adapter, "role_change_problem", lambda *args: "Cannot switch", raising=False)
+    monkeypatch.setattr(adapter, "role_change_problem", lambda *args, provider_exception=None: "Cannot switch", raising=False)
     command = adapter.command("role --session=chat --role=writer")
     reply = adapter.policy(dict(session_id="chat", tool_name="Bash", tool_input={"command": command}))
     assert "Cannot switch" in str(reply) and "Approve " not in str(reply)
@@ -208,7 +208,7 @@ def test_latest_user_request_only(adapter, monkeypatch, arguments):
 
     monkeypatch.setattr(adapter, "harness", suggest)
     monkeypatch.setattr(adapter, "watch", lambda *args: {})
-    monkeypatch.setattr(adapter, "role_change_problem", lambda *args: None)
+    monkeypatch.setattr(adapter, "role_change_problem", lambda *args, provider_exception=None: None)
     # The command will perform the transition. Until then the saved role is read-only.
     monkeypatch.setattr(adapter, "change_role", lambda *args: "Ready")
     next_role = {"ok": True, "role_id": "writer", "may_edit": True}
@@ -225,7 +225,14 @@ def test_latest_user_request_only(adapter, monkeypatch, arguments):
     next_role["role_id"] = "other"
     assert decision(adapter, command) == "ask"
     next_role["role_id"] = "writer"
-    child = {**adapter.load("chat"), "parent": "chat", "harness_session": "chat-agent"}
+    parent = adapter.load("chat")
+    session = Path(parent["session_file"])
+    limits = {**json.loads(session.read_text()), "session_id": "chat", "workflow_run_id": "chat"}
+    session.write_text(json.dumps(limits))
+    child_file = session.with_name("chat-agent.json")
+    child_file.write_text(json.dumps({**limits, "session_id": "chat-agent"}))
+    child = {**parent, "parent": "chat", "harness_session": "chat-agent",
+             "parent_harness_session": "chat", "session_file": str(child_file)}
     adapter.save("chat-agent", child)
     assert decision(adapter, command + "-agent", agent_id="agent") == "ask"
     for text in ("Continue", '"Act as the writre"', "Log:\nAct as the writre", "Tool output: Act as the writre"):

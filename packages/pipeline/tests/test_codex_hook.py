@@ -688,7 +688,7 @@ def test_adapter_approval_shows_policy_sensitive_options_in_chat_and_chooser(fir
     monkeypatch.setattr(codex_hook.Adapter, "_preview", lambda *args: {
         "ok": True, "role_id": "role-implementer", "may_edit": True, "assigned_paths": ["src/"],
     })
-    monkeypatch.setattr(codex_hook.Adapter, "role_change_problem", lambda *args: None)
+    monkeypatch.setattr(codex_hook.Adapter, "role_change_problem", lambda *args, provider_exception=None: None)
     fire("UserPromptSubmit", prompt="Review the login form")
     adapter = codex_hook.Adapter(argparse.Namespace(data_dir=fire.data, knowledge_dir=ROOT / "knowledge",
                                                     org=None, launcher=None))
