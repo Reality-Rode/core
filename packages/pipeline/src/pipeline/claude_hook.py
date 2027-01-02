@@ -312,6 +312,9 @@ class Adapter:
         else:
             from .session_hook import SUGGESTION_THRESHOLD
 
+            if parent and (owner := self.load(parent)):
+                # Claude Code keeps one workflow run across tasks. Only bind a new agent to the current task.
+                state["parent_task"] = owner["harness_session"]
             reply = self.admit(key, state, label, text, own_role or fallback_role, unsure=not own_role)
             if (not own_role and fallback_role and fallback_role != reply["role_id"]
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
@@ -421,6 +424,10 @@ class Adapter:
         try:
             self._check_pending_start(state)
             limits = self.limits(key, state)
+            if state.get("parent"):
+                self._check_agent_role(key, state, limits, role)
+            elif not _ID.fullmatch(key):
+                return "This session is not an admitted agent"
             if limits.get("cancelled"):
                 return "This session was closed in Studio"
             if problem := _studio_resume_refusal(limits):
@@ -441,6 +448,28 @@ class Adapter:
         except HookError as exc:
             return str(exc)
         return None
+
+    def _check_agent_role(self, key: str, state: dict, limits: dict, role: str) -> None:
+        """An agent may change only its own role in the task that started it."""
+        parent = _identifier(state, "parent")
+        if (not key.startswith(parent + "-") or not _ID.fullmatch(key[len(parent) + 1:])
+                or state["harness_session"] != key or limits.get("session_id") != key):
+            raise HookError("This agent belongs to another chat")
+        if state.get("own_role") not in (None, role):
+            raise HookError("Start a new agent for this role")
+        owner = self._admitted(parent)
+        self._check_pending_start(owner)
+        task = self.limits(parent, owner)
+        if (owner.get("parent") or not owner.get("open") or not state.get("open")
+                or owner.get("project") != state.get("project") or owner.get("org") != state.get("org")
+                or task.get("org_id") != limits.get("org_id") or task.get("team_id") != limits.get("team_id")
+                or task.get("session_id") != owner["harness_session"]
+                or state.get("parent_task", limits.get("workflow_run_id")) != owner["harness_session"]
+                or not limits.get("workflow_run_id") or limits["workflow_run_id"] != task.get("workflow_run_id")
+                or any(not session.get("role_id") or session.get("cancelled") or session.get("completed")
+                       for session in (task, limits))
+                or (self.folder(parent) / "ended").exists()):
+            raise HookError("This agent is not active in the current chat task")
 
     def change_role(self, key: str, state: dict[str, Any], role: str) -> str:
         from . import named_role
@@ -981,7 +1010,11 @@ class Adapter:
                 return (f"Codex requests a new local run of {preview['workflow_id']} "
                         f"starting at step 0 as {preview['role_id']}. Organization {preview['org_id']}, team {team}, "
                         f"feature {feature}, assigned paths {paths}.")
-        if not read_only:
+        args = self._arguments(command) if "role" in command else None
+        changing_role = args and args.event == "role"
+        if changing_role and args.session != key:
+            return _decision("deny", f"Only this chat's role can be changed. Use `--session {key}`.")
+        if not read_only and not changing_role:
             normalized = re.sub(r"[\"'`^\\]", "", command)
             own = _LIMIT_CHANGE.search(normalized)
             assigning = re.search(r"\bassign\b", normalized, re.IGNORECASE) and (
@@ -994,7 +1027,7 @@ class Adapter:
             return {}
         if self._reads_shell(command) or _session_read(command, self, state):
             return {}
-        args = self._arguments(command)
+        args = args or self._arguments(command)
         if args and args.event in _RECORDS:
             if getattr(args, "session", key) != key:
                 return _decision("deny", f"Only this chat can be saved or updated. Use `--session {key}`.")
@@ -1612,14 +1645,17 @@ class Adapter:
                     f"in {task['harness_session']}. Continue in the next turn for its instructions.")
 
     def role(self, args: argparse.Namespace) -> str:
-        with self.lock(args.session):
+        with self._parent_lock(args.session), self.lock(args.session):
             state = self._admitted(args.session)
+            if self.app_id == "codex" and state.get("parent") and (thread := os.environ.get("CODEX_THREAD_ID")):
+                if thread != self.owner(args.session, state)[1]:
+                    raise HookError("Only this agent can change its own role")
             return self.change_role(args.session, state, args.role)
 
     def _parent_lock(self, key: str):
         # Parent identity is fixed at admission. Re-read mutable state under both locks.
-        parent = self._admitted(key)["parent"]
-        return self.lock(parent) if parent else nullcontext()
+        state = self._admitted(key)
+        return self.lock(_identifier(state, "parent")) if state.get("parent") else nullcontext()
 
     def assign(self, args: argparse.Namespace) -> str:
         with self._parent_lock(args.session), self.lock(args.session):
@@ -2530,7 +2566,8 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
         adapter = args.adapter(args)
         # An agent key joins two identifiers and can exceed the length of a single one.
         adapter._for_chat(args)
-        if args.event != "check" and not (args.event == "assign" and re.fullmatch(f"{_ID.pattern}-{_ID.pattern}", args.session)):
+        if args.event != "check" and not (args.event in ("assign", "role")
+                                         and re.fullmatch(f"{_ID.pattern}-{_ID.pattern}", args.session)):
             _identifier({"session": args.session}, "session")
         if getattr(args, "provider_exception", None):
             os.environ[EXCEPTION_VARIABLE] = args.provider_exception  # For this command only. The harness reads it.
