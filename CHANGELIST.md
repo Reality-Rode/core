@@ -4,9 +4,9 @@ Refs #291 and #162. Let an active Codex coordinator start and contact native age
 
 ## Changes
 
-- [`packages/pipeline/src/pipeline/codex_hook.py:L58-L62`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/packages/pipeline/src/pipeline/codex_hook.py#L58-L62) identifies the six current controls by exact host tool name.
-- [`packages/pipeline/src/pipeline/codex_hook.py:L478-L532`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/packages/pipeline/src/pipeline/codex_hook.py#L478-L532) checks session state and restricts which controls a child may use.
-- [`packages/pipeline/tests/test_codex_native_delegation.py:L1-L111`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/packages/pipeline/tests/test_codex_native_delegation.py#L1-L111) exercises coordinator retries, interrupted sessions, worker scope, handoffs and lookalike tools.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L58-L66`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/packages/pipeline/src/pipeline/codex_hook.py#L58-L66) identifies the six current controls and their legacy counterparts by exact host tool name.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L425-L548`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/packages/pipeline/src/pipeline/codex_hook.py#L425-L548) checks session state, binds workers to the parent task and restricts which controls a child may use.
+- [`packages/pipeline/tests/test_codex_native_delegation.py:L1-L154`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/packages/pipeline/tests/test_codex_native_delegation.py#L1-L154) exercises coordinator retries, interrupted sessions, worker scope, handoffs and lookalike tools.
 - [`docs/roadmap.md:L12`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/docs/roadmap.md#L12) and [`docs/roadmap.md:L66`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/docs/roadmap.md#L66) record the regression checks and remaining work.
 - [`CHANGELIST.md:L1-L21`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/CHANGELIST.md#L1-L21) records the scope and verification for this draft.
 
@@ -20,7 +20,7 @@ Only the Codex adapter handles these spellings. Workers still need their own adm
 
 ## Verification
 
-81 tests passed with synthetic hook events. No host installation or live agent credentials were used by these tests.
+83 tests passed with synthetic hook events. No host installation or live agent credentials were used by these tests.
 
 Run at the checkout root in PowerShell with the development environment’s Python.
 
