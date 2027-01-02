@@ -55,10 +55,14 @@ _APPROVAL_OPTIONS = {
 _APPROVAL_SCOPE = "Approval covers this exact call until the task or role changes."
 _DECLINED = "The user declined this RealityRode request."
 _NATIVE_APPROVAL = re.compile(r"realityrode-approval-([1-9][0-9]{0,15})")
-# The Codex hook concatenates the native namespace and control name.
-_CHILD_COLLABORATION_TOOLS = ("collaborationlist_agents", "collaborationsend_message", "collaborationwait_agent")
+# The Codex hook concatenates the native namespace and control name, except
+# for the bare spawn_agent name reported by older hosts.
+_CHILD_COLLABORATION_TOOLS = (
+    "collaborationlist_agents", "collaborationsend_message", "collaborationwait_agent", "multi_agent_v1wait_agent",
+)
 _COLLABORATION_TOOLS = (
     *_CHILD_COLLABORATION_TOOLS, "collaborationspawn_agent", "collaborationfollowup_task", "collaborationinterrupt_agent",
+    "spawn_agent", "multi_agent_v1close_agent", "multi_agent_v1resume_agent", "multi_agent_v1send_input",
 )
 
 
@@ -215,12 +219,10 @@ class Adapter(AskInChat):
     context_limit = 16_500  # Older plugins still let Codex cut the middle out of long replies.
     events = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "SubagentStart", "SubagentStop", "Stop", "SessionEnd")
 
-    # Tools that cannot change project files themselves. An agent they start has its own role.
+    # Tools that cannot change project files themselves.
     other_tools = (
         "create_goal", "get_goal", "list_agent_models", "list_mcp_resource_templates", "list_mcp_resources",
-        "read_mcp_resource", "spawn_agent", "update_goal", "update_plan", "view_image", "web_search",
-        # Codex 0.180.0 puts the group in front of these names, but not of the others.
-        "multi_agent_v1close_agent", "multi_agent_v1resume_agent", "multi_agent_v1send_input", "multi_agent_v1wait_agent",
+        "read_mcp_resource", "update_goal", "update_plan", "view_image", "web_search",
     )
 
     @staticmethod
@@ -420,6 +422,14 @@ class Adapter(AskInChat):
                 return {**event, "cwd": state["project"], "call_folder": event.get("cwd")}
         return event
 
+    def admit(self, key: str, state: dict[str, Any], label: str, text: str, next_role: str | None = None,
+              *, unsure: bool = False) -> dict[str, Any]:
+        # SubagentStart holds both draft locks for the child's first admission.
+        # Resuming a child must never bind it to the parent's newer task.
+        if (parent := state.get("parent")) and not state.get("session_file") and (owner := self.load(parent)):
+            state["parent_harness_session"] = owner["harness_session"]
+        return super().admit(key, state, label, text, next_role, unsure=unsure)
+
     def _admission(self, key: str, state: dict[str, Any], label: str, text: str) -> list[str]:
         command = super()._admission(key, state, label, text)
         # Codex has no --claude-session for the harness to inherit a feature from. This reads one session and refuses nothing.
@@ -507,6 +517,7 @@ class Adapter(AskInChat):
         if parent:
             actors.append((parent, None))
         inactive = "RealityRode requires an active session for native collaboration."
+        originating_task = None
         for actor, expected_parent in actors:
             draft = self.load(actor)
             if not draft or (self.folder(actor) / "ended").is_file():
@@ -525,6 +536,11 @@ class Adapter(AskInChat):
             handoff = not draft.get("parent") and (draft.get("handoff_source") or draft.get("worker"))
             if not draft.get("open") and not handoff:
                 return claude_hook._decision("deny", inactive)
+            if expected_parent:
+                originating_task = draft.get("parent_harness_session")
+            elif parent and originating_task != draft["harness_session"]:
+                return claude_hook._decision(
+                    "deny", "Start a fresh worker from the current parent task to use native collaboration.")
 
         if parent and event["tool_name"] not in _CHILD_COLLABORATION_TOOLS:
             return claude_hook._decision("deny", "Use the parent chat to start or manage agents.")
