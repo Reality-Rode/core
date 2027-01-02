@@ -640,7 +640,7 @@ class Adapter:
                 start = self.command("workflow-start", session, "--workflow <workflow-id>", '--task "<short summary>"')
                 notes += (f"\n- When the user explicitly requests a fresh local workflow, run `{start} --check-only`. "
                           "Review its entry role with the user, then remove `--check-only` to start the run.")
-            if reply.get("role_id") == ROLE_ID:
+            if reply.get("role_id") == ROLE_ID and reply.get("team_id"):
                 listing = self.command("org-edit list", session)
                 stage = self.command("org-edit stage", session, "--request-json -")
                 notes += (

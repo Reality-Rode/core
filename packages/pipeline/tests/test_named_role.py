@@ -197,9 +197,9 @@ def test_default_organization(host):
 def test_unassigned_folder(studio, capsys, monkeypatch):
     _, project, _ = studio
     monkeypatch.chdir(project)
-    reason = invoke(capsys, "suggest-role", "--task", OPENING, "--org", "game",
-                    "--repo", str(project), expected=1)["error"]
-    assert "assigned" in reason
+    result = invoke(capsys, "suggest-role", "--task", OPENING, "--org", "game", "--repo", str(project))
+    assert result["suggested_role"] == MANAGER and result["may_edit"] is False
+    assert not result.get("team_id")
 
 
 def test_manager_after_commit(studio, capsys):
@@ -244,12 +244,14 @@ def test_unassigned_chat(studio, monkeypatch, tmp_path, adapter_type):
     adapter = adapter_type(SimpleNamespace(org="game", data_dir=None, knowledge_dir=None, launcher=None))
     adapter.root = tmp_path / "drafts"
     event = dict(session_id="chat", cwd=str(project), hook_event_name="UserPromptSubmit")
-    reply = adapter.prompt(dict(event, prompt="Start as the Organization Manager"))
-    assert "assign this folder" in str(reply) and adapter.load("chat")["open"]
+    reply = adapter.prompt(dict(event, prompt="Start as the Organizational Manager role"))
+    assert adapter.load("chat")["role"] == MANAGER, reply
+    assert "in this chat" in str(reply) and "org-edit stage" not in str(reply)
+    assert "edit-code" in adapter.limits("chat", adapter.load("chat"))["forbidden"]
     reply = adapter.prompt(dict(event, prompt="Switch to QA and run the tests"))
     assert adapter.load("chat")["role"] == "role-qa-tester", reply
     reply = adapter.prompt(dict(event, prompt="Be the Organization Manager"))
-    assert "assign this folder" in str(reply) and adapter.load("chat")["role"] == "role-qa-tester"
+    assert adapter.load("chat")["role"] == MANAGER, reply
 
 
 @pytest.mark.parametrize("adapter_type", [claude_hook.Adapter, codex_hook.Adapter])

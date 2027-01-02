@@ -90,6 +90,20 @@ def test_the_tested_version_is_the_pinned_one():
     assert codex_plugin.TESTED_VERSION == VERSION
 
 
+def test_start_as_organizational_manager_without_a_team(codex, installed):
+    def script(request):
+        if request.result("edit"):
+            return _done(request)
+        return [patch("edit", "*** Add File: blocked.py", "+x")]
+
+    turn = codex.run("Start as the Organizational Manager role", script)
+    saved = _sessions(installed)[turn.session]
+    assert saved["role_id"] == "role-organization-manager" and not saved.get("team_id")
+    assert "in this chat" in turn.requests[0].sent and "org-edit stage" not in turn.requests[0].sent
+    assert turn.requests[-1].result("edit") and not (codex.project / "blocked.py").exists()
+    assert not _problems(installed)
+
+
 def test_a_session_is_admitted_and_recorded_without_manual_commands(codex, checkout, installed):
     def script(request):
         if not request.result("edit"):

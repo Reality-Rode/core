@@ -45,7 +45,7 @@ If an `AGENTS.md` file tells Codex to run `session_hook admit` and `record`, rem
 
 ## Work as usual
 
-- **Name a role to get it**, at the start or later: "Start as the producer", "switch to QA", "be the 3D character artist". Small typos are fine. This also works for "Organization Manager" in a folder that is assigned to a team. Otherwise your first message chooses a role. Later messages keep it.
+- **Name a role to get it** at the start or later. Try "Start as the producer", "switch to QA" or "be the 3D character artist". Small typos are fine. [Organization Manager](organization-manager.md) can draft in chat even without a team assignment. Team proposals require an assigned project folder. Otherwise your first message chooses a role. Later messages keep it.
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
 - **Reading, plain test runs and RealityRode's own commands run without a question** in these roles. Tests run your project's code, and the record reports files that they change. When RealityRode asks for approval, it shows the requested action and an exact reply you can send in chat. Approval covers the requested call until the task or role changes. See [Codex approvals](codex-approvals.md).
 - In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
