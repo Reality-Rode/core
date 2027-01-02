@@ -784,13 +784,18 @@ export function applyGuidedUpgrade(organization: string, team_id: string, versio
   });
 }
 
-type TeamDirectorySettings = {ok: true; teams: Record<string, string[]>; version: string};
+type TeamDirectorySettings = {
+  ok: true;
+  teams: Record<string, string[]>;
+  repositories?: Record<string, string>;
+  version: string;
+};
 
 export function listTeamDirectories() {
   return authorFetch<TeamDirectorySettings>("/api/author/team-directories", {method: "POST", body: "{}"});
 }
 
-export function saveTeamDirectories(input: {team_id: string; directories: string[]; version: string}) {
+export function saveTeamDirectories(input: {team_id: string; directories: string[]; repository?: string; version: string}) {
   return authorFetch<TeamDirectorySettings>("/api/author/save-team-directories", {
     method: "POST", body: JSON.stringify(input),
   });

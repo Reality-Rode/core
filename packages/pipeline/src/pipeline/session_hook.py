@@ -851,6 +851,12 @@ def _reply_digest(current: dict | None) -> str:
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
+def _session_snapshot(repo: Path | None, state: dict, project: Path | None = None):
+    if project is not None or state.get("team_repository"):
+        return git_enforcement.snapshot(repo, passive=True)
+    return git_enforcement.snapshot(repo)
+
+
 def _check_session_git(
     state: dict[str, Any], repo: Path, *, studio: bool, data: Path | None = None, reports_write: bool = False,
     knowledge: Path | None = None,
@@ -877,7 +883,7 @@ def _check_session_git(
         forbidden=list(state.get("forbidden") or []),
         assigned_paths=state.get("assigned_paths"),
         exclude_runtime=not studio,
-        passive=studio,
+        passive=studio or bool(state.get("team_repository")),
         docs_only=studio and state.get("docs_only") is True,
         attributed_paths=(
             None if reports_write or state.get("completed") or state.get("git_writer_attribution_blocked")
@@ -887,6 +893,9 @@ def _check_session_git(
         tool_files=tool_files,
     )
     current = checked
+    if state.get("team_repository") and (not git_check.get("active") or not (current or {}).get("head_sha")):
+        git_check["violations"].append("git-inactive")
+        git_check["reasons"].append("Could not verify the assigned team checkout. Check Git access and retry.")
     if studio:
         # Late records compare against the reply. Ordinary Studio turns still require two matching reads.
         if checked is not None and _late_snapshot.get() is None:
@@ -2451,6 +2460,8 @@ def admit_session(
         state["workflow_id"] = effective_wf
     if team is not None:
         state["team_id"] = team.route.team_id
+        if team.route.repository:
+            state["team_repository"] = str(team.route.repository)
     if choice:
         state["feature"] = choice["feature"]
     if workflow_run_id:
@@ -2654,18 +2665,17 @@ def admit_session(
     # A new role starts a new step, after the old role's violations were recorded above.
     if state.get("git_baseline") is None:
         state.setdefault("tool_written_files", _tool_files(kdir))
-        state["git_baseline"] = (
-            git_enforcement.snapshot(repo_root, passive=True) if project is not None
-            else git_enforcement.snapshot(repo_root)
-        )
+        state["git_baseline"] = _session_snapshot(repo_root, state, project)
         if project is None:
             git_attribution.start_step(state, parsed_assigned if new_session else None)
     elif previous_role != role_id:
         if was_open and project is None:
-            state["git_baseline"] = git_enforcement.snapshot(repo_root)
+            state["git_baseline"] = _session_snapshot(repo_root, state)
             git_attribution.start_step(state)
         else:
             state.pop("git_writer", None)
+    if state.get("team_repository") and not (state.get("git_baseline") or {}).get("head_sha"):
+        return {"ok": False, "error": "Team checkout requires a readable, committed Git baseline"}
     if project is not None and not (state.get("git_baseline") or {}).get("head_sha"):
         return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
     _remember_suggestion(state, suggestion)
@@ -2836,6 +2846,8 @@ def switch_session(
         state["workflow_id"] = effective_wf
     if team is not None:
         state["team_id"] = team.route.team_id
+        if team.route.repository:
+            state["team_repository"] = str(team.route.repository)
 
     target = (role_id or "").strip()
     if target.lower() == "auto":
@@ -2876,7 +2888,8 @@ def switch_session(
         handoff=sanitized_handoff,
     )
     repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir or sessions_dir)
-    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root,
+                                                 passive=bool(state.get("team_repository")))
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     if check_only:
@@ -2916,7 +2929,9 @@ def switch_session(
     if state.get("git_baseline") is None:
         state.setdefault("tool_written_files", _tool_files(kdir))
     if state.get("git_baseline") is None or is_cross_role:
-        state["git_baseline"] = git_enforcement.snapshot(repo_root)
+        state["git_baseline"] = _session_snapshot(repo_root, state)
+        if state.get("team_repository") and not (state["git_baseline"] or {}).get("head_sha"):
+            return {"ok": False, "error": "Team checkout requires a readable, committed Git baseline"}
         git_attribution.start_step(state)
     if state.get("admitted_at") is None or is_cross_role:
         state["admitted_at"] = float(time.time())
@@ -3015,7 +3030,8 @@ def handoff_session(
     if state and state.get("last_outcome") == "failed":
         return {"ok": False, "error": "Failed verification requires a passing rerun"}
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
-    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root, passive=project is not None)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root,
+                                                 passive=project is not None or bool(state.get("team_repository")))
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     current = None
@@ -3150,7 +3166,7 @@ def handoff_session(
         _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         return {"ok": True, "agent": agent, "brief": brief, "role_id": next_role, "step": next_step} | noted
 
-    baseline = current if current is not None else git_enforcement.snapshot(repo_root)
+    baseline = current if current is not None else _session_snapshot(repo_root, state, project)
     state.update(
         {
             "workflow_id": wf_id,
@@ -3348,7 +3364,8 @@ def rework_session(
 
     noted = {}
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
-    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root, passive=project is not None)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root,
+                                                 passive=project is not None or bool(state.get("team_repository")))
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     if project is not None:
@@ -3367,7 +3384,7 @@ def rework_session(
             reviewer_state = state.copy()
             if review_request_id is not None:
                 initial_state = json.dumps(_load_state(ddir, session_id), sort_keys=True)
-        baseline = git_enforcement.snapshot(repo_root)
+        baseline = _session_snapshot(repo_root, state, project)
     state.update(
         {
             "workflow_id": wf_id,
@@ -4270,9 +4287,8 @@ def _directory_managed_command(args: argparse.Namespace, org: Any, team: _TeamAd
     if args.operation not in {"preview", "start"} or not args.workflow:
         raise ValueError("REFUSE_MANAGED: only workflow preview and start with an explicit --workflow "
                          "are available in an assigned directory")
-    if team.route_repo is not None or args.experiment_id is not None or not team.route.directory.is_relative_to(
-        org.target_repo_root
-    ):
+    if (team.route.repository is not None or team.route_repo is not None or args.experiment_id is not None
+            or not team.route.directory.is_relative_to(org.target_repo_root)):
         raise ValueError("REFUSE_MANAGED: use the assigned directory inside the organization's target repository")
     if args.team is not None and args.team != team.route.team_id:
         raise ValueError("REFUSE_TEAM: requested team conflicts with the directory assignment")
@@ -4297,10 +4313,15 @@ def _directory_route(root: Path, repo: Path | None) -> TeamRoute | None:
     if repo is None or repo.absolute() in (root.resolve(), Path.cwd()):
         return cwd_route
     repo_route = match_team(root, repo)
+    # The harness can itself be a worktree inside a team's workspace.
+    if cwd_route and cwd_route.repository and Path.cwd() == root.resolve():
+        return repo_route
     if cwd_route and repo_route and (
         cwd_route.org_id, cwd_route.team_id, cwd_route.directory
     ) != (repo_route.org_id, repo_route.team_id, repo_route.directory):
         raise ValueError("Current directory and --repo have different team assignments")
+    if cwd_route and cwd_route.repository and repo_route and cwd_route.checkout != repo_route.checkout:
+        raise ValueError("Current directory and --repo select different team checkouts")
     return cwd_route or repo_route
 
 
@@ -4311,6 +4332,8 @@ def _session_route(
     from .team_directories import match_worktree_team
 
     if (route := _directory_route(root, repo)) is not None:
+        if route.repository and args is not None and _started_without_team(root, args):
+            return None
         return route
     here = Path.cwd() if repo is None or repo.absolute() == root.resolve() else repo
     route = match_worktree_team(root, here, org_id)
@@ -4431,6 +4454,11 @@ def _check_team_session(
 ) -> None:
     if state.get("team_id") != (team.route.team_id if team else None):
         raise ValueError("Session team does not match the directory team")
+    if team and (team.route.repository or state.get("team_repository")):
+        baseline = (state.get("git_baseline") or {}).get("worktree_root")
+        if (state.get("team_repository") != str(team.route.repository) or not baseline
+                or Path(baseline) != team.route.checkout):
+            raise ValueError("Session checkout changed. Start a new session in the assigned repository.")
     if state.get("docs_only") and (
         team is None or team.route.directory != Path(state["studio_project"])
         or not _docs_editor(knowledge_dir, state)
@@ -4915,7 +4943,9 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
             if copy is not None and args.cmd == "admit" and (other := project_owner(host_root, copy)):
                 raise ValueError(f"This worktree is the project folder of another organization: {other}")
         if route is not None:
-            target = org.target_repo_root if org.manifest and org.manifest.target_repo else route.directory
+            target = route.checkout or (
+                org.target_repo_root if org.manifest and org.manifest.target_repo else route.directory
+            )
             if org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE:
                 if not route.directory.is_relative_to(target):
                     raise ValueError("Directory assignment is outside the studio's target repository")
