@@ -85,6 +85,21 @@ def test_action_variants_and_limits_stay_read_only(admit, task, role):
 
 
 @pytest.mark.parametrize("task", [
+    "Tell me the best way to fix the export bug.",
+    "Help me figure out how to implement CSV export.",
+    "Please advise me on how to resolve the export bug.",
+    "Provide instructions on how to implement CSV export and add a test.",
+    "Could you help us learn how to replace the current exporter?",
+    "Show me the recommended approach to fix the export bug.",
+])
+def test_advice_and_instructions_start_in_read_only_guidance(admit, task):
+    admitted = admit(task)
+    assert admitted["role_id"] == "role-planner"
+    assert "edit-code" in admitted["forbidden"]
+    assert admitted["suggestion_signals"][0] == "request:guidance"
+
+
+@pytest.mark.parametrize("task", [
     "Plan the implementation and then implement it.",
     "Plan the implementation and code it.",
     "Review the implementation plan and fix any defects.",
@@ -95,6 +110,9 @@ def test_action_variants_and_limits_stay_read_only(admit, task, role):
     "How do I fix this bug, and can you add a test?",
     "How do I fix this bug and then please add a test?",
     "Tell me how I can fix the bug. Add a test for it.",
+    "Tell me the best way to fix the export bug, and can you add a test?",
+    "Help me figure out how to implement CSV export. Write a test for it.",
+    "Provide instructions on how to fix CSV export. Then apply the fix.",
     "Explain why the fix works and apply it.",
     "Explain how I can fix it and, where appropriate, please add a test.",
     "How do I fix the bug\nPlease add a test.",
@@ -122,8 +140,9 @@ def test_unambiguous_request_to_write_tests_keeps_the_editor(admit):
     assert "edit-code" not in admitted["forbidden"]
 
 
-def test_polite_question_asking_the_assistant_to_make_a_fix_keeps_the_editor(admit):
-    admitted = admit("Can you fix the login bug?")
+@pytest.mark.parametrize("task", ["Can you fix the login bug?", "Please help me fix the export bug."])
+def test_direct_request_to_make_a_fix_keeps_the_editor(admit, task):
+    admitted = admit(task)
     assert admitted["role_id"] == "role-implementer"
     assert "edit-code" not in admitted["forbidden"]
 
@@ -132,6 +151,7 @@ def test_polite_question_asking_the_assistant_to_make_a_fix_keeps_the_editor(adm
 @pytest.mark.parametrize("task", [
     "Could you explain how I can fix the login bug?",
     "Can you suggest a fix for the login bug?",
+    "Tell me the best way to fix the export bug.",
 ])
 def test_claude_guidance_keeps_the_planner_provisional(claude_host, start_with_greeting, task):
     if start_with_greeting:
@@ -149,8 +169,12 @@ def test_claude_direct_planning_request_keeps_its_role(claude_host):
     assert claude_host.session()["role_id"] == "role-planner"
 
 
-def test_explicit_role_keeps_precedence(admit):
-    admitted = admit("Start as Implementer and review the implementation plan.")
+@pytest.mark.parametrize("task", [
+    "Start as Implementer and review the implementation plan.",
+    "Start as Implementer and help me figure out how to implement CSV export.",
+])
+def test_explicit_role_keeps_precedence(admit, task):
+    admitted = admit(task)
     assert admitted["role_id"] == "role-implementer"
     assert admitted["suggestion_signals"] == ["name:role-implementer"]
 

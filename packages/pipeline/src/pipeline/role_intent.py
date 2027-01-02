@@ -24,14 +24,24 @@ _CHANGING = (
 _QUESTION_WORD = r"(?:how|what|why|where|when|which|who|whether)"
 _QUESTION_AUX = r"(?:am|are|can|could|did|do|does|had|has|have|is|might|should|to|was|were|will|would)"
 _EXPLANATION = r"(?:explain|describe|clarify|summari[sz]e)"
-_GUIDANCE_PREFIX = rf"(?:(?:show|tell)\s+(?:me|us)|{_EXPLANATION}|help\s+(?:me|us)\s+understand)\s+"
+_GUIDANCE_PREFIX = (
+    rf"(?:(?:show|tell)\s+(?:me|us)|{_EXPLANATION}|"
+    r"(?:advise|instruct)(?:\s+(?:me|us))?(?:\s+(?:on|about))?|"
+    r"help\s+(?:me|us)\s+(?:figure\s+out|learn|understand))\s+"
+)
+_GUIDANCE_NOUN = (
+    r"(?:(?:a|an|some|the)\s+)?(?:(?:best|recommended|right)\s+)?"
+    r"(?:advice|guidance|instructions|steps|ways?|approach|method)\b"
+)
+_GUIDANCE_NOUN_REQUEST = rf"(?:{_GUIDANCE_PREFIX}|(?:give|provide|share)\s+(?:(?:me|us)\s+)?){_GUIDANCE_NOUN}"
 _ACTIONS = {
     "planning": (
         rf"(?:plan(?! (?:on|of)\b)|outline|sketch|map out|lay out){_OBJECT}|"
         rf"(?P<question>(?:{_GUIDANCE_PREFIX})?{_QUESTION_WORD}\s+"
         rf"(?:{_QUESTION_AUX}|(?:i|we|you)(?:['’](?:d|ll)|\s+{_QUESTION_AUX}))\b|"
+        rf"{_GUIDANCE_NOUN_REQUEST}\s+(?:on|for|to)\b|"
         r"(?:is\s+it|would\s+it\s+be)\s+possible\s+to\b|(?:can|could|may|should|would)\s+(?:i|we)\b)|"
-        rf"(?P<advice>{_GUIDANCE_PREFIX}{_QUESTION_WORD}\b|{_EXPLANATION}{_OBJECT}|"
+        rf"(?P<advice>{_GUIDANCE_PREFIX}{_QUESTION_WORD}\b|{_GUIDANCE_NOUN_REQUEST}|{_EXPLANATION}{_OBJECT}|"
         r"suggest (?:\w+ ){0,5}?(?:fix|solution)\b)|"
         r"(?:design|draft|prepare|propose|suggest) (?:\w+ ){0,5}?"
         r"(?:plan|outline|roadmap|strategy|technical design|proposal|approach|fix|solution)\b"
