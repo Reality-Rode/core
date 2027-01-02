@@ -314,9 +314,10 @@ def test_a_reviewers_edits_are_stopped_until_the_user_allows_one(codex, checkout
     last = run.requests[-1]
     assert "may not edit files" in last.result("patch") and "first" in last.result("read")
     assert "RealityRode is active" in last.result("check")
-    assert "these need no approval" in last.result("first").lower() and "allow " not in last.result("first")
+    assert "these need no approval" in last.result("first").lower() and "Approve " not in last.result("first")
     assert [path.name for path in codex.project.glob("*.txt")] == []
-    codex.run(re.search("allow [0-9a-f]{8}", last.result("shell"))[0], _calls(_write("again", "shell.txt"), _write("other", "other.txt")),
+    codex.run(re.search(r"`(Approve [^\x60]+ request [0-9]+)`", last.result("shell"))[1],
+              _calls(_write("again", "shell.txt"), _write("other", "other.txt")),
               resume=run.session)
     assert [path.name for path in codex.project.glob("*.txt")] == ["shell.txt"]
 

@@ -217,21 +217,23 @@ def test_codex_ticket_assignment(ticket_project, codex_ticket):
     notes = started["hookSpecificOutput"]["additionalContext"]
     assert 'assign --session chat --paths "<folder/>"' in notes and "Do not edit project files" not in notes
     other = denied.split("`")[1].replace("<folder/>", "src/").replace("--session chat", "--session other")
-    assert "Use `--session chat`" in policy(other) and "`allow " not in policy(other)
+    assert "Use `--session chat`" in policy(other) and "`Approve " not in policy(other) and "`allow " not in policy(other)
     command = denied.split("`")[1].replace("<folder/>", "src/units/,tests/")
     question = policy(command)
     assert "Codex wants to edit files in src/units/ and tests/ for this chat" in question
     for extra in ("; echo x", " > out", " && echo x", " | cat"):
         assert "only reads" in policy(command + extra)
         assert "could go around" in policy(command + extra)
-    fire("UserPromptSubmit", prompt="allow " + question.split("`allow ")[1][:8])
+    approval, = (part for part in question.split("`") if part.startswith("Approve folder assignment request "))
+    assert approval.split()[-1].isdigit()
+    fire("UserPromptSubmit", prompt=approval)
     assert policy(command) is None
     assert run("assign", "--session", "chat", "--paths", "src/units/,tests/").strip() == (
         "The role role-gameplay-engineer may now edit src/units/, tests/.")
     assert policy(command) is None
     assert policy(command.replace("src/units/,tests/", "tests/sub/")) is None
     assert "only reads" in policy("python -m pipeline.session_hook assign --session chat --assigned-paths more/")
-    assert "allow " in policy("python -m pipeline.session_hook assign --session chat --assigned-paths more/")
+    assert "`Approve run python request " in policy("python -m pipeline.session_hook assign --session chat --assigned-paths more/")
     assert policy(patch, "apply_patch") is None
     assert "assign --session chat" in policy(patch.replace("src/units/", "outside/"), "apply_patch")
     (game / "src/units").mkdir(parents=True)
