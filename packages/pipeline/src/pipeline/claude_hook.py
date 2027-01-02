@@ -1842,8 +1842,15 @@ _HANDOFF_PREAMBLE = re.compile(
     r"(?:#{1,6} )?(?:\d+\. )?instructions(?: from the owner)?:?)", re.IGNORECASE,
 )
 _HANDOFF_BLOCK_MARKER = re.compile(r"<|\x60{3,}|~{3,}")
+_HANDOFF_EXAMPLE_NOUN = r"\b(?:examples?|samples?|mocks?|hypotheticals?)\b"
 _HANDOFF_EXAMPLE_INTRO = re.compile(
-    r"\b(?:examples?|samples?|mocks?|hypotheticals?)\b(?:[^:]*:|\s+(?:below|follows?)[.!]?)$", re.IGNORECASE,
+    rf"{_HANDOFF_EXAMPLE_NOUN}(?:[^:]*:|\s+(?:below|follows?)[.!]?)$", re.IGNORECASE,
+)
+_HANDOFF_OBJECTIVE_EXAMPLE = re.compile(
+    rf"^objective:\s+(?:.*?\s)?(?:"
+    rf"(?:an?|this|the following)\s+{_HANDOFF_EXAMPLE_NOUN}(?![./-]\w)|"
+    rf"{_HANDOFF_EXAMPLE_NOUN}(?=$|[,;!?]|\.(?:\s|$)|\s+(?:only|for)\b))",
+    re.IGNORECASE,
 )
 _HANDOFF_INLINE_VALUE = re.compile(
     r""" "(?:[^"\\]|\\.)*" | (?<!\w)'(?:[^'\\]|\\.)*' | “[^”]*” | ‘[^’]*’ """
@@ -1953,7 +1960,7 @@ def _handoff_coordination(prompt: str) -> str | None:
         # Each metadata field must end on its own line. An assignment below an open example is data.
         unquoted = _HANDOFF_INLINE_VALUE.sub("", line).rstrip()
         if (_HANDOFF_BLOCK_MARKER.search(line) or _HANDOFF_INLINE_OPENER.search(unquoted)
-                or _HANDOFF_EXAMPLE_INTRO.search(unquoted)):
+                or _HANDOFF_EXAMPLE_INTRO.search(unquoted) or _HANDOFF_OBJECTIVE_EXAMPLE.match(unquoted)):
             return ""
     return ""
 
