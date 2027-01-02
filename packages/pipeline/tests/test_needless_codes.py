@@ -91,7 +91,17 @@ def test_check_only(adapter, monkeypatch, may_edit, expected):
     assert adapter.load("chat")["tasks"] == 1
 
 
-def test_refusal_before_approval(adapter, monkeypatch):
+@pytest.fixture
+def writers(adapter, tmp_path):
+    from test_team_admission import _document
+
+    knowledge = tmp_path / "knowledge"
+    _document(knowledge, "writer", "role", title="Technical Writer")
+    _document(knowledge, "other", "role", title="Gameplay Writer")
+    adapter.knowledge_dir = knowledge
+
+
+def test_refusal_before_approval(adapter, writers, monkeypatch):
     monkeypatch.setattr(adapter, "role_change_problem", lambda *args: "Cannot switch", raising=False)
     command = adapter.command("role --session=chat --role=writer")
     reply = adapter.policy(dict(session_id="chat", tool_name="Bash", tool_input={"command": command}))
@@ -141,6 +151,44 @@ def test_handoff_checks_a_copy(adapter, monkeypatch, tmp_path):
     assert decision(adapter, command) == "ask"
     assert path.read_bytes() == before
     assert not (adapter.data / "role-runs.jsonl").exists()
+
+
+def test_unknown_role_lists_the_choices_before_checks(adapter, writers):
+    command = adapter.command("role --session chat --role astronaut")
+    event = dict(session_id="chat", tool_name="Bash", tool_input={"command": command})
+    before = adapter.load("chat")
+    reply = adapter.policy(event)["hookSpecificOutput"]
+    assert reply["permissionDecision"] == "deny"
+    reason = reply["permissionDecisionReason"]
+    assert "writer" in reason and "other" in reason
+    assert adapter.load("chat") == before
+
+
+def test_role_preview_cannot_substitute_another_role(adapter, writers, monkeypatch):
+    monkeypatch.setattr(adapter, "harness", lambda *args: dict(ok=True, role_id="other", may_edit=True))
+    assert decision(adapter, adapter.command('role --session chat --role "Technical Writer"')) == "deny"
+
+
+def test_role_approval_uses_the_resolved_id(adapter, writers, monkeypatch):
+    def harness(*args):
+        role = next(arg.split("=")[1] for arg in args if arg.startswith("--role="))
+        assert role in ("writer", "other")
+        return dict(ok=True, may_edit=True, role_id=role)
+
+    monkeypatch.setattr(adapter, "harness", harness)
+    command = adapter.command('role --session chat --role "Technical Writre"')
+    event = dict(session_id="chat", tool_name="Bash", tool_input={"command": command})
+    reason = adapter.policy(event)["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "change this chat's role to writer " in reason
+    if isinstance(adapter, codex_hook.Adapter):
+        code = reason.split("`allow ")[1][:8]
+        monkeypatch.setattr(adapter, "watch", lambda *args: {})
+        adapter.save("chat", {**adapter.load("chat"), "delivered": True})
+        adapter.prompt(dict(session_id="chat", hook_event_name="UserPromptSubmit", prompt=f"allow {code}"))
+        assert decision(adapter, adapter.command("role --session chat --role writer")) == "run"
+        assert decision(adapter, command.replace("Technical", "Gameplay")) == "ask"
+        assert decision(adapter, command + ' --provider-exception "For this task"') == "ask"
+        assert decision(adapter, command + "; rm x") == "ask"
 
 
 def test_one_approval_covers_an_equivalent_retry(adapter, monkeypatch):
@@ -193,7 +241,7 @@ def test_records_inside_project_are_refused(adapter, tmp_path):
 @pytest.mark.parametrize("arguments", [
     "role --role writer", "new-task --task Build", "handoff --outcome passed --text Ready",
 ])
-def test_latest_user_request_only(adapter, monkeypatch, arguments):
+def test_latest_user_request_only(adapter, writers, monkeypatch, arguments):
     from pipeline import named_role
 
     def suggest(command, *args):

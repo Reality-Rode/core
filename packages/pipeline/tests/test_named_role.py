@@ -448,6 +448,19 @@ def test_template_specialists(studio, monkeypatch, tmp_path, adapter_type):
     adapter.prompt(dict(event, prompt="Switch to environment artist"))
     assert adapter.load("chat")["role"] == "role-3d-environment-artist"
     assert "role-3d-character-artist" in adapter.role(SimpleNamespace(session="chat", role="role-3d-character-artist"))
+    before = adapter.load("chat")
+    for name in ("Artist", "Astronaut", "Implementer"):
+        command = adapter.command(f'role --session chat --role "{name}"')
+        assert decision(adapter, command) == "deny"
+        with pytest.raises(claude_hook.HookError) as error:
+            adapter.role(SimpleNamespace(session="chat", role=name))
+        assert "role-implementer" not in str(error.value)
+        if name == "Artist":
+            assert all(role in str(error.value) for role in artists)
+        assert adapter.load("chat") == before
+    assert decision(adapter, adapter.command('role --session chat --role "Gameplay Engineer"')) == "run"
+    adapter.role(SimpleNamespace(session="chat", role="Gameplay Enginer"))
+    assert adapter.load("chat")["role"] == "role-gameplay-engineer"
     adapter.prompt(dict(event, prompt="Switch to technical writer"))
     assert adapter.load("chat")["role"] == "role-writer"
     adapter.prompt(dict(event, prompt="Switch to gameplay engineer"))

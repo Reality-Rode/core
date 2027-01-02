@@ -375,6 +375,55 @@ class Adapter:
             return (f"RealityRode could not change this chat's role to {role}: {exc}. The role and its limits are unchanged. "
                     "Tell the user.")
 
+    def _role_id(self, name: str, state: dict, limits: dict) -> str:
+        """Match the roles listed in this folder's chat notes."""
+        from . import manager_session, named_role, session_hook
+        from .org_context import resolve_org
+        from .role_injection_export import discover_roles
+        from .workflow_access import WorkflowAccess
+
+        team = None
+        titles = {}
+        if limits.get("team_id"):
+            root = session_hook.find_core_root()
+            route = session_hook._session_route(root, Path(state["project"]), limits.get("org_id"))
+            if not route or route.team_id != limits["team_id"] or route.org_id != limits.get("org_id"):
+                raise HookError("The team assignment changed. Check the project in Studio.")
+            org = resolve_org(root, route.org_id)
+            knowledge = org.knowledge_dir
+            team = session_hook._TeamAdmission(route, tuple(WorkflowAccess(org).shared_policies()),
+                                               frozenset(org.manifest.excluded_ids if org.manifest else ()))
+            try:
+                manager_session.validate_scope(org, route)
+            except (ValueError, OSError):
+                pass  # A team can work here without an assigned manager project.
+            else:
+                titles[manager_session.ROLE_ID] = "Organization Manager"
+        else:
+            knowledge = self._knowledge(limits)
+        active = session_hook._org_active_roles(knowledge)
+        restricted = team is not None or session_hook._studio_manifest(knowledge)
+        workflow = limits.get("workflow_id")
+        if workflow in (None, manager_session.WORKFLOW_ID):
+            workflow = (session_hook._team_workflow(team, knowledge, None, None) if team
+                        else session_hook._default_workflow(knowledge))
+        steps = session_hook.load_workflow_steps(knowledge, workflow, team=team) if restricted else ()
+        for doc in discover_roles(knowledge):
+            role = doc["id"]
+            if active is not None and role not in active:
+                continue
+            if team and (role not in team.route.role_ids or role in team.excluded_ids):
+                continue
+            if restricted and role not in steps and not session_hook._ticket_allowed(knowledge, workflow, role, team, []):
+                continue
+            titles[role] = str(doc["frontmatter"].get("title") or role)
+        if not titles:
+            raise HookError("No roles are available in this folder.")
+        role, problem = named_role.resolve(name, titles, explicit=True)
+        if not role:
+            raise HookError(problem)
+        return role
+
     def role_change_problem(self, key: str, state: dict[str, Any], role: str) -> str | None:
         """Check the same transition before requesting permission or closing a record."""
         from . import named_role
@@ -833,8 +882,26 @@ class Adapter:
             # Check the parts without issuing codes. An approval can cover only the entire call.
             question = None
             parts = _commands(command)
+            approval = ""
+            start = 0
             for part in parts:
-                result = self._shell_policy(part, event, key, state, scopes, read_only, who)
+                offset = command.index(part, start)
+                approval += command[start:offset]
+                start = offset + len(part)
+                args = self._arguments(part)
+                if state and args and args.event == "role" and args.session == key:
+                    try:
+                        args.role = self._role_id(args.role, state, limits)
+                    except (HookError, ValueError, OSError) as exc:
+                        return _decision("deny", redact_text(str(exc)))
+                    # Codex parses the command again when it saves an approval.
+                    options = ["role", "--session", key, "--role", args.role]
+                    if args.provider_exception is not None:
+                        options.append("--provider-exception=" + args.provider_exception)
+                    approval += self.command(shlex.join(options))
+                else:
+                    approval += part
+                result = self._shell_policy(part, args, event, key, state, scopes, read_only, who)
                 if isinstance(result, str):
                     question = result
                 elif result:
@@ -842,13 +909,16 @@ class Adapter:
             if question:
                 if len(parts) > 1:
                     question = f"{who} has limits that this command could go around."
+                approval += command[start:]
+                if approval != command:
+                    event = {**event, "tool_input": {**arguments, "command": approval}}
                 return self.ask(event, state, question)
             return {}
         return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
                                       f"{who[0].lower()}{who[1:]} has limits on edits.")
 
-    def _shell_policy(self, command: str, event: dict, key: str, state: dict | None,
-                      scopes: list[dict], read_only: bool, who: str) -> dict | str:
+    def _shell_policy(self, command: str, args: argparse.Namespace | None, event: dict, key: str,
+                      state: dict | None, scopes: list[dict], read_only: bool, who: str) -> dict | str:
         """Return a decision or the reason to ask about the entire shell call."""
         limits = scopes[0]
         if command.lstrip().startswith("undefined"):
@@ -866,7 +936,6 @@ class Adapter:
             return {}
         if _only_reads(command) or _session_read(command, self, state):
             return {}
-        args = self._arguments(command)
         if args and args.event in _RECORDS:
             if getattr(args, "session", key) != key:
                 return _decision("deny", f"Only this chat can be saved or updated. Use `--session {key}`.")
@@ -1222,6 +1291,8 @@ class Adapter:
         reply = self.harness(*command, "--check-only")
         if reply.get("existing"):
             return {"ok": False, "error": "The next session ID is already in use"}
+        if changing and reply.get("ok") and reply.get("role_id") != args.role:
+            return {"ok": False, "error": f"Cannot change this chat's role to {args.role}."}
         if changing and not task:
             # Switching keeps any existing path restriction.
             reply.setdefault("assigned_paths", limits.get("assigned_paths"))
@@ -1364,7 +1435,8 @@ class Adapter:
     def role(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
             state = self._admitted(args.session)
-            return self.change_role(args.session, state, args.role)
+            role = self._role_id(args.role, state, self.limits(args.session, state))
+            return self.change_role(args.session, state, role)
 
     def assign(self, args: argparse.Namespace) -> str:
         with self.lock(args.session):
