@@ -314,7 +314,7 @@ class Adapter:
 
             if parent and (owner := self.load(parent)):
                 # Claude Code keeps one workflow run across tasks. Only bind a new agent to the current task.
-                state["parent_task"] = owner["harness_session"]
+                state["parent_harness_session"] = owner["harness_session"]
             reply = self.admit(key, state, label, text, own_role or fallback_role, unsure=not own_role)
             if (not own_role and fallback_role and fallback_role != reply["role_id"]
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
@@ -460,15 +460,18 @@ class Adapter:
         owner = self._admitted(parent)
         self._check_pending_start(owner)
         task = self.limits(parent, owner)
-        if (owner.get("parent") or not owner.get("open") or not state.get("open")
+        # Recording closes the draft. Only a genuine user follow-up reactivates the parent.
+        if (owner.get("parent") or not (owner.get("open") or owner.get("prompted") is True)
+                or not state.get("open") or any(owner.get(name) for name in _HANDOFF_STATE)
                 or owner.get("project") != state.get("project") or owner.get("org") != state.get("org")
                 or task.get("org_id") != limits.get("org_id") or task.get("team_id") != limits.get("team_id")
                 or task.get("session_id") != owner["harness_session"]
-                or state.get("parent_task", limits.get("workflow_run_id")) != owner["harness_session"]
+                or state.get("parent_harness_session", limits.get("workflow_run_id")) != owner["harness_session"]
                 or not limits.get("workflow_run_id") or limits["workflow_run_id"] != task.get("workflow_run_id")
                 or any(not session.get("role_id") or session.get("cancelled") or session.get("completed")
+                       or session.get("delegated") or refusal(session.get("provider_preference"))
                        for session in (task, limits))
-                or (self.folder(parent) / "ended").exists()):
+                or any((self.folder(actor) / "ended").exists() for actor in (parent, key))):
             raise HookError("This agent is not active in the current chat task")
 
     def change_role(self, key: str, state: dict[str, Any], role: str) -> str:

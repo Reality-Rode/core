@@ -37,6 +37,57 @@ def test_switch_only_the_admitted_child(fire, capsys):
     assert _record(fire, SESSION).read_bytes() == owner
 
 
+def test_only_a_real_followup_reactivates_the_completed_parent(fire, monkeypatch):
+    request = _command(fire, CHILD, "role-reviewer")
+    assert codex_hook.main([f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}",
+                            "complete", f"--session={SESSION}", "--outcome=passed"]) == 0
+    agent = dict(agent_id=AGENT, agent_type="default")
+    fire("SubagentStart", **agent)
+    before = _record(fire, CHILD).read_bytes()
+    fire("UserPromptSubmit", prompt="Continue", **agent)
+    fire("UserPromptSubmit", prompt="  ")
+    assert "not active" in _refusal(fire, request, **agent)
+    monkeypatch.setenv("CODEX_THREAD_ID", AGENT)
+    assert _role(fire) == 1
+    assert _record(fire, CHILD).read_bytes() == before
+    fire("UserPromptSubmit", prompt="Continue with this task")
+    owner = _saved(fire)
+    assert not owner["open"] and owner["prompted"]
+    assert _refusal(fire, request, **agent) is None
+    monkeypatch.setenv("CODEX_THREAD_ID", AGENT)
+    assert _role(fire) == 0
+    assert _saved(fire, CHILD)["role"] == "role-reviewer"
+    assert _saved(fire) == owner
+
+
+def test_followup_cannot_override_closed_pending_or_handed_off_assignments(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    fire("SubagentStart", agent_id=AGENT, agent_type="default")
+    before = _record(fire, CHILD).read_bytes()
+    for actor in (SESSION, CHILD):
+        folder = fire.data / "codex-sessions" / actor
+        path = folder / "state.json"
+        original = _saved(fire, actor)
+        state = original | {"prompted": True, "open": actor == CHILD}
+        path.write_text(json.dumps(state), encoding="utf-8")
+        (folder / "ended").touch()
+        assert _role(fire) == 1
+        (folder / "ended").unlink()
+        path.write_text(json.dumps(state | {"local_workflow_pending": {"request": "retry"}}), encoding="utf-8")
+        assert _role(fire) == 1
+        if actor == SESSION:
+            for assignment in ({"worker": CHILD}, {"handoff_source": SESSION}, {"handoff_agent": "rr-tester"}):
+                path.write_text(json.dumps(state | assignment), encoding="utf-8")
+                assert _role(fire) == 1
+        else:
+            path.write_text(json.dumps(state | {"open": False}), encoding="utf-8")
+            assert _role(fire) == 1
+        path.write_text(json.dumps(original), encoding="utf-8")
+    _limit(fire, delegated={"role": "role-tester"})
+    assert _role(fire) == 1
+    assert _record(fire, CHILD).read_bytes() == before
+
+
 def test_child_cannot_change_another_chat_or_bypass_approval_or_paths(fire):
     request = _command(fire, CHILD, "role-implementer")
     agent = dict(agent_id=AGENT, agent_type="default")
