@@ -741,7 +741,7 @@ def test_backlog_reads_do_not_need_approval(fire):
     fire("UserPromptSubmit", prompt="Review the login form")
     commands = [
         "git worktree list --porcelain", "git -C 'my repo' worktree list", "git remote",
-        "Get-Command python -All | Select-Object Source; git status --short",
+        "Get-Date -Format o | Out-String; git status --short",
         "Get-Date -Format o", "Get-Date -AsUTC -Format 'yyyy-MM-dd HH:mm:ss'",
         "Get-Content data.json -Raw | ConvertFrom-Json -AsHashtable -Depth 8 | ConvertTo-Json -Depth 5 -Compress",
         "gh issue list --repo team/project --state open --limit 50 --json number,title,labels",
@@ -771,6 +771,7 @@ def test_backlog_mutations_and_unknown_calls_still_need_approval(fire):
         "gh issue list 97", "gh issue list --base main", "gh pr list --comments", "gh pr view 123 --required",
         "gh run list --state open", "gh pr diff 1 --json title", "gh repo view -R team/project",
         "gh pr list --jq .", "gh pr list --json number --jq --repo", "gh pr list --json number,",
+        "Get-Command", "Get-Command python", "Get-Command python -All", "Get-Command python -ListImported",
         "Get-Command something -ArgumentList x", "git -C x,commit worktree list",
         "gh issue list; gh issue close 1", "gh issue list | Set-Content x", "gh pr list > file",
         'gh issue list --search "$(echo x > file)"', "gh issue list --search x,--web", "gh issue list --json *",
@@ -801,7 +802,7 @@ def test_simplify_before_asking(fire):
     fire("UserPromptSubmit", prompt="Review the login form")
     fire("SubagentStart", agent_id=AGENT, agent_type="rr-reviewer")
     command = "$log = Get-Content -Raw x\n$log.Contains('a')"
-    for call in (command, "Get-Command python -All | Select-Object Source; git add .",
+    for call in (command, "Get-Date -Format o | Out-String; git add .",
                  "Get-Content a; python -m unittest discover -s tests; exit $LASTEXITCODE"):
         first = _refusal(fire, _shell(call))
         assert "only reads" in first and "Approve " not in first and "git status" in first and "test runs" in first

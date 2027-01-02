@@ -6,9 +6,9 @@ Send the exact phrase shown in the chat within 15 minutes. For example, send `Ap
 
 The desktop app can add one line ending (LF or CRLF) to a standalone reply. RealityRode accepts that ending. To grant approval, the reply must come from the user as its own message, without any extra lines or surrounding text.
 
-For routine backlog checks, use plain commands such as `git worktree list --porcelain`, `Get-Command python -All`, `Get-Date -Format o`, `gh issue list --repo owner/repo --state open`, `gh issue view 97 --comments`, or `gh pr checks 123`. The Codex hook checks each command's options and values. Each stage of a pipeline or command sequence must qualify on its own, including any PowerShell JSON conversion. The hook also recognizes specific GitHub connector reads such as issue and pull request searches.
+For routine backlog checks, use plain commands such as `git worktree list --porcelain`, `Get-Date -Format o`, `gh issue list --repo owner/repo --state open`, `gh issue view 97 --comments`, or `gh pr checks 123`. The Codex hook checks each command's options and values. Each stage of a pipeline or command sequence must qualify on its own, including any PowerShell JSON conversion. The hook also recognizes specific GitHub connector reads such as issue and pull request searches.
 
-With a read-only role, actions such as editing an issue, merging a pull request, calling `gh api`, or redirecting output to a file require approval. Commands that print configured Git remote URLs, such as `git remote get-url origin` and `git remote -v`, also require approval because the URLs can contain credentials.
+With a read-only role, actions such as editing an issue, merging a pull request, calling `gh api`, or redirecting output to a file require approval. `Get-Command` also requires approval, including with `-ListImported`, because command discovery can load PowerShell modules. Commands that print configured Git remote URLs, such as `git remote get-url origin` and `git remote -v`, require approval because the URLs can contain credentials.
 
 Pending codes and broad tool grants from earlier RealityRode versions require a fresh request. The Codex host can also require its own permission for the same call.
 

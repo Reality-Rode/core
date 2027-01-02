@@ -133,7 +133,6 @@ def _github_read(words: list[str]) -> bool:
 
 
 _POWERSHELL_READS = {
-    "get-command": ({"-all"}, {"-name": r"[\w.][\w.-]*", "-erroraction": r"(?i:silentlycontinue|stop|continue)"}),
     "get-date": ({"-asutc"}, {"-format": r"[A-Za-z][A-Za-z0-9./: +_-]*"}),
     "convertfrom-json": ({"-ashashtable", "-noenumerate"}, {"-depth": r"[1-9][0-9]*"}),
     "convertto-json": ({"-compress", "-asarray"}, {"-depth": r"(?:[0-9]|[1-9][0-9]|100)"}),
@@ -148,9 +147,7 @@ def _powershell_read(program: str, words: list[str]) -> bool:
     args = iter(words)
     for word in args:
         option = word.lower()
-        if program == "get-command" and not option.startswith("-"):
-            option, value = "-name", word
-        elif option in switches:
+        if option in switches:
             value = None
         elif option in values:
             value = next(args, "")
