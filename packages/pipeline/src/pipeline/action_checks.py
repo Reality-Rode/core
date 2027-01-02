@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 
@@ -30,9 +31,9 @@ def _check(ok: bool, message: str) -> None:
         raise _ControlFailure(message)
 
 
-def _call(state: dict, op: str, action: str, *, subject=None, **fields):
+def _call(state: dict, op: str, action: str, *, subject=None, now: datetime = _NOW, **fields):
     request = {"op": op, "action": action, **fields}
-    return action_board.apply(state, request, subject, _NOW)
+    return action_board.apply(state, request, subject, now)
 
 
 def _configure(state: dict, action: str, mode: str, *, version: int, limit: int = 2) -> dict:
@@ -181,12 +182,50 @@ def _automatic_delivery_limits() -> None:
         raise _ControlFailure(f"{mode} mode authorized more work after exhausting the budget.")
 
 
+def _expiry_boundary() -> None:
+    state: dict = {}
+    action = _ACTIONS[0]
+    _configure(state, action, "observation", version=0)
+    policy = _configure(state, action, "assisted", version=1, limit=1)
+    expiry = datetime.fromisoformat(policy["expires_at"])
+    just_before = expiry - timedelta(seconds=1)
+    pending = _proposal(state, action, version=2)
+    decision = {"request_id": pending["request_id"], "expected_version": 2}
+    for op, expected in (("approve", "authorized"), ("deliver", "delivered")):
+        fields = {"reason": "Synthetic approval."} if op == "approve" else {}
+        before = deepcopy(state)
+        items = _call(state, "inbox", action, now=expiry)["items"]
+        status = _call(state, "status", action, now=expiry)
+        _check(status["expired"] and status["remaining"] == 1 and not items,
+               "The queue did not reach expiry with one unused delivery.")
+        try:
+            _call(state, op, action, subject=dict(_SUBJECT), now=expiry, **decision, **fields)
+        except ValueError as exc:
+            _check("expired" in str(exc), f"The {op} request failed for a reason other than expiry.")
+        else:
+            raise _ControlFailure(f"The queue accepted {op} at exact expiry.")
+        _check(state == before, "A refused request changed the journal.")
+        _check(_call(state, "inbox", action, now=expiry)["items"] == items, "Expiry changed the inbox.")
+        _check(_call(state, "status", action, now=expiry)["remaining"] == status["remaining"],
+               "Expiry consumed delivery quota.")
+        # The same request must be valid just before expiry. Approval sets up the delivery check.
+        result = _call(state, op, action, subject=dict(_SUBJECT), now=just_before,
+                       **decision, **fields)
+        _check(result["status"] == expected, f"The queue refused {op} before expiry.")
+    delivered = _call(state, "inbox", action, now=just_before)["items"]
+    _check(len(delivered) == 1 and delivered[0].get("request_id") == pending["request_id"]
+           and delivered[0].get("subject") == _SUBJECT, "The pre-expiry delivery did not reach the expected inbox.")
+    _check(_call(state, "status", action, now=just_before)["remaining"] == 0,
+           "The pre-expiry delivery did not spend its quota.")
+
+
 def controls() -> list[dict]:
     probes = {
         "action-approval-subject-binding": _subject_binding_denial,
         "action-approval-revoke-queued": _revoke_while_queued,
         "action-approval-pause-restore": _pause_restore_no_replay,
         "action-approval-automatic-limits": _automatic_delivery_limits,
+        "action-approval-expiry": _expiry_boundary,
     }
     rows = []
     for task_id, probe in probes.items():

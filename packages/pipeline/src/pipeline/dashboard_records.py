@@ -81,6 +81,7 @@ _CONTROL_DESCRIPTIONS = {
         "action-approval-revoke-queued": ("Revoking queued approval", "Check that revoked approval stops queued work."),
         "action-approval-pause-restore": ("Restoring paused approvals", "Check that restoring approvals does not replay paused actions."),
         "action-approval-automatic-limits": ("Automatic approval limits", "Check that automatic approval respects its budget."),
+        "action-approval-expiry": ("Approval expiry", "Check that refusing approval and delivery at expiry leaves the inbox and quota unchanged."),
     },
     "recovery": {
         "workflow-recovery-pending-restart": ("Recovering pending work", "Check how pending work resumes after restart."),

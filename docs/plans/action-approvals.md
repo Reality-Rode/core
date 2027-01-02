@@ -123,6 +123,8 @@ Configuring or restoring makes earlier requests obsolete. Revoke each one that h
 
 ## Verification and limits
 
+The **Approval expiry** check tries the same assisted approval and delivery one second before expiry and at the exact deadline. Each must succeed before the deadline. At the deadline both must be refused with the inbox, remaining delivery quota and journal unchanged.
+
 Run `python -B -m pipeline.action_checks` for synthetic checks. The default dashboard reports the results in Evals. The controls use no operator profile, real workflow or private request history. Tests also exercise the local adapter with disposable credentials and managed workflow data. They count effects in a synthetic sink that reads both inboxes. Denied, revoked, revised, expired, paused and obsolete requests produce none, and an interrupted delivery produces one after a retry.
 
 The private ledger under the operator profile is scoped to the harness checkout, organization and project. Protect the profile, workflow data and backups. The local lock and atomic replacement cover only the private inbox. External actions would need their own authorization boundary, destination-specific confirmation, delivery reconciliation and independent readback. See [workflow recovery](./workflow-v2.md#recover-an-interrupted-run).
