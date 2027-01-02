@@ -1844,12 +1844,11 @@ _HANDOFF_PREAMBLE = re.compile(
 _HANDOFF_BLOCK_MARKER = re.compile(r"<|\x60{3,}|~{3,}")
 _HANDOFF_EXAMPLE_NOUN = r"\b(?:examples?|samples?|mocks?|hypotheticals?)\b"
 _HANDOFF_EXAMPLE_INTRO = re.compile(
-    rf"{_HANDOFF_EXAMPLE_NOUN}(?:[^:]*:|\s+(?:below|follows?)[.!]?)$", re.IGNORECASE,
+    rf"{_HANDOFF_EXAMPLE_NOUN}(?:[^:]*:|(?:\s+[\w'-]+)*\s+(?:below|follows?|will\s+follow)[.!?]?)$",
+    re.IGNORECASE,
 )
 _HANDOFF_OBJECTIVE_EXAMPLE = re.compile(
-    rf"^objective:\s+(?:.*?\s)?(?:"
-    rf"(?:an?|this|the following)\s+{_HANDOFF_EXAMPLE_NOUN}(?![./-]\w)|"
-    rf"{_HANDOFF_EXAMPLE_NOUN}(?=$|[,;!?]|\.(?:\s|$)|\s+(?:only|for)\b))",
+    rf"^objective:\s+(?:.*?\s)?{_HANDOFF_EXAMPLE_NOUN}(?=$|[,;!?]|\.(?:\s|$)|\s+(?:only|for)\b)",
     re.IGNORECASE,
 )
 _HANDOFF_INLINE_VALUE = re.compile(
@@ -1925,7 +1924,7 @@ def _without_chat_introduction(prompt: str) -> str:
 
 def _handoff_coordination(prompt: str) -> str | None:
     """Return a direct takeover, an empty string for an unsafe handoff, or None for an ordinary request."""
-    from .edit_requests import first_line
+    from .edit_requests import first_line, opens_with_a_change
 
     prompt = _without_chat_introduction(prompt.replace("\r\n", "\n"))
     title = first_line(prompt)
@@ -1960,7 +1959,10 @@ def _handoff_coordination(prompt: str) -> str | None:
         # Each metadata field must end on its own line. An assignment below an open example is data.
         unquoted = _HANDOFF_INLINE_VALUE.sub("", line).rstrip()
         if (_HANDOFF_BLOCK_MARKER.search(line) or _HANDOFF_INLINE_OPENER.search(unquoted)
-                or _HANDOFF_EXAMPLE_INTRO.search(unquoted) or _HANDOFF_OBJECTIVE_EXAMPLE.match(unquoted)):
+                or _HANDOFF_EXAMPLE_INTRO.search(unquoted)):
+            return ""
+        if (_HANDOFF_OBJECTIVE_EXAMPLE.match(unquoted)
+                and not opens_with_a_change(unquoted.partition(":")[2].lstrip())):
             return ""
     return ""
 

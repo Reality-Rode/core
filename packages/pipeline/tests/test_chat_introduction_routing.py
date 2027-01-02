@@ -143,11 +143,16 @@ def test_a_handoff_can_have_quoted_values_on_one_line(prompt):
 
 
 @pytest.mark.parametrize("later", [False, True], ids=["fresh", "later"])
-def test_handoff_metadata_can_name_an_example_project_and_url(prompt, later):
+@pytest.mark.parametrize("objective", [
+    "Update the Example App at https://example.com.",
+    "Build a mock server for integration tests.",
+    "Add a sample configuration file.",
+    "Write a usage example.",
+], ids=["project-and-url", "mock-server", "sample-configuration", "usage-example"])
+def test_handoff_metadata_can_describe_the_project_or_work(prompt, later, objective):
     if later:
         prompt(INTRODUCTION)
-    selected = prompt("Engineering Team Handoff\nRepository: example\n"
-                      "Objective: Update the Example App at https://example.com.\n" + COORDINATION)
+    selected = prompt(f"Engineering Team Handoff\nRepository: example\nObjective: {objective}\n{COORDINATION}")
     assert selected["role_id"] == "role-coordinator" and "edit-code" in selected["forbidden"]
 
 
@@ -183,6 +188,8 @@ def test_examples_embedded_in_handoff_metadata_cannot_choose_the_role(prompt, st
                  id="metadata-describes-example"),
     pytest.param(f"Engineering Team Handoff\nObjective: A sample will follow.\n{COORDINATION}",
                  id="metadata-announces-sample"),
+    pytest.param(f"Engineering Team Handoff\nObjective: Sample handoff follows.\n{COORDINATION}",
+                 id="metadata-announces-sample-handoff"),
 ])
 def test_handoff_data_cannot_choose_the_role(prompt, later, text):
     if later:
