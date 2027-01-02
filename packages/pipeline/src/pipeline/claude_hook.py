@@ -1906,14 +1906,17 @@ def _without_chat_introduction(prompt: str) -> str:
 
 def _handoff_coordination(prompt: str) -> str | None:
     """Return a direct takeover, an empty string for an unsafe handoff, or None for an ordinary request."""
+    from .edit_requests import first_line
+
     prompt = _without_chat_introduction(prompt.replace("\r\n", "\n"))
-    if _DATA_OPENING.match(prompt):
+    title = first_line(prompt)
+    if not _HANDOFF_TITLE.fullmatch(title):
         return None
-    prompt = prompt.lstrip("\n")
-    title, newline, _ = prompt.partition("\n")
-    title = title.rstrip()
-    if not newline or not _HANDOFF_TITLE.fullmatch(title):
+    heading = re.search(rf"^[^\S\n]*{re.escape(title)}[^\S\n]*(?=\n)", prompt, re.MULTILINE)
+    if heading is None:
         return None
+    if _DATA_OPENING.match(prompt) or _DATA_OPENING.match(heading[0]):
+        return ""
     from .named_role import _REQUEST, requested
 
     # A sentence such as "Review the handoff" can be the user's request.
@@ -1921,6 +1924,7 @@ def _handoff_coordination(prompt: str) -> str | None:
         return None
     if _HANDOFF_EXAMPLE.search(title):
         return ""
+    prompt = prompt[heading.start():]
     preamble = prompt[:_LONGEST_OPENING]
     if len(prompt) > _LONGEST_OPENING:
         preamble = preamble.rpartition("\n")[0]

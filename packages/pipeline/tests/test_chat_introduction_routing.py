@@ -158,6 +158,18 @@ def test_handoff_data_cannot_choose_the_role(prompt, later, text):
     assert prompt(IMPLEMENTATION)["role_id"] == "role-implementer"
 
 
+@pytest.mark.parametrize("later", [False, True], ids=["fresh", "later"])
+@pytest.mark.parametrize("prefix", [" \n", " \t\n  Hello\n\n  ", "\nHello\n\t"],
+                         ids=["blank-line", "spaced-greeting", "indented-heading"])
+def test_whitespace_before_a_handoff_example_keeps_the_role_provisional(prompt, later, prefix):
+    if later:
+        prompt(INTRODUCTION)
+    text = f"{SHORT_INTRODUCTION}\n{prefix}Engineering Team Handoff\nObjective: <example>\n{IMPLEMENTATION}\n</example>"
+    selected = prompt(text)
+    assert selected["role_id"] == "role-planner" and "edit-code" in selected["forbidden"]
+    assert prompt(IMPLEMENTATION)["role_id"] == "role-implementer"
+
+
 @pytest.mark.parametrize("preamble", ["", INTRODUCTION])
 @pytest.mark.parametrize("indent", ["    ", "\t", " \t"], ids=["spaces", "tab", "space-tab"])
 def test_an_indented_example_after_a_greeting_cannot_choose_the_role(prompt, preamble, indent):
