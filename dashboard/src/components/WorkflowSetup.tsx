@@ -5,6 +5,8 @@ import { studioRequest, StudioRequestError, type WorkflowCandidate } from "@/com
 import { WorkflowDocuments } from "@/components/WorkflowDocuments";
 import type { WorkflowCatalogRow } from "@/lib/api";
 import type { SectionEdits } from "@/lib/studioDrafts";
+import { displayName, type TeamFlow, type TeamGroup, type TeamMap } from "@/lib/teamMap";
+import { canStartWorkflowPreview, plannerSelection, requestWorkflowPreview, workflowPlannerError, type WorkflowPreview } from "@/lib/workflowPlanner";
 
 const controlClass = "rounded-control border border-border bg-page px-2.5 py-1.5 text-xs";
 
@@ -147,41 +149,6 @@ export function WorkflowFields({
   );
 }
 
-type WorkflowStep = {
-  step_id: string;
-  role_id: string;
-  required_policy_ids: string[];
-  exclusive_paths: string[];
-  output_contract: string;
-  required_checks: string[];
-  attempt_limit: number;
-};
-
-type WorkflowEdge = {
-  from_step_id: string;
-  to_step_id: string;
-  kinds: string[];
-  max_rounds: number;
-  max_body_bytes: number;
-};
-
-type WorkflowPreview = {
-  workflow_id: string;
-  reason: string;
-  plan_only: boolean;
-  workflow: {
-    name: string;
-    legacy: boolean;
-    steps: WorkflowStep[];
-    communication?: { edges: WorkflowEdge[] };
-    budgets?: {
-      max_corrective_retries_per_edge: number;
-      max_rejection_events: number;
-      max_transport_retries: number;
-    };
-  };
-};
-
 type StartedRun = { run_id: string; active_step_id: string; status: string; team_id?: string | null };
 
 type DemoEvent =
@@ -258,29 +225,85 @@ function WorkflowDemo({ organization }: { organization: string }) {
   );
 }
 
+function LocalWorkflowPreview({ flow, organizationId, teamId }: {
+  flow: TeamFlow;
+  organizationId: string;
+  teamId?: string;
+}) {
+  const firstRole = flow.steps[0].role;
+  return <div className="space-y-3 rounded-control border border-border bg-page p-3 text-xs">
+    <div>
+      <h3 className="font-semibold">{flow.name || displayName(flow.id)}</h3>
+      <p className="mt-1 text-muted">Local session · {flow.id}{teamId && ` · ${teamId}`}</p>
+    </div>
+    <ol aria-label="Local workflow role order" className="grid gap-2 sm:grid-cols-2">
+      {flow.steps.map((step, index) => (
+        <li key={step.id} className="min-w-0 space-y-1 rounded-control border border-border bg-surface p-2.5">
+          <h4 className="break-words font-semibold">{index + 1}. {displayName(step.role)} · {step.role}</h4>
+          <dl className="space-y-1 break-words text-muted">
+            {step.output && <div><dt className="inline font-medium text-secondary">Output</dt>{" "}<dd className="inline">{step.output}</dd></div>}
+            <div><dt className="inline font-medium text-secondary">Declared policies</dt>{" "}<dd className="inline">{step.policies.join(", ") || "None declared"}</dd></div>
+          </dl>
+        </li>
+      ))}
+    </ol>
+    <div className="space-y-2 text-secondary">
+      {teamId ? <p>Work from the project folder assigned to <strong>{teamId}</strong> under{" "}
+        <Link className="rr-focus font-semibold text-accent-mid hover:underline" to={"/settings?" + new URLSearchParams({ group: teamId })}>Team directories</Link>.
+      </p> : <p>Work from the project folder.</p>}
+      <h4 className="font-semibold text-ink">Start from a Codex chat</h4>
+      <p>This requires a RealityRode Codex integration version that supports <code>workflow-start</code>. If the task belongs to an existing feature, confirm that the feature is attached to the current chat. Use the RealityRode hook launcher and current chat ID from the chat’s RealityRode notes.</p>
+      <code className="block break-words rounded-control border border-border bg-surface p-2">
+        &lt;hook launcher&gt; workflow-start --session "&lt;chat ID&gt;" --workflow {flow.id} --task "&lt;approved task summary&gt;" --check-only
+      </code>
+      <p>Check that the proposed workflow is <strong>{flow.id}</strong> and the first role is <strong>{firstRole}</strong>. When approved, run the same command without <code>--check-only</code>. Continue on the next Codex turn and verify the active organization, {teamId && "team, "}workflow, first step, policies, authorized paths and any linked feature.</p>
+    </div>
+    <div className="space-y-2 text-secondary">
+      <h4 className="font-semibold text-ink">Admit a standalone CLI session</h4>
+      <p>Use the project’s configured RealityRode interpreter with a fresh CLI session ID.</p>
+      <code className="block break-words rounded-control border border-border bg-surface p-2">
+        python -B -m pipeline.session_hook admit --check-only --org {organizationId} --workflow {flow.id} --session "&lt;fresh CLI session ID&gt;" --task "&lt;approved task&gt;" --provider "&lt;provider&gt;"
+      </code>
+      <p>To continue work on an existing feature, include <code>--feature "&lt;existing feature ID&gt;"</code> in both commands. The check should return <strong>{firstRole}</strong>.</p>
+      <p>When approved, admit the fresh session without <code>--check-only</code>. Before starting work, verify the returned organization, {teamId && "team, "}workflow, first step, policies, authorized paths and any linked feature.</p>
+    </div>
+  </div>;
+}
+
 export function WorkflowSetup({
   organization,
+  organizationId,
   workflows,
-  scoped = false,
+  catalogWorkflows,
+  map,
+  teams,
   teamId,
 }: {
   organization: string;
+  organizationId: string;
   workflows: WorkflowCatalogRow[];
-  scoped?: boolean;
+  catalogWorkflows: WorkflowCatalogRow[];
+  map?: TeamMap;
+  teams: TeamGroup[];
   teamId?: string;
 }) {
+  const scoped = Boolean(teamId);
   const [task, setTask] = useState("");
   const [workflowId, setWorkflowId] = useState("");
-  const [preview, setPreview] = useState<WorkflowPreview | null>(null);
+  const [result, setResult] = useState<{ key: string; value: Awaited<ReturnType<typeof requestWorkflowPreview>> } | null>(null);
   const [run, setRun] = useState<StartedRun | null>(null);
   const [documentRunId, setDocumentRunId] = useState("");
   const [candidates, setCandidates] = useState<WorkflowCandidate[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const canPreview = !busy && Boolean(task.trim()) && (!scoped || workflows.some(({ id }) => id === workflowId));
+  const selection = plannerSelection(workflowId, catalogWorkflows, map, teams, teamId);
+  const selectionKey = JSON.stringify([teamId, selection]);
+  const current = result?.key === selectionKey ? result.value : undefined;
+  const preview = current?.mode === "remote" ? current.preview : undefined;
+  const canPreview = !busy && Boolean(task.trim()) && selection.mode !== "unavailable";
 
   const resetPreview = () => {
-    setPreview(null);
+    setResult(null);
     setRun(null);
     setError(null);
   };
@@ -291,22 +314,17 @@ export function WorkflowSetup({
     resetPreview();
     setCandidates([]);
     try {
-      const result = await studioRequest<{ preview: WorkflowPreview }>(organization, "workflow/preview", {
-        task: task.trim(),
-        ...(workflowId ? { workflow_id: workflowId } : {}),
-        ...(teamId ? { team_id: teamId } : {}),
+      const value = await requestWorkflowPreview(selection, task, teamId, async (payload) => {
+        const response = await studioRequest<{ preview: WorkflowPreview }>(organization, "workflow/preview", payload);
+        return response.preview;
       });
-      if (scoped && result.preview.workflow_id !== workflowId) {
-        setError("The returned workflow does not match this team’s selection.");
-        return;
-      }
-      setPreview(result.preview);
+      setResult({ key: selectionKey, value });
     } catch (err) {
       if (!scoped && err instanceof StudioRequestError && err.candidates.length) {
         setCandidates(err.candidates);
         setError("More than one workflow matches this task. Choose a workflow and preview again.");
       } else {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(workflowPlannerError(err));
       }
     } finally {
       setBusy(false);
@@ -314,7 +332,7 @@ export function WorkflowSetup({
   };
 
   const startRun = async () => {
-    if (!preview || preview.workflow.legacy || run || busy) return;
+    if (!preview || !canStartWorkflowPreview(current) || run || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -326,8 +344,8 @@ export function WorkflowSetup({
       setRun(result.run);
       setDocumentRunId(result.run.run_id);
     } catch (err) {
-      setPreview(null);
-      setError(err instanceof Error ? err.message : String(err));
+      setResult(null);
+      setError(workflowPlannerError(err));
     } finally {
       setBusy(false);
     }
@@ -335,6 +353,7 @@ export function WorkflowSetup({
 
   const options = new Map(workflows.map((workflow) => [workflow.id, workflow.id]));
   for (const candidate of candidates) options.set(candidate.workflow_id, candidate.name);
+  const unavailable = selection.mode === "unavailable" ? selection.message : undefined;
   const steps = preview?.plan_only ? preview.workflow.steps.slice(0, 1) : preview?.workflow.steps;
   const edges = preview?.plan_only ? undefined : preview?.workflow.communication?.edges;
   const budgets = preview?.workflow.budgets;
@@ -343,6 +362,7 @@ export function WorkflowSetup({
     <section className="mb-4 space-y-3 rounded-control border border-border bg-surface p-4" aria-labelledby="workflow-setup">
       <h2 id="workflow-setup" className="text-sm font-semibold">{workflows.length ? "Plan a workflow run" : "Workflow tools"}</h2>
       <ErrorBanner message={error} title="Workflow request error" />
+      {!scoped && workflows.length > 0 && <p className="text-xs text-muted">To preview a local team workflow, choose its team in the Team menu and select the workflow.</p>}
       {workflows.length > 0 && <form
         className="grid items-end gap-2 sm:grid-cols-[1fr_minmax(0,15rem)_auto]"
         onSubmit={(event) => {
@@ -370,6 +390,7 @@ export function WorkflowSetup({
           <select
             value={workflowId}
             disabled={busy}
+            aria-describedby={unavailable ? "workflow-selection-help" : undefined}
             onChange={(event) => {
               setWorkflowId(event.target.value);
               resetPreview();
@@ -377,6 +398,7 @@ export function WorkflowSetup({
             className={controlClass}
           >
             <option value="">{scoped ? "Select team workflow" : "Choose by task"}</option>
+            {workflowId && !options.has(workflowId) && <option value={workflowId} disabled>{workflowId}</option>}
             {[...options].map(([id, name]) => <option key={id} value={id}>{name}</option>)}
           </select>
         </label>
@@ -385,12 +407,14 @@ export function WorkflowSetup({
           Preview workflow
         </button>
       </form>}
+      {unavailable && <p id="workflow-selection-help" role="status" className="text-xs text-warn">{unavailable}</p>}
+      {current?.mode === "local" && <LocalWorkflowPreview flow={current.flow} organizationId={organizationId} teamId={teamId} />}
       {preview && (
         <div className="space-y-3 rounded-control border border-border bg-page p-3 text-xs">
           <div>
             <h3 className="font-semibold">{preview.workflow.name}</h3>
             <p className="mt-1 text-muted">{preview.workflow_id} · {preview.reason}</p>
-            {preview.workflow.legacy && <p className="mt-1 text-warn">Use legacy admission to start this workflow.</p>}
+            {preview.workflow.legacy && <p className="mt-1 text-warn">Select this local workflow explicitly to see how to start from your project folder.</p>}
             {preview.plan_only && <p className="mt-1 text-muted">Planning only · first stage</p>}
           </div>
           <ol className="grid gap-2 sm:grid-cols-2">
@@ -431,7 +455,7 @@ export function WorkflowSetup({
               )}
             </div>
           )}
-          {!preview.workflow.legacy && !run && (
+          {canStartWorkflowPreview(current) && !run && (
             <button type="button" disabled={busy} onClick={() => void startRun()}
               className="rounded-control bg-accent px-3 py-1.5 font-medium text-white disabled:opacity-50">
               Start workflow
