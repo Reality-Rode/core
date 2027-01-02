@@ -4,9 +4,11 @@ When a role has limits, RealityRode blocks calls that require approval and shows
 
 Send the exact phrase shown in the chat within 15 minutes. For example, send `Approve run pytest request 3` to allow the displayed command or `Decline run pytest request 3` to keep it blocked. A reply applies to one pending request in the same chat. Once approved, that exact call can be retried by the requesting chat or agent until its task or role changes. A call to the same server tool with different inputs needs its own approval.
 
-The desktop app can add one line ending (LF or CRLF) to a standalone reply. RealityRode accepts that ending. Extra lines, quoted messages, and replies embedded in tool output cannot grant approval.
+The desktop app can add one line ending (LF or CRLF) to a standalone reply. RealityRode accepts that ending. To grant approval, the reply must come from the user as its own message, without any extra lines or surrounding text.
 
-For routine backlog checks, use plain commands such as `git worktree list --porcelain`, `Get-Command python -All`, `gh issue list --repo owner/repo --state open`, `gh issue view 97 --comments`, or `gh pr checks 123`. The Codex hook also recognizes specific GitHub connector reads such as issue and pull request searches. Each part of a pipeline or command sequence must pass the checks. A read does not grant permission to edit an issue, merge a pull request, redirect output to a file, or run an arbitrary `gh api` request.
+For routine backlog checks, use plain commands such as `git worktree list --porcelain`, `Get-Command python -All`, `Get-Date -Format o`, `gh issue list --repo owner/repo --state open`, `gh issue view 97 --comments`, or `gh pr checks 123`. The Codex hook checks each command's options and values. Each stage of a pipeline or command sequence must qualify on its own, including any PowerShell JSON conversion. The hook also recognizes specific GitHub connector reads such as issue and pull request searches.
+
+With a read-only role, actions such as editing an issue, merging a pull request, calling `gh api`, or redirecting output to a file require approval. Commands that print configured Git remote URLs, such as `git remote get-url origin` and `git remote -v`, also require approval because the URLs can contain credentials.
 
 Pending codes and broad tool grants from earlier RealityRode versions require a fresh request. The Codex host can also require its own permission for the same call.
 

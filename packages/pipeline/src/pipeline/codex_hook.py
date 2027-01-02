@@ -66,31 +66,99 @@ _GITHUB_READS = tuple("mcp__codex_apps__github__" + name for name in (
     "fetch_commit", "fetch_commit_workflow_runs", "get_commit_combined_status", "fetch_workflow_run_jobs",
 ))
 _GH_READS = {
-    ("issue", "list"), ("issue", "view"), ("pr", "list"), ("pr", "view"), ("pr", "checks"), ("pr", "diff"),
-    ("run", "list"), ("run", "view"), ("repo", "view"),
+    ("issue", "list"): {"limit", "state", "search", "label", "json", "jq", "author", "assignee", "milestone", "app"},
+    ("issue", "view"): {"comments", "json", "jq"},
+    ("pr", "list"): {"limit", "state", "search", "label", "json", "jq", "author", "assignee", "base", "head", "app", "draft"},
+    ("pr", "view"): {"comments", "json", "jq"},
+    ("pr", "checks"): {"required", "json", "jq"},
+    ("pr", "diff"): {"name-only", "patch"},
+    ("run", "list"): {"limit", "json", "jq"},
+    ("run", "view"): {"json", "jq"},
+    ("repo", "view"): {"json", "jq"},
 }
+_GH_SHORT = {"-R": "repo", "-L": "limit", "-s": "state", "-S": "search", "-l": "label", "-q": "jq", "-c": "comments"}
+_GH_SWITCHES = {"comments", "name-only", "patch", "draft", "required"}
+_GH_REPO = r"[\w.-]+/[\w.-]+"
+_GH_NUMBER = r"[1-9][0-9]*"
 _GH_VALUES = {
-    "-R", "--repo", "-L", "--limit", "-s", "--state", "-S", "--search", "-l", "--label", "--json",
-    "--author", "--assignee", "--milestone", "--base", "--head", "--app", "--jq", "-q",
+    "repo": _GH_REPO,
+    "limit": _GH_NUMBER,
+    "json": r"[A-Za-z][A-Za-z0-9]*(?:,[A-Za-z][A-Za-z0-9]*)*",
+    "jq": r"\.(?:[A-Za-z_]\w*|\[\])?(?:\.[A-Za-z_]\w*|\[\])*",
+    "search": r"[\w:@][\w./:@, +-]*",
+    "label": r"[\w][\w., +-]*",
+    "milestone": r"[\w][\w. +-]*",
+    "author": r"[\w@][\w-]*",
+    "assignee": r"[\w@][\w-]*",
+    "app": r"[\w][\w-]*",
+    "base": r"[\w][\w./-]*",
+    "head": r"[\w][\w./-]*",
 }
 
 
 def _github_read(words: list[str]) -> bool:
-    if tuple(words[1:3]) not in _GH_READS:
+    command = tuple(words[1:3])
+    if command not in _GH_READS:
         return False
+    group, action = command
+    positional = ""
+    options = set()
     args = iter(words[3:])
     for word in args:
-        if word in {"-c", "--comments", "--name-only", "--patch", "--draft", "--required"} or word.isdecimal():
+        if not word.startswith("-"):
+            pattern = _GH_REPO if group == "repo" else _GH_NUMBER
+            if action == "list" or positional or not re.fullmatch(pattern, word):
+                return False
+            positional = word
             continue
         option, equal, value = word.partition("=")
-        if option not in _GH_VALUES:
+        name = option[2:] if option.startswith("--") else _GH_SHORT.get(option)
+        if name not in _GH_READS[command] and not (name == "repo" and group != "repo"):
             return False
-        if not equal:
+        options.add(name)
+        if name in _GH_SWITCHES:
+            if equal:
+                return False
+            continue
+        value = value if equal else next(args, "")
+        if name == "state":
+            states = {"open", "closed", "all"} if group == "issue" else {"open", "closed", "merged", "all"}
+            if value not in states:
+                return False
+        elif not re.fullmatch(_GH_VALUES[name], value) or ",-" in value:
+            return False
+    if command == ("issue", "view") and not positional:
+        return False
+    return "jq" not in options or "json" in options
+
+
+_POWERSHELL_READS = {
+    "get-command": ({"-all"}, {"-name": r"[\w.][\w.-]*", "-erroraction": r"(?i:silentlycontinue|stop|continue)"}),
+    "get-date": ({"-asutc"}, {"-format": r"[A-Za-z][A-Za-z0-9./: +_-]*"}),
+    "convertfrom-json": ({"-ashashtable", "-noenumerate"}, {"-depth": r"[1-9][0-9]*"}),
+    "convertto-json": ({"-compress", "-asarray"}, {"-depth": r"(?:[0-9]|[1-9][0-9]|100)"}),
+}
+
+
+def _powershell_read(program: str, words: list[str]) -> bool:
+    if program not in _POWERSHELL_READS:
+        return False
+    switches, values = _POWERSHELL_READS[program]
+    seen = set()
+    args = iter(words)
+    for word in args:
+        option = word.lower()
+        if program == "get-command" and not option.startswith("-"):
+            option, value = "-name", word
+        elif option in switches:
+            value = None
+        elif option in values:
             value = next(args, "")
-        if option in {"--repo", "-R"} and not re.fullmatch(r"[\w.-]+/[\w.-]+", value):
+        else:
             return False
-        if not re.fullmatch(r"[\w./:@][\w./:@, +\-]*", value) or ",-" in value:
+        if option in seen or value is not None and not re.fullmatch(values[option], value):
             return False
+        seen.add(option)
     return True
 
 
@@ -269,13 +337,10 @@ class Adapter(AskInChat):
         if words[0] == "git":
             if args[:1] == ["-C"] and len(args) > 1 and re.fullmatch(r"[\w./:\\][\w./:\\ -]*", args[1]):
                 args = args[2:]
-            if args[:2] == ["worktree", "list"]:
-                return args[2:] in ([], ["--porcelain"], ["-v"], ["--verbose"])
-            return len(args) == 3 and args[:2] == ["remote", "get-url"] and bool(re.fullmatch(r"[\w.]+", args[2]))
-        if words[0].lower() == "get-command":
-            return all(arg.lower() in {"-all", "-name", "-erroraction"} or re.fullmatch(r"[\w.][\w.-]*", arg)
-                       for arg in args)
-        return words[0].lower() in {"get-date", "convertfrom-json", "convertto-json"}
+            return args[:2] == ["worktree", "list"] and args[2:] in ([], ["--porcelain"], ["-v"], ["--verbose"])
+        return _powershell_read(words[0].lower(), args)
+
+    verbose_git_remote = False
 
     @staticmethod
     def add_arguments(parser: argparse.ArgumentParser) -> None:

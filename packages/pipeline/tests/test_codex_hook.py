@@ -740,15 +740,17 @@ def test_standalone_desktop_reply(fire, ending, decision):
 def test_backlog_reads_do_not_need_approval(fire):
     fire("UserPromptSubmit", prompt="Review the login form")
     commands = [
-        "git worktree list --porcelain", "git -C 'my repo' worktree list", "git remote get-url origin",
+        "git worktree list --porcelain", "git -C 'my repo' worktree list", "git remote",
         "Get-Command python -All | Select-Object Source; git status --short",
-        "Get-Date -Format o", "Get-Content data.json -Raw | ConvertFrom-Json | Select-Object name",
+        "Get-Date -Format o", "Get-Date -AsUTC -Format 'yyyy-MM-dd HH:mm:ss'",
+        "Get-Content data.json -Raw | ConvertFrom-Json -AsHashtable -Depth 8 | ConvertTo-Json -Depth 5 -Compress",
         "gh issue list --repo team/project --state open --limit 50 --json number,title,labels",
         "gh pr list -R team/project --state open --json number,title,headRefName",
         "gh issue view 97 --comments -R team/project; gh issue view 128 --json comments",
         "gh pr view 123 --json state,reviewDecision", "gh pr checks 123", "gh pr diff 123 --name-only",
         "gh run list --limit 10", "gh run view 123 --json jobs", "gh repo view --json name",
         'gh issue list --search "is:open label:P0" --json number,title | ConvertFrom-Json',
+        'gh pr list --state merged --json number --jq ".[].number"',
     ]
     tools = ["mcp__codex_apps__github__" + name for name in (
         "search_issues", "search_prs", "fetch_issue", "fetch_issue_comments", "get_pr_info", "fetch_pr_comments")]
@@ -764,15 +766,32 @@ def test_backlog_mutations_and_unknown_calls_still_need_approval(fire):
         "gh issue edit 1 --title x", "gh pr merge 1", "gh auth token", "gh alias list", "gh api -X POST repos/a/b",
         "gh issue list --web", "gh pr diff 1 --output x", "gh pr view 1 --template x", "gh issue list --unknown",
         "gh issue list -R other.host/team/project", "gh run rerun 123", "gh repo clone team/project",
+        "gh issue list --state merged", "gh issue list --limit all", "gh issue view --comments", "gh issue view 97 128",
+        "gh issue list 97", "gh issue list --base main", "gh pr list --comments", "gh pr view 123 --required",
+        "gh run list --state open", "gh pr diff 1 --json title", "gh repo view -R team/project",
+        "gh pr list --jq .", "gh pr list --json number --jq --repo", "gh pr list --json number,",
         "Get-Command something -ArgumentList x", "git -C x,commit worktree list",
         "gh issue list; gh issue close 1", "gh issue list | Set-Content x", "gh pr list > file",
         'gh issue list --search "$(echo x > file)"', "gh issue list --search x,--web", "gh issue list --json *",
+        'gh issue list --json "number|title"', "gh issue list |", "gh issue list | | ConvertFrom-Json",
         "git worktree add x", "git worktree list; git push", "git remote set-url origin x",
-        "Get-Command python; Set-Content a b", "Get-Date | Out-File x",
+        "Get-Command python; Set-Content a b", "Get-Date | Out-File x", "Get-Date -Unknown foo",
+        "Get-Date -Format -AsUTC", "Get-Content x | ConvertTo-Json -Depth all", "ConvertTo-Json -Depth 101",
+        "Get-Content x | ConvertFrom-Json -Compress", "ConvertFrom-Json -Depth", "ConvertTo-Json -AsHashtable",
     ):
         assert _refusal(fire, _shell(command)), command
     for name in ("github__create_issue", "github__search_issues_extra", "other__search_issues", "github__fetch"):
         assert _refusal(fire, {"tool_name": "mcp__codex_apps__" + name, "tool_input": {}})
+
+
+def test_remote_url_reads_need_approval(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    for command in (
+        "git remote get-url origin", "git -C 'my repo' remote get-url origin",
+        "git remote -v", "git remote --verbose", "git --no-pager remote -v", "git -C . remote --verbose",
+        "git status | git remote -v", "pytest | git remote --verbose",
+    ):
+        assert _refusal(fire, _shell(command)), command
 
 
 def test_simplify_before_asking(fire):
