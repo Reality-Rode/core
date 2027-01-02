@@ -88,11 +88,61 @@ def render(path: Path, app: str = "claude-code") -> str:
     if not may_edit:
         lines.append(f"disallowedTools: {', '.join(_GROK_EDIT_TOOLS if app == 'grok-build' else EDIT_TOOLS)}")
     if app == "codex":
-        return "\n".join([
+        content = "\n".join([
             note, f'name = "{agent_name(ident)}"', f"description = {description}", *([f'model = "{model}"'] if model else []),
             *([f'model_reasoning_effort = "{effort}"'] if effort else []),
             f"developer_instructions = {json.dumps(text, ensure_ascii=False)}", ""])
+        return _signed(content)
     return "\n".join([*lines, "---", "", text, ""])
+
+
+def _signed(content: str) -> str:
+    return content + "# Agent checksum: " + hashlib.sha256(content.encode()).hexdigest() + "\n"
+
+
+def _safe_agent(current: str, expected: str) -> bool:
+    # Older files only recorded the source checksum. Upgrade exact matches.
+    body, checksum, _ = current.rpartition("# Agent checksum: ")
+    return current == _signed(body) if checksum else _signed(current) == expected
+
+
+def codex_updates(project: Path, org: str | None, *, write: bool = False) -> dict[str, tuple[str, str]]:
+    """Compare only agents the project already has."""
+    folder = project / APPS["codex"][1]
+    if not folder.is_dir():
+        return {}
+    _check_links(project, folder, [])
+    standard = find_code_root() / "knowledge" / "roles"
+    changes = {}
+    roles = None
+    for path in sorted(folder.glob("rr-*.toml")):
+        if path.is_symlink() or path.stat().st_nlink != 1:
+            if write:
+                print(f"Left {path.name} alone because it is a link.")
+            continue
+        ident = role_of(path.stem)
+        current = _read(path)
+        if not ident or not _ours(current):
+            if write:
+                print(f"Left {path.name} alone because it has no RealityRode header.")
+            continue
+        # Avoid scanning all knowledge for the standard role files on a prompt.
+        source = standard / f"{ident}.md"
+        if org or write or not source.is_file():
+            if roles is None:
+                roles = active_roles(org)
+            source = roles.get(ident)
+        expected = render(source, "codex") if source else ""
+        if current == expected:
+            continue
+        changes[path.name] = current, expected
+        if write:
+            if expected and _safe_agent(current, expected) and _read(path) == current:
+                path.write_text(expected, encoding="utf-8", newline="\n")
+                print(f"Updated {path.name}.")
+            else:
+                print(f"Left {path.name} alone because its role is gone or the file may have been edited.")
+    return changes
 
 
 def active_roles(org_id: str | None) -> dict[str, Path]:
@@ -173,6 +223,10 @@ def main(argv: list[str] | None = None) -> int:
         states = compare(folder, files, suffix)
         for name, state in states.items():
             print(f"{state:>12}  {name}")
+        if args.app == "codex":
+            for name, content in files.items():
+                if states[name] == "changed" and not _safe_agent(_read(folder / name), content):
+                    raise ValueError(f"{name} may have been edited. Nothing was changed")
         if "not ours" in states.values():
             raise ValueError("Someone else wrote a file with one of these names. Move it away first. Nothing was changed")
         if args.write:

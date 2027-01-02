@@ -6,6 +6,8 @@ checkout. They are generated into the records folder, never into the repository.
 from __future__ import annotations
 
 import argparse
+from datetime import date
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,7 +17,7 @@ import shutil
 import subprocess
 import sys
 
-from . import claude_doctor, claude_hook, codex_hook
+from . import claude_agents, claude_doctor, claude_hook, codex_hook
 from .org_resolver import find_code_root
 from .records_location import RecordsLocationError, record_root
 
@@ -41,13 +43,19 @@ def build(folder: Path, launcher: list[str]) -> None:
         "plugins": [{"name": PLUGIN, "source": {"source": "local", "path": f"./plugins/{PLUGIN}"}, "category": "Productivity",
                      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}}],
     })
-    _write(plugin / ".codex-plugin" / "plugin.json", {
-        "name": PLUGIN, "version": "0.3.0",
+    for name, content in _files(launcher).items():
+        _write(plugin / name, content)
+
+
+def _files(launcher: list[str]) -> dict[str, str]:
+    files = {}
+    files[".codex-plugin/plugin.json"] = {
+        "name": PLUGIN, "version": "0.4.0",
         "description": "Gives each Codex session a RealityRode role and its policies, checks edits and records the work.",
         "skills": "./skills/", "hooks": "./hooks/hooks.json", "mcpServers": "./.mcp.json",
-    })
-    _write(plugin / ".mcp.json", {"mcpServers": {
-        "realityrode-knowledge": {"command": launcher[0], "args": [*launcher[1:], "knowledge"]}}})
+    }
+    files[".mcp.json"] = {"mcpServers": {
+        "realityrode-knowledge": {"command": launcher[0], "args": [*launcher[1:], "knowledge"]}}}
     hooks = {}
     for event in (*codex_hook.Adapter.events, *codex_hook.Adapter.notices):
         full = event in ("SessionStart", "UserPromptSubmit", "SubagentStart")
@@ -58,12 +66,13 @@ def build(folder: Path, launcher: list[str]) -> None:
         if full:
             hook.update(additionalContextLimit=0, timeout=180)
         hooks[event] = [{"hooks": [hook]}]
-    _write(plugin / "hooks" / "hooks.json", {"hooks": hooks})
+    files["hooks/hooks.json"] = {"hooks": hooks}
     doctor = " ".join(_quoted(part) for part in [*launcher, "doctor"])
     for skill in (find_code_root() / "integrations" / "codex" / "skills").glob("*/SKILL.md"):
         # PowerShell needs this before a quoted program.
         text = skill.read_text(encoding="utf-8").replace("{doctor}", f"& {doctor}" if os.name == "nt" else doctor)
-        _write(plugin / "skills" / skill.parent.name / "SKILL.md", text)
+        files[f"skills/{skill.parent.name}/SKILL.md"] = text
+    return {name: value if isinstance(value, str) else json.dumps(value, indent=2) + "\n" for name, value in files.items()}
 
 
 def _quoted(part: str) -> str:
@@ -73,12 +82,98 @@ def _quoted(part: str) -> str:
     return "'" + part.replace("'", "''") + "'" if os.name == "nt" else shlex.quote(part)
 
 
+def _installed() -> dict[str, bytes]:
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    cache = home / "plugins" / "cache" / MARKETPLACE / PLUGIN
+    folders = [path for path in cache.glob("*") if path.is_dir()]
+    if not folders:
+        return {}
+    folder, = folders
+    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def _copies(launcher: list[str]) -> tuple[dict[str, bytes], dict[str, bytes]]:
+    installed = _installed()
+    expected = {name: value.encode() for name, value in _files(launcher).items()}
+    # A release number alone does not call for setup.
+    manifest = ".codex-plugin/plugin.json"
+    for files in (installed, expected):
+        if manifest in files:
+            files[manifest] = re.sub(rb'"version":\s*"[^"]*"', b'"version"', files[manifest])
+    return installed, expected
+
+
+def with_update(adapter: codex_hook.Adapter, project: str, reply: dict) -> dict:
+    """A failed update check must leave the first prompt alone."""
+    try:
+        if not adapter.launcher or adapter.launcher[-1] != "hook":
+            return reply
+        launcher = adapter.launcher[:-1]
+        installed, expected = _copies(launcher)
+        changes = claude_agents.codex_updates(Path(project), adapter.org)
+        parts = []
+        if installed != expected:
+            parts.append("Codex plugin")
+        if changes:
+            parts.append("role agents")
+        if not parts:
+            return reply
+        digest = hashlib.sha256()
+        for files in (installed, expected, changes):
+            digest.update(repr(sorted(files.items())).encode())
+        command = " ".join(_quoted(part) for part in [*launcher, "setup", "--update", "--project", project])
+        if os.name == "nt" and command.startswith("'"):
+            command = "& " + command
+        sentence = f"Update the RealityRode {' and '.join(parts)} by running `{command}`."
+        output = reply["hookSpecificOutput"]
+        context = output["additionalContext"] + "\n\nTell the user once in your first reply: " + sentence
+        marker = adapter.data / "codex-updates" / f"{date.today()}-{digest.hexdigest()}"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch(exist_ok=False)
+        output["additionalContext"] = context
+    except FileExistsError:
+        pass  # Another chat already showed this change today.
+    except Exception:
+        return reply
+    return reply
+
+
+def _update(folder: Path, launcher: list[str], project: Path) -> int:
+    installed, expected = _copies(launcher)
+    changed = installed != expected
+    if changed:
+        codex = shutil.which("codex")
+        if not codex:
+            raise ValueError("Put codex on PATH and try again")
+        for arguments in (["marketplace", "add", str(folder)], ["add", f"{PLUGIN}@{MARKETPLACE}"]):
+            subprocess.run([codex, "plugin", *arguments], check=True, timeout=60)
+        if _copies(launcher)[0] != expected:
+            raise ValueError("Codex did not install the new copy. Check the local marketplace")
+    try:
+        org = next((part[6:] for part in launcher if part.startswith("--org=")), None)
+        claude_agents.codex_updates(project.absolute(), org, write=True)
+    finally:
+        if changed:
+            print("Codex will ask you to trust the hooks again. Review them in /hooks or restart the desktop app "
+                  "and open Settings > Hooks. Until you trust them, checks and records stop.")
+        else:
+            print("The plugin is unchanged. Codex will not ask you to trust the hooks again.")
+    return 0
+
+
 def setup(argv: list[str], launcher: list[str]) -> int:
-    argparse.ArgumentParser(prog="realityrode.py [--org=ORG] setup", description="Write the Codex plugin").parse_args(argv)
+    parser = argparse.ArgumentParser(prog="realityrode.py [--org=ORG] setup", description="Write the Codex plugin")
+    parser.add_argument("--update", action="store_true", help="Install the update and refresh existing role agents")
+    parser.add_argument("--project", type=Path, default=Path.cwd())
+    args = parser.parse_args(argv)
     folder = record_root(find_code_root()) / "data" / "codex-plugin"
     try:
+        if not args.project.is_dir():
+            raise ValueError(f"There is no folder {args.project}")
         build(folder, launcher)
-    except claude_hook.HookError as exc:
+        if args.update:
+            return _update(folder, launcher, args.project)
+    except (claude_hook.HookError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"RealityRode: {exc}", file=sys.stderr)
         return 1
     print(f"Wrote the Codex plugin for this computer to {folder}.\nCodex itself has not been changed. To install the plugin, run:\n")

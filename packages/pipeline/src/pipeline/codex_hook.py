@@ -243,6 +243,12 @@ class Adapter(AskInChat):
                 mark.unlink(missing_ok=True)
         return super().session_start(event)
 
+    def begin(self, event: dict[str, Any], key: str, parent: str | None, project: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        from . import codex_plugin
+
+        reply = super().begin(event, key, parent, project, *args, **kwargs)
+        return reply if parent else codex_plugin.with_update(self, project, reply)
+
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
         # An agent's instructions arrive as a prompt too. SubagentStart already admitted it.
         if event.get("agent_id"):

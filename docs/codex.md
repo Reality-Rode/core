@@ -60,15 +60,21 @@ If an `AGENTS.md` file tells Codex to run `session_hook admit` and `record`, rem
 
 You can give a project one Codex agent for each role, such as `rr-reviewer`, with the role's suggested model. Run the command from step 2 of the install, but replace `setup` with `agents --project "<your project folder>"`. It shows what it would write. Add `--write` to save the files.
 
-The files go to `.codex/agents` in the project. Codex reads them only in a project you trust. Then ask, for example, "Use rr-reviewer to check this change". After a RealityRode update, run the command again.
+The files go to `.codex/agents` in the project. Codex reads them only in a project you trust. Then ask, for example, "Use rr-reviewer to check this change". Use the update command below to refresh existing agents.
 
 The plugin must be installed, because an agent file can't remove Codex's edit tools. The plugin gives the agent its role's rules and stops its edits.
 
 ## Update
 
-Follow [the update steps](claude-code.md#update). **To use longer roles, repeat steps 2 to 4 of [Install](#install).** Codex keeps its own copy of the plugin, so close your Codex sessions, run setup again and install the updated plugin. Codex then skips all RealityRode hooks until you trust them again. During that time, RealityRode checks and records nothing.
+Follow [the update steps](claude-code.md#update). From Codex plugin 0.4.0, the first reply in a new chat can tell you when the installed copy or this project's role agents need updating. The same reminder appears at most once a day unless the files change again. Older installations and hooks that Codex skips may give no reminder.
 
-Trust the hooks again, then start a new Codex session. Repeat these steps whenever the release notes mention the Codex plugin.
+Run the command in the reminder in a terminal. For the first update from an older copy, use the command in step 2 of [Install](#install) with `setup --update --project "<your project folder>"` in place of `setup`. Keep any `--org` before `setup`. Have `codex` on your PATH. This runs the local plugin installation commands for you. Start a new chat afterwards.
+
+The command refreshes only agents already in that project. It names files it leaves alone. Older agents have only a checksum of the role source, so RealityRode upgrades them automatically only if it can reproduce their contents. For a file it cannot verify, keep a backup outside the agents folder and review your changes before regenerating it with [role agents](#role-agents).
+
+**When the command says to trust the hooks again**, open `/hooks` in the terminal or restart the desktop app and open **Settings > Hooks**. Review and trust the RealityRode hooks. Until then Codex skips them, so checks and recording stop.
+
+Codex checks both the hook definition and the contents of the installed plugin. Changing even a copied skill or whitespace in `hooks/hooks.json` changed trust for all nine hooks in offline trials with Codex 0.179.0 and the desktop binary 0.180.0-alpha.5.1. Changing the Python script in the checkout that a hook runs left trust intact. A different script *path* changes the command inside the plugin. Project agents live outside the plugin and can be updated without renewing trust.
 
 ## Remove
 
