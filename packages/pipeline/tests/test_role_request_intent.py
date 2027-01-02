@@ -48,8 +48,13 @@ def test_auto_admission_prioritizes_the_requested_action(admit, provider, task, 
     ("Hey, how can I fix the login bug?", "role-planner"),
     ("How can we fix the login?", "role-planner"),
     ("How do I fix the login button?", "role-planner"),
+    ("How do I fix this bug and add a test?", "role-planner"),
+    ("How can I fix the login page and update its tests?", "role-planner"),
+    ("How can I fix login.py and update its tests?", "role-planner"),
     ("Can I fix the login by changing a setting?", "role-planner"),
     ("Please explain how to implement the export fix.", "role-planner"),
+    ("Please explain how to fix the export and update its tests.", "role-planner"),
+    ("Can you suggest a fix for the login bug?", "role-planner"),
     ("Explain why this fix works.", "role-planner"),
     ("Why does the build fail?", "role-planner"),
     ("Is it possible to fix the issue?", "role-planner"),
@@ -73,7 +78,14 @@ def test_action_variants_and_limits_stay_read_only(admit, task, role):
 
 @pytest.mark.parametrize("task", [
     "Plan the implementation and then implement it.",
+    "Plan the implementation and code it.",
     "Review the implementation plan and fix any defects.",
+    "Review the implementation and if necessary fix it.",
+    "Review the implementation and if you can, please address any defects.",
+    "Review the implementation and where appropriate patch it.",
+    "How do I fix this bug? Add a test for it.",
+    "How do I fix this bug, and can you add a test?",
+    "How do I fix this bug and then please add a test?",
     "Research alternatives and draft a technical design proposal.",
     "The implementation plan needs review.",
     "The test suite failed on the implementation.",
@@ -82,7 +94,11 @@ def test_action_variants_and_limits_stay_read_only(admit, task, role):
 ])
 def test_mixed_requests_and_topic_mentions_do_not_get_a_leading_action_bonus(task):
     suggestion = session_hook.suggest_role(task, KNOWLEDGE)
-    assert all(not signal.startswith("request:") for signal in suggestion["matched_signals"])
+    assert all(
+        not signal.startswith("request:")
+        for candidate in suggestion["candidates"]
+        for signal in candidate["matched_signals"]
+    )
 
 
 def test_unambiguous_request_to_write_tests_keeps_the_editor(admit):
