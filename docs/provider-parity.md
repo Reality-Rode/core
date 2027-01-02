@@ -13,15 +13,19 @@ On 2 January 2027 UTC, a disposable Windows test called each adapter's `harness`
 | Reject a different workflow at [#284](https://github.com/Reality-Rode/core/pull/284) `a26d272` | Works · refused | Works · refused | Works · refused | Works · refused |
 | Repeat with [#279](https://github.com/Reality-Rode/core/pull/279) `fdfbd81` included | Works · refused | Works · refused | Works · refused | Works · refused |
 | Give instructions for the calling host at `a26d272` | Missing · points to Codex | Works · names the Codex command | Missing · points to Codex | Missing · points to Codex |
+| Reject a different workflow at `7f61e18`, alone and with `fdfbd81` | Works · refused | Works · refused | Works · refused | Works · refused |
+| Explain recovery at `7f61e18` without directing other hosts to Codex | Works · neutral | Works · neutral | Works · neutral | Works · neutral |
+| Keep Core and Web separate at `fdfbd81`, alone and with `7f61e18` | Works · both routes | Works · both routes | Works · both routes | Works · both routes |
 
-The candidate results apply to the listed revisions. [#280](https://github.com/Reality-Rode/core/issues/280) also covers the recovery instructions. The combined checkout passed all 15 cases in `test_codex_local_workflow.py`, `test_team_repositories.py` and `test_team_directories.py`.
+The candidate results apply to the listed revisions. [#280](https://github.com/Reality-Rode/core/issues/280) also covers the recovery instructions. The combined checkout at `7f61e18` with `fdfbd81` passed all 17 cases in `test_codex_local_workflow.py`, `test_team_repositories.py` and `test_team_directories.py`.
 
 ### Repeat the check
 
 1. Use the temporary harness and `_artist_org` from [test_team_admission.py](../packages/pipeline/tests/test_team_admission.py). Add a second session workflow named `art-delivery` to the art team with the first two roles of `game-delivery`. Assign the disposable Git project to that team.
 2. In a fresh fixture for each of `claude_hook`, `codex_hook`, `opencode_hook` and `grok_hook`, use the adapter to admit a synthetic session with `--workflow game-delivery --auto-role` and the task “Plan a studio feature”. Verify the saved workflow and `role-producer`.
 3. Call `switch` with the same session, project, role and workflow. Expect success. Change only the requested workflow to `art-delivery` and repeat. Compare the response with the stored role and workflow after each call.
-4. Both versions kept the original assignment. On the baseline, the second response said `ok=true` and returned `game-delivery`. On the candidate it returned `REFUSE_WORKFLOW_SWITCH`. A successful refusal test requires both the error and the unchanged record.
+4. All revisions kept the original assignment. On the baseline, the second response said `ok=true` and returned `game-delivery`. On both routing candidates it returned `REFUSE_WORKFLOW_SWITCH`. A successful refusal test requires both the error and the unchanged record.
+5. For the two-repository check, use the standard organization from [test_team_repositories.py](https://github.com/Reality-Rode/core/blob/fdfbd8126e94ede40b58d64dae0b92f3cca67060/packages/pipeline/tests/test_team_repositories.py). For each adapter, admit from the Core workspace parent and from a linked worktree. Pair each with a Web session. Check the selected team, workflow, role and Git root before and after a same-workflow switch and a refused attempt to use the other team's workflow. Game studios retain their single target repository.
 
 ## Host evidence
 
