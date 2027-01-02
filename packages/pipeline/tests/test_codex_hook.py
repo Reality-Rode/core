@@ -750,6 +750,7 @@ def test_backlog_reads_do_not_need_approval(fire):
         "gh pr view 123 --json state,reviewDecision", "gh pr checks 123", "gh pr diff 123 --name-only",
         "gh run list --limit 10", "gh run view 123 --json jobs", "gh repo view --json name",
         'gh issue list --search "is:open label:P0" --json number,title | ConvertFrom-Json',
+        "gh issue list --search 'is:open --web label:P0'",
         'gh pr list --state merged --json number --jq ".[].number"',
     ]
     tools = ["mcp__codex_apps__github__" + name for name in (
@@ -773,6 +774,8 @@ def test_backlog_mutations_and_unknown_calls_still_need_approval(fire):
         "Get-Command something -ArgumentList x", "git -C x,commit worktree list",
         "gh issue list; gh issue close 1", "gh issue list | Set-Content x", "gh pr list > file",
         'gh issue list --search "$(echo x > file)"', "gh issue list --search x,--web", "gh issue list --json *",
+        "gh issue list --search \u201cis:open --web label:P0\u201d",
+        "gh issue list --search \u2018is:open --web label:P0\u2019",
         'gh issue list --json "number|title"', "gh issue list |", "gh issue list | | ConvertFrom-Json",
         "git worktree add x", "git worktree list; git push", "git remote set-url origin x",
         "Get-Command python; Set-Content a b", "Get-Date | Out-File x", "Get-Date -Unknown foo",

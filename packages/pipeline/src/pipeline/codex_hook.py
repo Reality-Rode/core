@@ -325,6 +325,10 @@ class Adapter(AskInChat):
         "multi_agent_v1close_agent", "multi_agent_v1resume_agent", "multi_agent_v1send_input", "multi_agent_v1wait_agent",
     )
 
+    def _reads_shell(self, command: str) -> bool:
+        # Shells disagree on whether typographic quotes group arguments.
+        return not re.search(r"[\u2018-\u201f]", command) and super()._reads_shell(command)
+
     @staticmethod
     def additional_read(part: str) -> bool:
         """Called for each pipeline stage after the shared shell safety checks."""
