@@ -97,7 +97,8 @@ def validate_scope(org: OrgPaths, route: TeamRoute | None) -> Path:
     from .orgs import validate_git_checkout_root
     from .records_location import overlaps_engine
 
-    if route is None or route.org_id != org.org_id or org.org_id == "default":
+    if (route is None or route.org_id != org.org_id or org.org_id == "default"
+            or route.repository not in (None, org.target_repo_root)):
         raise ValueError(UNASSIGNED)
     try:
         current = _canonical_org(org)

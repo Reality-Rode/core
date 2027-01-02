@@ -851,6 +851,12 @@ def _reply_digest(current: dict | None) -> str:
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
+def _session_snapshot(repo: Path | None, state: dict, project: Path | None = None):
+    if project is not None or state.get("team_repository"):
+        return git_enforcement.snapshot(repo, passive=True)
+    return git_enforcement.snapshot(repo)
+
+
 def _check_session_git(
     state: dict[str, Any], repo: Path, *, studio: bool, data: Path | None = None, reports_write: bool = False,
     knowledge: Path | None = None,
@@ -877,7 +883,7 @@ def _check_session_git(
         forbidden=list(state.get("forbidden") or []),
         assigned_paths=state.get("assigned_paths"),
         exclude_runtime=not studio,
-        passive=studio,
+        passive=studio or bool(state.get("team_repository")),
         docs_only=studio and state.get("docs_only") is True,
         attributed_paths=(
             None if reports_write or state.get("completed") or state.get("git_writer_attribution_blocked")
@@ -887,6 +893,9 @@ def _check_session_git(
         tool_files=tool_files,
     )
     current = checked
+    if state.get("team_repository") and (not git_check.get("active") or not (current or {}).get("head_sha")):
+        git_check["violations"].append("git-inactive")
+        git_check["reasons"].append("Could not verify the assigned team checkout. Check Git access and retry.")
     if studio:
         # Late records compare against the reply. Ordinary Studio turns still require two matching reads.
         if checked is not None and _late_snapshot.get() is None:
@@ -1255,7 +1264,7 @@ def _session_mutation(*, update_dependencies: bool = False, missing_read_only: b
                         if update_dependencies or not path.exists():
                             stack.enter_context(direct_session_lock(data))
                         names = {path.name.casefold()}
-                        for other in (kwargs.get("reviewer_session"), kwargs.get("reviews")):
+                        for other in (kwargs.get("reviewer_session"), kwargs.get("reviews"), kwargs.get("local_workflow_from")):
                             if other is not None:
                                 names.add(_session_path(data, other).name.casefold())
                         for name in sorted(names):
@@ -2326,6 +2335,9 @@ def admit_session(
     hook: bool = False,
     assignment: dict | None = None,
     feature_from: str | None = None,
+    local_workflow_from: str | None = None,
+    local_workflow_token: str | None = None,
+    local_workflow_digest: str | None = None,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes.
 
@@ -2347,11 +2359,28 @@ def admit_session(
         return {"ok": False, "error": "Session team does not match the directory team"}
     if state is not None and state.get("org_id", "default") != org_id:
         return {"ok": False, "error": "Session organization does not match selected organization"}
+    source = None
+    recovering = None
     try:
         canonical_data = managed_access.org.data_dir if managed_access else ddir
         managed = _managed_refusal(canonical_data, session_id, workflow_run_id) or _managed_refusal(
             ddir, session_id, workflow_run_id,
         )
+        if local_workflow_from is not None:
+            if workflow_run_id != session_id or assigned_paths is not None or assignment is not None:
+                raise ValueError("A local workflow start requires a fresh run ID and its own path scope")
+            if managed is not None:
+                return managed
+            source = _local_workflow_source(kdir, ddir, canonical_data, local_workflow_from, workflow_id, team, org_id, repo)
+            repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
+            receipt = {"source": local_workflow_from, "turn": source.get("turn"), "token": local_workflow_token,
+                       "project": str(repo_root.resolve())}
+            if state is not None:
+                if not local_workflow_token or state.get("local_workflow_start") != receipt:
+                    raise ValueError("The next session ID is already in use")
+                _check_team_session(state, team, kdir, refresh=False)
+                _studio_project(kdir, state, repo)
+                recovering, state, refresh = state, None, False
         if managed is not None:
             if team is not None or feature is not None:
                 return managed
@@ -2368,7 +2397,7 @@ def admit_session(
             if workflow_id is not None and workflow_id != run["workflow_id"]:
                 return managed
             return {"ok": True, "managed": True, "run": run}
-        if state is None and team is None and has_managed_definitions(Path(kdir)):
+        if state is None and team is None and source is None and has_managed_definitions(Path(kdir)):
             controller = _managed_controller(
                 knowledge_dir=kdir, data_dir=ddir, org_id=org_id,
                 repository=_resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir),
@@ -2421,7 +2450,7 @@ def admit_session(
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
 
-    choice = features.admission(
+    choice = features.shown(source) if source is not None else features.admission(
         managed_access.org if managed_access else None, ddir, state, feature, new_feature,
         chat=claude_session, reviews=reviews or feature_from, check_only=check_only, root=core_root, org_id=org_id,
     )
@@ -2447,16 +2476,23 @@ def admit_session(
             "turn": 0,
             "completed": False,
         }
+        if source is not None and local_workflow_token:
+            state["local_workflow_start"] = receipt
     elif workflow_id:
         state["workflow_id"] = effective_wf
     if team is not None:
         state["team_id"] = team.route.team_id
+        if team.route.repository:
+            state["team_repository"] = str(team.route.repository)
     if choice:
         state["feature"] = choice["feature"]
     if workflow_run_id:
         state["workflow_run_id"] = workflow_run_id
 
-    if assignment:
+    if source is not None:
+        suggestion = {"ok": True, "suggested_role": steps[0], "confidence": 1.0,
+                      "matched_signals": ["explicit-workflow"]}
+    elif assignment:
         step = assignment["step"]
         if not new_session or project is not None or steps[step:step + 1] != [next_role]:
             return {"ok": False, "error": "The delegated workflow step is no longer available"}
@@ -2525,7 +2561,8 @@ def admit_session(
                 _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
             return (_attach_suggestion(_assignment_response(state, kdir, ddir), suggestion, state.get("role_id"))
                     | _shared_checkout(ddir, state) | choice)
-    use_auto_role = not refresh and auto_role and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD
+    use_auto_role = (source is None and not refresh and auto_role
+                     and float(suggestion.get("confidence") or 0.0) >= SUGGESTION_THRESHOLD)
     if project is not None and not existing_studio:
         specialist = suggestion.get("suggested_role")
         if specialist and specialist not in steps:
@@ -2583,15 +2620,46 @@ def admit_session(
         if project is not None or not next_role or next_role == role_id or next_if_unsure and not unsure:
             return refused
         pack["provider_preference"] = refused["provider_preference"]
+    if source is not None:
+        state["forbidden"] = pack.get("forbidden", [])
+        if project is not None:
+            _assign_studio_docs(kdir, state, team, parsed_assigned)
+        _keep_workflow(state, plan)
+        _remember_session_pack(state, team, pack)
+        state.update(provider=active_provider, required_ids=pack.get("required_ids", []),
+                     injected_ids=pack.get("injected_ids", []))
+        identity_fields = ("session_id", "workflow_run_id", "workflow_id", "org_id", "team_id", "role_id", "step",
+                           "task", "feature", "studio_project", "studio_worktree", "studio_mode", "turn", "handoff",
+                           "workflow_plan", "pack_versions", "team_pack_hashes", "assigned_paths", "docs_only",
+                           "provider", "forbidden", "required_ids", "injected_ids")
+        snapshot = {field: state.get(field) for field in identity_fields}
+        workflow_digest = hashlib.sha256(json.dumps([snapshot, receipt["project"]], sort_keys=True).encode()).hexdigest()
+        if not check_only and workflow_digest != local_workflow_digest:
+            return {"ok": False, "error": "The workflow assignment changed after preview. Preview the request again."}
+    if recovering is not None:
+        if (recovering.get("completed") or recovering.get("delegated") or _reset_refusal(recovering)
+                or any(recovering.get(field) != value for field, value in snapshot.items())):
+            return {"ok": False, "error": "The pending workflow assignment changed. Resolve it in Studio before retrying."}
+        if not check_only:
+            return _assignment_response(recovering, kdir, ddir) | choice
     if check_only:
         if problem := suggestion.get("role_problem"):
             return {"ok": False, "error": problem}
+        preview = {"ok": True, "role_id": role_id, **choice}
         if project is not None:
             if not (git_enforcement.snapshot(project, passive=True) or {}).get("head_sha"):
                 return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
             forbidden = {item.strip().lower() for item in _as_list(pack.get("forbidden"))}
-            return {"ok": True, "role_id": role_id, "may_edit": "edit-code" not in forbidden, **choice}
-        return {"ok": True, "role_id": role_id, **choice}
+            preview["may_edit"] = "edit-code" not in forbidden
+            if source is not None:
+                state["forbidden"] = list(forbidden)
+                _assign_studio_docs(kdir, state, team, parsed_assigned)
+                preview.update(studio_mode=state["studio_mode"], assigned_paths=state.get("assigned_paths", []),
+                               docs_only=state.get("docs_only", False))
+        if source is not None:
+            preview.update(workflow_id=effective_wf, workflow_run_id=workflow_run_id, step=step,
+                           org_id=org_id, team_id=state.get("team_id"), workflow_digest=workflow_digest)
+        return preview
     earlier = None
     if was_open and project is None and previous_role != role_id:
         try:
@@ -2654,18 +2722,17 @@ def admit_session(
     # A new role starts a new step, after the old role's violations were recorded above.
     if state.get("git_baseline") is None:
         state.setdefault("tool_written_files", _tool_files(kdir))
-        state["git_baseline"] = (
-            git_enforcement.snapshot(repo_root, passive=True) if project is not None
-            else git_enforcement.snapshot(repo_root)
-        )
+        state["git_baseline"] = _session_snapshot(repo_root, state, project)
         if project is None:
             git_attribution.start_step(state, parsed_assigned if new_session else None)
     elif previous_role != role_id:
         if was_open and project is None:
-            state["git_baseline"] = git_enforcement.snapshot(repo_root)
+            state["git_baseline"] = _session_snapshot(repo_root, state)
             git_attribution.start_step(state)
         else:
             state.pop("git_writer", None)
+    if state.get("team_repository") and not (state.get("git_baseline") or {}).get("head_sha"):
+        return {"ok": False, "error": "Team checkout requires a readable, committed Git baseline"}
     if project is not None and not (state.get("git_baseline") or {}).get("head_sha"):
         return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
     _remember_suggestion(state, suggestion)
@@ -2693,6 +2760,32 @@ def _remember_suggestion(state: dict[str, Any], suggestion: dict[str, Any]) -> N
     state["suggested_role"] = suggestion.get("suggested_role")
     state["suggestion_confidence"] = suggestion.get("confidence")
     state["suggestion_signals"] = list(suggestion.get("matched_signals") or [])
+
+
+def _local_workflow_source(
+    kdir: Path, data: Path, canonical_data: Path, session: str, workflow: str | None,
+    team: _TeamAdmission | None, org_id: str, repo: Path | None,
+) -> dict[str, Any]:
+    """Validate an explicit local start and find the feature to carry forward."""
+    if not workflow:
+        raise ValueError("Select a workflow ID for the new run")
+    path = _workflow_path(kdir, workflow)
+    definition = (_parse_frontmatter(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+    if definition.get("schema_version") is not None:
+        raise ValueError("REFUSE_MANAGED: ask an authorized operator to start this workflow in Studio")
+    if (definition.get("id"), definition.get("type")) != (workflow, "workflow"):
+        raise ValueError("Select a published local workflow ID")
+    source = _load_state(data, session)
+    if not source or source.get("session_id") != session or source.get("org_id", "default") != org_id:
+        raise ValueError("The current assignment does not match this project and organization team")
+    if source.get("cancelled") or source.get("delegated"):
+        raise ValueError("Resolve the current assignment in Studio before starting another local workflow")
+    if (manager_session.is_manager_state(source) or any(
+            _managed_refusal(directory, session, source.get("workflow_run_id")) for directory in {data, canonical_data})):
+        raise ValueError("REFUSE_MANAGED: continue the current assignment in Studio")
+    _check_team_session(source, team, kdir, refresh=False)
+    _studio_project(kdir, source, repo)
+    return source
 
 
 @_session_mutation(update_dependencies=True)
@@ -2763,6 +2856,16 @@ def assign_session(
         return {"ok": False, "error": str(exc)}
 
 
+def _studio_workflow_switch_refusal(state: dict | None, requested: str | None) -> dict | None:
+    if (state and (state.get("studio_mode") or state.get("studio_project"))
+            and requested is not None and requested != state.get("workflow_id")):
+        return {"ok": False, "error": "REFUSE_WORKFLOW_SWITCH: a Studio run keeps its original workflow. "
+                "For a local workflow, start a fresh run in the assigned project using "
+                "an integration that supports explicit local starts and link the existing feature. "
+                "For a managed workflow, ask an authorized operator to start a new run in Studio."}
+    return None
+
+
 @_session_mutation(update_dependencies=True)
 def switch_session(
     session_id: str,
@@ -2803,6 +2906,8 @@ def switch_session(
         return {"ok": False, "error": "Session team does not match the directory team"}
     if state is not None and state.get("org_id", "default") != org_id:
         return {"ok": False, "error": "Session organization does not match selected organization"}
+    if refusal := _studio_workflow_switch_refusal(state, workflow_id):
+        return refusal
     try:
         effective_wf = workflow_id or (str(state.get("workflow_id")) if state and state.get("workflow_id") else _default_workflow(kdir))
         plan = _session_workflow(kdir, effective_wf, state, team=team)
@@ -2815,7 +2920,8 @@ def switch_session(
                 raise ValueError("Studio roles can change only on handoff or rework")
             if not set(steps) <= active_roles:
                 raise ValueError("Studio workflow references missing or inactive roles")
-            return _assignment_response(state, kdir, ddir) | {"switched_to": state["role_id"]}
+            response = _pack_response(state, ddir) if check_only else _assignment_response(state, kdir, ddir)
+            return response | {"switched_to": state["role_id"]}
     except (ValueError, OSError) as exc:
         return {"ok": False, "error": str(exc)}
     prev_role = state.get("role_id") if state is not None else None
@@ -2836,6 +2942,8 @@ def switch_session(
         state["workflow_id"] = effective_wf
     if team is not None:
         state["team_id"] = team.route.team_id
+        if team.route.repository:
+            state["team_repository"] = str(team.route.repository)
 
     target = (role_id or "").strip()
     if target.lower() == "auto":
@@ -2876,7 +2984,8 @@ def switch_session(
         handoff=sanitized_handoff,
     )
     repo_root = _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir or sessions_dir)
-    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root,
+                                                 passive=bool(state.get("team_repository")))
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     if check_only:
@@ -2916,7 +3025,9 @@ def switch_session(
     if state.get("git_baseline") is None:
         state.setdefault("tool_written_files", _tool_files(kdir))
     if state.get("git_baseline") is None or is_cross_role:
-        state["git_baseline"] = git_enforcement.snapshot(repo_root)
+        state["git_baseline"] = _session_snapshot(repo_root, state)
+        if state.get("team_repository") and not (state["git_baseline"] or {}).get("head_sha"):
+            return {"ok": False, "error": "Team checkout requires a readable, committed Git baseline"}
         git_attribution.start_step(state)
     if state.get("admitted_at") is None or is_cross_role:
         state["admitted_at"] = float(time.time())
@@ -3015,7 +3126,8 @@ def handoff_session(
     if state and state.get("last_outcome") == "failed":
         return {"ok": False, "error": "Failed verification requires a passing rerun"}
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
-    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root, passive=project is not None)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root,
+                                                 passive=project is not None or bool(state.get("team_repository")))
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     current = None
@@ -3150,7 +3262,7 @@ def handoff_session(
         _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         return {"ok": True, "agent": agent, "brief": brief, "role_id": next_role, "step": next_step} | noted
 
-    baseline = current if current is not None else git_enforcement.snapshot(repo_root)
+    baseline = current if current is not None else _session_snapshot(repo_root, state, project)
     state.update(
         {
             "workflow_id": wf_id,
@@ -3348,7 +3460,8 @@ def rework_session(
 
     noted = {}
     repo_root = project or _resolve_repo_for_session(repo=repo, worktree=worktree, data_dir=data_dir)
-    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root, passive=project is not None)
+    mismatch = git_enforcement.worktree_mismatch(state.get("git_baseline"), repo_root,
+                                                 passive=project is not None or bool(state.get("team_repository")))
     if mismatch:
         return {"ok": False, "error": mismatch, "git_check": {"active": True, "violations": ["worktree-mismatch"], "reasons": [mismatch]}}
     if project is not None:
@@ -3367,7 +3480,7 @@ def rework_session(
             reviewer_state = state.copy()
             if review_request_id is not None:
                 initial_state = json.dumps(_load_state(ddir, session_id), sort_keys=True)
-        baseline = git_enforcement.snapshot(repo_root)
+        baseline = _session_snapshot(repo_root, state, project)
     state.update(
         {
             "workflow_id": wf_id,
@@ -4270,9 +4383,8 @@ def _directory_managed_command(args: argparse.Namespace, org: Any, team: _TeamAd
     if args.operation not in {"preview", "start"} or not args.workflow:
         raise ValueError("REFUSE_MANAGED: only workflow preview and start with an explicit --workflow "
                          "are available in an assigned directory")
-    if team.route_repo is not None or args.experiment_id is not None or not team.route.directory.is_relative_to(
-        org.target_repo_root
-    ):
+    if (team.route.repository is not None or team.route_repo is not None or args.experiment_id is not None
+            or not team.route.directory.is_relative_to(org.target_repo_root)):
         raise ValueError("REFUSE_MANAGED: use the assigned directory inside the organization's target repository")
     if args.team is not None and args.team != team.route.team_id:
         raise ValueError("REFUSE_TEAM: requested team conflicts with the directory assignment")
@@ -4297,10 +4409,15 @@ def _directory_route(root: Path, repo: Path | None) -> TeamRoute | None:
     if repo is None or repo.absolute() in (root.resolve(), Path.cwd()):
         return cwd_route
     repo_route = match_team(root, repo)
+    # The harness can itself be a worktree inside a team's workspace.
+    if cwd_route and cwd_route.repository and Path.cwd() == root.resolve():
+        return repo_route
     if cwd_route and repo_route and (
         cwd_route.org_id, cwd_route.team_id, cwd_route.directory
     ) != (repo_route.org_id, repo_route.team_id, repo_route.directory):
         raise ValueError("Current directory and --repo have different team assignments")
+    if cwd_route and cwd_route.repository and repo_route and cwd_route.checkout != repo_route.checkout:
+        raise ValueError("Current directory and --repo select different team checkouts")
     return cwd_route or repo_route
 
 
@@ -4311,6 +4428,8 @@ def _session_route(
     from .team_directories import match_worktree_team
 
     if (route := _directory_route(root, repo)) is not None:
+        if route.repository and args is not None and _started_without_team(root, args):
+            return None
         return route
     here = Path.cwd() if repo is None or repo.absolute() == root.resolve() else repo
     route = match_worktree_team(root, here, org_id)
@@ -4431,6 +4550,11 @@ def _check_team_session(
 ) -> None:
     if state.get("team_id") != (team.route.team_id if team else None):
         raise ValueError("Session team does not match the directory team")
+    if team and (team.route.repository or state.get("team_repository")):
+        baseline = (state.get("git_baseline") or {}).get("worktree_root")
+        if (state.get("team_repository") != str(team.route.repository) or not baseline
+                or Path(baseline) != team.route.checkout):
+            raise ValueError("Session checkout changed. Start a new session in the assigned repository.")
     if state.get("docs_only") and (
         team is None or team.route.directory != Path(state["studio_project"])
         or not _docs_editor(knowledge_dir, state)
@@ -4716,6 +4840,10 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
     p_admit.add_argument("--claude-session", default=None, help="The Claude Code, OpenCode or Grok Build session, or session/agent, to measure")
     p_admit.add_argument("--inherited-history", action="store_true", help="The measured session started with a copy of another one")
     p_admit.add_argument("--workflow", default=None)
+    if hook:
+        p_admit.add_argument("--local-workflow-from", help=argparse.SUPPRESS)
+        p_admit.add_argument("--local-workflow-token", help=argparse.SUPPRESS)
+        p_admit.add_argument("--local-workflow-digest", help=argparse.SUPPRESS)
     p_admit.add_argument("--workflow-run-id", default=None)
     p_admit.add_argument("--auto-role", action="store_true")
     p_admit.add_argument("--assigned-paths", default=None)
@@ -4915,7 +5043,9 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
             if copy is not None and args.cmd == "admit" and (other := project_owner(host_root, copy)):
                 raise ValueError(f"This worktree is the project folder of another organization: {other}")
         if route is not None:
-            target = org.target_repo_root if org.manifest and org.manifest.target_repo else route.directory
+            target = route.checkout or (
+                org.target_repo_root if org.manifest and org.manifest.target_repo else route.directory
+            )
             if org.manifest and org.manifest.template and org.manifest.template.id == STUDIO_TEMPLATE:
                 if not route.directory.is_relative_to(target):
                     raise ValueError("Directory assignment is outside the studio's target repository")
@@ -4973,9 +5103,12 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
             print(json.dumps(out))
             return 0
         requested_workflow = getattr(args, "workflow", None)
+        local_workflow_from = getattr(args, "local_workflow_from", None)
         manager_explicit = args.cmd == "org-edit" or (
             args.cmd in {"admit", "suggest-role"} and requested_workflow == manager_session.WORKFLOW_ID
         )
+        if local_workflow_from and manager_explicit:
+            raise ValueError("Use the organization-management command for an organization editing session")
         if args.cmd == "feedback" and not _FEEDBACK_SESSION_ID.fullmatch(args.session):
             raise ValueError("REFUSE_SESSION: invalid feedback session ID")
         if args.cmd != "suggest-role":
@@ -5035,6 +5168,9 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
             refresh = args.cmd == "admit" or (args.cmd == "watchdog" and args.ack_reset)
             _check_team_session(state, team, org.knowledge_dir, refresh=refresh)
 
+        if args.cmd == "switch" and (refusal := _studio_workflow_switch_refusal(state, requested_workflow)):
+            print(json.dumps(refusal))
+            return 1
         if team is not None:
             args.workflow = _team_workflow(team, org.knowledge_dir, getattr(args, "workflow", None), state)
             if state and state.get("workflow_id") not in team.workflow_ids:
@@ -5156,7 +5292,9 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
             claude_session=args.claude_session,
             inherited_history=args.inherited_history,
             feature=args.feature, new_feature=args.new_feature, reviews=args.reviews, feature_from=args.feature_from,
-            check_only=args.check_only,
+            check_only=args.check_only, local_workflow_from=local_workflow_from,
+            local_workflow_token=getattr(args, "local_workflow_token", None),
+            local_workflow_digest=getattr(args, "local_workflow_digest", None),
         )
         if args.claude_session and out.get("ok") and not args.check_only:
             from .claude_receiver import start_if_approved

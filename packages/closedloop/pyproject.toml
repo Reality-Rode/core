@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "realityrode-closedloop"
-version = "0.3.0"
+version = "0.3.1"
 description = "Closed-loop integration for RealityRode (Track E)"
 requires-python = ">=3.12"
 dependencies = [
