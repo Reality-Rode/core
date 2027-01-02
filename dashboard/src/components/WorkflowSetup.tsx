@@ -248,13 +248,21 @@ function LocalWorkflowPreview({ flow, organizationId, teamId }: {
       ))}
     </ol>
     <div className="space-y-2 text-secondary">
-      <h4 className="font-semibold text-ink">Start in the assigned project</h4>
-      {teamId ? <p>On this computer, find the project folder assigned to <strong>{teamId}</strong> under{" "}
+      {teamId ? <p>Work from the project folder assigned to <strong>{teamId}</strong> under{" "}
         <Link className="rr-focus font-semibold text-accent-mid hover:underline" to={"/settings?" + new URLSearchParams({ group: teamId })}>Team directories</Link>.
-        Use the project’s configured RealityRode interpreter to check admission from that folder with a fresh session ID.</p>
-        : <p>Use the project’s configured RealityRode interpreter from the project folder to check admission with a fresh session ID.</p>}
+      </p> : <p>Work from the project folder.</p>}
+      <h4 className="font-semibold text-ink">Start from a Codex chat</h4>
+      <p>This requires a RealityRode Codex integration version that supports <code>workflow-start</code>. If the task belongs to an existing feature, confirm that the feature is attached to the current chat. Use the RealityRode hook launcher and current chat ID from the chat’s RealityRode notes.</p>
       <code className="block break-words rounded-control border border-border bg-surface p-2">
-        python -B -m pipeline.session_hook admit --check-only --org {organizationId} --workflow {flow.id} --session "&lt;fresh session ID&gt;" --task "&lt;approved task&gt;" --provider "&lt;chat provider&gt;"
+        &lt;hook launcher&gt; workflow-start --session "&lt;chat ID&gt;" --workflow {flow.id} --task "&lt;approved task summary&gt;" --check-only
+      </code>
+      <p>Check that the proposed workflow is <strong>{flow.id}</strong> and the first role is <strong>{firstRole}</strong>. When approved, run the same command without <code>--check-only</code>. Continue on the next Codex turn and verify the active organization, {teamId && "team, "}workflow, first step, policies, authorized paths and any linked feature.</p>
+    </div>
+    <div className="space-y-2 text-secondary">
+      <h4 className="font-semibold text-ink">Admit a standalone CLI session</h4>
+      <p>Use the project’s configured RealityRode interpreter with a fresh CLI session ID.</p>
+      <code className="block break-words rounded-control border border-border bg-surface p-2">
+        python -B -m pipeline.session_hook admit --check-only --org {organizationId} --workflow {flow.id} --session "&lt;fresh CLI session ID&gt;" --task "&lt;approved task&gt;" --provider "&lt;provider&gt;"
       </code>
       <p>To continue work on an existing feature, include <code>--feature "&lt;existing feature ID&gt;"</code> in both commands. The check should return <strong>{firstRole}</strong>.</p>
       <p>When approved, admit the fresh session without <code>--check-only</code>. Before starting work, verify the returned organization, {teamId && "team, "}workflow, first step, policies, authorized paths and any linked feature.</p>
