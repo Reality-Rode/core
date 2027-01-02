@@ -18,7 +18,7 @@ from .org_resolver import find_code_root, validate_slug
 from .session_management import session_file_lock
 from .session_records import read_session_record
 
-_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "Stop")
+_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "Stop", "SubagentStop")
 _VARIABLE = re.compile(r"\$(?:(?:env:)?CLAUDE_CODE_SESSION_ID|env:LOCALAPPDATA)\b", re.I)
 _COMMAND = re.compile(
     r"(?:\S+[/\\])?python(?:\d+(?:\.\d+)?)?(?:\.exe)?\s+(?:-[IBP]+\s+)*"
@@ -156,14 +156,14 @@ def _chat_state(data: Path, chat: str):
 def _open(data: Path, chat: str, agent: str | None, saved: dict, *, stopping: bool) -> tuple[dict, dict] | None:
     records = data / "role-sessions"
     owners = saved["owners"]
-    eligible = [f"{chat}/{agent}", chat] if agent else [chat]
+    owner = f"{chat}/{agent}" if agent else chat
+    cached = owners.get(owner, {}).get("path")
 
     def match(path: Path) -> tuple[dict, dict] | None:
         try:
             state = hook._when_free(lambda: read_session_record(path))
             usage = state.get("claude_usage") or {}
-            owner = f"{chat}/{usage['agent']}" if usage.get("agent") else chat
-            if (usage.get("session") != chat or owner not in eligible or not state.get("role_id")
+            if (usage.get("session") != chat or usage.get("agent") != agent or not state.get("role_id")
                     or state.get("completed") or state.get("cancelled")):
                 return None
             current = dict(path=path.name, session=state["session_id"],
@@ -180,17 +180,13 @@ def _open(data: Path, chat: str, agent: str | None, saved: dict, *, stopping: bo
         except FileNotFoundError:
             pass  # A record can disappear during a search.
         except (ValueError, AttributeError, KeyError, TypeError, IndexError):
-            if stopping and path.name in checked:
+            if stopping and path.name == cached:
                 raise hook.HookError("The saved session record is damaged") from None
         return None
 
-    checked = set()
-    for owner in eligible:
-        name = owners.get(owner, {}).get("path")
-        if name and Path(name).name == name and name.endswith(".json"):
-            checked.add(name)
-            if entry := match(records / name):
-                return entry
+    if cached and Path(cached).name == cached and cached.endswith(".json"):
+        if entry := match(records / cached):
+            return entry
     # On a miss we already visit every path. Reuse the chat's last lookup
     # until records change, including when the lookup found no feature.
     count = latest = 0
@@ -198,7 +194,7 @@ def _open(data: Path, chat: str, agent: str | None, saved: dict, *, stopping: bo
         modified = path.stat().st_mtime_ns
         count += 1
         latest = max(latest, modified)
-        if path.name not in checked and modified >= saved["since"]:
+        if path.name != cached and modified >= saved["since"]:
             if entry := match(path):
                 return entry
     if not stopping and saved.get("feature_records") != [count, latest]:
@@ -279,6 +275,10 @@ def _reply(name: str, org: str, launcher: list[str] | None) -> dict:
         return _setup(prefix)
 
     event = json.loads(sys.stdin.buffer.read())
+    if name == "SubagentStop":
+        if not event.get("agent_id"):
+            return {}
+        name = "Stop"  # The same reminder, for the helper's own session.
     if name == "UserPromptSubmit" and event.get("prompt", "").lstrip().startswith(hook._FINISHED_AGENT):
         return {}
     if name == "Stop" and event.get("stop_hook_active"):
@@ -323,6 +323,12 @@ def _reply(name: str, org: str, launcher: list[str] | None) -> dict:
     hint = "Name another feature if the work belongs elsewhere. " if feature else ""
     guidance = (f"{hint}Use --new-feature to start a new feature. "
                 'For review work, add --reviews "<reviewed session>".\n')
+    if name == "PreToolUse" and agent:
+        return hook._decision("deny", "The chat's session doesn't cover helpers.\n"
+                              "Run this command alone and record your session before you finish. "
+                              + guidance
+                              + ("" if feature else "List features:\n" + shell_command("features") + "\nAdmit:\n")
+                              + command)
     note = ("Changes require a session with a feature. Run each command on its own. "
             "Chained commands are refused. " + guidance
             + "List features:\n" + shell_command("features") + "\nAdmit:\n" + command)
