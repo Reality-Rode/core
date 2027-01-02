@@ -39,6 +39,9 @@ Use synthetic fixtures outside reserved directories for tests.
   JSON record structures and exact copies of the original generated blobs.
   It reports no record contents. Review the staged diff and outgoing commits
   yourself, including commit messages, archives and unmarked source.
+- Run `python -I -B scripts/publication_guard.py range HEAD origin/main` to
+  check commits reachable from the tip but not the base. Both arguments
+  accept commit names, tags and abbreviated or full SHAs.
 - CI repeats the range check for pull requests and pushes covered by the
   workflow. It runs after upload. A failed check does not retract an upload.
   GitHub secret scanning is complementary. Never publish private inputs to

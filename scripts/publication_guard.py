@@ -114,6 +114,24 @@ def check(commits, private=False):
                     fail()
 
 
+def range_commit(value, role):
+    if re.fullmatch("0{40}|0{64}", value):
+        return value
+    error = f"Range {role} is not a commit in this repository."
+    try:
+        oid = git("rev-parse", "--verify", "--end-of-options", value).strip()
+        if not re.fullmatch(b"[0-9a-f]{40}|[0-9a-f]{64}", oid):
+            raise SystemExit(error)
+        return git("rev-parse", "--verify", oid.decode() + "^{commit}").decode().strip()
+    except subprocess.CalledProcessError:
+        # A force push can leave CI without the previous commit.
+        if role == "base" and re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", value):
+            if subprocess.run(["git", "--no-replace-objects", "cat-file", "-e", value],
+                              stderr=subprocess.DEVNULL).returncode != 0:
+                return None
+        raise SystemExit(error)
+
+
 def outgoing(tip, old=None, private=False):
     if not re.fullmatch("[0-9a-f]{40}|[0-9a-f]{64}", tip):
         fail()
@@ -160,7 +178,11 @@ def main():
             _, tip, _, old = line.split()
             check(outgoing(tip, old, private), private)
     elif mode == "range":
-        check(outgoing(*args))
+        if len(args) not in (1, 2):
+            raise SystemExit("Usage: range <tip> [<base>]")
+        head = range_commit(args[0], "tip")
+        base = range_commit(args[1], "base") if len(args) == 2 else None
+        check(outgoing(head, base))
     else:
         fail()
 
