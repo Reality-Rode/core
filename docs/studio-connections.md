@@ -81,6 +81,23 @@ Use **Model** in Studio, refinement, Shadowing or the new project wizard. Switch
 
 For Codex, Gemini and Claude Code, **Test model** sends a small sample. The first use of each structured response format also sends a synthetic check before the real input. These requests can consume quota. A successful model test does not guarantee that every response format is supported.
 
+## Recover an interrupted draft
+
+Keep the current draft open. If you canceled sign-in, reconnect the account and select the model again. A selection made before disconnecting can expire. If a response fails validation, keep the existing text and retry the refinement explicitly. Check the source and preview the changes before deciding whether to publish.
+
+### Recovery checks for [#97](https://github.com/Reality-Rode/core/issues/97)
+
+These results use disposable organizations and simulated providers. All four live flows remain unverified.
+
+| Route | Offline coverage | When the route is unavailable |
+| --- | --- | --- |
+| Codex | Cancel sign-in, reject a stale selection, reconnect, refuse reuse in another organization and refine the saved draft | Reconnect and choose a fresh model |
+| Gemini | Reject malformed metadata and retry with the original draft | Check sign-in and model availability |
+| Local Claude Code | Model checks, draft and refinement, missing program and invalid replies | Check the local installation and sign-in |
+| Manual Claude chat | Validate a pasted reply and cancel or expire a handoff | Create a fresh handoff after cancellation or expiry |
+
+For live qualification, agree on a test connection, synthetic input and spending limit with the owner first. In a disposable organization, create a draft and preview it. Interrupt a refinement, then reconnect and retry. Check that the original survives, another organization cannot access it, and publication still needs owner approval. Record each step as passed, failed, unavailable or unverified. Keep account identifiers, prompts, credentials and raw replies out of the report.
+
 ## Planned connections
 
 The next connectors should reuse the same provider and model selection, account-change checks and local validation. Keep the previous result until its replacement has been reviewed. Selecting a model for drafting never transfers permission to execute a workflow.

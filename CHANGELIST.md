@@ -1,24 +1,27 @@
 ## Summary
 
-Release RealityRode 0.3.1. Integrate [#279](https://github.com/Reality-Rode/core/pull/279), [#283](https://github.com/Reality-Rode/core/pull/283), [#284](https://github.com/Reality-Rode/core/pull/284), [#285](https://github.com/Reality-Rode/core/pull/285) and [#286](https://github.com/Reality-Rode/core/pull/286). Closes #280. Closes #281. Closes #282. Refs #162.
+Refs #97. Exercise recovery across failed Studio refinements without calling a live provider.
 
 ## Changes
 
-- [Team repositories](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/team-repositories.md) let teams share an organization without sharing a Git checkout. Existing assignments keep the default repository.
-- [Local workflows](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/local-workflows.md) start at the first step with the selected feature. A switch to another Studio workflow now returns a refusal instead of reporting a misleading success. Studio shows local plan steps separately from managed operations.
-- [Codex approvals](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/codex-approvals.md) identify the action and accept a readable reply. A trusted synchronous chooser can offer buttons. Earlier pending codes and broad grants need a new request.
-- [Provider coverage](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/provider-parity.md) records the four adapters tested, historical CLI versions and remaining gaps.
-- Update the workspace, six Python packages and three plugin versions to 0.3.1.
+- [`packages/pipeline/tests/test_studio_provider_recovery.py:L1-L55`](https://github.com/Reality-Rode/core/blob/feat/studio-provider-recovery-97/packages/pipeline/tests/test_studio_provider_recovery.py#L1-L55) checks canceled sign-in, stale and cross-organization selections, reconnect and malformed refinement recovery.
+- [`docs/studio-connections.md:L84-L100`](https://github.com/Reality-Rode/core/blob/feat/studio-provider-recovery-97/docs/studio-connections.md#L84-L100) describes recovery and separates simulated coverage from live verification.
+- [`docs/roadmap.md:L15`](https://github.com/Reality-Rode/core/blob/feat/studio-provider-recovery-97/docs/roadmap.md#L15) and [`docs/roadmap.md:L68`](https://github.com/Reality-Rode/core/blob/feat/studio-provider-recovery-97/docs/roadmap.md#L68) track the outstanding live checks.
+- [`CHANGELIST.md:L1-L21`](https://github.com/Reality-Rode/core/blob/feat/studio-provider-recovery-97/CHANGELIST.md#L1-L21) records scope and results.
 
 ## Why
 
-A team could select a workflow but check changes against another team's repository. Studio could also report a successful workflow change while keeping the previous assignment. A local plan could be blocked by a managed workflow check. The release fixes these cases and explains what each Codex approval permits.
+A failed refinement should leave the original draft available for an explicit retry.
 
 ## Subsystem Impact
 
-The team directory registry is local. Existing organizations keep their configured Git target. Managed operations still require authorization. Codex users should [repeat setup and trust the updated hooks](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/codex.md#update).
+Studio tests and documentation only. Live provider qualification requires authorized test connections, approved synthetic prompts and a spending limit. Independent review and security review remain pending.
 
 ## Verification
 
-- The four in-process adapters reproduced the false success on `06235f5`. Combining `09a76bf` and `fdfbd81` passed 12 adapter cases and 17 tests in `test_codex_local_workflow.py`, `test_team_repositories.py` and `test_team_directories.py`.
-- Run the dashboard suite and build, the separate team repository test, Python package tests, publication checks and the four provider jobs on the integrated revision. Verify the release tag and version declarations match before announcing the update.
+From the checkout root in PowerShell, 122 tests passed. The providers were simulated.
+
+```powershell
+$env:PYTHONPATH = (Get-ChildItem (Join-Path $PWD 'packages') -Directory | ForEach-Object { Join-Path $_.FullName 'src' }) -join ';'
+& 'python' -B -m pytest -p no:cacheprovider -q --tb=short packages/pipeline/tests/test_studio_provider_recovery.py packages/pipeline/tests/test_studio_connections.py packages/pipeline/tests/test_studio_provider_gemini.py packages/pipeline/tests/test_studio_claude.py packages/pipeline/tests/test_studio_claude_cli.py packages/pipeline/tests/test_drafter.py
+```
