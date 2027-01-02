@@ -1,4 +1,10 @@
-"""Measure the dashboard's Python data paths using disposable synthetic organizations."""
+"""Measure the dashboard's Python data paths using disposable synthetic organizations.
+
+The default run uses roughly 1 GB of temporary disk space and includes one shared
+two-minute wait. It prints the JSON report to standard output on completion.
+Timings exclude HTTP and dashboard middleware, browser rendering, network
+transfer, gzip compression, and result validation.
+"""
 
 from __future__ import annotations
 
