@@ -55,6 +55,11 @@ _APPROVAL_OPTIONS = {
 _APPROVAL_SCOPE = "Approval covers this exact call until the task or role changes."
 _DECLINED = "The user declined this RealityRode request."
 _NATIVE_APPROVAL = re.compile(r"realityrode-approval-([1-9][0-9]{0,15})")
+# The Codex hook concatenates the native namespace and control name.
+_CHILD_COLLABORATION_TOOLS = ("collaborationlist_agents", "collaborationsend_message", "collaborationwait_agent")
+_COLLABORATION_TOOLS = (
+    *_CHILD_COLLABORATION_TOOLS, "collaborationspawn_agent", "collaborationfollowup_task", "collaborationinterrupt_agent",
+)
 
 
 def _digest(value: Any) -> str:
@@ -473,9 +478,12 @@ class Adapter(AskInChat):
     def policy(self, event: dict[str, Any]) -> dict[str, Any]:
         if decision := self._native_approval(event):
             return decision
-        folder = self.folder(claude_hook._actor(event))
+        key = claude_hook._actor(event)
+        folder = self.folder(key)
         if folder.is_dir():
             (folder / EDIT_CHECK).touch()  # Shows the doctor that this session's calls are checked.
+        if event.get("tool_name") in _COLLABORATION_TOOLS:
+            return self._collaboration_policy(event, key)
         command = str((event.get("tool_input") or {}).get("command") or "")
         if event.get("tool_name") == "Bash":
             patch = _SHELL_PATCH.fullmatch(command)
@@ -490,6 +498,37 @@ class Adapter(AskInChat):
                     "This form of a patch cannot be checked against assigned paths. "
                     "Send it as `apply_patch <<'EOF'` with nothing before or after it."))
         return super().policy(event)
+
+    def _collaboration_policy(self, event: dict[str, Any], key: str) -> dict[str, Any]:
+        # Only the host's tool name identifies a native control. Its payload may
+        # be opaque. SubagentStart still admits the child under its own role.
+        parent = event["session_id"] if event.get("agent_id") else None
+        actors = [(key, parent)]
+        if parent:
+            actors.append((parent, None))
+        inactive = "RealityRode requires an active session for native collaboration."
+        for actor, expected_parent in actors:
+            draft = self.load(actor)
+            if not draft or (self.folder(actor) / "ended").is_file():
+                return claude_hook._decision("deny", inactive)
+            if draft.get("parent") != expected_parent:
+                return claude_hook._decision("deny", "This session belongs to another chat or agent.")
+            if draft.get("local_workflow_pending"):
+                return claude_hook._decision("deny", "Retry the interrupted workflow-start before doing other work.")
+            limits = self.limits(actor, draft)
+            role = limits.get("role_id")
+            if not role or limits.get("completed") or limits.get("cancelled") or (
+                    draft.get("own_role") not in (None, role) or claude_hook.refusal(limits.get("provider_preference"))):
+                return claude_hook._decision("deny", inactive)
+            # A named handoff closes the coordinator's draft before the worker
+            # starts. The coordinator still needs to start or contact that worker.
+            handoff = not draft.get("parent") and (draft.get("handoff_source") or draft.get("worker"))
+            if not draft.get("open") and not handoff:
+                return claude_hook._decision("deny", inactive)
+
+        if parent and event["tool_name"] not in _CHILD_COLLABORATION_TOOLS:
+            return claude_hook._decision("deny", "Use the parent chat to start or manage agents.")
+        return {}
 
     def tool(self, event: dict[str, Any]) -> dict[str, Any]:
         reply = super().tool(event)
