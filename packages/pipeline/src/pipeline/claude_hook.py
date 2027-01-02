@@ -1911,7 +1911,13 @@ def _handoff_coordination(prompt: str) -> str | None:
         return None
     prompt = prompt.lstrip("\n")
     title, newline, _ = prompt.partition("\n")
-    if not newline or not _HANDOFF_TITLE.fullmatch(title.rstrip()):
+    title = title.rstrip()
+    if not newline or not _HANDOFF_TITLE.fullmatch(title):
+        return None
+    from .named_role import _REQUEST, requested
+
+    # A sentence such as "Review the handoff" can be the user's request.
+    if not title.startswith("#") and (requested(title) or not title.istitle() and _REQUEST.match(title.lower())):
         return None
     if _HANDOFF_EXAMPLE.search(title):
         return ""

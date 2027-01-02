@@ -84,6 +84,14 @@ def test_a_mixed_prompt_can_select_the_task_after_an_intro(prompt):
     assert prompt(INTRODUCTION + " " + IMPLEMENTATION)["role_id"] == "role-implementer"
 
 
+@pytest.mark.parametrize("later", [False, True], ids=["fresh", "later"])
+def test_an_ordinary_review_request_about_a_handoff_selects_the_reviewer(prompt, later):
+    if later:
+        prompt(INTRODUCTION)
+    selected = prompt("Review the handoff\nFocus on the login changes.")
+    assert selected["role_id"] == "role-reviewer" and "edit-code" in selected["forbidden"]
+
+
 @pytest.mark.parametrize("separator", [".\n\n", " — "])
 def test_a_review_after_the_introduction_selects_the_reviewer(prompt, separator):
     text = INTRODUCTION.removesuffix(".") + separator + "Review the login diff."
