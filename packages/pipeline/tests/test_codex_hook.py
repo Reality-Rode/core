@@ -722,11 +722,92 @@ def test_workflow_start_approval_shows_route_and_scope(fire):
     assert '--workflow "wf-animal-design"' in details and '--task "Research Gate A"' in details
 
 
+@pytest.mark.parametrize("ending, decision", [("\n", "approve"), ("\r\n", "decline")])
+def test_standalone_desktop_reply(fire, ending, decision):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    call = {"tool_name": "mcp__codex_app__create_thread", "tool_input": {"prompt": "Plan"}}
+    phrase = _approval(_refusal(fire, call)).replace("Approve", decision.title())
+    number = phrase.split()[-1]
+    for other in (phrase + "\ncontinue", phrase + "\n\n", "\n" + phrase, phrase + "\r", phrase + "\n" + phrase):
+        fire("UserPromptSubmit", prompt=other)
+        assert "decision" not in _saved(fire)["approvals"][number]
+    fire("UserPromptSubmit", prompt=phrase + ending)
+    assert _saved(fire)["approvals"][number]["decision"] == decision
+    assert bool(_refusal(fire, call)) == (decision == "decline")
+    assert _refusal(fire, {**call, "tool_input": {"prompt": "Change"}})
+
+
+def test_backlog_reads_do_not_need_approval(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    commands = [
+        "git worktree list --porcelain", "git -C 'my repo' worktree list", "git remote",
+        "Get-Date -Format o | Out-String; git status --short",
+        "Get-Date -Format o", "Get-Date -AsUTC -Format 'yyyy-MM-dd HH:mm:ss'",
+        "Get-Content \u201cmy file\u201d",
+        "Get-Content data.json -Raw | ConvertFrom-Json -AsHashtable -Depth 8 | ConvertTo-Json -Depth 5 -Compress",
+        "gh issue list --repo team/project --state open --limit 50 --json number,title,labels",
+        "gh pr list -R team/project --state open --json number,title,headRefName",
+        "gh issue view 97 --comments -R team/project; gh issue view 128 --json comments",
+        "gh pr view 123 --json state,reviewDecision", "gh pr checks 123", "gh pr diff 123 --name-only",
+        "gh run list --limit 10", "gh run view 123 --json jobs", "gh repo view --json name",
+        'gh issue list --search "is:open label:P0" --json number,title | ConvertFrom-Json',
+        "gh issue list --search 'is:open --web label:P0'",
+        'gh pr list --state merged --json number --jq ".[].number"',
+    ]
+    tools = ["mcp__codex_apps__github__" + name for name in (
+        "search_issues", "search_prs", "fetch_issue", "fetch_issue_comments", "get_pr_info", "fetch_pr_comments")]
+    tools.append("mcp__codex_app__list_projects")
+    calls = [*map(_shell, commands), *({"tool_name": name, "tool_input": {}} for name in tools)]
+    assert [call for call in calls if _refusal(fire, call)] == []
+    assert not _saved(fire).get("approvals") and not _saved(fire).get("simplify")
+
+
+def test_backlog_mutations_and_unknown_calls_still_need_approval(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    for command in (
+        "gh issue edit 1 --title x", "gh pr merge 1", "gh auth token", "gh alias list", "gh api -X POST repos/a/b",
+        "gh issue list --web", "gh pr diff 1 --output x", "gh pr view 1 --template x", "gh issue list --unknown",
+        "gh issue list -R other.host/team/project", "gh run rerun 123", "gh repo clone team/project",
+        "gh issue list --state merged", "gh issue list --limit all", "gh issue view --comments", "gh issue view 97 128",
+        "gh issue list 97", "gh issue list --base main", "gh pr list --comments", "gh pr view 123 --required",
+        "gh run list --state open", "gh pr diff 1 --json title", "gh repo view -R team/project",
+        "gh pr list --jq .", "gh pr list --json number --jq --repo", "gh pr list --json number,",
+        "Get-Command", "Get-Command python", "Get-Command python -All", "Get-Command python -ListImported",
+        "Get-Command something -ArgumentList x", "git -C x,commit worktree list",
+        "gh issue list; gh issue close 1", "gh issue list | Set-Content x", "gh pr list > file",
+        'gh issue list --search "$(echo x > file)"', "gh issue list --search x,--web", "gh issue list --json *",
+        "gh issue list --search \u201cis:open --web label:P0\u201d",
+        "gh issue list --search \u2018is:open --web label:P0\u2019",
+        "git -C \u201cmy repo\u201d worktree list", "Get-Date -Format \u201cyyyy-MM-dd HH:mm:ss\u201d",
+        "Get-Content \u201cmy file", "Get-Content \u201cmy file\u201d -Raw",
+        "Get-Content \u201cmy file$(Get-Date)\u201d",
+        "Get-Content \u201cmy file\u201d | Set-Content other",
+        'gh issue list --json "number|title"', "gh issue list |", "gh issue list | | ConvertFrom-Json",
+        "git worktree add x", "git worktree list; git push", "git remote set-url origin x",
+        "Get-Command python; Set-Content a b", "Get-Date | Out-File x", "Get-Date -Unknown foo",
+        "Get-Date -Format -AsUTC", "Get-Content x | ConvertTo-Json -Depth all", "ConvertTo-Json -Depth 101",
+        "Get-Content x | ConvertFrom-Json -Compress", "ConvertFrom-Json -Depth", "ConvertTo-Json -AsHashtable",
+    ):
+        assert _refusal(fire, _shell(command)), command
+    for name in ("github__create_issue", "github__search_issues_extra", "other__search_issues", "github__fetch"):
+        assert _refusal(fire, {"tool_name": "mcp__codex_apps__" + name, "tool_input": {}})
+
+
+def test_remote_url_reads_need_approval(fire):
+    fire("UserPromptSubmit", prompt="Review the login form")
+    for command in (
+        "git remote get-url origin", "git -C 'my repo' remote get-url origin",
+        "git remote -v", "git remote --verbose", "git --no-pager remote -v", "git -C . remote --verbose",
+        "git status | git remote -v", "pytest | git remote --verbose",
+    ):
+        assert _refusal(fire, _shell(command)), command
+
+
 def test_simplify_before_asking(fire):
     fire("UserPromptSubmit", prompt="Review the login form")
     fire("SubagentStart", agent_id=AGENT, agent_type="rr-reviewer")
     command = "$log = Get-Content -Raw x\n$log.Contains('a')"
-    for call in (command, "Get-Command python -All | Select-Object Source; git status --short",
+    for call in (command, "Get-Date -Format o | Out-String; git add .",
                  "Get-Content a; python -m unittest discover -s tests; exit $LASTEXITCODE"):
         first = _refusal(fire, _shell(call))
         assert "only reads" in first and "Approve " not in first and "git status" in first and "test runs" in first

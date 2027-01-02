@@ -322,6 +322,32 @@ def test_a_reviewers_edits_are_stopped_until_the_user_allows_one(codex, checkout
     assert [path.name for path in codex.project.glob("*.txt")] == ["shell.txt"]
 
 
+def test_standalone_approval_with_desktop_line_ending(codex, installed):
+    # Only the executable is a stand-in. Codex and the installed hooks decide which calls reach it.
+    gh = codex.home / ("gh.cmd" if os.name == "nt" else "gh")
+    gh.write_text("@echo offline-query %*\n" if os.name == "nt" else '#!/bin/sh\necho offline-query "$@"\n')
+    gh.chmod(0o755)
+    codex.environment["PATH"] = str(codex.home) + os.pathsep + codex.environment["PATH"]
+    first = codex.run("Review the login form", _calls(
+        _write("first", "approved.txt"), _write("again", "approved.txt"),
+        call("issues", "exec_command", cmd="gh issue list --repo team/project --json number,title"),
+        call("close", "exec_command", cmd="gh issue close 97"),
+        call("listing", "exec_command", cmd="git worktree list --porcelain")))
+    last = first.requests[-1]
+    phrase = re.search(r"\x60(Approve [^\x60]+ request [0-9]+)\x60", last.result("again"))[1]
+    assert not (codex.project / "approved.txt").exists()
+    reply = codex.run(phrase + "\n", _done, resume=first.session)
+    state = installed / "codex-sessions" / first.session / "state.json"
+    request = json.loads(state.read_text(encoding="utf-8"))["approvals"][phrase.split()[-1]]
+    assert request.get("decision") == "approve"
+    assert "worktree " in last.result("listing")
+    assert "offline-query issue list" in last.result("issues")
+    assert "only reads" in last.result("close") and "offline-query" not in last.result("close")
+    assert reply.reached_model("gave that permission")
+    codex.run("Continue", _calls(_write("retry", "approved.txt"), _write("different", "other.txt")), resume=first.session)
+    assert [path.name for path in codex.project.glob("*.txt")] == ["approved.txt"]
+
+
 def test_the_check_notices_a_plugin_without_the_edit_check(codex, checkout, installed):
     session = codex.run("Review the login form", _calls(call("read", "exec_command", cmd="git diff"))).session
     assert _doctor(codex, checkout, "--session", session)[1]["Edit check"][0] == "OK"
