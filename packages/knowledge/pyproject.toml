@@ -1,6 +1,6 @@
 [project]
 name = "realityrode-knowledge"
-version = "0.3.1"
+version = "0.3.2"
 description = "Git-backed structured Markdown knowledge store with MCP server for RealityRode"
 readme = "README.md"
 requires-python = ">=3.12"

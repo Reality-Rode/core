@@ -25,6 +25,7 @@ FORBIDDEN = [
     "edit-active-definitions", "change-organization", "change-access",
 ]
 OUTPUT_CONTRACT = "Organization definition drafts with proposal IDs and owner review status"
+CHAT_CONTRACT = "Organization advice and draft definitions in this chat"
 
 _POLITE = r"(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?"
 _ADDRESSED = re.compile(rf"^{_POLITE}organization[ -]manager\s*[:,]\s*", re.IGNORECASE)
@@ -113,7 +114,7 @@ def validate_scope(org: OrgPaths, route: TeamRoute | None) -> Path:
     return target
 
 
-def role_pack(org: OrgPaths, session_id: str) -> tuple[list[dict], dict[str, str]]:
+def role_pack(org: OrgPaths, session_id: str, *, chat_only: bool = False) -> tuple[list[dict], dict[str, str]]:
     from .workflow_access import WorkflowAccess
 
     policies = WorkflowAccess(org).shared_policies()
@@ -137,6 +138,13 @@ Use `org-edit status --session {session_id} --request-json -` with an id to chec
 Keep project files, active definitions, shared templates, permissions and organization selection unchanged.
 Work in this session without delegation. Finish with the usual record command.
 """
+    if chat_only:
+        role_text = (
+            "You are Organization Manager. Help plan a team and draft roles, policies and workflows in this chat. "
+            "This folder has no assigned team. Use the information the user provides. "
+            "Do not read team definitions, stage proposals, change files, permissions or assignments, or delegate. "
+            "For team-specific operations, use Studio or start a new chat in the team's assigned project folder."
+        )
     documents = [{"id": ROLE_ID, "text": role_text}]
     hashes = {}
     for policy_id, path in policies.items():

@@ -90,6 +90,20 @@ def test_the_tested_version_is_the_pinned_one():
     assert codex_plugin.TESTED_VERSION == VERSION
 
 
+def test_start_as_organizational_manager_without_a_team(codex, installed):
+    def script(request):
+        if request.result("edit"):
+            return _done(request)
+        return [patch("edit", "*** Add File: blocked.py", "+x")]
+
+    turn = codex.run("Start as the Organizational Manager role", script)
+    saved = _sessions(installed)[turn.session]
+    assert saved["role_id"] == "role-organization-manager" and not saved.get("team_id")
+    assert "in this chat" in turn.requests[0].sent and "org-edit stage" not in turn.requests[0].sent
+    assert turn.requests[-1].result("edit") and not (codex.project / "blocked.py").exists()
+    assert not _problems(installed)
+
+
 def test_a_session_is_admitted_and_recorded_without_manual_commands(codex, checkout, installed):
     def script(request):
         if not request.result("edit"):
@@ -320,6 +334,51 @@ def test_a_reviewers_edits_are_stopped_until_the_user_allows_one(codex, checkout
               _calls(_write("again", "shell.txt"), _write("other", "other.txt")),
               resume=run.session)
     assert [path.name for path in codex.project.glob("*.txt")] == ["shell.txt"]
+
+
+def test_short_decision_after_showing_one_action(codex, installed):
+    def show_request(request):
+        for name in ("first", "second"):
+            if not request.result(name):
+                return [_write(name, "allowed.txt")]
+        refusal = json.loads(request.result("second"))
+        question = refusal.split("RealityRode: ", 1)[1].split("\nReply in this chat", 1)[0]
+        assert "Approve or Decline" in question
+        return [text(question)]
+
+    first = codex.run("Review the login form", show_request)
+    assert not (codex.project / "allowed.txt").exists()
+    second = codex.run("Approve", _calls(_write("retry", "allowed.txt"), _write("changed", "other.txt")),
+                       resume=first.session)
+    assert second.reached_model("gave that permission")
+    assert (codex.project / "allowed.txt").is_file()
+    assert not (codex.project / "other.txt").exists()
+
+
+def test_standalone_approval_with_desktop_line_ending(codex, installed):
+    # Only the executable is a stand-in. Codex and the installed hooks decide which calls reach it.
+    gh = codex.home / ("gh.cmd" if os.name == "nt" else "gh")
+    gh.write_text("@echo offline-query %*\n" if os.name == "nt" else '#!/bin/sh\necho offline-query "$@"\n')
+    gh.chmod(0o755)
+    codex.environment["PATH"] = str(codex.home) + os.pathsep + codex.environment["PATH"]
+    first = codex.run("Review the login form", _calls(
+        _write("first", "approved.txt"), _write("again", "approved.txt"),
+        call("issues", "exec_command", cmd="gh issue list --repo team/project --json number,title"),
+        call("close", "exec_command", cmd="gh issue close 97"),
+        call("listing", "exec_command", cmd="git worktree list --porcelain")))
+    last = first.requests[-1]
+    phrase = re.search(r"\x60(Approve [^\x60]+ request [0-9]+)\x60", last.result("again"))[1]
+    assert not (codex.project / "approved.txt").exists()
+    reply = codex.run(phrase + "\n", _done, resume=first.session)
+    state = installed / "codex-sessions" / first.session / "state.json"
+    request = json.loads(state.read_text(encoding="utf-8"))["approvals"][phrase.split()[-1]]
+    assert request.get("decision") == "approve"
+    assert "worktree " in last.result("listing")
+    assert "offline-query issue list" in last.result("issues")
+    assert "only reads" in last.result("close") and "offline-query" not in last.result("close")
+    assert reply.reached_model("gave that permission")
+    codex.run("Continue", _calls(_write("retry", "approved.txt"), _write("different", "other.txt")), resume=first.session)
+    assert [path.name for path in codex.project.glob("*.txt")] == ["approved.txt"]
 
 
 def test_the_check_notices_a_plugin_without_the_edit_check(codex, checkout, installed):

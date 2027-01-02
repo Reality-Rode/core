@@ -37,7 +37,8 @@ from uuid import uuid4
 from . import session_end
 from .claude_agents import agent_name, role_of
 from .claude_usage import context_tokens
-from .provider_preference import EXCEPTION_VARIABLE, refusal
+from .provider_preference import refusal
+from .role_intent import GUIDANCE_SIGNAL
 from .org_resolver import find_code_root
 from .records_location import record_root, superseded
 from .redaction import redact_text
@@ -110,6 +111,8 @@ class Adapter:
     question_tool: str | None = "AskUserQuestion"  # The tool that shows the user a question.
     reports_answers = False  # Whether notices also say that a prompt or question was answered.
     other_tools = _OTHER_TOOLS
+    additional_read: Callable[[str], bool] | None = None
+    verbose_git_remote = True
     context_limit: int | None = None
 
     @staticmethod
@@ -123,6 +126,7 @@ class Adapter:
         self.data = Path(args.data_dir or record_root(find_code_root()) / "data").absolute()
         self.root = self.data / self.drafts
         self.launcher = args.launcher
+        self.provider_exception = getattr(args, "provider_exception", None)
         self.assignment = None
         self.project = None
         self.damaged = 0
@@ -147,6 +151,9 @@ class Adapter:
             with redirect_stdout(output):
                 options = [*options, *command, *organization]
                 if command[0] in ("admit", "switch", "handoff"):
+                    # A CLI exception belongs to this invocation, never to the process environment.
+                    if self.provider_exception:
+                        options.append(f"--provider-exception={self.provider_exception}")
                     session_hook.main(options, hook=True, assignment=self.assignment, agent_for=self.agent_for)
                 else:
                     session_hook.main(options)
@@ -309,12 +316,16 @@ class Adapter:
         else:
             from .session_hook import SUGGESTION_THRESHOLD
 
+            if parent and (owner := self.load(parent)):
+                # Claude Code keeps one workflow run across tasks. Only bind a new agent to the current task.
+                state["parent_harness_session"] = owner["harness_session"]
             reply = self.admit(key, state, label, text, own_role or fallback_role, unsure=not own_role)
             if (not own_role and fallback_role and fallback_role != reply["role_id"]
                     and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
                 reply = self.switch(key, state, fallback_role)
             if (not parent and "assigned_paths" not in reply and not limited
-                    and float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD):
+                    and (float(reply.get("suggestion_confidence") or 0) < SUGGESTION_THRESHOLD
+                         or GUIDANCE_SIGNAL in (reply.get("suggestion_signals") or []))):
                 state["default_role"] = _place(reply)  # `context` saves it.
         if not parent:
             from . import manager_session
@@ -336,7 +347,10 @@ class Adapter:
         from .manager_session import ASSIGN_TEAM, UNASSIGNED, requests_management
         from .session_hook import SUGGESTION_THRESHOLD
 
-        if (not state.get("parent") and not _DATA_OPENING.match(prompt)
+        takeover = _handoff_coordination(prompt)
+        if takeover == "":
+            return None
+        if (takeover is None and not state.get("parent") and not _DATA_OPENING.match(prompt)
                 and (named_role.requested(prompt) or requests_management(prompt))):
             found = self.harness("suggest-role", f"--task={redact_text(prompt)}", f"--repo={state['project']}")
             if problem := found.get("role_problem") or found.get("error"):
@@ -361,13 +375,12 @@ class Adapter:
             return None
         prompt = prompt.replace("\r\n", "\n")
         typed = _OWN_COMMAND.sub(". ", _without_blocks(prompt))  # A limit can follow a command.
-        # Only the message's own first line chooses a role. Pasted text and notices open with something else.
         opening = first_line(_request(prompt))[:_LONGEST_OPENING]
         limited = rules_out_edits(typed)
         # Next to a request, a limit counts also in tags or quoted lines.
         if not limited and opens_with_a_change(opening) and rules_out_edits(whole := _OWN_COMMAND.sub(". ", prompt)):
             limited, typed = True, whole
-        if not limited and (_DATA_OPENING.match(prompt) or not opening[:1].isalnum()):
+        if not limited and (_DATA_OPENING.match(prompt) or not (takeover or opening[:1].isalnum())):
             return None
         shown = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
         if shown.get("ok") is not True or shown.get("cancelled"):
@@ -378,13 +391,17 @@ class Adapter:
                 reply = self.harness("suggest-role", f"--task={redact_text(text)}", f"--repo={state['project']}")
                 return reply, reply.get("ok") is True and float(reply.get("confidence") or 0) >= SUGGESTION_THRESHOLD
 
-            found, sure = suggest(typed if limited else opening)
-            if found.get("may_edit") is not False:
+            found, sure = suggest(takeover or (typed if limited else opening))
+            if takeover:
+                sure = sure and found.get("suggested_role") == "role-coordinator" and found.get("may_edit") is False
+            elif found.get("may_edit") is not False:
                 # A role that may edit needs a request for a change, not only words that fit it. The lines below it can
                 # hold a doubt, so they have to agree.
                 sure = (sure and found.get("may_edit") is True and not limited and opens_with_a_change(opening)
-                        and (typed.strip() == opening or suggest(typed)[0].get("may_edit") is True))
-            elif opening.lower().startswith("thank") and not limited:
+                        and (typed.strip() == opening
+                             or suggest(_without_chat_introduction(typed))[0].get("may_edit") is True))
+            elif not limited and (opening.lower().startswith("thank")
+                                  or GUIDANCE_SIGNAL in (found.get("matched_signals") or [])):
                 sure = False
             if not sure and not limited:
                 return None
@@ -403,7 +420,8 @@ class Adapter:
             return (f"RealityRode could not change this chat's role to {role}: {exc}. The role and its limits are unchanged. "
                     "Tell the user.")
 
-    def role_change_problem(self, key: str, state: dict[str, Any], role: str) -> str | None:
+    def role_change_problem(self, key: str, state: dict[str, Any], role: str, *,
+                            provider_exception: str | None = None) -> str | None:
         """Check the same transition before requesting permission or closing a record."""
         from . import named_role
         from .session_hook import _studio_resume_refusal
@@ -411,26 +429,66 @@ class Adapter:
         try:
             self._check_pending_start(state)
             limits = self.limits(key, state)
+            if state.get("parent"):
+                self._check_agent_role(key, state, limits, role)
+            elif not _ID.fullmatch(key):
+                return "This session is not an admitted agent"
             if limits.get("cancelled"):
                 return "This session was closed in Studio"
             if problem := _studio_resume_refusal(limits):
                 return problem["error"]
+            exception = [f"--provider-exception={provider_exception}"] if provider_exception else []
             if task := named_role.next_task(key, state, limits, role):
                 if state.get("parent"):
                     return "Start a new agent for this role"
                 current = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
                 self._check(current, replaced=True)
                 command = self._admission(key, {**state, **task}, f"{self.app} session", f"Act as {role}")
-                check = self.harness(*command, "--check-only")
+                check = self.harness(*command, *exception, "--check-only")
                 if check.get("existing"):
                     return "The next session ID is already in use"
                 if check.get("ok") is not True or check.get("role_id") != role:
                     return check.get("error") or f"Cannot start a new session as {role} in this project"
             else:
-                self._ask_first(*self._change(state, role))
+                self._ask_first(*self._change(state, role), *exception)
         except HookError as exc:
             return str(exc)
         return None
+
+    def _check_agent_role(self, key: str, state: dict, limits: dict, role: str) -> None:
+        """An agent may change only its own role in the task that started it."""
+        parent = _identifier(state, "parent")
+        if (not key.startswith(parent + "-") or not _ID.fullmatch(key[len(parent) + 1:])
+                or state["harness_session"] != key or limits.get("session_id") != key):
+            raise HookError("This agent belongs to another chat")
+        if state.get("own_role") not in (None, role):
+            raise HookError("Start a new agent for this role")
+        owner = self._admitted(parent)
+        self._check_pending_start(owner)
+        task = self.limits(parent, owner)
+        if (not self._current_agent(key, state, limits, owner, task)
+                or any(owner.get(name) for name in _HANDOFF_STATE)
+                or task.get("delegated") or limits.get("delegated")):
+            raise HookError("This agent is not active in the current chat task")
+
+    def _current_agent(self, key: str, state: dict, limits: dict, owner: dict, task: dict) -> bool:
+        """A resumed agent must still belong to the task that admitted it."""
+        if (owner.get("parent") or not state.get("open") or owner.get("local_workflow_pending")
+                or state.get("parent_harness_session") != owner["harness_session"]
+                or task.get("session_id") != owner["harness_session"]
+                or limits.get("session_id") != state["harness_session"]
+                or not limits.get("workflow_run_id") or limits["workflow_run_id"] != task.get("workflow_run_id")
+                or owner.get("project") != state.get("project") or owner.get("org") != state.get("org")
+                or task.get("org_id") != limits.get("org_id") or task.get("team_id") != limits.get("team_id")):
+            return False
+        for actor, session in ((state["parent"], task), (key, limits)):
+            if (not session.get("role_id") or session.get("cancelled") or session.get("completed")
+                    or refusal(session.get("provider_preference")) or (self.folder(actor) / "ended").exists()):
+                return False
+        # A handoff records the parent before its named worker starts.
+        if task.get("delegated") or any(owner.get(name) for name in _HANDOFF_STATE):
+            return owner.get("worker") == key
+        return owner.get("open") or owner.get("prompted") is True
 
     def change_role(self, key: str, state: dict[str, Any], role: str) -> str:
         from . import named_role
@@ -582,7 +640,7 @@ class Adapter:
                 start = self.command("workflow-start", session, "--workflow <workflow-id>", '--task "<short summary>"')
                 notes += (f"\n- When the user explicitly requests a fresh local workflow, run `{start} --check-only`. "
                           "Review its entry role with the user, then remove `--check-only` to start the run.")
-            if reply.get("role_id") == ROLE_ID:
+            if reply.get("role_id") == ROLE_ID and reply.get("team_id"):
                 listing = self.command("org-edit list", session)
                 stage = self.command("org-edit stage", session, "--request-json -")
                 notes += (
@@ -799,9 +857,14 @@ class Adapter:
 
                 if _DATA_OPENING.match(prompt):
                     prompt = ""
-                limited = rules_out_edits(text := _OWN_COMMAND.sub(". ", prompt))
+                takeover = _handoff_coordination(prompt)
+                text = "" if takeover == "" else _OWN_COMMAND.sub(". ", prompt)
+                limited = rules_out_edits(text)
+                request = takeover
+                if request is None:
+                    request = text if limited else _request(prompt)
                 return self.begin(event, key, None, _project(event), f"{self.app} session",
-                                  redact_text(text if limited else _request(prompt)), limited=limited)
+                                  redact_text(request), limited=limited)
             if state.get("local_workflow_pending"):
                 # Don't mark a recovery message as new work against the outgoing
                 # session. A subsequent read would then prevent an exact retry.
@@ -850,7 +913,7 @@ class Adapter:
         if state and state.get("local_workflow_pending"):
             command = str(arguments.get("command") or "") if tool in _SHELL_TOOLS else ""
             retry = self._arguments(command) if command else None
-            if not (retry and retry.event == "workflow-start") and not (command and _only_reads(command)):
+            if not (retry and retry.event == "workflow-start") and not (command and self._reads_shell(command)):
                 return _decision("deny", "Retry the interrupted workflow-start before doing other work.")
         limits = self.limits(key, state) if state else {}
         scopes = [limits]
@@ -859,6 +922,14 @@ class Adapter:
         if state and state["parent"]:
             owner = self.load(state["parent"])
             parent = self.limits(state["parent"], owner) if owner else {}
+            if not owner or not self._current_agent(key, state, limits, owner, parent):
+                # Never let approval for another task revive this agent's write access.
+                if tool in _SHELL_TOOLS:
+                    parts = _commands(str(arguments.get("command") or ""))
+                    if parts and all(part.strip() and self._agent_cleanup(part, key, state) for part in parts):
+                        return {}
+                return _decision("deny", "This agent is not active in this task. "
+                                         "Start a fresh worker from the current parent task.")
             scopes.append(parent)
             if limits.get("studio_project"):
                 parent_blocked = (not parent.get("role_id") or parent.get("completed")
@@ -931,6 +1002,16 @@ class Adapter:
         return self.ask(event, state, f"RealityRode does not know whether {tool} can change files, and "
                                       f"{who[0].lower()}{who[1:]} has limits on edits.")
 
+    def _reads_shell(self, command: str) -> bool:
+        return _only_reads(command, self.additional_read, verbose_git_remote=self.verbose_git_remote)
+
+    def _agent_cleanup(self, command: str, key: str, state: dict) -> bool:
+        """Allow reads and recording of the agent's own work after its parent moves on."""
+        if self._reads_shell(command) or _session_read(command, self, state, cleanup=True):
+            return True
+        args = self._arguments(command)
+        return bool(args and (args.event in ("check", "help") or args.event == "complete" and args.session == key))
+
     def _shell_policy(self, command: str, event: dict, key: str, state: dict | None,
                       scopes: list[dict], read_only: bool, who: str, *, own_read_only: bool) -> dict | str:
         """Return a decision or the reason to ask about the entire shell call.
@@ -963,7 +1044,11 @@ class Adapter:
                 return (f"Codex requests a new local run of {preview['workflow_id']} "
                         f"starting at step 0 as {preview['role_id']}. Organization {preview['org_id']}, team {team}, "
                         f"feature {feature}, assigned paths {paths}.")
-        if not read_only:
+        args = self._arguments(command) if "role" in command else None
+        changing_role = args and args.event == "role"
+        if changing_role and args.session != key:
+            return _decision("deny", f"Only this chat's role can be changed. Use `--session {key}`.")
+        if not read_only and not changing_role:
             normalized = re.sub(r"[\"'`^\\]", "", command)
             own = _LIMIT_CHANGE.search(normalized)
             assigning = re.search(r"\bassign\b", normalized, re.IGNORECASE) and (
@@ -972,11 +1057,11 @@ class Adapter:
                 return {}
         if (doctor := getattr(self, "_is_doctor", None)) and doctor(command):
             return {}
-        if read_only and state and limits.get("role_id") and not limits.get("cancelled") and _test_run(command):
+        if read_only and state and limits.get("role_id") and not limits.get("cancelled") and _test_run(command, self._reads_shell):
             return {}
-        if _only_reads(command) or _session_read(command, self, state):
+        if self._reads_shell(command) or _session_read(command, self, state):
             return {}
-        args = self._arguments(command)
+        args = args or self._arguments(command)
         if args and args.event in _RECORDS:
             if getattr(args, "session", key) != key:
                 return _decision("deny", f"Only this chat can be saved or updated. Use `--session {key}`.")
@@ -1013,7 +1098,7 @@ class Adapter:
         if state and args and args.event in ("role", "new-task", "handoff") and args.session == key:
             try:
                 if args.event == "role" and (problem := getattr(self, "role_change_problem", None)):
-                    if reason := problem(key, state, args.role):
+                    if reason := problem(key, state, args.role, provider_exception=args.provider_exception):
                         return _decision("deny", str(reason))
                 preview = self._preview(args, state, limits)
                 if not preview.get("ok") or preview.get("managed"):
@@ -1594,14 +1679,17 @@ class Adapter:
                     f"in {task['harness_session']}. Continue in the next turn for its instructions.")
 
     def role(self, args: argparse.Namespace) -> str:
-        with self.lock(args.session):
+        with self._parent_lock(args.session), self.lock(args.session):
             state = self._admitted(args.session)
+            if self.app_id == "codex" and state.get("parent") and (thread := os.environ.get("CODEX_THREAD_ID")):
+                if thread != self.owner(args.session, state)[1]:
+                    raise HookError("Only this agent can change its own role")
             return self.change_role(args.session, state, args.role)
 
     def _parent_lock(self, key: str):
         # Parent identity is fixed at admission. Re-read mutable state under both locks.
-        parent = self._admitted(key)["parent"]
-        return self.lock(parent) if parent else nullcontext()
+        state = self._admitted(key)
+        return self.lock(_identifier(state, "parent")) if state.get("parent") else nullcontext()
 
     def assign(self, args: argparse.Namespace) -> str:
         with self._parent_lock(args.session), self.lock(args.session):
@@ -1800,7 +1888,56 @@ def _signal(adapter: Adapter, event: dict[str, Any]) -> None:
 
 
 _DATA_OPENING = re.compile(
-    r"""^(?:[ \t]*\n)*(?:    |\t|\s*(?:[>"'\x60<\u201c\u2018]|~~~|(?:log|tool output|output|assistant|agent|file contents):))""",
+    r"""^(?:[ \t]*\n)*(?: {4}| {0,3}\t|\s*(?:[>"'\x60<\u201c\u2018]|~~~|(?:log|tool output|output|assistant|agent|file contents):))""",
+    re.IGNORECASE,
+)
+
+_OPEN_CHAT = r"(?:create|open|start|set up|use)"
+_CHAT_INTRO = re.compile(
+    rf"(?:(?:hi|hello|hey), )?(?:"
+    rf"(?:i(?: am|'m)|we(?: are|'re)) (?:going to {_OPEN_CHAT}|creating|opening|starting|setting up|using)|"
+    rf"(?:i|we)(?: will|'ll) {_OPEN_CHAT}|(?:i|we) (?:just )?(?:created|opened|started|set up)|"
+    rf"(?:just )?(?:creating|opening|starting|setting up|using)) "
+    r"this (?:chat|conversation|thread|session)\b(?: here\b)?",
+    re.IGNORECASE,
+)
+_CHAT_AUDIENCE = r"(?:(?:my|our|the) (?:other )?team)"
+_CHAT_HANDOVER = r"(?:bring|delegate|hand off|offload|outsource|pass|route|send(?: you)?|share)"
+_CHAT_PURPOSE = re.compile(
+    rf"(?:for (?:(?:future|later|upcoming|overflow|ad hoc) (?:work|tasks?|requests?|handoffs?)"
+    rf"(?: from {_CHAT_AUDIENCE})?|{_CHAT_AUDIENCE})|"
+    rf"(?:so (?:that )?(?:i|we|{_CHAT_AUDIENCE}) (?:can|could|will) |to ){_CHAT_HANDOVER} "
+    r"(?:(?:any|some|the|their|my|our|future|later|overflow|ad hoc) )*(?:work|tasks?|requests?|handoffs?)"
+    r"(?: (?!.*\b(?:and|but|then|also|now|please)\b)[^,;:]+)?)?",
+    re.IGNORECASE,
+)
+_CHAT_SENTENCE = re.compile(r"(?P<text>[^.!?;:\u2013\u2014\r\n]+)(?:[.!\u2013\u2014]+(?=\s|$)|\r?\n|$)")
+
+_HANDOFF_TITLE = re.compile(r"(?:#{1,6} )?[\w -\u2013\u2014]*\bhandoff:?", re.IGNORECASE)
+_HANDOFF_EXAMPLE = re.compile(r"\b(?:not|no|never|example|sample|mock|hypothetical)\b", re.IGNORECASE)
+_HANDOFF_PREAMBLE = re.compile(
+    r"(?:-{3,}|\u2e3b|\*{3,}|_{3,}|(?:repository|objective|current release): .+|"
+    r"(?:#{1,6} )?(?:\d+\. )?instructions(?: from the owner)?:?)", re.IGNORECASE,
+)
+_HANDOFF_BLOCK_MARKER = re.compile(r"<|\x60{3,}|~{3,}")
+_HANDOFF_EXAMPLE_NOUN = r"\b(?:examples?|samples?|mocks?|hypotheticals?)\b"
+_HANDOFF_EXAMPLE_INTRO = re.compile(
+    rf"{_HANDOFF_EXAMPLE_NOUN}(?:[^:]*:|(?:\s+[\w'-]+)*\s+(?:below|follows?|will\s+follow)[.!?]?)$",
+    re.IGNORECASE,
+)
+_HANDOFF_OBJECTIVE_EXAMPLE = re.compile(
+    rf"^objective:\s+(?:.*?\s)?{_HANDOFF_EXAMPLE_NOUN}"
+    r"(?:\s+(?:handoffs?|assignments?|instructions?)\b|(?=$|[,;!?]|\.(?:\s|$)|\s+(?:only|for)\b))",
+    re.IGNORECASE,
+)
+_HANDOFF_INLINE_VALUE = re.compile(
+    r""" "(?:[^"\\]|\\.)*" | (?<!\w)'(?:[^'\\]|\\.)*' | “[^”]*” | ‘[^’]*’ """
+    r""" | (?<!\x60)(\x60{1,2})(?!\x60)[^\x60]*\1(?!\x60) """,
+    re.VERBOSE,
+)
+_HANDOFF_INLINE_OPENER = re.compile(r"""["\x60\u2018\u201c]|(?<!\w)'""")
+_COORDINATION_TAKEOVER = re.compile(
+    r"you(?: are|'re|\u2019re) taking over (?:the )?coordination (?:of|for) (?:the )?[\w '-]+\bteam[.!]?",
     re.IGNORECASE,
 )
 
@@ -1827,12 +1964,86 @@ def _remember_request(state: dict, text: str) -> None:
 
 
 def _request(prompt: str) -> str:
-    """Leave out RealityRode's own commands, which say nothing about the task."""
+    """Leave out commands and chat introductions that say nothing about the task."""
+    from .edit_requests import first_line
+
     first = _OWN_COMMAND.match(prompt, _NO_REQUEST.match(prompt.lower()).end())
     # The words after `check` and `start` can be a request. After the others they belong to the command.
     if first and (first["linked"] or first["plain"]).lower() not in ("check", "start"):
         return ""
-    return _OWN_COMMAND.sub(" ", prompt).strip()
+    text = _OWN_COMMAND.sub(" ", prompt)
+    request = _without_chat_introduction(text)
+    opening = first_line(request)
+    original = next((line for line in request.split("\n") if line.strip() == opening), "")
+    return "" if _DATA_OPENING.match(request) or _DATA_OPENING.match(original) else request.strip()
+
+
+def _without_chat_introduction(prompt: str) -> str:
+    """Recognize an affirmative opening about the current chat and leave any following request intact."""
+    from .edit_requests import _LEAD
+
+    offset = 0
+    for line in prompt.splitlines(keepends=True):
+        opening = line.strip()
+        if opening and (_DATA_OPENING.match(line) or not _LEAD.fullmatch(f"{opening} ")):
+            break
+        offset += len(line)
+    text = prompt[offset:]
+    if _DATA_OPENING.match(text):
+        return prompt
+    text = text.lstrip()
+    if not (sentence := _CHAT_SENTENCE.match(text)):
+        return prompt
+    opening = " ".join(sentence["text"].replace("\u2019", "'").split())
+    if (start := _CHAT_INTRO.match(opening)) and _CHAT_PURPOSE.fullmatch(opening[start.end():].lstrip()):
+        rest = text[sentence.end():]
+        return rest if sentence[0].endswith("\n") else rest.removeprefix(" ")
+    return prompt
+
+
+def _handoff_coordination(prompt: str) -> str | None:
+    """Return a direct takeover, an empty string for an unsafe handoff, or None for an ordinary request."""
+    from .edit_requests import first_line, opens_with_a_change
+
+    prompt = _without_chat_introduction(prompt.replace("\r\n", "\n"))
+    title = first_line(prompt)
+    if not _HANDOFF_TITLE.fullmatch(title):
+        return None
+    heading = re.search(rf"^[^\S\n]*{re.escape(title)}[^\S\n]*(?=\n)", prompt, re.MULTILINE)
+    if heading is None:
+        return None
+    if _DATA_OPENING.match(prompt) or _DATA_OPENING.match(heading[0]):
+        return ""
+    from .named_role import _REQUEST, requested
+
+    # A sentence such as "Review the handoff" can be the user's request.
+    if not title.startswith("#") and (requested(title) or not title.istitle() and _REQUEST.match(title.lower())):
+        return None
+    if _HANDOFF_EXAMPLE.search(title):
+        return ""
+    prompt = prompt[heading.start():]
+    preamble = prompt[:_LONGEST_OPENING]
+    if len(prompt) > _LONGEST_OPENING:
+        preamble = preamble.rpartition("\n")[0]
+    _, _, body = preamble.partition("\n")
+    for line in body.splitlines():
+        line = line.rstrip()
+        if not line:
+            continue
+        if _DATA_OPENING.match(line):
+            return ""
+        line = line.lstrip(" ")
+        if not _HANDOFF_PREAMBLE.fullmatch(line):
+            return line if _COORDINATION_TAKEOVER.fullmatch(line) else ""
+        # Each metadata field must end on its own line. An assignment below an open example is data.
+        unquoted = _HANDOFF_INLINE_VALUE.sub("", line).rstrip()
+        if (_HANDOFF_BLOCK_MARKER.search(line) or _HANDOFF_INLINE_OPENER.search(unquoted)
+                or _HANDOFF_EXAMPLE_INTRO.search(unquoted)):
+            return ""
+        if (_HANDOFF_OBJECTIVE_EXAMPLE.match(unquoted)
+                and not opens_with_a_change(unquoted.partition(":")[2].lstrip())):
+            return ""
+    return ""
 
 
 def _without_blocks(prompt: str) -> str:
@@ -1940,7 +2151,7 @@ _TEST_OPTIONS = {
 }
 
 
-def _test_run(command: str) -> bool:
+def _test_run(command: str, reads_shell: Callable[[str], bool] | None = None) -> bool:
     """Only allow literal selections and display options."""
     if _NON_HORIZONTAL.search(command):
         return False
@@ -1959,7 +2170,8 @@ def _test_run(command: str) -> bool:
             return False
     runner = match["module"] or match["pytest"] or match["other"] or "npm"
     args, pipe, readers = line[match.end():].partition("|")
-    if pipe and (re.search(r"[<>]", readers) or not _only_reads(readers)):
+    classify_readers = _only_reads if reads_shell is None else reads_shell
+    if pipe and (re.search(r"[<>]", readers) or not classify_readers(readers)):
         return False
     args = args.strip()
     if not args:
@@ -2031,7 +2243,7 @@ def _input_line(command: str) -> tuple[str, str | None] | None:
     return line, data
 
 
-def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
+def _session_read(command: str, adapter: Adapter, state: dict | None, *, cleanup: bool = False) -> bool:
     parsed = _input_line(command)
     if not parsed:
         return False
@@ -2073,7 +2285,7 @@ def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
         safe = {"--actions", "--outcome", "--shell-ran", "--pack-unavailable", "--expected-turn", "--tokens"}
         return data is None and own and session and all(
             not word.startswith("-") or word.partition("=")[0] in safe for word in words[1:])
-    if len(words) > 1 and words[1] in ("stage", "prefer") and not (own and session and all(
+    if len(words) > 1 and words[1] in ("stage", "prefer") and not (not cleanup and own and session and all(
             not word.startswith("-") or word == "-" or word.partition("=")[0] == "--request-json"
             for word in words[2:])):
         return False
@@ -2083,7 +2295,8 @@ def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
                 pair == ("--request-json", "-") for pair in zip(words, words[1:]))))
 
 
-def _only_reads(command: str) -> bool:
+def _only_reads(command: str, additional_read: Callable[[str], bool] | None = None, *,
+                verbose_git_remote: bool = True) -> bool:
     if _NON_HORIZONTAL.search(command):
         return False
     command = re.sub(r" 2>(&1| ?/dev/null)(?= |$)", "", command)  # Joins or drops error output only.
@@ -2094,19 +2307,23 @@ def _only_reads(command: str) -> bool:
         return False
     if not re.fullmatch(r"""(?:[^"']|"[^"]*"|'[^']*')*""", command):
         return False
-    # A single-quoted dollar is literal in both PowerShell and Bash.
-    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda m: m[0].replace("$", "_") if m[0][0] == "'" else m[0], command)
-    # Operators inside balanced quotes are text.
-    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda quoted: re.sub(r"[|;&<>(){}]", "_", quoted[0]), command)
+    # Mask literal shell characters so they don't split stages or look like expansions.
+    # Keep the mask distinct from an underscore for provider-specific argument checks.
+    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda m: m[0].replace("$", "\0") if m[0][0] == "'" else m[0], command)
+    command = re.sub(r"""("[^"]*"|'[^']*')""", lambda quoted: re.sub(r"[|;&<>(){}]", "\0", quoted[0]), command)
     command = re.sub(r"(?i)(?<!\|)\|(?!\|)[ \t]*ForEach-Object[ \t]*\{[ \t]*\$_\.([a-z_]\w*)[ \t]*\}"
                      r"(?=[ \t]*(?:[|;]|$))", r"| Select-Object \1", command)
     if _UNUSUAL.search(command):
         return False
     for part in re.split(r"&&|[|]{1,2}|;", command):
+        literal_part = part.strip() if "\0" not in part else ""
+        part = part.replace("\0", "_")
         # Quotes and backslashes can hide an option from this check, but not from the shell.
         words = re.sub(r"[\"'\\]", "", part).split()
         if not words or any(_ACTING_OPTION.match(word) or _HIDDEN_OPTION.search(word) for word in words):
             return False
+        if additional_read and literal_part and additional_read(literal_part):
+            continue
         if words[0] in ("sed", "find") and "^" in part:
             return False
         if words[0] in ("git", "rg", "diff"):
@@ -2123,6 +2340,8 @@ def _only_reads(command: str) -> bool:
                 words = ["git", *literal[3:]]
             if words[1:3] == ["branch", "--list"] and all(not w.startswith("-") for w in words[3:]):
                 continue
+            if words[1:] in (["remote", "-v"], ["remote", "--verbose"]) and not verbose_git_remote:
+                return False
             if _LISTING_GIT.fullmatch(" ".join(words[1:])):
                 continue
             if len(words) < 2 or words[1] not in _READING_GIT:
@@ -2381,10 +2600,9 @@ def main(argv: list[str] | None = None, launcher: list[str] | None = None, adapt
         adapter = args.adapter(args)
         # An agent key joins two identifiers and can exceed the length of a single one.
         adapter._for_chat(args)
-        if args.event != "check" and not (args.event == "assign" and re.fullmatch(f"{_ID.pattern}-{_ID.pattern}", args.session)):
+        if args.event != "check" and not (args.event in ("assign", "role")
+                                         and re.fullmatch(f"{_ID.pattern}-{_ID.pattern}", args.session)):
             _identifier({"session": args.session}, "session")
-        if getattr(args, "provider_exception", None):
-            os.environ[EXCEPTION_VARIABLE] = args.provider_exception  # For this command only. The harness reads it.
         print({"complete": adapter.complete, "new-task": adapter.new_task, "waiting": adapter.waiting, "share": adapter.share,
                "org-edit": adapter.org_edit, "feature": adapter.feature, "role": adapter.role, "assign": adapter.assign,
                "handoff": adapter.handoff, "check": adapter.check, "save-chat": adapter.save_chat,

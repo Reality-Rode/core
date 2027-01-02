@@ -42,7 +42,7 @@ def build(folder: Path, launcher: list[str]) -> None:
                      "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}}],
     })
     _write(plugin / ".codex-plugin" / "plugin.json", {
-        "name": PLUGIN, "version": "0.3.1",
+        "name": PLUGIN, "version": "0.3.2",
         "description": "Gives each Codex session a RealityRode role and its policies, checks edits and records the work.",
         "skills": "./skills/", "hooks": "./hooks/hooks.json", "mcpServers": "./.mcp.json",
     })

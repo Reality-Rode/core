@@ -8,7 +8,9 @@ This built-in role is available in existing and new organizations, including the
 
 ## From a project chat
 
-In a chat opened in a team’s assigned external project folder, ask “Organization Manager, draft a playtest policy for our studio.” The separate `organization-management` workflow checks the current project and team before allowing proposals. For organizations without an assigned project folder, use Studio.
+You can say “Start as the Organizational Manager role” even in a folder with no assigned team. The manager can help you plan a team and draft roles, policies or workflows in the chat. You do not need a Git repository for this. The chat cannot inspect team definitions or submit proposals.
+
+To work with an existing team, use Studio or start a new chat in the team’s assigned external project folder. For example, ask “Organization Manager, draft a playtest policy for our studio.” The `organization-management` workflow checks the current project and team before allowing proposals. Assigning a folder later does not grant access to an existing chat.
 
 ## Choose a provider for a kind of work
 

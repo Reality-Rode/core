@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "realityrode-harness"
-version = "0.3.1"
+version = "0.3.2"
 description = "RealityRode eval harness: fault injection, multi-run consistency (pass^k), outcome verification"
 readme = "README.md"
 requires-python = ">=3.12"

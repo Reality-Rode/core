@@ -109,6 +109,64 @@ def test_ordinary_work_is_never_manager_intent(task):
     assert not manager_session.requests_management(task)
 
 
+@pytest.mark.parametrize("organization", ["default", "game"])
+def test_unassigned_manager_in_an_empty_folder(studio, tmp_path, capsys, monkeypatch, organization):
+    root, project, _ = studio
+    knowledge = root / "knowledge"
+    knowledge.mkdir()
+    for policy in (root / "shared/policies").glob("*/1.0.0.md"):
+        shutil.copyfile(policy, knowledge / f"{policy.parent.name}.md")
+    folder = tmp_path / "planning"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    monkeypatch.setenv("RR_ORG", organization)
+    task = ("--task", "Start as the Organizational Manager role", "--auto-role")
+    args = ("--session", "planning", "--repo", str(folder))
+    assert not invoke(capsys, "admit", *args, *task, "--assigned-paths", "src", expected=1)["ok"]
+    assert not invoke(capsys, "--data-dir", str(folder / "other-data"), "admit", *args, *task, expected=1)["ok"]
+    result = invoke(capsys, "admit", *args, *task)
+    assert result["org_id"] == organization and result["role_id"] == manager_session.ROLE_ID
+    assert "org-edit" not in result["pack_text"] and not result.get("team_id")
+    assert invoke(capsys, "show", *args)["role_id"] == manager_session.ROLE_ID
+    assert not invoke(capsys, "org-edit", "list", "--session", "planning", expected=1)["ok"]
+    result = invoke(capsys, "record", *args, "--actions", "edit-code", "--outcome", "passed")
+    assert not result["compliant"] and not result["git_check"]["active"]
+    if organization == "game":
+        assert not invoke(capsys, "admit", *args, "--task", "Implement camera controls",
+                          "--auto-role", expected=1)["ok"]
+        ordinary = invoke(capsys, "admit", "--session", "other", "--repo", str(folder),
+                          "--task", "Implement camera controls", "--auto-role", expected=1)
+        assert ordinary["error"] == session_hook._NOT_THE_PROJECT
+    monkeypatch.chdir(project)
+    assert not invoke(capsys, "show", "--session", "planning", "--repo", str(project), expected=1)["ok"]
+
+
+def test_unassigned_manager_cannot_acquire_a_team(studio, capsys, monkeypatch):
+    root, project, assigned = studio
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("RR_ORG", "game")
+    args = ("--session", "chat", "--repo", str(project))
+    task = ("--task", "Start as the Organizational Manager role", "--auto-role")
+    dry = invoke(capsys, "admit", *args, *task, "--check-only")
+    assert dry["role_id"] == manager_session.ROLE_ID and not dry["may_edit"]
+    assert not (root / "orgs/game/data/role-sessions/chat.json").exists()
+    reply = invoke(capsys, "admit", *args, *task)
+    assert not reply.get("team_id") and reply["forbidden"] == manager_session.FORBIDDEN
+    assert {"policy-secrets", "policy-destructive-ops"} <= set(reply["required_ids"])
+    assert invoke(capsys, "show", *args)["role_id"] == manager_session.ROLE_ID
+    for operation in manager_session.OPERATIONS:
+        assert "assigned" in invoke(capsys, "org-edit", operation, "--session", "chat", expected=1)["error"]
+    row = invoke(capsys, "record", *args, "--actions", "read_file", "--outcome", "passed")
+    assert row["passed"] and row["compliant"]
+    assert not invoke(capsys, "admit", *args, *task, "--workflow-run-id", "other", expected=1)["ok"]
+    assert not invoke(capsys, "record", *args, "--actions", "read_file", "--no-git-check", expected=1)["ok"]
+    monkeypatch.chdir(assigned)
+    assert not invoke(capsys, "org-edit", "list", "--session", "chat", expected=1)["ok"]
+    monkeypatch.chdir(project)
+    assign(root, project)
+    assert not invoke(capsys, "org-edit", "list", "--session", "chat", expected=1)["ok"]
+
+
 def test_authoring_requires_current_manager_and_matching_directory(studio, capsys, monkeypatch):
     root, project, assigned = studio
     calls = []

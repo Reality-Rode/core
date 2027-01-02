@@ -45,7 +45,7 @@ If an `AGENTS.md` file tells Codex to run `session_hook admit` and `record`, rem
 
 ## Work as usual
 
-- **Name a role to get it**, at the start or later: "Start as the producer", "switch to QA", "be the 3D character artist". Small typos are fine. This also works for "Organization Manager" in a folder that is assigned to a team. Otherwise your first message chooses a role. Later messages keep it.
+- **Name a role to get it** at the start or later. Try "Start as the producer", "switch to QA" or "be the 3D character artist". Small typos are fine. [Organization Manager](organization-manager.md) can draft in chat even without a team assignment. Team proposals require an assigned project folder. Otherwise your first message chooses a role. Later messages keep it.
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
 - **Reading, plain test runs and RealityRode's own commands run without a question** in these roles. Tests run your project's code, and the record reports files that they change. When RealityRode asks for approval, it shows the requested action and an exact reply you can send in chat. Approval covers the requested call until the task or role changes. See [Codex approvals](codex-approvals.md).
 - In a game project, a chat with a role that may edit files asks you which folders it may edit before its first edit. It asks again for each new task and for more folders. An unattended chat stops there until you answer.
@@ -61,6 +61,12 @@ If an `AGENTS.md` file tells Codex to run `session_hook admit` and `record`, rem
 After checking the work, ask Codex to hand off to the next role. The handoff command in its session notes records the current role and returns a brief for the next named agent. The host has to start the agent. Hooks cannot open a new top-level chat, and RealityRode cannot guarantee a clean context for Codex helpers. Give the agent only the brief and any missing task details. Leave its edits to it. Send follow-ups to the same agent.
 
 The agent receives its own session, role pack and record in the same workflow run. The coordinator can use its handoff command again after the agent finishes. If the role has no installed agent, the command says so and returns the pack in place. A role change after delivery appears in `role_changes` in the session and its next run record.
+
+A chat introduction can describe future work without assigning it. Give the first concrete task when you are ready. Asking for a plan or an explanation can keep the chat read-only even when the request describes a code change.
+
+On a follow-up, the coordinator can use the native controls to contact workers on the same task. A worker can send a message, list agents or wait. Only the parent manages workers. Start a fresh worker if the parent has moved to a new task or the worker has a fixed role that differs from the one you need. Wider edit access still requires approval.
+
+After upgrading, a worker started by an older plugin may have no record of which parent task started it. Save its findings and start a fresh worker for any remaining edits. The new worker can use the same assigned branch and checkout once the old worker stops.
 
 Manual `session_hook handoff` still advances in place. Its JSON includes `brief`. Both commands accept `--acceptance` for checks to pass on with this handoff.
 

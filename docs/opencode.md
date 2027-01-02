@@ -29,7 +29,7 @@ The plugin also connects the RealityRode knowledge server. If your settings alre
 
 ## Work as usual
 
-- **Name a role to get it**, at the start or later: "Start as the producer", "switch to QA", "be the 3D character artist". Small typos are fine. This also works for "Organization Manager" in a folder that is assigned to a team. Otherwise your first message chooses a role. Later messages keep it.
+- **Name a role to get it** at the start or later. Try "Start as the producer", "switch to QA" or "be the 3D character artist". Small typos are fine. [Organization Manager](organization-manager.md) can draft in chat even without a team assignment. Team proposals require an assigned project folder. Otherwise your first message chooses a role. Later messages keep it.
 - **Roles that only read**, such as planner, reviewer and tester, cannot edit files.
 - **Reading, plain test runs and RealityRode's own commands run without a question** in these roles. Tests run your project's code, and the record reports files that they change. For any other command, the model shows you the command and a code. Reply with only `allow <code>` if you expected it. For a tool from another server, this allows every call to that tool. This lasts until the task or role changes.
 - **If a role has assigned paths**, edits to other files are stopped. Other shell commands can still write there, and the record reports it.
