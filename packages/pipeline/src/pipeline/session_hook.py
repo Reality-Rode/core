@@ -2301,6 +2301,20 @@ def _child_id(sender, offer):
     return "helper-" + hashlib.sha256(body.encode()).hexdigest()[:24]
 
 
+def _ticket_admission(sender, offer, *, check_only, **options):
+    # Only the routing prompt needs the role prefix. Keep the job readable across handoffs.
+    task = re.sub(r"(?i)^act as role-[\w-]+\.\s*", "", sender["task"].strip()) or offer["handoff"]
+    args = dict(options, session_id=offer["child_session"], task=f"Act as {offer['role']}. {task}",
+                label=task, auto_role=True, ticket_offer=offer, workflow_id=sender["workflow_id"],
+                workflow_run_id=sender.get("workflow_run_id") or sender["session_id"],
+                assigned_paths=offer["assigned_paths"], provider=offer["provider"],
+                reviews=offer["reviews"])
+    preview = admit_session(**args, check_only=True)
+    if preview.get("ok") and (preview.get("role_id") != offer["role"] or "may_edit" not in preview):
+        return {"ok": False, "error": f"Admission did not select {offer['role']}"}
+    return preview if check_only or not preview.get("ok") else admit_session(**args)
+
+
 @_session_mutation(update_dependencies=True, admission=True)
 def admit_session(
     session_id: str,
@@ -2336,6 +2350,7 @@ def admit_session(
     assignment: dict | None = None,
     feature_from: str | None = None,
     claim_from: str | None = None,
+    ticket_offer: dict | None = None,
 ) -> dict[str, Any]:
     """Admit a session. A label is saved in place of the task, which then only chooses the role and notes.
 
@@ -2355,12 +2370,16 @@ def admit_session(
     if claim_from is not None:
         sender = _load_state(ddir, claim_from) or {}
         offer = sender.get("delegated") or {}
+        ticket = sender.get("studio_mode") == "ticket"
         if (not offer.get("child_session") or sender.get("session_id") != claim_from
                 or sender.get("org_id", "default") != org_id or sender.get("team_id") != (team.route.team_id if team else None)
-                or sender.get("completed") or sender.get("cancelled") or sender.get("studio_mode")):
+                or sender.get("completed") or sender.get("cancelled") or (sender.get("studio_mode") and not ticket)):
             return {"ok": False, "error": "No waiting manual handoff from that session"}
         if offer.get("taken_by"):
             return {"ok": False, "error": "This handoff was already taken"}
+        checkout = _studio_folder(sender) if ticket else None
+        if ticket and (not checkout or (repo or worktree or checkout).resolve() != checkout):
+            return {"ok": False, "error": "Claim this ticket in the sender's checkout"}
         if session_id != offer["child_session"]:
             return {"ok": False, "error": "Use the child session ID from the handoff"}
         chat, _, agent = (claude_session or "").partition("/")
@@ -2384,6 +2403,10 @@ def admit_session(
                     or state.get("role_id") != offer["role"]):
                 return {"ok": False, "error": "The child session is already in use"}
             result = _assignment_response(state, kdir, ddir)
+        elif ticket:
+            result = _ticket_admission(sender, offer, check_only=check_only, knowledge_dir=kdir, data_dir=ddir,
+                                       repo=checkout, org_id=org_id, team=team, managed_access=managed_access,
+                                       feedback_scope=feedback_scope, claude_session=claude_session)
         else:
             result = admit_session(
                 session_id, sender["task"], knowledge_dir=kdir, data_dir=ddir, repo=repo, worktree=worktree,
@@ -2397,7 +2420,7 @@ def admit_session(
         if reviews:
             try:
                 linked = _link_review(ddir, managed_access.org.data_dir if managed_access else ddir, team, org_id,
-                                      repo or core_root, session_id, reviews, None, None)
+                                      checkout or repo or core_root, session_id, reviews, None, None)
                 result.update({k: linked[k] for k in ("pack_text", "review_assignment")})
             except (ValueError, OSError, sqlite3.Error) as exc:
                 return {"ok": False, "admitted": True, "error": f"{redact_text(str(exc))}. Retry the same claim."}
@@ -2488,9 +2511,9 @@ def admit_session(
         managed_access.org if managed_access else None, ddir, state, feature, new_feature,
         chat=claude_session, reviews=reviews or feature_from, check_only=check_only, root=core_root, org_id=org_id,
     )
-    if assignment:
+    if assignment or ticket_offer:
         # An unrelated chat feature must never replace the sender's explicit assignment.
-        choice = features.shown(assignment)
+        choice = features.shown(assignment or ticket_offer)
     if "error" in choice:
         return choice
     if check_only and state is not None:
@@ -2627,7 +2650,7 @@ def admit_session(
             role_id = suggested
             if suggested in steps and project is None:
                 step = steps.index(suggested)
-    handoff = state.get("handoff")
+    handoff = ticket_offer["handoff"] if ticket_offer else state.get("handoff")
 
     allowed = _org_active_roles(kdir)
     if allowed is not None and role_id not in allowed:
@@ -2655,8 +2678,16 @@ def admit_session(
             if not (git_enforcement.snapshot(project, passive=True) or {}).get("head_sha"):
                 return {"ok": False, "error": "Studio admission requires a committed Git baseline"}
             forbidden = {item.strip().lower() for item in _as_list(pack.get("forbidden"))}
+            if ticket_offer:
+                state.update(role_id=role_id, forbidden=forbidden)
+                _assign_studio_docs(kdir, state, team, parsed_assigned)
+                choice["docs_only"] = bool(state.get("docs_only"))
             return {"ok": True, "role_id": role_id, "may_edit": "edit-code" not in forbidden, **choice}
         return {"ok": True, "role_id": role_id, **choice}
+    if ticket_offer:
+        if not new_session or state.get("studio_mode") != "ticket" or role_id != ticket_offer["role"]:
+            return {"ok": False, "error": f"Admission did not select {ticket_offer['role']}"}
+        state["claimed_from"] = ticket_offer["sender"]
     earlier = None
     if was_open and project is None and previous_role != role_id:
         try:
@@ -2999,12 +3030,66 @@ def switch_session(
     return resp
 
 
+def _manual_handoff(state, pending, brief, step, text, paths, provider, kdir, ddir, team, experiment_id, project=None):
+    import shlex
+    from .session_gate import _claim_command, _command
+
+    session_id, org = state["session_id"], state.get("org_id", "default")
+    if pending.get("taken_by"):
+        return {"ok": False, "error": f"Handoff already taken. Continue with --session {pending['child_session']}"}
+    brief.setdefault("workflow_run_id", session_id)
+    offer = dict(role=brief["role"], step=step, agent=None, acceptance=brief.get("acceptance"), handoff=text,
+                 assigned_paths=paths, feature=features.saved(state), sender=session_id,
+                 chat=state["claude_usage"]["session"], reviews=brief.get("reviewed_session"), provider=provider,
+                 nonce=os.urandom(8).hex(), brief=brief)
+    if project:
+        offer.update(repo=project.as_posix(), workflow=state["workflow_id"])
+    if project and pending.get("child_session") and pending["child_session"] != _child_id(state, pending):
+        return {"ok": False, "error": "The waiting handoff assignment changed"}
+    if pending.get("child_session") and all(
+            offer[key] == pending.get(key) for key in ("role", "handoff", "acceptance", "assigned_paths")):
+        offer = pending
+    elif pending.get("child_session") and _session_path(ddir, pending["child_session"]).exists():
+        return {"ok": False, "error": "The child session exists. Retry the claim to finish the handoff"}
+    else:
+        offer["child_session"] = _child_id(state, offer)
+    info = {}
+    if project:
+        preview = _ticket_admission(state, offer, check_only=True, knowledge_dir=kdir, data_dir=ddir,
+                                    repo=project, org_id=org, team=team, claude_session=offer["chat"] + "/helper")
+        if not preview.get("ok"):
+            return preview
+        if offer["reviews"]:
+            try:
+                review_links.check_author(state, session_id, offer["child_session"], org_id=org, team_id=state.get("team_id"))
+            except ValueError as exc:
+                command = _command(org, None, "record")
+                return {"ok": False, "error": f"{exc}. Run {command} --session {shlex.quote(session_id)} "
+                        f"--actions '[]' --outcome unknown --repo {shlex.quote(offer['repo'])}"}
+        current = state.get("assigned_paths") or []
+        read_only = "edit-code" in state["forbidden"] and not (state.get("docs_only") and preview["docs_only"])
+        if (preview["may_edit"] or preview["docs_only"]) and paths and (
+                read_only or not current or any(not git_enforcement.path_allowed(path, current) for path in paths)):
+            info["wider_edit_rights"] = True
+    if offer is not pending:
+        state["delegated"] = offer
+        _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
+
+    def command(bash):
+        return _claim_command(_command(org, None, "admit", bash=bash), offer, "<AGENT_ID>")
+    return {"ok": True, "brief": offer["brief"], "role_id": offer["role"], "step": step,
+            "child_session": offer["child_session"], "admit": command(True), "admit_powershell": command(False),
+            "note": "Start a fresh helper with only the brief. Send follow-ups to that same helper. "
+                    "The gate supplies its claim command. Otherwise replace <AGENT_ID> with its ID."} | info
+
+
 @_session_mutation(update_dependencies=True)
 def handoff_session(
     session_id: str,
     text: str,
     *,
     acceptance: str | None = None,
+    to_role: str | None = None,
     agent_for=None,
     in_place: bool = False,
     knowledge_dir: Path | None = None,
@@ -3034,6 +3119,9 @@ def handoff_session(
         return managed
     state = _load_state(ddir, session_id)
     previous = (state.get("delivered_role") or state.get("role_id") or "unknown") if state else None
+    ticket = (state or {}).get("studio_mode") == "ticket"
+    if to_role is not None and not ticket:
+        return {"ok": False, "error": "--to-role is only for Studio tickets"}
     if reviewer_session is not None or submission is not None:
         if not reviewer_session or submission is None or not state:
             return {"ok": False, "error": "Review handoff requires an author, reviewer session and submission"}
@@ -3049,6 +3137,23 @@ def handoff_session(
         parsed_assigned = _parse_assigned_paths(assigned_paths)
         project = _studio_project(kdir, state, repo or worktree, parsed_assigned)
         if project is not None:
+            if ticket:
+                if not to_role:
+                    raise ValueError('Use handoff --session <ticket> --to-role <role> --text "..." for a fresh helper')
+                if in_place or agent_for or reviewer_session or state.get("completed"):
+                    raise ValueError("Use a fresh manual helper for an open Studio ticket. --in-place is unavailable")
+                if to_role == state["role_id"]:
+                    raise ValueError("Send follow-ups to the same helper")
+                if not (state.get("claude_usage") or {}).get("session") or (
+                        ddir / "claude-sessions" / _safe_session_filename(session_id) / "state.json").is_file():
+                    raise ValueError("A manual handoff needs a ticket linked to a Claude chat with --claude-session")
+                reviewed = session_id if review_links.is_reviewer({"role_id": to_role}) else None
+                if parsed_assigned is None:
+                    parsed_assigned = [] if reviewed else state.get("assigned_paths") or []
+                brief = _brief(state, to_role, text, acceptance, parsed_assigned, reviewed)
+                return _manual_handoff(state, state.get("delegated", {}), brief, 0, redact_text(sanitize_handoff(text)),
+                                       parsed_assigned, provider or state.get("provider"), kdir, ddir, team,
+                                       experiment_id, project)
             if not state or state.get("studio_mode") != "workflow":
                 raise ValueError("Only an admitted studio workflow can hand off")
             if state.get("completed"):
@@ -3220,33 +3325,15 @@ def handoff_session(
             receiving = dict(state, role_id=next_role, step=next_step, injected_ids=pack.get("injected_ids", []))
             _guide_reference(brief, _assignment_response(receiving, kdir, ddir))
         # Keep the sender's pack and identity.
+        if manual:
+            safe_text = redact_text(sanitized_handoff) if sanitized_handoff else None
+            return _manual_handoff(state, pending, brief, next_step, safe_text, parsed_assigned,
+                                   active_provider, kdir, ddir, team, experiment_id) | noted
         state["delegated"] = {"role": next_role, "step": next_step, "agent": agent,
                               "acceptance": brief.get("acceptance"),
                               "handoff": redact_text(sanitized_handoff) if sanitized_handoff else None,
                               "assigned_paths": parsed_assigned,
                               "feature": features.saved(state)}
-        if manual:
-            from .session_gate import _claim_command, _command
-            offer = state["delegated"]
-            if pending.get("child_session") and all(
-                    offer[key] == pending.get(key) for key in ("handoff", "acceptance", "assigned_paths")):
-                offer = pending
-            elif child_exists:
-                return {"ok": False, "error": "The child session exists. Retry the claim to finish the handoff"}
-            else:
-                brief.setdefault("workflow_run_id", session_id)
-                offer.update(sender=session_id, chat=chat, reviews=reviewed, provider=active_provider,
-                             nonce=os.urandom(8).hex(), brief=brief)
-                offer["child_session"] = _child_id(state, offer)
-                _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
-
-            def command(bash):
-                return _claim_command(_command(org_id, None, "admit", bash=bash), offer, "<AGENT_ID>")
-            return {"ok": True, "brief": offer["brief"], "role_id": next_role, "step": next_step,
-                    "child_session": offer["child_session"], "admit": command(True), "admit_powershell": command(False),
-                    "note": "The next role's edits belong to a fresh helper. Its gate refusal supplies the filled command. "
-                            "Without the gate, replace <AGENT_ID> with the helper ID from the host. "
-                            "If unavailable, repeat handoff with --in-place."} | noted
         _save_state(ddir, session_id, state, experiment_id=experiment_id, atomic=True)
         return {"ok": True, "agent": agent, "brief": brief, "role_id": next_role, "step": next_step} | noted
 
@@ -4853,6 +4940,7 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
     p_handoff.add_argument("--session", required=True)
     p_handoff.add_argument("--provider", default=None)
     p_handoff.add_argument("--provider-exception", metavar="REASON", help="Why the owner allowed another provider than the role's preferred one")
+    p_handoff.add_argument("--to-role", help="Give a fresh helper this Studio ticket role")
     p_handoff.add_argument("--in-place", action="store_true", help="Deliver the next role in this session")
     p_handoff.add_argument("--text", required=True)
     p_handoff.add_argument("--acceptance")
@@ -5325,7 +5413,7 @@ def main(argv: list[str] | None = None, *, hook=False, agent_for=None, assignmen
         out = handoff_session(
             args.session,
             args.text,
-            acceptance=args.acceptance, agent_for=agent_for, in_place=args.in_place,
+            acceptance=args.acceptance, agent_for=agent_for, in_place=args.in_place, to_role=args.to_role,
             reviewer_session=args.reviewer_session,
             submission=submission,
             canonical_data=canonical_data,

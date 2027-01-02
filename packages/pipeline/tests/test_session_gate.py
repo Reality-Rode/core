@@ -587,3 +587,45 @@ def test_parallel_handoffs_leave_ordinary_admission_last(project, execute):
         path = records / f"{sender}.json"
         path.write_text(json.dumps({**json.loads(path.read_bytes()), flag: True}))
     assert "--claim-from" not in denied(project.fire(agent_id="fresh"))
+
+
+def test_studio_manual_chain(project, execute):
+    project.git("-c", "user.name=Test", "-c", "user.email=test@example.test",
+                "commit", "--no-gpg-sign", "--allow-empty", "-qm", "Baseline")
+    org = project.root / "orgs/game"
+    shutil.copytree(ROOT / "templates/game-dev-studio/knowledge", org / "knowledge")
+    roles = [path.stem for path in (org / "knowledge/roles").glob("*.md")]
+    (org / "org.yaml").write_text(json.dumps(dict(
+        id="game", name="Game", default_workflow="game-delivery", active_roles=roles,
+        template=dict(id="game-dev-studio", version="1.0.0", git_sha="a" * 40),
+        target_repo=dict(path=str(project.folder), default_branch="main"))))
+
+    def cli(action, session, *args):
+        return project.run("-m", "pipeline.session_hook", action, "--org", "game", "--session", session, *args)
+
+    denied(project.fire(org="game"))
+    producer = cli("admit", "lead", "--task", "Act as role-producer. Plan the HUD", "--auto-role",
+                   "--claude-session", CHAT, "--workflow-run-id", "hud-run", "--feature", "HUD", "--new-feature")
+    assert not project.fire(org="game")
+    sender = "lead"
+    for agent, role in (("engineer", "role-gameplay-engineer"), ("review", "role-reviewer")):
+        offer = cli("handoff", sender, "--text", "Check the HUD", "--to-role", role,
+                    *(("--assigned-paths", "src/") if agent == "engineer" else ()))
+        assert "only the brief" in offer["note"] and "same helper" in offer["note"]
+        reason = denied(project.fire(org="game", agent_id=agent))
+        assert "fresh helper" in reason and "follow-ups" in reason
+        command, = [line for line in reason.splitlines() if "--claim-from" in line]
+        assert f"--claim-from {sender} " in command
+        execute(command, agent_id=agent)
+        assert not project.fire(org="game", agent_id=agent)
+        assert "--claim-from" not in denied(project.fire(org="game", agent_id="other"))
+        sender = offer["child_session"]
+        state = json.loads((org / f"data/role-sessions/{sender}.json").read_bytes())
+        assert state["role_id"] == role and state["studio_mode"] == "ticket"
+        assert state["feature"] == producer["feature"] and state["workflow_run_id"] == "hud-run"
+        if agent == "engineer":
+            (project.folder / "src").mkdir()
+            (project.folder / "src/hud.py").write_text("pass")
+            cli("record", sender, "--actions", "Implemented HUD", "--outcome", "passed")
+        else:
+            assert state["review_assignment"]["files"] == 1 and state["assigned_paths"] == []

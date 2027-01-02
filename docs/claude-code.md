@@ -107,7 +107,7 @@ When a manual `handoff` changes roles, give the brief to a fresh helper. No name
 
 After the helper records its turn, continue with `handoff --session <child-session> --text "..."`. Use `--in-place` to stay in the current session.
 
-Studio tickets have a fixed role, so start a new ticket for a fresh role.
+In Studio projects, use `handoff --session <ticket> --to-role <role> --text "..."` for a fresh helper in the same checkout. Give it only the brief and send follow-ups to that helper. The original ticket keeps its role, so `--in-place` is unavailable. Record the sender before handing off to a tester or reviewer. Reviews start without edit paths unless you supply `--assigned-paths`.
 
 Changes require an open session with a feature. The suggested `admit` command uses the chat's last feature ID, including for subagents. Name another feature if the work belongs elsewhere. Run `python -m pipeline.session_hook features --org demo` to list choices, or add `--new-feature` with a new name. For review work, add `--reviews "<reviewed session>"` and use the author's feature.
 

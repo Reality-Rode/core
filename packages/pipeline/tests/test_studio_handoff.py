@@ -118,6 +118,7 @@ def test_supervised_handoffs_rework_from_qa_and_code_review_and_complete(studio)
     cli, project, org = studio
     admitted = cli("admit", "--task", "Director's approved dash brief", "--provider", "openai")
     assert admitted["studio_mode"] == "workflow"
+    assert "--to-role" in cli("handoff", "--text", "Next", "--to-role", STAGES[1], ok=False)["error"]
     assert admitted["role_id"] == STAGES[0]
     assert admitted["step"] == 0
     assert admitted["model_hint"] == admitted["model_hints"]["openai"]
@@ -374,3 +375,51 @@ def test_workflow_steps_without_paths_are_told_they_are_read_only(studio):
     record_pass(cli)
     # The next step never inherits write access.
     assert warning in cli("handoff", "--text", "Next")["pack_text"]
+
+
+def test_ticket_handoff_requires_a_different_role_and_a_chat(studio):
+    cli, _, org = studio
+    args = ("--task", "Act as role-producer. Plan the HUD", "--auto-role")
+    cli("admit", *args, session="unlinked")
+    handoff = ("handoff", "--text", "Build the HUD")
+    assert "Claude" in cli(*handoff, "--to-role", STAGES[2], session="unlinked", ok=False)["error"]
+    cli("admit", *args, "--claude-session", "chat")
+    path = org / "data/role-sessions/build.json"
+    before = path.read_bytes()
+    assert "--to-role" in cli(*handoff, ok=False)["error"]
+    assert "same helper" in cli(*handoff, "--to-role", STAGES[0], ok=False)["error"]
+    cli(*handoff, "--to-role", STAGES[2], "--in-place", ok=False)
+    cli(*handoff, "--to-role", "role-missing", ok=False)
+    assert path.read_bytes() == before
+
+
+def test_ticket_correction_and_claim_preflight(studio, monkeypatch):
+    cli, _, org = studio
+    cli("admit", "--task", "Act as role-producer. Review the design", "--auto-role", "--claude-session", "chat")
+    sessions = org / "data/role-sessions"
+    before = json.loads((sessions / "build.json").read_bytes())
+    old = cli("handoff", "--text", "Design", "--to-role", STAGES[1])
+    offer = cli("handoff", "--text", "Build", "--to-role", STAGES[2], "--assigned-paths", "src/", "--acceptance", "Runs")
+    assert offer["wider_edit_rights"] and offer["brief"]["acceptance"] == "Runs"
+    claim = ("admit", "--task", "handoff", "--claim-from", "build", "--claude-session", "chat/helper")
+    cli(*claim, session=old["child_session"], ok=False)
+    child = offer["child_session"]
+    with monkeypatch.context() as patch:
+        patch.setattr(session_hook, "choose_start_role", lambda *a, **k: dict(
+            ok=True, suggested_role=STAGES[1], confidence=1, matched_signals=[]))
+        assert STAGES[2] in cli(*claim, session=child, ok=False)["error"]
+    assert not (sessions / f"{child}.json").exists()
+    cli("record", "--actions", "Planned HUD")
+    assert cli(*claim, session=child)["role_id"] == STAGES[2]
+    after = json.loads((sessions / "build.json").read_bytes())
+    for key in ("role_id", "step", "role_changes", "workflow_id", "workflow_plan", "completed"):
+        assert before.get(key) == after.get(key)
+    assert after["turn"] == 1
+    assert "taken" in cli(*claim, session=child, ok=False)["error"]
+
+
+def test_to_role_refused_outside_studio(tmp_path):
+    options = dict(knowledge_dir=ROOT / "knowledge", data_dir=tmp_path)
+    assert session_hook.admit_session("manual", "plan", claude_session="chat", **options)["ok"]
+    result = session_hook.handoff_session("manual", "Next", to_role="role-implementer", **options)
+    assert not result["ok"] and "--to-role" in result["error"]

@@ -378,3 +378,56 @@ def test_submission_defaults_and_deleted_files(tmp_path):
     assert count == 0
     (tmp_path / "a.txt").write_text("restored", encoding="utf-8")
     assert review_links.fingerprint(work)[0] != deleted
+
+
+def test_ticket_specialist_in_assigned_worktree(art, trees):
+    project, (first, other), _, _ = trees
+    repo = project / first
+    art.cli("admit", "lead", "--task", "Act as role-producer. Review the design", "--auto-role",
+            "--claude-session", "chat", "--repo", str(repo))
+    args = ("handoff", "lead", "--text", "Build model", "--to-role", "role-character", "--assigned-paths")
+    path = art.data / "role-sessions/lead.json"
+    before = path.read_bytes()
+    art.cli(*args, "Art/World/", ok=False)
+    assert path.read_bytes() == before
+    offer = art.cli(*args, BUILD)
+    assert "--repo" in offer["admit"] and repo.as_posix() in offer["admit"]
+    args = ("admit", offer["child_session"], "--task", "handoff", "--claim-from", "lead",
+            "--claude-session", "chat/model", "--repo")
+    for wrong in (project, project / other):
+        assert "checkout" in art.cli(*args, str(wrong), ok=False)["error"]
+    result = art.cli(*args, str(repo))
+    assert result["role_id"] == "role-character" and result["assigned_paths"] == [BUILD]
+    assert Path(result["studio_worktree"]) == repo
+
+
+@pytest.mark.parametrize("role", ["role-reviewer", "role-qa-tester"])
+def test_ticket_review_retry_and_chain(art, role):
+    art.cli("admit", "engineer", "--task", "Act as role-gameplay-engineer. Review the design",
+            "--auto-role", "--claude-session", "chat", "--assigned-paths", BUILD)
+    args = ("handoff", "engineer", "--to-role", role, "--text", "Verify")
+    error = art.cli(*args, ok=False)["error"]
+    assert "record --org games --session engineer --actions" in error
+    assert "delegated" not in session_hook._load_state(art.data, "engineer")
+    art.cli("record", "engineer", "--actions", "Checked the candidate", "--outcome", "passed")
+    tester = role == "role-qa-tester"
+    offer = art.cli(*args, *(("--assigned-paths", BUILD) if tester else ()))
+    assert offer["brief"]["assigned_paths"] == ([BUILD] if tester else [])
+    child = offer["child_session"]
+    claim = ("admit", child, "--task", "handoff", "--claim-from", "engineer",
+             "--claude-session", "chat/check", "--reviews", "engineer")
+    assert art.cli(*claim, ok=False)["admitted"]
+    art.master.write_text("draft")
+    result = art.cli(*claim)
+    work = result["review_assignment"]
+    assert result["role_id"] == role and work["author_session"] == "engineer" and work["files"] == 1
+    assert session_hook._load_state(art.data, child)["task"] == "Review the design"
+    if tester:
+        art.verdict(child, {"decision": "accept"})
+        next_offer = art.cli("handoff", child, "--to-role", "role-reviewer", "--text", "Check evidence")
+        last = next_offer["child_session"]
+        linked = art.cli("admit", last, "--task", "handoff", "--claim-from", child,
+                         "--claude-session", "chat/review", "--reviews", child)
+        assert linked["review_assignment"]["author_session"] == child
+        assert linked["role_id"] == "role-reviewer" and linked["workflow_run_id"] == "engineer"
+        assert session_hook._load_state(art.data, last)["task"] == "Review the design"

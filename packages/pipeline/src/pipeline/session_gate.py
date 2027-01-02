@@ -245,8 +245,10 @@ def _claim_command(prefix: str, offer: dict, agent: str) -> str:
     sender = shlex.quote(offer["sender"])
     identity = shlex.quote(offer["chat"] + "/" + agent)
     review = f" --reviews {sender}" if offer["reviews"] else ""
+    studio = (f" --repo {shlex.quote(offer['repo'])} --workflow {shlex.quote(offer['workflow'])}"
+              if offer.get("repo") else "")
     return (f"{prefix} --session {offer['child_session']} --claim-from {sender} "
-            f"--task handoff --claude-session={identity}{review}")
+            f"--task handoff --claude-session={identity}{review}{studio}")
 
 
 def _admission(command: Callable[[str], str], owner: str, feature: dict | None) -> str:
@@ -350,7 +352,8 @@ def _reply(name: str, org: str, launcher: list[str] | None) -> dict:
                 'For review work, add --reviews "<reviewed session>".\n')
     if name == "PreToolUse" and agent:
         claims = "".join(
-            f"If you were given the handoff from {offer['sender']}, claim it with this command alone.\n"
+            f"If you were given the handoff from {offer['sender']}, claim it only as the fresh helper "
+            "starting with only the brief. Handle follow-ups yourself. Run this command alone.\n"
             + _claim_command(shell_command("admit"), offer, agent) + "\n" for offer in offers
         )
         return hook._decision("deny", claims + "The chat's session doesn't cover helpers.\n"
