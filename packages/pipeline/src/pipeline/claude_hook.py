@@ -361,13 +361,14 @@ class Adapter:
             return None
         prompt = prompt.replace("\r\n", "\n")
         typed = _OWN_COMMAND.sub(". ", _without_blocks(prompt))  # A limit can follow a command.
-        # Only the message's own first line chooses a role. Pasted text and notices open with something else.
+        # Start with the user's own opening. A structured handoff can place a coordination assignment below it.
         opening = first_line(_request(prompt))[:_LONGEST_OPENING]
+        takeover = _handoff_coordination(prompt)
         limited = rules_out_edits(typed)
         # Next to a request, a limit counts also in tags or quoted lines.
         if not limited and opens_with_a_change(opening) and rules_out_edits(whole := _OWN_COMMAND.sub(". ", prompt)):
             limited, typed = True, whole
-        if not limited and (_DATA_OPENING.match(prompt) or not opening[:1].isalnum()):
+        if not limited and (_DATA_OPENING.match(prompt) or not (takeover or opening[:1].isalnum())):
             return None
         shown = self.harness("show", f"--session={state['harness_session']}", f"--repo={state['project']}")
         if shown.get("ok") is not True or shown.get("cancelled"):
@@ -378,12 +379,15 @@ class Adapter:
                 reply = self.harness("suggest-role", f"--task={redact_text(text)}", f"--repo={state['project']}")
                 return reply, reply.get("ok") is True and float(reply.get("confidence") or 0) >= SUGGESTION_THRESHOLD
 
-            found, sure = suggest(typed if limited else opening)
-            if found.get("may_edit") is not False:
+            found, sure = suggest(typed if limited else takeover or opening)
+            if takeover and not limited:
+                sure = sure and found.get("suggested_role") == "role-coordinator" and found.get("may_edit") is False
+            elif found.get("may_edit") is not False:
                 # A role that may edit needs a request for a change, not only words that fit it. The lines below it can
                 # hold a doubt, so they have to agree.
                 sure = (sure and found.get("may_edit") is True and not limited and opens_with_a_change(opening)
-                        and (typed.strip() == opening or suggest(typed)[0].get("may_edit") is True))
+                        and (typed.strip() == opening
+                             or suggest(_without_chat_introduction(typed))[0].get("may_edit") is True))
             elif opening.lower().startswith("thank") and not limited:
                 sure = False
             if not sure and not limited:
@@ -1804,6 +1808,37 @@ _DATA_OPENING = re.compile(
     re.IGNORECASE,
 )
 
+_OPEN_CHAT = r"(?:create|open|start|set up|use)"
+_CHAT_INTRO = re.compile(
+    rf"(?:(?:hi|hello|hey), )?(?:"
+    rf"(?:i(?: am|'m)|we(?: are|'re)) (?:going to {_OPEN_CHAT}|creating|opening|starting|setting up|using)|"
+    rf"(?:i|we)(?: will|'ll) {_OPEN_CHAT}|(?:i|we) (?:just )?(?:created|opened|started|set up)|"
+    rf"(?:just )?(?:creating|opening|starting|setting up|using)) "
+    r"this (?:chat|conversation|thread|session)\b(?: here\b)?",
+    re.IGNORECASE,
+)
+_CHAT_AUDIENCE = r"(?:(?:my|our|the) (?:other )?team)"
+_CHAT_HANDOVER = r"(?:bring|delegate|hand off|offload|outsource|pass|route|send|share)"
+_CHAT_PURPOSE = re.compile(
+    rf"(?:for (?:(?:future|later|upcoming|overflow|ad hoc) (?:work|tasks?|requests?|handoffs?)"
+    rf"(?: from {_CHAT_AUDIENCE})?|{_CHAT_AUDIENCE})|"
+    rf"(?:so (?:that )?(?:i|we|{_CHAT_AUDIENCE}) (?:can|could|will) |to ){_CHAT_HANDOVER} "
+    r"(?:(?:any|some|the|their|my|our|future|later|overflow|ad hoc) )*(?:work|tasks?|requests?|handoffs?)"
+    r"(?: (?!.*\b(?:and|but|then|also|now|please)\b)[^,;:]+)?)?",
+    re.IGNORECASE,
+)
+_CHAT_SENTENCE = re.compile(r"(?P<text>[^.!?;:\r\n]+)(?:[.!]+(?=\s|$)|\r?\n|$)")
+
+_HANDOFF_TITLE = re.compile(r"(?:#{1,6} )?[\w -\u2013\u2014]*\bhandoff:?", re.IGNORECASE)
+_HANDOFF_PREAMBLE = re.compile(
+    r"(?:-{3,}|\u2e3b|\*{3,}|_{3,}|(?:repository|objective|current release): .+|"
+    r"(?:#{1,6} )?(?:\d+\. )?instructions(?: from the owner)?:?)", re.IGNORECASE,
+)
+_COORDINATION_TAKEOVER = re.compile(
+    r"you(?: are|'re|\u2019re) taking over (?:the )?coordination (?:of|for) (?:the )?[\w '-]+\bteam[.!]?",
+    re.IGNORECASE,
+)
+
 
 def _task_digest(text: str) -> str:
     return hashlib.sha256(_task_text(text).encode()).hexdigest()
@@ -1827,12 +1862,42 @@ def _remember_request(state: dict, text: str) -> None:
 
 
 def _request(prompt: str) -> str:
-    """Leave out RealityRode's own commands, which say nothing about the task."""
+    """Leave out commands and chat introductions that say nothing about the task."""
     first = _OWN_COMMAND.match(prompt, _NO_REQUEST.match(prompt.lower()).end())
     # The words after `check` and `start` can be a request. After the others they belong to the command.
     if first and (first["linked"] or first["plain"]).lower() not in ("check", "start"):
         return ""
-    return _OWN_COMMAND.sub(" ", prompt).strip()
+    text = _OWN_COMMAND.sub(" ", prompt)
+    request = _without_chat_introduction(text)
+    return "" if request != text and _DATA_OPENING.match(request) else request.strip()
+
+
+def _without_chat_introduction(prompt: str) -> str:
+    """Recognize an affirmative opening about the current chat and leave any following request intact."""
+    if _DATA_OPENING.match(prompt):
+        return prompt
+    text = prompt.lstrip()
+    if not (sentence := _CHAT_SENTENCE.match(text)):
+        return prompt
+    opening = " ".join(sentence["text"].replace("\u2019", "'").split())
+    if (start := _CHAT_INTRO.match(opening)) and _CHAT_PURPOSE.fullmatch(opening[start.end():].lstrip()):
+        return text[sentence.end():].removeprefix(" ")
+    return prompt
+
+
+def _handoff_coordination(prompt: str) -> str | None:
+    """Find a direct coordination assignment after a short handoff preamble."""
+    heading = prompt[:_LONGEST_OPENING]
+    if len(prompt) > _LONGEST_OPENING:
+        heading = heading.rpartition("\n")[0]
+    title, _, body = heading.lstrip("\r\n").partition("\n")
+    if not _HANDOFF_TITLE.fullmatch(title.rstrip()):
+        return None
+    for line in body.splitlines():
+        if not line.strip() or _HANDOFF_PREAMBLE.fullmatch(line.rstrip()):
+            continue
+        return line.rstrip() if _COORDINATION_TAKEOVER.fullmatch(line.rstrip()) else None
+    return None
 
 
 def _without_blocks(prompt: str) -> str:
