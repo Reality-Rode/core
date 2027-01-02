@@ -590,7 +590,7 @@ class Adapter(AskInChat):
             program = re.match(r"\s*([A-Za-z][\w.-]{0,47})(?=\s|$)", redact_text(command))
             label = f"run {program[1]}" if program else "shell command"
             if any(ch in command for ch in ("`", "\r", "\n")):
-                return label, f"{reason}\nCommand {_approval_value(command)}{location}"
+                return label, f"{reason}\nCommand `{_approval_value(command)}`{location}"
             return label, f"{claude_hook._show_command(event, reason)}{location}"
         label = f"call {tool}" if re.fullmatch(r"[\w.-]+", tool) and redact_text(tool) == tool else "tool call"
         payload = redact_text(json.dumps(arguments, ensure_ascii=True, sort_keys=True)).replace("`", r"\u0060")
@@ -679,6 +679,8 @@ class Adapter(AskInChat):
     def prompt(self, event: dict[str, Any]) -> dict[str, Any]:
         prompt = event.get("prompt")
         if not isinstance(prompt, str):
+            # Even a missing or malformed parent message ends the previous question.
+            self._approval_reply(event)
             return {}
         if not event.get("agent_id"):
             return super().prompt(event)

@@ -77,6 +77,14 @@ def test_missing_final_message_shows_a_working_fallback(fire):
     assert not _refusal(fire, CALL)
 
 
+@pytest.mark.parametrize("event", [{}, {"prompt": {"message": "Continue"}}])
+def test_malformed_intervening_turn_consumes_the_shortcut(fire, event):
+    _present(fire)
+    fire("UserPromptSubmit", **event)
+    fire("UserPromptSubmit", prompt="Approve")
+    assert _refusal(fire, CALL)
+
+
 def test_changed_path_cannot_stand_in_for_the_exact_question(fire):
     fire("UserPromptSubmit", prompt="Review the login form")
     call = {**CALL, "tool_input": {"path": "a`b"}}
