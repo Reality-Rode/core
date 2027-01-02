@@ -1480,7 +1480,8 @@ function OrganizationStudio({ organization, map, scopeLabel, teamId, canStartRun
       />}
 
       {authoringEnabled && canManageDocuments && activeTab === "workflows" && (
-        <WorkflowSetup organization={organization} workflows={canStartRun ? workflows : []} scoped={Boolean(teamId)} teamId={teamId} />
+        <WorkflowSetup organization={organization} organizationId={organizationId} workflows={canStartRun ? workflows : []}
+          catalogWorkflows={catalogWorkflows} map={teamId ? map : organizationMap} teams={installedTeams} teamId={teamId} />
       )}
 
       {activeTab !== "guides" && draftOpen && authoringEnabled && canManageDocuments ? (
