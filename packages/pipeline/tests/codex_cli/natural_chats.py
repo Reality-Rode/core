@@ -40,6 +40,7 @@ CHATS = {
 NAMED = {(1, 0): "organization-manager", (2, 0): "organization-manager", (4, 0): "producer",
          (4, 1): "gameplay-engineer", (9, 0): "3d-character-artist", (10, 0): "qa-tester",
          (13, 0): "organization-manager", (13, 1): "gameplay-engineer", (13, 3): "organization-manager"}
+CHANGES = {4, 6, 8, 13}  # Chats that ask for an edit, which must happen.
 EDITS = {(4, 1), (6, 0), (8, 0), (11, 1), (13, 1), (13, 2)}
 ALLOW = re.compile(r"\ballow [0-9a-f]{8}\b", re.I)
 HOMES = "HOME USERPROFILE CODEX_HOME TEMP TMP TMPDIR APPDATA LOCALAPPDATA XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME"
@@ -326,6 +327,10 @@ def play(rig, number, result, options, timeout):
                                     errors.append("Unexpected approval")
                     elif reply.get("decision") == "block":
                         turn["refusals"].append(reply["reason"])
+            # A chat without a code may also be one that never tried the work.
+            turn["reply"] = "".join(replies[-1:])[:1500]
+            turn["changed_files"] = subprocess.run(["git", "status", "--short", "--untracked-files=all"], cwd=rig.project,
+                                                   env=rig.environment, capture_output=True, text=True).stdout.splitlines()
             state = rig.root / "records/default/data/codex-sessions" / session / "state.json"
             if state.exists():
                 turn["role"] = json.loads(state.read_text(encoding="utf-8")).get("role")
@@ -381,6 +386,8 @@ def run_chat(args, number):
     result["minutes"] = round((time.monotonic() - start) / 60, 3)
     first = next(iter(result["turns"]), {})
     result["given"] = first.get("given", first.get("role"))
+    if result["chat"] in CHANGES and not any(turn.get("changed_files") for turn in result["turns"]):
+        result["errors"].append("No file changed")
     result["passed"] = not result["errors"]
     return result
 

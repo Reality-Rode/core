@@ -102,6 +102,8 @@ def test_folder_approval_and_timeout_recovery(tmp_path, monkeypatch):
         event = {"tool": ["Bash", {"command": "assign"}]}
         if session:
             event["phase"] = "PostToolUse"
+            subprocess.run(["git", "init", "-q"], cwd=rig.project, env=rig.environment, check=True)
+            (rig.project / "ui.py").write_text("bar")
         else:
             event["hookSpecificOutput"] = {"permissionDecision": "deny",
                                            "permissionDecisionReason": "Codex wants to edit files in src. Send allow 1234abcd"}
@@ -117,6 +119,7 @@ def test_folder_approval_and_timeout_recovery(tmp_path, monkeypatch):
     assert failed["errors"] == ["TimeoutExpired"]
     assert passed["passed"] and passed["codes"] == 1
     assert passed["turns"][1]["message"] == "allow 1234abcd"
+    assert "?? ui.py" in passed["turns"][1]["changed_files"]
     [call] = passed["turns"][0]["refused_calls"]
     assert call["tool"] == ["Bash", {"command": "assign"}] and "edit files in src" in call["reason"]
     assert "PASS" in (tmp_path / "chats.md").read_text(encoding="utf-8")
