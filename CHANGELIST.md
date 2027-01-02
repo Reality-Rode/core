@@ -1,24 +1,30 @@
 ## Summary
 
-Release RealityRode 0.3.1. Integrate [#279](https://github.com/Reality-Rode/core/pull/279), [#283](https://github.com/Reality-Rode/core/pull/283), [#284](https://github.com/Reality-Rode/core/pull/284), [#285](https://github.com/Reality-Rode/core/pull/285) and [#286](https://github.com/Reality-Rode/core/pull/286). Closes #280. Closes #281. Closes #282. Refs #162.
+Refs #291 and #162. Let an active Codex coordinator start and contact native agents without requiring a new approval for each encrypted message.
 
 ## Changes
 
-- [Team repositories](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/team-repositories.md) let teams share an organization without sharing a Git checkout. Existing assignments keep the default repository.
-- [Local workflows](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/local-workflows.md) start at the first step with the selected feature. A switch to another Studio workflow now returns a refusal instead of reporting a misleading success. Studio shows local plan steps separately from managed operations.
-- [Codex approvals](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/codex-approvals.md) identify the action and accept a readable reply. A trusted synchronous chooser can offer buttons. Earlier pending codes and broad grants need a new request.
-- [Provider coverage](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/provider-parity.md) records the four adapters tested, historical CLI versions and remaining gaps.
-- Update the workspace, six Python packages and three plugin versions to 0.3.1.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L58-L66`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/packages/pipeline/src/pipeline/codex_hook.py#L58-L66) identifies the six current controls and their legacy counterparts by exact host tool name.
+- [`packages/pipeline/src/pipeline/codex_hook.py:L425-L548`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/packages/pipeline/src/pipeline/codex_hook.py#L425-L548) checks session state, binds workers to the parent task and restricts which controls a child may use.
+- [`packages/pipeline/tests/test_codex_native_delegation.py:L1-L154`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/packages/pipeline/tests/test_codex_native_delegation.py#L1-L154) exercises coordinator retries, interrupted sessions, worker scope, handoffs and lookalike tools.
+- [`docs/roadmap.md:L12`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/docs/roadmap.md#L12) and [`docs/roadmap.md:L66`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/docs/roadmap.md#L66) record the regression checks and remaining work.
+- [`CHANGELIST.md:L1-L21`](https://github.com/Reality-Rode/core/blob/fix/291-codex-native-delegation/CHANGELIST.md#L1-L21) records the scope and verification for this draft.
 
 ## Why
 
-A team could select a workflow but check changes against another team's repository. Studio could also report a successful workflow change while keeping the previous assignment. A local plan could be blocked by a managed workflow check. The release fixes these cases and explains what each Codex approval permits.
+The previous adapter treated a native launch as an unknown tool. The approval covered only that request, so a retry with a different encrypted payload triggered another prompt.
 
 ## Subsystem Impact
 
-The team directory registry is local. Existing organizations keep their configured Git target. Managed operations still require authorization. Codex users should [repeat setup and trust the updated hooks](https://github.com/Reality-Rode/core/blob/release/0.3.1/docs/codex.md#update).
+Only the Codex adapter handles these spellings. Workers still need their own admission and edit permissions. The existing approval matcher is unchanged. Only the spawn spelling was observed in a live refusal. The other five spellings await host confirmation. Reconcile the branch changelist with the other routing drafts before release.
 
 ## Verification
 
-- The four in-process adapters reproduced the false success on `06235f5`. Combining `09a76bf` and `fdfbd81` passed 12 adapter cases and 17 tests in `test_codex_local_workflow.py`, `test_team_repositories.py` and `test_team_directories.py`.
-- Run the dashboard suite and build, the separate team repository test, Python package tests, publication checks and the four provider jobs on the integrated revision. Verify the release tag and version declarations match before announcing the update.
+83 tests passed with synthetic hook events. No host installation or live agent credentials were used by these tests.
+
+Run at the checkout root in PowerShell with the development environment’s Python.
+
+```powershell
+$env:PYTHONPATH = (Get-ChildItem (Join-Path $PWD 'packages') -Directory | ForEach-Object { Join-Path $_.FullName 'src' }) -join ';'
+python -B -m pytest -p no:cacheprovider -q --tb=short packages/pipeline/tests/test_codex_native_delegation.py packages/pipeline/tests/test_codex_hook.py
+```
