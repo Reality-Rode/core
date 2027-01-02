@@ -69,7 +69,7 @@ class AskInChat(claude_hook.Adapter):
             call.append(event.get("call_folder") or event.get("cwd"))
             command = event["tool_input"].get("command") or ""
             args = self._arguments(command)
-            if args and args.event in ("assign", "role", "new-task", "handoff"):
+            if args and args.event in ("assign", "role", "new-task", "handoff", "workflow-start"):
                 call.extend([self.command(), vars(args), reason])
             else:
                 call.append(command)
