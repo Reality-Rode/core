@@ -1945,7 +1945,7 @@ _TEST_OPTIONS = {
 }
 
 
-def _test_run(command: str, reads_shell: Callable[[str], bool]) -> bool:
+def _test_run(command: str, reads_shell: Callable[[str], bool] | None = None) -> bool:
     """Only allow literal selections and display options."""
     if _NON_HORIZONTAL.search(command):
         return False
@@ -1964,7 +1964,8 @@ def _test_run(command: str, reads_shell: Callable[[str], bool]) -> bool:
             return False
     runner = match["module"] or match["pytest"] or match["other"] or "npm"
     args, pipe, readers = line[match.end():].partition("|")
-    if pipe and (re.search(r"[<>]", readers) or not reads_shell(readers)):
+    classify_readers = _only_reads if reads_shell is None else reads_shell
+    if pipe and (re.search(r"[<>]", readers) or not classify_readers(readers)):
         return False
     args = args.strip()
     if not args:
