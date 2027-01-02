@@ -131,6 +131,78 @@ def test_agent_must_belong_to_the_current_task(fire, monkeypatch):
     assert _role(fire, f"{SESSION}-{other}") == 0
 
 
+def test_an_agent_from_an_earlier_task_cannot_edit_or_request_approval(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    _limit(fire, assigned_paths=["src/"])
+    agent = dict(agent_id=AGENT, agent_type="rr-implementer")
+    fire("SubagentStart", **agent)
+    patch = _patch("*** Add File: src/a.py", "+x")
+    assert _refusal(fire, patch, **agent) is None
+    assert "may edit only" in _refusal(fire, _patch("*** Add File: other.py", "+x"), **agent)
+    assert codex_hook.main([f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}",
+                            "new-task", f"--session={SESSION}", "--task=Review the login form"]) == 0
+    assert _saved(fire)["role"] == "role-reviewer"
+    fire("SubagentStart", **agent)
+    assert "Start a fresh worker" in _refusal(fire, {"tool_name": "collaborationsend_message"}, **agent)
+    assert _refusal(fire, _shell("git status"), **agent) is None
+    for call in (patch, _shell("echo x > src/a.py"), _shell("git status; echo x > other.py"),
+                 _shell(""), _shell(" ; "), _shell("git status &&"), _shell("unknown-command"),
+                 {"tool_name": "Write", "tool_input": {"file_path": "other.py"}},
+                 {"tool_name": "mcp__files__write", "tool_input": {}}):
+        assert "Start a fresh worker" in _refusal(fire, call, **agent)
+    assert not _saved(fire).get("approvals")
+    fire("SubagentStop", **agent)
+    assert not _saved(fire, CHILD)["open"]
+
+
+def test_older_drafts_without_a_parent_task_allow_reads_and_cleanup_only(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    agent = dict(agent_id=AGENT, agent_type="rr-implementer")
+    fire("SubagentStart", **agent)
+    draft = _saved(fire, CHILD)
+    draft.pop("parent_harness_session")
+    (fire.data / "codex-sessions" / CHILD / "state.json").write_text(json.dumps(draft), encoding="utf-8")
+    fire("SubagentStart", **agent)
+    assert _refusal(fire, _shell("git status; git diff"), **agent) is None
+    assert "Start a fresh worker" in _refusal(fire, _patch("*** Add File: src/a.py", "+x"), **agent)
+    assert "Start a fresh worker" in _refusal(fire, _shell("echo x > src/a.py"), **agent)
+    fire("SubagentStop", **agent)
+    assert not _saved(fire, CHILD)["open"]
+
+
+def test_new_path_assignment_is_available_only_to_the_new_task_worker(fire):
+    fire("UserPromptSubmit", prompt="Implement the login form")
+    _limit(fire, assigned_paths=["src/"])
+    fire("SubagentStart", agent_id=AGENT, agent_type="rr-implementer")
+    assert codex_hook.main([f"--data-dir={fire.data}", f"--knowledge-dir={ROOT / 'knowledge'}",
+                            "new-task", f"--session={SESSION}", "--task=Implement the menu"]) == 0
+    path = _record(fire, _saved(fire)["harness_session"])
+    path.write_text(json.dumps(json.loads(path.read_bytes()) | {"assigned_paths": ["menu/"]}), encoding="utf-8")
+    fire("SubagentStart", agent_id="fresh", agent_type="rr-implementer")
+    for folder in ("src", "menu"):
+        patch = _patch(f"*** Add File: {folder}/a.py", "+x")
+        assert "Start a fresh worker" in _refusal(fire, patch, agent_id=AGENT)
+        assert (_refusal(fire, patch, agent_id="fresh") is None) == (folder == "menu")
+
+
+def test_named_handoff_allows_only_the_current_worker_inside_its_paths(host):
+    host.prompt()
+    assert host.command("role", "--session", CLAUDE_SESSION, "--role", "role-coordinator")[0] == 0
+    code, output = host.command("handoff", "--session", CLAUDE_SESSION, "--outcome", "passed",
+                                "--text", "Build it", "--assigned-paths", "src/")
+    assert code == 0 and "rr-implementer" in output.out
+    host.fire("SubagentStart", agent_type="rr-implementer")
+    assert host.adapter().load(CLAUDE_SESSION)["worker"] == CLAUDE_CHILD
+    for path, allowed in (("src/a.py", True), ("other.py", False)):
+        reply = host.fire("PreToolUse", sample="PreToolUse.subagent", tool_name="Write",
+                          tool_input={"file_path": path}, cwd=str(host.project))
+        assert (reply == {}) is allowed
+    host.fire("SubagentStart", agent_id="other", agent_type="rr-implementer")
+    reply = host.fire("PreToolUse", sample="PreToolUse.subagent", agent_id="other", tool_name="Write",
+                      tool_input={"file_path": "src/a.py"}, cwd=str(host.project))
+    assert reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
 def test_a_shared_workflow_run_does_not_make_an_old_agent_current(host):
     host.prompt()
     host.fire("SubagentStart", agent_type="general-purpose")

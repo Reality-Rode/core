@@ -460,19 +460,29 @@ class Adapter:
         owner = self._admitted(parent)
         self._check_pending_start(owner)
         task = self.limits(parent, owner)
-        # Recording closes the draft. Only a genuine user follow-up reactivates the parent.
-        if (owner.get("parent") or not (owner.get("open") or owner.get("prompted") is True)
-                or not state.get("open") or any(owner.get(name) for name in _HANDOFF_STATE)
-                or owner.get("project") != state.get("project") or owner.get("org") != state.get("org")
-                or task.get("org_id") != limits.get("org_id") or task.get("team_id") != limits.get("team_id")
-                or task.get("session_id") != owner["harness_session"]
-                or state.get("parent_harness_session", limits.get("workflow_run_id")) != owner["harness_session"]
-                or not limits.get("workflow_run_id") or limits["workflow_run_id"] != task.get("workflow_run_id")
-                or any(not session.get("role_id") or session.get("cancelled") or session.get("completed")
-                       or session.get("delegated") or refusal(session.get("provider_preference"))
-                       for session in (task, limits))
-                or any((self.folder(actor) / "ended").exists() for actor in (parent, key))):
+        if (not self._current_agent(key, state, limits, owner, task)
+                or any(owner.get(name) for name in _HANDOFF_STATE)
+                or task.get("delegated") or limits.get("delegated")):
             raise HookError("This agent is not active in the current chat task")
+
+    def _current_agent(self, key: str, state: dict, limits: dict, owner: dict, task: dict) -> bool:
+        """A resumed agent must still belong to the task that admitted it."""
+        if (owner.get("parent") or not state.get("open") or owner.get("local_workflow_pending")
+                or state.get("parent_harness_session") != owner["harness_session"]
+                or task.get("session_id") != owner["harness_session"]
+                or limits.get("session_id") != state["harness_session"]
+                or not limits.get("workflow_run_id") or limits["workflow_run_id"] != task.get("workflow_run_id")
+                or owner.get("project") != state.get("project") or owner.get("org") != state.get("org")
+                or task.get("org_id") != limits.get("org_id") or task.get("team_id") != limits.get("team_id")):
+            return False
+        for actor, session in ((state["parent"], task), (key, limits)):
+            if (not session.get("role_id") or session.get("cancelled") or session.get("completed")
+                    or refusal(session.get("provider_preference")) or (self.folder(actor) / "ended").exists()):
+                return False
+        # A handoff records the parent before its named worker starts.
+        if task.get("delegated") or any(owner.get(name) for name in _HANDOFF_STATE):
+            return owner.get("worker") == key
+        return owner.get("open") or owner.get("prompted") is True
 
     def change_role(self, key: str, state: dict[str, Any], role: str) -> str:
         from . import named_role
@@ -906,6 +916,14 @@ class Adapter:
         if state and state["parent"]:
             owner = self.load(state["parent"])
             parent = self.limits(state["parent"], owner) if owner else {}
+            if not owner or not self._current_agent(key, state, limits, owner, parent):
+                # Never let approval for another task revive this agent's write access.
+                if tool in _SHELL_TOOLS:
+                    parts = _commands(str(arguments.get("command") or ""))
+                    if parts and all(part.strip() and self._agent_cleanup(part, key, state) for part in parts):
+                        return {}
+                return _decision("deny", "This agent is not active in this task. "
+                                         "Start a fresh worker from the current parent task.")
             scopes.append(parent)
             if limits.get("studio_project"):
                 parent_blocked = (not parent.get("role_id") or parent.get("completed")
@@ -980,6 +998,13 @@ class Adapter:
 
     def _reads_shell(self, command: str) -> bool:
         return _only_reads(command, self.additional_read, verbose_git_remote=self.verbose_git_remote)
+
+    def _agent_cleanup(self, command: str, key: str, state: dict) -> bool:
+        """Allow reads and recording of the agent's own work after its parent moves on."""
+        if self._reads_shell(command) or _session_read(command, self, state, cleanup=True):
+            return True
+        args = self._arguments(command)
+        return bool(args and (args.event in ("check", "help") or args.event == "complete" and args.session == key))
 
     def _shell_policy(self, command: str, event: dict, key: str, state: dict | None,
                       scopes: list[dict], read_only: bool, who: str, *, own_read_only: bool) -> dict | str:
@@ -2212,7 +2237,7 @@ def _input_line(command: str) -> tuple[str, str | None] | None:
     return line, data
 
 
-def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
+def _session_read(command: str, adapter: Adapter, state: dict | None, *, cleanup: bool = False) -> bool:
     parsed = _input_line(command)
     if not parsed:
         return False
@@ -2254,7 +2279,7 @@ def _session_read(command: str, adapter: Adapter, state: dict | None) -> bool:
         safe = {"--actions", "--outcome", "--shell-ran", "--pack-unavailable", "--expected-turn", "--tokens"}
         return data is None and own and session and all(
             not word.startswith("-") or word.partition("=")[0] in safe for word in words[1:])
-    if len(words) > 1 and words[1] in ("stage", "prefer") and not (own and session and all(
+    if len(words) > 1 and words[1] in ("stage", "prefer") and not (not cleanup and own and session and all(
             not word.startswith("-") or word == "-" or word.partition("=")[0] == "--request-json"
             for word in words[2:])):
         return False
